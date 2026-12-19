@@ -1,10 +1,5 @@
-//! Bytes a value keeps alive that change after it is stored.
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Bytes a payload keeps alive that change after it is stored: whoever
-/// mutates the payload keeps this current, and a measurement reads it without
-/// touching the payload's own synchronization.
 #[derive(Debug, Default)]
 pub struct RetainedBytes(AtomicUsize);
 
@@ -17,7 +12,6 @@ impl RetainedBytes {
         self.0.load(Ordering::Relaxed)
     }
 
-    /// Publish the current size. Returns the change: positive for growth.
     pub fn set(&self, bytes: usize) -> isize {
         let before = self.0.swap(bytes, Ordering::Relaxed);
         isize::try_from(bytes).unwrap_or(isize::MAX) - isize::try_from(before).unwrap_or(isize::MAX)

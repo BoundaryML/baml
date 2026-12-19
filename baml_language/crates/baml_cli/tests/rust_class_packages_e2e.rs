@@ -1,9 +1,3 @@
-//! Two packages that each have a `rust class`, where one depends on the other
-//! in `baml.toml` and in `Cargo.toml`. Both generated crates implement
-//! `RustClass` in the same Cargo build, which used to fail with E0119.
-//!
-//! What the packages do is tested in BAML, in `rust_class_packages/`.
-
 mod common;
 #[path = "common/native.rs"]
 #[expect(dead_code, reason = "pack_native_e2e needs more of it")]
@@ -19,7 +13,6 @@ fn rust_classes_of_two_packages() {
     let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join("rust_class_packages");
     copy_sources(&workspace, &copy);
     for command in [["check", "--rust"], ["test", "--native"]] {
-        // Compiled BAML cannot switch between tasks on Windows yet.
         if cfg!(windows) && command[0] == "test" {
             continue;
         }
@@ -28,8 +21,6 @@ fn rust_classes_of_two_packages() {
     }
 }
 
-/// Makes `to` the same as `from`, except for the output of baml and Cargo,
-/// which are kept for the next run.
 fn copy_sources(from: &Path, to: &Path) {
     let sources_in = |folder: &Path| {
         let entries = fs::read_dir(folder).unwrap().map(Result::unwrap);

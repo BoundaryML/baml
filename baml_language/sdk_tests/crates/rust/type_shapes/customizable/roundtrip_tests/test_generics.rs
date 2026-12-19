@@ -1,15 +1,3 @@
-//! Roundtrip coverage for `baml_sdk::generics` — generic classes (over `<int>`).
-//!
-//! The generic *instance method* path (`WrapperMethods::get_value` /
-//! `get_value_or_marker`) is covered separately in
-//! `customizable/test_generic.rs`; here we cover the
-//! concretely-instantiated generic class round trips.
-
-// Generic classes emit as `BamlValue`-bounded structs with pub fields,
-// instantiated with struct-path turbofish (`Wrapper::<i64> { .. }`), and
-// recursive fields box (`next: Option<std::boxed::Box<GenericLinkedList<T>>>`).
-// The generated `Box` (the fixture's `Box<T>` class) shadows the prelude's
-// `std::boxed::Box`, so the recursion boxes below are spelled in full.
 use baml_sdk::generics::{
     Box, DifferingInstantiation, GenericBinaryTree, GenericLinkedList, NestedGenerics, Wrapper,
     round_trip_box_int_sync, round_trip_differing_instantiation_sync,
@@ -66,8 +54,6 @@ fn test_generics_round_trip_nested_generics() {
         ww: Wrapper::<Wrapper<i64>> {
             value: Wrapper::<i64> { value: 1 },
         },
-        // python spells this `Wrapper[list]`; the field type is
-        // `Wrapper<int[]>`, i.e. `Wrapper<Vec<i64>>`.
         wl: Wrapper::<Vec<i64>> { value: vec![1, 2] },
         wr: Wrapper::<GenericLinkedList<i64>> {
             value: GenericLinkedList::<i64> {

@@ -1,10 +1,3 @@
-//! Roundtrip coverage for the cross-namespace routing-rules suite:
-//! root (`baml_sdk`), `a`, `a::b`, `lorem`, and `ipsum` leaves.
-//!
-//! The `baml.http.Response`-typed round trips in `lorem` need an
-//! engine-minted handle and can't be built host-side; the handle round trip
-//! is covered by `test_handles.rs`.
-
 use baml_sdk::a::b::{Thing, round_trip_root_foo_from_ab_sync, round_trip_thing_from_ab_sync};
 use baml_sdk::a::round_trip_deep_thing_from_a_sync;
 use baml_sdk::ipsum::round_trip_lorem_resume_from_ipsum_sync;

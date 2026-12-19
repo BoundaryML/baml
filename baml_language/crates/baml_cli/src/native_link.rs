@@ -1,8 +1,3 @@
-//! Native linking for `baml pack --native`.
-//!
-//! Keeps all filesystem I/O and external linker invocation inside `baml_cli` so
-//! `baml_cranelift` stays strictly pure and compile-only.
-
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
@@ -23,12 +18,9 @@ const WASM_STD_LIB_DIR_ENV: &str = "BAML_WASM_STD_LIB_DIR";
 const WASM_COMPILER_ENV: &str = "BAML_WASM_COMPILER";
 const BAML_TOOLCHAIN_DIR_ENV: &str = "BAML_TOOLCHAIN_DIR";
 
-/// Target triple for the WebAssembly backend.
 pub const WASM_TARGET_TRIPLE: &str = "wasm32-unknown-unknown";
-/// Filename of the lazy-loaded standalone `reflect.Package.compile` sidecar module.
 pub const WASM_COMPILER_FILENAME: &str = "baml_wasm_compiler.wasm";
 
-/// Exports pulled from `libbex2_wasm_runtime.a` when linking with `baml-lld -flavor wasm`.
 pub const WASM_REQUIRED_EXPORTS: &[&str] = &[
     "baml_wasm_init",
     "baml_wasm_program_descriptor",
@@ -50,7 +42,6 @@ const BAML_RUSTC_ENV: &str = "BAML_RUSTC";
 const BAML_CC_ENV: &str = "BAML_CC";
 const CC_ENV: &str = "CC";
 
-/// Output artifact kind for native AOT linking (`baml pack --native [--shared]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NativeOutputKind {
     #[default]
@@ -58,24 +49,14 @@ pub enum NativeOutputKind {
     SharedLibrary,
 }
 
-/// What the Rust code of a program adds to the link.
 #[derive(Debug, Clone, Default)]
 pub struct ExtraLinkInputs {
-    /// Additional static archives (e.g. `libprogram_<id>.a`).
     pub archives: Vec<PathBuf>,
-    /// Native library search directories (`-L <dir>` / `/LIBPATH:<dir>`), from
-    /// Cargo JSON `build-script-executed` `linked_paths`.
     pub lib_dirs: Vec<PathBuf>,
-    /// macOS framework search directories (`-F <dir>`), from `framework=<dir>`
-    /// entries in Cargo JSON `linked_paths`.
     pub framework_dirs: Vec<PathBuf>,
-    /// Extra native link arguments parsed (quote-aware) from
-    /// `rustc --print=native-static-libs`.
     pub native_static_libs: Vec<String>,
 }
 
-/// Ambient toolchain discovery context shared across runtime, stdlib, LLD,
-/// sysroot, and Rust SDK resolvers.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ToolchainEnv {
     pub toolchain_dir: Option<PathBuf>,
@@ -87,8 +68,6 @@ pub(crate) struct ToolchainEnv {
 }
 
 impl ToolchainEnv {
-    /// Capture toolchain discovery paths from the running process environment
-    /// without spawning `rustc`.
     pub(crate) fn from_process() -> Self {
         let exe_dir = std::env::current_exe().ok().and_then(|exe| {
             let resolved = fs::canonicalize(&exe).unwrap_or(exe);
@@ -119,11 +98,6 @@ impl ToolchainEnv {
         self
     }
 
-    /// Candidate BAML toolchain root directories in priority order:
-    /// 1. `$BAML_TOOLCHAIN_DIR`
-    /// 2. `<exe_dir>/..` (installed toolchain sibling)
-    /// 3. `$BAML_HOME/toolchains/<VER>`
-    /// 4. `$BAML_HOME/toolchains/dev`
     pub(crate) fn toolchain_roots(&self) -> Vec<(String, PathBuf)> {
         let mut roots = Vec::new();
         let mut push_unique = |label: String, dir: PathBuf| {
@@ -155,9 +129,6 @@ impl ToolchainEnv {
         roots
     }
 
-    /// Candidate toolchain library directories for `target_triple`, in priority order:
-    /// `<toolchain_root>/lib/<target_triple>`, plus local dev `target/{debug,release}`
-    /// fallbacks when `include_dev_fallback && target_triple == host_triple`.
     fn toolchain_lib_dirs(
         &self,
         target_triple: &str,
@@ -259,7 +230,6 @@ impl ToolchainEnv {
         Err(searched)
     }
 
-    /// Directory candidates containing prebuilt `libbex2_wasm_runtime.a` and `libstd_*.a`.
     fn wasm_lib_dirs(&self) -> Vec<(String, PathBuf)> {
         let mut dirs = Vec::new();
         let mut push_unique = |label: String, dir: PathBuf| {
@@ -289,9 +259,6 @@ impl ToolchainEnv {
                 let mut candidate_roots = Vec::new();
                 if let Some(root) = target_root {
                     candidate_roots.push(root);
-                    // When the host CLI itself was built with `--target <host-triple>`,
-                    // `exe_dir` is `target/<host-triple>/<profile>` (or `.../deps`),
-                    // while `build-wasm-libs.sh` writes to `target/wasm32-unknown-unknown`.
                     if root
                         .file_name()
                         .and_then(|n| n.to_str())
@@ -316,13 +283,6 @@ impl ToolchainEnv {
     }
 }
 
-/// Resolve the prebuilt wasm32 runtime archive (`libbex2_wasm_runtime.a`).
-///
-/// An installed toolchain does not bundle `lib/wasm32-unknown-unknown/` by
-/// default. When missing on an installed toolchain (detected by
-/// `<toolchain>/VERSION`), the `wasm32-unknown-unknown` library archive is
-/// fetched once from the matching release manifest and installed atomically
-/// into `<toolchain>/lib/wasm32-unknown-unknown/`.
 pub fn resolve_wasm_runtime_lib(explicit: Option<&Path>) -> Result<PathBuf> {
     if let Some(p) = explicit {
         if p.is_file() {
@@ -380,12 +340,6 @@ fn resolve_wasm_runtime_lib_in(env: &ToolchainEnv) -> Result<PathBuf> {
     );
 }
 
-/// Resolve the standalone wasm32 `reflect.Package.compile` sidecar module
-/// (`baml_wasm_compiler.wasm`), bundled inside `lib/wasm32-unknown-unknown/`.
-///
-/// Only called when a Wasm build/run reaches `reflect.Package.compile`; normal
-/// programs filter it out completely. When missing on an installed toolchain,
-/// lazily fetches the `wasm32-unknown-unknown` target archive once.
 pub fn resolve_wasm_compiler() -> Result<PathBuf> {
     if let Some(raw) = non_empty_os_var(WASM_COMPILER_ENV) {
         let p = PathBuf::from(raw);
@@ -441,7 +395,6 @@ fn resolve_wasm_compiler_in(env: &ToolchainEnv) -> Result<PathBuf> {
     );
 }
 
-/// Resolve prebuilt wasm32 `libstd_<crate>.a` archives for `needed_crates`.
 pub fn resolve_wasm_std_libs<'a>(
     needed_crates: impl IntoIterator<Item = &'a str>,
     explicit_dir: Option<&Path>,
@@ -480,9 +433,6 @@ pub fn resolve_wasm_std_libs<'a>(
     Ok(out)
 }
 
-/// Links a relocatable `program.o` (emitted by `baml_wasm::compile_object`) with
-/// `libbex2_wasm_runtime.a`, optional BEP-092 user umbrella archive(s), and
-/// reachable `libstd_*.a` archives via `baml-lld -flavor wasm --gc-sections`.
 #[allow(clippy::too_many_arguments)]
 pub fn link_wasm_artifact(
     wasm_obj: &baml_wasm::WasmObject,
@@ -524,9 +474,6 @@ pub fn link_wasm_artifact(
         OsString::from("--growable-table"),
         OsString::from("--stack-first"),
         OsString::from("-z"),
-        // 1 MiB Rust/C call stack (wasm32 default): compiled BAML frames run on
-        // heap-allocated `BexTaskStack`s rather than the linear-memory C stack,
-        // keeping per-instance memory low for 128 MiB Cloudflare Workers isolates.
         OsString::from("stack-size=1048576"),
     ];
     if strip {
@@ -622,9 +569,6 @@ pub fn link_wasm_artifact(
     Ok(())
 }
 
-/// Verifies that an external linker or optimizer produced a valid, non-empty
-/// WebAssembly binary exporting linear `memory` and all `WASM_REQUIRED_EXPORTS`
-/// before publishing or replacing an existing artifact.
 fn verify_wasm_module_file(path: &Path, tool: &str) -> Result<()> {
     let bytes = fs::read(path).with_context(|| {
         format!(
@@ -640,7 +584,6 @@ fn verify_wasm_module_file(path: &Path, tool: &str) -> Result<()> {
     })
 }
 
-/// Format a list of searched filesystem locations as indented bullet points.
 pub(crate) fn format_searched(entries: &[String]) -> String {
     entries
         .iter()
@@ -649,8 +592,6 @@ pub(crate) fn format_searched(entries: &[String]) -> String {
         .join("\n")
 }
 
-/// Full Windows MSVC static library list required by `std` + `bex2_runtime`
-/// (matching `rustc --print=native-static-libs` on `*-pc-windows-msvc`).
 const MSVC_SYSTEM_LIBS: &[&str] = &[
     "ws2_32.lib",
     "bcrypt.lib",
@@ -665,11 +606,8 @@ const MSVC_SYSTEM_LIBS: &[&str] = &[
     "synchronization.lib",
 ];
 
-/// Additional Windows MSVC system libraries required when linking async I/O
-/// stdlib crates (`rustls-platform-verifier` / `aws-lc-rs`).
 const MSVC_IO_SYSTEM_LIBS: &[&str] = &["crypt32.lib", "secur32.lib", "ncrypt.lib"];
 
-/// Static library filename for the runtime archive on `target_triple`.
 pub(crate) fn runtime_lib_filename(target_triple: &str) -> &'static str {
     if target_triple == WASM_TARGET_TRIPLE {
         "libbex2_wasm_runtime.a"
@@ -680,8 +618,6 @@ pub(crate) fn runtime_lib_filename(target_triple: &str) -> &'static str {
     }
 }
 
-/// Static library filename for a native Rust staticlib crate (e.g. `std_fs`) on
-/// `target_triple`.
 pub(crate) fn std_lib_filename(crate_name: &str, target_triple: &str) -> String {
     if is_windows_msvc(target_triple) {
         format!("{crate_name}.lib")
@@ -690,20 +626,12 @@ pub(crate) fn std_lib_filename(crate_name: &str, target_triple: &str) -> String 
     }
 }
 
-/// Host target triple in canonical BAML release format, falling back to
-/// Cranelift's `TargetTriple::host()` on non-release host platforms.
 pub fn host_target_triple() -> String {
     baml_release::release_host_target_triple()
         .map(str::to_string)
         .unwrap_or_else(|_| baml_cranelift::TargetTriple::host().0)
 }
 
-/// Discover the prebuilt `bex2_runtime` static library (`libbex2_runtime.a` /
-/// `bex2_runtime.lib`) for `target_triple`.
-///
-/// An installed toolchain carries only its own host's archives. When building
-/// for another release target, the missing `lib/<target>/` directory is
-/// fetched once from that target's release archive and kept beside the host's.
 pub(crate) fn resolve_runtime_lib(explicit: Option<&Path>, target_triple: &str) -> Result<PathBuf> {
     let env_val = non_empty_os_var(RUNTIME_LIB_ENV);
     let env = ToolchainEnv::from_process();
@@ -728,17 +656,12 @@ pub(crate) fn resolve_runtime_lib(explicit: Option<&Path>, target_triple: &str) 
     resolve_runtime_lib_in(&env, None, None, target_triple)
 }
 
-/// The root of the installed toolchain this executable runs from
-/// (`$BAML_HOME/toolchains/<VER>`), recognised by the `VERSION` file the
-/// installer writes. Development builds have none and never download.
 fn installed_toolchain_root(env: &ToolchainEnv) -> Option<PathBuf> {
     let root = env.exe_dir.as_deref()?.parent()?;
     let version = fs::read_to_string(root.join("VERSION")).ok()?;
     (version.trim() == baml_version::CANONICAL_VERSION).then(|| root.to_path_buf())
 }
 
-/// Download `lib/<target_triple>/` from the matching release toolchain archive
-/// into `<toolchain_root>/lib/<target_triple>/`, atomically.
 #[allow(clippy::print_stderr)]
 fn fetch_release_target_libs(toolchain_root: &Path, target_triple: &str) -> Result<PathBuf> {
     baml_release::validate_target_lib_triple(target_triple)?;
@@ -813,8 +736,6 @@ fn install_target_lib_files(
         if destination.join(runtime_name).is_file() {
             return Ok(destination);
         }
-        // Clean up an empty or partial directory left behind by an interrupted
-        // or older install by moving it aside before renaming `staging` in.
         let backup_path = lib_root.join(format!(
             ".{target_triple}.{}.{}.backup",
             std::process::id(),
@@ -826,14 +747,11 @@ fn install_target_lib_files(
     }
     match fs::rename(staging.path(), &destination) {
         Ok(()) => {
-            // The directory now lives at `destination`; keep `TempDir` from
-            // deleting it.
             let _ = staging.keep();
             if let Some(old) = backup {
                 let _ = fs::remove_dir_all(old);
             }
         }
-        // A concurrent build installed the same files first.
         Err(_) if destination.join(runtime_name).is_file() => {
             if let Some(old) = backup {
                 let _ = fs::remove_dir_all(old);
@@ -902,11 +820,6 @@ fn resolve_runtime_lib_in(
     }
 }
 
-/// Discover the prebuilt native dynamic-compiler static archive
-/// (`libbaml_native_compiler.a` / `baml_native_compiler.lib`).
-///
-/// Only called when `NativeObject::reaches_runtime_compile` is `true`, so
-/// ordinary native binaries link zero bytes of compiler code.
 pub(crate) fn resolve_native_compiler_lib(
     runtime_lib: &Path,
     target_triple: &str,
@@ -945,8 +858,6 @@ pub(crate) fn resolve_native_compiler_lib(
     }
 }
 
-/// Discover the prebuilt static archives for every required native Rust stdlib
-/// crate in `needed_crates` (`lib<crate>.a` / `<crate>.lib`).
 pub(crate) fn resolve_std_libs<'a>(
     needed_crates: impl IntoIterator<Item = &'a str>,
     explicit_dir: Option<&Path>,
@@ -1066,7 +977,6 @@ fn validate_static_lib_file(
     )
 }
 
-/// Resolve the bundled or rustup `baml-lld` (`rust-lld`) linker executable.
 pub(crate) fn resolve_baml_lld() -> Result<PathBuf> {
     let env_val = non_empty_os_var(BAML_LLD_ENV);
     let mut env = ToolchainEnv::from_process();
@@ -1176,8 +1086,6 @@ fn resolve_baml_lld_in(env: &ToolchainEnv, env_val: Option<&OsStr>) -> Result<Pa
     )
 }
 
-/// If `lld_path` is rustup's `rust-lld` (`<sysroot>/lib/rustlib/<host>/bin/rust-lld[.exe]`),
-/// return `<sysroot>`.
 #[cfg(any(windows, target_os = "macos", test))]
 fn rust_lld_sysroot_dir(lld_path: &Path) -> Option<PathBuf> {
     let bin_dir = lld_path.parent()?;
@@ -1196,30 +1104,18 @@ fn rust_lld_sysroot_dir(lld_path: &Path) -> Option<PathBuf> {
     Some(lib_dir.parent()?.to_path_buf())
 }
 
-/// If `lld_path` is rustup's `rust-lld` (`<sysroot>/lib/rustlib/<host>/bin/rust-lld[.exe]`),
-/// return `<sysroot>/bin` when it exists. On Windows, `rust-lld.exe` dynamically loads
-/// LLVM/rustc DLLs from `<sysroot>/bin`, which must be on `PATH` when invoked directly.
 #[cfg(any(windows, test))]
 fn rust_lld_dll_dir(lld_path: &Path) -> Option<PathBuf> {
     let sysroot_bin = rust_lld_sysroot_dir(lld_path)?.join("bin");
     sysroot_bin.is_dir().then_some(sysroot_bin)
 }
 
-/// If `lld_path` is rustup's `rust-lld` (`<sysroot>/lib/rustlib/<host>/bin/rust-lld`),
-/// return `<sysroot>/lib` when it exists. On macOS (e.g. minimal Rust 1.98+ toolchains),
-/// `rust-lld` links `@rpath/libLLVM.dylib` which lives in `<sysroot>/lib` rather than
-/// `<sysroot>/lib/rustlib/<host>/lib`, so `DYLD_FALLBACK_LIBRARY_PATH` must include it
-/// when invoked outside Cargo.
 #[cfg(any(target_os = "macos", test))]
 fn rust_lld_dylib_dir(lld_path: &Path) -> Option<PathBuf> {
     let sysroot_lib = rust_lld_sysroot_dir(lld_path)?.join("lib");
     sysroot_lib.is_dir().then_some(sysroot_lib)
 }
 
-/// Ensures rustup's `rust-lld` can locate its LLVM/rustc shared libraries when invoked
-/// directly outside Cargo:
-/// - Windows: prepends `<sysroot>/bin` to `PATH`.
-/// - macOS: prepends `<sysroot>/lib` to `DYLD_FALLBACK_LIBRARY_PATH`.
 fn prepend_rust_lld_dll_dir(cmd: &mut Command, lld_path: &Path) {
     #[cfg(windows)]
     if let Some(dll_dir) = rust_lld_dll_dir(lld_path) {
@@ -1288,10 +1184,6 @@ fn query_rustc_sysroot(env: &ToolchainEnv, prefer_pinned: bool) -> Option<PathBu
     }
     let rustc_bin = OsStr::new("rustc");
     if prefer_pinned {
-        // Prefer the pinned Rust toolchain matching the prebuilt runtime archives
-        // so `rust-lld`'s LLVM version matches the LLVM bitcode/metadata in
-        // `libbex2_wasm_runtime.a` even when invoked outside `baml_language/` with
-        // an older global default rustup toolchain.
         if let Some(sysroot) = run_rustc_print_sysroot(rustc_bin, Some(crate::rust::RUST_VERSION)) {
             return Some(sysroot);
         }
@@ -1304,9 +1196,6 @@ fn query_rustc_sysroot(env: &ToolchainEnv, prefer_pinned: bool) -> Option<PathBu
     {
         return Some(sysroot);
     }
-    // When rustup is installed with `--default-toolchain none`, bare `rustc`
-    // exits non-zero outside directories with a `rust-toolchain.toml`. Fall
-    // back to the installed BAML Rust SDK's pinned toolchain channel.
     let channel = read_sdk_toolchain_channel(env)?;
     run_rustc_print_sysroot(rustc_bin, Some(&channel))
 }
@@ -1328,8 +1217,6 @@ pub(crate) fn find_executable_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Resolve the target sysroot directory containing CRT objects and C libraries
-/// (`crt1.o`/`libc.a` for musl, stub `.so`s / linker scripts for glibc).
 pub(crate) fn resolve_sysroot(target_triple: &str, runtime_lib: &Path) -> Result<PathBuf> {
     let env_val = non_empty_os_var(BAML_SYSROOT_ENV);
     let mut env = ToolchainEnv::from_process();
@@ -1400,9 +1287,6 @@ fn resolve_sysroot_in(
         if let Some(rsys) = &env.rustc_sysroot {
             sysroots.push(rsys.clone());
         }
-        // If the first Rust sysroot lacks the musl self-contained CRT, also
-        // check the pinned toolchain sysroot as a fallback when no explicit
-        // `BAML_RUSTC` override is set.
         if non_empty_os_var(BAML_RUSTC_ENV).is_none()
             && let Some(pinned) =
                 run_rustc_print_sysroot(OsStr::new("rustc"), Some(crate::rust::RUST_VERSION))
@@ -1446,24 +1330,12 @@ fn resolve_sysroot_in(
     )
 }
 
-/// What [`link_native_artifact`] keeps of the artifact's symbols when it links
-/// with the `cc` driver (Darwin, and Linux host executables).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkSymbols {
-    /// Drop unreferenced sections, and debug info on Linux (`baml pack --native`).
     Strip,
-    /// Keep every section, and on Linux export every symbol to the dynamic
-    /// symbol table (`-rdynamic`).
     Export,
 }
 
-/// Link an in-memory Cranelift [`NativeObject`] into either a standalone
-/// executable or a shared library (`.so` / `.dylib` / `.dll`), using pure
-/// `baml-lld` (`rust-lld`) for Linux cross-linking / shared libraries and
-/// platform-native linkers for host / Darwin / MSVC builds.
-///
-/// When `release_mode` is `true`, Linux `baml-lld` links pass `--strip-debug`
-/// to keep release artifacts compact.
 #[allow(clippy::too_many_arguments)]
 pub fn link_native_artifact(
     obj: &NativeObject,
@@ -1480,8 +1352,6 @@ pub fn link_native_artifact(
     let is_host = target_triple == host;
     let baml_cc = non_empty_os_var(BAML_CC_ENV);
     let linker_override = if is_linux(target_triple) && !is_host {
-        // When cross-linking Linux targets from a non-Linux host (e.g. macOS),
-        // do not let a host `CC=clang` hijack pure `baml-lld` cross-linking.
         baml_cc.clone()
     } else {
         resolve_linker_override(target_triple)
@@ -1498,11 +1368,6 @@ pub fn link_native_artifact(
         _ => Path::new("."),
     };
 
-    // Stage both the `.o`/`.obj` and the linked artifact inside a temporary
-    // directory in `output_dir`. That guarantees:
-    //   1. Failed links never leave a half-written binary at `output_path`.
-    //   2. Final `rename` stays on the same filesystem (atomic on Unix).
-    //   3. No open file handle blocks `lld-link`/`link.exe` on Windows.
     let staging = tempfile::Builder::new()
         .prefix(".baml-native-link-")
         .tempdir_in(output_dir)
@@ -1602,10 +1467,6 @@ fn install_linked_executable(
     }
 }
 
-/// Replace `output_path` with `staged_out` using a backup-and-rollback rename
-/// (mirroring `baml_release`) so Windows never deletes an existing executable
-/// if the final rename fails, and broken symlinks are detected via
-/// `symlink_metadata`.
 #[cfg(any(windows, test))]
 fn replace_file_with_backup(
     staged_out: &Path,
@@ -1673,12 +1534,6 @@ fn resolve_linker_override(target_triple: &str) -> Option<OsString> {
     )
 }
 
-/// Choose the linker override env var for `target_triple`.
-///
-/// For `*-windows-msvc*`, only `BAML_CC` is honored: `CC` on Windows dev/CI
-/// shells routinely points at a C compiler (`cl.exe`, `clang-cl`, `gcc`), not
-/// `lld-link`/`link.exe`, and must not hijack MSVC linking or bypass the
-/// cross-link guard.
 fn resolve_linker_override_from(
     target_triple: &str,
     baml_cc: Option<OsString>,
@@ -1691,13 +1546,6 @@ fn resolve_linker_override_from(
     }
 }
 
-/// Split a linker override env var into `(program, extra_args)`.
-///
-/// If `raw` names an existing filesystem path (e.g. a path containing spaces
-/// such as `C:\Program Files\LLVM\bin\lld-link.exe`), treat the entire value as
-/// the program with no extra arguments. Otherwise split on ASCII whitespace so
-/// wrappers like `CC="ccache cc"` or `BAML_CC="zig cc -target x86_64-linux-gnu"`
-/// work cleanly.
 fn parse_linker_command(raw: &OsStr) -> (OsString, Vec<OsString>) {
     if Path::new(raw).exists() {
         return (raw.to_os_string(), Vec::new());
@@ -1712,11 +1560,6 @@ fn parse_linker_command(raw: &OsStr) -> (OsString, Vec<OsString>) {
     (raw.to_os_string(), Vec::new())
 }
 
-/// Prefix relative paths starting with `-` (or `/` on MSVC) with `./` so
-/// linkers never misinterpret filenames like `-dir/app` or `-foo.a` as flags.
-/// Returns true when `name` looks like a Cargo target triple directory
-/// (e.g. `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`,
-/// `x86_64-pc-windows-msvc`).
 fn looks_like_target_triple(name: &str) -> bool {
     let parts: Vec<&str> = name.split('-').collect();
     if !(3..=4).contains(&parts.len()) || parts.iter().any(|p| p.is_empty()) {
@@ -1816,11 +1659,9 @@ fn validate_linker_target(
     if target_triple == host_triple || has_linker_override {
         return Ok(());
     }
-    // Pure `baml-lld` (`rust-lld`) cross-links Linux targets from any host.
     if is_linux(target_triple) {
         return Ok(());
     }
-    // Apple `cc -arch` cross-links between arm64 and x86_64 Darwin targets on macOS.
     if is_apple_darwin(target_triple) && is_apple_darwin(host_triple) {
         return Ok(());
     }
@@ -1836,9 +1677,6 @@ fn validate_linker_target(
     );
 }
 
-/// Strip ANSI CSI escape sequences (e.g. `\x1b[0m` emitted when
-/// `CARGO_TERM_COLOR=always` is set in CI) so color reset codes never leak
-/// into linker arguments.
 fn strip_ansi_csi(input: &str) -> std::borrow::Cow<'_, str> {
     if !input.contains('\x1b') {
         return std::borrow::Cow::Borrowed(input);
@@ -1860,13 +1698,6 @@ fn strip_ansi_csi(input: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// Parse the argument list after `native-static-libs:` using quote-aware
-/// tokenization so paths containing spaces (such as Windows `.lib` paths or
-/// quoted Unix library paths) are never split.
-///
-/// Inside double quotes, `\"` unescapes to `"`, while other backslashes are
-/// preserved literally so Windows paths like `"C:\Program Files\foo.lib"` stay
-/// intact. Single quotes preserve every character literally until the closing `'`.
 pub(crate) fn parse_native_static_libs(raw: &str) -> Vec<String> {
     let cleaned = strip_ansi_csi(raw);
     let mut tokens = Vec::new();
@@ -2017,10 +1848,6 @@ fn unwrap_wl_tokens(raw_args: &[String]) -> Vec<String> {
     out
 }
 
-/// Filter `native-static-libs` tokens for musl links: strips standard
-/// system/unwind libs, which `cc` or `<sysroot>/libc.a` (and optional
-/// `<sysroot>/libunwind.a`) already provides, while keeping any custom user C
-/// libraries (e.g. `-lz`, `/path/to/libfoo.a`).
 fn filter_musl_static_libs(raw_args: &[String]) -> Vec<String> {
     unwrap_wl_tokens(raw_args)
         .into_iter()
@@ -2028,14 +1855,6 @@ fn filter_musl_static_libs(raw_args: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Partition `native-static-libs` into `(custom_user_libs, standard_glibc_syslibs)`.
-///
-/// Custom user libraries (e.g. `-lz`, `/path/to/libfoo.a`) are placed inside
-/// `--start-group ... --end-group` before glibc so static archives resolve
-/// against `libc_nonshared.a` and `libgcc.a`. Standard glibc/gcc libraries are
-/// filtered against `<sysroot>` so missing glibc>=2.34 split libs are skipped
-/// and `libgcc.a` is linked even when `libgcc_s.so` is an ELF file rather than
-/// a `GROUP ( libgcc_s.so.1 -lgcc )` linker script.
 fn partition_glibc_sysroot_libs(
     sysroot_dirs: &[PathBuf],
     raw_native_static_libs: &[String],
@@ -2069,8 +1888,6 @@ fn partition_glibc_sysroot_libs(
     (custom_libs, sys_libs)
 }
 
-/// Build GNU-flavor `baml-lld` / `rust-lld` arguments for all four Linux
-/// link combinations (`{musl, gnu}` × `{Executable, SharedLibrary}`).
 #[allow(clippy::too_many_arguments)]
 fn build_lld_linux_args(
     lld_path: &Path,
@@ -2315,9 +2132,6 @@ fn invoke_linker(
         let is_host = target_triple == host_triple;
         let explicit_lld = non_empty_os_var(BAML_LLD_ENV).is_some();
 
-        // Keep existing host `cc` linking untouched when `target == host` and
-        // building an `Executable` (unless `BAML_LLD` explicitly opted into lld),
-        // or when the user explicitly passed `BAML_CC`.
         let use_cc_driver = baml_cc.is_some()
             || (is_host && output_kind == NativeOutputKind::Executable && !explicit_lld)
             || (is_host
@@ -2347,8 +2161,6 @@ fn invoke_linker(
             for dir in &extras.lib_dirs {
                 cmd.arg("-L").arg(dir);
             }
-            // Rust has its own `libunwind.a` for musl, which `cc` does not find.
-            // What is in it also comes with `cc`.
             let system_libs = if is_linux_musl(target_triple) {
                 filter_musl_static_libs(&extras.native_static_libs)
             } else {
@@ -2362,7 +2174,6 @@ fn invoke_linker(
             cmd.args(["-lm", "-lpthread", "-ldl"]);
             run_linker_cmd(cmd, label)
         } else {
-            // Pure `baml-lld` (`rust-lld`) ELF linking: zero `gcc`, zero `zig`.
             let lld_path = resolve_baml_lld()?;
             let sysroot = resolve_sysroot(target_triple, runtime_lib)?;
             let args = build_lld_linux_args(
@@ -2423,10 +2234,6 @@ fn invoke_linker(
             cmd
         };
 
-        // On Windows outside a Visual Studio Developer Command Prompt, `link.exe`
-        // is not on PATH and `LIB` is unset (so even `lld-link` cannot find
-        // `kernel32.lib`/`ucrt.lib`/`msvcrt.lib`). Probe Visual Studio via
-        // `find-msvc-tools` to recover both `link.exe` and its `LIB` paths.
         #[cfg(windows)]
         let discovered_msvc = find_msvc_tools::find_tool(target_triple, "link.exe");
         #[cfg(windows)]
@@ -2683,23 +2490,19 @@ mod tests {
             ..Default::default()
         };
 
-        // 1. Explicit wins over env and sibling.
         assert_eq!(
             resolve_runtime_lib_in(&env, Some(&explicit), Some(env_lib.as_os_str()), host).unwrap(),
             explicit
         );
-        // 2. Env wins over sibling.
         assert_eq!(
             resolve_runtime_lib_in(&env, None, Some(env_lib.as_os_str()), host).unwrap(),
             env_lib
         );
-        // 3. Sibling used when target matches host.
         assert_eq!(
             resolve_runtime_lib_in(&env, None, None, host).unwrap(),
             sibling
         );
 
-        // 4. Sibling is NOT used for cross-target builds.
         let err = resolve_runtime_lib_in(&env, None, None, "x86_64-unknown-linux-gnu").unwrap_err();
         let msg = format!("{err}");
         assert!(
@@ -2708,7 +2511,6 @@ mod tests {
         );
         assert!(msg.contains("--runtime-lib"), "{msg}");
 
-        // 5. Missing explicit path fails cleanly.
         let missing = tmp.path().join("does-not-exist.a");
         let err = resolve_runtime_lib_in(&env, Some(&missing), None, host).unwrap_err();
         assert!(format!("{err}").contains("--runtime-lib"));
@@ -2716,24 +2518,20 @@ mod tests {
 
     #[test]
     fn cross_link_without_override_is_rejected() {
-        // Pure `baml-lld` cross-links Linux musl/gnu targets from any host without BAML_CC.
         validate_linker_target("x86_64-unknown-linux-gnu", "aarch64-apple-darwin", false).unwrap();
         validate_linker_target("x86_64-unknown-linux-musl", "aarch64-apple-darwin", false).unwrap();
         validate_linker_target("aarch64-unknown-linux-musl", "aarch64-apple-darwin", false)
             .unwrap();
 
-        // macOS `cc -arch` cross-links Darwin arches on macOS hosts without BAML_CC.
         validate_linker_target("x86_64-apple-darwin", "aarch64-apple-darwin", false).unwrap();
         validate_linker_target("aarch64-apple-darwin", "x86_64-apple-darwin", false).unwrap();
 
-        // Darwin target from Linux host without override is still rejected.
         let err = validate_linker_target("aarch64-apple-darwin", "x86_64-unknown-linux-gnu", false)
             .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("cross-link"), "{msg}");
         assert!(msg.contains("BAML_CC"), "{msg}");
 
-        // MSVC cross-link error only mentions BAML_CC (not CC).
         let msvc_err =
             validate_linker_target("x86_64-pc-windows-msvc", "aarch64-apple-darwin", false)
                 .unwrap_err();
@@ -2741,10 +2539,8 @@ mod tests {
         assert!(msvc_msg.contains("BAML_CC"), "{msvc_msg}");
         assert!(!msvc_msg.contains("or `CC`"), "{msvc_msg}");
 
-        // With override, cross-target is permitted.
         validate_linker_target("x86_64-pc-windows-msvc", "aarch64-apple-darwin", true).unwrap();
 
-        // Host target without override is permitted.
         validate_linker_target("aarch64-apple-darwin", "aarch64-apple-darwin", false).unwrap();
     }
 
@@ -2753,17 +2549,14 @@ mod tests {
         let cc = Some(OsString::from("cl.exe"));
         let baml_cc = Some(OsString::from("lld-link"));
 
-        // MSVC ignores CC when BAML_CC is unset.
         assert_eq!(
             resolve_linker_override_from("x86_64-pc-windows-msvc", None, cc.clone()),
             None
         );
-        // MSVC honors BAML_CC.
         assert_eq!(
             resolve_linker_override_from("x86_64-pc-windows-msvc", baml_cc.clone(), cc.clone()),
             baml_cc
         );
-        // Unix targets fall back to CC when BAML_CC is unset.
         assert_eq!(
             resolve_linker_override_from("aarch64-apple-darwin", None, cc.clone()),
             cc
@@ -2798,12 +2591,10 @@ mod tests {
 
     #[test]
     fn parse_linker_command_splits_wrappers_and_preserves_existing_spaced_paths() {
-        // Wrapper with extra args.
         let (prog, args) = parse_linker_command(OsStr::new("ccache cc"));
         assert_eq!(prog, OsString::from("ccache"));
         assert_eq!(args, vec![OsString::from("cc")]);
 
-        // Cross-compiler with flags.
         let (prog, args) = parse_linker_command(OsStr::new("zig cc -target x86_64-linux-gnu"));
         assert_eq!(prog, OsString::from("zig"));
         assert_eq!(
@@ -2815,7 +2606,6 @@ mod tests {
             ]
         );
 
-        // Existing path with spaces must NOT be split.
         let tmp = tempfile::tempdir().unwrap();
         let spaced = tmp.path().join("my linker dir").join("fake-cc");
         fs::create_dir_all(spaced.parent().unwrap()).unwrap();
@@ -2871,7 +2661,6 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"new-binary");
         assert!(!staging.path().join("output.backup").exists());
 
-        // Rollback when `staged` is missing preserves existing `target`.
         let missing_staged = staging.path().join("does-not-exist");
         assert!(replace_file_with_backup(&missing_staged, &target, staging.path()).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"new-binary");
@@ -2927,13 +2716,11 @@ mod tests {
             ..Default::default()
         };
 
-        // Falls back to `$BAML_HOME/toolchains/<VER>/lib/<target>/`.
         assert_eq!(
             resolve_runtime_lib_in(&env, None, None, target).unwrap(),
             home_lib_dir.join("libbex2_runtime.a")
         );
 
-        // `<exe_dir>/../lib/<target>/` takes precedence over `$BAML_HOME`.
         fs::create_dir_all(&rel_lib_dir).unwrap();
         fs::write(rel_lib_dir.join("libbex2_runtime.a"), b"rel").unwrap();
         assert_eq!(
@@ -2957,13 +2744,11 @@ mod tests {
             ..Default::default()
         };
 
-        // `$BAML_HOME/toolchains/dev/lib/<TRIPLE>/` works as a fallback.
         assert_eq!(
             resolve_runtime_lib_in(&env, None, None, target).unwrap(),
             dev_lib_dir.join("libbex2_runtime.a")
         );
 
-        // Explicit `BAML_TOOLCHAIN_DIR` takes precedence over `$BAML_HOME` and `<exe_dir>/../lib`.
         let tc_dir = tmp.path().join("custom_tc");
         let tc_lib = tc_dir.join("lib").join(target);
         fs::create_dir_all(&tc_lib).unwrap();
@@ -3007,17 +2792,13 @@ mod tests {
             ..Default::default()
         };
 
-        // 1. BAML_LLD wins over everything.
         assert_eq!(
             resolve_baml_lld_in(&env, Some(env_lld.as_os_str())).unwrap(),
             env_lld
         );
-        // 2. BAML_TOOLCHAIN_DIR/bin/baml-lld wins over exe_dir and rustup.
         assert_eq!(resolve_baml_lld_in(&env, None).unwrap(), tc_lld);
-        // 3. <exe_dir>/baml-lld wins over rustup.
         env.toolchain_dir = None;
         assert_eq!(resolve_baml_lld_in(&env, None).unwrap(), exe_lld);
-        // 4. Rustup rust-lld fallback.
         env.exe_dir = None;
         assert_eq!(resolve_baml_lld_in(&env, None).unwrap(), rust_lld);
     }
@@ -3094,13 +2875,11 @@ mod tests {
         assert!(strs.contains(&"--gc-sections".to_string()));
         assert!(strs.contains(&"--strip-debug".to_string()));
         assert!(strs.windows(2).any(|w| w == ["-z", "noexecstack"]));
-        // Built-in musl libs stripped; custom `-lz` preserved inside group.
         assert!(!strs.contains(&"-lc".to_string()));
         assert!(!strs.contains(&"-lunwind".to_string()));
         assert!(!strs.contains(&"-lm".to_string()));
         assert!(strs.contains(&"-lz".to_string()));
 
-        // Verify CRT bookend ordering: crt1 -> crti -> crtbeginT -> module.o -> --start-group -> libc.a -> libunwind.a -> --end-group -> crtend -> crtn
         let pos = |needle: &str| {
             strs.iter()
                 .position(|s| s.ends_with(needle))
@@ -3117,7 +2896,6 @@ mod tests {
         assert!(pos("--end-group") < pos("crtend.o"));
         assert!(pos("crtend.o") < pos("crtn.o"));
 
-        // Verify aarch64 emulation flag and dev mode omitting `--strip-debug`.
         let aarch64_strs = lld_args_strings(
             lld,
             "aarch64-unknown-linux-musl",
@@ -3134,8 +2912,6 @@ mod tests {
 
     #[test]
     fn build_lld_linux_gnu_shared_args_filters_to_sysroot_libs() {
-        // Simulate modern glibc >= 2.34 stub sysroot: libc.so, libm.so, versioned libgcc_s.so.1;
-        // no separate libpthread.so / libdl.so / librt.so / libutil.so.
         let (_tmp, sysroot) = make_sysroot(&["libc.so", "libm.so", "libgcc_s.so.1"]);
         let lld = Path::new("/opt/bin/rust-lld");
         let extras = ExtraLinkInputs {
@@ -3175,12 +2951,10 @@ mod tests {
         assert!(strs.contains(&"-lm".to_string()));
         assert!(strs.contains(&"-l:libgcc_s.so.1".to_string()));
         assert!(strs.contains(&"-lcustom".to_string()));
-        // Absent split glibc libs are omitted cleanly.
         for absent in ["-lpthread", "-lutil", "-ldl", "-lrt"] {
             assert!(!strs.contains(&absent.to_string()), "unexpected {absent}");
         }
 
-        // Verify musl shared args also emit hardening `-z` flags and respect `release_mode`.
         let musl_strs = lld_args_strings(
             lld,
             "x86_64-unknown-linux-musl",
@@ -3206,7 +2980,6 @@ mod tests {
         let lld = Path::new("/opt/bin/baml-lld");
         let empty = ExtraLinkInputs::default();
 
-        // Missing Scrt1.o / crt1.o yields a clear error.
         let err = lld_args_strings(
             lld,
             "x86_64-unknown-linux-gnu",
@@ -3219,7 +2992,6 @@ mod tests {
         .unwrap_err();
         assert!(format!("{err}").contains("Scrt1.o"), "{err}");
 
-        // With Scrt1.o, emits `-pie`, `--strip-debug` in release mode, and `--dynamic-linker`.
         for crt in ["Scrt1.o", "crti.o", "crtn.o"] {
             fs::write(sysroot.join(crt), b"crt").unwrap();
         }
@@ -3342,7 +3114,6 @@ mod tests {
         let target = "aarch64-unknown-linux-gnu";
         let dest = tmp.path().join("lib").join(target);
 
-        // Pre-existing empty/partial directory (missing libbex2_runtime.a) is replaced cleanly.
         fs::create_dir_all(&dest).unwrap();
         fs::write(dest.join("stale.tmp"), b"stale").unwrap();
         let installed = install_target_lib_files(
@@ -3361,7 +3132,6 @@ mod tests {
         );
         assert!(!dest.join("stale.tmp").exists());
 
-        // An already-complete installation is left untouched (concurrent-install safety).
         install_target_lib_files(
             tmp.path(),
             target,

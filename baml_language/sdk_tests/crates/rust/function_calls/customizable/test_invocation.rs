@@ -1,4 +1,3 @@
-//! BEP-81 conformance through the public generated SDK.
 use baml_sdk::baml::spawn::CancelToken;
 use baml_sdk::baml_bridge::OptionalArg::Unset;
 use baml_sdk::host_callable_tests as baml;
@@ -359,7 +358,6 @@ mod invocation_inheritance {
         .unwrap();
     }
     #[tokio::test(flavor = "multi_thread")]
-    // SDK_PARITY_LINT(skip): Rust task scopes and lazy future cancellation are specific to Rust
     async fn test_ambient_context_survives_await_rust_only() {
         let options = trace::context(Unset, Some("async".to_owned()))
             .await
@@ -423,7 +421,6 @@ mod invocation_inheritance {
         assert!(invocation::current().unwrap().is_none());
     }
     #[tokio::test]
-    // SDK_PARITY_LINT(skip): Rust task scopes and lazy future cancellation are specific to Rust
     async fn test_unpolled_future_starts_nothing_rust_only() {
         let call = baml::call_int_callback_with_options(
             |_| -> i64 { panic!("unpolled future must not start") },
@@ -488,8 +485,6 @@ mod invocation_dynamic {
             .is_err()
         );
     }
-    /// A BAML function returned to the host goes back as an argument: the
-    /// engine typed its handle, which implies the function's type.
     #[test]
     fn test_returned_function_is_accepted_as_an_argument() {
         let add = invoke_sync(
@@ -538,7 +533,6 @@ mod invocation_dynamic {
         );
     }
     #[tokio::test(flavor = "multi_thread")]
-    // SDK_PARITY_LINT(skip): Rust task scopes and lazy future cancellation are specific to Rust
     async fn test_dropping_started_future_cancels_rust_only() {
         let (started, ready) = tokio::sync::oneshot::channel();
         let (release, cleanup) = tokio::sync::oneshot::channel();

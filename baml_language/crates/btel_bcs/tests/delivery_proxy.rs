@@ -1,5 +1,3 @@
-//! Delivery uses the proxy the environment names, like BAML's other HTTP
-//! clients. A file of its own: the test sets process-wide proxy variables.
 #![allow(unsafe_code)]
 
 use std::{
@@ -12,8 +10,6 @@ use std::{
 
 use btel_bcs::delivery::{BcsDelivery, DeliveryConfig, DeliveryError, InitialAuthorization};
 
-/// A forward proxy that answers every request itself with 204 and records
-/// each request line.
 fn proxy() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
@@ -69,8 +65,6 @@ fn finish_first_connection(endpoint: &str) -> (Result<(), DeliveryError>, Initia
 #[test]
 fn delivery_uses_the_environment_proxy_unless_no_proxy_names_the_host() {
     let (proxy, seen) = proxy();
-    // No other test runs in this process, and the proxy thread never reads
-    // the environment.
     unsafe {
         for name in [
             "HTTPS_PROXY",
@@ -86,7 +80,6 @@ fn delivery_uses_the_environment_proxy_unless_no_proxy_names_the_host() {
         std::env::set_var("HTTP_PROXY", &proxy);
         std::env::set_var("NO_PROXY", "127.0.0.1");
     }
-    // Nothing listens on port 9: only the proxy can answer.
     let (result, authorization) = finish_first_connection("http://localhost:9");
     assert_eq!(result, Ok(()));
     assert_eq!(authorization, InitialAuthorization::Authorized);
@@ -97,7 +90,6 @@ fn delivery_uses_the_environment_proxy_unless_no_proxy_names_the_host() {
             && lines[0].ends_with("/heartbeat HTTP/1.1"),
         "{lines:?}"
     );
-    // NO_PROXY names this host: delivery connects directly, and is refused.
     let (result, authorization) = finish_first_connection("http://127.0.0.1:9");
     assert!(
         matches!(result, Err(DeliveryError::InitialConnection(_))),

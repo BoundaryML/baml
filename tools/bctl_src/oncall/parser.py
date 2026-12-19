@@ -1,4 +1,3 @@
-"""Parse and emit the oncall schedule file (hybrid YAML-in-comments + DSL body)."""
 
 from __future__ import annotations
 

@@ -1,26 +1,3 @@
-// End-to-end tests for `baml pack`.
-//
-// Scope: the pack → embed → run pipeline, and only that. Everything the
-// packaged binary does once it's running (auto-CLI parsing, output
-// formatting, JSON coercion, target resolution with scripts, ...)
-// shares code with `baml run` and is covered by unit tests in
-// `run_command::tests` and `pack_command::tests`. Re-running those
-// assertions through a subprocess would just slow the suite down.
-//
-// What stays e2e:
-//   - The envelope actually round-trips (pack writes, host reads).
-//   - The host actually dispatches and produces stdout.
-//   - The target-identifier / `.baml` hermetic / `--function` paths
-//     each reach a working binary.
-//   - The baked-in `output-format` is honored, not ignored.
-//   - `log.*` reaches stdio only when `BAML_LOG` asks, and then on stderr.
-//   - `baml.sys.exit(n)` crosses the process boundary and becomes the
-//     shell exit code.
-//
-// See `tests/common/mod.rs` for the HACK note on how binaries get
-// discovered (TL;DR: we shell out to `cargo build` until artifact deps
-// stabilize).
-
 mod common;
 
 use std::{
@@ -31,12 +8,6 @@ use std::{
 use common::BuiltPaths;
 use sys_native::SysOpsExt as _;
 
-// ============================================================================
-// Helpers
-// ============================================================================
-
-/// Variables a packed program reads that the tests set on purpose and nowhere
-/// else. CI sets `BAML_LOG` for other jobs.
 const CONTROLLED_VARS: [&str; 5] = [
     "BAML_GC_GROWTH",
     "BAML_GC_MIN_GROWTH",
@@ -45,9 +16,6 @@ const CONTROLLED_VARS: [&str; 5] = [
     "ACME_LOG",
 ];
 
-/// A command that does not inherit the developer's or CI's values for
-/// [`CONTROLLED_VARS`], so neither `baml pack` nor a packed program sees a
-/// value a test did not set.
 fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     for name in CONTROLLED_VARS {
@@ -65,10 +33,7 @@ fn pack(built: &BuiltPaths, dir: &Path, pack_args: &[&str]) -> PathBuf {
         .arg(dir)
         .arg("-o")
         .arg(&out_bin);
-    // Isolate BAML_HOME under target/tmp; see `common::shared_baml_home`.
     cmd.env("BAML_HOME", common::shared_baml_home());
-    // Ignore inherited agent env (CLAUDECODE/AI_AGENT/…): it would make the
-    // agent-skill check apply.
     cmd.env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1");
     for arg in pack_args {
         cmd.arg(arg);
@@ -104,13 +69,6 @@ fn pack_project(
     (tmp, bin)
 }
 
-// ============================================================================
-// Tests
-// ============================================================================
-
-/// The application has one version regardless of transport. Exercise source
-/// execution (including a warm cache), a real packed host, and generated SDK
-/// bytecode through the runtime that bridges use, all before package `$init`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn package_version_reaches_source_pack_and_bridge_before_initialization() {
     let built = common::ensure_built();
@@ -311,7 +269,6 @@ BAML_TELEMETRY = "ACME_TELEMETRY"
     assert_eq!(String::from_utf8_lossy(&output.stdout), "7\n");
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
 
-    // A value that is not a level never stops the program, and records nothing.
     for level in ["false", "invalid"] {
         let output = command(&bin)
             .env("ACME_TELEMETRY", level)
@@ -383,10 +340,6 @@ initial_telemetry_warning_message = "Telemetry unavailable; continuing."
     }
 }
 
-/// Pack root `main`, run it, observe its return value on stdout.
-/// Validates the whole pipeline: envelope roundtrip, host dispatch,
-/// output formatting, auto-CLI parameter binding — all together.
-/// If this breaks, every other e2e test will too.
 #[test]
 fn pack_e2e_root_main() {
     let built = common::ensure_built();
@@ -405,10 +358,6 @@ fn pack_e2e_root_main() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("hi, Ada"));
 }
 
-/// The packed envelope carries the root's enriched `PackageInterface`, and the
-/// standalone host carries the transient runtime compiler. No source files are
-/// available after packing: this is the end-to-end exit criterion for lexical
-/// `Package.current()` plus alias-mounted `Package.compile`.
 #[test]
 fn pack_e2e_current_package_compiles_and_runs_skill() {
     let built = common::ensure_built();
@@ -461,8 +410,6 @@ function Run(state: app.AgentState) -> PlanThenAct {
     );
 }
 
-/// `baml pack` keeps packaging progress, but should not emit the compile
-/// file-count status pair reserved for `check` and `generate`.
 #[test]
 fn pack_e2e_omits_compile_file_status() {
     let built = common::ensure_built();
@@ -475,8 +422,6 @@ fn pack_e2e_omits_compile_file_status() {
 
     let output = command(&built.baml_cli)
         .env("BAML_CLI_ALLOW_DIRECT", "1")
-        // Ignore inherited agent env (CLAUDECODE/AI_AGENT/…): it would flip
-        // `--output-preset auto` to `agent` and hide progress lines.
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("BAML_HOME", common::shared_baml_home())
         .arg("build")
@@ -499,10 +444,6 @@ fn pack_e2e_omits_compile_file_status() {
     common::assert_no_compile_file_status(&String::from_utf8_lossy(&output.stderr));
 }
 
-/// `--function` produces a subcommand-mode binary even with a single
-/// target. The function name becomes `argv[1]` and parameter flags
-/// follow it — a different dispatch path than the positional `pack
-/// <target>` form, which produces a no-subcommand binary.
 #[test]
 fn pack_e2e_function_target() {
     let built = common::ensure_built();
@@ -521,8 +462,6 @@ fn pack_e2e_function_target() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("hello World"));
 }
 
-/// `--file <path>` takes the hermetic-load path — a different
-/// project-loading code path from the project-based pack above.
 #[test]
 fn pack_e2e_hermetic_baml_file() {
     let built = common::ensure_built();
@@ -552,8 +491,6 @@ fn pack_e2e_hermetic_baml_file() {
     assert!(String::from_utf8_lossy(&run_out.stdout).contains("hermetic"));
 }
 
-/// A packed binary picks its output format at run time, like `baml run`:
-/// text by default, `--output-format json` among a typed target's flags.
 #[test]
 fn pack_e2e_output_format_is_a_runtime_flag() {
     let built = common::ensure_built();
@@ -578,9 +515,6 @@ fn pack_e2e_output_format_is_a_runtime_flag() {
     assert_eq!(parsed, serde_json::json!({"x": 42}));
 }
 
-/// A packed program's stdio is its own: its `log.*` events stay off it unless
-/// `BAML_LOG` sets a level, and then they go to stderr, leaving stdout to the
-/// program.
 #[test]
 fn pack_e2e_logs_stay_off_stdio_unless_baml_log_sets_a_level() {
     let built = common::ensure_built();
@@ -635,8 +569,6 @@ fn pack_e2e_logs_stay_off_stdio_unless_baml_log_sets_a_level() {
     );
 }
 
-/// A publisher renames the log variable as it does the GC ones: the program
-/// reads only the name it carries.
 #[test]
 fn pack_e2e_publisher_renames_the_log_variable() {
     let built = common::ensure_built();
@@ -653,15 +585,12 @@ fn pack_e2e_publisher_renames_the_log_variable() {
     let bin = pack(built, tmp.path(), &["main"]);
     let run_with = |vars: &[(&str, &str)]| {
         let mut cmd = command(&bin);
-        // The assertions read stderr whole, so no saved Boundary login on the
-        // machine may add a telemetry warning to it.
         cmd.env("BAML_TELEMETRY", "off");
         cmd.envs(vars.iter().copied());
         cmd.output().expect("spawn packed binary")
     };
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
 
-    // The standard name, even an invalid value, is someone else's variable.
     for value in ["info", "loud"] {
         let ignored = run_with(&[("BAML_LOG", value)]);
         assert!(ignored.status.success(), "{value}: {ignored:?}");
@@ -685,10 +614,6 @@ fn pack_e2e_publisher_renames_the_log_variable() {
     );
 }
 
-/// `baml.sys.exit(n)` must cross the subprocess boundary unchanged.
-/// Exercises: `baml.panics.Exit` unwind → engine detects the class →
-/// `EngineError::Exit` → `DispatchResult::Exit` → `clamp_exit_code`
-/// → `std::process::exit(n)` → shell observes `n`.
 #[test]
 fn pack_e2e_sys_exit_propagates_to_shell() {
     let built = common::ensure_built();
@@ -701,15 +626,10 @@ fn pack_e2e_sys_exit_propagates_to_shell() {
     assert_eq!(out.status.code(), Some(42));
 }
 
-/// Pack a **manifest-less** `baml_src/`-only project (no `baml.toml`) and
-/// run the resulting binary. Proves the whole pack pipeline works without a
-/// manifest; `-o` overrides the artifact path, so the dir-name fallback in
-/// `resolve_project_name` is covered separately by the unit tests.
 #[test]
 fn pack_e2e_manifest_less_baml_src() {
     let built = common::ensure_built();
     let tmp = tempfile::tempdir().unwrap();
-    // No baml.toml — sources live under baml_src/.
     let src = tmp.path().join("baml_src");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(
@@ -750,8 +670,6 @@ fn run_with_context(binary: &Path, args: &[&str], context: Option<&str>, stdin: 
     child.wait_with_output().unwrap()
 }
 
-/// `BAML_CONTEXT` is the packed-binary equivalent of `baml run --context`:
-/// same sources, same shape, same stdin rules, in both dispatch modes.
 #[test]
 fn pack_e2e_baml_context_env() {
     const CONTEXT: &str = r#"{"distinct_id":"pipe-user","metadata":{"phase":"launch"}}"#;
@@ -795,7 +713,6 @@ fn pack_e2e_baml_context_env() {
             r#""json""#,
         );
 
-        // Help never reads the context, so an empty stdin is fine.
         let out = run_with_context(bin, &args(&["--help"]), Some("-"), "");
         assert!(
             out.status.success(),
@@ -812,7 +729,6 @@ fn pack_e2e_baml_context_env() {
             String::from_utf8_lossy(&out.stderr)
         );
 
-        // Set but empty is a source, as with clap `env` flags on `baml run`.
         for context in ["[]", ""] {
             let out = run_with_context(bin, &args(&["--value", "x"]), Some(context), "");
             assert!(!out.status.success(), "{context:?}");
@@ -820,15 +736,12 @@ fn pack_e2e_baml_context_env() {
             assert!(String::from_utf8_lossy(&out.stderr).contains("invalid BAML_CONTEXT"));
         }
 
-        // Without a context the fixture's assertions fail.
         let out = run_with_context(bin, &args(&["--value", "x"]), None, "");
         assert!(!out.status.success());
         assert!(!String::from_utf8_lossy(&out.stderr).contains("BAML_CONTEXT"));
     }
 }
 
-/// A packed host launches an ordinary child with inherited streams and forwards
-/// its exit status after normal runtime shutdown.
 #[test]
 #[cfg(unix)]
 fn pack_child_preserves_streams_environment_and_status() {
@@ -846,8 +759,6 @@ fn pack_child_preserves_streams_environment_and_status() {
     );
     let mut child = command(bin)
         .env("BAML_HANDOFF_REMOVE", "inherited")
-        // A saved Boundary login on the machine would add a warning to stderr;
-        // isolate BAML_HOME so local recordings stay inside the test tempdir.
         .env("BAML_HOME", tmp.path().join("baml-home"))
         .env("BOUNDARY_API_KEY", "local")
         .stdin(Stdio::piped())
@@ -878,7 +789,6 @@ fn pack_child_preserves_full_windows_exit_status() {
     assert_eq!(run(&bin, &[]).status.code(), Some(-23));
 }
 
-/// Runtime shutdown drops its reaper/handles without terminating an OS child.
 #[test]
 #[cfg(unix)]
 fn pack_child_survives_cleanup_and_runtime_shutdown() {
@@ -907,8 +817,6 @@ fn pack_child_survives_cleanup_and_runtime_shutdown() {
         !marker.exists(),
         "the host must exit while its child is still running"
     );
-    // The shell creates the file before `printf` writes to it, so wait for
-    // the text and not for the file.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     let written = || std::fs::read_to_string(&marker).unwrap_or_default();
     while written() != "completed" && std::time::Instant::now() < deadline {
@@ -917,10 +825,6 @@ fn pack_child_survives_cleanup_and_runtime_shutdown() {
     assert_eq!(written(), "completed");
 }
 
-/// `[pack.gc]` and its variable names reach a real packed binary: the program
-/// runs with the baked policy, reads only the variables the artifact carries
-/// (a renamed one replaces the standard name), and refuses a bad value at
-/// startup. `baml run` reads the standard variables and ignores `[pack.gc]`.
 #[test]
 fn pack_e2e_gc_settings_are_baked_and_overridable() {
     let built = common::ensure_built();
@@ -936,7 +840,6 @@ fn pack_e2e_gc_settings_are_baked_and_overridable() {
     let run_with =
         |bin: &Path, env: &[(&str, &str)]| command(bin).envs(env.iter().copied()).output().unwrap();
 
-    // A setting that cannot work fails the pack, naming the key.
     for bad in [
         "[build.gc]\ngrowth = 0.1",
         "[build.gc]\nmin_growth = \"32MB\"",
@@ -959,8 +862,6 @@ fn pack_e2e_gc_settings_are_baked_and_overridable() {
         assert!(stderr.contains(".gc"), "{bad}: {stderr}");
     }
 
-    // `baml pack` runs no target, so the packer's own GC variables, even bad
-    // ones, neither fail the pack nor reach the binary.
     manifest("");
     let packed = temp.path().join("packed_with_env");
     let output = command(&built.baml_cli)
@@ -1016,7 +917,6 @@ fn pack_e2e_gc_settings_are_baked_and_overridable() {
         assert_eq!(String::from_utf8_lossy(&output.stdout), "", "nothing ran");
     }
 
-    // Source runs use the standard names; `[pack.gc]` does not apply there.
     let baml_run = |env: &[(&str, &str)]| {
         command(&built.baml_cli)
             .args(["run", "main"])
@@ -1049,10 +949,6 @@ fn pack_e2e_gc_settings_are_baked_and_overridable() {
     );
 }
 
-/// The baked policy reaches the collector of a real packed binary, through
-/// the host's envelope-to-engine glue: counted as `baml.gc` telemetry spans,
-/// `[pack.gc]` and the same values from the environment collect equally often,
-/// and more often than the defaults.
 #[test]
 fn pack_e2e_gc_settings_reach_the_collector() {
     const SOURCE: &str = r#"
@@ -1088,8 +984,6 @@ function main() -> int {
         .unwrap();
         pack(built, &dir, &["main"])
     };
-    // One run in a fresh project, recording at `low`; its collections, less
-    // the one at shutdown.
     let mut runs = 0;
     let mut collections = |bin: &Path, env: &[(&str, &str)]| {
         runs += 1;
@@ -1161,10 +1055,6 @@ function main() -> int {
     );
 }
 
-// ============================================================================
-// ELF PT_LOAD page-alignment regression tests (BoundaryML/baml#5865)
-// ============================================================================
-
 const ELF_PT_LOAD: u32 = 1;
 const ELF_PT_NOTE: u32 = 4;
 const ELF_PT_PHDR: u32 = 6;
@@ -1172,14 +1062,6 @@ const ELF_EHDR_SIZE: usize = 64;
 const ELF_PHENT_SIZE: usize = 56;
 const ELF_SHENT_SIZE: usize = 64;
 
-/// Build a minimal little-endian 64-bit aarch64 ELF whose `PT_LOAD` segments
-/// are laid out 64 KiB apart, declare `p_align = load_align`, and whose RW
-/// segment has a `.bss` tail (`p_memsz > p_filesz`) ending mid-16 KiB-page.
-///
-/// - `pie = true` models `aarch64-unknown-linux-gnu` (`ET_DYN`, bias 0,
-///   `PT_PHDR`, minimal section table with `.shstrtab`).
-/// - `pie = false` models `aarch64-unknown-linux-musl` (`ET_EXEC`, bias
-///   `0x40_0000`, no `PT_PHDR`, stripped).
 fn synthetic_aarch64_elf(pie: bool, load_align: u64) -> Vec<u8> {
     const ALIGN_64K: u64 = 0x1_0000;
 
@@ -1188,8 +1070,6 @@ fn synthetic_aarch64_elf(pie: bool, load_align: u64) -> Vec<u8> {
     let rw_offset: u64 = 0x1800;
     let rw_vaddr: u64 = base_vaddr + ALIGN_64K + rw_offset;
     let rw_filesz: u64 = 0x400;
-    // `.bss` ends mid-16 KiB-page (`base + 0x155d8` / `0x4183a0`), matching
-    // baml-wrapper-0.4.0 so 4 KiB alignment collides at 16 KiB and 64 KiB.
     let rw_memsz: u64 = if pie { 0x3dd8 } else { 0x6ba0 };
 
     let mut buf = vec![0u8; usize::try_from(rw_offset + rw_filesz).unwrap()];
@@ -1217,7 +1097,7 @@ fn synthetic_aarch64_elf(pie: bool, load_align: u64) -> Vec<u8> {
         write_phdr(
             &mut buf[ph_cursor..ph_cursor + ELF_PHENT_SIZE],
             ELF_PT_PHDR,
-            4, // PF_R
+            4,
             ELF_EHDR_SIZE as u64,
             base_vaddr + (ELF_EHDR_SIZE as u64),
             phdr_bytes,
@@ -1229,7 +1109,7 @@ fn synthetic_aarch64_elf(pie: bool, load_align: u64) -> Vec<u8> {
     write_phdr(
         &mut buf[ph_cursor..ph_cursor + ELF_PHENT_SIZE],
         ELF_PT_LOAD,
-        5, // PF_R | PF_X
+        5,
         0,
         base_vaddr,
         rw_offset,
@@ -1240,7 +1120,7 @@ fn synthetic_aarch64_elf(pie: bool, load_align: u64) -> Vec<u8> {
     write_phdr(
         &mut buf[ph_cursor..ph_cursor + ELF_PHENT_SIZE],
         ELF_PT_LOAD,
-        6, // PF_R | PF_W
+        6,
         rw_offset,
         rw_vaddr,
         rw_filesz,
@@ -1256,10 +1136,10 @@ fn synthetic_aarch64_elf(pie: bool, load_align: u64) -> Vec<u8> {
             buf.push(0);
         }
         let shoff = buf.len() as u64;
-        buf.extend_from_slice(&[0u8; ELF_SHENT_SIZE]); // SHT_NULL
+        buf.extend_from_slice(&[0u8; ELF_SHENT_SIZE]);
         let mut sh = [0u8; ELF_SHENT_SIZE];
-        sh[0..4].copy_from_slice(&1u32.to_le_bytes()); // ".shstrtab"
-        sh[4..8].copy_from_slice(&3u32.to_le_bytes()); // SHT_STRTAB
+        sh[0..4].copy_from_slice(&1u32.to_le_bytes());
+        sh[4..8].copy_from_slice(&3u32.to_le_bytes());
         sh[24..32].copy_from_slice(&shstr_off.to_le_bytes());
         sh[32..40].copy_from_slice(&(shstrtab.len() as u64).to_le_bytes());
         sh[48..56].copy_from_slice(&1u64.to_le_bytes());
@@ -1270,11 +1150,11 @@ fn synthetic_aarch64_elf(pie: bool, load_align: u64) -> Vec<u8> {
     };
 
     buf[0..4].copy_from_slice(b"\x7fELF");
-    buf[4] = 2; // ELFCLASS64
-    buf[5] = 1; // ELFDATA2LSB
-    buf[6] = 1; // EV_CURRENT
+    buf[4] = 2;
+    buf[5] = 1;
+    buf[6] = 1;
     buf[16..18].copy_from_slice(&(if pie { 3u16 } else { 2u16 }).to_le_bytes());
-    buf[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+    buf[18..20].copy_from_slice(&183u16.to_le_bytes());
     buf[20..24].copy_from_slice(&1u32.to_le_bytes());
     buf[24..32].copy_from_slice(&(base_vaddr + 0x1000).to_le_bytes());
     buf[32..40].copy_from_slice(&(ELF_EHDR_SIZE as u64).to_le_bytes());
@@ -1288,7 +1168,6 @@ fn synthetic_aarch64_elf(pie: bool, load_align: u64) -> Vec<u8> {
     buf
 }
 
-/// One ELF64 program header; field names mirror `Elf64_Phdr`.
 #[derive(Debug, Clone, Copy)]
 #[allow(clippy::struct_field_names)]
 struct ElfPhdr {
@@ -1300,10 +1179,6 @@ struct ElfPhdr {
     p_align: u64,
 }
 
-/// Statically verify a packed ELF64 binary's `PT_LOAD` layout and relocated
-/// program/section metadata at the file's largest `PT_LOAD` `p_align`.
-/// `expect_metadata` requires the `PT_PHDR` entry and section table of a host
-/// that has them to survive packing; without it they are checked if present.
 fn assert_packed_elf_layout(
     bytes: &[u8],
     expected_min_align: u64,
@@ -1521,11 +1396,6 @@ fn assert_packed_elf_layout(
     }
 }
 
-/// Regression test for BoundaryML/baml#5865: `baml pack` for aarch64 Linux must
-/// align its appended `PT_LOAD` segment to the host's maximum `PT_LOAD`
-/// alignment, and to at least 64 KiB on aarch64 whatever the host declares,
-/// rather than 4 KiB, so the read-only note segment never shares a 16 KiB or
-/// 64 KiB page with the RW segment's `.bss`.
 #[test]
 fn pack_e2e_elf_pt_load_segments_do_not_overlap_at_max_page_size() {
     let built = common::ensure_built();
@@ -1545,7 +1415,6 @@ fn pack_e2e_elf_pt_load_segments_do_not_overlap_at_max_page_size() {
             false,
             0x1_0000,
         ),
-        // A host that declares only 4 KiB alignment still gets a 64 KiB one.
         (
             "aarch64-gnu-pie-4k-align",
             "aarch64-unknown-linux-gnu",
@@ -1578,7 +1447,6 @@ fn pack_e2e_elf_pt_load_segments_do_not_overlap_at_max_page_size() {
         );
 
         let packed_bytes = std::fs::read(&out_path).unwrap();
-        // Only the PIE fixture carries `PT_PHDR` and a section table.
         assert_packed_elf_layout(&packed_bytes, 0x1_0000, pie, label);
     }
 

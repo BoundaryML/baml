@@ -1,15 +1,3 @@
-//! Salsa-free local thread-locality (escape) analysis for loop-invariant
-//! hoisting ([`super::loops::hoist_invariants`]).
-//!
-//! Mirrors `baml_compiler2_mir::escape::analyze_local` verbatim: Steensgaard
-//! unification over abstract object nodes within a single function body, where
-//! every call to a source function is opaque (leaking its arguments and
-//! returning a shared node), while modeled VM builtins ([`builtin_escape_effect`]) and
-//! `baml.ops.equals_equals` against an immutable value keep their exact
-//! effects. Every parameter, captured local, handler landing slot, cell,
-//! closure, global, spawn, await, throw, log, or finalizable class instance's
-//! contents is conservatively marked shared.
-
 use baml_base::LangPackage;
 use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, LocalTypeDef, TypeDefId,
@@ -23,17 +11,12 @@ use baml_type::Literal;
 
 use crate::types::{LinkedMirProgram, PackageIdx, PackageKind};
 
-/// Read-only program-level metadata extracted once before parallel per-function
-/// optimization so [`analyze_local`] runs with zero Salsa queries and zero
-/// borrows of `program.funcs`.
 pub(crate) struct EscapeLocalEnv<'a> {
     type_defs: &'a [(PackageIdx, LocalTypeDef)],
     equals_driver: Option<FuncId>,
     builtin_effects: &'a [Option<&'static BuiltinEscapeEffect>],
 }
 
-/// Precomputed owned portion of [`EscapeLocalEnv`] that can be extracted before
-/// split-borrowing `program.type_defs` and `program.funcs`.
 pub(crate) struct EscapeProgramMeta {
     equals_driver: Option<FuncId>,
     builtin_effects: Vec<Option<&'static BuiltinEscapeEffect>>,
@@ -93,7 +76,6 @@ impl EscapeProgramMeta {
     }
 }
 
-/// Local thread-locality facts for one function body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LocalEscapeFacts {
     local_node: Vec<usize>,
@@ -102,7 +84,6 @@ pub(crate) struct LocalEscapeFacts {
 }
 
 impl LocalEscapeFacts {
-    /// Whether the object `place` evaluates to is provably thread-local.
     pub(crate) fn object_is_thread_local(&self, place: &Place) -> bool {
         self.object_node(place)
             .is_some_and(|node| !self.shared[node])
@@ -119,8 +100,6 @@ impl LocalEscapeFacts {
     }
 }
 
-/// Classify every object `body` names using local dataflow only (matching
-/// `baml_compiler2_mir::escape::analyze_local`).
 pub(crate) fn analyze_local(
     env: &EscapeLocalEnv<'_>,
     body: &MirFunctionBody,
@@ -183,7 +162,6 @@ fn walk_terminator(
             let values = args.get(*ntypeargs..).unwrap_or_default();
             let fid = static_callee_id(callee);
             if positional && compares_against_immutable(env, types, fid, values) {
-                // Reads both operands; the result is a bool.
             } else if let Some(effect) = fid
                 .and_then(|f| env.builtin_effects.get(f.as_usize()).copied().flatten())
                 .filter(|effect| positional && matches_builtin(types, effect, values))
@@ -735,7 +713,6 @@ impl<'a> Graph<'a> {
     }
 }
 
-/// Builtins only this analysis models, beyond the shared table.
 const EXTRA_EFFECTS: &[(&str, BuiltinEscapeEffect)] = &[
     (
         "baml.Map.keys",

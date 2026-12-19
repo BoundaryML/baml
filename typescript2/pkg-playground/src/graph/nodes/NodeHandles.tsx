@@ -1,13 +1,5 @@
 import { Handle, Position } from '@xyflow/react';
 
-/**
- * 8 invisible handles (4 directions × source/target) so that layoutGraph
- * can pick the optimal exit/entry face per edge based on node positions.
- *
- * Handle IDs follow the pattern: `{direction}-{type}`.
- * Edges reference them via `sourceHandle` / `targetHandle`.
- */
-
 const S = { opacity: 0, width: 6, height: 6 } as const;
 
 export function NodeHandles() {

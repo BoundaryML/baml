@@ -1,5 +1,3 @@
-//! Which Rust type stands for each BAML type of a package.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use baml_bcu::{mangle_class_symbol, mangle_enum_symbol};
@@ -10,32 +8,22 @@ use baml_type::{
 
 use crate::ident::to_pascal_case;
 
-/// Which of the packages in a [`PackageInput`](super::PackageInput) it is. The
-/// caller chooses the numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PackageId(pub usize);
 
-/// The name of a type, with the package that declares it.
 pub type TypeName = QualifiedTypeName<PackageId>;
 pub type PackageInterface = baml_bcu::PackageInterface<TypeName>;
 pub(super) type ExportedType = baml_bcu::ExportedType<TypeName>;
 pub(super) type ExportedFunction = baml_bcu::ExportedFunction<TypeName>;
 type Ty = baml_type::Ty<TypeName>;
 
-/// A package whose types can appear in the generated Rust.
 pub struct VisiblePackage<'a> {
-    /// The name that the generated Rust has for it, such as `root` or the name
-    /// of a dependency. `None` for a dependency's own dependency, which BAML
-    /// cannot name either.
     pub module: Option<String>,
-    /// The package's part of a symbol name, from `baml_bcu::mangle_package_id`.
     pub symbol_id: String,
     pub interface: &'a PackageInterface,
-    /// Whether this is BAML's own package `baml`.
     pub is_baml: bool,
 }
 
-/// Where the generated crate has an item, such as `root::oauth::Provider`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct ItemPath {
     pub(super) modules: Vec<String>,
@@ -43,13 +31,11 @@ pub(super) struct ItemPath {
 }
 
 impl ItemPath {
-    /// As BAML writes it, such as `root.oauth.Provider`.
     pub(super) fn dotted(&self) -> String {
         format!("{}.{}", self.modules.join("."), self.name)
     }
 }
 
-/// A BAML type as Rust sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RustTy {
     Int,
@@ -61,16 +47,10 @@ pub(super) enum RustTy {
     Bytes,
     Never,
     Json,
-    /// Any type that Rust cannot describe. The value can be looked at with
-    /// `cast`, and is checked when it goes back to BAML.
     Any,
     Class(ItemPath),
-    /// A BAML enum, or the generated enum of a union without objects.
     Enum(ItemPath),
-    /// The generated enum of a union with objects.
     Union(ItemPath),
-    /// A `rust class`. Its struct can be named if it is the package's own and
-    /// `nameable`, and it is a `RustObject` otherwise.
     RustClass {
         path: ItemPath,
         nameable: bool,
@@ -86,7 +66,6 @@ pub(super) enum RustTy {
     },
 }
 
-/// An item of the generated crate.
 #[derive(Debug)]
 pub(super) enum Item {
     Class(ClassItem),
@@ -99,7 +78,6 @@ pub(super) struct ClassItem {
     pub(super) symbol: String,
     pub(super) is_generic: bool,
     pub(super) fields: Vec<(String, RustTy)>,
-    /// Whether a plain Rust struct can hold everything the class holds.
     pub(super) is_ownable: bool,
 }
 
@@ -109,7 +87,6 @@ pub(super) struct EnumItem {
     pub(super) variants: Vec<String>,
 }
 
-/// A union. No two of its variants match the same value.
 #[derive(Debug)]
 pub(super) struct UnionItem {
     pub(super) variants: Vec<(String, VariantTy)>,
@@ -133,13 +110,10 @@ pub(super) enum VariantTy {
     Value(RustTy),
 }
 
-/// Where a type is written, which names the enum of a union there.
 #[derive(Clone)]
 pub(super) struct Place {
     pub(super) modules: Vec<String>,
     pub(super) name: String,
-    /// Whether this is a parameter or a result, where the struct of a
-    /// `rust class` can be named.
     pub(super) in_signature: bool,
 }
 
@@ -152,24 +126,17 @@ impl Place {
     }
 }
 
-/// Finds the Rust type of each BAML type, and collects the items they need.
 pub(super) struct Types<'a> {
     own: PackageId,
     packages: &'a HashMap<PackageId, VisiblePackage<'a>>,
     pub(super) items: BTreeMap<ItemPath, Item>,
-    /// Classes that were mentioned and whose fields were not looked at yet.
     pending: Vec<(ItemPath, TypeName)>,
     recursive_aliases: HashMap<TypeName, bool>,
-    /// The symbol of each Rust class that was mentioned.
     rust_classes: BTreeMap<ItemPath, String>,
-    /// Every type that a function or callback throws.
     pub(super) thrown: Vec<RustTy>,
-    /// How many parts of the current type were looked at.
     parts: usize,
 }
 
-/// A type with more parts than this is `Any`. Aliases that share others can
-/// stand for a type of exponential size.
 const MAX_PARTS: usize = 1000;
 
 impl<'a> Types<'a> {
@@ -193,7 +160,6 @@ impl<'a> Types<'a> {
         self.packages[&self.own].interface
     }
 
-    /// The path of an item of the package itself.
     pub(super) fn own_path(&self, namespace: &[Name], name: &str) -> ItemPath {
         let module = self.packages[&self.own].module.as_deref();
         item_path(
@@ -220,17 +186,13 @@ impl<'a> Types<'a> {
         &self.rust_classes[path]
     }
 
-    /// Every Rust class that was mentioned.
     pub(super) fn rust_classes(&self) -> impl Iterator<Item = &ItemPath> {
         self.rust_classes.keys()
     }
 
-    /// Whether the generated crate has an item or a module with this path. Rust
-    /// does not allow both.
     pub(super) fn is_taken(&self, path: &ItemPath) -> bool {
         let mut module = path.modules.clone();
         module.push(path.name.clone());
-        // What is in the module is sorted right after this.
         let start = ItemPath {
             modules: module,
             name: String::new(),
@@ -247,7 +209,6 @@ impl<'a> Types<'a> {
         names.filter(|other| *other == name).count()
     }
 
-    /// Adds every class and enum that the package declares.
     pub(super) fn add_own_types(&mut self) {
         for (namespace, types) in &self.own_interface().types {
             for (name, ty) in types {
@@ -299,9 +260,6 @@ impl<'a> Types<'a> {
                 .is_some_and(|package| package.is_baml)
     }
 
-    // ── Aliases ──────────────────────────────────────────────────────────────
-
-    /// What an alias stands for. `None` if it contains itself.
     fn alias_body(&mut self, head: &TypeName, args: &[Ty]) -> Option<Ty> {
         if self.is_recursive(head) {
             return None;
@@ -316,7 +274,6 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// Whether an alias leads back to itself.
     fn is_recursive(&mut self, head: &TypeName) -> bool {
         if let Some(&known) = self.recursive_aliases.get(head) {
             return known;
@@ -338,8 +295,6 @@ impl<'a> Types<'a> {
         self.recursive_aliases.insert(head.clone(), is_recursive);
         is_recursive
     }
-
-    // ── Types ────────────────────────────────────────────────────────────────
 
     pub(super) fn lower(&mut self, ty: &Ty, place: &Place) -> RustTy {
         let is_whole = self.parts == 0;
@@ -381,7 +336,6 @@ impl<'a> Types<'a> {
             Ty::Union(_) | Ty::Literal(..) => self.union(ty, place),
             Ty::TypeAlias(head) if self.is_json(head) => RustTy::Json,
             Ty::TypeAlias(head) => match self.alias_body(head, &[]) {
-                // The enum of a union that has a name in BAML gets that name.
                 Some(body) => match self.path(head) {
                     Some(path) if is_union(&body) => {
                         let place = Place {
@@ -404,7 +358,6 @@ impl<'a> Types<'a> {
                 ret,
                 throws,
             } if params.len() <= MAX_TUPLE
-                // Rust has no way to pass an optional parameter, which needs its name.
                 && params.iter().all(|param| param.mode == FunctionParamMode::Required) =>
             {
                 let place = place.inner();
@@ -417,7 +370,6 @@ impl<'a> Types<'a> {
                     throws: Box::new(self.throws(throws, &place)),
                 }
             }
-            // One variant of an enum would need its own Rust type to be safe.
             Ty::EnumVariant(..)
             | Ty::Tuple(_)
             | Ty::Function { .. }
@@ -433,9 +385,7 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// What `throws` is in Rust. `place` names the enum of several errors.
     pub(super) fn throws(&mut self, throws: &Ty, place: &Place) -> RustTy {
-        // A callback without `throws` may have a hidden type parameter there.
         if matches!(throws, Ty::TypeVar(param) if is_synthetic_effect_param(param.name())) {
             return RustTy::Never;
         }
@@ -493,10 +443,7 @@ impl<'a> Types<'a> {
         RustTy::Enum(path)
     }
 
-    // ── Unions ───────────────────────────────────────────────────────────────
-
     fn union(&mut self, ty: &Ty, place: &Place) -> RustTy {
-        // `Level?` uses the enum of `Level`, and does not need another.
         if let Ty::Union(members) = ty
             && let [Ty::Null, alias @ Ty::TypeAlias(_)] | [alias @ Ty::TypeAlias(_), Ty::Null] =
                 &**members
@@ -513,7 +460,6 @@ impl<'a> Types<'a> {
             return RustTy::Any;
         }
         let nullable = members.contains(&Ty::Null);
-        // `"low" | string` is just a `string`.
         let has = |ty: &Ty| members.contains(ty);
         let covered = |member: &Ty| match member {
             Ty::Null => true,
@@ -535,11 +481,6 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// Lists the members of a union, through aliases. Returns `false` if one
-    /// contains itself.
-    ///
-    /// `seen` has what is listed already. Looking at it again would take
-    /// exponential time for aliases that share others.
     fn flatten(&mut self, ty: &Ty, seen: &mut HashSet<Ty>, out: &mut Vec<Ty>) -> bool {
         if !seen.insert(ty.clone()) {
             return true;
@@ -570,7 +511,6 @@ impl<'a> Types<'a> {
                 Ty::Literal(Literal::String(text), _) => VariantTy::Str(text.clone()),
                 Ty::Literal(Literal::Int(value), _) => VariantTy::Int(*value),
                 Ty::Literal(Literal::Bool(value), _) => VariantTy::Bool(*value),
-                // Rust could not stop you from returning another number.
                 Ty::Literal(..) => return RustTy::Any,
                 _ => VariantTy::Value(self.lower(member, &place.inner())),
             };
@@ -604,8 +544,6 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// A name for the enum of the union at `place`: that of the place, or the
-    /// next free one if the package declares it or it has another union.
     fn free_path(&self, place: &Place, variants: &[(String, VariantTy)]) -> ItemPath {
         let mut path = ItemPath {
             modules: place.modules.clone(),
@@ -626,7 +564,6 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// Whether BAML declares something else with this name.
     fn is_declared(&self, path: &ItemPath, place: &Place) -> bool {
         let Some(package) = self
             .packages
@@ -644,10 +581,6 @@ impl<'a> Types<'a> {
             )
     }
 
-    // ── Classes ──────────────────────────────────────────────────────────────
-
-    /// Looks at the fields of every class that was mentioned, and at which
-    /// classes a plain struct can stand for.
     pub(super) fn finish(&mut self) {
         while let Some((path, head)) = self.pending.pop() {
             let Some(ExportedType::Class {
@@ -687,8 +620,6 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// The classes and unions that a plain Rust value can hold: nothing inside
-    /// is opaque.
     fn ownable_items(&self) -> BTreeSet<ItemPath> {
         let mut ownable: BTreeSet<ItemPath> = self
             .items
@@ -716,8 +647,6 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// Whether Rust has a value for an error of this type. If not, Rust can only
-    /// pass the error on.
     pub(super) fn is_throwable(&self, ty: &RustTy) -> bool {
         match ty {
             RustTy::Class(path) | RustTy::Union(path) => self.is_item_ownable(path),
@@ -741,8 +670,6 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// Whether a Rust value of `outer` would store one of `inner` in place, so
-    /// with no list or map between.
     pub(super) fn stores(&self, outer: &ItemPath, inner: &ItemPath) -> bool {
         let mut seen = HashSet::from([outer]);
         let mut open = vec![outer];
@@ -763,16 +690,13 @@ impl<'a> Types<'a> {
     }
 }
 
-/// `baml_native_rt` implements its traits for tuples up to this size.
 const MAX_TUPLE: usize = 8;
 
 impl UnionItem {
-    /// The variants that look different as a `Ref`, a `Handle` and a Rust value.
     pub(super) fn objects(&self) -> impl Iterator<Item = (&str, &RustTy)> {
         self.values().filter(|(_, ty)| ty.has_objects())
     }
 
-    /// The variants that hold something.
     pub(super) fn values(&self) -> impl Iterator<Item = (&str, &RustTy)> {
         self.variants
             .iter()
@@ -794,8 +718,6 @@ impl Item {
 }
 
 impl RustTy {
-    /// Whether the Rust type depends on how the value is held: as a `Ref`, as
-    /// a `Handle` or as a plain Rust value.
     pub(super) fn has_objects(&self) -> bool {
         match self {
             Self::Class(_)
@@ -811,7 +733,6 @@ impl RustTy {
         }
     }
 
-    /// Whether a plain Rust value can hold everything that this type allows.
     pub(super) fn is_held_by_rust(&self, types: &Types<'_>) -> bool {
         self.is_ownable(&|path| types.is_item_ownable(path))
     }
@@ -827,8 +748,6 @@ impl RustTy {
         }
     }
 
-    /// Whether looking at a value is enough to know that it has this type. A
-    /// list does not say cheaply what is in it, and Rust could add a wrong item.
     pub(super) fn can_be_cast_to(&self, types: &Types<'_>) -> bool {
         match self {
             Self::List(_) | Self::Map(..) | Self::Tuple(_) => false,
@@ -840,7 +759,6 @@ impl RustTy {
         }
     }
 
-    /// The items whose Rust value is stored inside a value of this type.
     fn direct_items<'t>(&'t self, out: &mut Vec<&'t ItemPath>) {
         match self {
             Self::Class(path) | Self::Union(path) => out.push(path),
@@ -851,7 +769,6 @@ impl RustTy {
     }
 }
 
-/// What tells the members of a union apart at run time.
 #[derive(PartialEq, Eq)]
 enum Kind {
     Int,
@@ -867,7 +784,6 @@ enum Kind {
 }
 
 impl Kind {
-    /// `None` for a type that can look like any other one.
     fn of(ty: &RustTy) -> Option<Self> {
         Some(match ty {
             RustTy::Int => Self::Int,
@@ -887,7 +803,6 @@ impl Kind {
     }
 }
 
-/// Names each variant after its type or value, with a number on a repetition.
 fn name_variants(variants: &mut [(String, VariantTy)]) {
     let mut used = HashSet::new();
     for (name, variant) in variants {
@@ -926,7 +841,6 @@ fn type_name(ty: &RustTy) -> String {
     }
 }
 
-/// `tar.gz` becomes `TarGz`. Symbols that often stand alone get a name.
 fn literal_name(text: &str) -> String {
     if text.is_empty() {
         return "Empty".into();
@@ -944,7 +858,6 @@ fn literal_name(text: &str) -> String {
     to_pascal_case(&spelled)
 }
 
-/// Whether a type alias with this body names a union that Rust has an enum for.
 fn is_union(body: &Ty) -> bool {
     match body {
         Ty::Literal(..) => true,
@@ -953,7 +866,6 @@ fn is_union(body: &Ty) -> bool {
     }
 }
 
-/// The aliases that a type mentions.
 fn aliases_in(ty: &Ty) -> Vec<TypeName> {
     let mut aliases = Vec::new();
     visit_aliases(ty, &mut aliases);

@@ -1,5 +1,3 @@
-//! Exports by path, and every import resolved against them.
-
 use std::collections::HashMap;
 
 use baml_linker_types::{CompilationUnit, ImportEntry, InitTail};
@@ -15,7 +13,6 @@ use super::{
 
 pub(super) type PathKey = (LinkPackageId, DeclPath);
 
-/// Every package's global exports by path, to image slot.
 pub(super) fn export_globals(
     set: &LinkSet<'_>,
     slots: &Slots,
@@ -38,7 +35,6 @@ pub(super) fn export_globals(
     Ok(map)
 }
 
-/// Every package's object exports by path, to image index.
 pub(super) fn export_objects(
     set: &LinkSet<'_>,
     objects: &Objects,
@@ -59,8 +55,6 @@ pub(super) fn export_objects(
                     package.name
                 )));
             };
-            // The type buckets hold their kind by construction (validated
-            // up front); a code export must be the function its path says.
             let (bucket, k) = Bucket::of(*local);
             let object = &bucket.objects(package.unit)[k];
             let is_body = |object: &Object| matches!(object, Object::Function(function) if function.is_interface_body());
@@ -91,7 +85,6 @@ pub(super) fn export_objects(
     Ok(map)
 }
 
-/// Which index space an import table addresses.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Space {
     Object,
@@ -113,7 +106,6 @@ impl Space {
         }
     }
 
-    /// The checks every import passes before its slot is even read.
     fn check_shape(self, entry: &ImportEntry) -> Result<(), LinkError> {
         let path = &entry.key.path;
         let owns = match self {
@@ -129,10 +121,6 @@ impl Space {
     }
 }
 
-/// Whose import table is being resolved. A unit's own declarations are its
-/// locals, so a unit importing its own package is malformed; a tail is a
-/// separate table and reaches its package's declarations exactly as it
-/// reaches a dependency's.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Importer {
     Unit,
@@ -140,7 +128,6 @@ enum Importer {
 }
 
 impl Linker<'_, '_> {
-    /// Resolve every unit's and every tail's import table in `space`.
     pub(super) fn resolve(
         &self,
         tables: &PerPackage<Tables>,
@@ -177,8 +164,6 @@ impl Linker<'_, '_> {
         Ok(Resolved { units, tails })
     }
 
-    /// Resolve one import of `owner` through a bound dependency table against
-    /// `exports`.
     fn resolve_import(
         &self,
         owner: LinkPackageId,

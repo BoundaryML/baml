@@ -1,4 +1,3 @@
-// Roundtrip coverage for baml_sdk/literals — ported from test_literals.py.
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import {

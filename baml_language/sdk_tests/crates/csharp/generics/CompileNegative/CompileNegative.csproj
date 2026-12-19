@@ -9,8 +9,6 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <FixtureOutput>$(MSBuildThisFileDirectory)../bin/$(Configuration)/$(TargetFramework)</FixtureOutput>
   </PropertyGroup>
-  <!-- Setup builds these assemblies once. Negative cases exercise the public
-       generated API as consumers, without recompiling the SDK for every case. -->
   <ItemGroup>
     <Reference Include="Baml.CSharp.Generics" HintPath="$(FixtureOutput)/Baml.CSharp.Generics.dll" />
     <Reference Include="Baml.Bridge" HintPath="$(FixtureOutput)/Baml.Bridge.dll" />

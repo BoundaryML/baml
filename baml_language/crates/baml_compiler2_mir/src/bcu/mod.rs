@@ -1,20 +1,3 @@
-//! Bridge between Salsa-bound MIR/HIR/TIR queries and Salsa-free [`baml_bcu::BcuModule`].
-//!
-//! - [`BcuLookup`]: unified read-only lookup trait implemented by both
-//!   [`ModuleInterner`] (while lowering/optimizing a package) and
-//!   [`BcuResolver`] (for downstream consumers reading a finalized [`baml_bcu::BcuModule`]).
-//! - [`ModuleInterner`]: deterministic, local-first symbol interner producing
-//!   `TypeDefId`, `GlobalId`, `FuncId`, `BcuFileId`, `BcuSpan`, and `DepSlot`
-//!   directly during MIR lowering and optimization.
-//! - [`lower_package`] / [`lower_package_local`]: package-level Salsa queries
-//!   that lower all types, globals, functions, lambdas, `implements` rules,
-//!   global initializers, and `$init` directly into `Arc<BcuModule>`.
-//! - `remap_mir_body`: remaps a foreign `BcuModule`'s `MirFunctionBody` into
-//!   a caller's [`ModuleInterner`] when committing cross-package O2 inlining.
-//! - [`BcuResolver`]: reverse mapping from `(&BcuModule, db, root)` back to
-//!   `SourceRoot`, `SourceFile`, `baml_base::Span`, `DeclName`, `ClassRef`,
-//!   `EnumRef`, `InterfaceRef`, `AliasRef`, `GlobalRef`, and `FunctionRef`.
-
 mod intern;
 mod lookup;
 mod lower;
@@ -72,8 +55,6 @@ pub(super) fn runtime_fields<'a>(class: &'a ClassData<'_>) -> Vec<(usize, &'a Fi
         .collect()
 }
 
-/// Coherence identity of an `implements` block in compiler `DeclName` space,
-/// used to align `ImplKey` construction and `BcuResolver` matching.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, salsa::SalsaValue)]
 pub(super) struct DeclBound {
     pub(super) interface: DeclName,

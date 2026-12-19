@@ -1,6 +1,3 @@
-//! Wall-clock regression coverage for concurrent future combinators.
-//! Result-only cases live in `baml_tests/baml_src/future_combinators`.
-
 mod common;
 
 use std::sync::Arc;
@@ -9,8 +6,6 @@ use bex_engine::{BexEngine, BexExternalValue, FunctionCallContextBuilder};
 use common::compile_for_engine;
 use sys_native::SysOpsExt;
 
-/// The inputs run concurrently: three 200ms sleeps complete in ~200ms, not
-/// ~600ms (compile/bootstrap excluded from the timing budget).
 #[tokio::test]
 async fn all_settled_runs_concurrently() {
     let source = r#"

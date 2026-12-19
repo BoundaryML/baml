@@ -25,7 +25,6 @@ describe('run-store-client', () => {
       }),
     );
 
-    // Replies may arrive out of order on the shared runtime connection.
     for (const requestId of [3, 1, 2]) {
       port.emit({
         code: 'profilingUnavailable',

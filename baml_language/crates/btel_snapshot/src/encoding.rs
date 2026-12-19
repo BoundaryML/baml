@@ -1,45 +1,3 @@
-//! CAS blob format 6. Explicit little-endian scalar tags, not Rust layouts.
-//!
-//! Header: `BTELCAS\0`, u32 version, 16 digest bytes, u32 child count and each
-//! child's 16-byte ID, u32 object count, root, then object definitions in
-//! blob-local order. Root is tag 0/value or tag 1/u64 parameter count/value
-//! sequence. Sequences and UTF-8 strings use u32 lengths. Values inline
-//! immutable leaf contents; graph objects use u32 references, by local
-//! number. Numbers follow each object's first reference in this byte order,
-//! so a blob has exactly one encoding, and the reader rejects any other
-//! numbering. This also makes leaf-arena sharing irrelevant to the bytes.
-//!
-//! A value stored in another blob is written as tag 11 and the u32 slot of
-//! that blob in the child table (the value is the child's root value), or as
-//! tag 12, slot and u32 local number for an object of the child other than
-//! its root. Slots follow first use in this byte order, like object numbers.
-//! A blob's own root value, names, types and declarations are
-//! always written in place.
-//! Map keys and values both use the generic value encoding. Instance field
-//! names remain inline strings. Readers also accept format 3 string-only keys.
-//!
-//! A media object (tag 9) writes its kind, whether a MIME type follows and
-//! that type, then a source tag: 0 with a URL, 1 with a path, each followed by
-//! whether content follows, or 2, which always has content. Content is its
-//! u64 text length, then the base64 text as a value, so large content can be a
-//! child blob. The MIME type, URL and path are strings written in place.
-//!
-//! A declaration (object tag 4) writes how it is identified, then whether it
-//! is an enum: 1, its name, then the 16-byte ID of its recorded definition's
-//! group and its u32 position there; or 0, its runtime tag, then its name, as
-//! format 4 wrote it. A type head that names a recorded definition is tag 2:
-//! the group ID and the position, without the name. The groups a blob names this way follow its value
-//! children in the child table, in first-use order. A definition group's own
-//! blob has root tag 2; [`crate::definition`] describes its content.
-//!
-//! A redacted value (format 6) is tag 13, a u32 body length and the body: a
-//! reason tag, then what that reason carries (see `tags::RedactionTag`).
-//!
-//! Value and object tags mirror hash format 6. Type descriptions, names and
-//! declaration identities are `btel-core`'s (`btel_core::cas::encode`), as are
-//! the header and every tag. Floats use raw bits (including NaNs). Bigints use
-//! sign (0 negative, 1 zero, 2 positive), u64 bit length, then ceil(bits/64)
-//! little-endian u64 magnitude limbs. Any encoding change needs a version bump.
 use std::io::{self, Write};
 
 use btel_core::cas::encode::{self, IoSink, encode_type};
@@ -69,39 +27,26 @@ fn string(w: &mut impl Write, value: &BexStr) -> io::Result<()> {
     w.write_all(value.as_bytes())
 }
 
-/// What a blob that is one string writes before the string: the header, no
-/// children, no objects, and a root value that is a string of some length.
 pub(crate) const STRING_BLOB_HEADER_BYTES: usize = encode::STRING_BLOB_PREFIX_BYTES;
 const _: () = assert!(STRING_BLOB_HEADER_BYTES as u64 == HEADER_BYTES + 4 + 4 + 1 + 1 + 4);
 
-/// The bytes of the blob `id` that is one string of `len` bytes, up to the
-/// string itself.
 pub(crate) fn string_blob_header(id: CasId, len: u32) -> [u8; STRING_BLOB_HEADER_BYTES] {
     encode::string_blob_prefix(id, len)
 }
 
-/// Reusable maps from a capture's objects and blobs to their numbers in the
-/// blob being written. Any snapshot's blobs may share one; it holds nothing
-/// between writes.
 #[derive(Default)]
 pub struct BlobScratch {
-    /// Object to local number, [`UNNUMBERED`] for every other object and
-    /// between writes.
     local: Vec<u32>,
-    /// Blob to its slot in the child table, likewise.
     slots: Vec<u32>,
 }
 
 impl Blob<'_> {
-    /// Stream this blob's canonical bytes without cloning owners or
-    /// allocating an encoded payload. The writer chooses its own buffering.
     pub fn write(&self, scratch: &mut BlobScratch, w: &mut impl Write) -> io::Result<()> {
         let s = &self.snapshot.0.graph;
         let shape = &self.snapshot.0.shape;
         let entry = self.entry();
         let root = match entry.content {
             Content::Capture(root) => root,
-            // Encoded once, when the group was made.
             Content::Definition(at) => return w.write_all(s.definitions[at as usize].bytes()),
         };
         let members = &shape.members[entry.members.indexes()];
@@ -126,8 +71,6 @@ impl Blob<'_> {
         }
         #[cfg(debug_assertions)]
         {
-            // Shaping measured this blob; a second walk checks that writing
-            // agrees, without costing release builds anything.
             let mut length = Length::default();
             walk::infallible(walk::root(&mut length, &mut stored, s, root));
             for id in members {
@@ -144,8 +87,6 @@ impl Blob<'_> {
     }
 }
 
-/// The numbers shaping gave this blob's members and children. Leaves the
-/// scratch clean when dropped, whether or not the write succeeded.
 struct Stored<'a> {
     shape: &'a Shape,
     scratch: &'a mut BlobScratch,
@@ -226,7 +167,6 @@ impl Resolver for Stored<'_> {
     }
     fn content_len(&mut self, s: &Graph, id: StringId) -> usize {
         match self.shape.string_home(id) {
-            // The blob is the string and what is written before it.
             Some(blob) => {
                 let blob = &self.shape.blobs[blob.0 as usize];
                 usize::try_from(blob.encoded_len)
@@ -309,7 +249,6 @@ mod tests {
     fn binary_values_preserve_omission_nan_bigints_cycles_and_first_reference_order() {
         let pool = SnapshotPool::unbounded(Limits::default());
         let mut b = pool.try_acquire().unwrap();
-        // Reserved first, referenced second: it is numbered second.
         let later = b.leaves().object(O::Cell(V::Null)).unwrap();
         let cycle = b.leaves().reserve().unwrap();
         let cycle_id = cycle.id();
@@ -345,30 +284,30 @@ mod tests {
             <[u8; 16]>::deserialize_reader(&mut r).unwrap(),
             *snapshot.root_id().as_bytes()
         );
-        assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 0); // child blobs
-        assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 2); // objects
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 1); // argument root
+        assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 0);
+        assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 2);
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 1);
         assert_eq!(u64::deserialize_reader(&mut r).unwrap(), 7);
         assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 7);
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 0); // null
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 1); // omitted
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 0);
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 1);
         assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 5);
         assert_eq!(String::deserialize_reader(&mut r).unwrap(), "content");
         assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 4);
         assert_eq!(u64::deserialize_reader(&mut r).unwrap(), nan);
         assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 6);
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 0); // negative
-        assert_eq!(u64::deserialize_reader(&mut r).unwrap(), 7); // significant bits
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 0);
+        assert_eq!(u64::deserialize_reader(&mut r).unwrap(), 7);
         assert_eq!(u64::deserialize_reader(&mut r).unwrap(), 123);
         for local in [0, 1] {
-            assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 7); // object ref
+            assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 7);
             assert_eq!(u32::deserialize_reader(&mut r).unwrap(), local);
         }
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 5); // cell definition
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 5);
         assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 7);
-        assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 0); // self cycle
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 5); // cell definition
-        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 0); // null
+        assert_eq!(u32::deserialize_reader(&mut r).unwrap(), 0);
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 5);
+        assert_eq!(u8::deserialize_reader(&mut r).unwrap(), 0);
         assert!(r.is_empty());
     }
     #[test]

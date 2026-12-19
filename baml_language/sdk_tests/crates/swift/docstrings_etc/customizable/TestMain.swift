@@ -1,24 +1,12 @@
-// BAML `///` doc-comment lowering — port of python_pydantic2's
-// docstrings_etc `test_main.py`.
-//
-// Python asserts on runtime `__doc__` strings; Swift has no runtime
-// docstrings — `///` documentation lives in source and is consumed by
-// the compiler/IDE. The Swift analog asserts the generated SOURCE
-// carries the doc comments on the right declarations. (The Attributes:
-// /Members: section rollup is a Python-docstring convention with no
-// Swift equivalent; fields and variants get their own `///` lines
-// instead.)
 import XCTest
 import Baml
 
 final class TestMain: XCTestCase {
     private func generatedSource(_ file: String) throws -> String {
-        // This test file is copied into generated/Tests/BamlTests/, so
-        // the generated sources sit two directories up.
         let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()  // Tests/BamlTests
-            .deletingLastPathComponent()  // Tests
-            .deletingLastPathComponent()  // generated
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
             .appendingPathComponent("Sources/Baml/\(file)")
         return try String(contentsOf: url, encoding: .utf8)
     }

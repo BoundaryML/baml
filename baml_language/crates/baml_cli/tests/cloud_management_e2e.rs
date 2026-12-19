@@ -1,5 +1,3 @@
-//! `baml cloud` management commands against stand-ins for the API endpoint,
-//! which holds the login, and the control plane, which holds the resources.
 use std::{
     path::Path,
     process::{Command, Output},
@@ -55,8 +53,6 @@ struct Cloud {
 }
 
 impl Cloud {
-    /// Both planes, with a login already saved: the API endpoint approves the
-    /// device login at once and answers every refresh.
     async fn logged_in() -> Self {
         let cloud = Self::logged_out().await;
         Mock::given(path("/v1/auth/device"))
@@ -120,7 +116,6 @@ impl Cloud {
         self.command(args).output().expect("spawn baml-cli")
     }
 
-    /// The control plane answers this request, sent with the access token, once.
     async fn answers(&self, verb: &str, at: &str, body: Option<Value>, answer: ResponseTemplate) {
         let mut mock = Mock::given(method(verb))
             .and(path(at))
@@ -186,7 +181,6 @@ async fn listings_are_tables_as_text_and_boundarys_json_as_json() {
     let json = stdout(&cloud.baml(&["cloud", "members", "list", "--output-format", "json"]));
     assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), members);
 
-    // The login's refresh credential stays at the API endpoint.
     for request in cloud.control.received_requests().await.unwrap() {
         assert_eq!(request.headers["authorization"], ACCESS);
     }
@@ -196,7 +190,6 @@ async fn listings_are_tables_as_text_and_boundarys_json_as_json() {
 async fn names_become_ids_and_mutations_report_on_stderr() {
     let cloud = Cloud::logged_in().await;
 
-    // The only organization is the default one.
     cloud
         .answers(
             "POST",
@@ -211,7 +204,6 @@ async fn names_become_ids_and_mutations_report_on_stderr() {
         "web\n  Environments  none\n  ID            proj_2\n"
     );
 
-    // An environment is named, and its ID is what the control plane gets.
     cloud
         .answers(
             "GET",
@@ -228,7 +220,6 @@ async fn names_become_ids_and_mutations_report_on_stderr() {
         "production\n  Hosting    hosted\n  Readiness  ready\n  ID         env_1\n"
     );
 
-    // A member is named by email; removing one prints no result.
     Mock::given(method("GET"))
         .and(path("/v1/organizations/org_1/members"))
         .respond_with(ok(json!({"invitations": [], "members": [
@@ -260,7 +251,6 @@ async fn names_become_ids_and_mutations_report_on_stderr() {
         "{removed:?}"
     );
 
-    // A rename replaces the version the dashboard is at now.
     Mock::given(method("GET"))
         .and(path("/v1/dashboards/dsh_1"))
         .and(query_param("limit", "1"))
@@ -353,7 +343,6 @@ async fn a_rejection_is_worded_for_a_saved_login() {
 async fn management_needs_a_login_and_a_control_plane_for_its_endpoint() {
     let cloud = Cloud::logged_out().await;
 
-    // An API key is not a login.
     let output = cloud
         .command(&["cloud", "orgs", "list"])
         .env("BOUNDARY_API_KEY", "bdry_secret_not_a_login")
@@ -371,7 +360,6 @@ async fn management_needs_a_login_and_a_control_plane_for_its_endpoint() {
     );
     assert!(!message.contains("BOUNDARY_API_KEY"), "{message}");
 
-    // Only Boundary's own API endpoint has a default control plane.
     let output = cloud
         .command(&["cloud", "orgs", "list"])
         .env_remove("BOUNDARY_CLOUD_SERVICES_URL")
@@ -458,7 +446,6 @@ async fn a_created_dashboard_links_to_studio() {
         expected
     );
 
-    // An API gateway other than Boundary's own has no Studio unless one is named.
     let unlinked = cloud.baml(&[
         "cloud",
         "dashboards",
@@ -508,7 +495,6 @@ async fn an_explicit_scope_must_contain_a_dashboard_named_by_id() {
         assert!(stderr(&output).contains(expected), "{output:?}");
     }
 
-    // So must the default project.
     let output = cloud
         .command(&["cloud", "dashboards", "delete", "dsh_1"])
         .env("BOUNDARY_PROJECT", "acme/app")

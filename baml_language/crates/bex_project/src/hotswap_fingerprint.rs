@@ -1,14 +1,3 @@
-//! The per-declaration comparison `BexEngine::hotswap_patch` runs on source.
-//!
-//! BEP-053's semantic hashes are not built, so a declaration is compared by its
-//! tokens: trivia (whitespace and plain comments) never counts as a change.
-//! What reaches the running program does, though it is written like
-//! formatting or a comment: the text of string and prompt literals, `///`
-//! docs, which render into prompts, and `baml:` directives such as a `$trace`
-//! hook (BEP-087). Declarations that share a key (an implementation is keyed
-//! by bare names) are fingerprinted together, in an order that does not
-//! depend on the files', so an edit to either one is seen.
-
 use std::collections::BTreeSet;
 
 use baml_syntax::{
@@ -22,7 +11,6 @@ use baml_syntax::{
 };
 use bex_vm_types::DeclFingerprints;
 
-/// The fingerprint of every declaration in `files`, by project-relative path.
 pub fn declaration_fingerprints<'a>(
     files: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> DeclFingerprints {
@@ -41,8 +29,6 @@ pub fn declaration_fingerprints<'a>(
     fingerprints
 }
 
-/// `a.b.` for a file under `a/b/`, empty at the package root: the
-/// compiler's own derivation.
 fn namespace_of(path: &str) -> String {
     let mut prefix = String::new();
     for name in baml_base::namespace::namespace_path(std::path::Path::new(path)) {
@@ -52,18 +38,14 @@ fn namespace_of(path: &str) -> String {
     prefix
 }
 
-/// The last segment of a dotted name with any type arguments removed.
 fn simple_name(text: &str) -> String {
     let text: String = text.split_whitespace().collect();
     let base = text.split('<').next().unwrap_or(&text);
     base.rsplit('.').next().unwrap_or(base).to_string()
 }
 
-/// Separates the declarations that share a key; no token contains it.
 const SHARED: char = '\u{0}';
 
-/// Add `value` under `key`, beside anything another declaration put there,
-/// sorted, so the order files are read in never matters.
 fn insert(fingerprints: &mut DeclFingerprints, key: String, value: String) {
     fingerprints
         .decls
@@ -83,9 +65,6 @@ struct File<'t> {
 }
 
 impl File<'_> {
-    /// The tokens of `node` that mean something, leaving out the `skip` child
-    /// nodes: everything but trivia, so a doc, a directive and a literal's text
-    /// stay as written.
     fn text_of(&self, node: AnyNodeId, skip: &[AnyNodeId]) -> String {
         let tokens = self.tree.tokens();
         let skipped: Vec<_> = skip
@@ -98,7 +77,6 @@ impl File<'_> {
             .iter()
             .filter(|idx| !tokens.kind(*idx).is_trivia())
             .filter(|idx| !skipped.iter().any(|range| range.contains(idx)))
-            // A comment's trailing spaces are formatting; a literal's are text.
             .map(|idx| match tokens.kind(idx) {
                 TokenKind::DocComment | TokenKind::DirectiveComment => {
                     self.tree.token_text(idx).trim_end()
@@ -109,9 +87,6 @@ impl File<'_> {
             .join(" ")
     }
 
-    /// The names `node` refers to, leaving out the `skip` child nodes:
-    /// identifiers, which a literal's text and a prompt's never are, though a
-    /// `${...}` interpolation's are.
     fn refs_of(&self, node: AnyNodeId, skip: &[AnyNodeId], refs: &mut BTreeSet<String>) {
         let tokens = self.tree.tokens();
         let skipped: Vec<_> = skip
@@ -141,7 +116,6 @@ impl File<'_> {
             skip,
             fingerprints.refs.entry(key.clone()).or_default(),
         );
-        // The namespace tells apart declarations that share a key.
         let text = format!("{}\u{1}{}", self.namespace, self.text_of(node, skip));
         insert(fingerprints, key, text);
     }
@@ -152,8 +126,6 @@ impl File<'_> {
         key: String,
         id: Id<FunctionDef>,
     ) {
-        // The runtime widens a `throws` literal to its primitive, so the
-        // declared clause is compared here, as written.
         if let Some(clause) = self.tree.get(id).throws {
             insert(
                 fingerprints,
@@ -172,8 +144,6 @@ impl File<'_> {
         self.tree.get(id).name.ok().map(|name| self.name(name))
     }
 
-    /// The bare name of a type as written, such as an implementation's
-    /// interface or target.
     fn type_name<T: baml_syntax::tree::AnyNode>(
         &self,
         ty: Result<T, baml_syntax::tree::Missing>,
@@ -204,8 +174,6 @@ impl File<'_> {
             AnyItem::Enum(id) => named(tree.get(id).name.ok(), "enum", fingerprints),
             AnyItem::Interface(id) => named(tree.get(id).name.ok(), "interface", fingerprints),
             AnyItem::TypeAlias(id) => named(tree.get(id).name.ok(), "type", fingerprints),
-            // A top-level `let` or `const`. Its key is `const` either way,
-            // which is how a patch names a `let` it must initialize.
             AnyItem::Let(id) => {
                 let name = tree
                     .get(tree.get(id).stmt)
@@ -217,8 +185,6 @@ impl File<'_> {
                 named(name, "const", fingerprints);
             }
             AnyItem::ImplementsFor(id) => self.implements_for(id, fingerprints),
-            // Tests declare nothing the running program reaches; removed
-            // syntax and recovered text do not compile.
             AnyItem::TypeBinding(_)
             | AnyItem::Test(_)
             | AnyItem::Removed(_)
@@ -235,7 +201,6 @@ impl File<'_> {
         let class = self.name(name).to_string();
         let ns = &self.namespace;
         let members = tree.list(class_def.members);
-        // Methods and implementations have keys of their own.
         let own: Vec<AnyNodeId> = members
             .iter()
             .filter(|member| {
@@ -305,7 +270,6 @@ impl File<'_> {
         }
     }
 
-    /// An implementation's header, and each of its methods under its own key.
     fn implementation(
         &self,
         interface: &str,
@@ -352,7 +316,6 @@ mod tests {
         declaration_fingerprints(files.iter().copied()).decls
     }
 
-    /// The keys whose fingerprint differs between `before` and `after`.
     fn changed(before: &str, after: &str) -> Vec<String> {
         let (before, after) = (
             fingerprints(&[("main.baml", before)]),
@@ -381,7 +344,6 @@ const Words = ["a b"];
 //baml:$trace=decide_a
 function f() -> string { `x y` }
 "#;
-        // Whitespace inside literals, docs, and either directive spelling.
         for (from, to, key) in [
             ("[\"a b\"]", "[\"a  b\"]", "const Words"),
             ("`x y`", "`x  y`", "fn f"),
@@ -397,14 +359,12 @@ function f() -> string { `x y` }
                 "{from:?}"
             );
         }
-        // Comments and formatting outside literals are not.
         let reformatted = source
             .replace("-> string {", "->   string\n{")
             .replace("const Words", "// a note\nconst Words");
         assert_eq!(changed(source, &reformatted), Vec::<String>::new());
     }
 
-    /// Two implementations under one key: exchanging their bodies is a change.
     #[test]
     fn a_shared_key_keeps_each_part_with_its_namespace() {
         let root = |body: &str| {
@@ -423,7 +383,6 @@ function f() -> string { `x y` }
         assert_ne!(before[key], after[key]);
     }
 
-    /// Two implementations under one key, read in either order.
     #[test]
     fn a_shared_key_does_not_depend_on_file_order() {
         let root = "interface Show { function show(self) -> string; }\nclass Foo { n int }\nimplement Show for Foo { function show(self) -> string { \"root\" } }\n";

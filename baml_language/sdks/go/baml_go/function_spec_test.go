@@ -20,9 +20,6 @@ func TestEventCallbackInputUsesTheHostCallableABI(t *testing.T) {
 	if handle == nil || handle.GetHandleType() != cffi.BamlHandleType_HOST_VALUE_CALLABLE {
 		t.Fatalf("event callback encoded as %#v", encoded.GetValue())
 	}
-	// `on_event` declares no throws, so its throws is an open effect: a
-	// panicking listener must surface as a catchable error, not a violation of
-	// a `never` contract.
 	wantType := FunctionBAMLType(
 		[]FunctionParamBAMLType{{Type: UnknownBAMLType()}},
 		PrimitiveBAMLType(NullType),

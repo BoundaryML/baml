@@ -35,9 +35,6 @@ impl Default for HeapDebuggerConfig {
 }
 
 impl HeapDebuggerConfig {
-    /// Reads `DEV_BAML_HEAP_VERIFY=off|quick|full`; any value other than
-    /// `off` enables the debugger. This is a dev-only, feature-gated knob, so
-    /// an invalid value panics with a clear message instead of being ignored.
     pub fn from_env() -> Self {
         let verify = baml_env::choice_var("DEV_BAML_HEAP_VERIFY", &HeapVerifyMode::CHOICES)
             .unwrap_or_else(|error| panic!("{error}"))
@@ -95,12 +92,9 @@ impl BexHeap {
     }
 
     fn verify_quick_impl(&self) {
-        // SAFETY: verification runs with every allocator parked.
         let gen0 = unsafe { &*self.gen0.get() };
         gen0.for_each_cell(|cell| {
-            // SAFETY: as above; outside a collection no cell is forwarded.
             self.verify_cell(unsafe { CellBody::at(cell) });
-            // SAFETY: as above.
             unsafe { self.cell_words(cell) }
         });
 
@@ -116,14 +110,12 @@ impl BexHeap {
     fn verify_full_impl(&self) {
         for raw in 0..self.compile_time_len() {
             let ptr = self.compile_time_ptr(raw);
-            // SAFETY: compile-time objects live as long as the heap.
             self.verify_object_invariants(ptr, unsafe { ptr.get() });
         }
 
         let handles = self.handles.read().expect("handles lock poisoned");
         for (handle_key, ptr) in handles.iter() {
             self.debug_assert_valid_index(*ptr);
-            // SAFETY: a handle keeps its object alive.
             let obj = unsafe { self.get_object(*ptr) };
             if let Object::Sentinel(_) | Object::Tombstone = obj {
                 panic!("handle points to sentinel: handle_key={handle_key} ptr={ptr:?}");
@@ -134,14 +126,11 @@ impl BexHeap {
     fn verify_cell(&self, body: CellBody) {
         match body {
             CellBody::Instance(instance) => self.verify_instance(instance),
-            // SAFETY: the caller walks intact cells.
             CellBody::Object(object) => {
-                // SAFETY: as above.
                 let obj = unsafe { &*object };
                 if let Object::Tombstone = obj {
                     return;
                 }
-                // SAFETY: the object is in a live cell.
                 let ptr = unsafe { self.make_heap_ptr(object) };
                 self.verify_object_invariants(ptr, obj);
             }
@@ -150,16 +139,12 @@ impl BexHeap {
 
     fn verify_instance(&self, instance: InstanceRef) {
         for slot in instance.layout().value_slots() {
-            // SAFETY: the layout names these value slots.
             self.debug_assert_valid_value(&unsafe { instance.slot_value(slot) });
         }
     }
 
     fn verify_object_invariants(&self, idx: HeapPtr, obj: &Object) {
         match obj {
-            // SAFETY: heap-debugger verification runs under STW (it's
-            // called from the GC verifier path); no mutator is concurrently
-            // active.
             Object::Array(values) => {
                 let data = unsafe { values.data_unchecked() };
                 for value in data.iter() {
@@ -237,7 +222,6 @@ impl BexHeap {
                             "interface witness interface_ptr not Interface: obj_idx={idx:?} interface_idx={interface_idx:?}"
                         );
                     }
-                    // None of these kinds holds heap references.
                     bex_vm_types::RustPayload::Foreign(_)
                     | bex_vm_types::RustPayload::DefaultHasher(_)
                     | bex_vm_types::RustPayload::Sha256(_)
@@ -282,8 +266,6 @@ impl BexHeap {
             | Object::GenericFunction(_)
             | Object::Class(_)
             | Object::Enum(_)
-            // Compile-time program metadata; their pointers target other
-            // immortal compile-time objects, valid by construction.
             | Object::Interface(_)
             | Object::Package(_)
             | Object::ImplRule(_)
@@ -294,7 +276,6 @@ impl BexHeap {
             | Object::Type(_)
             | Object::Float(_)
             | Object::Int(_)
-            // `HostClosure` carries no heap references.
             | Object::HostClosure(_)
             | Object::Tombstone => {}
             #[cfg(feature = "heap_debug")]
@@ -314,10 +295,8 @@ impl BexHeap {
             return;
         }
 
-        // Check the pointer is not null
         assert!(!idx.as_ptr().is_null(), "heap pointer is null");
 
-        // Check epoch matches
         let current_epoch = self.heap_epoch();
         let idx_epoch = idx.epoch();
         assert!(
@@ -349,8 +328,6 @@ impl BexHeap {
         }
     }
 
-    /// Create a HeapPtr from a raw pointer.
-    /// In debug mode, includes the current epoch for stale pointer detection.
     #[inline]
     pub(crate) unsafe fn make_heap_ptr(&self, ptr: *mut Object) -> HeapPtr {
         unsafe { HeapPtr::from_ptr(ptr, self.heap_epoch()) }

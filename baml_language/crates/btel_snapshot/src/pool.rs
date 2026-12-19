@@ -1,15 +1,3 @@
-//! Reused storage for captures. A capture takes one storage from its
-//! runtime's pool, and the storage goes back, emptied, when the capture or
-//! its snapshot is dropped.
-//!
-//! The pool budgets the structural memory of the captures that are still with
-//! the producers: a capture is charged what its storage holds when it is
-//! taken and again when it is finished, and admission is refused while the
-//! charges reach the budget. The charge is lifted when the processor takes
-//! the capture from the producers ([`Snapshot::uncharge`]), or when the
-//! storage goes back. Nothing downstream of the producers counts against the
-//! budget: that memory is bounded by whatever holds it there. No capture is
-//! refused for its size, and growth never waits.
 use std::{
     mem::ManuallyDrop,
     sync::{
@@ -24,23 +12,14 @@ use btel_settings::layout::Padded;
 use crate::arena::Counters;
 use crate::{Builder, arena::Meter, graph::Graph, shape::Shape};
 
-/// Capture policies, separate from pooling. Value limits apply to each
-/// value/entry arena. None has no policy limit, subject to the checked u32
-/// index range. Object traversal is iterative.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub max_values: Option<usize>,
     pub max_objects: Option<usize>,
     pub max_depth: Option<usize>,
-    /// The content of one string, bigint (as its encoded limbs) or
-    /// `uint8array`. A larger one is captured as truncated, with none of its
-    /// content, and a map entry with a larger key is left out. Never absent:
-    /// a blob writes these lengths in 32 bits.
     pub max_leaf_bytes: usize,
 }
 impl Default for Limits {
-    /// The limits captures are made with: only
-    /// [`MAX_LEAF_BYTES`](btel_settings::snapshot::MAX_LEAF_BYTES).
     fn default() -> Self {
         Self {
             max_values: None,
@@ -51,7 +30,6 @@ impl Default for Limits {
     }
 }
 impl Limits {
-    /// Whether a leaf with `bytes` of content is captured.
     pub(crate) fn holds_leaf(&self, bytes: usize) -> bool {
         bytes <= self.max_leaf_bytes
     }
@@ -78,38 +56,26 @@ impl Default for PoolConfig {
         }
     }
 }
-/// Storages across free and checked-out owners. Shared leaf backing is not
-/// structural capacity and is never counted.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PoolStats {
     pub allocated: usize,
     pub in_use: usize,
     pub allocation_misses: usize,
-    /// Structural capacity of the storages waiting to be reused.
     pub idle_bytes: usize,
-    /// Structural capacity charged to the budget: the captures still with
-    /// the producers.
     pub held_bytes: usize,
-    /// The budget those charges are admitted under.
     pub budget_bytes: usize,
-    /// The most `held_bytes` has been.
     #[cfg(any(test, feature = "stats"))]
     pub peak_held_bytes: usize,
-    /// Storages taken beyond the budget.
     #[cfg(any(test, feature = "stats"))]
     pub overage_acquisitions: usize,
-    /// Structural capacity of every storage, idle or checked out.
     #[cfg(any(test, feature = "stats"))]
     pub allocated_bytes: usize,
-    /// The most `allocated_bytes` has been, counting an arena's old and new
-    /// allocation together while it grows.
     #[cfg(any(test, feature = "stats"))]
     pub peak_accounted_bytes: usize,
     #[cfg(any(test, feature = "stats"))]
     pub growths: usize,
 }
 
-/// A storage waiting to be reused, and the capacity it was measured at.
 struct Idle {
     storage: Box<Storage>,
     bytes: usize,
@@ -123,11 +89,7 @@ struct State {
 }
 pub(crate) struct Pool {
     state: Mutex<State>,
-    /// Structural capacity the captures with the producers may hold.
     budget: usize,
-    /// What they hold now: the sum of every storage's `charged`. On a line of
-    /// its own: producers charge it while the processor and the pool's lock
-    /// holders uncharge.
     held: Padded<AtomicUsize>,
     #[cfg(any(test, feature = "stats"))]
     peak_held: AtomicUsize,
@@ -138,34 +100,23 @@ pub(crate) struct Pool {
     #[cfg(any(test, feature = "stats"))]
     counters: Arc<Counters>,
 }
-/// Runtime-owned pool. A capture or snapshot that outlives it frees its own
-/// storage.
 #[derive(Clone)]
 pub struct SnapshotPool(Arc<Pool>);
 
-/// One capture's memory: what was captured, and how it was shaped.
 pub(crate) struct Storage {
-    /// The pool this goes back to.
     home: Weak<Pool>,
-    /// What this storage is charged against its pool's budget: its capacity
-    /// as of its last charge, or zero once the charge is lifted.
     charged: AtomicUsize,
     pub(crate) limits: Limits,
     pub(crate) meter: Meter,
     pub(crate) graph: Graph,
-    /// Empty until the capture is finished.
     pub(crate) shape: Shape,
 }
 impl Storage {
-    /// Structural capacity: this descriptor and its arenas, whatever they
-    /// hold.
     pub(crate) fn capacity_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             .saturating_add(self.graph.capacity_bytes())
             .saturating_add(self.shape.capacity_bytes())
     }
-    /// Charge the pool what this storage holds now, in place of what it was
-    /// charged before.
     pub(crate) fn recharge(&self) {
         let now = self.capacity_bytes();
         let before = self.charged.swap(now, Ordering::Relaxed);
@@ -181,7 +132,6 @@ impl Storage {
             }
         }
     }
-    /// Lift the charge. Idempotent: a storage charged nothing stays so.
     pub(crate) fn uncharge(&self) {
         if let Some(pool) = self.home.upgrade() {
             self.uncharge_from(&pool);
@@ -195,8 +145,6 @@ impl Storage {
     }
 }
 
-/// Exclusive, pointer-sized hold on a storage, which goes back to its pool
-/// when this is dropped.
 pub(crate) struct Lease(ManuallyDrop<Box<Storage>>);
 impl std::ops::Deref for Lease {
     type Target = Storage;
@@ -212,19 +160,14 @@ impl std::ops::DerefMut for Lease {
 impl Drop for Lease {
     #[expect(unsafe_code, reason = "the one move out of a `ManuallyDrop` field")]
     fn drop(&mut self) {
-        // SAFETY: this is the sole owner; ManuallyDrop prevents a second Box drop.
         recycle(unsafe { ManuallyDrop::take(&mut self.0) });
     }
 }
 
 impl SnapshotPool {
-    /// A pool admitting captures while those with the producers hold less
-    /// than `budget_bytes` of structural capacity.
     pub fn new(budget_bytes: usize, limits: Limits) -> Self {
         Self::with_config(budget_bytes, limits, PoolConfig::default())
     }
-    /// A pool with no budget: the caller bounds admission itself, as one
-    /// taken for a single capture does.
     pub fn unbounded(limits: Limits) -> Self {
         Self::new(usize::MAX, limits)
     }
@@ -257,11 +200,6 @@ impl SnapshotPool {
             counters: Arc::default(),
         }))
     }
-    /// `None` only while the captures with the producers hold the budget, so
-    /// a capture is never refused for its own size. Waits for the pool itself
-    /// when another thread has it, which is as brief as returning a storage.
-    /// Admission can wait for the processor, but growth never waits for
-    /// anything. Publish private records before retrying an exhausted pool.
     pub fn try_acquire(&self) -> Option<Builder> {
         let pool = &self.0;
         if pool.held.0.load(Ordering::Relaxed) >= pool.budget {
@@ -273,9 +211,6 @@ impl SnapshotPool {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Some(self.take(state))
     }
-    /// Take storage whatever the budget says: the producers' backstop, after
-    /// probing for the budget to open ([`btel_settings::overage`]). Waits
-    /// only for the pool itself, which is as brief as returning a storage.
     pub fn acquire_beyond_budget(&self) -> Builder {
         #[cfg(any(test, feature = "stats"))]
         self.0.overage_acquisitions.fetch_add(1, Ordering::Relaxed);
@@ -286,7 +221,6 @@ impl SnapshotPool {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.take(state)
     }
-    /// What the captures with the producers hold beyond the budget.
     pub fn overage_bytes(&self) -> usize {
         self.0
             .held
@@ -318,14 +252,12 @@ impl SnapshotPool {
         };
         state.in_use += 1;
         drop(state);
-        // The lease owns cleanup even if growth fails partway through.
         let mut lease = Lease(ManuallyDrop::new(storage));
         let Storage { graph, meter, .. } = &mut *lease;
         graph.values.reserve(pool.config.initial_values, meter);
         graph.objects.reserve(pool.config.initial_objects, meter);
         graph.entries.reserve(pool.config.initial_entries, meter);
         graph.bytes.reserve(pool.config.initial_bytes, meter);
-        // Charged for what it starts with; finishing charges what it grew to.
         lease.recharge();
         Builder::new(lease)
     }
@@ -356,9 +288,6 @@ impl SnapshotPool {
     }
 }
 
-/// Empty the storage and hand it back to its pool, which keeps it while its
-/// idle budget allows. A storage still charged to the budget is uncharged:
-/// it left the producers without reaching the processor.
 fn recycle(mut storage: Box<Storage>) {
     storage.graph.clear();
     storage.shape.clear();
@@ -369,9 +298,6 @@ fn recycle(mut storage: Box<Storage>) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.in_use -= 1;
-        // Lifted under the lock admission takes, with the storage about to
-        // join the free list: a producer that sees the budget open finds
-        // this storage there rather than allocating beside it.
         storage.uncharge_from(&pool);
         if bytes <= pool.config.max_retained_allocation_bytes
             && bytes

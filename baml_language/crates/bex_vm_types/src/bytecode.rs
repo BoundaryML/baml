@@ -1,5 +1,3 @@
-//! Instruction set and bytecode representation.
-
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicU64, Ordering},
@@ -10,56 +8,34 @@ use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::{GlobalIndex, ObjectIndex, types::ConstValue};
 
-// ============================================================================
-// Jump Table Data Structure
-// ============================================================================
-
-/// Jump table data for O(1) switch dispatch.
-///
-/// Maps a contiguous range of integer values to jump offsets.
-/// Values outside the range or "holes" jump to the default offset.
 #[derive(Clone, Debug, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct JumpTableData {
-    /// Minimum discriminant value (maps to index 0).
     pub min: i64,
-    /// Jump offsets for each value from min to min+len-1.
-    /// None means "hole" - should jump to default.
     pub offsets: Vec<Option<isize>>,
-    /// Symbolic names for each table entry (display only).
-    /// Parallel to `offsets`: `names[i]` is the name for value `min + i`.
     pub names: Vec<Option<String>>,
-    /// Offset to jump to for out-of-range or hole values.
-    /// Set during bytecode patching after all arms are resolved.
     pub default: isize,
 }
 
 impl JumpTableData {
-    /// Create a new jump table covering the range [min, max].
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn new(min: i64, max: i64) -> Self {
-        // Safety: We limit jump tables to 256 entries max in codegen,
-        // and max >= min is guaranteed by construction.
         let size = (max - min + 1) as usize;
         Self {
             min,
             offsets: vec![None; size],
             names: vec![None; size],
-            default: 0, // patched later
+            default: 0,
         }
     }
 
-    /// Set the offset for a specific value.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn set(&mut self, value: i64, offset: isize) {
-        // Safety: We only call this with value >= min, so index is non-negative
-        // and bounded by the table size.
         let index = (value - self.min) as usize;
         if index < self.offsets.len() {
             self.offsets[index] = Some(offset);
         }
     }
 
-    /// Set the symbolic name for a specific value.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn set_name(&mut self, value: i64, name: String) {
         let index = (value - self.min) as usize;
@@ -69,88 +45,36 @@ impl JumpTableData {
     }
 }
 
-// ============================================================================
-// Switch Table
-// ============================================================================
-
-/// A sparse switch's dispatch table: what `Instruction::DenseTag` remaps a
-/// value through, to the dense `[0, K-1]` index of the arm it selects — the
-/// index the jump table that follows dispatches on.
-///
-/// A unit states the switch by its keys. Whoever lays the unit into an image
-/// assigns the keys' tags and solves the table for them
-/// ([`SwitchDispatch::solved`]), and solving cannot fail: the answer is a
-/// perfect hash when the bounded search finds one, and the keys in order
-/// otherwise.
 #[derive(Clone, Debug, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct SwitchTable {
-    /// How a value reaches its arm.
     pub dispatch: SwitchDispatch,
-    /// Human-readable names for the keys in arm order (display only).
-    /// `key_names[i]` is the name for the i-th arm (e.g. "int", "`MyClass`").
     pub key_names: Vec<String>,
 }
 
-/// How a [`SwitchTable`] dispatches.
 #[derive(Clone, Debug, PartialEq, BorshSerialize, BorshDeserialize)]
 pub enum SwitchDispatch {
-    /// The switch's keys in arm order, as the compiler states them: `keys[i]`
-    /// selects arm `i`. A unit's form and only a unit's — a key that names a
-    /// declaration has no value until the declaration is laid into an image,
-    /// so no image holds such a table.
     Keys(Vec<SwitchKey>),
-    /// A perfect hash over the keys' values: `slots[h(value)]` is the one key
-    /// that hashes there, if any, where
-    ///
-    ///   `h(value) = ((value as u64).wrapping_mul(multiply) >> shift) & (slots.len() - 1)`
-    ///
-    /// `slots.len()` is a power of two and `shift` is below 64. The
-    /// multiply-shift family of Neumann & Göbbert, "Improving Switch
-    /// Statement Performance with Hashing Optimized at Compile Time", and
-    /// Dietz 1992, "Coding Multiway Branches Using Customized Hash
-    /// Functions"; proposed for LLVM (#96971), Roslyn (#66604), and Go
-    /// (#34381).
     Hash {
         multiply: u64,
         shift: u8,
         slots: Vec<Option<SwitchEntry>>,
     },
-    /// The keys by strictly ascending value, searched by bisection.
     Sorted(Vec<SwitchEntry>),
 }
 
-/// One key of a solved [`SwitchTable`]: the value that selects an arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct SwitchEntry {
-    /// The key's value: a type tag, or the integer an arm matches.
     pub value: i64,
-    /// The dense index of the arm the key selects.
     pub arm: u32,
 }
 
-/// One key of a switch, as the compiler states it.
-///
-/// The compiler never knows a declared head's tag: a declaration arm is "the
-/// tag of *this* declaration", by the same object operand every other
-/// reference to the declaration carries, relocated like every other operand
-/// and materialized by whoever assigns the declaration's tag. A primitive
-/// kind's tag is a fixed constant nothing declares, so it is stated directly,
-/// as is the integer an integer arm matches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum SwitchKey {
-    /// A fixed value: a kind tag (`typetag::INT`, `ENUM`, ...) or an
-    /// integer.
     Kind(i64),
-    /// The tag assigned to the declaration at this object operand — any
-    /// declared head. What a switch can dispatch on is what the `TypeTag`
-    /// instruction reports for a value: an instance reports its class's tag,
-    /// while an enum value reports the shared `ENUM` kind tag, so today's
-    /// compiler keys class arms this way and enum arms by kind.
     Declaration(ObjectIndex),
 }
 
 impl SwitchTable {
-    /// A table stating its keys: the form a unit carries.
     #[must_use]
     pub fn of_keys(keys: Vec<SwitchKey>, key_names: Vec<String>) -> Self {
         Self {
@@ -159,13 +83,6 @@ impl SwitchTable {
         }
     }
 
-    /// The arm `value` selects, `None` when no key is `value`.
-    ///
-    /// # Panics
-    ///
-    /// On a table that states only its keys, or a solved one that is not
-    /// [dispatchable](SwitchDispatch::is_dispatchable): the loader refuses an
-    /// image holding either.
     #[inline]
     #[must_use]
     pub fn arm_of(&self, value: i64) -> Option<u32> {
@@ -197,29 +114,10 @@ impl SwitchTable {
 }
 
 impl SwitchDispatch {
-    /// The most keys the hash search is run for. With 256 slots the chance
-    /// that one `(multiply, shift)` pair separates `K` arbitrary values is
-    /// about `exp(-K² / 512)`: over the search's 640 000 pairs that is an
-    /// expected hundred-odd solutions at 64 keys, and fewer than three at 80.
-    /// A wider switch is sorted without searching.
     pub const HASHED_KEYS: usize = 64;
 
-    /// The most slots a hash is searched over.
     pub const HASH_SLOTS: usize = 256;
 
-    /// The dispatch for `keys`, in arm order: `tag_of` answers each
-    /// [`SwitchKey::Declaration`] with the tag its declaration was assigned.
-    ///
-    /// Total. Searches for constants `(multiply, shift)` that send every
-    /// value to a slot of its own, over each power-of-two slot count from the
-    /// tightest one up to [`Self::HASH_SLOTS`] and smallest first, and sorts
-    /// the keys when there are more than [`Self::HASHED_KEYS`] of them or the
-    /// search finds no constants. Which of the two a switch gets depends on
-    /// the values alone, so a build is reproducible; a program never fails to
-    /// link over where its declarations landed.
-    ///
-    /// Arms match in order, so of two keys with one value the later selects
-    /// nothing and is left out.
     #[must_use]
     pub fn solved(
         keys: &[SwitchKey],
@@ -246,9 +144,6 @@ impl SwitchDispatch {
         Self::Sorted(entries)
     }
 
-    /// The multiply-shift search behind [`Self::solved`], over distinct
-    /// values: `None` when the keys are too many to search for or no
-    /// constants within the search bounds separate them.
     fn hashed(entries: &[SwitchEntry]) -> Option<Self> {
         if entries.is_empty() || entries.len() > Self::HASHED_KEYS {
             return None;
@@ -287,8 +182,6 @@ impl SwitchDispatch {
         None
     }
 
-    /// Whether [`SwitchTable::arm_of`] can answer through this dispatch: it
-    /// is solved, and holds the shape its variant states.
     #[must_use]
     pub fn is_dispatchable(&self) -> bool {
         match self {
@@ -299,864 +192,251 @@ impl SwitchDispatch {
     }
 }
 
-/// One field copy performed by `Instruction::InitSpread`.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct FieldCopy {
-    /// Field index read from the source instance.
     pub source: usize,
-    /// Field index written to the destination instance.
     pub dest: usize,
 }
 
-/// A compact field-copy program for class/object spread initialization.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct FieldCopySet {
-    /// Ordered field copies. Runtime reads all source values before writing so
-    /// overlapping source/destination objects behave like a simultaneous copy.
     pub fields: Vec<FieldCopy>,
 }
 
-/// A compact class initialization program used by `Instruction::InitInstance`.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct ClassInitPlan {
-    /// Class object allocated by the instruction.
     pub class_obj: ObjectIndex,
-    /// Number of class-level type args stacked after the field values.
     pub ntypeargs: u16,
-    /// Destination field indices initialized from stacked values, in value order.
     pub fields: Vec<usize>,
 }
 
-/// Individual bytecode instruction.
-///
-/// For faster iteration we'll start with an in-memory data structure that
-/// represents the bytecode instead of real binary instructions since getting
-/// those to work correctly is much harder (unsafe Rust, pointer arithmetic).
-///
-/// We do need to respect some sort of "instruction format" however. In
-/// stack-based VMs some instructions don't take any arguments (for example,
-/// the `ADD` instruction would grab its operands from the evaluation stack),
-/// but some others such as `LOAD_CONST` need to know which constant to load,
-/// so they take an unsigned integer as an argument (the index of the constant
-/// in the constant pool). Same goes for jump instructions, we need to know the
-/// offset.
-///
-/// We are not limited to one single argument, we can have variable-length
-/// instructions in the VM, but we do have to keep the arguments limited to
-/// "bytes" (unsigned integers, signed integers, etc). Use the arguments to
-/// index into runtime structures such as constant pools, object pools, etc.
-/// Don't embed complex data structures in an instruction. Avoid this:
-///
-/// ```ignore
-/// enum Instruction {
-///     MySuperDuperInstruction(HashMap<String, Vec<Function>>)
-/// }
-/// ```
-///
-/// Instead store the state or complex structure in the `Vm` struct (in `bex_vm` crate) and
-/// find a way to reference it with very simple instructions.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq, BorshSerialize, BorshDeserialize)]
 pub enum Instruction {
-    /// Loads a constant from the bytecode's constant pool.
-    ///
-    /// Format: `LOAD_CONST i` where `i` is the index of the constant in the
-    /// [`Bytecode::constants`] pool.
     LoadConst(usize),
 
-    /// Loads a variable from the frame's local variable slots.
-    ///
-    /// Format: `LOAD_VAR i` where `i` is the relative index of the variable in
-    /// `Vm::stack` array.
     LoadVar(usize),
 
-    /// Stores a value in the frame's local variable slots.
-    ///
-    /// Format: `STORE_VAR i` where `i` is the relative index of the variable in
-    /// `Vm::stack` array.
     StoreVar(usize),
 
-    /// Stores the stack top in the frame's local variable slots and leaves it on the stack.
-    ///
-    /// Equivalent to `STORE_VAR i; LOAD_VAR i`, but without the redundant local reload.
-    ///
-    /// Format: `STORE_VAR_LOAD_VAR i` where `i` is the relative index of the variable
-    /// in `Vm::stack` array.
     StoreVarLoadVar(usize),
 
-    /// Load a global variable from the `Vm::globals` array.
-    ///
-    /// Format: `LOAD_GLOBAL i` where `i` is the index of the global variable
-    /// in the `Vm::globals` array.
-    ///
-    /// Note that functions are also globals and can be passed around and stored
-    /// in local variables, so we need to load their name in the stack before we
-    /// call the function.
     LoadGlobal(GlobalIndex),
 
-    /// Store a value in a global variable.
-    ///
-    /// Format: `STORE_GLOBAL i` where `i` is the index of the global variable
-    /// in the `Vm::globals` array.
-    ///
-    /// # Init-only invariant
-    ///
-    /// Only `$init` functions may emit `StoreGlobal`. The
-    /// compiler enforces this by emitting `StoreGlobal` exclusively from
-    /// `compile_init_function`. Post-`$init` globals are shared across VMs as a
-    /// frozen `Arc<[Value]>`; the runtime treats a `StoreGlobal` against that
-    /// shared view as a `VmInternalError`. Hand-written or fuzzed bytecode that
-    /// emits `StoreGlobal` outside of `$init` will be rejected at runtime.
     StoreGlobal(GlobalIndex),
 
-    /// Load a field of an object.
-    ///
-    /// Format: `LOAD_FIELD i` where `i` is the index of the field in the
-    /// object's fields array.
     LoadField(usize),
 
-    /// Store the value on top of the stack in the field of an object.
-    ///
-    /// Format: `STORE_FIELD i` where `i` is the index of the field in the
-    /// object's fields array.
     StoreField(usize),
 
-    /// Read an *interface* field from a receiver whose concrete type is not known
-    /// statically — the field analogue of [`Self::VirtualCall`].
-    ///
-    /// `LoadField` cannot serve here: its operand is a physical slot in the
-    /// receiver's own layout, and two classes implementing the same interface link
-    /// the same interface field to different slots. So the operand is instead the
-    /// field's index in the *interface's* declaration order, and the VM maps it to a
-    /// slot through the resolved impl's
-    /// [`field_links`](crate::types::RuntimeImplRule::field_links).
-    ///
-    /// Stack: `[receiver, iface_type]` -> `[value]`
-    ///
-    /// Pops `iface_type` (an `Object::Type` holding the — possibly parameterized —
-    /// interface) and the receiver, reads `Self` from the receiver's runtime concrete
-    /// type, resolves `<Self as iface_type>` to its single `implements` rule
-    /// (coherence), and pushes `receiver.fields[rule.field_links[i]]`.
-    ///
-    /// The interface arrives via `LoadType`, which substitutes the *caller's* frame
-    /// type args — so a symbolic view (`Slot<T>` inside a generic function) reaches
-    /// the resolver realized, selecting the right block when one class implements the
-    /// same interface family at several instantiations with different links. That is
-    /// the discrimination a receiver-only type test cannot make.
     VirtualLoadField(usize),
 
-    /// Write an *interface* field on a statically-unknown receiver — the store
-    /// counterpart of [`Self::VirtualLoadField`], with the same operand meaning and
-    /// the same resolution.
-    ///
-    /// Stack: `[receiver, value, iface_type]` -> `[]`
     VirtualStoreField(usize),
 
-    /// Initialize a field during construction: pops the value, stores it in the field,
-    /// and keeps the instance on the stack (unlike `StoreField` which pops both).
-    ///
-    /// Format: `INIT_FIELD i` where `i` is the index of the field.
     InitField(usize),
 
-    /// Initialize destination fields from a spread source instance during construction.
-    ///
-    /// Stack effect: `[..., dest, source] -> [..., dest]`.
-    ///
-    /// Format: `INIT_SPREAD i` where `i` indexes into
-    /// [`Bytecode::field_copy_sets`].
     InitSpread(usize),
 
-    /// Pop N values from the top of `Vm::stack` (the evaluation stack).
-    ///
-    /// Format: `POP n` where `n` is the number of values to pop.
     Pop(usize),
 
-    /// Copy the i-th value from the top of the stack to the top.
-    ///
-    /// Format: `COPY i` where `i` is the offset from the top of the stack.
-    /// `COPY 0` copies the top element (duplicates it).
-    /// `COPY 1` copies the second element from the top.
     Copy(usize),
 
-    /// Jump to another instruction.
-    ///
-    /// Format: `JUMP o` where `o` is the offset from the current instruction
-    /// to the target instruction (can be negative to jump backwards).
     Jump(isize),
 
-    /// Pop the condition and jump to another instruction if it is false.
-    ///
-    /// Format: `POP_JUMP_IF_FALSE o` where `o` is the offset from the current
-    /// instruction to the target instruction (can be negative to jump
-    /// backwards).
-    ///
-    /// This instruction pops the condition value from the stack after checking
-    /// it, ensuring the condition doesn't leak on the evaluation stack.
     PopJumpIfFalse(isize),
 
-    /// Peek at the top of the stack and jump if the value is false.
-    /// Unlike `PopJumpIfFalse`, this does NOT pop the value — it stays on
-    /// the stack regardless of the branch taken. Used for short-circuit
-    /// `&&` / `||` where the tested value is also the expression result.
     JumpIfFalse(isize),
 
-    /// Performs an arithmetic binary operation.
-    ///
-    /// Format: `BIN_OP op` where `op` is the binary operation to perform.
     BinOp(BinOp),
 
-    /// Performs a comparison binary operation.
-    ///
-    /// Format: `CMP_OP op` where `op` is the comparison operation to perform.
     CmpOp(CmpOp),
 
-    // ── Specialized arithmetic (type dispatch eliminated at compile time) ──
-    /// `[left: Int, right: Int] → [Int]`
     AddInt,
-    /// `[left: Int, right: Int] → [Int]`
     SubInt,
-    /// `[left: Int, right: Int] → [Int]`
     MulInt,
-    /// `[left: Int, right: Int] → [Int]` — throws `DivisionByZero` if right == 0
     DivInt,
-    /// `[left: Int, right: Int] → [Int]`
     ModInt,
 
-    /// `[left: Float, right: Float] → [Float]`
     AddFloat,
-    /// `[left: Float, right: Float] → [Float]`
     SubFloat,
-    /// `[left: Float, right: Float] → [Float]`
     MulFloat,
-    /// `[left: Float, right: Float] → [Float]` — IEEE-754; a zero divisor
-    /// yields `±inf`, or `NaN` for `0.0 / 0.0`. Never panics.
     DivFloat,
 
-    /// `[left: Object::Bigint, right: Object::Bigint] → [Object::Bigint]`
-    /// — raises `VmPanic::AllocFailure` if the result would exceed
-    /// `MAX_BIGINT_BITS`.
     AddBigint,
-    /// `[left: Object::Bigint, right: Object::Bigint] → [Object::Bigint]`
-    /// — raises `VmPanic::AllocFailure` if the result would exceed
-    /// `MAX_BIGINT_BITS`.
     SubBigint,
-    /// `[left: Object::Bigint, right: Object::Bigint] → [Object::Bigint]`
-    /// — the VM pre-checks `lb.bits() + rb.bits() > MAX_BIGINT_BITS` and
-    /// raises `VmPanic::AllocFailure` before computing the product.
     MulBigint,
-    /// `[left: Object::Bigint, right: Object::Bigint] → [Object::Bigint]` — throws `DivisionByZero` if right == 0n
     DivBigint,
-    /// `[left: Object::Bigint, right: Object::Bigint] → [Object::Bigint]` — throws `DivisionByZero` if right == 0n
     ModBigint,
-    /// `[left: Object::Bigint, right: Object::Bigint] → [Object::Bigint]`
-    /// — bitwise AND uses two's-complement on negatives; result bit-length
-    /// is bounded by the operands, so no `AllocFailure`.
     BitAndBigint,
-    /// `[left: Object::Bigint, right: Object::Bigint] → [Object::Bigint]`
-    /// — bitwise OR uses two's-complement on negatives; result bit-length
-    /// is bounded by the operands, so no `AllocFailure`.
     BitOrBigint,
-    /// `[left: Object::Bigint, right: Object::Bigint] → [Object::Bigint]`
-    /// — bitwise XOR uses two's-complement on negatives; result bit-length
-    /// is bounded by the operands, so no `AllocFailure`.
     BitXorBigint,
-    /// `[left: Object::Bigint, right: Object::Bigint] → [Object::Bigint]`
-    ///
-    /// The right operand is the shift count. The VM raises
-    /// `VmPanic::NegativeBitShift` (`baml.panics.NegativeBitShift`) for a
-    /// negative count, and `VmPanic::AllocFailure` (`baml.panics.AllocFailure`)
-    /// when the count does not fit in a `usize` or the resulting value would
-    /// exceed `MAX_BIGINT_BITS`.
     ShlBigint,
-    /// `[left: Object::Bigint, right: Object::Bigint] → [Object::Bigint]`
-    ///
-    /// The right operand is the shift count. The VM raises
-    /// `VmPanic::NegativeBitShift` (`baml.panics.NegativeBitShift`) for a
-    /// negative count. Non-negative counts that do not fit in a `usize`
-    /// saturate to `0n` (or `-1n` for negative left operands, matching
-    /// arithmetic right shift).
     ShrBigint,
 
-    /// `[left: Int, right: Int] → [Bool]`
     CmpIntOp(CmpOp),
-    /// `[left: Float, right: Float] → [Bool]`
     CmpFloatOp(CmpOp),
-    /// `[left: Object::Bigint, right: Object::Bigint] → [Bool]`
     CmpBigintOp(CmpOp),
 
-    /// Performs a unary operation.
-    ///
-    /// Format: `UNARY_OP op` where `op` is the unary operation to perform.
     UnaryOp(UnaryOp),
 
-    /// Builds an array and allocates it on the heap.
-    ///
-    /// Format: `ALLOC_ARRAY n` where `n` is the number of elements in the
-    /// array. All elements must be on the stack by the time this instruction is
-    /// executed.
     AllocArray(usize),
 
-    /// Builds a map and allocates it on the heap.
-    ///
-    /// Format `ALLOC_MAP n` where `n` is the number of entries in the map.
-    /// `n` keys are popped first and then `n` values are popped after that.
-    /// In total that's 2n stack required before the instruction is executed.
     AllocMap(usize),
 
-    /// Loads an element from an array at a given index.
-    ///
-    /// Format: `LOAD_ARRAY_ELEMENT` where the stack contains [array, index] and
-    /// the result is the element at that index.
     LoadArrayElement,
 
-    /// Pops a container (Array, `Uint8Array`, Map, or String) from the stack
-    /// and pushes its length as an int.
-    ///
-    /// Format: `CONTAINER_LEN` — stack: \[container\] → \[int\]
     ContainerLen,
 
-    /// Loads a value from a map at a given key.
-    ///
-    /// Format: `LOAD_MAP_ELEMENT` where the stack contains [map, key] and
-    /// the result is the value at that key.
     LoadMapElement,
 
-    /// Stores a value into an array at a given index.
-    ///
-    /// Format: `STORE_ARRAY_ELEMENT` where the stack contains \[array, index, value\]
-    /// and stores the value at `array[index]`.
     StoreArrayElement,
 
-    /// Stores a value into a map at a given key.
-    ///
-    /// Format: `STORE_MAP_ELEMENT` where the stack contains \[map, key, value\]
-    /// and stores the value at `map[key]`.
     StoreMapElement,
 
-    /// Builds an instance of a class and allocates it on the heap.
-    ///
-    /// Format: `ALLOC_INSTANCE { class_obj: i, ntypeargs: n }` where `i` is
-    /// the index of the class in the `Vm::objects` array and `n` type-arg
-    /// `Object::Type` values sit on the stack below any pending field values
-    /// (popped before the instance is created).  `n == 0` for non-generic
-    /// classes.
     AllocInstance {
         class_obj: ObjectIndex,
         ntypeargs: u16,
     },
 
-    /// Builds an initialized class instance from pre-stacked field values.
-    ///
-    /// Format: `INIT_INSTANCE plan_idx`, where `plan_idx` indexes
-    /// [`Bytecode::class_init_plans`]. The stack contains field values in plan
-    /// order, followed by any class-level type args. The instruction consumes
-    /// those values and pushes the initialized instance.
     InitInstance(usize),
 
-    /// Builds a variant of an enum and allocates it on the heap.
-    ///
-    /// Format: `ALLOC_VARIANT i` where `i` is the index of the enum in the
-    /// `Vm::objects` array.
     AllocVariant(ObjectIndex),
 
-    /// BEP-034 phase D′: invoke a statically-known global sys-op and
-    /// push its return value back on the stack in a single VM↔engine
-    /// round trip.
-    ///
-    /// Format: `SYS_OP g` where `g` is the global index of the sys-op
-    /// function. Arguments are popped from the eval stack (arity from
-    /// the callee's metadata, same as `ScheduleFuture`).
-    ///
-    /// Yields `VmExecState::SysOp { operation, args, return_type }`. The
-    /// engine runs the operation, races it against the active cancel token,
-    /// admits the result to the op's declared return type, and pushes it
-    /// back on the stack before resuming.
-    /// No `Object::Future` is allocated and no `FutureManager` entry is
-    /// created — sys-ops are not user-observable futures in BAML, so
-    /// the schedule + await pair is pure overhead.
     SysOp(GlobalIndex),
 
-    /// Awaits the future on top of the stack.
-    ///
-    /// VM yields execution back to the embedder because it is blocked awaiting
-    /// a future. But obviously, the VM will not "block", it just returns
-    /// control flow to the embedder and doesn't care about anything else.
     Await,
 
-    /// Call a statically-known global function.
-    ///
-    /// Format: `CALL g ntypeargs` where `g` is the global index of the callee
-    /// function and `ntypeargs` is the number of type-argument `Object::Type`
-    /// values that precede the regular arguments on the eval stack.
-    ///
-    /// Stack layout (top-of-stack on the right):
-    ///
-    /// ```text
-    /// [type_arg_0, ..., type_arg_{ntypeargs-1}, val_arg_0, ..., val_arg_{nargs-1}]
-    /// ```
-    ///
-    /// The VM pops `ntypeargs` `Object::Type` values into the new frame's
-    /// `type_args` vector, then pops `nargs` regular value arguments.
-    /// `nargs` is the callee's arity, after the value lane has been mapped
-    /// from the site's recorded layout (`Bytecode::call_layouts`) when the
-    /// callee declares different optional slots.
-    ///
-    /// When no type arguments are threaded, set `ntypeargs = 0`.
     Call {
-        /// Global index of the callee function.
         callee: GlobalIndex,
-        /// Number of type-argument `Object::Type` values on the stack
-        /// immediately below the regular value arguments.
         ntypeargs: u16,
     },
 
-    /// Call a function value from the eval stack.
-    ///
-    /// Format: `CALL_INDIRECT`.
-    ///
-    /// Stack layout: `[arg1, ..., argN, callee]`.
-    ///
-    /// N is the site's recorded layout (`Bytecode::call_layouts`), which the
-    /// VM maps onto the runtime callee's parameters; a site without one pushed
-    /// the callee's own slots and N is the callee's arity.
     CallIndirect,
 
-    /// Virtual interface-method call: resolve the callee at runtime from the
-    /// receiver's concrete `Self` type, then call it. The callee is *not* a
-    /// statically-known function — it is `<Self as I>::method`, where `Self` is
-    /// read from the receiver and `(Self, I)` uniquely identify one `implements`
-    /// block (coherence). Open-world: handles user / cross-package / runtime
-    /// types that a compile-time type-tag switch cannot enumerate.
-    ///
-    /// Stack layout (top-of-stack on the right), mirroring `Call`'s
-    /// type-args-below-value-args order:
-    ///
-    /// ```text
-    /// [m_targ_0, ..., m_targ_{ntypeargs-1}, val_arg_0, ..., val_arg_{nargs-1}, iface_type, method_name]
-    /// ```
-    ///
-    /// The VM pops `method_name` (a `String`) and `iface_type` (an `Object::Type`
-    /// holding the — possibly parameterized — interface), then the `ntypeargs`
-    /// method-level type args (sitting below the value args, as in `Call`),
-    /// leaving the `nargs` value args in the method's declared parameter order.
-    /// It reads `Self` from the runtime concrete type of `val_arg_{self_arg}` —
-    /// the method's one `Self`-typed parameter, the `self` receiver being the
-    /// common case at `self_arg = 0` — resolves `<Self as iface_type>::method_name`,
-    /// and calls it like `Call`, seeding `frame.type_args` with the resolved impl's
-    /// type args (its own generics for a provided
-    /// method, `[Self, interface args..]` for an adopted default — associated
-    /// types are not frame slots) followed by these method-level type args. `nargs` is
-    /// the resolved method's arity.
     VirtualCall {
-        /// Number of value arguments, in the method's declared parameter order.
         nargs: u16,
-        /// Number of leading method-level type arguments (`Object::Type` values),
-        /// below the value args. Zero for a non-generic method.
         ntypeargs: u16,
-        /// Index (in `0..nargs`) of the value argument whose runtime concrete
-        /// type is `Self`. The checker admits an erased `Self` only for a
-        /// method with exactly one required `Self`-typed parameter, and this
-        /// is that parameter's declared position.
         self_arg: u16,
     },
 
-    /// Throw the value on top of the stack.
-    ///
-    /// Stack: `[error_value]` -> `[]` (control transfers to unwind handler or caller)
     Throw,
 
-    /// Re-throw a caught value with the `baml.errors.Context` it was caught
-    /// with, so it keeps its original trace and cause.
-    ///
-    /// Stack: `[error_value, context]` -> `[]` (control transfers to unwind handler or caller)
     Rethrow,
 
-    /// Return from a function.
-    ///
-    /// No arguments needed, result is stored in the eval stack and the VM
-    /// simply has to clean up the call stack and continue execution.
     Return,
 
-    /// Jump through a table based on integer discriminant.
-    ///
-    /// Stack: `[discriminant: Int]` -> `[]` (jumps)
-    ///
-    /// Pops discriminant, looks up in jump table at `table_idx`.
-    /// If value is in range and not a hole, jumps to that offset.
-    /// Otherwise jumps to `default` offset.
-    ///
-    /// The default offset for out-of-range or hole values is stored in
-    /// `Bytecode::jump_tables[idx].default`.
     JumpTable(usize),
 
-    /// Extract the variant index from an enum value.
-    ///
-    /// Stack: `[enum_value: Variant]` -> `[discriminant: Int]`
-    ///
-    /// Used to convert enum values to integers for jump table dispatch.
-    /// Example: `Status.Active -> 0`, `Status.Inactive -> 1`, `Status.Pending -> 2`
     Discriminant,
 
-    /// Extract the runtime type tag from any value.
-    ///
-    /// Stack: `[any_value]` -> `[type_tag: Int]`
-    ///
-    /// Used for jump table dispatch on union types (type patterns in match).
-    /// Type tags are global constants:
-    /// - Primitives: `int=0`, `string=1`, `bool=2`, `null=3`, `float=4`
-    /// - Classes: assigned unique IDs starting at 100
     TypeTag,
 
-    /// Check if the value on top of the stack matches the type identified by
-    /// the constant at index `i`. The constant is either:
-    /// - `Value::object(class_ptr)` — class identity check (`inst.class == class_ptr`)
-    /// - `Value::int(tag)` — type tag check (`value_type_tag(value) == tag`)
-    ///
-    /// Pops the value, pushes `Bool` result.
     IsType(usize),
 
-    /// Pops and tests the top value, stores it in `destination` on success,
-    /// and pushes the `Bool` result.
     NarrowBind {
         ty: usize,
         destination: usize,
     },
 
-    /// Materialise a `Ty` from a constant-pool `TyTemplate`, substituting
-    /// any `TypeArgRef(n)` leaves with `frame.type_args[n]`.
-    ///
-    /// Pushes `Value::object(Object::Type(ty))`.
-    ///
-    /// For fully-concrete templates (no `TypeArgRef`), no substitution walk
-    /// is performed — the concrete `Ty` is cloned directly.
-    ///
-    /// Format: `LOAD_TYPE i` where `i` indexes into `Bytecode::constants`
-    /// which must hold a `ConstValue::Type(TyTemplate)` at that slot.
     LoadType(usize),
 
-    /// Pop an exact `Object::Type` and bind it to a frame type-argument slot.
-    /// Later `LoadType(TypeArgRef(slot))` reproduces the same type and defs.
     BindType(usize),
 
-    /// Remap a sparse value to the dense index of its arm.
-    ///
-    /// Pops the switched value (a type tag from a preceding `TypeTag`
-    /// instruction, or an integer) and pushes the dense index of the arm it
-    /// selects in the [`SwitchTable`] at this operand
-    /// ([`SwitchTable::arm_of`]). A value no key matches pushes `-1`, which
-    /// the subsequent `JumpTable`'s default arm handles.
-    ///
-    /// Memory per switch scales with K (arms), not N (total classes).
     DenseTag(usize),
 
-    /// Halt execution with an unreachable code error.
-    ///
-    /// This instruction should never be executed at runtime. If it is,
-    /// it indicates a bug in the compiler or type system (e.g., a non-exhaustive
-    /// match expression that the compiler incorrectly marked as exhaustive).
-    ///
-    /// Throws `RuntimeError::Unreachable` (in `bex_vm` crate).
     Unreachable,
 
-    /// Allocate a `Closure` object wrapping a function from the object pool.
-    ///
-    /// Stack layout (top-of-stack on the right):
-    ///
-    /// ```text
-    /// [type_arg_0, ..., type_arg_{ntypeargs-1}, cap_0, cap_1, ..., cap_{capture_count-1}]
-    /// ```
-    ///
-    /// 1. Pop `capture_count` cell values (left-to-right order, reversed after
-    ///    popping) into `Closure::captures`.
-    /// 2. Pop `ntypeargs` `Object::Type` values into `Closure::captured_type_args`.
-    /// 3. Push the resulting `Object::Closure`.
-    ///
-    /// When there are no enclosing type parameters, `ntypeargs = 0` and step 2
-    /// is a no-op (backward-compatible with all existing call sites).
-    ///
-    /// Note: this struct variant carries two `usize` payloads on top of an
-    /// `ObjectIndex`, which keeps `size_of::<Instruction>() == 24` naturally.
-    /// 24 bytes is the optimal enum size on `AArch64`; benchmarks showed 16-byte
-    /// enums regressed perf by 5-12% (worse LLVM codegen, register allocation,
-    /// and branch structure — not cache pressure). `MakeClosure` being the
-    /// largest variant locks the size at 24 without needing a synthetic pad.
     MakeClosure {
-        /// Index into the object pool for the underlying `Object::Function`.
         obj_idx: ObjectIndex,
-        /// Number of cell captures to pop from the stack.
         capture_count: usize,
-        /// Number of `Object::Type` values to pop from the stack into
-        /// `Closure::captured_type_args`.  Zero for non-generic contexts.
         ntypeargs: usize,
     },
 
-    /// Create a bound method from a global function index and a receiver on the stack.
-    ///
-    /// Pops the receiver from the stack, looks up the function at `global_idx` in
-    /// `Vm::globals`, and pushes the resulting `Object::BoundMethod`.
-    ///
-    /// Stack: `[receiver]` -> `[bound_method]`
     MakeBoundMethod(GlobalIndex),
 
-    /// Create a bound method for an *interface* method by resolving the receiver's
-    /// impl at runtime — the value analogue of `VirtualCall` (`let f = x.eq` where
-    /// `x`'s concrete type is statically unknown). Pops the method name, the
-    /// interface type (`Object::Type`), `ntypeargs` method-level type args, and the
-    /// receiver; resolves the receiver's concrete `Self` to its `implements` rule
-    /// (coherence guarantees at most one) and pushes an `Object::BoundMethod` over
-    /// the resolved method, carrying the callee's complete frame type args — the
-    /// impl's realized frame followed by the method-level args (a generic method's
-    /// own type args must be captured here or they are lost; the receiver cannot
-    /// express them).
-    ///
-    /// Stack: `[receiver, type_args…, iface_type, method_name]` -> `[bound_method]`
     MakeVirtualBoundMethod {
-        /// Number of method-level `Object::Type` args on the stack (below the
-        /// interface type), appended to the resolved impl frame.
         ntypeargs: u16,
     },
 
-    /// Resolve an *interface* method to a callable value from a written `Self`
-    /// TYPE — the type-keyed analogue of `MakeVirtualBoundMethod`, and the only
-    /// dispatch form for a method with no `self` receiver (there is no value to
-    /// derive `Self` from). Pops the method name, the interface type
-    /// (`Object::Type`), `ntypeargs` method-level type args, and the `Self`
-    /// type (`Object::Type`, in the receiver's stack slot); resolves `Self`'s
-    /// `implements` rule (coherence guarantees at most one) and pushes a
-    /// capture-less `Object::Closure` over the resolved method, whose
-    /// `captured_type_args` carry the callee's complete frame — the impl's
-    /// realized frame followed by the method-level args.
-    ///
-    /// Stack: `[self_type, type_args…, iface_type, method_name]` -> `[closure]`
     MakeVirtualFunction {
-        /// Number of method-level `Object::Type` args on the stack (below the
-        /// interface type), appended to the resolved impl frame.
         ntypeargs: u16,
     },
 
-    /// Create a generic-function value (`foo<T>`) from a base function's global
-    /// index, popping `ntypeargs` `Object::Type` values from the stack into its
-    /// `type_args`. Used for param-dependent instantiations; the fully-concrete
-    /// case is a pooled, interned constant loaded via `LoadConst`.
-    ///
-    /// Stack: `[type_args...]` -> `[generic_function]`
     MakeGenericFunction {
-        /// Global index of the base function.
         function: GlobalIndex,
-        /// Number of `Object::Type` values on the stack to pop into `type_args`.
         ntypeargs: u16,
     },
 
-    /// Specialize a *runtime callable value* with explicit type arguments
-    /// (`g<int>` where `g` is a local/captured function value, not a function
-    /// reference resolvable at compile time). Pops the callable value, then
-    /// `ntypeargs` `Object::Type` values, and pushes a `Closure` wrapping the
-    /// callable with those types as `captured_type_args` — so calling it seeds
-    /// `frame.type_args` exactly like the pooled `GenericFunction` path.
-    ///
-    /// Stack: `[type_args..., callable]` -> `[closure]`
     MakeGenericFunctionFromValue {
-        /// Number of `Object::Type` values on the stack to pop into `type_args`.
         ntypeargs: u16,
     },
 
-    /// Wrap the top-of-stack value in a `Cell` object.
-    ///
-    /// Stack: `[value]` -> `[cell]`
     MakeCell,
 
-    /// Load the value stored inside a `Cell` local variable.
-    ///
-    /// The local at `slot` must hold an `Object::Cell`.
-    ///
-    /// Stack: `[]` -> `[value]`
     LoadDeref(usize),
 
-    /// Store a value into a `Cell` local variable.
-    ///
-    /// The local at `slot` must hold an `Object::Cell`.
-    ///
-    /// Stack: `[value]` -> `[]`
     StoreDeref(usize),
 
-    /// Load a value from a capture slot of the current closure.
-    ///
-    /// The current frame's function must be an `Object::Closure`. Reads through
-    /// the cell at `captures[idx]`.
-    ///
-    /// Stack: `[]` -> `[value]`
     LoadCapture(usize),
 
-    /// Store a value into a capture slot of the current closure.
-    ///
-    /// The current frame's function must be an `Object::Closure`. Writes through
-    /// the cell at `captures[idx]`.
-    ///
-    /// Stack: `[value]` -> `[]`
     StoreCapture(usize),
 
-    /// Load the raw cell pointer from a capture slot of the current closure.
-    ///
-    /// Unlike `LoadCapture`, which reads through the cell to obtain the inner
-    /// value, `CaptureRef` pushes the cell object pointer itself.  Used when
-    /// forwarding a captured cell to an inner (nested) closure so both closures
-    /// share the same cell.
-    ///
-    /// The current frame's function must be an `Object::Closure`.
-    ///
-    /// Stack: `[]` -> `[cell_ptr]`
     CaptureRef(usize),
 
-    /// Pop (`event_name`: String, data: any) from stack and yield to embedder.
-    ///
-    /// Stack: `[event_name: String, data: any]` -> `[]`
-    ///
-    /// The VM yields `VmExecState::Event { event_name, data }` so the engine
-    /// can emit a `CustomEvent` with full span context. Execution resumes
-    /// after the engine processes the event. Names starting with `$baml_`
-    /// are reserved for the compiler ([`LOG_EVENT`]).
     SendEvent,
 
-    // ── Operand-movement superinstructions (CPython-style) ────────────────
-    // Combine two adjacent local-movement ops into one dispatch. Pure
-    // replace-in-place at emit time (like `StoreVarLoadVar`), confined to the
-    // current basic block, so jump targets and block addresses are unaffected.
-    /// Fused `LoadVar(a); LoadVar(b)` — push `local[a]`, then `local[b]`.
-    /// (`CPython` `LOAD_FAST_LOAD_FAST`.)
     LoadVar2(usize, usize),
-    /// Fused `StoreVar(a); StoreVar(b)` — pop into `local[a]`, then `local[b]`.
-    /// (`CPython` `STORE_FAST_STORE_FAST`.)
     StoreVar2(usize, usize),
 
-    /// Reify the package lexically enclosing the call site. In a unit the
-    /// operand is a placeholder — the package is the unit's own; the linker
-    /// writes the package's ordinal in the executable, which the static VM
-    /// reads. A dynamic function's runtime owner takes precedence.
     LoadCurrentPackage(usize),
 
-    /// Pop the condition on both edges and branch when true.
     PopJumpIfTrue(isize),
 
-    /// Pop tracing configuration for the immediately following call.
     SetCallTrace,
 
-    /// `baml.spawn.__spawn(plan)`, what a `spawn` expression compiles to.
-    /// Pops a `baml.spawn.Plan` and yields `VmExecState::Spawn` so the engine
-    /// starts it as a task on a fresh `BexThread`; the engine pushes the
-    /// task's `Future<T, E>`. The plan carries the body, its limits and
-    /// cancel tokens, its cancellation parent, and the future's types, so
-    /// nothing else travels with the request.
     Spawn,
-    /// Direct call to a declaration with a trace hook; same operands as Call.
     CallHooked {
         callee: GlobalIndex,
         ntypeargs: u16,
     },
-    /// Enter hook evaluation; false avoids allocating a Settings snapshot.
     BeginTraceHook(bool),
-    /// Apply the returned options and start target recording.
     EndTraceHook,
     TraceHookHidden,
     TraceHookTiming,
     TraceHookSpan,
-    /// Legacy opcode retained so existing serialized bytecode keeps its meaning.
     TraceHookRich,
     TraceHookEmptySpan,
 
-    /// Whether a type satisfies an interface bound, the check a
-    /// `let type T extends I = …` statement makes. Pops the bound (an
-    /// `Object::Type` of the interface constraint: its head, its type
-    /// arguments, and only the associated types the bound pins), then the
-    /// type, and pushes a bool. Pinned associated types must match; the
-    /// others are free. As for a generic parameter's bound, only a concrete
-    /// type can satisfy it.
     SatisfiesBound,
 
-    /// Create a bound method from a global function index and a receiver,
-    /// with the callee's frame type arguments supplied by the reference site
-    /// instead of curried from the receiver: pops the receiver, then
-    /// `ntypeargs` `Object::Type` values, and pushes an `Object::BoundMethod`
-    /// whose `type_args` are exactly those types. The form that binds an
-    /// interface's default body to `self` inside an `implements` block
-    /// (`default.m` as a value), whose `[Self, interface args..]` frame the
-    /// receiver's class arguments cannot express.
-    ///
-    /// Stack: `[type_args..., receiver]` -> `[bound_method]`
     MakeGenericBoundMethod {
-        /// Global index of the function.
         function: GlobalIndex,
-        /// Number of `Object::Type` values on the stack (below the receiver)
-        /// to pop into `type_args`.
         ntypeargs: u16,
     },
 
-    /// Joins `n` strings into one, left to right: pops them and pushes the
-    /// result, in one step rather than `n - 1` `+`s.
-    ///
-    /// Stack: `[s1, ..., sn]` -> `[s1 + ... + sn]`
     ConcatStrings(usize),
 
-    /// [`Self::LoadArrayElement`] on an array escape analysis proved no
-    /// other thread can reach: reads without the container's lock.
     LoadArrayElementLocal,
-    /// [`Self::StoreArrayElement`] on a thread-local array, without the lock.
     StoreArrayElementLocal,
-    /// [`Self::ContainerLen`] on a thread-local container, without the lock.
     ContainerLenLocal,
-    /// [`Self::Call`] of a builtin whose receiver escape analysis proved
-    /// thread-local: takes the builtin's lock-free twin when it has one.
     CallLocal {
         callee: GlobalIndex,
         ntypeargs: u16,
     },
-    /// [`Self::LoadField`] of an instance escape analysis proved no other
-    /// thread can reach: a relaxed load, which needs no barrier.
     LoadFieldLocal(usize),
-    /// [`Self::StoreField`] into a thread-local instance: a relaxed store.
     StoreFieldLocal(usize),
-    /// `x == null`: pops a value and pushes whether it is `null`. `null` is
-    /// the one value of its kind and never equal to anything else, so this is
-    /// the whole of `baml.ops.equals_equals(x, null)`.
-    ///
-    /// Stack: `[value]` -> `[bool]`
     IsNull,
-    /// `a == b` through `callee`, the `baml.ops.equals_equals` driver, with
-    /// the pairs that need no driver decided in place: identical values,
-    /// primitives, strings, floats, operands of different kinds, and two
-    /// variants of an enum whose equality is the structural default. Every
-    /// other pair calls `callee` exactly as [`Self::Call`] would, with the
-    /// same two value arguments and no type arguments.
-    ///
-    /// Stack: `[a, b]` -> `[bool]`
     CallEquals(GlobalIndex),
 
-    // ── Local-operand superinstructions ───────────────────────────────────
-    // Fused at emit time, within one basic block, from the shapes the
-    // speedtest workloads execute most. Each behaves exactly like the
-    // sequence it replaces, raising the same errors. Declared last: this
-    // enum is Borsh-serialized by variant ordinal, so new variants append.
-    /// Fused `LoadVar(src); LoadIntSmall(value); AddInt; StoreVar(dst)`:
-    /// `local[dst] = local[src] + value`, with `AddInt`'s overflow check.
-    /// The shape of `i += 1`.
     AddLocalSmall(usize, usize, i8),
-    /// Fused `LoadVar(slot); LoadField(field)`: push field `field` of the
-    /// instance in `local[slot]`.
     LoadVarField(usize, usize),
-    /// Fused `LoadVar(slot); LoadFieldLocal(field)`.
     LoadVarFieldLocal(usize, usize),
-    /// Fused `LoadVar2(a, b); CmpIntOp(cmp); PopJumpIfTrue(offset)`: jump by
-    /// `offset` when the int comparison `local[a] cmp local[b]` holds. A
-    /// fused `PopJumpIfFalse` stores the negated comparison, which for ints
-    /// is exact. Ticks the early-yield counter like the branch it replaces.
-    /// The shape of a loop or `if` test on two locals.
     JumpIfLocalsCmp {
         cmp: CmpOp,
         a: usize,
         b: usize,
         offset: isize,
     },
-    /// Fused `LoadVar(a); LoadConst(constant); CmpIntOp(cmp); PopJumpIf*`:
-    /// as [`Instruction::JumpIfLocalsCmp`], against an int constant.
     JumpIfLocalConstCmp {
         cmp: CmpOp,
         a: usize,
@@ -1168,34 +448,17 @@ pub enum Instruction {
 
     LoadTupleField(usize),
 
-    /// `Status.X`: pushes variant `variant` of the enum at object index
-    /// `enum_obj`, in one step rather than `LoadConst` of the variant index
-    /// followed by [`Self::AllocVariant`]. A compile-time enum hands out its
-    /// shared variant object (`Enum::shared_variants`); an enum created at
-    /// runtime has none and allocates one, exactly as `AllocVariant` does.
-    ///
-    /// Stack: `[]` -> `[variant]`
     LoadVariant {
         enum_obj: ObjectIndex,
         variant: usize,
     },
-    /// `int` to `float`: pops an `int` and pushes the `float` nearest to it,
-    /// as an `int` operand of the generic arithmetic converts. Raises the
-    /// generic operators' type error for any other value.
-    ///
-    /// Stack: `[int]` -> `[float]`
     IntToFloat,
 }
 
-/// Compact bytecode opcodes.
-///
-/// Each variant maps to a 1-byte opcode in the `CompactCode.code` stream.
-/// The operand format is determined by the opcode — see `OpCode::encoded_size()`.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 #[borsh(use_discriminant = true)]
 pub enum OpCode {
-    // ── Unit ops (no operands, 1 byte) ─────────────────────────
     Return = 0,
     Await,
     Throw,
@@ -1211,7 +474,6 @@ pub enum OpCode {
     SendEvent,
     ContainerLen,
 
-    // ── Expanded arithmetic (no operands, 1 byte) ──────────────
     Add,
     Sub,
     Mul,
@@ -1223,7 +485,6 @@ pub enum OpCode {
     Shl,
     Shr,
 
-    // ── Expanded comparison (no operands, 1 byte) ──────────────
     Eq,
     NotEq,
     Lt,
@@ -1231,9 +492,6 @@ pub enum OpCode {
     Gt,
     GtEq,
 
-    // ── Specialized arithmetic (no operands, 1 byte) ────────────
-    // These skip type checks using unreachable_unchecked — the compiler
-    // guarantees operand types at emit time.
     AddInt,
     SubInt,
     MulInt,
@@ -1254,7 +512,6 @@ pub enum OpCode {
     ShlBigint,
     ShrBigint,
 
-    // ── Specialized comparison (no operands, 1 byte) ───────────
     CmpIntEq,
     CmpIntNotEq,
     CmpIntLt,
@@ -1274,17 +531,14 @@ pub enum OpCode {
     CmpBigintGt,
     CmpBigintGtEq,
 
-    // ── Expanded unary (no operands, 1 byte) ───────────────────
     Not,
     Neg,
 
-    // ── Common constants (1-2 bytes) ───────────────────────────
-    LoadNull,     // 1 byte
-    LoadTrue,     // 1 byte
-    LoadFalse,    // 1 byte
-    LoadIntSmall, // 2 bytes: opcode + i8
+    LoadNull,
+    LoadTrue,
+    LoadFalse,
+    LoadIntSmall,
 
-    // ── Single u32 operand (5 bytes) ───────────────────────────
     LoadConst,
     LoadVar,
     StoreVar,
@@ -1315,77 +569,42 @@ pub enum OpCode {
     StoreCapture,
     CaptureRef,
 
-    // ── Jump i32 operand (5 bytes) ─────────────────────────────
     Jump,
     PopJumpIfFalse,
     JumpIfFalse,
 
-    // ── Two operands (9 bytes) ─────────────────────────────────
-    JumpTable,   // u32 table_idx + i32 default_offset
-    MakeClosure, // u32 object_idx (capture_count is popped from the stack)
+    JumpTable,
+    MakeClosure,
 
-    // ── u32 + u16 (7 bytes) ────────────────────────────────────
-    MakeGenericFunction, // u32 function global + u16 ntypeargs
+    MakeGenericFunction,
 
-    // ── u16 (3 bytes) ──────────────────────────────────────────
-    MakeGenericFunctionFromValue, // u16 ntypeargs (callable popped from stack)
+    MakeGenericFunctionFromValue,
 
-    // ── Operand-movement superinstructions: two u32 operands (9 bytes) ──
     LoadVar2,
     StoreVar2,
 
-    // ── Appended out of group order to preserve discriminants ──
-    // Virtual interface-method call: u16 nargs + u16 ntypeargs + u16 self_arg
-    // (7 bytes). The interface type (`Object::Type`) and method-name string are
-    // pushed above the args and popped first; the callee is resolved at runtime
-    // from the `Self` of value argument `self_arg`.
     VirtualCall,
 
-    // Re-raise an existing exception without replacing its cause or stack trace.
     Rethrow,
 
-    // ── Appended to preserve discriminants ──
-    // Virtual interface-method *value* (the value analogue of `VirtualCall`):
-    // no operands (1 byte); receiver, interface type, and method name are popped
-    // from the stack and the resolved bound method is pushed.
     MakeVirtualBoundMethod,
 
-    // Atomic type test plus local binding: u32 type constant + u32 destination.
     NarrowBind,
 
-    // Virtual interface-*field* access (the field analogue of `VirtualCall`):
-    // u32 interface-field index; receiver and interface type come off the stack.
     VirtualLoadField,
     VirtualStoreField,
 
-    // Lexical Package.current(): u32 constant-pool string index.
     LoadCurrentPackage,
 
-    // Truthiness coercion (B-1563), appended to preserve discriminants:
-    // pop a value, push its truthiness (`false`, `null`, zero, and empty
-    // string/list/map/bytes are falsy; everything else is truthy).
     Truthy,
 
-    // Virtual interface-method value resolved from a written `Self` TYPE (the
-    // type-keyed analogue of `MakeVirtualBoundMethod`): u16 method-level type
-    // arg count; `Self` type, interface type, and method name come off the
-    // stack and the resolved capture-less closure is pushed.
     MakeVirtualFunction,
 
-    // Conditional branches, appended to preserve serialized discriminants.
     PopJumpIfTrue,
 
-    /// Load-time specialization of `Call` for a plain bytecode function whose
-    /// arguments already match its parameters and that receives every type
-    /// argument it declares. Uses the same u32 global + u16 type-argument
-    /// count operands as `Call`, preserving every PC. A type operand that is
-    /// not a plain static type falls back to the general `Call` path at run
-    /// time.
-    /// This opcode is never emitted into serialized `Instruction` streams.
     CallExactArgs,
     SetCallTrace,
 
-    // The plan-taking spawn, appended to preserve serialized discriminants.
     Spawn,
     CallHooked,
     BeginTraceHook,
@@ -1393,52 +612,30 @@ pub enum OpCode {
     TraceHookHidden,
     TraceHookTiming,
     TraceHookSpan,
-    // Preserve the legacy discriminant; new compilers select Span or EmptySpan.
     TraceHookRich,
     TraceHookEmptySpan,
-    // The `let type` bound check, appended to preserve serialized
-    // discriminants.
     SatisfiesBound,
-    // Bound method over an explicit frame (u32 function global + u16
-    // ntypeargs), appended to preserve serialized discriminants.
     MakeGenericBoundMethod,
-    // N-ary string concatenation (u32 count), appended to preserve serialized
-    // discriminants.
     ConcatStrings,
 
-    // Lock-free container access for thread-local containers, appended to
-    // preserve discriminants.
     LoadArrayElementLocal,
     StoreArrayElementLocal,
     ContainerLenLocal,
-    // u32 callee + u16 ntypeargs, like `Call`.
     CallLocal,
-    // u32 field index, like `LoadField` / `StoreField`.
     LoadFieldLocal,
     StoreFieldLocal,
-    // `== null`, no operands.
     IsNull,
-    // `==` with inline fast paths: u32 driver global, like `SysOp`.
     CallEquals,
-    // Local-operand superinstructions, appended to preserve discriminants.
-    // u32 destination slot + u32 source slot + i8 addend.
     AddLocalSmall,
-    // u32 local slot + u32 field index.
     LoadVarField,
     LoadVarFieldLocal,
-    // u8 `CmpInt*` opcode + u32 local slot + u32 local slot / constant index
-    // + i32 offset from the end of the instruction.
     JumpIfLocalsCmp,
     JumpIfLocalConstCmp,
 
-    /// Appended last to keep every earlier opcode byte stable.
     AllocTuple,
     LoadTupleField,
-    // `Status.X` in one step: u32 enum object index + u32 variant index.
-    // Appended to preserve discriminants.
     LoadVariant,
     IntToFloat,
-    // Single-instruction scalar unary ops, appended to preserve discriminants.
     FloatAbs,
     FloatSqrt,
     FloatFloor,
@@ -1451,8 +648,6 @@ pub enum OpCode {
 }
 
 impl OpCode {
-    /// Total encoded size in bytes (opcode + operands).
-    /// Whether the instruction ends with a [`FieldSites`] index.
     #[must_use]
     pub const fn has_field_site(self) -> bool {
         matches!(
@@ -1468,7 +663,6 @@ impl OpCode {
 
     pub const fn encoded_size(self) -> usize {
         match self {
-            // Unit ops + expanded arith/cmp/unary + LoadNull/LoadTrue/LoadFalse
             Self::Return
             | Self::Await
             | Self::Throw
@@ -1546,10 +740,8 @@ impl OpCode {
             | Self::LoadTrue
             | Self::LoadFalse => 1,
 
-            // 2-byte: opcode + i8
             Self::LoadIntSmall => 2,
 
-            // 5-byte: opcode + u32/i32
             Self::LoadConst
             | Self::LoadVar
             | Self::StoreVar
@@ -1586,17 +778,14 @@ impl OpCode {
             | Self::VirtualStoreField
             | Self::CallEquals => 5,
 
-            // 7-byte: opcode + u16 nargs + u16 ntypeargs + u16 self_arg
             Self::VirtualCall => 7,
 
             Self::LoadCurrentPackage => 5,
 
-            // 3-byte: opcode + u16
             Self::MakeGenericFunctionFromValue
             | Self::MakeVirtualBoundMethod
             | Self::MakeVirtualFunction => 3,
 
-            // 7-byte: opcode + u32 + u16 (type-arg threading)
             Self::CallHooked | Self::CallLocal => 7,
             Self::BeginTraceHook => 2,
             Self::EndTraceHook
@@ -1626,25 +815,18 @@ impl OpCode {
             | Self::MakeGenericFunction
             | Self::MakeGenericBoundMethod => 7,
 
-            // 9-byte: opcode + u32 + u16 + u16 (closure with capture+typearg counts)
             Self::MakeClosure => 9,
 
-            // 9-byte: opcode + u32 + i32
             Self::JumpTable => 9,
 
-            // 9-byte: opcode + u32 + u32 (operand-movement superinstructions)
             Self::LoadVar2 | Self::StoreVar2 | Self::NarrowBind | Self::LoadVariant => 9,
 
-            // 7-byte: opcode + u32 field + u16 field site
             Self::LoadField | Self::StoreField | Self::LoadFieldLocal | Self::StoreFieldLocal => 7,
 
-            // 11-byte: opcode + u32 slot + u32 field + u16 field site
             Self::LoadVarField | Self::LoadVarFieldLocal => 11,
 
-            // 10-byte: opcode + u32 + u32 + i8
             Self::AddLocalSmall => 10,
 
-            // 14-byte: opcode + u8 comparison + u32 + u32 + i32 offset
             Self::JumpIfLocalsCmp | Self::JumpIfLocalConstCmp => 14,
         }
     }
@@ -2001,7 +1183,6 @@ impl std::fmt::Display for OpCode {
     }
 }
 
-/// Read a little-endian u32 from `code[*pc..*pc+4]` and advance `*pc` by 4.
 #[inline]
 pub fn read_u32(code: &[u8], pc: &mut usize) -> u32 {
     let val = u32::from_le_bytes(code[*pc..*pc + 4].try_into().unwrap());
@@ -2009,7 +1190,6 @@ pub fn read_u32(code: &[u8], pc: &mut usize) -> u32 {
     val
 }
 
-/// Read a little-endian u16 from `code[*pc..*pc+2]` and advance `*pc` by 2.
 #[inline]
 pub fn read_u16(code: &[u8], pc: &mut usize) -> u16 {
     let val = u16::from_le_bytes(code[*pc..*pc + 2].try_into().unwrap());
@@ -2017,7 +1197,6 @@ pub fn read_u16(code: &[u8], pc: &mut usize) -> u16 {
     val
 }
 
-/// Read a little-endian i32 from `code[*pc..*pc+4]` and advance `*pc` by 4.
 #[inline]
 pub fn read_i32(code: &[u8], pc: &mut usize) -> i32 {
     let val = i32::from_le_bytes(code[*pc..*pc + 4].try_into().unwrap());
@@ -2025,7 +1204,6 @@ pub fn read_i32(code: &[u8], pc: &mut usize) -> i32 {
     val
 }
 
-/// Read a signed byte from `code[*pc]` and advance `*pc` by 1.
 #[inline]
 #[allow(clippy::cast_possible_wrap)]
 pub fn read_i8(code: &[u8], pc: &mut usize) -> i8 {
@@ -2062,9 +1240,7 @@ pub enum CmpOp {
 pub enum UnaryOp {
     Not,
     Neg,
-    /// Truthiness coercion (B-1563). Appended to preserve Borsh indices.
     Truthy,
-    /// Single-instruction scalar unary ops. Appended to preserve Borsh indices.
     FloatAbs,
     FloatSqrt,
     FloatFloor,
@@ -2094,7 +1270,6 @@ impl std::fmt::Display for BinOp {
 }
 
 impl CmpOp {
-    /// The comparison that holds exactly when this one does not, for ints.
     #[must_use]
     pub const fn negated_int(self) -> Self {
         match self {
@@ -2107,7 +1282,6 @@ impl CmpOp {
         }
     }
 
-    /// The `CmpInt*` opcode that applies this comparison to two ints.
     pub const fn int_opcode(self) -> OpCode {
         match self {
             Self::Eq => OpCode::CmpIntEq,
@@ -2357,29 +1531,17 @@ impl std::fmt::Display for Instruction {
     }
 }
 
-/// Resolved operand name for debug/display purposes.
-///
-/// Populated by the compiler at emit time so that debug display doesn't
-/// need to resolve names from the `ObjectPool` or runtime stack.
 #[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
 pub enum OperandMeta {
-    /// `LoadVar`, `StoreVar` — variable name.
     Var(String),
-    /// `LoadField`, `StoreField` — field name.
     Field(String),
-    /// `Call`, `SysOp` — function name.
     Callable(String),
-    /// `LoadGlobal`, `StoreGlobal` — display value.
     Global(String),
-    /// `AllocInstance`, `AllocVariant` — class/enum name.
-    /// `LoadVariant` carries [`Self::Const`] with `Enum.Variant` instead.
     Object(String),
-    /// `LoadConst` — display value.
     Const(String),
 }
 
 impl OperandMeta {
-    /// Get the inner string regardless of variant.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Var(s)
@@ -2392,224 +1554,110 @@ impl OperandMeta {
     }
 }
 
-/// Per-instruction debug metadata, populated by the compiler.
-///
-/// Parallel to `Bytecode::instructions`. Contains resolved operand names for
-/// debug display.
 #[derive(Clone, Debug, Default, BorshSerialize, BorshDeserialize)]
 pub struct InstructionMeta {
-    /// Resolved operand name (if applicable to the instruction type).
     pub operand: Option<OperandMeta>,
 }
 
-/// Run-length encoded source mapping entry.
-///
-/// Each entry applies from `pc` (inclusive) until the next entry.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct LineTableEntry {
-    /// Bytecode program counter where this entry begins.
     pub pc: usize,
-    /// Source span for this bytecode range.
     pub span: Span,
-    /// 1-indexed source line for quick stack traces/disassembly.
     pub line: usize,
-    /// True when this entry is a debugger sequence point.
     pub sequence_point: bool,
-    /// Distinguishes multiple stops on the same line.
     pub discriminator: u32,
 }
 
-/// Debug metadata for a named local variable and its lexical scope.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct DebugLocalScope {
-    /// Stack slot used by this local.
     pub slot: usize,
-    /// User-facing variable name.
     pub name: String,
-    /// Source span where this variable is in scope.
     pub scope_span: Span,
 }
 
-/// Exception table entry mapping a PC range to a handler.
-///
-/// Any instruction at PC in `[start_pc, end_pc)` that raises an error
-/// transfers control to `handler_pc`, with the exception value stored
-/// in the frame-local slot `error_slot`.
-///
-/// Each catch clause has its own handler PC, including clauses written in a
-/// chain. The first clause's handler body is protected by the next clause's
-/// handler, just as for explicitly nested catches. A function's table stores
-/// the distinct clauses' entries together; they are never flattened into one
-/// dispatch handler.
-///
-/// One catch region contributes one entry per coalesced run of its protected
-/// blocks (block layout can fragment a region across non-contiguous PCs), so
-/// several entries may share a `handler_pc`. Each emitted block records its
-/// innermost unwind target, giving disjoint ranges sorted by `start_pc`.
-/// Adjacent ranges coalesce only when they name the same handler.
-///
-/// All exceptions (user-thrown values and VM panics) are routed to the
-/// handler. The handler bytecode is responsible for filtering: a wildcard arm
-/// that does not trap panics is entered only after an `IsType` test against
-/// the `PANIC` pseudo-tag, and a value no arm takes is `Rethrow`n.
 #[derive(Clone, Debug, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct ExceptionTableEntry {
-    /// First protected instruction (inclusive).
     pub start_pc: usize,
-    /// End of protected range (exclusive).
     pub end_pc: usize,
-    /// Instruction pointer of the handler block.
     pub handler_pc: usize,
-    /// Frame-local slot index for the caught error value.
     pub error_slot: usize,
-    /// Frame-local slot for the caught error's `baml.errors.Context`.
     pub context_slot: usize,
 }
 
-/// The event a `log.*` call sends: `{ level, data }`.
 pub const LOG_EVENT: &str = "$baml_log";
 
-/// One PC range of code that runs shielded from cancellation: the body of a
-/// `defer`. A thread whose execution is inside such a range — in the frame
-/// itself, or in a callee whose caller's frame sits at a call inside it — is
-/// not delivered `Cancelled` at its yield points, so cleanup may suspend.
-/// Derived by the emitter from the blocks lowered shielded, like the
-/// exception table; sorted by `start_pc`, non-overlapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct ShieldRange {
     pub start_pc: usize,
-    /// Exclusive.
     pub end_pc: usize,
 }
 
-/// One call the optimizer replaced with a copy of its callee: the frame a
-/// stack trace shows for code running inside the copy, as if the call had
-/// been made.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct InlineFrame {
-    /// The inlined callee.
     pub function: crate::types::FunctionIdentity,
-    /// The display label of the callee's package when it is a standard
-    /// library package other than the enclosing function's own. `None` for a
-    /// callee of the enclosing function's package, whose name renders from
-    /// that function's owner.
     pub package: Option<baml_base::Name>,
-    /// The callee's source file, as `Function::source_file` spells it.
     pub source_file: String,
-    /// 1-indexed line of the replaced call, in the source of the code that
-    /// made it: the `parent` frame's callee, or the enclosing function.
     pub call_line: usize,
-    /// The frame of the call this one was inlined through, as an index into
-    /// `Bytecode::inline_frames`; `None` when the enclosing function made the
-    /// call itself.
     pub parent: Option<u32>,
 }
 
-/// Run-length encoded map from PCs to the inlined call their code belongs
-/// to. Each entry applies from `pc` (inclusive) until the next entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct InlineTableEntry {
-    /// Bytecode program counter where this entry begins.
     pub pc: usize,
-    /// Index into `Bytecode::inline_frames`, or `None` for the function's own
-    /// code.
     pub frame: Option<u32>,
 }
 
-/// The innermost inlined call covering `pc` in `table` (sorted by `pc`).
 fn inline_frame_in(table: &[InlineTableEntry], pc: usize) -> Option<u32> {
     let next = table.partition_point(|entry| entry.pc <= pc);
     next.checked_sub(1).and_then(|index| table[index].frame)
 }
 
-/// Instruction indices for a MIR block, with `None` for positions that emit no instruction.
 #[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct BlockPcs {
-    /// Each statement's final instruction, at its use site for deferred computations.
     pub statements: Vec<Option<usize>>,
-    /// The terminator's instruction, if it calls, suspends, raises or returns.
     pub terminator: Option<usize>,
-    /// The block's first instruction.
     pub start: Option<usize>,
 }
 
-/// Whether `pc` lies in one of `ranges` (sorted, non-overlapping).
 fn pc_in_ranges(ranges: &[ShieldRange], pc: usize) -> bool {
     let next = ranges.partition_point(|range| range.start_pc <= pc);
     next > 0 && pc < ranges[next - 1].end_pc
 }
 
-/// One handler-body PC range, for the BEP-042 cause-chain pre-walk.
-///
-/// A throw whose PC lies in `[start_pc, end_pc)` happened *during handling of*
-/// the error caught by the owning catch (or while unwinding through a defer
-/// pad). That caught error's `baml.errors.Context` lives in `context_slot` and
-/// becomes the new error's `cause`.
-///
-/// One catch contributes one entry *per handler-body block*. A handler body is
-/// the union of blocks captured at lowering; layout can fragment it across
-/// non-contiguous PCs, so per-block ranges keep the coverage exact — unlike a
-/// single `[handler_pc, max_end)` span, which over-covers the gaps between
-/// fragments (and would mis-chain a throw in code laid out there).
-///
-/// `handler_pc` identifies the owning catch and keys nesting depth: among all
-/// entries covering a PC, the one with the largest `handler_pc` is the
-/// innermost (narrowest) handler and wins.
 #[derive(Clone, Debug, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct HandlerContextEntry {
-    /// First instruction of this handler-body block (inclusive).
     pub start_pc: usize,
-    /// One past the last instruction of this handler-body block (exclusive).
     pub end_pc: usize,
-    /// Handler block PC of the owning catch — the nesting key.
     pub handler_pc: usize,
-    /// Frame-local slot holding the owning catch's `baml.errors.Context`.
     pub context_slot: usize,
 }
 
-/// Compact jump table: maps discriminant values to i32 byte offsets
-/// (relative to the end of the `JumpTable` instruction in the compact stream).
-/// Parallel to `Bytecode::jump_tables` but with translated offsets.
 #[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
 pub struct CompactJumpTable {
-    /// Minimum discriminant value (maps to index 0), same as `JumpTableData::min`.
     pub min: i64,
-    /// Byte offsets (relative to instruction end) for each value from min to min+len-1.
-    /// None means "hole" — should use the default offset encoded in the instruction.
     pub offsets: Vec<Option<i32>>,
 }
 
 impl CompactJumpTable {
-    /// Lookup the byte offset for a discriminant value.
-    /// Returns `None` if value is out of range or is a hole (use default).
     pub fn lookup(&self, value: i64) -> Option<i32> {
         if value < self.min {
             return None;
         }
-        // `abs_diff`: `value - min` can exceed `i64::MAX`.
         let index = usize::try_from(value.abs_diff(self.min)).ok()?;
         self.offsets.get(index).copied().flatten()
     }
 }
 
-/// One word per field instruction of a function, remembering the class of
-/// the instance it last read or wrote and how that field is stored: the
-/// class's bits with the field's two-bit kind code above the valid bit 0.
-/// Only classes that never move are remembered, so an entry never names a
-/// different class. Zero is empty.
 #[derive(Debug, Default)]
 pub struct FieldSites(Box<[AtomicU64]>);
 
 impl FieldSites {
-    /// The site index of an instruction past the last one a function can
-    /// remember.
     pub const NONE: u16 = u16::MAX;
 
     fn new(len: usize) -> Self {
         Self((0..len).map(|_| AtomicU64::new(0)).collect())
     }
 
-    /// The entry for site `site`, if it has one.
     #[must_use]
     #[allow(clippy::inline_always)]
     #[inline(always)]
@@ -2617,7 +1665,6 @@ impl FieldSites {
         self.0.get(site)
     }
 
-    /// The kind code site `entry` holds for an instance of class `class`.
     #[must_use]
     #[allow(clippy::inline_always)]
     #[inline(always)]
@@ -2625,7 +1672,6 @@ impl FieldSites {
         (entry & !0b111 == class).then_some((entry >> 1) & 0b11)
     }
 
-    /// The entry remembering `kind_code` for instances of class `class`.
     #[must_use]
     pub fn entry(class: u64, kind_code: u64) -> u64 {
         class | kind_code << 1 | 1
@@ -2642,56 +1688,26 @@ impl Clone for FieldSites {
     }
 }
 
-/// Compact bytecode encoding.
-///
-/// A re-encoding of `Vec<Instruction>` as `Vec<u8>` with 1-byte opcodes and
-/// fixed u32 operands. Produced by `Bytecode::lower_to_compact()` at engine
-/// load time. The line table and exception table are translated to byte-offset PCs.
 #[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
 pub struct CompactCode {
-    /// Hook decision boundary (fallback continuation for callable hooks), loaded once.
     pub trace_hook_finish_pc: Option<usize>,
-    /// The encoded instruction stream.
     pub code: Vec<u8>,
-    /// `Bytecode::call_layouts` keyed by byte-offset PC.
     pub call_layouts: BTreeMap<usize, baml_type::CallLayout>,
-    /// Line table with PCs translated to byte offsets.
     pub line_table: Vec<LineTableEntry>,
-    /// Exception table with PCs translated to byte offsets.
     pub exception_table: Vec<ExceptionTableEntry>,
-    /// Handler-body ranges (BEP-042 cause chain) with PCs translated to byte
-    /// offsets. Parallel to `Bytecode::handler_context_table`.
     pub handler_context_table: Vec<HandlerContextEntry>,
-    /// Cancellation-shielded ranges with PCs translated to byte offsets.
-    /// Parallel to `Bytecode::shield_table`.
     pub shield_table: Vec<ShieldRange>,
-    /// `Bytecode::inline_table` with PCs translated to byte offsets.
     pub inline_table: Vec<InlineTableEntry>,
-    /// Jump tables with offsets translated to byte offsets.
-    /// Parallel to `Bytecode::jump_tables`.
     pub jump_tables: Vec<CompactJumpTable>,
-    /// The most operand values a frame running this code holds above its
-    /// locals, proven by [`Bytecode::verify_stack`]; a frame reserves that
-    /// many slots on entry. Code not lowered by [`Bytecode::lower_verified`]
-    /// carries [`crate::stack_effect::UNVERIFIED_MAX_STACK`], which fails
-    /// that reservation.
     pub max_stack: usize,
-    /// The slots a frame running this code reserves past its arguments: its
-    /// locals plus [`Self::max_stack`], kept as one field for the call path.
-    /// Unverified code carries [`crate::stack_effect::UNVERIFIED_MAX_STACK`].
     pub frame_slots: usize,
-    /// Debug builds: the verified operand depth before the instruction at
-    /// each byte offset ([`crate::stack_effect::NO_DEPTH`] elsewhere), which
-    /// the dispatch loop asserts against the live stack.
     #[cfg(debug_assertions)]
     pub operand_depths: Vec<u32>,
-    /// The field sites the encoded field instructions name.
     #[borsh(skip)]
     pub field_sites: FieldSites,
 }
 
 impl CompactCode {
-    /// Get the source mapping entry for a byte-offset PC.
     pub fn line_entry_for_pc(&self, pc: usize) -> Option<&LineTableEntry> {
         if self.line_table.is_empty() {
             return None;
@@ -2700,12 +1716,10 @@ impl CompactCode {
         (idx > 0).then(|| &self.line_table[idx - 1])
     }
 
-    /// Get the 1-indexed source line for a byte-offset PC.
     pub fn source_line_for_pc(&self, pc: usize) -> usize {
         self.line_entry_for_pc(pc).map_or(0, |entry| entry.line)
     }
 
-    /// Iterate exception table entries whose byte-offset PC range covers `pc`.
     pub fn exception_handlers_for_pc(
         &self,
         pc: usize,
@@ -2715,96 +1729,51 @@ impl CompactCode {
             .filter(move |e| pc >= e.start_pc && pc < e.end_pc)
     }
 
-    /// Whether the code at byte-offset `pc` runs shielded from cancellation.
     pub fn pc_is_shielded(&self, pc: usize) -> bool {
         pc_in_ranges(&self.shield_table, pc)
     }
 
-    /// The inlined call the code at byte-offset `pc` belongs to, as an index
-    /// into `Bytecode::inline_frames`.
     pub fn inline_frame_for_pc(&self, pc: usize) -> Option<u32> {
         inline_frame_in(&self.inline_table, pc)
     }
 }
 
-/// Executable bytecode.
-///
-/// Contains the instructions to run and all the associated constants.
 #[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
 pub struct Bytecode {
-    /// Sequence of instructions.
     pub instructions: Vec<Instruction>,
 
-    /// The value slots each checked call site pushes, keyed by the index of
-    /// its `Call`/`VirtualCall`/`CallIndirect` instruction. The VM maps that
-    /// layout onto the parameter list of whichever callee the call reaches.
-    /// A call site without an entry already pushes the callee's own layout
-    /// (compiler-synthesized calls and runtime trampolines).
     pub call_layouts: BTreeMap<usize, baml_type::CallLayout>,
 
-    /// Constant pool (compile-time, serializable).
-    /// Contains `ObjectIndex` for object references.
     pub constants: Vec<ConstValue>,
 
-    /// Resolved constants, populated from `constants` at load time.
-    /// Contains `HeapPtr` for object references. Used by `LoadConst`.
-    /// Set to `null` for types.
     #[borsh(skip)]
     pub resolved_constants: Vec<crate::Value>,
 
-    /// Jump tables for switch dispatch (indexed by `JumpTable` instruction).
     pub jump_tables: Vec<JumpTableData>,
 
-    /// Field-copy programs used by `InitSpread`.
     pub field_copy_sets: Vec<FieldCopySet>,
 
-    /// Class initialization programs used by `InitInstance`.
     pub class_init_plans: Vec<ClassInitPlan>,
 
-    /// Dispatch tables for sparse switches, indexed by the `DenseTag`
-    /// instruction's operand.
     pub switch_tables: Vec<SwitchTable>,
 
-    /// Line table mapping bytecode PCs to source spans.
-    ///
-    /// Entries are run-length encoded by PC ranges.
     pub line_table: Vec<LineTableEntry>,
 
-    /// Per-instruction debug metadata (resolved operand names).
-    ///
-    /// Parallel to `instructions`. Populated by the compiler at emit time.
     pub meta: Vec<InstructionMeta>,
 
-    /// Exception table mapping PC ranges to catch handlers.
-    ///
-    /// Sorted by `start_pc`. The VM searches this table when an error occurs
-    /// to find a handler covering the faulting instruction.
     pub exception_table: Vec<ExceptionTableEntry>,
 
-    /// Handler-body PC ranges for the BEP-042 cause chain. One entry per
-    /// handler-body block (a catch arm body, or a defer pad body). The cause
-    /// pre-walk scans this table — *not* the exception table — to decide
-    /// whether a throw happened "during handling of" another error.
     pub handler_context_table: Vec<HandlerContextEntry>,
 
-    /// PC ranges that run shielded from cancellation: the bodies of `defer`s.
-    /// Sorted by `start_pc`, non-overlapping. See [`ShieldRange`].
     pub shield_table: Vec<ShieldRange>,
 
-    /// The calls the optimizer inlined into this function. See
-    /// [`InlineFrame`].
     pub inline_frames: Vec<InlineFrame>,
 
-    /// Which inlined call each PC's code belongs to. Empty when nothing was
-    /// inlined. Read only when a stack trace is built.
     pub inline_table: Vec<InlineTableEntry>,
 
-    /// Compile-time instruction positions indexed by MIR `BlockId`, empty after deserialization.
     #[borsh(skip)]
     pub block_pcs: Vec<BlockPcs>,
 
-    /// Compact bytecode encoding. Populated at engine load time by
-    /// `lower_to_compact()`. `None` until lowering runs.
     #[borsh(skip)]
     pub compact: Option<CompactCode>,
 }
@@ -2838,7 +1807,6 @@ impl Bytecode {
         }
     }
 
-    /// Get the source mapping entry that applies to the given bytecode PC.
     pub fn line_entry_for_pc(&self, pc: usize) -> Option<&LineTableEntry> {
         if self.line_table.is_empty() {
             return None;
@@ -2847,16 +1815,10 @@ impl Bytecode {
         (idx > 0).then(|| &self.line_table[idx - 1])
     }
 
-    /// Get the 1-indexed source line for a bytecode PC.
     pub fn source_line_for_pc(&self, pc: usize) -> usize {
         self.line_entry_for_pc(pc).map_or(0, |entry| entry.line)
     }
 
-    /// Iterate all exception table entries whose PC range covers `pc`.
-    ///
-    /// Returns entries in table order (innermost / first-declared first).
-    /// The caller is responsible for picking the first entry whose filter
-    /// matches the exception value.
     pub fn exception_handlers_for_pc(
         &self,
         pc: usize,
@@ -2866,23 +1828,14 @@ impl Bytecode {
             .filter(move |e| pc >= e.start_pc && pc < e.end_pc)
     }
 
-    /// Whether the instruction at index `pc` runs shielded from cancellation.
     pub fn pc_is_shielded(&self, pc: usize) -> bool {
         pc_in_ranges(&self.shield_table, pc)
     }
 
-    /// The inlined call the instruction at index `pc` belongs to, as an index
-    /// into [`Self::inline_frames`].
     pub fn inline_frame_for_pc(&self, pc: usize) -> Option<u32> {
         inline_frame_in(&self.inline_table, pc)
     }
 
-    /// The frames a stack trace shows for this function when it stands at a
-    /// PC whose innermost inlined call is `frame` and whose source line is
-    /// `line`, outermost first: the function itself, then each inlined call
-    /// down to the one the PC is in. Every frame but the last reports the
-    /// line of the call it made; the last reports `line`. The result is
-    /// `(inlined callee or None for the function itself, line)`.
     pub fn inline_stack(
         &self,
         frame: Option<u32>,
@@ -2891,8 +1844,6 @@ impl Bytecode {
         let mut stack = Vec::new();
         let mut line = line;
         let mut next = frame;
-        // A chain of callers names each frame once, so it is no longer than
-        // the table: a decoded table whose parents loop ends here too.
         for _ in 0..self.inline_frames.len() {
             let Some(inlined) = next.and_then(|index| self.inline_frames.get(index as usize))
             else {
@@ -2907,15 +1858,6 @@ impl Bytecode {
         stack
     }
 
-    /// Encode `self.instructions` into a compact `Vec<u8>` byte stream.
-    ///
-    /// Two-pass algorithm:
-    /// 1. Walk instructions, determine compact opcode per instruction, compute
-    ///    byte offsets via `encoded_size()`. Build `index_to_offset` map.
-    /// 2. Walk again, emit opcode + operand bytes. Translate jump offsets
-    ///    from instruction-index-relative to byte-offset-relative.
-    ///
-    /// Also translates `line_table` and `exception_table` PCs to byte offsets.
     pub fn lower_to_compact(&self) -> CompactCode {
         self.lower_with_layout().0
     }
@@ -2926,28 +1868,20 @@ impl Bytecode {
         clippy::cast_possible_truncation,
         clippy::cast_lossless
     )]
-    /// Lower to compact code, also returning each instruction's byte offset
-    /// (with the end of the code as a last entry). The code's `max_stack` is
-    /// unverified; see [`Self::lower_verified`].
     pub(crate) fn lower_with_layout(&self) -> (CompactCode, Vec<usize>) {
         let n = self.instructions.len();
-        // index_to_offset[i] = byte offset of instruction i
-        // index_to_offset[n] = total byte count (sentinel for end-of-code)
         let mut index_to_offset: Vec<usize> = Vec::with_capacity(n + 1);
-        // Per-instruction compact opcode (determined in pass 1, used in pass 2)
         let mut opcodes: Vec<OpCode> = Vec::with_capacity(n);
         let mut byte_offset: usize = 0;
 
-        // ── Pass 1: determine opcodes and build offset map ───────────
         for instr in &self.instructions {
             index_to_offset.push(byte_offset);
             let op = self.instruction_to_opcode(instr);
             byte_offset += op.encoded_size();
             opcodes.push(op);
         }
-        index_to_offset.push(byte_offset); // sentinel
+        index_to_offset.push(byte_offset);
 
-        // ── Pass 2: emit bytes ───────────────────────────────────────
         let mut code: Vec<u8> = Vec::with_capacity(byte_offset);
         let mut field_sites: usize = 0;
 
@@ -2956,7 +1890,6 @@ impl Bytecode {
             code.push(op as u8);
 
             match instr {
-                // ── Unit ops: no operands ────────────────────────────
                 Instruction::SatisfiesBound
                 | Instruction::EndTraceHook
                 | Instruction::TraceHookHidden
@@ -2987,7 +1920,6 @@ impl Bytecode {
                 | Instruction::IntToFloat
                 | Instruction::Spawn => {}
 
-                // ── Expanded sub-enum ops: no operands ──────────────
                 Instruction::BinOp(_)
                 | Instruction::CmpOp(_)
                 | Instruction::UnaryOp(_)
@@ -3014,21 +1946,17 @@ impl Bytecode {
                 | Instruction::CmpFloatOp(_)
                 | Instruction::CmpBigintOp(_) => {}
 
-                // ── Constant specialization ──────────────────────────
                 Instruction::LoadConst(idx) => {
                     match op {
                         OpCode::LoadNull | OpCode::LoadTrue | OpCode::LoadFalse => {
-                            // opcode already emitted, no operands
                         }
                         OpCode::LoadIntSmall => {
-                            // Constant is Int(n) where n fits in i8
                             let ConstValue::Int(n) = self.constants[*idx] else {
                                 unreachable!("pass 1 chose LoadIntSmall");
                             };
                             code.push(n as i8 as u8);
                         }
                         OpCode::LoadConst => {
-                            // Generic LoadConst with u32 index
                             code.extend_from_slice(
                                 &u32::try_from(*idx)
                                     .expect("constant index fits u32")
@@ -3039,7 +1967,6 @@ impl Bytecode {
                     }
                 }
 
-                // ── Single usize operand → u32 ─────────────────────
                 Instruction::LoadVar(v)
                 | Instruction::StoreVar(v)
                 | Instruction::StoreVarLoadVar(v)
@@ -3074,7 +2001,6 @@ impl Bytecode {
                     );
                 }
 
-                // ── GlobalIndex operand → u32 ───────────────────────
                 Instruction::LoadGlobal(g)
                 | Instruction::StoreGlobal(g)
                 | Instruction::SysOp(g)
@@ -3087,7 +2013,6 @@ impl Bytecode {
                     );
                 }
 
-                // ── Call: u32 callee + u16 ntypeargs ─────────────────
                 Instruction::BeginTraceHook(settings) => code.push(u8::from(*settings)),
                 Instruction::CallHooked { callee, ntypeargs }
                 | Instruction::Call { callee, ntypeargs }
@@ -3100,8 +2025,6 @@ impl Bytecode {
                     code.extend_from_slice(&ntypeargs.to_le_bytes());
                 }
 
-                // ── MakeGenericFunction / MakeGenericBoundMethod: u32
-                // function + u16 ntypeargs ─
                 Instruction::MakeGenericFunction {
                     function,
                     ntypeargs,
@@ -3118,14 +2041,12 @@ impl Bytecode {
                     code.extend_from_slice(&ntypeargs.to_le_bytes());
                 }
 
-                // ── MakeGenericFunctionFromValue: u16 ntypeargs ──────
                 Instruction::MakeGenericFunctionFromValue { ntypeargs }
                 | Instruction::MakeVirtualBoundMethod { ntypeargs }
                 | Instruction::MakeVirtualFunction { ntypeargs } => {
                     code.extend_from_slice(&ntypeargs.to_le_bytes());
                 }
 
-                // ── VirtualCall: u16 nargs, u16 ntypeargs, u16 self_arg ──
                 Instruction::VirtualCall {
                     nargs,
                     ntypeargs,
@@ -3140,7 +2061,6 @@ impl Bytecode {
                     code.extend_from_slice(&self_arg.to_le_bytes());
                 }
 
-                // ── ObjectIndex operand → u32 ───────────────────────
                 Instruction::AllocVariant(o) => {
                     code.extend_from_slice(
                         &u32::try_from(o.into_raw())
@@ -3149,7 +2069,6 @@ impl Bytecode {
                     );
                 }
 
-                // ── LoadVariant: u32 enum object + u32 variant ──────
                 Instruction::LoadVariant { enum_obj, variant } => {
                     code.extend_from_slice(
                         &u32::try_from(enum_obj.into_raw())
@@ -3163,7 +2082,6 @@ impl Bytecode {
                     );
                 }
 
-                // ── AllocInstance: u32 class_obj + u16 ntypeargs ────
                 Instruction::AllocInstance {
                     class_obj,
                     ntypeargs,
@@ -3176,26 +2094,17 @@ impl Bytecode {
                     code.extend_from_slice(&ntypeargs.to_le_bytes());
                 }
 
-                // ── Jump operands: translate to byte offsets ────────
                 Instruction::Jump(offset)
                 | Instruction::PopJumpIfFalse(offset)
                 | Instruction::JumpIfFalse(offset)
                 | Instruction::PopJumpIfTrue(offset) => {
-                    // In the old VM, offset is relative to the instruction
-                    // itself (IP was pre-incremented before step() ran, and
-                    // the jump uses instruction_ptr.checked_add_signed(offset)
-                    // where instruction_ptr is the pre-increment value).
-                    // So target = i + offset.
                     let target_instr = (i as isize + offset) as usize;
                     let target_byte = index_to_offset[target_instr];
-                    // In compact bytecode, offset is relative to the end of
-                    // this instruction (after all operand bytes are read).
                     let instr_end = index_to_offset[i] + op.encoded_size();
                     let byte_delta = target_byte as i64 - instr_end as i64;
                     code.extend_from_slice(&(byte_delta as i32).to_le_bytes());
                 }
 
-                // ── Compare-and-branch superinstructions ────────────
                 Instruction::JumpIfLocalsCmp {
                     cmp,
                     a,
@@ -3215,22 +2124,18 @@ impl Bytecode {
                     code.extend_from_slice(
                         &u32::try_from(*rhs).expect("operand fits u32").to_le_bytes(),
                     );
-                    // As for the plain jumps: the instruction offset is from
-                    // this instruction, the byte offset from its end.
                     let target_byte = index_to_offset[(i as isize + offset) as usize];
                     let instr_end = index_to_offset[i] + op.encoded_size();
                     let byte_delta = target_byte as i64 - instr_end as i64;
                     code.extend_from_slice(&(byte_delta as i32).to_le_bytes());
                 }
 
-                // ── JumpTable: u32 table_idx + i32 default_offset ───
                 Instruction::JumpTable(table_idx) => {
                     code.extend_from_slice(
                         &u32::try_from(*table_idx)
                             .expect("table index fits u32")
                             .to_le_bytes(),
                     );
-                    // default offset: stored in jump_tables[table_idx].default
                     let default = self.jump_tables[*table_idx].default;
                     let target_instr = (i as isize + default) as usize;
                     let target_byte = index_to_offset[target_instr];
@@ -3239,7 +2144,6 @@ impl Bytecode {
                     code.extend_from_slice(&(byte_delta as i32).to_le_bytes());
                 }
 
-                // ── MakeClosure: u32 obj_idx + u16 capture_count + u16 ntypeargs ─
                 Instruction::MakeClosure {
                     obj_idx,
                     capture_count,
@@ -3262,7 +2166,6 @@ impl Bytecode {
                     );
                 }
 
-                // ── Operand-movement superinstructions: two u32 operands ──
                 Instruction::LoadVar2(a, b)
                 | Instruction::StoreVar2(a, b)
                 | Instruction::LoadVarField(a, b)
@@ -3308,7 +2211,6 @@ impl Bytecode {
 
         debug_assert_eq!(code.len(), byte_offset, "pass 2 size mismatch");
 
-        // ── Translate tables ─────────────────────────────────────────
         let line_table = self
             .line_table
             .iter()
@@ -3338,9 +2240,6 @@ impl Bytecode {
             .iter()
             .map(|entry| HandlerContextEntry {
                 start_pc: index_to_offset[entry.start_pc],
-                // `end_pc` may equal `instructions.len()` when a handler-body
-                // block runs to the end of the function; map that to the total
-                // byte length.
                 end_pc: index_to_offset
                     .get(entry.end_pc)
                     .copied()
@@ -3350,24 +2249,11 @@ impl Bytecode {
             })
             .collect();
 
-        // ── Translate jump tables ────────────────────────────────────────
-        // For each JumpTableData instruction at index `i`, the JumpTable opcode
-        // is at byte offset `index_to_offset[i]` and its encoded size is 9.
-        // The instruction end (after reading both u32+i32 operands) is at
-        // `index_to_offset[i] + 9`. The default offset in the compact code is
-        // already computed as `target_byte - instr_end` in pass 2 above.
-        // For per-entry offsets, we need: byte_target - instr_end.
-        //
-        // We iterate the instructions to find JumpTable instructions and their
-        // original index, then translate each entry's isize offset.
         let jump_tables: Vec<CompactJumpTable> = self
             .jump_tables
             .iter()
             .enumerate()
             .map(|(table_idx, jtd)| {
-                // Find the instruction index of the JumpTable using this table.
-                // We need the byte offset of the instruction end to compute relative offsets.
-                // Find the instruction that uses this table_idx.
                 let instr_idx = self
                     .instructions
                     .iter()
@@ -3380,8 +2266,6 @@ impl Bytecode {
                     .iter()
                     .map(|offset_opt| {
                         offset_opt.map(|isize_offset| {
-                            // target instruction index = instr_idx + isize_offset
-                            // (same formula as the old VM: target = i + offset)
                             let target_instr = (instr_idx as isize + isize_offset) as usize;
                             let target_byte = index_to_offset[target_instr];
                             let byte_offset = target_byte as i64 - instr_end_byte as i64;
@@ -3402,8 +2286,6 @@ impl Bytecode {
             .iter()
             .map(|range| ShieldRange {
                 start_pc: index_to_offset[range.start_pc],
-                // `end_pc` may equal `instructions.len()` when a shielded block
-                // runs to the end of the function.
                 end_pc: index_to_offset
                     .get(range.end_pc)
                     .copied()
@@ -3457,11 +2339,6 @@ impl Bytecode {
         (compact, index_to_offset)
     }
 
-    /// Determine the compact opcode for an instruction.
-    ///
-    /// `LoadConst` is specialized to `LoadNull`/`LoadTrue`/`LoadFalse`/`LoadIntSmall`
-    /// when the constant value matches. `BinOp`/`CmpOp`/`UnaryOp` are expanded
-    /// to individual opcodes.
     fn instruction_to_opcode(&self, instr: &Instruction) -> OpCode {
         match instr {
             Instruction::Return => OpCode::Return,
@@ -3497,7 +2374,6 @@ impl Bytecode {
             Instruction::LoadVar2(..) => OpCode::LoadVar2,
             Instruction::StoreVar2(..) => OpCode::StoreVar2,
 
-            // Expanded sub-enum variants
             Instruction::BinOp(op) => match op {
                 BinOp::Add => OpCode::Add,
                 BinOp::Sub => OpCode::Sub,
@@ -3533,7 +2409,6 @@ impl Bytecode {
                 UnaryOp::IntPopcnt => OpCode::IntPopcnt,
             },
 
-            // Constant specialization
             Instruction::LoadConst(idx) => match &self.constants[*idx] {
                 ConstValue::Null => OpCode::LoadNull,
                 ConstValue::Bool(true) => OpCode::LoadTrue,
@@ -3542,7 +2417,6 @@ impl Bytecode {
                 _ => OpCode::LoadConst,
             },
 
-            // Single-operand variants
             Instruction::LoadVar(_) => OpCode::LoadVar,
             Instruction::StoreVar(_) => OpCode::StoreVar,
             Instruction::StoreVarLoadVar(_) => OpCode::StoreVarLoadVar,
@@ -3596,7 +2470,6 @@ impl Bytecode {
             Instruction::StoreCapture(_) => OpCode::StoreCapture,
             Instruction::CaptureRef(_) => OpCode::CaptureRef,
 
-            // Specialized arithmetic (dedicated opcodes, skip type dispatch)
             Instruction::AddInt => OpCode::AddInt,
             Instruction::SubInt => OpCode::SubInt,
             Instruction::MulInt => OpCode::MulInt,
@@ -3634,13 +2507,11 @@ impl Bytecode {
                 CmpOp::GtEq => OpCode::CmpBigintGtEq,
             },
 
-            // Jump variants
             Instruction::Jump(_) => OpCode::Jump,
             Instruction::PopJumpIfFalse(_) => OpCode::PopJumpIfFalse,
             Instruction::JumpIfFalse(_) => OpCode::JumpIfFalse,
             Instruction::PopJumpIfTrue(_) => OpCode::PopJumpIfTrue,
 
-            // Two-operand variants
             Instruction::JumpTable(_) => OpCode::JumpTable,
             Instruction::MakeClosure { .. } => OpCode::MakeClosure,
             Instruction::MakeGenericFunction { .. } => OpCode::MakeGenericFunction,
@@ -3668,7 +2539,6 @@ mod compact_tests {
     use super::*;
     use crate::types::ConstValue;
 
-    /// Helper to build a minimal Bytecode with given instructions and constants.
     fn make_bytecode(instructions: Vec<Instruction>, constants: Vec<ConstValue>) -> Bytecode {
         let meta = vec![InstructionMeta { operand: None }; instructions.len()];
         Bytecode {
@@ -3705,7 +2575,6 @@ mod compact_tests {
         }
     }
 
-    /// Every key selects its arm, in arm order, and nothing else selects any.
     fn assert_dispatches(table: &SwitchTable, values: &[i64], strangers: &[i64]) {
         assert!(table.dispatch.is_dispatchable());
         for (arm, &value) in values.iter().enumerate() {
@@ -3728,8 +2597,6 @@ mod compact_tests {
         assert_dispatches(&table, &values, &[0, 2, -1, 99, i64::MAX]);
     }
 
-    /// A vacant slot holds no key. The lowest integer is a value like any
-    /// other: it selects an arm only when an arm matches it.
     #[test]
     fn a_vacant_slot_matches_no_value() {
         let values = [1, 100, 5_000, 70_000, 900_000];
@@ -3747,8 +2614,6 @@ mod compact_tests {
         assert_dispatches(&solved_kinds(&with_lowest), &with_lowest, &[0, 5_000]);
     }
 
-    /// `count` distinct indices below `range` with no structure to them, drawn
-    /// in order from a fixed sequence (`SplitMix64` from state zero).
     fn scattered(count: usize, range: u64) -> Vec<usize> {
         let mut state = 0u64;
         let mut indices = Vec::with_capacity(count);
@@ -3766,9 +2631,6 @@ mod compact_tests {
         indices
     }
 
-    /// Sixty-four keys with no structure, the tags a switch over classes
-    /// scattered through an image has. No constants separate them within 128
-    /// slots; the search goes on to 256 and finds some.
     #[test]
     fn sixty_four_scattered_keys_are_hashed_over_more_slots() {
         let base = baml_type::typetag::TypeTag::of_static_index(0).as_i64();
@@ -3788,7 +2650,6 @@ mod compact_tests {
         assert_dispatches(&table, &values, &strangers);
     }
 
-    /// Past [`SwitchDispatch::HASHED_KEYS`] no search is run.
     #[test]
     fn a_wide_switch_is_sorted() {
         let values: Vec<i64> = (0..300i64).map(|arm| (arm * 7_919 + 3) % 100_003).collect();
@@ -3798,12 +2659,6 @@ mod compact_tests {
         assert_dispatches(&table, &values, &[-1, 100_003, 1]);
     }
 
-    /// A key set no constants within the search bounds separate. Four keys
-    /// differ in their top two bits alone, so a window that tells them apart
-    /// sits at the top of the product; there, `0` and `1` both read as zero,
-    /// because a multiplier below ten thousand cannot carry `1` that high.
-    /// Every other window reads the four as one value. The switch is sorted,
-    /// and dispatches all the same.
     #[test]
     fn keys_the_search_cannot_separate_are_sorted() {
         let values = [0, 1 << 62, i64::MIN, (3u64 << 62).cast_signed(), 1];
@@ -3943,7 +2798,7 @@ mod compact_tests {
     fn call_layouts_survive_serialization_and_compact_pc_translation() {
         let mut bytecode = make_bytecode(
             vec![
-                Instruction::LoadConst(0), // LoadIntSmall: 2 bytes
+                Instruction::LoadConst(0),
                 Instruction::CallIndirect,
                 Instruction::Return,
             ],
@@ -3969,7 +2824,6 @@ mod compact_tests {
             vec![ConstValue::Int(42)],
         );
         let compact = bc.lower_to_compact();
-        // LoadIntSmall(42) = 2 bytes, Return = 1 byte
         assert_eq!(compact.code.len(), 3);
         assert_eq!(compact.code[0], OpCode::LoadIntSmall as u8);
         assert_eq!(compact.code[1], 42u8);
@@ -4017,7 +2871,6 @@ mod compact_tests {
             Vec::new(),
         );
         let compact = bc.lower_to_compact();
-        // Both are opcode + u32, like `LoadField`.
         assert_eq!(compact.code.len(), 5 + 5 + 1);
         assert_eq!(compact.code[0], OpCode::VirtualLoadField as u8);
         assert_eq!(
@@ -4155,9 +3008,9 @@ mod compact_tests {
     fn encode_load_null_true_false() {
         let bc = make_bytecode(
             vec![
-                Instruction::LoadConst(0), // Null
-                Instruction::LoadConst(1), // Bool(true)
-                Instruction::LoadConst(2), // Bool(false)
+                Instruction::LoadConst(0),
+                Instruction::LoadConst(1),
+                Instruction::LoadConst(2),
             ],
             vec![
                 ConstValue::Null,
@@ -4176,10 +3029,9 @@ mod compact_tests {
     fn encode_large_const_not_specialized() {
         let bc = make_bytecode(
             vec![Instruction::LoadConst(0)],
-            vec![ConstValue::Int(1000)], // > i8::MAX
+            vec![ConstValue::Int(1000)],
         );
         let compact = bc.lower_to_compact();
-        // LoadConst + u32 = 5 bytes
         assert_eq!(compact.code.len(), 5);
         assert_eq!(compact.code[0], OpCode::LoadConst as u8);
         let idx = u32::from_le_bytes([
@@ -4238,23 +3090,16 @@ mod compact_tests {
 
     #[test]
     fn encode_jump_forward() {
-        // Jump(+2) from instruction 0 should skip instruction 1 and land on instruction 2.
-        // Layout: [Jump(+2), Return, Return, Return]
-        // Instruction 0 = Jump, target = instruction 0+2 = instruction 2
         let bc = make_bytecode(
             vec![
-                Instruction::Jump(2), // i=0, byte offset 0..5, targets i=2
-                Instruction::Return,  // i=1, byte offset 5
-                Instruction::Return,  // i=2, byte offset 6 (target)
-                Instruction::Return,  // i=3, byte offset 7
+                Instruction::Jump(2),
+                Instruction::Return,
+                Instruction::Return,
+                Instruction::Return,
             ],
             vec![],
         );
         let compact = bc.lower_to_compact();
-        // Jump = 5 bytes (0..5). Return bytes at 5, 6, 7.
-        // Target byte offset = index_to_offset[2] = 6
-        // Instruction end = 0 + 5 = 5
-        // Encoded offset = 6 - 5 = 1
         assert_eq!(compact.code[0], OpCode::Jump as u8);
         let encoded_offset = i32::from_le_bytes([
             compact.code[1],
@@ -4262,25 +3107,19 @@ mod compact_tests {
             compact.code[3],
             compact.code[4],
         ]);
-        assert_eq!(encoded_offset, 1); // skip 1 byte (the Return at i=1)
+        assert_eq!(encoded_offset, 1);
     }
 
     #[test]
     fn encode_jump_backward() {
-        // Layout: [Return, Jump(-1)]
-        // Instruction 1 = Jump, target = instruction 1+(-1) = instruction 0
         let bc = make_bytecode(
             vec![
-                Instruction::Return,   // i=0, byte offset 0
-                Instruction::Jump(-1), // i=1, byte offset 1..6
+                Instruction::Return,
+                Instruction::Jump(-1),
             ],
             vec![],
         );
         let compact = bc.lower_to_compact();
-        // Return = 1 byte at offset 0. Jump = 5 bytes at offset 1..6.
-        // Target byte offset = index_to_offset[0] = 0
-        // Instruction end = 1 + 5 = 6
-        // Encoded offset = 0 - 6 = -6
         let encoded_offset = i32::from_le_bytes([
             compact.code[2],
             compact.code[3],
@@ -4294,8 +3133,8 @@ mod compact_tests {
     fn line_table_translated() {
         let bc = Bytecode {
             instructions: vec![
-                Instruction::LoadConst(0), // i=0: will be LoadIntSmall = 2 bytes
-                Instruction::Return,       // i=1: 1 byte
+                Instruction::LoadConst(0),
+                Instruction::Return,
             ],
             constants: vec![ConstValue::Int(1)],
             call_layouts: BTreeMap::new(),
@@ -4330,17 +3169,17 @@ mod compact_tests {
             compact: None,
         };
         let compact = bc.lower_to_compact();
-        assert_eq!(compact.line_table[0].pc, 0); // instruction 0 → byte 0
-        assert_eq!(compact.line_table[1].pc, 2); // instruction 1 → byte 2 (after 2-byte LoadIntSmall)
+        assert_eq!(compact.line_table[0].pc, 0);
+        assert_eq!(compact.line_table[1].pc, 2);
     }
 
     #[test]
     fn exception_table_translated() {
         let bc = Bytecode {
             instructions: vec![
-                Instruction::LoadConst(0), // i=0: LoadIntSmall = 2 bytes
-                Instruction::Return,       // i=1: 1 byte
-                Instruction::Return,       // i=2: 1 byte (handler)
+                Instruction::LoadConst(0),
+                Instruction::Return,
+                Instruction::Return,
             ],
             constants: vec![ConstValue::Int(0)],
             call_layouts: BTreeMap::new(),
@@ -4364,7 +3203,7 @@ mod compact_tests {
             block_pcs: Vec::new(),
             handler_context_table: vec![HandlerContextEntry {
                 start_pc: 2,
-                end_pc: 3, // one past the last instruction → mapped to total byte length
+                end_pc: 3,
                 handler_pc: 2,
                 context_slot: 0,
             }],
@@ -4372,13 +3211,13 @@ mod compact_tests {
         };
         let compact = bc.lower_to_compact();
         let entry = &compact.exception_table[0];
-        assert_eq!(entry.start_pc, 0); // instruction 0 → byte 0
-        assert_eq!(entry.end_pc, 3); // instruction 2 → byte 3 (2-byte LoadIntSmall + 1-byte Return)
-        assert_eq!(entry.handler_pc, 3); // instruction 2 → byte 3
+        assert_eq!(entry.start_pc, 0);
+        assert_eq!(entry.end_pc, 3);
+        assert_eq!(entry.handler_pc, 3);
 
         let hc = &compact.handler_context_table[0];
-        assert_eq!(hc.start_pc, 3); // instruction 2 → byte 3
-        assert_eq!(hc.end_pc, 4); // instruction 3 (end) → total byte length 4
+        assert_eq!(hc.start_pc, 3);
+        assert_eq!(hc.end_pc, 4);
         assert_eq!(hc.handler_pc, 3);
     }
 }

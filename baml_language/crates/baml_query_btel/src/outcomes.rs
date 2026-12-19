@@ -1,5 +1,3 @@
-//! Population outcomes are evidence carried by aggregate deltas, not inferred
-//! from retained spans. Absence in an older delta must survive every rollup.
 use rusqlite::{
     Connection,
     functions::{Aggregate, Context, FunctionFlags},
@@ -9,7 +7,6 @@ pub(crate) const RECORDED: i64 = 1;
 pub(crate) const MISSING: i64 = 2;
 pub(crate) const INVALID: i64 = 4;
 const OVERFLOW: i64 = 8;
-/// Some delta counted outcomes but not panics (format minor < 3).
 pub(crate) const PANICS_MISSING: i64 = 16;
 
 #[derive(Clone, Copy, Default)]
@@ -17,7 +14,6 @@ pub(crate) struct Totals {
     pub evidence: i64,
     pub errored: u128,
     pub cancelled: u128,
-    /// The errored completions a panic ended.
     pub panicked: u128,
 }
 
@@ -63,7 +59,6 @@ impl Totals {
         }
     }
 
-    /// Panicked completions, when every delta counted them.
     pub(crate) fn panicked(self) -> Option<i64> {
         if self.evidence & !PANICS_MISSING != RECORDED || self.evidence & PANICS_MISSING != 0 {
             return None;
@@ -71,9 +66,6 @@ impl Totals {
         i64::try_from(self.panicked).ok()
     }
 
-    /// Only a fully recorded population supports numeric outcome counts.
-    /// Keep exact totals internally so a later unsupported delta cannot
-    /// turn a partial population into a misleading success/error rate.
     pub(crate) fn counts(self, count: u128) -> [Option<i64>; 3] {
         if self.evidence & !PANICS_MISSING != RECORDED {
             return [None; 3];

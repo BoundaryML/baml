@@ -18,7 +18,7 @@ function Loading() {
       index = (index + 1) % messages.length;
 
       setMessage(messages[index]!);
-    }, 2000); // Change message every 5 seconds
+    }, 2000);
 
     return () => clearInterval(interval);
   }, []);

@@ -18,8 +18,6 @@ fn item(name: &str) -> LocalName {
     LocalName::new(Vec::new(), Name::new(name))
 }
 
-/// A test function: `name` is `pkg.ns.f`, kept as the ITEM path `ns.f` (the
-/// package segment is the owner's, which a pooled function has none of).
 fn func(name: &str, instructions: Vec<Instruction>) -> Object {
     Object::Function(Box::new(Function {
         identity: test_identity(name),
@@ -57,9 +55,6 @@ fn func(name: &str, instructions: Vec<Instruction>) -> Object {
     }))
 }
 
-/// `pkg.ns.f` → the declared identity of `ns.f` (every test function is a
-/// free function; the package segment is dropped, since a pooled function's
-/// package is its owner, not part of its identity).
 fn test_identity(name: &str) -> bex_vm_types::types::FunctionIdentity {
     let mut segments: Vec<&str> = name.split('.').collect();
     let leaf = segments.pop().expect("a test function has a name");
@@ -72,7 +67,6 @@ fn test_identity(name: &str) -> bex_vm_types::types::FunctionIdentity {
     ))
 }
 
-/// A function whose constants reference local objects `refs`.
 fn func_with_constants(name: &str, refs: &[usize]) -> Object {
     let mut object = func(name, vec![Instruction::LoadConst(0), Instruction::Return]);
     let Object::Function(function) = &mut object else {
@@ -85,8 +79,6 @@ fn func_with_constants(name: &str, refs: &[usize]) -> Object {
     object
 }
 
-/// A class at the path `name` of whichever package pools it,
-/// at class-bucket offset 0 (its own tag field is its operand).
 fn class(name: &str) -> Object {
     Object::Class(Box::new(Class {
         path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new(name)),
@@ -130,7 +122,6 @@ fn import(dep: u32, path: DeclPath) -> ImportEntry {
     }
 }
 
-/// A dependency edge of the executable's record.
 fn declared(name: &str, target: u32) -> ProgramEdge {
     ProgramEdge {
         name: Name::new(name),
@@ -139,8 +130,6 @@ fn declared(name: &str, target: u32) -> ProgramEdge {
     }
 }
 
-/// A table of direct dependencies: each `edge` of the owner's own table,
-/// bound to a package whose interface payload has the digest beside it.
 fn direct(edges: &[(&str, Digest)]) -> baml_linker_types::Dependencies {
     let mut table = baml_linker_types::Dependencies::default();
     for (edge, digest) in edges {
@@ -149,9 +138,6 @@ fn direct(edges: &[(&str, Digest)]) -> baml_linker_types::Dependencies {
     table
 }
 
-/// A record carrying a valid interface artifact around `payload`: the linker
-/// checks the envelope and hashes the payload, never decoding an interface,
-/// so any payload stands for one.
 fn interface_record(payload: &[u8]) -> PackageRecord {
     PackageRecord {
         interface_blob: baml_artifact::encode_payload(
@@ -163,7 +149,6 @@ fn interface_record(payload: &[u8]) -> PackageRecord {
     }
 }
 
-/// The fingerprint a unit compiled against `record`'s interface records.
 fn fingerprint_of(record: &PackageRecord) -> Digest {
     baml_artifact::payload_digest(
         baml_artifact::ArtifactKind::PackageInterface,
@@ -180,8 +165,6 @@ fn package_named<'p>(program: &'p Program, name: &str) -> &'p ProgramPackage {
         .unwrap_or_else(|| panic!("no package `{name}`"))
 }
 
-/// Every pooled object's display: functions as the loader will render them
-/// (under the label of the package whose cells hold them).
 fn function_names(program: &Program) -> Vec<String> {
     program
         .objects
@@ -205,8 +188,6 @@ fn function(program: &Program, index: usize) -> &Function {
     function
 }
 
-/// A unit exporting one free function whose display name is `display`
-/// (`pkg.name`) and whose item path is its last segment.
 fn unit_with_fn(display: &str, body: Vec<Instruction>) -> CompilationUnit {
     let item_name = display.rsplit('.').next().unwrap_or(display);
     CompilationUnit {
@@ -219,7 +200,6 @@ fn unit_with_fn(display: &str, body: Vec<Instruction>) -> CompilationUnit {
     }
 }
 
-/// A unit exporting one class.
 fn unit_with_class(name: &str, item_name: &str) -> CompilationUnit {
     CompilationUnit {
         classes: vec![class(name)],
@@ -269,8 +249,6 @@ fn load_import(ordinal: usize) -> Instruction {
 fn import_of_one_kind_never_binds_an_export_of_another() {
     let record = interface_record(b"iface");
     let provider = unit_with_class("Foo", "Foo");
-    // The consumer asks for a FUNCTION named Foo: the class must not
-    // satisfy it.
     let mut consumer = unit_with_fn("user.g", vec![load_import(0), Instruction::Return]);
     consumer
         .dependencies
@@ -341,8 +319,6 @@ fn the_root_and_every_edge_table_are_recorded_by_ordinal() {
 
 #[test]
 fn a_packages_slot_map_is_relative_to_its_own_base() {
-    // Two packages, each with one function and one `let`: every package's
-    // cells are ordinals from its own base, and the bases follow set order.
     let record = interface_record(b"iface");
     let mut first = unit_with_fn("a.f", vec![Instruction::Return]);
     first.exports.globals.push((DeclPath::Let(item("x")), 1));
@@ -378,8 +354,6 @@ fn a_packages_slot_map_is_relative_to_its_own_base() {
 
 #[test]
 fn two_packages_may_share_a_spelling() {
-    // Names live on edges: the root reaches each `lib` under its own edge
-    // name, and the spelling identifies nothing program-wide.
     let record = interface_record(b"iface");
     let unit = CompilationUnit::default();
     let program = link(&LinkSet {
@@ -437,11 +411,8 @@ fn a_static_unit_importing_its_own_package_is_malformed() {
 #[test]
 fn generic_values_are_interned_by_base_slot_across_packages_and_tails() {
     let record = interface_record(b"iface");
-    // `lib` defines `f` (slot 0) and its own `f<int>` value (code 1).
     let mut lib = unit_with_fn("lib.f", vec![Instruction::Return]);
     lib.code.push(generic_value(0, vec![RealizedTy::Int]));
-    // `user` imports `f`'s slot and carries its own copy of `f<int>`
-    // (code 0) and a distinct `f<string>` (code 1); `g` references both.
     let mut user = CompilationUnit {
         dependencies: direct(&[("lib", fingerprint_of(&record))]),
         global_imports: vec![import(1, free_fn("f"))],
@@ -454,8 +425,6 @@ fn generic_values_are_interned_by_base_slot_across_packages_and_tails() {
     };
     user.exports.objects.push((free_fn("g"), LocalRef::Code(2)));
     user.exports.globals.push((free_fn("g"), 0));
-    // The user tail carries a third copy of `f<int>` and one of `f<string>`,
-    // plus an `$init` that references them.
     let tail = InitTail {
         dependencies: direct(&[("lib", fingerprint_of(&record))]),
         objects: vec![
@@ -477,8 +446,6 @@ fn generic_values_are_interned_by_base_slot_across_packages_and_tails() {
     };
     set.packages[1].tail = Some(&tail);
     let program = linked(&set);
-    // Pool: lib.f, lib's f<int>, user's f<string>, user.g, $init — every
-    // duplicate shadowed.
     assert_eq!(
         function_names(&program),
         vec!["lib.f", "generic@0", "generic@0", "user.g", "$init"]
@@ -489,7 +456,6 @@ fn generic_values_are_interned_by_base_slot_across_packages_and_tails() {
     ];
     assert_eq!(function(&program, 3).bytecode.constants, expected);
     assert_eq!(function(&program, 4).bytecode.constants, expected);
-    // Slots: f, g, then the tail's `$init`.
     assert_eq!(program.globals.len(), 3);
     assert_eq!(program.init_order, vec![1]);
     let user = package_named(&program, "user");
@@ -505,7 +471,6 @@ fn dependency_slots_bind_through_edge_tables() {
     let record = interface_record(b"iface");
     let widget = unit_with_class("Widget", "Widget");
     let mut consumer = unit_with_fn("user.make", vec![alloc_import(0), Instruction::Return]);
-    // The consumer reaches `app` under its own edge name.
     consumer
         .dependencies
         .add_direct(Name::new("gadgets"), fingerprint_of(&record));
@@ -532,7 +497,6 @@ fn dependency_slots_bind_through_edge_tables() {
         ObjectIndex::from_raw(0)
     );
 
-    // The same set with the edge missing: the dependency cannot bind.
     let mut edgeless = set.clone();
     edgeless.packages[1].edges.clear();
     assert_eq!(
@@ -565,7 +529,6 @@ fn transitive_dependencies_bind_by_digest_independent_of_edges() {
         root: LinkPackageId(2),
         packages: vec![
             package("c", vec![], &leaf, &leaf_record),
-            // `c` is found by walking `b`'s edge `core`, then checked by digest.
             package("b", vec![("core", 0)], &middle, &mid_record),
             package("user", vec![("b", 1)], &consumer, &user_record),
         ],
@@ -609,8 +572,6 @@ fn layout_is_package_major_in_set_order() {
     let stdlib = package("baml", vec![], &std_unit, &stdlib_record);
     let set = LinkSet {
         root: LinkPackageId(0),
-        // Listed user-first on purpose: layout follows the SET order, each
-        // package's objects contiguous.
         packages: vec![
             package("user", vec![("baml", 1)], &user_unit, &user_record),
             stdlib,
@@ -643,7 +604,6 @@ fn layout_is_package_major_in_set_order() {
             .collect::<Vec<_>>(),
         vec!["user", "baml"]
     );
-    // The linker owns the tags: each declaration's is its image index.
     for (abs, expected) in [(0, "U"), (2, "S")] {
         let Object::Class(class) = &program.objects[ObjectIndex::from_raw(abs)] else {
             panic!("object {abs} is not a class")
@@ -653,8 +613,6 @@ fn layout_is_package_major_in_set_order() {
     }
 }
 
-/// An init tail whose `$init` does nothing: what a package with `let`s
-/// carries, as far as the init order is concerned.
 fn let_bearing_tail(name: &str) -> InitTail {
     InitTail {
         objects: vec![func(&format!("{name}.$init"), vec![Instruction::Return])],
@@ -664,8 +622,6 @@ fn let_bearing_tail(name: &str) -> InitTail {
     }
 }
 
-/// One package of an init-order scenario: its name, its edges by the
-/// target's position, and whether it has `let`s.
 struct Member {
     name: &'static str,
     edges: Vec<(&'static str, u32)>,
@@ -688,7 +644,6 @@ fn without_lets(name: &'static str, edges: &[(&'static str, u32)]) -> Member {
     }
 }
 
-/// The init order of a set of packages, in set order.
 fn init_order_of(members: &[Member]) -> Result<Vec<u32>, LinkError> {
     let record = interface_record(b"iface");
     let empty = CompilationUnit::default();
@@ -711,9 +666,6 @@ fn init_order_of(members: &[Member]) -> Result<Vec<u32>, LinkError> {
     link(&set).map(|program| program.init_order)
 }
 
-/// A package's `let`s may read the `let`s of any package it reaches, through
-/// packages that have none: `app` reaches `zeta` only through `mid`, and
-/// still initializes after it, whatever the names say.
 #[test]
 fn init_order_follows_reach_through_packages_without_lets() {
     let order = init_order_of(&[
@@ -724,8 +676,6 @@ fn init_order_follows_reach_through_packages_without_lets() {
     assert_eq!(order, Ok(vec![2, 0]));
 }
 
-/// Packages without `let`s may reach each other — the language packages all
-/// do — without ordering anything.
 #[test]
 fn packages_without_lets_may_reach_each_other() {
     let order = init_order_of(&[
@@ -737,10 +687,6 @@ fn packages_without_lets_may_reach_each_other() {
     assert_eq!(order, Ok(vec![3, 0]));
 }
 
-/// The order among packages free to initialize is their position in the
-/// set, so every link of one set orders them the same way. A package's label
-/// takes no part, whether two packages share one or it would sort another
-/// way.
 #[test]
 fn init_order_among_free_packages_is_by_position_whatever_they_are_called() {
     let set = [
@@ -754,8 +700,6 @@ fn init_order_among_free_packages_is_by_position_whatever_they_are_called() {
     }
 }
 
-/// Two packages with `let`s that reach each other cannot both initialize
-/// after the other.
 #[test]
 fn an_init_cycle_is_refused_naming_both_packages() {
     let order = init_order_of(&[
@@ -774,9 +718,6 @@ fn an_init_cycle_is_refused_naming_both_packages() {
 
 #[test]
 fn init_order_is_topological_with_ties_by_position() {
-    // `a` depends on `c`; `z` is independent. The packages free to
-    // initialize go in set order (`z`, then `c` — not by label), then `a`
-    // is released.
     let record = interface_record(b"iface");
     let empty = CompilationUnit::default();
     let tails: Vec<InitTail> = ["a", "z", "c"]
@@ -802,7 +743,6 @@ fn init_order_is_topological_with_ties_by_position() {
     })
     .unwrap();
     assert_eq!(program.init_order, vec![1, 2, 0]);
-    // Placement is set order; only the execution order is topological.
     let placed: Vec<usize> = program
         .packages
         .iter()
@@ -813,10 +753,6 @@ fn init_order_is_topological_with_ties_by_position() {
 
 #[test]
 fn heads_and_switch_keys_relocate_to_the_assigned_tags() {
-    // `app` declares `Foo`; `user` names it three ways — a signature head,
-    // a declaration key of a type switch, and an `AllocInstance` operand — all by
-    // the same import. After the link every one of them is `Foo`'s image
-    // index, and the switch is solved over that tag.
     let record = interface_record(b"iface");
     let provider = unit_with_class("Foo", "Foo");
     let mut consumer = unit_with_fn(
@@ -882,8 +818,6 @@ fn heads_and_switch_keys_relocate_to_the_assigned_tags() {
     assert_eq!(table.arm_of(baml_type::typetag::STRING), None);
 }
 
-/// `count` distinct indices below `range` with no structure to them, drawn
-/// in order from a fixed sequence (`SplitMix64` from state zero).
 fn scattered(count: usize, range: u64) -> Vec<usize> {
     let mut state = 0u64;
     let mut indices = Vec::with_capacity(count);
@@ -901,10 +835,6 @@ fn scattered(count: usize, range: u64) -> Vec<usize> {
     indices
 }
 
-/// A switch links wherever its declarations land. Sixty-four class arms
-/// scattered over a few thousand objects have tags that no multiply-shift
-/// hash separates within 128 slots, so a search that stops there finds
-/// nothing; the table is solved regardless.
 #[test]
 fn a_switch_over_many_sparse_declarations_links() {
     const CLASSES: usize = 3000;
@@ -917,7 +847,6 @@ fn a_switch_over_many_sparse_declarations_links() {
                 let Object::Class(declared) = &mut object else {
                     unreachable!()
                 };
-                // Its own tag field is its operand: its class-bucket offset.
                 declared.type_tag =
                     TypeHead::unresolved_operand(ObjectIndex::from_raw(index)).tag();
                 object
@@ -936,7 +865,6 @@ fn a_switch_over_many_sparse_declarations_links() {
         },
         ..CompilationUnit::default()
     };
-    // Arms over classes far apart in the image, in no order.
     let armed = scattered(ARMS, CLASSES as u64);
     let mut consumer = unit_with_fn(
         "user.f",
@@ -985,8 +913,6 @@ fn a_switch_over_many_sparse_declarations_links() {
     );
 }
 
-/// A unit states a switch by its keys. One that arrives with values was
-/// solved over tags of some other layout, and is refused rather than trusted.
 #[test]
 fn a_unit_that_states_a_switch_by_values_is_refused() {
     let record = interface_record(b"iface");
@@ -1012,10 +938,6 @@ fn a_unit_that_states_a_switch_by_values_is_refused() {
     );
 }
 
-/// A dependency's impl-provided body is imported like any other function:
-/// the import names the body's path in the dependency, and the call binds the
-/// slot the dependency exports under it, just as the call to the dependency's
-/// free function beside it binds that function's slot.
 #[test]
 fn impl_body_import_from_a_dependency_binds_its_slot() {
     let record = interface_record(b"iface");
@@ -1034,7 +956,6 @@ fn impl_body_import_from_a_dependency_binds_its_slot() {
     let DeclPath::InterfaceBody(key) = &body else {
         unreachable!()
     };
-    // The provider pools a free function, then the body, and exports both.
     let mut provider = unit_with_fn("app.f", vec![Instruction::Return]);
     let mut greet = func("app.greet", vec![Instruction::Return]);
     let Object::Function(greet_fn) = &mut greet else {
@@ -1079,8 +1000,6 @@ fn impl_body_import_from_a_dependency_binds_its_slot() {
 
 #[test]
 fn a_tail_reaches_its_own_packages_declarations_as_imports() {
-    // A `$init` helper constructing one of its package's own classes: the
-    // tail is its own table, so the class is an import at `SELF`.
     let record = interface_record(b"iface");
     let unit = unit_with_class("Widget", "Widget");
     let tail = InitTail {
@@ -1107,9 +1026,6 @@ fn a_tail_reaches_its_own_packages_declarations_as_imports() {
     );
 }
 
-/// An impl rule's provided body must be an interface body: a unit whose rule
-/// aims a method at a NAMED function is refused at link, never dispatched to
-/// the wrong arity and frame convention.
 #[test]
 fn a_rule_body_aimed_at_a_named_function_is_an_invalid_unit() {
     use baml_linker_types::{ProgramImplRuleFrag, ProgramMethodImplFrag};
@@ -1134,9 +1050,6 @@ fn a_rule_body_aimed_at_a_named_function_is_an_invalid_unit() {
         .objects
         .push((DeclPath::Interface(item("Greeter")), LocalRef::Interface(0)));
     unit.impl_rules.push(ProgramImplRuleFrag {
-        // Unit convention: the interface bucket follows the (empty) class and
-        // enum buckets, so the interface is object 0; code offset 0 is the
-        // named function.
         interface_head: ObjectIndex::from_raw(0),
         for_ty_pattern: baml_type::TyTemplate::Int,
         generic_param_bounds: Vec::new(),
@@ -1163,8 +1076,6 @@ fn a_rule_body_aimed_at_a_named_function_is_an_invalid_unit() {
 
 #[test]
 fn a_unit_compiled_against_another_interface_is_refused() {
-    // `user` recorded the digest of interface `v2`; the set binds `app` to a
-    // package carrying `v1`. The edge locates, the fingerprint binds.
     let record = interface_record(b"v1");
     let other = interface_record(b"v2");
     let provider = unit_with_class("Widget", "Widget");
@@ -1198,8 +1109,6 @@ fn a_prelude_entry_for_an_absent_language_package_is_refused() {
     let record = interface_record(b"iface");
     let provider = unit_with_class("Widget", "Widget");
     let mut consumer = unit_with_fn("user.make", vec![alloc_import(0), Instruction::Return]);
-    // A prelude entry binds by identity: no package of that identity, no
-    // binding — an edge named like the package does not stand in for it.
     consumer
         .dependencies
         .add_language(baml_base::LangPackage::Baml);
@@ -1224,8 +1133,6 @@ fn a_prelude_entry_for_an_absent_language_package_is_refused() {
 
 #[test]
 fn a_prelude_entry_binds_through_no_edge() {
-    // The prelude is bound by identity: the owner need not reach the
-    // language package under any edge name for its prelude entry to bind.
     let record = interface_record(b"iface");
     let stdlib = unit_with_class("S", "S");
     let mut consumer = unit_with_fn("user.make", vec![alloc_import(0), Instruction::Return]);
@@ -1259,8 +1166,6 @@ fn a_prelude_entry_binds_through_no_edge() {
 
 #[test]
 fn a_prelude_entry_binds_language_package_even_when_only_reached_transitively() {
-    // Language packages are always addressed by `Locator::Prelude(LangPackage)`,
-    // never by a transitive route or digest.
     let record = interface_record(b"iface");
     let stdlib = unit_with_class("S", "S");
     let middle = unit_with_fn("lib.noop", vec![Instruction::Return]);
@@ -1296,8 +1201,6 @@ fn a_prelude_entry_binds_language_package_even_when_only_reached_transitively() 
 
 #[test]
 fn a_prelude_dependency_carries_no_fingerprint() {
-    // The prelude is bound by identity and carries no blob; a unit recording
-    // a fingerprint for it is malformed, one recording none links.
     let stdlib = unit_with_class("S", "S");
     let make_consumer = |fingerprint: Option<Digest>| {
         let mut consumer = unit_with_fn("user.make", vec![alloc_import(0), Instruction::Return]);
@@ -1329,8 +1232,6 @@ fn a_prelude_dependency_carries_no_fingerprint() {
     };
     let unfingerprinted = make_consumer(None);
     link(&set(&unfingerprinted)).unwrap();
-    // The runtime finds each language package by what it is, so a second
-    // package claiming to be `baml` cannot link.
     let mut doubled = set(&unfingerprinted);
     doubled.packages[1].kind = PackageKind::Language(baml_base::LangPackage::Baml);
     assert!(matches!(
@@ -1354,7 +1255,6 @@ fn a_declared_dependency_without_an_interface_payload_is_refused() {
         metadata: None,
     };
     let provider = unit_with_class("Widget", "Widget");
-    // Whatever digest is recorded, all zeros included.
     for digest in [[7; 32], [0; 32]] {
         let mut consumer = unit_with_fn("user.make", vec![alloc_import(0), Instruction::Return]);
         consumer.dependencies = direct(&[("app", digest)]);
@@ -1378,9 +1278,6 @@ fn a_declared_dependency_without_an_interface_payload_is_refused() {
     }
 }
 
-/// Link `set`, and hold the result to the executable's laws: what the link
-/// produces by construction is exactly what a decoded program is checked
-/// against, so every linked program here is the oracle for that check.
 fn linked(set: &LinkSet<'_>) -> Program {
     let program = link(set).expect("the set links");
     program
@@ -1389,7 +1286,6 @@ fn linked(set: &LinkSet<'_>) -> Program {
     program
 }
 
-/// A one-package set around `unit`, with `tail` when given.
 fn lone(unit: &CompilationUnit, tail: Option<&InitTail>, record: &PackageRecord) -> Program {
     let mut package = package("user", vec![], unit, record);
     package.tail = tail;
@@ -1411,25 +1307,18 @@ fn refused(unit: &CompilationUnit, tail: Option<&InitTail>, record: &PackageReco
     }
 }
 
-/// A malformed unit is refused as such, never a panic, whatever it puts
-/// where: each bucket holds its kind, an exported function is a function, a
-/// head and a type switch's declaration key name type declarations, and a
-/// head is in the unit convention. The same units link once corrected.
 #[test]
 fn a_unit_whose_buckets_hold_another_kind_is_refused() {
     let record = interface_record(b"iface");
     let mut unit = unit_with_class("Foo", "Foo");
-    // A function in the class bucket.
     unit.classes
         .push(func("user.stray", vec![Instruction::Return]));
     assert!(refused(&unit, None, &record).contains("of `classes`"));
 
-    // A class in the code bucket: a declaration no export names.
     let mut unit = unit_with_fn("user.f", vec![Instruction::Return]);
     unit.code.push(class("Stray"));
     assert!(refused(&unit, None, &record).contains("of `code`"));
 
-    // A class in a tail.
     let unit = unit_with_fn("user.f", vec![Instruction::Return]);
     let mut tail = let_bearing_tail("user");
     tail.objects.push(class("Stray"));
@@ -1439,12 +1328,10 @@ fn a_unit_whose_buckets_hold_another_kind_is_refused() {
 #[test]
 fn an_exported_function_must_be_a_function() {
     let record = interface_record(b"iface");
-    // The code bucket holds a string where the export says a function is.
     let mut unit = unit_with_fn("user.f", vec![Instruction::Return]);
     unit.code[0] = Object::String("not code".into());
     assert!(refused(&unit, None, &record).contains("as a String object"));
 
-    // A function exported as an interface body, and a body as a function.
     let mut unit = unit_with_fn("user.f", vec![Instruction::Return]);
     let Object::Function(function) = &mut unit.code[0] else {
         unreachable!()
@@ -1465,14 +1352,12 @@ fn a_head_naming_a_code_object_is_refused() {
     let Object::Function(function) = &mut unit.code[0] else {
         unreachable!()
     };
-    // Operand 0 is the function itself: the unit has no type buckets.
     function.param_types = vec![bex_vm_types::TyTemplate::Class(
         TypeHead::unresolved_operand(ObjectIndex::from_raw(0)),
         Box::new([]),
     )];
     assert!(refused(&unit, None, &record).contains("not a type declaration"));
 
-    // A head importing a FUNCTION of a dependency.
     let provider = unit_with_fn("app.make", vec![Instruction::Return]);
     let mut consumer = unit_with_fn("user.f", vec![Instruction::Return]);
     let Object::Function(function) = &mut consumer.code[0] else {
@@ -1506,8 +1391,6 @@ fn a_head_outside_the_unit_convention_is_refused() {
     let Object::Function(function) = &mut unit.code[0] else {
         unreachable!()
     };
-    // A head decodes from its tag alone, so a decoded unit may carry any
-    // tag; a negative one encodes no operand.
     let negative = <TypeHead as borsh::BorshDeserialize>::try_from_slice(
         &borsh::to_vec(&TypeTag::from_i64(-3)).expect("serialize"),
     )
@@ -1537,13 +1420,10 @@ fn a_switch_keyed_on_a_code_object_is_refused() {
 fn a_tail_part_nothing_names_is_refused() {
     let record = interface_record(b"iface");
     let unit = unit_with_fn("user.f", vec![Instruction::Return]);
-    // Helpers in the init part, no `$init`: the linker would place nothing
-    // and leave every operand into it dangling, so it refuses the tail.
     let mut tail = let_bearing_tail("user");
     tail.init = None;
     assert!(refused(&unit, Some(&tail), &record).contains("no `$init` to run them"));
 
-    // Named, or empty, it links.
     let program = lone(&unit, Some(&let_bearing_tail("user")), &record);
     assert!(program.packages[0].init.is_some());
     let program = lone(&unit, Some(&InitTail::default()), &record);
@@ -1603,7 +1483,6 @@ fn a_duplicate_global_export_is_refused() {
     let record = interface_record(b"iface");
     let mut unit = unit_with_fn("user.f", vec![Instruction::Return]);
     unit.code.push(func("user.f", vec![Instruction::Return]));
-    // Two slots for one path: the slot table, not the object table.
     unit.exports.globals.push((free_fn("f"), 1));
     let set = LinkSet {
         root: LinkPackageId(0),

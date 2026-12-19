@@ -34,8 +34,6 @@ public static class BamlGeneratedContract
         string fingerprint,
         BamlGeneratedRegistry registry)
     {
-        // Generated/runtime/bridge compatibility is deliberately checked before
-        // bytecode, fingerprint, or registry state is observed.
         RequireVersions(
             generatedContractVersion,
             generatedRuntimePackageVersion,

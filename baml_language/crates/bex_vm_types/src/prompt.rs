@@ -2,35 +2,25 @@ use std::{collections::VecDeque, sync::Arc};
 
 use crate::media::MediaValue;
 
-// Do not clone. only clone as arc.
-/// A node in the prompt AST tree.
 #[derive(Debug, PartialEq, Clone)]
 pub enum PromptAst {
     Simple(std::sync::Arc<PromptAstSimple>),
 
-    /// A message with a role, content, and optional metadata.
     Message {
         role: String,
         content: std::sync::Arc<PromptAstSimple>,
         metadata: serde_json::Value,
     },
 
-    /// A sequence of prompt nodes.
     Vec(Vec<std::sync::Arc<PromptAst>>),
 }
 
-/// One flattened chat message: role, structural content, and the per-message
-/// metadata the `${role(...)}` marker carried (`serde_json::Value::Null` when
-/// the node had none). Produced by [`PromptAst::to_structured_messages`].
 pub type StructuredMessage = (String, Arc<PromptAstSimple>, serde_json::Value);
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum PromptAstSimple {
     String(String),
     Media(std::sync::Arc<MediaValue>),
-    /// A `${cache(args)}` marker: everything before it is the prefix a
-    /// provider may cache. It carries the author's `args` untouched and holds
-    /// no text, so a client that does not send it loses nothing.
     CacheDelimiter(serde_json::Value),
     Multiple(Vec<std::sync::Arc<PromptAstSimple>>),
 }
@@ -124,7 +114,6 @@ impl std::hash::Hash for PromptAst {
 }
 
 impl PromptAst {
-    // ensures no vec of vecs; preserves document order when flattening nested Vec.
     pub fn merge_adjacent(self: std::sync::Arc<Self>) -> std::sync::Arc<Self> {
         let mut result = Vec::new();
         let mut queue = VecDeque::from([self]);
@@ -179,13 +168,6 @@ impl PromptAst {
         }
     }
 
-    /// Flatten this prompt into an ordered list of structural chat messages.
-    /// A `Message` node contributes its role and its per-message metadata; a
-    /// role-less `Simple` node contributes an empty role and null metadata;
-    /// nested `Vec` nodes are flattened in document order. The content stays
-    /// structural so stdlib clients can lower media to their provider-specific
-    /// wire representation, and the metadata stays attached for a client that
-    /// wants the free-form data its `${role(...)}` marker carried.
     pub fn to_structured_messages(&self) -> Vec<StructuredMessage> {
         let mut out = Vec::new();
         self.collect_structured_messages(&mut out);
@@ -212,8 +194,6 @@ impl PromptAst {
         }
     }
 
-    /// Readable projection of [`Self::to_structured_messages`]. Media becomes
-    /// a placeholder here, but remains structural in the underlying prompt.
     pub fn to_messages(&self) -> Vec<(String, String)> {
         self.to_structured_messages()
             .into_iter()
@@ -221,11 +201,6 @@ impl PromptAst {
             .collect()
     }
 
-    /// Render this prompt as readable plain text: each chat message as a
-    /// `[role]` header line followed by its content, messages separated by a
-    /// blank line. Role-less content is rendered with no header. Backs the
-    /// stdlib `PromptAst.text()` accessor, its `baml.ToString` conversion, and
-    /// the CLI's readable value print.
     pub fn render_text(&self) -> String {
         self.to_messages()
             .into_iter()
@@ -242,10 +217,6 @@ impl PromptAst {
 }
 
 impl PromptAstSimple {
-    /// Best-effort readable text for a content chunk. Strings render verbatim;
-    /// media renders via its `Display` placeholder (e.g. `image::url(...)`);
-    /// a cache delimiter renders as nothing;
-    /// `Multiple` concatenates its parts in document order.
     pub fn to_text(&self) -> String {
         match self {
             PromptAstSimple::String(s) => s.clone(),
@@ -259,7 +230,6 @@ impl PromptAstSimple {
         Arc::new(PromptAstSimple::Multiple(vec![self, other])).merge_adjacent()
     }
 
-    /// Merge adjacent strings, media, and multiple nodes. Preserves document order when flattening nested Multiple.
     fn merge_adjacent(self: std::sync::Arc<Self>) -> std::sync::Arc<Self> {
         let mut result = Vec::new();
         let mut queue = VecDeque::from([self]);
@@ -279,7 +249,6 @@ impl PromptAstSimple {
         }
 
         let mut final_result = Vec::new();
-        // merge adjacent strings
         for item in result {
             let Some(last) = final_result.pop() else {
                 final_result.push(item);
@@ -404,7 +373,6 @@ mod tests {
     #[test]
     #[allow(clippy::many_single_char_names)]
     fn test_prompt_ast_merge_adjacent_nested_vec_preserves_order() {
-        // [A, Vec([B, C]), D] should flatten in order to A,B,C,D then adjacent Simples merge to one string "abcd".
         let a = simple("a");
         let b = simple("b");
         let c = simple("c");
@@ -412,7 +380,6 @@ mod tests {
         let inner = Arc::new(PromptAst::Vec(vec![b, c]));
         let outer = Arc::new(PromptAst::Vec(vec![a, inner, d]));
         let merged = outer.merge_adjacent();
-        // All four adjacent Simple(string) nodes merge into one Simple("abcd")
         assert!(matches!(&*merged, PromptAst::Simple(_)));
         if let PromptAst::Simple(s) = &*merged {
             assert!(matches!(&**s, PromptAstSimple::String(t) if t == "abcd"));
@@ -430,8 +397,6 @@ mod tests {
     #[test]
     #[allow(clippy::many_single_char_names)]
     fn test_prompt_ast_simple_merge_adjacent_multiple_preserves_order() {
-        // Two adjacent Simples: first has nested Multiple([a, Multiple([b]), c]), second is "d".
-        // Flattening preserves order; adjacent strings merge, so we get one Simple("abcd").
         let a = Arc::new(PromptAstSimple::String("a".to_string()));
         let b = Arc::new(PromptAstSimple::String("b".to_string()));
         let c = Arc::new(PromptAstSimple::String("c".to_string()));

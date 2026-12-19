@@ -51,14 +51,6 @@ function getHeadingText(children: ReactNode): string {
   return "";
 }
 
-/**
- * Deterministic heading-id lookup, precomputed from the raw markdown.
- *
- * Ids must not depend on render order or count: react-markdown re-invokes
- * the heading components on every re-render, so a mutable dedup counter in
- * a closure drifts (summary → summary-2 → …) and breaks TOC anchors. We
- * key by source line (exact) with heading text as a fallback.
- */
 interface HeadingIdLookup {
   byLine: Map<number, string>;
   byText: Map<string, string>;
@@ -69,7 +61,6 @@ function buildHeadingIdLookup(content: string): HeadingIdLookup {
   const byText = new Map<string, string>();
   for (const heading of extractHeadings(content)) {
     byLine.set(heading.line, heading.id);
-    // First occurrence wins for the text fallback
     if (!byText.has(heading.text)) {
       byText.set(heading.text, heading.id);
     }

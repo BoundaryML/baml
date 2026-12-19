@@ -18,7 +18,6 @@ const STATES = ["open", "resolved", "all"] as const;
 const KINDS = ["all", "discussion", "concern", "question"] as const;
 const KIND_LABELS = { discussion: "Discussion", concern: "Concern", question: "Question" } as const;
 
-/** Every thread of a proposal across its pages, the most recently active first, as the BEP feed. */
 export default async function BcsComments({
   params,
   searchParams,

@@ -1,13 +1,3 @@
-//! Construction-time state for the `ItemTree`.
-//!
-//! `next_index` is the collision counter used while handing out `LocalItemId`s.
-//! It is pure construction state — it has no meaning once the tree is built, and
-//! leaving it on `ItemTree` would put mutable bookkeeping inside an immutable
-//! value that derives `PartialEq`. It lives here instead.
-//!
-//! The builder also owns the `ItemTreeSourceMap`, so allocating an item and
-//! recording its spans is a single call and the two cannot drift apart.
-
 use baml_base::Name;
 use baml_compiler2_ast as ast;
 use rustc_hash::FxHashMap;
@@ -24,12 +14,10 @@ use crate::{
     },
 };
 
-/// Builds an [`ItemTree`] and its [`ItemTreeSourceMap`] together.
 #[derive(Debug, Default)]
 pub struct ItemTreeBuilder {
     tree: ItemTree,
     source_map: ItemTreeSourceMap,
-    /// Collision tracker: `(ItemKind, hash)` -> next available index.
     next_index: FxHashMap<(ItemKind, u16), u16>,
 }
 
@@ -38,13 +26,10 @@ impl ItemTreeBuilder {
         Self::default()
     }
 
-    /// Consume the builder, dropping `next_index` — it is meaningless once the
-    /// tree is complete.
     pub fn finish(self) -> (ItemTree, ItemTreeSourceMap) {
         (self.tree, self.source_map)
     }
 
-    /// Allocate a collision-resistant ID for an item.
     fn alloc_id<T>(&mut self, kind: ItemKind, name: &Name) -> LocalItemId<T> {
         let h = hash_name(name);
         let index = self.next_index.entry((kind, h)).or_insert(0);
@@ -53,7 +38,6 @@ impl ItemTreeBuilder {
         id
     }
 
-    /// Allocate a function, recording its name span in the source map.
     pub fn alloc_function(&mut self, f: &ast::FunctionDef) -> LocalItemId<FunctionMarker> {
         let id = self.alloc_id(ItemKind::Function, &f.name);
         self.source_map.function_name_spans.insert(id, f.name_span);
@@ -95,11 +79,6 @@ impl ItemTreeBuilder {
         id
     }
 
-    /// Allocate a class, recording its field name spans in the source map.
-    ///
-    /// `attrs` and `field_attrs` are the class's and each field's lowered
-    /// attributes (`field_attrs` parallel to `c.fields`), lowered by the
-    /// caller so their diagnostics land with the rest of the file's.
     pub fn alloc_class(
         &mut self,
         c: &ast::ClassDef,
@@ -144,9 +123,6 @@ impl ItemTreeBuilder {
         id
     }
 
-    /// Record the `implements I { … }` block a method was declared under, so
-    /// `default.<name>()` calls in its body can resolve back to the interface.
-    /// Both halves are written together — they are always populated as a pair.
     pub fn record_method_interface_target(
         &mut self,
         method: LocalItemId<FunctionMarker>,
@@ -159,9 +135,6 @@ impl ItemTreeBuilder {
             .insert(method, associated_type_bindings);
     }
 
-    /// Attach method IDs to an already-allocated class, recording each method's
-    /// owner. Membership and ownership are written by the same call so they
-    /// cannot drift apart.
     pub fn set_class_methods(
         &mut self,
         class_id: LocalItemId<ClassMarker>,
@@ -175,8 +148,6 @@ impl ItemTreeBuilder {
         }
     }
 
-    /// A method belongs to exactly one item; a second recording is a builder bug
-    /// (e.g. one function id handed to two owners).
     fn record_method_owner(&mut self, method: LocalItemId<FunctionMarker>, owner: MethodOwner) {
         let previous = self.tree.method_owners.insert(method, owner);
         debug_assert!(
@@ -185,10 +156,6 @@ impl ItemTreeBuilder {
         );
     }
 
-    /// Allocate a stable id for an `implements` block and store it in the
-    /// unified `impls` map. `iface_head`/`for_head` seed the position-independent
-    /// id (impls have no declared name); the collision index disambiguates impls
-    /// that share both heads.
     pub fn alloc_impl(
         &mut self,
         iface_head: &Name,
@@ -200,9 +167,6 @@ impl ItemTreeBuilder {
         let id = LocalItemId::new(h, *index);
         *index += 1;
         self.tree.impl_order.push(id);
-        // A method belongs to its impl block regardless of where the block
-        // is written — the in-class spelling is pure syntax (TYPE_SYSTEM.md:
-        // "the implementation should use a unified path for both forms").
         for method in &block.methods {
             self.record_method_owner(*method, MethodOwner::Impl(id));
         }
@@ -210,10 +174,6 @@ impl ItemTreeBuilder {
         id
     }
 
-    /// Allocate an enum, recording its variant name spans in the source map.
-    ///
-    /// `attrs` and `variant_attrs` are the enum's and each variant's lowered
-    /// attributes (`variant_attrs` parallel to `e.variants`).
     pub fn alloc_enum(
         &mut self,
         e: &ast::EnumDef,
@@ -253,11 +213,6 @@ impl ItemTreeBuilder {
         id
     }
 
-    /// Allocate a REQUIRED (bodyless) interface method as an ordinary
-    /// `Function` item - the rust-analyzer shape: one item kind for every
-    /// method, `body: None` the only difference. The signature carries no
-    /// defaults arena and default metadata; interface signatures declare
-    /// `throws` explicitly (spec rule 1), so nothing here needs a body.
     pub fn alloc_function_signature(
         &mut self,
         m: &ast::MethodSigDef,
@@ -293,7 +248,6 @@ impl ItemTreeBuilder {
                     explicit_trace_passthrough: false,
                 },
                 docstring: m.docstring.clone(),
-                // An interface's method signature has no `//#` title.
                 header_title: None,
                 is_tagged_template_tag: false,
                 effects: None,
@@ -308,11 +262,6 @@ impl ItemTreeBuilder {
         id
     }
 
-    /// Allocate an interface (BEP-044) in the `ItemTree`.
-    ///
-    /// `method_ids` are the `FunctionMarker` ids for EVERY method -
-    /// defaults allocated via `alloc_function`, required signatures via
-    /// `alloc_function_signature` - in declaration-list order.
     pub fn alloc_interface(
         &mut self,
         i: &ast::InterfaceDef,

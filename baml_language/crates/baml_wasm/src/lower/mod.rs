@@ -1,11 +1,3 @@
-//! MIR to WebAssembly lowering.
-//!
-//! Emits either:
-//! - a **relocatable `.o` object file** ([`compile_object`], [`compile_object_with_image`])
-//!   for Option A linking via `baml-lld -flavor wasm --gc-sections`, or
-//! - a **single-pass standalone dynamic `.wasm` module** ([`compile_dynamic`],
-//!   [`compile`]) for `reflect.Package.compile` and unit tests.
-
 mod calls;
 mod func;
 mod heap_ops;
@@ -43,17 +35,13 @@ use crate::{
     module::ModuleBuilder,
 };
 
-/// Whether compiled code includes the runtime's extra checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RuntimeProfile {
-    /// Inline single-threaded wasm fast paths.
     #[default]
     Release,
-    /// Allocate every instance through the runtime (no inline bump allocation).
     Checked,
 }
 
-/// Options for compilation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "independent on/off options")]
 pub struct CompileOptions {
@@ -76,7 +64,6 @@ impl Default for CompileOptions {
     }
 }
 
-/// How a packed executable dispatches to the program's exported functions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackMode {
     Single {
@@ -86,7 +73,6 @@ pub enum PackMode {
     Subcommands(Vec<PackTargetSpec>),
 }
 
-/// One subcommand of [`PackMode::Subcommands`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackTargetSpec {
     pub func_index: u32,
@@ -94,7 +80,6 @@ pub struct PackTargetSpec {
     pub subcommand_name: String,
 }
 
-/// A MIR construct the lowering does not support.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unsupported MIR in `{function}`: {construct}: {detail}")]
 pub struct UnsupportedMir {
@@ -103,7 +88,6 @@ pub struct UnsupportedMir {
     pub detail: String,
 }
 
-/// An error from compiling MIR to WebAssembly.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CompileError {
     #[error(transparent)]
@@ -114,7 +98,6 @@ pub enum CompileError {
     Module(String),
 }
 
-/// One imported runtime function.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedFunction {
     pub name: String,
@@ -122,37 +105,22 @@ pub struct ImportedFunction {
     pub results: Vec<wasm_encoder::ValType>,
 }
 
-/// Result of compiling MIR to WebAssembly (either relocatable `.o` or dynamic `.wasm`).
 #[derive(Debug, Clone)]
 pub struct WasmObject {
-    /// Encoded bytes (`.o` for [`compile_object`], `.wasm` for [`compile_dynamic`]/[`compile`]).
     pub bytes: Vec<u8>,
-    /// Bytes of linear memory used from `data_base` (dynamic mode; 0 in `.o` mode).
     pub data_len: u32,
-    /// Table slots used from `table_base` (dynamic mode; 0 in `.o` mode).
     pub table_len: u32,
-    /// Number of safepoint sites emitted.
     pub site_count: u32,
-    /// Absolute address of `BAML_PROGRAM` descriptor (dynamic mode; 0 in `.o` mode).
     pub descriptor_addr: u32,
-    /// Imported functions, in declaration order.
     pub imports: Vec<ImportedFunction>,
-    /// Rust crates whose `rust` functions the program calls.
     pub needed_rust_crates: BTreeSet<String>,
-    /// All reachable BEP-092 `rust "<crate>"` targets (stdlib and user crates).
     pub needed_rust_crate_targets: Vec<baml_native_plan::NeededRustCrate>,
-    /// Reachable BEP-092 `rust` native C-ABI symbol names (populated for
-    /// compile-enabled hosts so `baml-lld` exports them for dynamic modules).
     pub rust_fn_symbols: Vec<String>,
-    /// Number of compiled BAML functions.
     pub functions: usize,
-    /// Total defined wasm functions (BAML functions, stubs, resume thunks).
     pub defined_functions: usize,
-    /// Number of static type objects.
     pub static_type_count: u32,
 }
 
-/// The worker layout of `bex2_abi`.
 pub fn worker_layout() -> WorkerLayout {
     WorkerLayout {
         stack_limit: u32_of(bex2_abi::OS_WORKER_STACK_LIMIT_OFFSET),
@@ -170,14 +138,12 @@ pub(crate) fn i32_of(v: usize) -> i32 {
     i32::try_from(v).expect("value fits i32")
 }
 
-/// Scion lowering state held in `ModCx` when compiling a dynamic `Scion`.
 pub(crate) struct ScionLowerState<'a> {
     pub(crate) plan: &'a DynamicPackagePlan<'a>,
     pub(crate) arena: ArenaDefinition<Infallible, HostSymbol>,
     pub(crate) baked: BakedScionArena,
 }
 
-/// Module-wide lowering state.
 pub(crate) struct ModCx<'a> {
     pub(crate) program: &'a LinkedMirProgram,
     pub(crate) reach: &'a ReachableSet,
@@ -209,7 +175,6 @@ impl ModCx<'_> {
     }
 }
 
-/// A package compiled at run time, to load into a running program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DynamicSpec {
     pub reloc: IdRelocation,
@@ -237,15 +202,12 @@ impl Target {
     }
 }
 
-/// Output mode: relocatable `.o` (Option A `wasm-ld`) vs dynamic `.wasm`.
 #[derive(Debug, Clone, Copy)]
 enum OutputMode {
     Object,
     Dynamic(ModuleBases),
 }
 
-/// Compiles a linked program to a **relocatable `.o` object file** for Option A
-/// linking via `baml-lld -flavor wasm --gc-sections`.
 pub fn compile_object(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -262,8 +224,6 @@ pub fn compile_object(
     )
 }
 
-/// [`compile_object`] for a program that can compile packages at run time via
-/// the sidecar `compiler.wasm` (carries LZ4-compressed `host_image` and dynamic link keys).
 pub fn compile_object_with_image(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -281,7 +241,6 @@ pub fn compile_object_with_image(
     )
 }
 
-/// Compiles a linked program to a standalone dynamic `.wasm` module (with fixed bases).
 pub fn compile(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -299,7 +258,6 @@ pub fn compile(
     )
 }
 
-/// [`compile`] with an embedded `host_image` for dynamic mode.
 pub fn compile_with_image(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -318,18 +276,10 @@ pub fn compile_with_image(
     )
 }
 
-/// Whether code reachable from `roots` calls `reflect.Package.compile`.
 pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots) -> bool {
     baml_native_plan::reach::reaches_runtime_compile(program, roots)
 }
 
-/// Compiles a single dynamically loaded package into a relocatable [`Scion`]
-/// (`ArenaImage` + `ScionCode::Wasm`) ready for `bex2_runtime::graft::graft_scion`.
-///
-/// Only functions declared in `plan.root_package()` are lowered; all references
-/// to mounted packages (user packages, dynamic packages, and built-in stdlib
-/// packages) are emitted as `HostSymbol::DependencyItem` fixups in the scion's
-/// `ArenaImage` and uniform `TrampolineFn` calls through live `RawFunctionObject`s.
 #[allow(clippy::too_many_lines)]
 pub fn compile_dynamic_scion(
     plan: &DynamicPackagePlan<'_>,
@@ -410,7 +360,6 @@ pub fn compile_dynamic_scion(
     let stubs = stubs::declare_stubs_scion(&mut cx);
     cx.trampolines.clone_from(&stubs.trampolines);
 
-    // Reserve 0-based local table slots for every trampoline, class hook, and `$init`.
     let mut tramp_slots: FxHashMap<CompiledFuncId, u32> = FxHashMap::default();
     for (&cfid, &wasm_fn) in &stubs.trampolines {
         let slot = cx.mb.reserve_table_slot(wasm_fn)?;
@@ -430,7 +379,6 @@ pub fn compile_dynamic_scion(
         None => None,
     };
 
-    // Bake all own declarations, types, strings, and raw bytes into `ArenaDefinition`.
     let mut arena: ArenaDefinition<Infallible, HostSymbol> = ArenaDefinition::default();
     let baked = bake_dynamic_package_arena(
         plan,
@@ -446,7 +394,6 @@ pub fn compile_dynamic_scion(
     );
     cx.scion = Some(RefCell::new(ScionLowerState { plan, arena, baked }));
 
-    // Lower every local BAML function and stub against the baked scion arena.
     for (i, spec) in reach.funcs.iter().enumerate() {
         let f = func::lower_function(&mut cx, spec)?;
         cx.mb.define_function(cx.internal[i], &f)?;
@@ -497,9 +444,6 @@ pub fn compile_dynamic_scion(
     })
 }
 
-/// Computes the non-stdlib user Rust crates reachable for a Wasm compilation,
-/// matching the exact effective roots and `ReachOptions` used by
-/// [`compile_object`] / [`compile_object_with_image`].
 pub fn reachable_user_rust_crates(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -526,7 +470,6 @@ pub fn reachable_user_rust_crates(
     .collect()
 }
 
-/// Compiles a dynamic package for `reflect.Package.compile` (single-pass `.wasm`).
 pub fn compile_dynamic(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -565,11 +508,6 @@ fn compile_impl(
         }
     }
 
-    // When compiling a host that enables `reflect.Package.compile`
-    // (`StaticWithImage`), seed every built-in language-package declaration so
-    // `program.o` emits all stdlib `__baml_class_*` / `__baml_enum_*` slots and
-    // `needed_rust_crates` + `rust_fn_symbols` cover the full stdlib native
-    // surface for dynamically compiled packages. Ordinary hosts stay minimal.
     let seeded_roots;
     let effective_roots = if matches!(target, Target::StaticWithImage(_)) {
         seeded_roots = seed_language_roots(program, roots);
@@ -696,12 +634,6 @@ fn compile_impl(
     }
 }
 
-/// Returns `true` when the program requires the full resumable host-boundary
-/// JSON/Display codec (custom `FromJson`/`ToJson` hooks, non-`baml.errors`
-/// `ToString` hooks, `@json.flatten`/`@json.fallback` fields, or dynamic
-/// compilation). Built-in `baml.errors.*` `ToString` hooks (such as
-/// `baml.errors.Context`) are invoked directly by the lean error renderer and
-/// do not require the full resumable codec.
 fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
     if matches!(cx.target, Target::StaticWithImage(_)) {
         return true;
@@ -732,9 +664,6 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
     false
 }
 
-/// Returns `true` when the program uses runtime type-algebra operations
-/// (`baml_rt_is_type`, `baml.reflect`, or associated-type projections) that
-/// need canonical `baml_type::normalize` hashing, equivalence, or projection.
 fn needs_type_algebra(cx: &ModCx<'_>) -> bool {
     if cx.rt_imports.contains_key(&RtImport::IsType) {
         return true;
@@ -759,11 +688,6 @@ fn needs_type_algebra(cx: &ModCx<'_>) -> bool {
     false
 }
 
-/// Emits the link-time `baml_wasm_register_hooks(descriptor: i32) -> i32`
-/// function in `program.o`. Calling `baml_wasm_enable_full_embed_codec`,
-/// `baml_wasm_enable_type_algebra`, and `baml_wasm_enable_runtime_compile` only
-/// when actually needed lets `wasm-ld --gc-sections` dead-strip all three
-/// subsystems from ordinary programs.
 fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), CompileError> {
     let want_full_codec = needs_full_embed_codec(cx, stubs);
     let want_type_algebra = !want_full_codec && needs_type_algebra(cx);

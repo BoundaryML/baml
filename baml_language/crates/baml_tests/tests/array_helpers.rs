@@ -1,13 +1,3 @@
-//! What the array helpers that take a closure do, observed from a program:
-//! the order of the calls, the snapshot they iterate when the closure
-//! changes the array, what a throwing or suspending closure leaves behind,
-//! and the run-time types of what they return.
-//!
-//! Each program runs at `OptLevel::One`, where a helper is called as the
-//! standard library implements it, and at `OptLevel::Two`, where the
-//! optimizer may put a loop in the caller in its place. Both must give the
-//! pinned answer.
-
 use baml_tests::engine::{OptLevel, run_test};
 use bex_external_types::BexExternalValue;
 use indexmap::IndexMap;
@@ -337,7 +327,6 @@ function sort_by_small() -> string {
 }
 "#;
 
-/// Run `entry` at both levels and return what it gave, which must agree.
 async fn both(entry: &str) -> Result<BexExternalValue, String> {
     let at = |opt| async move {
         run_test(SOURCE, entry, IndexMap::new(), opt)

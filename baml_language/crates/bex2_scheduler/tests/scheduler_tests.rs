@@ -1,14 +1,3 @@
-//! Comprehensive unit & stress tests for `bex2_scheduler`:
-//! - Guard-paged `BexTaskStack`s and bounded `StackPool`
-//! - `ChaseLevDeque` multi-thread push/pop/batch-steal conservation
-//! - Pooled refcounted `WaiterNode`s & `FutureObject` lock-free settlement
-//! - `CancelToken` DAG propagation
-//! - `SemaphoreCoordinator` single & multi-semaphore atomic admission
-//! - GC-relocation-invariant `AtomicLockTable` identity IDs
-//! - `AArch64` naked `enter_task`, `baml_rt_yield`, `baml_rt_sleep`, `baml_rt_io_wait`,
-//!   `wake_task_from_io`, and `TelemetryHooks`
-
-// These exercise the native stack-switching scheduler.
 #![cfg(not(stackless))]
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
@@ -112,7 +101,6 @@ impl Drop for TestClassBox {
 
 #[test]
 fn task_stack_guard_page_and_bounded_pool() {
-    // 1. Guard-page hardening mode (`BAML_STACK_GUARD_PAGES=1`): per-stack guard page + bounded pool.
     let guard_pool = StackPool::with_guard_pages(128 * 1024, 1, true);
     let mut stacks = Vec::new();
     for _ in 0..(MAX_POOLED_STACKS + 32) {
@@ -132,19 +120,16 @@ fn task_stack_guard_page_and_bounded_pool() {
         stacks.push(s);
     }
 
-    // Releasing more than MAX_POOLED_STACKS caps the pool at MAX_POOLED_STACKS.
     for s in stacks {
         guard_pool.release(s);
     }
     assert_eq!(guard_pool.pooled_count(), MAX_POOLED_STACKS);
 
-    // Main stack (8 MiB) is never pooled on release.
     let main_s = guard_pool.allocate_main_stack();
     assert_eq!(main_s.usable_size(), 8 * 1024 * 1024);
     guard_pool.release(main_s);
     assert_eq!(guard_pool.pooled_count(), MAX_POOLED_STACKS);
 
-    // 2. Default slab-mapped virtual arena mode: 256 stacks per 1 OS VMA + madvise scavenging!
     let arena_pool = StackPool::with_guard_pages(128 * 1024, 1, false);
     let mut arena_stacks = Vec::new();
     for _ in 0..(MAX_POOLED_STACKS + 32) {
@@ -158,7 +143,6 @@ fn task_stack_guard_page_and_bounded_pool() {
         );
         arena_stacks.push(s);
     }
-    // 288 concurrent stacks require only 2 contiguous arenas (2 OS VMAs instead of 576!).
     assert_eq!(arena_pool.arena_count(), 2);
     for s in arena_stacks {
         arena_pool.release(s);
@@ -166,7 +150,6 @@ fn task_stack_guard_page_and_bounded_pool() {
     assert_eq!(arena_pool.warm_count(), MAX_POOLED_STACKS);
     assert_eq!(arena_pool.scavenged_count(), 32);
 
-    // Explicitly verify direct BexTaskStack allocation & drop.
     let direct = BexTaskStack::allocate(64 * 1024);
     assert!(direct.usable_size() >= 64 * 1024);
 }
@@ -261,7 +244,6 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
     let mut worker = OSWorker::new(Arc::clone(&rt));
     let pool = WaiterPool::new();
 
-    // Allocate 2 pending FutureObjects (rooted across allocations for `BAML_GC_STRESS=1`).
     let f1_val = worker.alloc_future_val(101);
     let r_f1 = worker.push_root(f1_val);
     let f2_val = worker.alloc_future_val(102);
@@ -269,7 +251,6 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
     let f1 = value_as_raw_ptr(worker.get_root(r_f1)).cast::<FutureObject>();
     let f2 = value_as_raw_ptr(worker.get_root(r_f2)).cast::<FutureObject>();
 
-    // Register an AwaitAnyGroup across both futures.
     let fake_task = 0x1000usize as *mut BexTask;
     let group = AwaitAnyGroup::allocate(fake_task, 7);
     unsafe { (*group).add_ref() };
@@ -282,7 +263,6 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
         assert!(future_try_push_waiter(f2, n2).is_ok());
     }
 
-    // Settle f2 first -> winner is index 1, wakes fake_task ONCE!
     let mut woken = Vec::new();
     let settled = unsafe {
         future_settle(
@@ -301,14 +281,12 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
     assert_eq!(woken, vec![(fake_task, 7)]);
     assert_eq!(unsafe { (*group).winner() }, Some(1));
 
-    // Waiting task wakes early and drops its refs on n1, n2, and group BEFORE f1 settles!
     unsafe {
         pool.release(n1);
         pool.release(n2);
         AwaitAnyGroup::release(group);
     }
 
-    // Later, loser f1 settles — n1 and group MUST still be alive (no UAF!) and MUST NOT wake again!
     woken.clear();
     let settled_f1 = unsafe {
         future_settle(
@@ -332,7 +310,6 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
     assert_eq!(st, FUTURE_READY);
     assert_eq!(v.as_int(), Some(999));
 
-    // Pushing onto an already-settled future returns Err.
     let late_node = pool.acquire(WAITER_KIND_SINGLE, fake_task as usize, 1);
     assert!(unsafe { future_try_push_waiter(f2, late_node) }.is_err());
     unsafe {
@@ -351,16 +328,14 @@ fn cancel_token_dag_is_one_directional_and_cascades() {
     let leaf = CancelTokenInner::new();
     CancelTokenInner::link_child(&combined, &leaf);
 
-    // Cancelling child does NOT affect parents.
     let child_only = CancelTokenInner::any(&[Arc::clone(&parent)]);
     let mut wakes = Vec::new();
     assert!(child_only.fire(&mut wakes));
-    assert!(!child_only.fire(&mut wakes)); // idempotent
+    assert!(!child_only.fire(&mut wakes));
     assert!(child_only.is_cancelled());
     assert!(!parent.is_cancelled());
     assert!(!combined.is_cancelled());
 
-    // Cancelling `other` cascades to `combined` and `leaf`, leaving `parent` untouched.
     assert!(other.fire(&mut wakes));
     assert!(other.is_cancelled());
     assert!(combined.is_cancelled());
@@ -401,7 +376,6 @@ fn atomic_lock_identity_survives_moving_cheney_gc() {
     assert_ne!(id_b_before, 0);
     assert_ne!(id_a_before, id_b_before);
 
-    // Force a Cheney semi-space flip relocating both instances!
     let addr_a_before = value_as_raw_ptr(worker.get_root(r_a));
     worker.collect(0);
     let inst_a_after = worker.get_root(r_a);
@@ -410,14 +384,12 @@ fn atomic_lock_identity_survives_moving_cheney_gc() {
         addr_a_before,
         "Cheney GC must relocate across semi-spaces"
     );
-    // Run several more GC cycles to verify multi-cycle preservation.
     for _ in 0..4 {
         worker.collect(0);
     }
     let inst_a_after = worker.get_root(r_a);
     let inst_b_after = worker.get_root(r_b);
 
-    // Identity IDs MUST remain identical after relocation!
     let ids_a = extract_atomic_key_ids(
         inst_a_after,
         &rt.heap,
@@ -455,11 +427,6 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
         TELEM_GC.fetch_add(1, Ordering::Relaxed);
     }
 
-    // Trampoline running on the 8 MiB root BexTaskStack that exercises:
-    // 1. `baml_rt_yield`
-    // 2. `baml_rt_sleep(10ms)`
-    // 3. `baml_rt_io_wait` woken from an external OS thread via `wake_task_from_io`
-    // 4. Explicit GC triggering `on_gc_complete`
     static IO_RESULT: AtomicI64 = AtomicI64::new(0);
 
     unsafe extern "C" fn test_root_trampoline(
@@ -468,10 +435,8 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
         _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
-        // 1. Cooperative yield across SwitchFrame.
         worker = unsafe { task_yield(worker) };
 
-        // 2. Sleep 15ms via scheduler timer heap.
         let t0 = Instant::now();
         worker = unsafe { task_sleep_ns(worker, 15_000_000, false) };
         assert!(
@@ -480,7 +445,6 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
             t0.elapsed()
         );
 
-        // 3. Exercise Phase 3 `task_io_wait` + `wake_task_from_io` from a background thread!
         let w = unsafe { &mut *worker };
         let task_ptr = w.ext.current_task.cast::<BexTask>();
         let task_gen = unsafe { (*task_ptr).generation(Ordering::Acquire) };
@@ -503,7 +467,6 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
         waker_thread.join().unwrap();
         assert_eq!(IO_RESULT.load(Ordering::Acquire), 42);
 
-        // 4. Trigger GC while on root BexTaskStack (using live post-migration worker).
         unsafe { (&mut *worker).collect(0) };
 
         unsafe { *out = Value::int(777) };
@@ -521,7 +484,6 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
         on_gc_complete: Some(on_gc),
     });
 
-    // Verify lazy worker startup: 0 background threads before any spawn!
     assert!(!sched.workers_spawned());
 
     let res =
@@ -535,10 +497,6 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
     sched.detach();
 }
 
-// ============================================================================
-// Adversarial Remediation Regression Tests
-// ============================================================================
-
 #[test]
 fn cancel_token_link_child_cascades_when_parent_already_cancelled() {
     let parent = CancelTokenInner::new();
@@ -549,15 +507,12 @@ fn cancel_token_link_child_cascades_when_parent_already_cancelled() {
     assert!(!grandchild.register_task(fake_task, 9));
     CancelTokenInner::link_child(&child, &grandchild);
 
-    // Cancel `parent` BEFORE linking `child`.
     let mut initial_wakes = Vec::new();
     assert!(parent.fire(&mut initial_wakes));
     assert!(initial_wakes.is_empty());
     assert!(!child.is_cancelled());
     assert!(!grandchild.is_cancelled());
 
-    // Linking `child` under an already-cancelled `parent` MUST cascade through
-    // `child -> grandchild` and return `grandchild`'s registered `(task, gen)`!
     let cascade_wakes = CancelTokenInner::link_child(&parent, &child);
     assert!(child.is_cancelled());
     assert!(grandchild.is_cancelled());
@@ -585,7 +540,6 @@ fn future_id_is_invariant_across_settlement_and_gc_relocation() {
     assert_ne!(id2_pending, 0);
     assert_ne!(id1_pending, id2_pending);
 
-    // Relocate across GC while still pending.
     let addr1_before = value_as_raw_ptr(worker.get_root(r1));
     let f1_was_nursery = worker.heap().in_nursery(addr1_before as usize);
     worker.collect(0);
@@ -596,7 +550,6 @@ fn future_id_is_invariant_across_settlement_and_gc_relocation() {
     let (h1m, p1m) = value_to_parts(f1_moved);
     assert_eq!(unsafe { baml_rt_future_id(h1m, p1m) }, id1_pending);
 
-    // Settle f1 (clears `task` to null): ID must remain unchanged!
     let fut1_ptr = value_as_raw_ptr(f1_moved).cast::<FutureObject>();
     assert!(unsafe {
         future_settle(
@@ -611,7 +564,6 @@ fn future_id_is_invariant_across_settlement_and_gc_relocation() {
     });
     assert_eq!(unsafe { baml_rt_future_id(h1m, p1m) }, id1_pending);
 
-    // Relocate across multiple Cheney GCs AFTER settlement: ID must remain invariant!
     for _ in 0..4 {
         worker.collect(0);
     }
@@ -630,7 +582,6 @@ fn atomic_lock_table_release_all_cleans_queued_tickets_and_static_instance_does_
     let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
     let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
 
-    // Non-heap InstanceObject (simulating read-only `.rodata` memory).
     let inst_layout = Layout::from_size_align(instance_alloc_size(0), 16).unwrap();
     let inst_mem = NonNull::new(unsafe { alloc_zeroed(inst_layout) }).unwrap();
     let prefix = ptr::slice_from_raw_parts_mut(inst_mem.cast::<TombstoneObject>().as_ptr(), 0)
@@ -660,8 +611,6 @@ fn atomic_lock_table_release_all_cleans_queued_tickets_and_static_instance_does_
     );
     unsafe { dealloc(inst_mem.as_ptr(), inst_layout) };
 
-    // Queue task_b and task_c behind task_a on key `id1`; terminate task_b abnormally
-    // while its ticket is still queued, then release task_a -> task_c MUST be granted!
     let task_a = 0x3000usize as *mut BexTask;
     let task_b = 0x3100usize as *mut BexTask;
     let task_c = 0x3200usize as *mut BexTask;
@@ -676,11 +625,9 @@ fn atomic_lock_table_release_all_cleans_queued_tickets_and_static_instance_does_
         .enter(task_c, 3, &[id1])
         .expect("task_c must wait");
 
-    // Abnormal termination of task_b must cancel & remove ticket_b from waiters.
     let _ = sched.atomic_locks.release_all_for_task(task_b, 2);
     assert!(ticket_b.cancelled.load(Ordering::Acquire));
 
-    // Releasing task_a must skip cancelled task_b and immediately grant & wake task_c!
     let wakes = sched.atomic_locks.exit(task_a, 1, &[id1]);
     assert_eq!(wakes, vec![(task_c, 3)]);
     assert!(sched.atomic_locks.is_granted(&ticket_c));
@@ -706,7 +653,6 @@ fn extract_delay_nanos_handles_twos_complement_bigint() {
     let small = worker.alloc_bigint_i128_val(12_345);
     assert_eq!(extract_delay_nanos(small), 12_345);
 
-    // 2^63 requires two limbs `[1 << 63, 0]` in two's complement!
     let above_i64_max = worker.alloc_bigint_i128_val(i128::from(i64::MAX) + 1);
     assert_eq!(extract_delay_nanos(above_i64_max), 1u64 << 63);
 
@@ -806,7 +752,6 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
         _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
-        // Read shared semaphore from global slot 0 and request a permit (will queue).
         let sem_val = unsafe { (&*worker).get_global(0) };
         let (sem_hdr, sem_pay) = value_to_parts(sem_val);
         let mut held = Value::NULL;
@@ -814,7 +759,6 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
             baml_rt_semaphore_admit(worker, sem_hdr, sem_pay, &raw mut held);
         }
         WAITER_PARKED.store(true, Ordering::Release);
-        // Park waiting on `held` until GC reclaims the root task's leaked `Permit`!
         let (held_hdr, held_pay) = value_to_parts(held);
         worker = unsafe { bridge_wait_permit(worker, held_hdr, held_pay, 0) };
         WAITER_WOKE.store(true, Ordering::Release);
@@ -829,16 +773,12 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
         out: *mut Value,
     ) -> *mut OSWorker {
         let cls_raw = WRAPPER_CLS_ADDR.load(Ordering::Acquire) as *const u8;
-        // 1. Create capacity-1 Semaphore and root it in global slot 0.
         let mut sem_val = Value::NULL;
         unsafe {
             baml_rt_semaphore_new(worker, cls_raw, 1, &raw mut sem_val);
             (&mut *worker).set_global(0, sem_val);
         }
 
-        // 2. Acquire the sole permit and keep it rooted in global slot 2 ONLY until
-        //    `waiter_child` has queued on the exhausted semaphore (so even under
-        //    `BAML_GC_STRESS=1`, `permit1` is reclaimed AFTER `waiter_child` parks).
         {
             let sem_live = unsafe { (&*worker).get_global(0) };
             let (sem_hdr, sem_pay) = value_to_parts(sem_live);
@@ -850,28 +790,21 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
             }
         }
 
-        // 3. Spawn child task that blocks on the exhausted semaphore.
         let clo = alloc_rust_task_closure(unsafe { &mut *worker }, waiter_child, &[]);
         let (w1, child_fut) = unsafe { task_spawn_simple(worker, clo) };
         worker = w1;
         unsafe { (&mut *worker).set_global(1, child_fut) };
 
-        // Yield until child has queued on the semaphore.
         while !WAITER_PARKED.load(Ordering::Acquire) {
             worker = unsafe { task_yield(worker) };
         }
-        // Give child one more scheduling turn to enter `TASK_PARKED`.
         worker = unsafe { task_yield(worker) };
 
-        // 4. Drop the last root to `permit1` (WITHOUT calling `Permit.release()`) and
-        //    force Stop-The-World Cheney GC so `PermitDropGuard::drop` runs AFTER STW
-        //    resumes and wakes `waiter_child`!
         unsafe {
             (&mut *worker).set_global(2, Value::NULL);
             (&mut *worker).collect(0);
         }
 
-        // 5. Await child future — must wake cleanly via `PermitDropGuard::drop`!
         let fut_live = unsafe { (&*worker).get_global(1) };
         let (w2, res) = unsafe { task_await_future(worker, fut_live, false) };
         worker = w2;
@@ -916,8 +849,6 @@ fn io_wait_dekker_stress_never_loses_wakeup() {
         let rt_ptr = Arc::as_ptr(w.runtime()) as usize;
         let task_addr = task_ptr as usize;
 
-        // Dedicated OS waker thread tightly racing `wake_task_from_io` against `task_io_wait`
-        // (exercises the ARM64 Dekker store/load race between `TASK_PARKING` and `io_notified`).
         let waker = thread::spawn(move || {
             let mut last_seen = 0usize;
             while !DONE.load(Ordering::Acquire) {
@@ -964,8 +895,6 @@ fn io_wait_dekker_stress_never_loses_wakeup() {
     sched.detach();
 }
 
-/// `NB-48`: Verifies multi-key `AtomicLockTable` waiters never block unrelated free keys,
-/// and canonical nested order (`A -> B` while another waiter wants `[A, B]`) never deadlocks!
 #[test]
 fn nb48_atomic_lock_multi_key_nonblocking_and_canonical_nested_order() {
     let table = bex2_scheduler::AtomicLockTable::new();
@@ -973,15 +902,12 @@ fn nb48_atomic_lock_multi_key_nonblocking_and_canonical_nested_order() {
     let task_b = 0x4100usize as *mut BexTask;
     let task_c = 0x4200usize as *mut BexTask;
 
-    // Task A acquires key 1.
     assert!(table.enter(task_a, 1, &[1]).is_none());
 
-    // Task B waits on [1, 2] (blocked because key 1 is held by A).
     let ticket_b = table
         .enter(task_b, 2, &[1, 2])
         .expect("task_b must wait on [1, 2]");
 
-    // Task C asks for FREE key 2 — MUST acquire immediately (NOT blocked by B's ungrantable [1, 2])!
     assert!(
         table.enter(task_c, 3, &[2]).is_none(),
         "free key 2 must not be blocked by multi-key waiter B"
@@ -989,20 +915,16 @@ fn nb48_atomic_lock_multi_key_nonblocking_and_canonical_nested_order() {
     let wakes_c = table.exit(task_c, 3, &[2]);
     assert!(wakes_c.is_empty());
 
-    // Canonical nested order: Task A (already holding 1) now acquires 2 while B waits on [1, 2].
-    // With cross-key blocking removed, A acquires 2 immediately with ZERO deadlock!
     assert!(
         table.enter(task_a, 1, &[2]).is_none(),
         "canonical nested lock 1 -> 2 must not deadlock behind waiter B on [1, 2]"
     );
 
-    // Task A releases 2, then 1 -> Task B is granted BOTH [1, 2] and woken!
     assert!(table.exit(task_a, 1, &[2]).is_empty());
     let wakes_a = table.exit(task_a, 1, &[1]);
     assert_eq!(wakes_a, vec![(task_b, 2)]);
     assert!(table.is_granted(&ticket_b));
 
-    // Generation safety (`NB-113`): stale gen for task_b cannot release task_b's lock!
     assert!(table.exit(task_b, 999, &[1, 2]).is_empty());
     let ticket_c2 = table
         .enter(task_c, 4, &[1])
@@ -1012,8 +934,6 @@ fn nb48_atomic_lock_multi_key_nonblocking_and_canonical_nested_order() {
     assert!(table.is_granted(&ticket_c2));
 }
 
-/// `NB-58`: Verifies the wait-free-consumer Treiber batch stack preserves exact FIFO order
-/// and conserves all items under multi-producer contention.
 #[test]
 fn nb58_batch_stack_preserves_fifo_and_conserves_items() {
     use bex2_scheduler::{BexTaskSlab, RunItem, VyukovMpscQueue};
@@ -1021,7 +941,6 @@ fn nb58_batch_stack_preserves_fifo_and_conserves_items() {
     let slab = Arc::new(BexTaskSlab::new());
     let q = VyukovMpscQueue::new();
 
-    // Single-producer exact FIFO check via `pop_one`:
     let mut pushed = Vec::with_capacity(200);
     for _ in 0..200 {
         let t = slab.allocate();
@@ -1037,7 +956,6 @@ fn nb58_batch_stack_preserves_fifo_and_conserves_items() {
         "Treiber batch stack must deliver exact FIFO"
     );
 
-    // Batch pop FIFO check:
     let mut batch_out = Vec::with_capacity(200);
     for &t in &pushed {
         q.push(RunItem::from_bex_task(t));
@@ -1058,7 +976,6 @@ fn nb58_batch_stack_preserves_fifo_and_conserves_items() {
         "pop_batch must preserve exact FIFO order across batches"
     );
 
-    // Multi-producer conservation check (4 producers × 128 tasks = 512 distinct tasks):
     let mut mp_tasks: Vec<Vec<usize>> = Vec::new();
     let mut expected_set = Vec::new();
     for _ in 0..4 {
@@ -1092,7 +1009,6 @@ fn nb58_batch_stack_preserves_fifo_and_conserves_items() {
     seen.sort_unstable();
     assert_eq!(seen, expected_set);
 
-    // Cleanly free all allocated slab tasks.
     for t in pushed {
         unsafe { slab.free(t) };
     }
@@ -1101,8 +1017,6 @@ fn nb58_batch_stack_preserves_fifo_and_conserves_items() {
     }
 }
 
-/// `NB-60`: Verifies indexed 4-ary `TimerHeap::cancel` and `BexScheduler::cancel_timer`
-/// remove cancelled timers in `O(log_4 N)` before firing.
 #[test]
 fn nb60_indexed_timer_heap_and_scheduler_cancel_timer() {
     use std::{ffi::c_void, sync::atomic::AtomicUsize};
@@ -1130,7 +1044,6 @@ fn nb60_indexed_timer_heap_and_scheduler_cancel_timer() {
     }
     assert_eq!(heap.len(), 64);
 
-    // Cancel all even timers; double-cancel must return None!
     for &(i, slab_idx, gen_val) in &handles {
         if i % 2 == 0 {
             assert!(heap.cancel(slab_idx, gen_val).is_some());
@@ -1150,7 +1063,6 @@ fn nb60_indexed_timer_heap_and_scheduler_cancel_timer() {
         }
     }
 
-    // Scheduler-level `arm_native_timer_cancellable` + `cancel_timer`:
     FIRED.store(0, Ordering::SeqCst);
     let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
     let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
@@ -1171,8 +1083,6 @@ fn nb60_indexed_timer_heap_and_scheduler_cancel_timer() {
     sched.detach();
 }
 
-/// `NB-50`: Verifies `try_poll_io_from_preempt_monitor` releases `poller_claimed` with `SeqCst`
-/// and immediately wakes an idle `OSWorker` when `!is_poller_parked()` and waiters exist.
 #[test]
 fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
     use std::{ffi::c_void, sync::atomic::AtomicUsize};
@@ -1237,18 +1147,12 @@ fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
     let mock_ptr = ptr::from_ref(&*mock).cast_mut().cast::<c_void>();
     unsafe { sched.set_local_io_poller(&raw const OPS, mock_ptr) };
 
-    // Warm the process monotonic clock epoch before sleeping so at least
-    // `NETPOLL_PREEMPT_MONITOR_INTERVAL_NS` (2 ms) has elapsed (`last_netpoll_ns == 0`) even
-    // when running isolated in a fresh `nextest` process.
     let _ = bex2_scheduler::monotonic_now_ns();
     thread::sleep(Duration::from_millis(4));
 
-    // Calling `try_poll_io_from_preempt_monitor` invokes `poll_nonblocking`, releases `poller_claimed`
-    // with `SeqCst`, and checks `!is_poller_parked()` cleanly without wedging `poller_claimed`!
     sched.try_poll_io_from_preempt_monitor();
     assert_eq!(mock.nonblocking_polls.load(Ordering::SeqCst), 1);
 
-    // Calling again after interval must still succeed (proving `poller_claimed` was released).
     thread::sleep(Duration::from_millis(4));
     sched.try_poll_io_from_preempt_monitor();
     assert_eq!(mock.nonblocking_polls.load(Ordering::SeqCst), 2);
@@ -1256,8 +1160,6 @@ fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
     sched.detach();
 }
 
-/// `NB-93`/`NB-94`: Attempting to park (`return_to_scheduler`) while
-/// `worker.ext.rust_depth != 0` immediately aborts via `baml_rt_park_invalid_state`.
 #[test]
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn nb93_park_with_nonzero_rust_depth_hard_traps() {
@@ -1438,7 +1340,6 @@ fn cancelled_parent_spawn_loop_skips_task_and_stack_allocation() {
         assert_eq!(sched.tasks.live_count(), live_before);
         assert_eq!(sched.stacks.arena_count(), arenas_before);
 
-        // Awaiting two pre-cancelled futures must deliver distinct Cancelled exception instances.
         let (w1, _) = unsafe { task_await_future(worker, (&*worker).get_global(1), true) };
         worker = w1;
         let (exc1, _) = unsafe { (&mut *worker).take_exception() }.expect("fut 1 cancelled");
@@ -1525,10 +1426,7 @@ fn native_future_lifecycle_self_waker_shutdown_and_no_waker_drop() {
     let mut worker = OSWorker::new(Arc::clone(&rt));
     {
         let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
-        // 1. Self-waking idle future with dropped handle must be cleaned up on scheduler drop.
         drop(sched.spawn_native_future(SelfWakingFuture(None)));
-        // 2. Future owning Arc<Scheduler> with no retained Waker must drop once its handle drops
-        //    (the weak registry must NOT keep it alive and leak the scheduler).
         drop(sched.spawn_native_future(SchedOwningNoWakerFuture(Some(Arc::clone(&sched)))));
 
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -1586,10 +1484,6 @@ fn native_future_double_panic_payload_does_not_unwind() {
     sched.shutdown_background_workers(&mut worker);
 }
 
-// ============================================================================
-// Bounded / Rendezvous / Unbounded Channels & TaskId Tests
-// ============================================================================
-
 #[cfg(target_arch = "aarch64")]
 #[unsafe(naked)]
 unsafe extern "C" fn bridge_channel_wait(
@@ -1608,7 +1502,6 @@ unsafe extern "C" fn bridge_channel_wait(
         "stp x19, x21, [sp, #16]",
         "mov x21, x0",
         "mov x19, x6",
-        // Push AnchorSegment at `[sp + 32..72]`
         "ldr x9, [x21, #{ANCHOR_HEAD_OFF}]",
         "str x9, [sp, #32]",
         "str x29, [sp, #40]",
@@ -1617,18 +1510,15 @@ unsafe extern "C" fn bridge_channel_wait(
         "str xzr, [sp, #64]",
         "add x9, sp, #32",
         "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
-        // Shift args: (x1..x5) -> (x0..x4)
         "mov x0, x1",
         "mov x1, x2",
         "mov x2, x3",
         "mov x3, x4",
         "mov x4, x5",
         "bl {wait_fn}",
-        // Store returned Value (x0, x1) into `*out_val` (x19) if non-null
         "cbz x19, 1f",
         "stp x0, x1, [x19, #0]",
         "1:",
-        // Pop AnchorSegment and return live x21
         "ldr x9, [sp, #32]",
         "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
         "mov x0, x21",
@@ -1660,7 +1550,6 @@ unsafe extern "C" fn bridge_channel_wait(
         "sub rsp, 48",
         "mov r15, rdi",
         "mov rbx, [rbp + 16]",
-        // Push AnchorSegment at `[rsp + 0..40]`
         "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
         "mov [rsp + 0], r10",
         "mov [rsp + 8], rbp",
@@ -1668,7 +1557,6 @@ unsafe extern "C" fn bridge_channel_wait(
         "mov qword ptr [rsp + 24], 0",
         "mov qword ptr [rsp + 32], 0",
         "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
-        // Shift args: (rsi, rdx, rcx, r8, r9) -> (rdi, rsi, rdx, rcx, r8)
         "mov rdi, rsi",
         "mov rsi, rdx",
         "mov rdx, rcx",
@@ -1783,7 +1671,7 @@ unsafe fn helper_channel_send(
             val_hdr,
             val_pay,
             ch_pay,
-            1, // is_send = 1, shielded = 0
+            1,
             usize::try_from(deadline_ns).unwrap(),
             &raw mut ignored,
         )
@@ -1810,7 +1698,7 @@ unsafe fn helper_channel_recv(
             0,
             0,
             ch_pay,
-            0, // is_send = 0, shielded = 0
+            0,
             usize::try_from(deadline_ns).unwrap(),
             &raw mut out,
         )
@@ -1864,7 +1752,6 @@ fn channel_bounded_unbounded_rendezvous_fifo_and_backpressure() {
     ) -> *mut OSWorker {
         let cls_raw = CH_CLS_ADDR.load(Ordering::Acquire) as *const u8;
 
-        // 1. Unbounded channel (`capacity < 0`): capacity == null, FIFO order.
         let unb = unsafe { helper_channel_new(worker, cls_raw, -1) };
         let (uh, up) = value_to_parts(unb);
         let mut cap_v = Value::int(-1);
@@ -1888,7 +1775,6 @@ fn channel_bounded_unbounded_rendezvous_fifo_and_backpressure() {
         }
         assert_eq!(unsafe { baml_rt_channel_len(uh, up) }, 0);
 
-        // 2. Bounded(2) backpressure & strict FIFO ordering across tasks.
         let bch = unsafe { helper_channel_new(worker, cls_raw, 2) };
         let (bh, bp) = value_to_parts(bch);
         unsafe { baml_rt_channel_capacity(bh, bp, &raw mut cap_v) };
@@ -1907,7 +1793,6 @@ fn channel_bounded_unbounded_rendezvous_fifo_and_backpressure() {
         worker = w2;
         assert_eq!(p_res.as_int(), Some(32));
 
-        // 3. Rendezvous (capacity == 0): try_send/try_recv fail without peer, succeed with peer.
         let rch = unsafe { helper_channel_new(worker, cls_raw, 0) };
         let (rh, rp) = value_to_parts(rch);
         unsafe { baml_rt_channel_capacity(rh, rp, &raw mut cap_v) };
@@ -1927,7 +1812,6 @@ fn channel_bounded_unbounded_rendezvous_fifo_and_backpressure() {
         RENDEZVOUS_SENT.store(false, Ordering::Release);
         worker = unsafe { helper_spawn_global(worker, rendezvous_sender, 3) };
 
-        // Wait until rendezvous sender is parked, then `try_recv_fast` must pair directly!
         let mut received = Value::NULL;
         loop {
             let (ch_h, ch_p) = value_to_parts(unsafe { (&*worker).get_global(1) });
@@ -1987,12 +1871,10 @@ fn channel_close_wakes_parked_senders_and_drains_buffered_items() {
             assert_eq!(st, CHANNEL_WAIT_OK);
         }
 
-        // Spawn 2 senders that must park on the full channel.
         worker = unsafe { helper_spawn_global(worker, blocked_sender, 1) };
         worker = unsafe { helper_spawn_global(worker, blocked_sender, 2) };
         worker = unsafe { helper_wait_waiters(worker, 0, true, 2) };
 
-        // Close idempotently twice: wakes both parked senders with CHANNEL_WAIT_CLOSED.
         let (ch_h, ch_p) = value_to_parts(unsafe { (&*worker).get_global(0) });
         assert_eq!(unsafe { baml_rt_channel_is_closed(ch_h, ch_p) }, 0);
         unsafe { baml_rt_channel_close(worker, ch_h, ch_p) };
@@ -2005,7 +1887,6 @@ fn channel_close_wakes_parked_senders_and_drains_buffered_items() {
             assert_eq!(r.as_int(), Some(1));
         }
 
-        // Buffered items [10, 20] remain receivable after close, then Closed!
         for expected in [Some(10i64), Some(20), None] {
             let ch = unsafe { (&*worker).get_global(0) };
             let (w, st, v) = unsafe { helper_channel_recv(worker, ch, 0) };
@@ -2055,13 +1936,11 @@ fn channel_timeouts_early_wake_and_closed_wins_over_timeout() {
         let ch = unsafe { helper_channel_new(worker, cls_raw, 1) };
         unsafe { (&mut *worker).set_global(0, ch) };
 
-        // 1. `recv_timeout` expires when empty.
         let (w, st, _) =
             unsafe { helper_channel_recv(worker, ch, monotonic_now_ns() + 15_000_000) };
         worker = w;
         assert_eq!(st, CHANNEL_WAIT_TIMED_OUT);
 
-        // 2. `recv_timeout` parks first, then wakes cleanly once `delayed_sender` sends 42.
         worker = unsafe { helper_spawn_global(worker, delayed_sender, 1) };
         let ch = unsafe { (&*worker).get_global(0) };
         let (w, st, val) =
@@ -2072,7 +1951,6 @@ fn channel_timeouts_early_wake_and_closed_wins_over_timeout() {
         let (w, _) = unsafe { helper_await_global(worker, 1) };
         worker = w;
 
-        // 3. `send_timeout` expires when buffer is full.
         let ch = unsafe { (&*worker).get_global(0) };
         let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(1), 0) };
         worker = w;
@@ -2084,7 +1962,6 @@ fn channel_timeouts_early_wake_and_closed_wins_over_timeout() {
         worker = w;
         assert_eq!(st, CHANNEL_WAIT_TIMED_OUT);
 
-        // 4. `ChannelClosed` wins over `Timeout` on a closed channel (even with expired deadline).
         let ch = unsafe { (&*worker).get_global(0) };
         let (ch_h, ch_p) = value_to_parts(ch);
         unsafe { baml_rt_channel_close(worker, ch_h, ch_p) };
@@ -2165,8 +2042,6 @@ fn channel_cancellation_race_stress_zero_lost_items() {
             slot.store(0, Ordering::Release);
         }
 
-        // Deterministic parked-receiver cancellation: park on empty channel, cancel, then
-        // verify a subsequent send/recv is NOT consumed by the cancelled waiter.
         worker = unsafe { helper_spawn_global(worker, cancellable_receiver, 2) };
         worker = unsafe { helper_wait_waiters(worker, 0, false, 1) };
         let (fh, fp) = value_to_parts(unsafe { (&*worker).get_global(2) });
@@ -2183,7 +2058,6 @@ fn channel_cancellation_race_stress_zero_lost_items() {
             (CHANNEL_WAIT_OK, CHANNEL_WAIT_OK, Some(9999))
         );
 
-        // Spawn producer concurrently with waves of receivers that get cancelled mid-flight!
         worker = unsafe { helper_spawn_global(worker, producer_task, 1) };
 
         for wave in 0..40 {
@@ -2199,7 +2073,6 @@ fn channel_cancellation_race_stress_zero_lost_items() {
             }
         }
 
-        // Drain all remaining items until closed.
         loop {
             let ch = unsafe { (&*worker).get_global(0) };
             let (w, st, val) = unsafe { helper_channel_recv(worker, ch, 0) };
@@ -2249,7 +2122,6 @@ fn channel_moving_gc_traces_buf_and_parked_waiter_slots_and_reclaims_unreachable
         _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
-        // Allocate a fresh Nursery string long enough to be heap-allocated (`StringObject`).
         let s = unsafe {
             (&mut *worker).alloc_string_val("rendezvous-gc-payload-survives-minor-and-major-gc")
         };
@@ -2269,7 +2141,6 @@ fn channel_moving_gc_traces_buf_and_parked_waiter_slots_and_reclaims_unreachable
     ) -> *mut OSWorker {
         let cls_raw = CH_CLS_ADDR.load(Ordering::Acquire) as *const u8;
 
-        // 1. Bounded channel holding freshly allocated Nursery strings in `buf`.
         let ch = unsafe { helper_channel_new(worker, cls_raw, 8) };
         unsafe { (&mut *worker).set_global(0, ch) };
 
@@ -2282,15 +2153,11 @@ fn channel_moving_gc_traces_buf_and_parked_waiter_slots_and_reclaims_unreachable
             assert_eq!(st, CHANNEL_WAIT_OK);
         }
 
-        // 2. Rendezvous channel with a parked sender holding a Nursery string in `waiter.slot`.
         let rch = unsafe { helper_channel_new(worker, cls_raw, 0) };
         unsafe { (&mut *worker).set_global(1, rch) };
         worker = unsafe { helper_spawn_global(worker, rendezvous_gc_sender, 2) };
         worker = unsafe { helper_wait_waiters(worker, 1, true, 1) };
 
-        // 3. Create an unreachable channel with a Weak observer to verify Major GC collects it!
-        //    Root `dead_ch` across `alloc_string_val` (which may trigger Minor GC under
-        //    `BAML_GC_STRESS=1`), then drop the root after taking the `Weak` reference.
         let weak_dead = {
             let mark = unsafe { (&*worker).root_mark() };
             let dead_ch = unsafe { helper_channel_new(worker, cls_raw, 4) };
@@ -2308,7 +2175,6 @@ fn channel_moving_gc_traces_buf_and_parked_waiter_slots_and_reclaims_unreachable
             Arc::downgrade(&arc)
         };
 
-        // 4. Trigger 2 Minor GCs + 1 Major GC while items sit in `buf` AND in `waiter.slot`!
         unsafe {
             (&mut *worker).collect_minor(0);
             (&mut *worker).collect_minor(0);
@@ -2319,7 +2185,6 @@ fn channel_moving_gc_traces_buf_and_parked_waiter_slots_and_reclaims_unreachable
             "unreachable Channel<T> must be collected by Major GC"
         );
 
-        // 5. Receive and verify all 8 buffered strings survived Minor + Major GC intact.
         for i in 0..8usize {
             let ch = unsafe { (&*worker).get_global(0) };
             let (w, st, val) = unsafe { helper_channel_recv(worker, ch, 0) };
@@ -2332,7 +2197,6 @@ fn channel_moving_gc_traces_buf_and_parked_waiter_slots_and_reclaims_unreachable
             );
         }
 
-        // 6. Receive and verify the parked rendezvous sender's string survived Minor + Major GC!
         let rch = unsafe { (&*worker).get_global(1) };
         let (w, st, rval) = unsafe { helper_channel_recv(worker, rch, 0) };
         worker = w;
@@ -2382,7 +2246,6 @@ fn task_id_monotonic_stable_across_yield_and_never_reused_across_slab_recycling(
     ) -> *mut OSWorker {
         let cls_raw = TID_CLS_ADDR.load(Ordering::Acquire) as *const u8;
 
-        // 1. Same task across yield and sleep gets identical TaskId (eq, hash, to_string).
         let mut id1 = Value::NULL;
         unsafe { baml_rt_task_id_current(worker, cls_raw, &raw mut id1) };
         unsafe { (&mut *worker).set_global(0, id1) };
@@ -2442,7 +2305,6 @@ fn task_id_monotonic_stable_across_yield_and_never_reused_across_slab_recycling(
             .0;
         unsafe { (&mut *worker).pop_roots_to(mark) };
 
-        // 2. Spawn 1,500 short-lived tasks (recycles slab slots many times): every ID must be unique!
         let mut seen = HashSet::from([root_raw]);
         for _ in 0..1500 {
             let clo = alloc_rust_task_closure(unsafe { &mut *worker }, child_get_task_id, &[]);
@@ -2466,9 +2328,6 @@ fn task_id_monotonic_stable_across_yield_and_never_reused_across_slab_recycling(
 
 #[test]
 fn standalone_worker_promoted_channel_remembers_nursery_refs_across_minor_gc() {
-    // Regression test: a standalone OSWorker (no attached Scheduler) creates a Channel,
-    // promotes it to Old-Gen, sends a fresh Nursery string into it, runs Minor GCs, and
-    // receives the intact string at its updated address.
     let cls_box = TestClassBox::new("Channel", 0, ClassKind::RUST);
     let cls_raw = cls_box.ptr.as_ptr().cast_const();
     let mut worker = OSWorker::new_standalone(1, StackMaps::empty(), ptr::null());
@@ -2479,7 +2338,6 @@ fn standalone_worker_promoted_channel_remembers_nursery_refs_across_minor_gc() {
     unsafe { baml_rt_channel_new(w_ptr, cls_raw, 4, ty_h, ty_p, &raw mut ch) };
     worker.set_global(0, ch);
 
-    // Promote the Channel wrapper itself to Old-Gen (2 Minor GCs).
     worker.collect_minor(0);
     worker.collect_minor(0);
     let ch_addr = worker
@@ -2493,7 +2351,6 @@ fn standalone_worker_promoted_channel_remembers_nursery_refs_across_minor_gc() {
         "expected channel wrapper to be promoted to Old-Gen"
     );
 
-    // Allocate a fresh Nursery string and send it via fast path (only reference is in `ch`).
     let payload = "standalone-worker-old-channel-nursery-string-survives-minor-gc";
     let s = worker.alloc_string_val(payload);
     let (ch_h, ch_p) = value_to_parts(worker.get_global(0));
@@ -2503,8 +2360,6 @@ fn standalone_worker_promoted_channel_remembers_nursery_refs_across_minor_gc() {
         i64::from(CHANNEL_WAIT_OK)
     );
 
-    // Run 2 Minor GCs so the Nursery string moves in `to_space` and then promotes to Old-Gen,
-    // verifying no Major GC escalation occurred (exercising the Minor remembered set).
     let major_before = worker.heap().major_collections();
     worker.collect_minor(0);
     worker.collect_minor(0);
@@ -2531,8 +2386,6 @@ fn direct_invocation_task_id_is_stable_and_unique_across_invocations_and_schedul
     let mut worker = OSWorker::new(Arc::clone(&rt));
     let w_ptr = ptr::from_mut::<OSWorker>(worker.as_mut());
 
-    // 1. Direct invocation (current_task == null, matching Windows x86-64 CLI entry):
-    //    repeated `TaskId.current()` calls return equal IDs.
     let sched1 = Scheduler::with_worker_count(Arc::clone(&rt), 1);
     let mark = worker.root_mark();
     let (mut a, mut b) = (Value::NULL, Value::NULL);
@@ -2547,7 +2400,6 @@ fn direct_invocation_task_id_is_stable_and_unique_across_invocations_and_schedul
         .expect("TaskIdInner")
         .0;
 
-    // 2. Starting a new direct invocation resets the worker's direct_task_id and mints a fresh one.
     assert_eq!(worker.replace_direct_task_id(0), id_first);
     let mut c = Value::NULL;
     unsafe { baml_rt_task_id_current(w_ptr, cls_raw, &raw mut c) };
@@ -2559,7 +2411,6 @@ fn direct_invocation_task_id_is_stable_and_unique_across_invocations_and_schedul
     sched1.shutdown_background_workers(&mut worker);
     drop(sched1);
 
-    // 3. Replacing the scheduler on the same `Runtime` preserves monotonicity.
     let sched2 = Scheduler::with_worker_count(Arc::clone(&rt), 1);
     worker.replace_direct_task_id(0);
     let mut d = Value::NULL;
@@ -2604,21 +2455,18 @@ fn channel_deadlines_at_commit_closed_finality_and_middle_waiter_fifo() {
     ) -> *mut OSWorker {
         let cls_raw = CH_CLS_ADDR.load(Ordering::Acquire) as *const u8;
 
-        // 1. Middle-waiter O(1) unlink preserves FIFO order of front and back waiters.
         let ch = unsafe { helper_channel_new(worker, cls_raw, 1) };
         unsafe { (&mut *worker).set_global(0, ch) };
         let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(100), 0) };
         worker = w;
         assert_eq!(st, CHANNEL_WAIT_OK);
 
-        // Spawn 3 senders [1, 2, 3] sequentially, waiting for each to enroll so order is [1, 2, 3].
         for (idx, val) in [(1usize, 1i64), (2, 2), (3, 3)] {
             NEXT_ITEM.store(val, Ordering::Release);
             worker = unsafe { helper_spawn_global(worker, sender_with_item, idx) };
             worker = unsafe { helper_wait_waiters(worker, 0, true, idx) };
         }
 
-        // Cancel middle waiter (2) and await its cancellation.
         let (fh2, fp2) = value_to_parts(unsafe { (&*worker).get_global(2) });
         let _ = unsafe { baml_rt_future_cancel(worker, fh2, fp2) };
         let (w, _) = unsafe { helper_await_global(worker, 2) };
@@ -2630,7 +2478,6 @@ fn channel_deadlines_at_commit_closed_finality_and_middle_waiter_fifo() {
             .expect("ChannelInner");
         assert_eq!(ch_arc.send_waiter_count(), 2);
 
-        // Receive remaining items: must be [100, 1, 3] in strict FIFO order!
         let mut got = Vec::new();
         for _ in 0..3 {
             let ch = unsafe { (&*worker).get_global(0) };
@@ -2647,7 +2494,6 @@ fn channel_deadlines_at_commit_closed_finality_and_middle_waiter_fifo() {
             assert_eq!(r.as_int(), Some(i64::from(CHANNEL_WAIT_OK)));
         }
 
-        // 2. Closed + drained channel stays terminal.
         let (ch_h, ch_p) = value_to_parts(unsafe { (&*worker).get_global(0) });
         unsafe { baml_rt_channel_close(worker, ch_h, ch_p) };
         for _ in 0..2 {
@@ -2678,8 +2524,6 @@ fn unreachable_nursery_channel_does_not_resurrect_buffered_payload_on_minor_gc()
     let mut worker = OSWorker::new_standalone(2, StackMaps::empty(), ptr::null());
     let w_ptr = ptr::from_mut::<OSWorker>(worker.as_mut());
 
-    // 1. Allocate a Nursery Channel<T> and send a Nursery DropCounter into it, then
-    //    leave both unreachable and run ONE Minor GC. Neither may be resurrected!
     let drops = Arc::new(AtomicUsize::new(0));
     {
         let mark = worker.root_mark();
@@ -2703,8 +2547,6 @@ fn unreachable_nursery_channel_does_not_resurrect_buffered_payload_on_minor_gc()
         "unreachable Nursery Channel<T> resurrected its buffered Nursery payload on Minor GC"
     );
 
-    // 2. A live Nursery Channel<T> promoted directly by Major GC must still register
-    //    subsequent Nursery sends in the Minor-GC remembered set.
     let (ty_h, ty_p) = value_to_parts(Value::NULL);
     let mut ch = Value::NULL;
     unsafe { baml_rt_channel_new(w_ptr, cls_raw, 4, ty_h, ty_p, &raw mut ch) };

@@ -38,7 +38,6 @@ mod lock_stats {
                         LOCAL.load(Relaxed)
                     );
                 }
-                // SAFETY: report only reads process-lifetime atomics.
                 unsafe {
                     atexit(report);
                 }
@@ -48,34 +47,12 @@ mod lock_stats {
     }
 }
 
-/// Heap-mutable structural container. Pairs a dynamic backing store with a
-/// [`LazyBiasedMutex`] so cross-fiber `spawn`-racing mutations don't corrupt
-/// internal container state such as a `Vec`'s `(ptr, len, cap)` triple or an
-/// `IndexMap`'s hash table.
-///
-/// # Soundness
-///
-/// The inner value is wrapped in [`UnsafeCell`] so that both
-/// [`Self::lock`] and [`Self::lock_mut`] can take `&self`. Without this,
-/// the mutator-side `BexVm::as_array_mut` / `as_map_mut` would have to call
-/// `get_object_mut`, which fabricates `&'static mut Object` for slots
-/// that — by design — are shared across `spawn` fibers, violating
-/// Rust's aliasing rules even though the [`LazyBiasedMutex`] provides
-/// actual mutual exclusion at the memory level.
-///
-/// All mutator access to `data` happens through the lock guards, which is the
-/// only place we materialize shared or mutable references to the backing store.
 #[derive(Debug)]
 pub struct LockedContainer<T> {
     mutex: LazyBiasedMutex,
     data: UnsafeCell<T>,
 }
 
-// SAFETY: cross-thread access is serialized by `mutex`. The `UnsafeCell` is
-// necessary so callers can take the lock via `&self` (the only sound option
-// when the container is reachable through aliased `&Object` from the shared
-// heap). `T: Send` is required because the protected backing store can move
-// between threads behind the lock.
 unsafe impl<T: Send> Sync for LockedContainer<T> {}
 
 impl<T> LockedContainer<T> {
@@ -86,16 +63,10 @@ impl<T> LockedContainer<T> {
         }
     }
 
-    /// Acquire the container's mutex and return a read guard. The lock is
-    /// released when the guard is dropped.
     pub fn lock(&self) -> LockedReadGuard<'_, T> {
         #[cfg(debug_assertions)]
         lock_stats::count(false);
         let access = self.mutex.enter();
-        // SAFETY: we just acquired the lock; no other thread can hold a
-        // `&mut` to `data` (the only place `&mut data` is materialized
-        // is `lock_mut`, which also takes the lock). Lifetime is tied
-        // to `&self`, which is tied to the access guard.
         let data = unsafe { &*self.data.get() };
         LockedReadGuard {
             data,
@@ -103,16 +74,6 @@ impl<T> LockedContainer<T> {
         }
     }
 
-    /// Acquire the container's mutex and return a write guard. The lock
-    /// is released when the guard is dropped. Takes `&self` (not
-    /// `&mut self`) so callers can lock through a shared reference
-    /// obtained from the shared heap (`get_object`, not the unsound
-    /// `get_object_mut`).
-    ///
-    /// Whatever the backing store grows or shrinks by while the guard is
-    /// held is charged to `debt` when the guard is dropped. There is no way
-    /// to reach the store mutably without naming an account, so growth is
-    /// never unaccounted for.
     pub fn lock_mut<'a>(&'a self, debt: &'a AllocDebt) -> LockedWriteGuard<'a, T>
     where
         T: Footprint,
@@ -120,9 +81,6 @@ impl<T> LockedContainer<T> {
         #[cfg(debug_assertions)]
         lock_stats::count(false);
         let access = self.mutex.enter();
-        // SAFETY: the access guard provides mutual exclusion against
-        // all other lock holders for this container. The returned
-        // `&mut T` lifetime is bounded by the guard's lifetime.
         let data = unsafe { &mut *self.data.get() };
         LockedWriteGuard {
             before: data.footprint(),
@@ -132,21 +90,10 @@ impl<T> LockedContainer<T> {
         }
     }
 
-    /// [`Self::lock`] for a container no other thread can reach, which
-    /// takes no lock. Debug builds take it anyway, without waiting, and
-    /// panic when another holder has it: the container was not thread-local.
-    ///
-    /// # Safety
-    ///
-    /// No other thread may be able to reach this container for the guard's
-    /// lifetime. Escape analysis proves this for the access sites it marks
-    /// thread-local (`baml_compiler2_mir::escape`).
     pub unsafe fn lock_thread_local(&self) -> LockedReadGuard<'_, T> {
         #[cfg(debug_assertions)]
         lock_stats::count(true);
         let access = self.assert_thread_local();
-        // SAFETY: no other thread can reach the container (caller contract),
-        // and this thread holds no other guard across this access.
         let data = unsafe { &*self.data.get() };
         LockedReadGuard {
             data,
@@ -154,12 +101,6 @@ impl<T> LockedContainer<T> {
         }
     }
 
-    /// [`Self::lock_mut`] for a container no other thread can reach; see
-    /// [`Self::lock_thread_local`]. Footprint changes are still charged.
-    ///
-    /// # Safety
-    ///
-    /// As for [`Self::lock_thread_local`].
     pub unsafe fn lock_mut_thread_local<'a>(
         &'a self,
         debt: &'a AllocDebt,
@@ -170,7 +111,6 @@ impl<T> LockedContainer<T> {
         #[cfg(debug_assertions)]
         lock_stats::count(true);
         let access = self.assert_thread_local();
-        // SAFETY: as for `lock_thread_local`.
         let data = unsafe { &mut *self.data.get() };
         LockedWriteGuard {
             before: data.footprint(),
@@ -188,42 +128,16 @@ impl<T> LockedContainer<T> {
         })
     }
 
-    /// Get a reference to the underlying `Vec` WITHOUT acquiring the lock.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure no other thread is concurrently mutating
-    /// this container. Safe contexts:
-    ///
-    /// - GC traversal while the stop-the-world barrier is engaged
-    ///   (all mutator threads are parked).
-    /// - Single-threaded engine setup / init.
-    /// - Other code that has independently stopped all VM mutators.
-    ///
-    /// For any path where a `spawn`ed fiber may be running, use
-    /// [`Self::lock`] instead.
     #[allow(clippy::missing_safety_doc)]
     pub unsafe fn data_unchecked(&self) -> &T {
-        // SAFETY: caller upholds the no-concurrent-writer contract.
         unsafe { &*self.data.get() }
     }
 
-    /// Mutable counterpart of [`Self::data_unchecked`]. Same safety
-    /// contract.
-    ///
-    /// # Safety
-    ///
-    /// In addition to the no-concurrent-mutator contract, the caller
-    /// must hold the only `&mut ArrayContainer` (or otherwise
-    /// guarantee no other readers).
     #[allow(clippy::missing_safety_doc, clippy::mut_from_ref)]
     pub unsafe fn data_unchecked_mut(&self) -> &mut T {
-        // SAFETY: caller upholds the contract.
         unsafe { &mut *self.data.get() }
     }
 
-    /// The backing store, through exclusive access to the container. No lock
-    /// is taken: `&mut self` already proves nothing else can reach it.
     pub fn get_mut(&mut self) -> &mut T {
         self.data.get_mut()
     }
@@ -235,10 +149,6 @@ impl<T> From<T> for LockedContainer<T> {
     }
 }
 
-/// The bytes a value's backing storage occupies in its own allocations.
-///
-/// This is capacity, not length: it is what the allocator handed out, so a
-/// container that grew and was then emptied still reports the buffer it holds.
 pub trait Footprint {
     fn footprint(&self) -> usize;
 }
@@ -255,9 +165,6 @@ impl Footprint for Box<MapData> {
     }
 }
 
-// Cloning takes the lock so a concurrent writer can't tear `data` mid-clone.
-// The contention state (the in-flight access counter) is not part of the
-// logical value of the source.
 impl<T: Clone> Clone for LockedContainer<T> {
     fn clone(&self) -> Self {
         let guard = self.lock();
@@ -266,36 +173,29 @@ impl<T: Clone> Clone for LockedContainer<T> {
 }
 
 impl<T> LockedContainer<Vec<T>> {
-    /// Locked convenience: number of elements.
     pub fn len(&self) -> usize {
         self.lock().len()
     }
 
-    /// Locked convenience: whether the container is empty.
     pub fn is_empty(&self) -> bool {
         self.lock().is_empty()
     }
 }
 
 impl<T: Copy> LockedContainer<Vec<T>> {
-    /// Locked convenience: copy the element at `idx`, or `None` if out of bounds.
     pub fn get(&self, idx: usize) -> Option<T> {
         self.lock().get(idx).copied()
     }
 }
 
 impl<T: Clone> LockedContainer<Vec<T>> {
-    /// Locked convenience: snapshot the underlying `Vec<T>`.
     pub fn to_vec(&self) -> Vec<T> {
         self.lock().clone()
     }
 }
 
-/// Read guard for a [`LockedContainer`]. Holds the container's
-/// [`LazyBiasedMutex`] for the duration of the guard's lifetime.
 pub struct LockedReadGuard<'a, T> {
     data: &'a T,
-    /// `None` for a thread-local access, which takes no lock.
     _access: Option<crate::lazy_biased_mutex::AccessGuard<'a>>,
 }
 
@@ -306,23 +206,15 @@ impl<T> std::ops::Deref for LockedReadGuard<'_, T> {
     }
 }
 
-/// Write guard for a [`LockedContainer`]. Holds the container's
-/// [`LazyBiasedMutex`] for the duration of the guard's lifetime, and charges
-/// the change in the store's footprint to an [`AllocDebt`] when dropped.
 pub struct LockedWriteGuard<'a, T: Footprint> {
     data: &'a mut T,
-    /// `None` for a thread-local access, which takes no lock.
     _access: Option<crate::lazy_biased_mutex::AccessGuard<'a>>,
     debt: &'a AllocDebt,
-    /// The store's footprint when the guard was taken.
     before: usize,
 }
 
 impl<T: Footprint> Drop for LockedWriteGuard<'_, T> {
     fn drop(&mut self) {
-        // Still under the container's lock, so the footprint cannot change
-        // between measuring it and charging it. Growth is positive; a store
-        // replaced by a smaller one, or shrunk, is a release.
         let after = self.data.footprint();
         let before = self.before;
         let delta = if after >= before {
@@ -354,7 +246,6 @@ pub struct Array {
 }
 
 impl Array {
-    /// Build an array of `element_ty` from its backing values.
     pub fn new(element_ty: crate::RealizedTy, data: Vec<Value>) -> Self {
         Self {
             element_ty: Box::new(element_ty),
@@ -362,77 +253,44 @@ impl Array {
         }
     }
 
-    /// Lock the backing store for reading (see [`LockedContainer::lock`]).
     pub fn lock(&self) -> ArrayReadGuard<'_> {
         self.data.lock()
     }
 
-    /// Lock the backing store for writing (see [`LockedContainer::lock_mut`]).
     pub fn lock_mut<'a>(&'a self, debt: &'a AllocDebt) -> ArrayWriteGuard<'a> {
         self.data.lock_mut(debt)
     }
 
-    /// Read a thread-local array's backing store without the lock.
-    ///
-    /// # Safety
-    ///
-    /// See [`LockedContainer::lock_thread_local`].
     pub unsafe fn lock_thread_local(&self) -> ArrayReadGuard<'_> {
-        // SAFETY: forwarded contract.
         unsafe { self.data.lock_thread_local() }
     }
 
-    /// Write a thread-local array's backing store without the lock.
-    ///
-    /// # Safety
-    ///
-    /// See [`LockedContainer::lock_thread_local`].
     pub unsafe fn lock_mut_thread_local<'a>(&'a self, debt: &'a AllocDebt) -> ArrayWriteGuard<'a> {
-        // SAFETY: forwarded contract.
         unsafe { self.data.lock_mut_thread_local(debt) }
     }
 
-    /// Locked convenience: number of elements.
     pub fn len(&self) -> usize {
         self.data.len()
     }
 
-    /// Locked convenience: whether the array is empty.
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
 
-    /// Locked convenience: copy the element at `idx`, or `None` if out of bounds.
     pub fn get(&self, idx: usize) -> Option<Value> {
         self.data.get(idx)
     }
 
-    /// Locked convenience: snapshot the backing `Vec<Value>`.
     pub fn to_vec(&self) -> Vec<Value> {
         self.data.to_vec()
     }
 
-    /// Unlocked read of the backing store. See [`LockedContainer::data_unchecked`].
-    ///
-    /// # Safety
-    ///
-    /// The caller must uphold the no-concurrent-writer contract documented on
-    /// [`LockedContainer::data_unchecked`].
     pub unsafe fn data_unchecked(&self) -> &Vec<Value> {
-        // SAFETY: forwarded to the caller's obligation.
         unsafe { self.data.data_unchecked() }
     }
 
-    /// Unlocked mutable access to the backing store. See
-    /// [`LockedContainer::data_unchecked_mut`].
-    ///
-    /// # Safety
-    ///
-    /// The caller must uphold the contract documented on
-    /// [`LockedContainer::data_unchecked_mut`].
     #[expect(clippy::mut_from_ref)]
     pub unsafe fn data_unchecked_mut(&self) -> &mut Vec<Value> {
-        // SAFETY: forwarded to the caller's obligation.
         unsafe { self.data.data_unchecked_mut() }
     }
 }
@@ -506,15 +364,10 @@ impl Tuple {
     }
 }
 
-/// Heap-mutable array container.
-///
-/// Held inline by `Object::Array`. Size: 24 (Vec) + 1 (mutex) + padding = 32 bytes.
 pub type ArrayContainer = LockedContainer<Vec<Value>>;
 pub type ArrayReadGuard<'a> = LockedReadGuard<'a, Vec<Value>>;
 pub type ArrayWriteGuard<'a> = LockedWriteGuard<'a, Vec<Value>>;
 
-/// Heap-mutable byte-array container. Same synchronization strategy as
-/// [`ArrayContainer`], but over a `Vec<u8>` backing store.
 pub type Uint8ArrayContainer = LockedContainer<Vec<u8>>;
 pub type Uint8ArrayReadGuard<'a> = LockedReadGuard<'a, Vec<u8>>;
 pub type Uint8ArrayWriteGuard<'a> = LockedWriteGuard<'a, Vec<u8>>;
@@ -525,45 +378,26 @@ pub struct Map {
     pub value_ty: Box<crate::RealizedTy>,
     pub data: MapContainer,
 }
-/// Heap-mutable map container. Pairs a boxed [`MapData`] with
-/// the generic [`LockedContainer`] lock/guard machinery.
-///
-/// `IndexMap` is 72 bytes before the lock, so storing it inline would push
-/// `Object` past its size cap. Storing only the backing map behind `Box<_>`
-/// keeps the container itself small while avoiding an extra indirection around
-/// the lock.
 pub type MapContainer = LockedContainer<Box<MapData>>;
 pub type MapReadGuard<'a> = LockedReadGuard<'a, Box<MapData>>;
 pub type MapWriteGuard<'a> = LockedWriteGuard<'a, Box<MapData>>;
 
 pub type EntryId = u64;
 
-/// The keys of every map key hash: std's `RandomState`, whose SipHash-1-3
-/// keys come from the OS once per process. Keys can come from untrusted
-/// input (JSON), so where they land must be unpredictable.
 static MAP_KEY_STATE: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
-/// A hasher for the hash a map files a key under: SipHash-1-3 keyed per
-/// process, so unlike `baml.hash.DefaultHasher` its results differ between
-/// processes. A key whose `Hash` runs BAML code writes into one of these.
 pub fn map_key_hasher() -> DefaultHasher {
     MAP_KEY_STATE.build_hasher()
 }
 
-/// Hash a native string key as the VM's `Hash` driver frames it, so a map
-/// finds a string key whichever of the two hashed it.
 pub fn map_string_hash(key: &str) -> u64 {
     framed_hash(5, key.as_bytes())
 }
 
-/// Hash a native int key as the VM's `Hash` driver frames it.
 pub fn map_int_hash(key: i64) -> u64 {
     framed_hash(1, &key.to_le_bytes())
 }
 
-/// The map key hash of the `Hash` driver's framing of a primitive: `tag`,
-/// the byte length, the bytes. A short key is framed on the stack and
-/// written once, which hashes faster than three small writes.
 fn framed_hash(tag: u8, bytes: &[u8]) -> u64 {
     const HEADER: usize = 1 + size_of::<u64>();
     const INLINE: usize = 128;
@@ -583,8 +417,6 @@ fn framed_hash(tag: u8, bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// The bucket table's hasher. Its keys are map key hashes, already keyed
-/// and well mixed, so they index the table as they are.
 #[derive(Default)]
 struct KeyHashHasher(u64);
 
@@ -612,16 +444,11 @@ pub struct MapEntry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MapEpochChanged;
 
-/// A bucket held a key that [`MapData::find_hashed`]'s comparison could not
-/// judge without running VM code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MapKeyUndecided;
 
-/// The ids of the entries whose keys share one hash. Almost every bucket has
-/// one entry, so it is held inline.
 type MapBucket = SmallVec<[EntryId; 2]>;
 
-/// The id slots `bucket` allocated beyond its inline room.
 fn spilled_capacity(bucket: &MapBucket) -> usize {
     if bucket.spilled() {
         bucket.capacity()
@@ -630,29 +457,18 @@ fn spilled_capacity(bucket: &MapBucket) -> usize {
     }
 }
 
-/// Ordered entries indexed by hashes computed by the VM, never by Rust's
-/// pointer-based `Value` equality or hashing.
 #[derive(Debug, Default)]
 pub struct MapData {
-    /// Fx-hashed: entry ids are this map's own counter, never program input.
     entries: IndexMap<EntryId, MapEntry, FxBuildHasher>,
-    /// Indexed by the keys' hashes, which are keyed per process
-    /// ([`map_key_hasher`]): keys may come from untrusted input.
     buckets: HashMap<u64, MapBucket, BuildHasherDefault<KeyHashHasher>>,
-    /// Id slots allocated by buckets that outgrew their inline room, for the
-    /// footprint. A bucket keeps its allocation until it is dropped.
     spilled_capacity: usize,
     next_id: EntryId,
-    // Only membership changes invalidate an in-flight key comparison.
     epoch: u64,
 }
 
 impl Clone for MapData {
     fn clone(&self) -> Self {
         let buckets = self.buckets.clone();
-        // A cloned bucket allocates only what its ids need: one that kept a
-        // spilled allocation after removals can come back inline, or with
-        // less room. Charge what the clone holds.
         let spilled_capacity = buckets.values().map(spilled_capacity).sum();
         Self {
             entries: self.entries.clone(),
@@ -669,7 +485,6 @@ impl MapData {
         Self::default()
     }
 
-    /// Construct from distinct keys with their VM-computed hashes.
     pub fn from_hashed_entries(entries: impl IntoIterator<Item = (u64, Value, Value)>) -> Self {
         let mut data = Self::new();
         for (hash, key, value) in entries {
@@ -682,15 +497,9 @@ impl MapData {
         self.epoch
     }
 
-    /// Everything this map allocates: the entry storage, its index, and the
-    /// per-hash buckets. Estimated from capacities without walking entries.
     fn backing_bytes(&self) -> usize {
-        // An entry stores its id, the entry and its hash, plus an index slot.
         let entry = size_of::<EntryId>() + size_of::<MapEntry>() + 2 * size_of::<usize>();
-        // A bucket-table slot stores the hash, the bucket and a control byte.
         let bucket_slot = size_of::<u64>() + size_of::<MapBucket>() + 1;
-        // A bucket holds its first ids inline; only a hash collision past
-        // them allocates, charged by the allocation it keeps.
         self.entries
             .capacity()
             .saturating_mul(entry)
@@ -725,8 +534,6 @@ impl MapData {
         self.entries.iter()
     }
 
-    /// Read one entry in insertion order without copying the map or walking
-    /// earlier entries. The caller holds the map's read guard.
     pub fn entry_at(&self, index: usize) -> Option<&MapEntry> {
         self.entries.get_index(index).map(|(_, entry)| entry)
     }
@@ -739,16 +546,12 @@ impl MapData {
         self.entries.values().map(|entry| &entry.value)
     }
 
-    /// Only for GC forwarding: changing a key's identity or contents invalidates
-    /// its cached hash. GC relocation preserves the VM hash.
     pub fn trace_values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
         self.entries
             .values_mut()
             .flat_map(|entry| [&mut entry.key, &mut entry.value])
     }
 
-    /// Capture candidates for equality checks performed after releasing the lock.
-    /// The caller must root copied keys and values if a check can trigger GC.
     pub fn snapshot_bucket(&self, hash: u64) -> (u64, Vec<(EntryId, MapEntry)>) {
         (
             self.epoch,
@@ -761,13 +564,6 @@ impl MapData {
         )
     }
 
-    /// The entry with key hash `hash` whose key `matches` accepts, for keys
-    /// whose equality the caller can decide without running VM code, such as
-    /// strings and ints. `matches` returns `None` for a candidate it cannot
-    /// judge (a key with its own `Equals`); the search then stops with
-    /// [`MapKeyUndecided`] and the caller takes the general, snapshot-based
-    /// search. Under the caller's lock the result is current, so the ids it
-    /// returns are valid for this map's current epoch.
     pub fn find_hashed(
         &self,
         hash: u64,
@@ -786,9 +582,6 @@ impl MapData {
         Ok(None)
     }
 
-    /// The value of the entry with key hash `hash` whose key `matches`
-    /// accepts. For keys whose equality the caller can decide without
-    /// running VM code, such as strings.
     pub fn get_hashed(&self, hash: u64, mut matches: impl FnMut(&Value) -> bool) -> Option<Value> {
         self.buckets
             .get(&hash)?
@@ -802,7 +595,6 @@ impl MapData {
         self.epoch = self.epoch.checked_add(1).expect("map epoch exhausted");
     }
 
-    /// Insert a key already known to be distinct by the caller.
     pub fn insert_hashed(&mut self, hash: u64, key: Value, value: Value) -> EntryId {
         let id = self.next_id;
         self.next_id = self
@@ -818,8 +610,6 @@ impl MapData {
         id
     }
 
-    /// Validate a search against this map's snapshot epoch. The ID must come
-    /// from that snapshot; `None` denotes a completed search with no match.
     pub fn get_if_epoch(
         &self,
         epoch: u64,
@@ -864,7 +654,6 @@ impl MapData {
         self.advance_epoch();
         let entry = self.entries.shift_remove(&id).expect("validated map entry");
         let bucket = self.buckets.get_mut(&entry.hash).expect("map bucket");
-        // Removal keeps a spilled bucket's allocation until the bucket goes.
         bucket.retain(|candidate| *candidate != id);
         if bucket.is_empty() {
             self.spilled_capacity -= spilled_capacity(bucket);
@@ -875,7 +664,6 @@ impl MapData {
 }
 
 impl Map {
-    /// Build a map of `key_ty`/`value_ty` from its backing entries.
     pub fn new(key_ty: crate::RealizedTy, value_ty: crate::RealizedTy, data: MapData) -> Self {
         Self {
             key_ty: Box::new(key_ty),
@@ -884,66 +672,35 @@ impl Map {
         }
     }
 
-    /// Lock the backing store for reading (see [`LockedContainer::lock`]).
     pub fn lock(&self) -> MapReadGuard<'_> {
         self.data.lock()
     }
 
-    /// Lock the backing store for writing (see [`LockedContainer::lock_mut`]).
     pub fn lock_mut<'a>(&'a self, debt: &'a AllocDebt) -> MapWriteGuard<'a> {
         self.data.lock_mut(debt)
     }
 
-    /// Read a thread-local map's backing store without the lock.
-    ///
-    /// # Safety
-    ///
-    /// See [`LockedContainer::lock_thread_local`].
     pub unsafe fn lock_thread_local(&self) -> MapReadGuard<'_> {
-        // SAFETY: forwarded contract.
         unsafe { self.data.lock_thread_local() }
     }
 
-    /// Write a thread-local map's backing store without the lock.
-    ///
-    /// # Safety
-    ///
-    /// See [`LockedContainer::lock_thread_local`].
     pub unsafe fn lock_mut_thread_local<'a>(&'a self, debt: &'a AllocDebt) -> MapWriteGuard<'a> {
-        // SAFETY: forwarded contract.
         unsafe { self.data.lock_mut_thread_local(debt) }
     }
 
-    /// Unlocked read of the backing store. See [`LockedContainer::data_unchecked`].
-    ///
-    /// # Safety
-    ///
-    /// The caller must uphold the no-concurrent-writer contract documented on
-    /// [`LockedContainer::data_unchecked`].
     pub unsafe fn data_unchecked(&self) -> &MapData {
-        // SAFETY: forwarded to the caller's obligation.
         unsafe { self.data.data_unchecked() }
     }
 
-    /// Unlocked mutable access to the backing store. See
-    /// [`LockedContainer::data_unchecked_mut`].
-    ///
-    /// # Safety
-    ///
-    /// The caller must uphold the contract documented on
-    /// [`LockedContainer::data_unchecked_mut`].
     #[expect(clippy::mut_from_ref)]
     pub unsafe fn data_unchecked_mut(&self) -> &mut MapData {
-        // SAFETY: forwarded to the caller's obligation.
         unsafe { self.data.data_unchecked_mut() }
     }
 
-    /// Locked convenience: number of entries.
     pub fn len(&self) -> usize {
         self.data.lock().data.len()
     }
 
-    /// Locked convenience: whether the map is empty.
     pub fn is_empty(&self) -> bool {
         self.data.lock().data.is_empty()
     }
@@ -964,9 +721,6 @@ impl Map {
 mod guard_tests {
     use super::*;
 
-    /// A write guard charges what the store's footprint changed by while it
-    /// was held: growth is charged, a shrink is credited, and an in-place
-    /// write charges nothing.
     #[test]
     fn write_guards_charge_the_change_in_footprint() {
         let debt = AllocDebt::new();
@@ -988,9 +742,6 @@ mod guard_tests {
         array.lock_mut(&debt).clear();
         assert_eq!(debt.balance(), grown, "clearing keeps the capacity");
 
-        // The initial four elements were never charged through a guard, so
-        // replacing the store credits them too: a guard reports the change
-        // it saw, not the history of the account.
         *array.lock_mut(&debt) = Vec::new();
         assert_eq!(
             debt.balance(),
@@ -999,26 +750,20 @@ mod guard_tests {
         );
     }
 
-    /// Thread-local guards take no lock, still charge footprint, and in debug
-    /// builds catch a container someone else holds: the classifier was wrong.
     #[test]
     fn thread_local_guards_skip_the_lock_and_still_charge() {
         let debt = AllocDebt::new();
         let array: ArrayContainer = LockedContainer::new(vec![Value::int(1)]);
-        // SAFETY: nothing else can reach `array`.
         unsafe { array.lock_mut_thread_local(&debt) }.extend((0..100).map(Value::int));
         assert!(
             debt.balance() > 0,
             "growth through a thread-local guard is charged"
         );
-        // SAFETY: as above.
         assert_eq!(unsafe { array.lock_thread_local() }.len(), 101);
 
         if cfg!(debug_assertions) {
             let held = array.lock();
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                // SAFETY: deliberately violated; the debug check must panic
-                // before the store is read.
                 let _ = unsafe { array.lock_thread_local() }.len();
             }));
             drop(held);
@@ -1087,8 +832,6 @@ mod map_tests {
         assert_eq!(map.get_if_epoch(epoch, Some(id)), Ok(Some(Value::NULL)));
     }
 
-    /// A bucket that outgrew its inline room keeps its allocation while it
-    /// has entries, and the footprint charges it until the bucket goes.
     #[test]
     fn spilled_buckets_are_charged_until_they_are_dropped() {
         let mut map = MapData::new();
@@ -1110,8 +853,6 @@ mod map_tests {
         assert!(map.backing_bytes() < spilled);
     }
 
-    /// A clone charges the spilled room its own buckets hold, not the
-    /// original's: a bucket that shrank by removal clones back inline.
     #[test]
     fn a_clone_charges_the_spilled_room_it_holds() {
         let mut map = MapData::new();

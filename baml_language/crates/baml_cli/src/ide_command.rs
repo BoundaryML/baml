@@ -18,11 +18,6 @@ pub(crate) enum IdeCommand {
     Install(IdeInstallArgs),
 }
 
-/// Install the active toolchain's BAML editor extension.
-///
-/// Select Cursor or VS Code explicitly, or use `--output` to copy the VSIX for a
-/// manual installation. With no option, BAML selects an available supported
-/// editor.
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = "\
 Examples:
@@ -35,14 +30,10 @@ Examples:
   Copy the extension for manual installation:
     baml ide install --output ./extensions")]
 pub(crate) struct IdeInstallArgs {
-    /// Install the active toolchain's BAML VSIX into Cursor.
     #[arg(long, help_heading = "Editor options")]
     pub cursor: bool,
-    /// Install the active toolchain's BAML VSIX into VS Code.
     #[arg(long, help_heading = "Editor options")]
     pub code: bool,
-    /// Copy the active toolchain's BAML VSIX into a directory for manual
-    /// install.
     #[arg(
         long = "output",
         short,
@@ -74,7 +65,6 @@ impl Command for IdeInstallArgs {
         install.arg("--install-extension").arg(&vsix);
         let failed_to_run = || format!("failed to run {}", editor.to_string_lossy());
         let status = if crate::reporter::quiet() {
-            // The editor's progress is status output; keep it only to explain a failure.
             let output = install.output().with_context(failed_to_run)?;
             if !output.status.success() {
                 let mut stderr = io::stderr().lock();
@@ -83,7 +73,6 @@ impl Command for IdeInstallArgs {
             }
             output.status
         } else {
-            // The editor CLI narrates on its stdout; ours carries only the result.
             install
                 .stdout(io::stderr())
                 .status()
@@ -132,11 +121,6 @@ impl IdeInstallArgs {
     }
 }
 
-/// The IDE is often installed without its CLI shim (on macOS the `code`
-/// and `cursor` commands must be added to PATH by hand from inside the
-/// IDE), so a bare not-found error dead-ends users who do have the IDE.
-/// Explain what we could not do and walk through the manual install
-/// instead.
 fn missing_ide_cli_error(ide: &str, cli: &str, os: HostOs) -> anyhow::Error {
     anyhow!(
         r"failed to install the BAML extension into {ide} automatically: the `{cli}` CLI was not found on PATH.
@@ -146,9 +130,6 @@ fn missing_ide_cli_error(ide: &str, cli: &str, os: HostOs) -> anyhow::Error {
     )
 }
 
-/// OS-specific wording for the manual-install guidance: the example
-/// downloads directory and the Command Palette chord. A parameter of
-/// [`manual_install_help`] so tests can cover every variant.
 #[derive(Clone, Copy, Debug)]
 enum HostOs {
     MacOs,
@@ -157,8 +138,6 @@ enum HostOs {
 }
 
 impl HostOs {
-    /// The OS this binary was built for. Toolchains are per-platform, so
-    /// compile-time selection matches the machine the user is running on.
     const CURRENT: Self = if cfg!(target_os = "macos") {
         Self::MacOs
     } else if cfg!(windows) {
@@ -167,8 +146,6 @@ impl HostOs {
         Self::Linux
     };
 
-    /// A directory that exists on (or is at least meaningful to) every
-    /// desktop install of this OS.
     fn example_dir(self) -> &'static str {
         match self {
             Self::Windows => r"%USERPROFILE%\Downloads",
@@ -252,10 +229,6 @@ mod tests {
         assert_eq!(parsed.args.dir, Some(PathBuf::from("out")));
     }
 
-    /// Pin the missing-CLI error verbatim so any wording change is a
-    /// deliberate one. Windows exercises the OS-specific pieces (example
-    /// directory and Command Palette chord) that differ from the Unix
-    /// defaults.
     #[test]
     fn missing_ide_cli_error_suggests_manual_install() {
         let msg = missing_ide_cli_error("VS Code", "code", HostOs::Windows).to_string();

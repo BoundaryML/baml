@@ -1,6 +1,3 @@
-// Bottom-up merge sort written in user code (ported from the native-bench
-// merge_sort case): index reads and writes, branches and buffer swaps in tight
-// loops over a 20,000-element int array, sorted from four input orders.
 function lcg_values(n: int, seed0: int) -> int[] {
   let seed = seed0;
   let out: int[] = [];

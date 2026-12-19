@@ -1,13 +1,3 @@
-//! WASM `baml.glob` namespace implementation via `WasmVfs` JS callbacks.
-//!
-//! - `new(pattern)` — compiles the pattern via `sys_glob::GlobPattern` into a
-//!   `baml.glob.Glob` whose payload holds the compiled pattern and the VFS, so
-//!   `scan` and `matches` reuse it without recompilation.
-//! - `Glob.scan(root)` — walks the VFS via `WasmVfs.readDir` and filters with
-//!   the compiled `GlobPattern`.
-//! - `Glob.matches(path)` — pure-Rust glob matching via the compiled
-//!   `GlobPattern`.
-
 use std::sync::Arc;
 
 use sys_glob::GlobPattern;
@@ -19,13 +9,11 @@ use sys_types::{
 
 use crate::{send_wrapper::SendWrapper, wasm_vfs::WasmVfs};
 
-/// WASM implementation of `baml.glob` namespace.
 pub(crate) struct WasmIoGlob {
     vfs: SendWrapper<Arc<WasmVfs>>,
 }
 
 impl WasmIoGlob {
-    /// Create a new `WasmIoGlob` from a shared VFS reference.
     pub(crate) fn new(vfs: Arc<WasmVfs>) -> Self {
         Self {
             vfs: SendWrapper::new(vfs),
@@ -33,12 +21,6 @@ impl WasmIoGlob {
     }
 }
 
-// ============================================================================
-// IoNamespaceGlob — `baml.glob.new(pattern)` creates a Glob.
-// ============================================================================
-
-/// A compiled pattern: a `baml.glob.Glob`'s payload. It scans the VFS of the
-/// runtime that compiled it.
 struct WasmGlobHandle {
     pattern: GlobPattern,
     vfs: SendWrapper<Arc<WasmVfs>>,
@@ -62,17 +44,10 @@ impl io::IoNamespaceGlob for WasmIoGlob {
     }
 }
 
-// ============================================================================
-// GlobResource — `Glob.scan` and `Glob.matches`.
-// ============================================================================
-
 impl GlobResource for WasmGlobHandle {
     fn scan(self: Arc<Self>, start: GlobScanStart) -> OpOutput<Vec<String>> {
         let scan_args = match ScanArgs::from_start(start) {
             Ok(args) => args,
-            // A legal option this host cannot honor is a missing host
-            // capability: `scan` declares only `throws Io`, so it surfaces on
-            // the panic channel like every other absent facility.
             Err(message) => {
                 return OpOutput::err(VmPanic::HostUnavailable {
                     resource: "filesystem".to_string(),
@@ -122,7 +97,6 @@ impl GlobResource for WasmGlobHandle {
     }
 
     fn measure(&self, _: &mut sys_types::Meter) {
-        // Bounded by the pattern text; the regex crate does not report its size.
     }
 }
 
@@ -134,7 +108,6 @@ struct ScanArgs {
 }
 
 impl ScanArgs {
-    /// The scan `start` asks for, or why this host cannot honor it.
     fn from_start(start: GlobScanStart) -> Result<Self, String> {
         match start {
             GlobScanStart::String(cwd) => Ok(Self {
@@ -144,10 +117,6 @@ impl ScanArgs {
                 only_files: true,
             }),
             GlobScanStart::ScanOptions(options) => {
-                // The WASM bridge has no symlink concept (entries come from a
-                // VFS that doesn't model symlinks). Reject explicit non-default
-                // values for these options instead of silently no-opping, so
-                // users don't think the option took effect.
                 if options.follow_symlinks.unwrap_or(false) {
                     return Err(
                         "ScanOptions.follow_symlinks is not supported in the WASM bridge".into(),
@@ -170,12 +139,6 @@ impl ScanArgs {
     }
 }
 
-/// WASM has no process-cwd concept, so a relative `cwd` like `.` or `""`
-/// has no natural anchor. The pragmatic interpretation: treat them as the
-/// VFS root (`/`). Without this, `Glob.scan(ScanOptions { cwd: ".", absolute:
-/// true })` would silently return paths that aren't absolute, and the
-/// underlying VFS calls (`readDir(".")`) would also miss any host that
-/// serves paths under `/`.
 fn normalize_cwd(cwd: &str) -> String {
     if cwd == "." || cwd.is_empty() {
         "/".to_string()
@@ -203,10 +166,6 @@ fn collect_scan_paths(
     only_files: bool,
     out: &mut Vec<String>,
 ) -> Result<(), String> {
-    // Prefer the rich `readDirEntries` method so we get name + type info in
-    // one JS round-trip per directory. Hosts that haven't implemented it
-    // surface an error from the binding; in that case fall back to the
-    // legacy readDir + per-entry metadata loop.
     if let Ok(entries) = vfs.vfs_read_dir_entries(path) {
         for v in entries.iter() {
             let entry: crate::wasm_vfs::WasmVfsDirEntry = serde_wasm_bindgen::from_value(v)
@@ -295,11 +254,6 @@ fn absolute_path(root: &str, path: &str) -> String {
             format!("{root}/{path}")
         }
     } else {
-        // Unreachable in practice — `ScanArgs::from_root` normalizes `.`
-        // and `""` to `/`, so the only way we'd get here is a relative
-        // cwd like `foo/bar` that the caller built directly. There's no
-        // process cwd in WASM to resolve it against; anchor to the VFS
-        // root rather than silently returning a non-absolute path.
         format!("/{path}")
     }
 }

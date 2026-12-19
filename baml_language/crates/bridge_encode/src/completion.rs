@@ -1,6 +1,3 @@
-//! The one mapping from what a host's callable did to the wire's
-//! `HostCallCompletion`, shared by every bridge that uses the walker.
-
 use bridge_ctypes::{
     HostKey,
     baml_bridge::cffi::{HostCallCompletion, HostException, host_call_completion::Outcome},
@@ -8,8 +5,6 @@ use bridge_ctypes::{
 
 use crate::{BridgeFault, Completion};
 
-/// Which declared type a value was encoded against: the callable's return
-/// type, or its throws type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoded {
     Returned,
@@ -17,12 +12,6 @@ pub enum Encoded {
 }
 
 impl<E> Completion<E> {
-    /// The completion the engine receives for an encode against `encoded`'s
-    /// declared type. A value that fits is that outcome; a value that does not
-    /// is the callable's broken contract; a value the bridge could not carry is
-    /// the bridge's failure. The host's own exception raised while the value
-    /// was read is returned to the caller, which completes the call with it as
-    /// with any exception the callable raises.
     pub fn into_wire(self, encoded: Encoded) -> Result<HostCallCompletion, E> {
         let outcome = match self {
             Completion::Wire(value) => match encoded {
@@ -40,9 +29,6 @@ impl<E> Completion<E> {
             Completion::BridgeFailure(fault) => Outcome::BridgeFailure(match fault {
                 BridgeFault::Value(error) => error.to_string(),
                 BridgeFault::Host(_) => {
-                    // The host's own exception while a decided plan was
-                    // committed (a handle that could not be cloned): the
-                    // bridge, not the callable, failed to carry the value.
                     "the bridge could not carry the callable's value".to_string()
                 }
             }),
@@ -53,9 +39,6 @@ impl<E> Completion<E> {
     }
 }
 
-/// The completion for an exception of the host's own: the engine builds the
-/// `baml.errors.HostCallable` for it, `handle` being the host's registration
-/// of the exception object.
 pub fn raised(
     message: String,
     class_name: String,
@@ -74,7 +57,6 @@ pub fn raised(
     }
 }
 
-/// The completion for a failure of the bridge's own.
 pub fn bridge_failure(message: String) -> HostCallCompletion {
     HostCallCompletion {
         outcome: Some(Outcome::BridgeFailure(message)),

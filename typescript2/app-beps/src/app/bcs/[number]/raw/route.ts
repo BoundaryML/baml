@@ -6,10 +6,6 @@ import { renderBcsPage } from "@/lib/bcs-render";
 
 export const dynamic = "force-dynamic";
 
-/**
- * A proposal's page on its own, for reading full screen. The CSP sandbox gives it an opaque
- * origin, as the frame does, so its scripts cannot read this site or its cookies.
- */
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ number: string }> }

@@ -1,9 +1,3 @@
-//! Native implementations for `namespace baml.sync`: the key taking and
-//! releasing behind `baml.sync.atomic`, and `Semaphore` and `Permit`. Held keys
-//! live in the engine-wide [`MonitorTable`]; a semaphore is a [`LimitInner`],
-//! the same admission state `spawn with` uses. The waits for contended keys or
-//! a slot are the `_wait` and `_wait_permit` sys-ops.
-
 use std::{
     num::{NonZeroU64, NonZeroUsize},
     sync::Arc,
@@ -24,13 +18,6 @@ use crate::{
     errors::{VmBamlError, VmInternalError, VmRustFnError},
 };
 
-/// A VM's view of the engine's locks: the table, the task that owns what this
-/// VM locks, and how many of its `_enter` calls have not been matched by an
-/// `_exit`.
-///
-/// `atomic` always pairs them through a `defer`, so a VM that ends with the
-/// count above zero skipped a `defer` (an aborted unwind), and dropping it
-/// releases whatever its task still holds or waits for.
 pub(crate) struct TaskMonitors {
     table: Arc<MonitorTable>,
     task: NonZeroU64,
@@ -47,9 +34,6 @@ impl TaskMonitors {
     }
 }
 
-/// The engine's GC participant for the lock table: forwards its keys after a
-/// collection moves their objects, and drops those whose objects died. Holds
-/// no roots: a held lock's object is already on its holder's stack.
 pub struct MonitorRoot {
     table: Arc<MonitorTable>,
 }
@@ -74,15 +58,11 @@ impl Drop for TaskMonitors {
     }
 }
 
-/// The objects an `atomic` key names.
 enum AtomicKey {
     One(HeapPtr),
-    /// Every instance in a list, sorted, without duplicates.
     Many(Vec<HeapPtr>),
 }
 
-/// The objects `key` names: a class instance, or each instance in a list.
-/// The key's type admits nothing else.
 fn atomic_key(vm: &BexVm, key: Value) -> Result<AtomicKey, VmRustFnError> {
     let instance = |value: Value| {
         value
@@ -169,7 +149,6 @@ impl BamlNamespaceSync for PackageBamlImpl {
 
 #[allow(clippy::used_underscore_items)]
 impl BamlClassSyncSemaphore for PackageBamlImpl {
-    // Static constructor: returns the heap `Semaphore` instance, not `Self`.
     #[allow(clippy::new_ret_no_self)]
     fn new(vm: &mut BexVm, capacity: i64) -> Result<Value, VmRustFnError> {
         let capacity = usize::try_from(capacity)

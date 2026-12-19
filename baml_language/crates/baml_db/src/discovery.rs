@@ -1,5 +1,3 @@
-//! File discovery utilities.
-
 use std::{
     collections::HashSet,
     ffi::OsStr,
@@ -9,34 +7,22 @@ use std::{
 use baml_project_root::BAML_TOML;
 use ignore::WalkBuilder;
 
-/// Discover the BAML files of the package at `root`. A folder inside it that
-/// has its own `baml.toml` is another package, so nothing in it is returned.
-///
-/// Standard ignore files and hidden entries are respected, directory links are
-/// followed, and individual traversal errors are skipped. The returned paths
-/// are sorted for deterministic ordering.
 pub fn discover_baml_files(root: &Path) -> Vec<PathBuf> {
     let mut builder = walker(root);
     stop_at_packages(&mut builder);
     collect_baml_files(&builder)
 }
 
-/// Discover every BAML file below `dir`, whichever package it belongs to.
-/// Walks like [`discover_baml_files`] otherwise.
 pub fn discover_baml_files_in_tree(dir: &Path) -> Vec<PathBuf> {
     collect_baml_files(&walker(dir))
 }
 
-/// Discover every Rust file of the package whose source folder is `root`.
-/// Walks like [`discover_baml_files`].
 pub fn discover_rust_files(root: &Path) -> Vec<PathBuf> {
     let mut builder = walker(root);
     stop_at_packages(&mut builder);
     collect_files(&builder, is_rust_file)
 }
 
-/// Discover every Rust file below `dir`, whichever package it belongs to.
-/// Walks like [`discover_baml_files`] otherwise.
 pub fn discover_rust_files_in_tree(dir: &Path) -> Vec<PathBuf> {
     collect_files(&walker(dir), is_rust_file)
 }
@@ -45,8 +31,6 @@ pub fn is_rust_file(path: &Path) -> bool {
     path.extension() == Some(OsStr::new("rs"))
 }
 
-/// The BAML files that [`discover_baml_files`] leaves out of `root` only because
-/// of an ignore file. Hidden ones are not among them.
 pub fn ignored_baml_files(root: &Path) -> Vec<PathBuf> {
     let mut builder = walker(root);
     builder.standard_filters(false).hidden(true);
@@ -57,17 +41,12 @@ pub fn ignored_baml_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Leave out every folder with its own `baml.toml`.
 fn stop_at_packages(builder: &mut WalkBuilder) {
     builder.filter_entry(|entry| {
         entry.depth() == 0 || !entry.path().is_dir() || !entry.path().join(BAML_TOML).is_file()
     });
 }
 
-/// Every file below `dir` that the layout of a project depends on, without
-/// looking in folders called like one of `skip`. Walks like
-/// [`discover_baml_files`], except that links to folders are not followed (what
-/// they lead to is checked where it is) and that errors are returned.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn project_files_below(dir: &Path, skip: &'static [&'static str]) -> crate::workspace::Walked {
     let mut builder = walker(dir);
@@ -83,7 +62,6 @@ pub fn project_files_below(dir: &Path, skip: &'static [&'static str]) -> crate::
                     walked.files.push(entry.into_path());
                 }
             }
-            // Deleted while the walk was running.
             Err(error)
                 if error
                     .io_error()
@@ -263,7 +241,6 @@ mod tests {
         if let Err(error) = link_directory(&outside, &root.join("linked")) {
             #[cfg(windows)]
             if error.raw_os_error() == Some(1314) {
-                // Windows requires Developer Mode or symlink privileges.
                 return;
             }
             panic!("failed to create directory link: {error}");
@@ -286,7 +263,6 @@ mod tests {
         if let Err(error) = link_directory(&root, &root.join("loop")) {
             #[cfg(windows)]
             if error.raw_os_error() == Some(1314) {
-                // Windows requires Developer Mode or symlink privileges.
                 return;
             }
             panic!("failed to create directory loop: {error}");

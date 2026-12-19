@@ -1,5 +1,3 @@
-// Roundtrip coverage for `Baml.enums` — port of python_pydantic2
-// `roundtrip_tests/test_enums.py`.
 import XCTest
 import Baml
 

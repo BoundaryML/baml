@@ -8,18 +8,6 @@ import {
 } from '@b/pkg-playground';
 import { createRawBamlWorker } from '@/playground/spawnBamlWorker';
 
-// The runtime behind a live BAML editor (./baml-editor.tsx): a worker holding the compiler and the
-// VM as WebAssembly, with the editor's code as its one project. A worker holds one project, so each
-// editor has its own; ./live-code.tsx keeps only the editors near the window mounted, which keeps
-// the number of workers small.
-//
-// Adapted from the previous site's learn2/_editor/runtime.ts, which served every editor from one
-// worker. The runtime has since become single-project, and what it ran for any editor's `main` was
-// the first editor's. What else changed: a run waits for the engine to be rebuilt from the current
-// sources (the runtime refuses to start one before that), a cell can run a function as well as a
-// test, and a request for an environment variable is answered at once, because these editors have
-// nowhere to ask for an API key.
-
 export interface LspPosition {
   line: number;
   character: number;
@@ -30,7 +18,6 @@ export interface LspRange {
 }
 export interface LspDiagnostic {
   range: LspRange;
-  // 1 is an error, 2 a warning, 3 information, and 4 a hint.
   severity?: number;
   message: string;
   code?: string;
@@ -60,14 +47,12 @@ export interface LspCompletionItem {
   filterText?: string;
 }
 
-/** What a run came to: the value it returned, or why it has none. */
 export interface RunResult {
   ok: boolean;
   value?: unknown;
   error?: string;
 }
 
-// The runtime's test tree: a test, a testset not yet expanded, or an expanded testset.
 type TestNode =
   | { type: 'test' | 'lazyTestSet'; name: string }
   | { name: string; items: TestNode[] };
@@ -79,12 +64,9 @@ const FILE = 'baml_src/main.baml';
 const URI = `file://${ROOT}/${FILE}`;
 const DOCUMENT = { textDocument: { uri: URI } };
 
-/** The runtime names a test by its path, `root::<testset>::<test>`. A code lens and a reader
- *  know it by the last part. */
 const SCOPE = '::';
 export const shortName = (name: string) => name.split(SCOPE).at(-1) ?? name;
 
-/** The node with this name, given in full or by its last part. */
 function findNode(
   tree: TestNode[] | undefined,
   name: string,
@@ -109,9 +91,6 @@ function leaves(node: TestNode): string[] {
   return node.type === 'test' ? [node.name] : [];
 }
 
-/** Resolves when `done` holds, or after `ms` whether it does or not. `each` runs after every
- *  check that fails, so nothing is asked for once the wait is over. A request sent on the way out
- *  would be answered later, and the answer taken for the state of a later edit. */
 function waitUntil(
   done: () => boolean,
   ms: number,
@@ -131,7 +110,6 @@ function waitUntil(
   });
 }
 
-/** Whether a test's report says it passed. */
 function passed(value: unknown): boolean {
   const v = value as
     | { outcome?: string; runs?: { outcome?: string }[] }
@@ -144,33 +122,23 @@ function passed(value: unknown): boolean {
 export interface CellHandle {
   update(code: string): void;
   onDiagnostics(handler: DiagnosticsHandler): void;
-  /** Waits for the compiler to finish with the code as it is now. Resolves with the first error
-   *  if the code doesn't compile, and with null if it is ready to run. */
   check(): Promise<LspDiagnostic | null>;
   codeLenses(): Promise<CodeLensItem[]>;
-  /** Runs a function that takes no arguments. */
   runFunction(name: string): Promise<RunResult>;
-  /** The names of the tests and testsets at the top of the file. */
   tests(): Promise<string[]>;
-  /** Runs one test, or every test in a testset. A testset's value lists its tests. */
   runTest(name: string): Promise<RunResult>;
   hover(at: LspPosition): Promise<LspHover | null>;
   inlayHints(range: LspRange): Promise<LspInlayHint[]>;
   completions(at: LspPosition): Promise<LspCompletionItem[]>;
-  /** Ends the cell's worker. */
   dispose(): void;
 }
 
-/** Starts a worker with this code as its project. */
 export function createCell(initial: string): CellHandle {
   let code = initial;
   let disposed = false;
   let onDiagnostics: DiagnosticsHandler | undefined;
-  // The runtime's own key for the project, taken from its notifications.
   let project = ROOT;
-  // Whether the engine has been rebuilt from the sources as they are now.
   let current = false;
-  // The compiler's errors for the code, and whether they are for the code as it is now.
   let errors: LspDiagnostic[] = [];
   let checked = false;
   let generation: number | undefined;
@@ -198,8 +166,6 @@ export function createCell(initial: string): CellHandle {
         pendingLsp.get(d.reqId)?.(d.result ?? null);
         pendingLsp.delete(d.reqId);
       } else if (d?.type === 'envVarRequest') {
-        // A sample that calls a model asks for its API key. There is no place to enter one
-        // here, so the answer is that it isn't set, and the run fails with that as its error.
         w.postMessage({
           id: d.id,
           type: 'envVarResponse',
@@ -217,7 +183,6 @@ export function createCell(initial: string): CellHandle {
               new TextDecoder().decode(new Uint8Array(n.data)),
             ) as TestNode[];
           } catch {
-            // An undecodable tree leaves the previous one in place.
           }
         }
       }
@@ -229,12 +194,10 @@ export function createCell(initial: string): CellHandle {
     });
   });
 
-  // The run client over the worker: the same path the playground's own panel runs on.
   const client: Promise<RunStoreClient> = worker.then((w) =>
     createRunStoreClient(new WorkerRuntimePort(w)),
   );
 
-  /** Sends an LSP request. Resolves with null if no answer comes within four seconds. */
   const lsp = (method: string, params: unknown): Promise<unknown> =>
     worker.then(
       (w) =>
@@ -248,9 +211,6 @@ export function createCell(initial: string): CellHandle {
         }),
     );
 
-  /** Waits for the engine built from the code as it is now, or for the compiler to say the code
-   *  has errors, in which case no engine is coming. The runtime reports a project's state when
-   *  asked, so this asks until one or the other is so. Resolves with the first error, if any. */
   async function ready(w: Worker): Promise<LspDiagnostic | null> {
     current = false;
     await waitUntil(
@@ -261,13 +221,11 @@ export function createCell(initial: string): CellHandle {
     return current ? null : (errors[0] ?? null);
   }
 
-  /** What a run is given back when the code doesn't compile. */
   const refused = (error: LspDiagnostic): RunResult => ({
     error: `line ${error.range.start.line + 1}: ${error.message}`,
     ok: false,
   });
 
-  /** Waits for a started run to finish and reads the value it returned. */
   async function finish(start: Promise<string>): Promise<RunResult> {
     const c = await client;
     let id: string;
@@ -396,7 +354,6 @@ export function createCell(initial: string): CellHandle {
       await collected(w);
       const node = findNode(tree, name);
       if (!node) {
-        // A test declared inside a testset exists only once the testset has run.
         return { error: 'is created by its testset: run that', ok: false };
       }
       return isSet(node) ? runSet(w, node.name) : runOneTest(node.name);

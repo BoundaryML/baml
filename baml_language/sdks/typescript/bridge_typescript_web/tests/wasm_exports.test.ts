@@ -52,7 +52,6 @@ describe("raw WASM handle and media exports", () => {
     expect(raw.mediaBase64(url, 6)).toBe("");
     expect(raw.mediaMimeType(url, 6)).toBe("image/png");
 
-    // This module has no file system: the host reads, and passes bytes.
     const file = raw.mediaFromFileBytes(2, "/recordings/audio.wav", new TextEncoder().encode("voice"));
     expect(raw.mediaName(file, 7)).toBe("audio.wav");
     expect(raw.mediaBase64(file, 7)).toBe("dm9pY2U=");

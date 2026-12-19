@@ -15,7 +15,6 @@ func Test_imports(t *testing.T) {
 	_ = baml_sdk.DocsSentimentHAPPY
 }
 
-// Go exposes documentation as source comments rather than runtime metadata.
 func Test_class_doc_summary_and_attributes(t *testing.T) {
 	source := readGeneratedTypes(t)
 	for _, want := range []string{

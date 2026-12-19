@@ -1,25 +1,13 @@
-//! Debug builds: which opcodes this process's dispatch loops have run.
-//!
-//! Every instruction the dispatch loop runs in a debug build passes the
-//! operand-depth assertion that ties [`bex_vm_types::Bytecode::stack_effect`]
-//! to the VM's handlers. This set shows which handlers that assertion has
-//! seen: the coverage tests insist on every opcode, so none escapes it.
-//!
-//! With `BAML_DEBUG_EXECUTED_OPCODES=<path>` set, the set is written to
-//! `<path>` at process exit, one opcode name per line, so a test can check a
-//! `baml-cli` run of the corpus.
 #![allow(clippy::print_stderr)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bex_vm_types::bytecode::OpCode;
 
-/// The environment variable naming the file the set is written to at exit.
 pub const DUMP_ENV: &str = "BAML_DEBUG_EXECUTED_OPCODES";
 
 static SEEN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
 
-/// Note that the dispatch loop ran opcode `op`.
 #[inline]
 pub(crate) fn record(op: u8) {
     let seen = &SEEN[usize::from(op)];
@@ -29,7 +17,6 @@ pub(crate) fn record(op: u8) {
     }
 }
 
-/// Every opcode this process has run, in opcode order.
 pub fn executed() -> Vec<OpCode> {
     (0..=u8::MAX)
         .filter(|&byte| SEEN[usize::from(byte)].load(Ordering::Relaxed))
@@ -72,8 +59,6 @@ fn register_dump() {
                 return None;
             }
         };
-        // SAFETY: `write_executed` is an `extern "C" fn()` that only reads
-        // atomics and a set-once path, and writes a file.
         #[allow(unsafe_code)]
         unsafe {
             atexit(write_executed);

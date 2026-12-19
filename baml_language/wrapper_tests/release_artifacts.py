@@ -1,4 +1,3 @@
-"""Stage exact release executables without extracting archive-controlled paths."""
 
 from dataclasses import dataclass
 from enum import Enum

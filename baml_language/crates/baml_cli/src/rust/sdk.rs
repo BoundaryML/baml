@@ -1,5 +1,3 @@
-//! Finds the Rust support code that ships with baml.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -9,13 +7,6 @@ use crate::native_link::{self, ToolchainEnv};
 
 const RUST_SDK_DIR_ENV: &str = "BAML_RUST_SDK_DIR";
 
-/// Finds `baml_native_rt`, which the generated crates depend on.
-///
-/// Resolution order:
-/// 1. `BAML_RUST_SDK_DIR` environment variable
-/// 2. `<toolchain_root>/rust/` across `$BAML_TOOLCHAIN_DIR`, `<exe_dir>/..`,
-///    and `$BAML_HOME/toolchains/{<VER>,dev}`
-/// 3. Local BAML repo checkout (`baml_language/`)
 pub(super) fn resolve_rust_sdk() -> Result<PathBuf> {
     let env_dir = native_link::non_empty_os_var(RUST_SDK_DIR_ENV).map(PathBuf::from);
     let env = ToolchainEnv::from_process();
@@ -52,8 +43,6 @@ fn resolve_rust_sdk_in(
         searched.push(format!("{label} rust SDK (`{}`)", rust_dir.display()));
     }
 
-    // Local BAML repo checkout fallback: walk ancestors of `exe_dir`, then
-    // compile-time `CARGO_MANIFEST_DIR`.
     for start in env.exe_dir.as_deref().into_iter().chain(manifest_dir) {
         for ancestor in start.ancestors() {
             if let Some(sdk) = inspect_repo_checkout(ancestor) {
@@ -74,7 +63,6 @@ fn resolve_rust_sdk_in(
 
 fn inspect_sdk_dir(dir: &Path) -> Option<PathBuf> {
     if dir.join("baml_native_rt/Cargo.toml").is_file() {
-        // Absolute, because Cargo allows only one path to a crate in a build.
         return Some(real_path(dir).join("baml_native_rt"));
     }
     inspect_repo_checkout(dir)

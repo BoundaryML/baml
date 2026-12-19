@@ -1,13 +1,3 @@
-//! The browser playground's engine: build it from the sources the language
-//! server already holds, and tell the host what it can run.
-//!
-//! The desktop host needs a revision fence here — its build runs on a pool
-//! and can be superseded mid-flight by an edit. The browser has neither
-//! problem: the build is synchronous on the one thread, so by construction it
-//! can only ever describe the sources it started from, and "the engine is
-//! current" is just "no edit has landed since". What remains is the same
-//! shape: check, emit, construct, install, report.
-
 use std::{rc::Rc, sync::Arc};
 
 use baml_lsp::{
@@ -21,12 +11,8 @@ use crate::playground_notify::{
     ProjectDiagnostic, ProjectUpdate,
 };
 
-/// The engine currently installed, and what it was built from.
 pub(crate) struct InstalledEngine {
-    /// The revision its program was emitted at. An edit moves the state's
-    /// revision past this, which is exactly what `isBexCurrent` reports.
     pub(crate) source_revision: SourceRevision,
-    /// Monotonic identity; runs and test trees key on it.
     pub(crate) generation: u64,
     pub(crate) engine: Arc<BexEngine>,
 }
@@ -35,22 +21,12 @@ pub(crate) struct InstalledEngine {
 pub(crate) struct PlaygroundState {
     pub(crate) installed: Option<InstalledEngine>,
     next_generation: u64,
-    /// The last build failure that source diagnostics did not already
-    /// explain, scoped to the revision it happened at so a later edit stops
-    /// surfacing it.
     build_failure: Option<(SourceRevision, String)>,
-    /// Fences collection results: two collections against one engine
-    /// generation must not install out of order.
     collection_epoch: u64,
     registry: Option<InstalledRegistry>,
 }
 
 impl PlaygroundState {
-    /// Give up the installed engine and drain it in the background.
-    ///
-    /// Dropping an engine without shutting it down skips its unhandled-spawn
-    /// drain — the browser has no process exit to fall back on, so a tab that
-    /// swaps runtimes would leak the old one's pending work.
     pub(crate) fn shutdown(&mut self) {
         let Some(installed) = self.installed.take() else {
             return;
@@ -60,7 +36,6 @@ impl PlaygroundState {
         });
     }
 
-    /// Install a freshly built engine, retiring whatever it replaces.
     fn install(&mut self, source_revision: SourceRevision, engine: BexEngine) {
         self.shutdown();
 
@@ -70,26 +45,19 @@ impl PlaygroundState {
             generation: self.next_generation,
             engine: Arc::new(engine),
         });
-        // The old engine's tests describe code that no longer exists.
         self.collection_epoch += 1;
         self.registry = None;
         self.build_failure = None;
     }
 }
 
-/// What one check of the workspace root produced.
 struct RootCheck {
     revision: SourceRevision,
     diagnostics: Vec<ProjectDiagnostic>,
-    /// `None` when the check found errors: emit is not attempted and the
-    /// diagnostics are the explanation.
     program: Option<Box<bex_project::Program>>,
     emit_error: Option<String>,
 }
 
-/// Run `job` against a snapshot. The inline executor finishes before `spawn`
-/// returns, so the answer is available synchronously — the one place this
-/// host differs from the desktop one, and the reason it needs no channel.
 fn read<R: Send + 'static>(
     state: &GlobalState,
     job: impl FnOnce(&Snapshot) -> R + Send + 'static,
@@ -132,8 +100,6 @@ fn check_workspace_root(state: &GlobalState) -> Option<RootCheck> {
         if candidate.has_errors() {
             return Some(check);
         }
-        // The check above swept the root's own files; `get_bytecode` checks
-        // the whole world (the root and its dependencies) before it emits.
         match snap.db().get_bytecode(entry.root) {
             Ok(program) => check.program = Some(Box::new(program)),
             Err(error) => check.emit_error = Some(error.describe(snap.db())),
@@ -143,12 +109,6 @@ fn check_workspace_root(state: &GlobalState) -> Option<RootCheck> {
     .flatten()
 }
 
-/// Rebuild the engine for the current sources.
-///
-/// Called after every applied edit. There is no debounce: the browser has no
-/// timer thread to resume on, and a build deferred here would only run on the
-/// next keystroke — the same reason [`crate::BamlWasmRuntime::pump`] fires
-/// tails at their deadline.
 pub(crate) fn rebuild(
     state: &GlobalState,
     playground: &mut PlaygroundState,
@@ -165,8 +125,6 @@ pub(crate) fn rebuild(
             );
             playground.build_failure = Some((check.revision, message));
         } else {
-            // Blocked by diagnostics: an older failure no longer explains
-            // anything about this revision.
             playground.build_failure = None;
         }
         return;
@@ -197,7 +155,6 @@ pub(crate) fn rebuild(
     }
 }
 
-/// The project surface the host renders: what can be run, and what is wrong.
 pub(crate) fn project_update(
     state: &GlobalState,
     playground: &PlaygroundState,
@@ -223,8 +180,6 @@ pub(crate) fn project_update(
         .map_or(0, |installed| installed.generation);
 
     read(state, move |snap| {
-        // The root and its listing come from one snapshot: the path the host
-        // addresses the project by names the root whose functions are listed.
         let entry = snap.roots().workspace_roots().next()?;
         let project = entry.path.to_string_lossy().into_owned();
         let db = snap.db();
@@ -279,8 +234,6 @@ pub(crate) fn project_update(
     .flatten()
 }
 
-/// One line per diagnostic, `file:line: message`, sorted so a rebuild that
-/// changes nothing renders identically.
 fn flatten_diagnostics(
     documents: &[baml_lsp::diagnostics::PublishableDocument],
 ) -> Vec<ProjectDiagnostic> {
@@ -302,14 +255,10 @@ mod tests {
 
     use super::*;
 
-    /// A source file that leans on the parts of the platform a browser cannot
-    /// provide for itself: the clock and the CSPRNG.
     const FIXTURE: &str = "function stamp() -> bool throws never {\n    \
                            let start = baml.time.Instant.now();\n    \
                            start.elapsed().to_milliseconds() >= 0n\n}\n";
 
-    /// JS callbacks that are never called: this test exercises the namespaces
-    /// the runtime implements itself, not the ones it delegates to the host.
     fn inert_callbacks() -> crate::WasmCallbacks {
         js_sys::eval(
             "({ fetch: () => {}, env: () => {}, input: () => {}, exec: () => {}, \
@@ -320,12 +269,6 @@ mod tests {
         .unchecked_into()
     }
 
-    /// The browser's `SysOps` table has to be complete, and compiling proves
-    /// nothing about that: a namespace left out of the builder throws
-    /// `baml.errors.Unsupported` from the middle of a user's program instead.
-    /// `testing.run_test` opens by timing the test, so a missing `time` alone
-    /// would cost every test run — which is exactly what the desktop host
-    /// shipped with until it was caught in the field.
     #[wasm_bindgen_test]
     async fn the_browser_platform_runs_a_program_that_reads_the_clock() {
         let vfs: Arc<crate::wasm_vfs::WasmVfs> = Arc::new(
@@ -372,32 +315,19 @@ mod tests {
     }
 }
 
-// ── Test registry ───────────────────────────────────────────────────────────
-
-/// The collected test registry, and the identity it was collected under.
 struct InstalledRegistry {
     generation: u64,
     collection_epoch: u64,
-    /// `Some` when the project has tests; `None` when collection finished and
-    /// produced no registry — a different state from "not yet
-    /// collected", which is `registry == None`.
     handle: Option<bex_project::Handle>,
-    /// One mutation owner per registry: expansions mutate the registry object
-    /// on the heap in place, so they serialize here. Single-threaded is not
-    /// the same as un-interleaved — two expansions can interleave at their
-    /// await points.
     expansion_gate: Rc<futures::lock::Mutex<()>>,
 }
 
-/// One collection attempt's identity, captured before the engine call so
-/// every later step can check it is still the one that matters.
 pub(crate) struct CollectionTicket {
     pub(crate) generation: u64,
     collection_epoch: u64,
     pub(crate) engine: Arc<BexEngine>,
 }
 
-/// A registry checked out for work (running a test, expanding a set).
 pub(crate) struct RegistryLease {
     generation: u64,
     collection_epoch: u64,
@@ -406,15 +336,10 @@ pub(crate) struct RegistryLease {
     pub(crate) expansion_gate: Rc<futures::lock::Mutex<()>>,
 }
 
-/// Why a registry could not be leased.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RegistryLeaseError {
-    /// The generation asked for is not the installed one, or the installed
-    /// engine no longer matches the sources.
     NeedsCurrentBuild,
-    /// Tests have not been collected for this build yet.
     NoRegistry,
-    /// Collection finished and the project has no tests.
     NoTests,
 }
 
@@ -432,9 +357,6 @@ impl std::fmt::Display for RegistryLeaseError {
 }
 
 impl PlaygroundState {
-    /// Open a collection attempt against the installed engine, if there is one
-    /// current with `revision`. Collecting for a dead revision produces a tree
-    /// that could never be installed.
     pub(crate) fn begin_test_collection(
         &mut self,
         revision: SourceRevision,
@@ -451,8 +373,6 @@ impl PlaygroundState {
         })
     }
 
-    /// Install a collected registry, unless a newer build or a newer
-    /// collection got there first.
     pub(crate) fn install_collected_registry(
         &mut self,
         ticket: &CollectionTicket,
@@ -470,7 +390,6 @@ impl PlaygroundState {
         true
     }
 
-    /// Whether a collection's result is still the one the host should see.
     pub(crate) fn ticket_is_current(&self, ticket: &CollectionTicket) -> bool {
         self.installed
             .as_ref()
@@ -478,8 +397,6 @@ impl PlaygroundState {
             && self.collection_epoch == ticket.collection_epoch
     }
 
-    /// Check out the registry for work at `generation`, requiring the engine
-    /// to still match the sources.
     pub(crate) fn lease_registry(
         &self,
         generation: u64,
@@ -506,9 +423,6 @@ impl PlaygroundState {
         })
     }
 
-    /// Whether an expansion's result is still the one the host should see: the
-    /// engine must be the leased generation *and* the registry object must be
-    /// the leased one (a re-collection replaces it).
     pub(crate) fn lease_is_current(&self, lease: &RegistryLease) -> bool {
         self.installed
             .as_ref()
@@ -520,20 +434,12 @@ impl PlaygroundState {
     }
 }
 
-/// A run's engine and the generation it is pinned to, captured together.
 pub(crate) struct RunSnapshot {
     pub(crate) generation: u64,
     pub(crate) engine: Arc<BexEngine>,
 }
 
 impl PlaygroundState {
-    /// The engine to launch a run on, if it is current with `revision`.
-    ///
-    /// One read, not two: the old browser host fetched the engine and the
-    /// generation separately, which could pin a run to a generation the engine
-    /// no longer was. A run never silently falls back to a last-known-good
-    /// engine either — stale results are worse than a refusal the UI can
-    /// explain.
     pub(crate) fn prepare_run(&self, revision: SourceRevision) -> Option<RunSnapshot> {
         let installed = self.installed.as_ref()?;
         (installed.source_revision == revision).then(|| RunSnapshot {
@@ -542,8 +448,6 @@ impl PlaygroundState {
         })
     }
 
-    /// The engine a run launched on, by its pinned generation — for cancel,
-    /// which must reach the engine that owns the call even after a rebuild.
     pub(crate) fn engine_for_generation(&self, generation: u64) -> Option<Arc<BexEngine>> {
         self.installed
             .as_ref()
@@ -552,16 +456,11 @@ impl PlaygroundState {
     }
 }
 
-/// Convert a serialized test tree (or a report) to JSON for the wire.
-///
-/// Only the primitive and structural variants that appear in test trees are
-/// represented; handles, ADTs and function refs become `null`.
 pub(crate) fn bex_value_to_json(value: &bex_project::BexExternalValue) -> serde_json::Value {
     use bex_project::BexExternalValue as V;
     match value {
         V::Null => serde_json::Value::Null,
         V::Int(i) => serde_json::json!(i),
-        // Bigints can exceed JSON number precision; emit as a decimal string.
         V::Bigint(b) => serde_json::json!(b.to_string()),
         V::Float(f) => serde_json::json!(f),
         V::Bool(b) => serde_json::json!(b),
@@ -594,7 +493,6 @@ pub(crate) fn bex_value_to_json(value: &bex_project::BexExternalValue) -> serde_
     }
 }
 
-/// The workspace root's path, as the playground addresses it.
 pub(crate) fn workspace_root(state: &GlobalState) -> Option<String> {
     read(state, |snap| {
         snap.roots()
@@ -605,7 +503,6 @@ pub(crate) fn workspace_root(state: &GlobalState) -> Option<String> {
     .flatten()
 }
 
-/// The control-flow graph for a function, ready for the graph view.
 pub(crate) fn control_flow_graph(
     state: &GlobalState,
     function_name: &str,
@@ -613,9 +510,6 @@ pub(crate) fn control_flow_graph(
     let function_name = function_name.to_owned();
     let graph = read(state, move |snap| {
         let db = snap.db();
-        // Workspace files only: the playground names workspace functions, and
-        // the stdlib shares this database — `compiler2_all_files` would let a
-        // stdlib function of the same name win the lookup.
         let files = db.workspace_files();
         baml_ide::ast_control_flow_graph(db, &files, &function_name)
     })
@@ -627,10 +521,6 @@ pub(crate) fn control_flow_graph(
     serde_json::to_value(prepared).ok()
 }
 
-/// What the cursor is inside, for the graph view's follow-along.
-///
-/// The playground's wire coordinates are fixed zero-based UTF-16, independent
-/// of the encoding the LSP session negotiated.
 pub(crate) fn cursor_context(
     state: &GlobalState,
     file: &str,

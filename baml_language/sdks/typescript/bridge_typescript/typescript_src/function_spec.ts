@@ -1,5 +1,3 @@
-// Host proxy for a live ai.FunctionSpec<Out> value.
-
 import { BamlHandle } from './native.js';
 import { invokeTarget } from './proto.js';
 import type { InvocationOptions } from './invocation.js';
@@ -23,7 +21,6 @@ function suppliedOptions(options: object | undefined): Record<string, unknown> {
     );
 }
 
-/** An opaque, bound LLM recipe owned by the engine that created it. */
 export class BamlFunctionSpec<TOut> {
     private readonly handle: BamlHandle;
 
@@ -31,7 +28,6 @@ export class BamlFunctionSpec<TOut> {
         this.handle = handle;
     }
 
-    /** Internal: construct a FunctionSpec proxy from a tagged heap handle. */
     static _fromHandle<TOut>(
         handle: BamlHandle,
         _classFqn: string,
@@ -39,7 +35,6 @@ export class BamlFunctionSpec<TOut> {
         return new BamlFunctionSpec<TOut>(handle);
     }
 
-    /** Internal: expose the inner handle for inbound encoding. */
     _toHandle(): BamlHandle {
         return this.handle;
     }

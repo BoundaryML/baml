@@ -1,8 +1,3 @@
-//! Coherence tests (I7): `package_coherence_diagnostics` over each source,
-//! with the expected set of `(definite, indeterminate)` violations pinned
-//! per case, and the orphan rule's E0139 outcomes from
-//! `validate_impl_signatures`.
-
 use baml_db::ProjectDatabase;
 
 use crate::engine::TestDbExt;
@@ -11,8 +6,6 @@ fn user_package(db: &ProjectDatabase, file: baml_base::SourceFile) -> baml_base:
     baml_compiler2_hir::file_package::file_package(db, file).root
 }
 
-/// Assert the coherence check over `source` reports the expected
-/// (definite, indeterminate) violation counts.
 #[track_caller]
 fn check_coherence(source: &str, definite: usize, indeterminate: usize) {
     let mut db = crate::compiler2_tir::support::make_db();
@@ -28,7 +21,6 @@ fn check_coherence(source: &str, definite: usize, indeterminate: usize) {
     );
 }
 
-/// Orphan outcomes: `(uncovered_param?)` per E0139 violation, source order.
 #[track_caller]
 fn check_orphans(source: &str, expected: &[Option<&str>]) {
     let mut db = crate::compiler2_tir::support::make_db();
@@ -58,8 +50,6 @@ fn check_orphans(source: &str, expected: &[Option<&str>]) {
 
 #[test]
 fn duplicate_in_body_impls_overlap() {
-    // A duplicate block is a degenerate overlap (rustc's
-    // conflicting-implementations error for exact duplicates).
     check_coherence(
         r#"
 interface Marker {}
@@ -77,9 +67,6 @@ class C {
 
 #[test]
 fn complementary_blankets_share_common_instance() {
-    // `Pair<T, int>` vs `Pair<string, U>`: common instance
-    // `Pair<string, int>` - found only by SYMMETRIC unification (either
-    // side may bind), the case a one-directional matcher misses.
     check_coherence(
         r#"
 interface Marker {}
@@ -113,8 +100,6 @@ implement Marker for string {}
 
 #[test]
 fn alias_obscured_duplicate_overlaps() {
-    // `type AI = int`: the alias-expanded heads collide; missing the
-    // expansion would admit two impls for one concrete type (fails open).
     check_coherence(
         r#"
 interface Marker {}
@@ -131,10 +116,6 @@ implement Marker for AI {}
 
 #[test]
 fn bound_refutes_common_instance() {
-    // `implement<T extends Other> Marker for Box<T>` vs
-    // `implement Marker for Box<C>`: the unifier pins `T := C`, and `C`
-    // provably does not implement `Other` (registry-checked at the
-    // realized witness), so the pair is disjoint.
     check_coherence(
         r#"
 interface Marker {}
@@ -158,8 +139,6 @@ implement Marker for Box<C> {}
 
 #[test]
 fn satisfied_bound_keeps_overlap() {
-    // Same shape, but `C` DOES implement `Other`: the bound holds at the
-    // common instance, so the overlap is real.
     check_coherence(
         r#"
 interface Marker {}
@@ -184,8 +163,6 @@ implement Marker for Box<C> {}
 
 #[test]
 fn orphan_local_type_covers_foreign_interface() {
-    // A local class implementing a stdlib interface: covered, no
-    // violation (and locally-declared interfaces are always fine).
     check_orphans(
         r#"
 class C {
@@ -203,8 +180,6 @@ class C {
 
 #[test]
 fn orphan_foreign_for_foreign_is_violation() {
-    // A foreign interface for a foreign type: no local type anywhere in
-    // the impl's inputs (E0139).
     check_orphans(
         r#"
 implement baml.ops.Equals for baml.iter.Done {}
@@ -215,8 +190,6 @@ implement baml.ops.Equals for baml.iter.Done {}
 
 #[test]
 fn orphan_uncovered_param_is_violation() {
-    // `implement<T> baml.ops.Equals for T`: the bare param precedes any
-    // local type - RFC-2451's covered rule.
     check_orphans(
         r#"
 implement<T> baml.ops.Equals for T {}
@@ -225,8 +198,6 @@ implement<T> baml.ops.Equals for T {}
     );
 }
 
-/// The E0132 diagnostics of `user` compiled against `lib`, the dependency
-/// `app` mounted from its interface blob.
 fn mounted_overlap_errors(lib: &str, user: &str) -> Vec<String> {
     let root = std::path::Path::new("/coherence-mounted");
     let mut lib_db = ProjectDatabase::new();
@@ -250,13 +221,6 @@ fn mounted_overlap_errors(lib: &str, user: &str) -> Vec<String> {
 
 #[test]
 fn mounted_partner_keeps_tuple_bindings_past_a_disjoint_element() {
-    // The source impl's `Iter<(string, T, AI[])>` meets the mounted row's
-    // `AI = Iter<(int, string, AI[])>` in a union. Their tuples are disjoint
-    // at the first element, yet the covering search takes the pair as a
-    // possible member, keeping `T := string` from the second element. With
-    // `U := T = string`, the mounted impl's `U extends Bound` fails (only
-    // `int` implements `Bound`), so the pair is disjoint. (Two source impls
-    // stop at the disjoint element and report this pair.)
     let lib = r#"
 interface Iter<X> {}
 interface Bound {}

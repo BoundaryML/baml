@@ -1,10 +1,3 @@
-// End-to-end tests for CLI exit codes on compilation errors.
-//
-// These tests verify that `baml-cli` commands return non-zero exit codes
-// when compilation errors occur. This is critical for CI/CD pipelines and
-// scripting use cases where the exit code is used to determine success or
-// failure.
-
 mod common;
 use std::{
     io::{BufRead as _, BufReader, Read as _},
@@ -14,19 +7,6 @@ use std::{
 
 use common::git;
 
-// ============================================================================
-// Helpers
-// ============================================================================
-
-/// Run a baml-cli command and return the output (stdout, stderr, exit code).
-///
-/// `BAML_HOME` and `HOME` are pointed inside the project so tests never read
-/// developer state.
-///
-/// Tests here take the CLI from `common::baml_cli()`, never `ensure_built()`:
-/// nothing in this suite runs `baml pack`, and `ensure_built`'s in-test
-/// `cargo build -p baml_pack_host` freshness check costs ~10s per test
-/// process under nextest even when fully fresh.
 fn run_baml_cli(built: &Path, dir: &Path, args: &[&str]) -> Output {
     run_baml_cli_with_env(built, dir, args, &[])
 }
@@ -42,12 +22,8 @@ fn run_baml_cli_with_env(built: &Path, dir: &Path, args: &[&str], env: &[(&str, 
     cmd.current_dir(dir);
     cmd.env("HOME", dir);
     cmd.env("BAML_CLI_ALLOW_DIRECT", "1");
-    // Ignore the inherited CLAUDECODE/AI_AGENT/… environment: it flips
-    // `--output-preset auto` to `agent`, which disables the progress lines some
-    // assertions read.
     cmd.env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1");
     cmd.env("BAML_HOME", &home);
-    // Tests are quiet unless they explicitly exercise the inherited log level.
     cmd.env_remove("BAML_LOG");
     cmd.envs(env.iter().copied());
     cmd.output().expect("spawn baml-cli")
@@ -57,7 +33,6 @@ fn gofmt_is_available() -> bool {
     Command::new("gofmt").arg("-h").output().is_ok()
 }
 
-/// Create a minimal project structure with the given source code.
 fn create_project(dir: &Path, source: &str) {
     std::fs::write(
         dir.join("baml.toml"),
@@ -69,8 +44,6 @@ fn create_project(dir: &Path, source: &str) {
     std::fs::write(src.join("main.baml"), source).unwrap();
 }
 
-/// Create a project with a `[generator.py]` section in `baml.toml` for
-/// testing the generate command.
 fn create_project_with_generator(dir: &Path, source: &str) {
     create_project(dir, source);
     std::fs::write(
@@ -98,11 +71,6 @@ fn create_project_with_go_generator(dir: &Path, source: &str) {
     .unwrap();
 }
 
-// ============================================================================
-// Tests for `baml check` exit codes
-// ============================================================================
-
-/// `baml check` with no `--project-dir` is sugar for `baml check --project-dir .`.
 #[test]
 fn check_defaults_from_to_current_directory() {
     let built = &common::baml_cli();
@@ -124,7 +92,6 @@ fn check_defaults_from_to_current_directory() {
     );
 }
 
-/// Compilation errors must result in a non-zero exit code for `baml check`.
 #[test]
 fn check_compilation_error_returns_nonzero_exit_code() {
     let built = &common::baml_cli();
@@ -154,13 +121,6 @@ fn check_compilation_error_returns_nonzero_exit_code() {
     );
 }
 
-// ============================================================================
-// Tests for `baml generate` exit codes
-// ============================================================================
-
-/// Compilation errors must result in a non-zero exit code for `baml generate`.
-/// This is critical for CI/CD pipelines that use exit codes to gate deployments.
-/// Wrong MIR stops the compile. `BAML_UNSAFE_COMPILATION` runs it anyway.
 #[test]
 fn wrong_mir_stops_the_compile_unless_told_otherwise() {
     let tmp = tempfile::tempdir().unwrap();
@@ -182,7 +142,6 @@ function main() -> int {
 }
 ",
     );
-    // A file is named the same on every platform.
     let function = "`user.untested` (baml_src/main.baml:3)";
     let built = common::baml_cli();
     let run = |args: &[&str], unsafe_compilation| {
@@ -194,7 +153,6 @@ function main() -> int {
         assert!(!stderr.contains("panicked"), "{stderr}");
         (output.status.success(), stdout, stderr)
     };
-    // The report holds the source and the MIR, and names the way around.
     let (passed, printed, report) = run(&["run", "main"], "0");
     assert_eq!((passed, printed.as_str()), (false, ""));
     for part in [
@@ -211,7 +169,6 @@ function main() -> int {
         warning.contains("warning: internal compiler error"),
         "{warning}"
     );
-    // `baml mir` prints wrong MIR too.
     let (_, printed, _) = run(&["mir", "--function", "user.untested"], "0");
     assert!(printed.contains("_0 = narrow copy _1;"), "{printed}");
 }
@@ -221,7 +178,6 @@ fn generate_compilation_error_returns_nonzero_exit_code() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
 
-    // Create a project with an unresolved type error
     create_project_with_generator(
         tmp.path(),
         "function test_func() -> UndefinedType {\n  \"never called\"\n}\n",
@@ -248,7 +204,6 @@ fn generate_compilation_error_returns_nonzero_exit_code() {
         output.status.code(),
     );
 
-    // Verify the error message mentions the unresolved type
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("UndefinedType") || stderr.contains("unresolved"),
@@ -353,8 +308,6 @@ fn generate_typescript_language_naming_convention_returns_diagnostic() {
     assert!(!stderr.contains("panicked at"), "stderr: {stderr}");
 }
 
-/// `naming_convention = "language"` respells the Rust and Python SDKs'
-/// bindings in each language's casing; the runtime keeps the BAML names.
 #[test]
 fn generate_language_naming_convention_respells_rust_and_python_bindings() {
     let built = &common::baml_cli();
@@ -498,7 +451,6 @@ fn generate_go_writes_sdk_through_cli() {
     );
 }
 
-/// Lines of `stderr` that report one skipped symbol, by its FQN.
 fn skipped_symbols(stderr: &str) -> Vec<&str> {
     stderr
         .lines()
@@ -534,7 +486,6 @@ fn generate_go_warns_for_each_skipped_project_symbol() {
         ),
         "stderr: {stderr}"
     );
-    // The standard library's skips collapse into one line.
     assert_eq!(
         skipped_symbols(&stderr),
         ["user.optional_callback"],
@@ -611,11 +562,6 @@ fn generate_rust_summarizes_standard_library_skips() {
     );
 }
 
-// ============================================================================
-// Tests for `baml run` exit codes
-// ============================================================================
-
-/// Compilation errors must result in a non-zero exit code for `baml run --list`.
 #[test]
 fn run_list_compilation_error_returns_nonzero_exit_code() {
     let built = &common::baml_cli();
@@ -641,7 +587,6 @@ fn run_list_compilation_error_returns_nonzero_exit_code() {
 
 const MAIN_AND_OTHER: &str = "function main() -> string {\n    \"from main\"\n}\n\nfunction other_main() -> string {\n    \"from other_main\"\n}\n";
 
-/// With no target, a project runs its `main`.
 #[test]
 fn run_without_target_runs_project_main() {
     let built = &common::baml_cli();
@@ -662,7 +607,6 @@ fn run_without_target_runs_project_main() {
     );
 }
 
-/// A named target wins over the default entry point.
 #[test]
 fn run_with_target_ignores_project_main() {
     let built = &common::baml_cli();
@@ -683,8 +627,6 @@ fn run_with_target_ignores_project_main() {
     );
 }
 
-/// A `main` script without `--function` passes its arguments to the `main`
-/// function, as script validation promises.
 #[test]
 fn run_without_target_runs_main_script_without_function() {
     let built = &common::baml_cli();
@@ -713,8 +655,6 @@ fn run_without_target_runs_main_script_without_function() {
     );
 }
 
-/// Telemetry flags belong to `baml generate`, so passing one to
-/// `generate add` is a usage error.
 #[test]
 fn generate_add_with_embed_telemetry_is_a_usage_error() {
     let built = &common::baml_cli();
@@ -736,13 +676,10 @@ fn generate_add_with_embed_telemetry_is_a_usage_error() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
 }
 
-/// An opt-out that cannot be saved is a failure, even when `DO_NOT_TRACK`
-/// already disables telemetry for this process.
 #[test]
 fn telemetry_disable_fails_when_the_preference_cannot_be_saved() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
-    // A directory where the preference file belongs makes the write fail.
     std::fs::create_dir_all(tmp.path().join(".baml-home/telemetry.toml")).unwrap();
 
     let output = run_baml_cli_with_env(
@@ -760,8 +697,6 @@ fn telemetry_disable_fails_when_the_preference_cannot_be_saved() {
     );
 }
 
-/// A project with no `main` has nothing to default to, so a bare `baml run`
-/// shows what can be run instead.
 #[test]
 fn run_without_target_or_main_prints_help() {
     let built = &common::baml_cli();
@@ -778,7 +713,6 @@ fn run_without_target_or_main_prints_help() {
     );
 }
 
-/// Outside any project a bare `baml run` still prints the help.
 #[test]
 fn run_without_target_outside_a_project_prints_help() {
     let built = &common::baml_cli();
@@ -794,16 +728,12 @@ fn run_without_target_outside_a_project_prints_help() {
     );
 }
 
-/// `baml run` should only emit the program output for a formatted project.
-/// Compile progress remains reserved for `baml check` and `baml generate`.
 #[test]
 fn run_valid_project_outputs_only_program_output() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
 
     create_project(tmp.path(), "function answer() -> int {\n    42\n}\n");
-    // Installed skills keep the passive skill check quiet, so stderr stays
-    // exactly the program's own output.
     let skill_dir = tmp.path().join(".agents/skills/baml-core");
     std::fs::create_dir_all(&skill_dir).unwrap();
     std::fs::write(
@@ -830,8 +760,6 @@ fn run_valid_project_outputs_only_program_output() {
     );
 }
 
-/// `baml run` defaults to INFO and streams the selected levels before printing
-/// the target's return value. `--log` and `BAML_LOG` override the default.
 #[test]
 fn run_log_sources_surface_filtered_logs_for_targets_and_expressions() {
     let built = &common::baml_cli();
@@ -952,7 +880,6 @@ log.error("expression-error-detail");
         String::from_utf8_lossy(&conversion.stdout),
         String::from_utf8_lossy(&conversion.stderr),
     );
-    // A structured stdout holds only the result, so the logs are on stderr.
     let stderr = String::from_utf8_lossy(&conversion.stderr);
     for expected in [
         "[WARN] from-json-detail",
@@ -1024,7 +951,6 @@ class BrokenConversion {
     assert!(stderr.contains("serialize-boom"), "{stderr}");
 }
 
-/// The formatter advisory is the allowed `baml run` stderr exception.
 #[test]
 fn run_unformatted_project_keeps_format_warning() {
     let built = &common::baml_cli();
@@ -1065,11 +991,6 @@ fn run_formatted_crlf_project_has_no_format_warning() {
     assert!(!stderr.contains("code is unformatted"), "stderr: {stderr}");
 }
 
-// ============================================================================
-// Tests for `baml test` exit codes
-// ============================================================================
-
-/// The no-project diagnostic must recommend the public source-path option.
 #[test]
 fn test_no_project_error_recommends_project() {
     let built = &common::baml_cli();
@@ -1089,7 +1010,6 @@ fn test_no_project_error_recommends_project() {
     );
 }
 
-/// Compilation errors must result in a non-zero exit code for `baml test`.
 #[test]
 fn test_compilation_error_returns_nonzero_exit_code() {
     let built = &common::baml_cli();
@@ -1113,13 +1033,11 @@ fn test_compilation_error_returns_nonzero_exit_code() {
     );
 }
 
-/// `baml test` with no tests has nothing to fail, so it succeeds.
 #[test]
 fn test_no_tests_succeeds() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
 
-    // Valid project with no tests
     create_project(
         tmp.path(),
         "function greet(name: string) -> string {\n  \"Hello, \" + name\n}\n",
@@ -1134,7 +1052,6 @@ fn test_no_tests_succeeds() {
         output.status.code(),
         String::from_utf8_lossy(&output.stderr),
     );
-    // Nothing ran, so the aggregate verdict is a pass.
     let output = run_baml_cli(
         built,
         tmp.path(),
@@ -1145,7 +1062,6 @@ fn test_no_tests_succeeds() {
     assert_eq!(report["summary"]["outcome"], "pass", "{report}");
 }
 
-/// `--test-timeout` fails a test that outlives it; `none` removes the deadline.
 #[test]
 fn test_timeout_flag_bounds_each_test() {
     let built = &common::baml_cli();
@@ -1189,8 +1105,6 @@ test "slow" {
     assert!(String::from_utf8_lossy(&output.stderr).contains("invalid duration"));
 }
 
-/// The `--project-dir <DIR>` invocation recommended by project discovery accepts
-/// an explicit directory with a `baml_src/` and no `baml.toml`.
 #[test]
 fn test_accepts_explicit_directory_as_project() {
     let built = &common::baml_cli();
@@ -1260,11 +1174,6 @@ test "passes" {
     );
 }
 
-/// A detached task that panics with nobody awaiting it fails the run. A panic
-/// is not an error, but an unobserved one reaches the same report a thrown
-/// error does. The test body returns before the task has necessarily run;
-/// the runner waits for background futures at exit (`--shutdown-timeout`),
-/// so the report does not depend on timing.
 #[test]
 fn test_detached_spawn_panic_is_reported_as_unhandled_spawn_error() {
     let built = &common::baml_cli();
@@ -1308,9 +1217,6 @@ test "passes" {
     );
 }
 
-/// Outside the test runner the same panic is visible too: `baml run` prints
-/// the entry point's result, then reports the detached task's panic on stderr
-/// and exits 1.
 #[test]
 fn run_detached_spawn_panic_is_reported_and_fails() {
     let built = &common::baml_cli();
@@ -1353,17 +1259,11 @@ function entry() -> string {
     );
 }
 
-/// A selector that matches no test must NOT print a green aggregate pass
-/// line: the aggregate of zero tests is a vacuous pass, but stdout that says
-/// PASS when nothing ran misleads anything parsing it.
-/// Regression for B-628.
 #[test]
 fn test_no_match_selector_does_not_print_pass() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
 
-    // A project that DOES have tests, so discovery yields a registry — the
-    // empty selection has to come from the filter, not an empty project.
     create_project(
         tmp.path(),
         r#"
@@ -1408,7 +1308,6 @@ testset "suite" {
     );
 }
 
-/// `baml test` should not emit the compile file-count status pair.
 #[test]
 fn test_valid_project_omits_compile_file_status() {
     let built = &common::baml_cli();
@@ -1440,8 +1339,6 @@ test "passes" {
     common::assert_no_compile_file_status(&String::from_utf8_lossy(&output.stderr));
 }
 
-/// BAML test log events default to INFO and remain configurable through
-/// `--log` or `BAML_LOG` without changing test exit codes.
 #[test]
 fn test_log_sources_route_filtered_baml_logs_to_stderr_without_changing_exit_codes() {
     let built = &common::baml_cli();
@@ -1484,7 +1381,6 @@ test "fails" {
         format!("{stdout}{stderr}").contains("1 passed, 0 failed, 1 total"),
         "stdout: {stdout}\nstderr: {stderr}"
     );
-    // Logs are status, so they go to stderr: stdout carries only the result.
     assert!(!stdout.contains("detail"), "stdout: {stdout}");
     assert!(stderr.contains("[INFO] info-detail"), "stderr: {stderr}");
     assert!(stderr.contains("[WARN] warn-detail"), "stderr: {stderr}");
@@ -1517,8 +1413,6 @@ test "fails" {
     let quiet_stderr = String::from_utf8_lossy(&quiet.stderr);
     assert!(!quiet_stderr.contains("detail"), "stderr: {quiet_stderr}");
 
-    // Uppercase is intentional: this is the documented shell spelling and
-    // guards clap's case-insensitive environment value parsing.
     let error = run_baml_cli_with_env(
         built,
         tmp.path(),
@@ -1565,8 +1459,6 @@ test "fails" {
     );
 }
 
-/// A redirected stderr stream carries a test's logs while it is still
-/// running, rather than releasing them only with the final report.
 #[test]
 fn test_logs_flag_streams_logs_during_long_running_test() {
     let built = &common::baml_cli();
@@ -1584,7 +1476,6 @@ test "streams" {
 "#,
     );
 
-    // Warm the compile cache without executing the sleeping test.
     let listed = run_baml_cli(built, tmp.path(), &["test", "--project-dir", ".", "--list"]);
     assert!(
         listed.status.success(),
@@ -1598,8 +1489,6 @@ test "streams" {
         .args(["test", "--project-dir", ".", "--log", "INFO"])
         .current_dir(tmp.path())
         .env("BAML_CLI_ALLOW_DIRECT", "1")
-        // Ignore inherited agent env (CLAUDECODE/AI_AGENT/...): it would flip
-        // `--output-preset auto` to `agent` and hide progress lines.
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("BAML_HOME", &home)
         .stdout(Stdio::piped())
@@ -1639,8 +1528,6 @@ test "streams" {
     );
 }
 
-/// Failing `assert.equal` should surface both operand values and keep stack
-/// traces user-facing (no internal `Span`/`FileId` debug structs).
 #[test]
 fn test_assert_equal_failure_shows_values_without_internal_span_debug() {
     let built = &common::baml_cli();
@@ -1681,8 +1568,6 @@ test "assert-equal-failure" {
     );
 }
 
-/// Non-assertion errors should retain their type, fields, and BAML stack
-/// context instead of producing a bare `FAIL` line.
 #[test]
 fn test_thrown_error_prints_rendered_error_context() {
     let built = &common::baml_cli();
@@ -2028,15 +1913,6 @@ testset "suite" with FirstOnlyWithoutNames {
     );
 }
 
-// ============================================================================
-// Tests for project-less introspection (`baml fmt` without a `baml.toml`).
-// The most expensive thing an agent can do is fail fast and burn a turn, so
-// these read-only commands fall back to a no-op / stdlib-only "default state"
-// instead of erroring.
-// ============================================================================
-
-/// `baml fmt` with no explicit source and no discoverable project is a no-op
-/// success. An explicit `--project-dir` is different: it opts into that source tree.
 #[test]
 fn fmt_without_from_or_project_is_noop_success() {
     let built = &common::baml_cli();
@@ -2051,12 +1927,6 @@ fn fmt_without_from_or_project_is_noop_success() {
         String::from_utf8_lossy(&output.stderr),
     );
 }
-
-// ============================================================================
-// Tests for `baml fmt --check`: list unformatted files, never write, exit 1
-// when anything would change (the `cargo fmt --check` / `ruff format --check`
-// contract).
-// ============================================================================
 
 const FORMATTED_BAML: &str = "function a() -> int {\n    1\n}\n";
 const UNFORMATTED_BAML: &str = "function b(  ) -> int {   2 }\n";
@@ -2132,8 +2002,6 @@ fn fmt_check_explicit_path_only_checks_that_file() {
     );
 }
 
-/// A file that can't be formatted is an error, not a formatting difference,
-/// and the error exit code wins even when other files are unformatted.
 #[test]
 fn fmt_check_parse_error_is_error_not_unformatted() {
     let built = &common::baml_cli();
@@ -2171,7 +2039,6 @@ fn fmt_check_conflicts_with_dry_run() {
     );
 }
 
-/// A Windows checkout has CRLF line endings; only the layout counts.
 #[test]
 fn fmt_check_formatted_crlf_project_succeeds() {
     let built = &common::baml_cli();
@@ -2208,10 +2075,6 @@ fn fmt_keeps_crlf_line_endings() {
     );
 }
 
-// ============================================================================
-// Folders and namespaces
-// ============================================================================
-
 fn write_files(dir: &Path, files: &[(&str, &str)]) {
     for (path, text) in files {
         let path = dir.join(path);
@@ -2220,8 +2083,6 @@ fn write_files(dir: &Path, files: &[(&str, &str)]) {
     }
 }
 
-/// The same name reaches a function from `run`, `test` and `describe`, and
-/// `_` folders, folders without BAML and nested packages add nothing to it.
 #[test]
 fn folders_are_namespaces_in_every_command() {
     let built = &common::baml_cli();
@@ -2237,7 +2098,6 @@ fn folders_are_namespaces_in_every_command() {
                 "baml_src/billing/stripe/_internal/fee.baml",
                 "function fee() -> int { 3 }\n\ntest \"fee\" { assert.equal(fee(), 3) }\n",
             ),
-            // No BAML in it, so its name doesn't matter.
             ("baml_src/test/words.txt", "hello\n"),
             (
                 "baml_src/vendored/baml.toml",
@@ -2266,8 +2126,6 @@ fn folders_are_namespaces_in_every_command() {
     assert!(tests.contains("root.billing.stripe"), "{tests}");
 }
 
-/// One error per folder, and none for the names that don't resolve only
-/// because of it. A file that is run by itself has no folders.
 #[test]
 fn misnamed_folders_are_the_only_errors() {
     let built = &common::baml_cli();
@@ -2322,8 +2180,6 @@ fn misnamed_folders_are_the_only_errors() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "6");
 }
 
-/// A name that can't be used stops every command that builds the project, with
-/// the line to write.
 #[test]
 fn an_unusable_package_name_says_what_to_write() {
     let built = &common::baml_cli();
@@ -2353,8 +2209,6 @@ fn an_unusable_package_name_says_what_to_write() {
     }
 }
 
-/// Only `baml_src/` is read. Without one, every command that reads the project
-/// gives the same error, however the project is named.
 #[test]
 fn a_project_without_baml_src_says_to_create_it() {
     let built = &common::baml_cli();
@@ -2408,17 +2262,10 @@ fn a_project_without_baml_src_says_to_create_it() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1");
 }
 
-// ============================================================================
-// Tests for manifest-less execution: `baml.toml` is opt-in, a `baml_src/`
-// directory alone is a valid project for run/test/generate/pack.
-// ============================================================================
-
-/// `baml run --list` works on a `baml_src/`-only project (no `baml.toml`).
 #[test]
 fn run_list_without_baml_toml_using_baml_src_succeeds() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
-    // No baml.toml — just a baml_src/ directory with a function.
     let src = tmp.path().join("baml_src");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(
@@ -2443,9 +2290,6 @@ fn run_list_without_baml_toml_using_baml_src_succeeds() {
     );
 }
 
-/// `baml run <fn>` actually *executes* a function in a manifest-less
-/// `baml_src/` project — the headline of this change, proven end-to-end
-/// (not just `--list`). `answer` is pure (no LLM), so it runs hermetically.
 #[test]
 fn run_execute_function_without_baml_toml_succeeds() {
     let built = &common::baml_cli();
@@ -2474,12 +2318,6 @@ fn run_execute_function_without_baml_toml_succeeds() {
     );
 }
 
-/// A unit return carries no information, so `baml run` prints nothing for it —
-/// however the unit type is spelled (`void`, `null`, an alias, `null | null`).
-/// The decision is the declared type's, not the returned value's: a type that
-/// merely admits the unit value (`int?`) still prints its `null`, and so does
-/// `-e`, whose synthetic main is declared `-> unknown`. JSON output always
-/// prints a document.
 #[test]
 fn run_prints_nothing_for_a_unit_return() {
     let built = &common::baml_cli();
@@ -2543,7 +2381,6 @@ function optional_null_tuple() -> (null,)? {
         stdout_of(&["run", "optional_null", "--project-dir", "."]),
         "null"
     );
-    // Tuple identity survives even when every slot contains the unit value.
     for (target, expected) in [
         ("null_tuple", "(null,)"),
         ("nested_null_tuple", "((null,), null)"),
@@ -2555,14 +2392,10 @@ function optional_null_tuple() -> (null,)? {
         stdout_of(&["run", "-e", "as_void()", "--project-dir", "."]),
         "null"
     );
-    // A statement-only expression has no value of its own: it evaluates to
-    // the unit value, like any block with no final expression.
     assert_eq!(
         stdout_of(&["run", "-e", "as_void();", "--project-dir", "."]),
         "null"
     );
-    // JSON output is a document a consumer parses, so it prints one even for
-    // a unit return.
     for target in ["as_void", "as_null", "via_union"] {
         assert_eq!(
             stdout_of(&[
@@ -2579,11 +2412,6 @@ function optional_null_tuple() -> (null,)? {
     }
 }
 
-/// Associated type projections that resolve to concrete value types must still
-/// produce stdout through `baml run`. This catches a real boundary bug where the
-/// VM metadata erased `(Class as Interface).Assoc` to the unit type; dispatch
-/// prints nothing for a unit return, so a value-returning function silently
-/// produced no output.
 #[test]
 fn run_prints_concrete_associated_type_projection_return() {
     let built = &common::baml_cli();
@@ -2639,9 +2467,6 @@ function get_public_key() -> (AccountRecord as PublicIdentity).Key {
     );
 }
 
-/// `baml run --list` reads VM function metadata, so concrete associated
-/// projections must resolve while generic signatures stay visible for users and
-/// agents instead of inheriting runtime erasure.
 #[test]
 fn run_list_prints_resolved_associated_projection_metadata() {
     let built = &common::baml_cli();
@@ -2724,9 +2549,6 @@ function read_item<T extends BoxLike>(box: T) -> T.Item {
     for expected in [
         "get_public_key(account: AccountRecord) -> string",
         "GenericBox.get<T>(self: GenericBox<T>) -> T",
-        // The projection renders fully determined — lowering resolves the
-        // declaring interface, so `T.Item` prints as its canonical
-        // `(T as BoxLike).Item` triple.
         "read_item<T extends BoxLike>(box: T) -> (T as BoxLike).Item",
     ] {
         assert!(
@@ -2734,11 +2556,6 @@ function read_item<T extends BoxLike>(box: T) -> T.Item {
             "Expected `baml run --list` output to contain `{expected}`, got:\n{stdout}"
         );
     }
-    // Interface-machinery bodies (impl-block methods, interface defaults) are
-    // anonymous at runtime: they are not runnable entries, so the listing must
-    // not offer them. Asserted on the bare `find(` fragment so the pin holds
-    // whatever display spelling a leaked body would carry (`find` names
-    // nothing else in this fixture).
     assert!(
         !stdout.contains("find("),
         "Impl-block method bodies must not be listed as runnable entries:\n{stdout}"
@@ -2813,8 +2630,6 @@ function read_item<T extends BoxLike>(box: T) -> T.Item {
     assert_eq!(generic_box_get["return_type"].as_str(), Some("T"));
 }
 
-/// `baml run -e <expr>` picks up a manifest-less `baml_src/` project's
-/// definitions (the `has_explicit_project` marker now accepts `baml_src/`).
 #[test]
 fn run_expr_without_baml_toml_picks_up_baml_src_context() {
     let built = &common::baml_cli();
@@ -2847,8 +2662,6 @@ fn run_expr_without_baml_toml_picks_up_baml_src_context() {
     );
 }
 
-/// `--file` supplies hermetic standalone context to `-e`, just as
-/// `--project` supplies project context.
 #[test]
 fn run_expr_picks_up_standalone_file_context() {
     let built = &common::baml_cli();
@@ -2875,8 +2688,6 @@ fn run_expr_picks_up_standalone_file_context() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
 }
 
-/// The synthetic expression source must not replace a selected standalone
-/// file that happens to use the same default filename.
 #[test]
 fn run_expr_preserves_standalone_file_named_expr() {
     let built = &common::baml_cli();
@@ -2902,8 +2713,6 @@ fn run_expr_preserves_standalone_file_named_expr() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
 }
 
-/// An explicitly selected standalone file is always compiled with the
-/// expression, even when the expression does not reference its declarations.
 #[test]
 fn run_expr_checks_standalone_file_context() {
     let built = &common::baml_cli();
@@ -2933,8 +2742,6 @@ fn run_expr_checks_standalone_file_context() {
     );
 }
 
-/// Project fallback must not replace a real root-level source file with the
-/// synthetic expression source when their default paths collide.
 #[test]
 fn run_expr_preserves_project_file_named_expr() {
     let built = &common::baml_cli();
@@ -2966,8 +2773,6 @@ fn run_expr_preserves_project_file_named_expr() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
 }
 
-/// Diagnostics from a colliding root-level project source must also survive
-/// creation of the synthetic expression source.
 #[test]
 fn run_expr_checks_project_file_named_expr() {
     let built = &common::baml_cli();
@@ -3003,9 +2808,6 @@ fn run_expr_checks_project_file_named_expr() {
     );
 }
 
-/// B-359: an expression that only needs the standard library must not compile
-/// or diagnose the surrounding project. Unrelated project errors should not
-/// block `-e` from being used as an interactive probe.
 #[test]
 fn run_expr_ignores_unrelated_project_compile_errors() {
     let built = &common::baml_cli();
@@ -3036,9 +2838,6 @@ fn run_expr_ignores_unrelated_project_compile_errors() {
     );
 }
 
-/// An expression is evaluated as a block of statements, whatever its first
-/// tokens: text that would open a map literal after a bare `{` (a lone name,
-/// a leading string, nothing at all) is still the expression's value.
 #[test]
 fn run_expr_is_a_block_whatever_it_starts_with() {
     let built = &common::baml_cli();
@@ -3074,10 +2873,6 @@ fn run_expr_is_a_block_whatever_it_starts_with() {
     }
 }
 
-/// An expression that ends in a value is checked as the body of a function
-/// returning `unknown`, so a value typed by a `let type T = …` of the expression
-/// leaves it. One that ends in a statement has no such value and returns what
-/// its `return`s say, `null` when it has none.
 #[test]
 fn run_expr_takes_its_value_from_a_final_expression_or_its_returns() {
     let built = &common::baml_cli();
@@ -3115,9 +2910,6 @@ fn run_expr_takes_its_value_from_a_final_expression_or_its_returns() {
     }
 }
 
-/// `baml test` reaches test discovery on a manifest-less `baml_src/`
-/// project: a project with no test blocks reports that no tests were selected,
-/// proving the loader accepted it rather than bailing on the missing manifest.
 #[test]
 fn test_without_baml_toml_using_baml_src_reaches_discovery() {
     let built = &common::baml_cli();
@@ -3146,14 +2938,6 @@ fn test_without_baml_toml_using_baml_src_reaches_discovery() {
     );
 }
 
-// ============================================================================
-// `baml run --file` script mode + shebang execution
-// ============================================================================
-
-/// Executing an actual `#!` script through the OS kernel: the implicit
-/// `main` entry point runs, and arguments passed after a `--` separator at
-/// the call site (`./script.baml -- alpha …`) flow into `baml.sys.argv()`.
-/// (There is no bare-shebang passthrough, so the `--` is required.)
 #[cfg(unix)]
 #[test]
 fn run_file_script_mode_passes_args_after_separator_as_argv() {
@@ -3176,8 +2960,6 @@ fn run_file_script_mode_passes_args_after_separator_as_argv() {
     perms.set_mode(0o755);
     std::fs::set_permissions(&script, perms).unwrap();
 
-    // The kernel turns `./script.baml -- alpha --beta gamma` into
-    // `… run --file <script> -- alpha --beta gamma`.
     let output = Command::new(&script)
         .args(["--", "alpha", "--beta", "gamma"])
         .current_dir(tmp.path())
@@ -3194,8 +2976,6 @@ fn run_file_script_mode_passes_args_after_separator_as_argv() {
         String::from_utf8_lossy(&output.stderr),
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    // The tokens after `--` land in argv verbatim — including the `--beta`
-    // flag, which is NOT consumed as a run-level option.
     for needle in ["alpha", "--beta", "gamma", "main"] {
         assert!(
             stdout.contains(needle),
@@ -3204,10 +2984,6 @@ fn run_file_script_mode_passes_args_after_separator_as_argv() {
     }
 }
 
-/// A shebang can name a *specific* function to run, not just `main`: the
-/// function name goes in the shebang before `--file`
-/// (`#! … run greet --file`), and the kernel appends the script path as the
-/// `--file` value. The named function runs; `main` does not.
 #[cfg(unix)]
 #[test]
 fn shebang_can_name_a_specific_function() {
@@ -3218,8 +2994,6 @@ fn shebang_can_name_a_specific_function() {
 
     let tmp = tempfile::tempdir().unwrap();
     let script = tmp.path().join("multi.baml");
-    // `run greet --file` selects `greet`; the kernel appends this script's
-    // path right after `--file`, so it becomes the `--file` value.
     std::fs::write(
         &script,
         format!(
@@ -3258,10 +3032,6 @@ fn shebang_can_name_a_specific_function() {
     );
 }
 
-/// Generators are declared in `baml.toml`'s `[generator.<name>]` sections,
-/// so a manifest-less `baml_src/`-only project has nowhere to declare one:
-/// `baml generate` reports the missing-generator hint rather than producing
-/// output.
 #[test]
 fn generate_without_baml_toml_reports_no_generators() {
     let built = &common::baml_cli();
@@ -3294,10 +3064,6 @@ fn generate_without_baml_toml_reports_no_generators() {
     );
 }
 
-// ============================================================================
-// `baml test --since` / `--fail-fast`
-// ============================================================================
-
 const CHANGE_AWARE: &str = "\
 function leaf(n: int) -> int {
     n + 1
@@ -3320,7 +3086,6 @@ test \"other\" {
 }
 ";
 
-/// Break `leaf` after committing: its tests fail, `other` still passes.
 fn changed_project() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path(), CHANGE_AWARE);
@@ -3355,7 +3120,6 @@ fn test_since_with_fail_fast_skips_tests_unrelated_to_the_failure() {
         Some(1),
         "stdout: {stdout}\nstderr: {stderr}"
     );
-    // Both tests of the edited function run; the unrelated one never starts.
     assert!(stdout.contains("FAIL root::leaf one"), "{stdout}");
     assert!(stdout.contains("FAIL root::leaf two"), "{stdout}");
     assert!(stdout.contains("SKIP root::other"), "{stdout}");

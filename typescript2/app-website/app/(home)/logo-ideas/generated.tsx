@@ -2,14 +2,8 @@
 
 import { type ReactNode, useState } from 'react';
 
-// Logos drawn by code. Each family below is a function from a random number generator to SVG
-// shapes in a 120 by 120 box, so one family yields as many variants as there are seeds. Shuffling
-// changes the seed. Every number that reaches the markup is rounded, so the server and the browser
-// render the same string.
-
 type Rng = () => number;
 
-// mulberry32: a small seeded generator, enough for picking shapes.
 function rngFrom(seed: number): Rng {
   let a = seed >>> 0;
   return () => {
@@ -30,7 +24,6 @@ const chance = (r: Rng, p: number) => r() < p;
 const times = <T,>(n: number, fn: (i: number) => T) =>
   Array.from({ length: n }, (_, i) => fn(i));
 
-// Pasture for Boundary, Clover for BAML.
 const GREEN = ['#E1F3DC', '#82B571', '#4A7A39'];
 const PURPLE = ['#F1E9FF', '#CAAAF2', '#9A5BDA'];
 
@@ -75,8 +68,6 @@ type Family = {
   varies: string;
   draw: (r: Rng, id: string) => ReactNode;
 };
-
-/* ---------------------------------- Boundary ---------------------------------- */
 
 const slant: Family = {
   draw: (r, id) => {
@@ -333,9 +324,6 @@ const dotGrid: Family = {
   varies: 'grid size, where the line falls, dots or squares',
 };
 
-/* ------------------------------------ BAML ------------------------------------ */
-
-// A spiral of half circles along one horizontal line, each smaller than the last.
 function spiral(x0: number, cy: number, R0: number, step: number) {
   let d = `M${f(x0)} ${f(cy)}`;
   let x = x0;
@@ -537,8 +525,6 @@ const promptB: Family = {
   varies: 'bowl size, stem width, what is cut out of the bowl',
 };
 
-/* ---------------------------------- Combined ---------------------------------- */
-
 const leap: Family = {
   draw: (r, id) => {
     const posts = pick(r, [1, 1, 2, 3]);
@@ -549,7 +535,6 @@ const leap: Family = {
     const apex = 112 - ph - between(r, 16, 26);
     const cy = 2 * apex - 104;
     const t = between(r, 0.62, 0.88);
-    // Split the curve from (12, 104) over (60, cy) to (108, 104) at t.
     const q0 = [12 + 48 * t, 104 + (cy - 104) * t];
     const q1 = [60 + 48 * t, cy + (104 - cy) * t];
     const head = [
@@ -694,7 +679,6 @@ const orbit: Family = {
     let dot: ReactNode = null;
     for (let i = 0; i < n; i += 1) {
       const R = 46 - i * step;
-      // Each ring is an arc that leaves an opening centered on `mid`.
       const open = between(r, 0.4, 1) * Math.PI * 0.5;
       const mid = between(r, 0, Math.PI * 2);
       const from = mid + open / 2;
@@ -706,7 +690,6 @@ const orbit: Family = {
         />,
       );
       if (i === 0) {
-        // The lamb's dot sits in the middle of the outer ring's opening.
         dot = (
           <circle
             cx={f(60 + R * Math.cos(mid))}

@@ -8,8 +8,6 @@ use btel_types::TelemetryId;
 
 use crate::{LocalDelivery, LocalDeliveryHandle};
 
-/// Local encoding and delivery endpoint. Keep a clone of the delivery worker and
-/// call `LocalDelivery::finish` only after the processor finishes this publisher.
 pub struct LocalPublisher {
     builder: RecordingBuilder,
     delivery: Option<Delivery>,
@@ -31,7 +29,6 @@ impl LocalPublisher {
         }
     }
 
-    /// Used only when startup has already disabled the recording control.
     pub fn disabled(builder: RecordingBuilder) -> Self {
         Self {
             builder,
@@ -109,9 +106,6 @@ impl Publisher<Snapshot, Snapshot> for LocalPublisher {
         self.deliver(file);
     }
 
-    /// Input is exhausted. The last file carries `RecordingEnd` once every
-    /// observed clock epoch settled (see `RecordingBuilder::end_recording`).
-    /// It follows every accepted file and snapshot on the same queue.
     fn finish(&mut self) {
         self.snapshots();
         let file = terminal(self.builder.end_recording());

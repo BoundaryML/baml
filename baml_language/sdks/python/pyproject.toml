@@ -10,7 +10,6 @@ requires-python = ">=3.10"
 dependencies = [
     "protobuf>=6.31.1",
     "pydantic>=2",
-    # `UNSET` is built with `typing_extensions.Sentinel` (PEP 661).
     "typing-extensions>=4.14.0",
 ]
 classifiers = [
@@ -49,8 +48,6 @@ python-source = "src"
 manifest-path = "rust/bridge_python/Cargo.toml"
 module-name = "baml_bridge.baml_py"
 include = [{ path = "src/baml_bridge/py.typed", format = ["sdist", "wheel"] }]
-# `editable-profile` affects only PEP 660 editable builds such as `uv sync`;
-# it does not affect `maturin build` or the release workflow.
 editable-profile = "dev"
 
 [tool.pytest.ini_options]
@@ -64,7 +61,5 @@ extend-exclude = ["src/baml_bridge/cffi/v1/*_pb2.py"]
 extra-paths = ["tests/sim"]
 
 [tool.ty.rules]
-# Protobuf generated stubs use metaclass patterns ty can't handle.
 conflicting-metaclass = "ignore"
-# proto.py constructs types dynamically at runtime (List[fn()], Literal[var]).
 invalid-type-form = "ignore"

@@ -1,16 +1,3 @@
-//! Standalone sidecar `compiler.wasm` for lazy `reflect.Package.compile`.
-//!
-//! Built as a standalone wasm32 sidecar by
-//! `scripts/baml-native-toolchain build-libs --target wasm32-unknown-unknown`
-//! with a 16 MiB wasm shadow stack (`-z stack-size=16777216 --stack-first`) so:
-//! - Normal BAML wasm apps carry **0 bytes** of compiler code.
-//! - Compiler ICEs or OOMs trap only the disposable sidecar instance and
-//!   cleanly surface as `CompilationError` in the host runtime.
-//! - Uses `baml_db::dynamic::compile_dynamic_package` (precompiled stdlib +
-//!   mounted `PackageInterface` stubs + single-package MIR lowering) and
-//!   `baml_wasm::compile_dynamic_scion` to emit a single-pass position-independent
-//!   [`bex2_abi::Scion`] (`ArenaImage` + `ScionCode::Wasm`).
-
 #![allow(unsafe_code)]
 
 use std::alloc::{Layout, alloc, dealloc};
@@ -37,9 +24,6 @@ fn err_response(code: &str, message: impl Into<String>) -> ScionCompileResponse 
     }])
 }
 
-/// Normalizes a package-relative source path to forward slashes and rejects
-/// empty paths, NUL bytes, absolute paths, Windows drive prefixes, or `..`
-/// traversal components.
 fn normalize_relative_path(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Err("empty file path".to_owned());
@@ -85,8 +69,6 @@ fn validate_package_root_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Compiles a [`ScionCompileRequest`] into a relocatable [`bex2_abi::Scion`]
-/// (`ArenaImage` + `ScionCode::Wasm`) in a single pass.
 pub fn compile_scion(req: &ScionCompileRequest) -> ScionCompileResponse {
     if let Err(msg) = validate_package_root_name(&req.package_name) {
         return err_response("E_INVALID_PACKAGE_NAME", msg);
@@ -167,7 +149,6 @@ pub fn compile_scion(req: &ScionCompileRequest) -> ScionCompileResponse {
     }
 }
 
-/// Allocates `len` bytes inside `compiler.wasm`'s linear memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn baml_compiler_alloc(len: usize) -> *mut u8 {
     if len == 0 {
@@ -179,11 +160,6 @@ pub extern "C" fn baml_compiler_alloc(len: usize) -> *mut u8 {
     unsafe { alloc(layout) }
 }
 
-/// Frees a buffer previously allocated by [`baml_compiler_alloc`].
-///
-/// # Safety
-/// `ptr` must either be null or have been returned by [`baml_compiler_alloc`] with
-/// the same `len` and not yet freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_compiler_free(ptr: *mut u8, len: usize) {
     if ptr.is_null() || len == 0 {
@@ -194,13 +170,6 @@ pub unsafe extern "C" fn baml_compiler_free(ptr: *mut u8, len: usize) {
     }
 }
 
-/// Compiles a Borsh-encoded [`ScionCompileRequest`] at `(req_ptr, req_len)` and
-/// writes the Borsh-encoded [`ScionCompileResponse`] `(ptr, len)` as two `u32`s
-/// to `out_pair`. Returns `0` on success, `-1` on invalid input or OOM.
-///
-/// # Safety
-/// `req_ptr` must be valid for reads of `req_len` bytes, and `out_pair` must be
-/// valid for writing two consecutive `u32` values (8 bytes).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_compiler_compile(
     req_ptr: *const u8,

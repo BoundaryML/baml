@@ -46,8 +46,6 @@ import {
 
 interface GraphViewProps {
   graph: ControlFlowGraph;
-  /** Function whose graph is displayed — keys the per-function layout
-   *  direction memory. */
   functionName?: string | null;
   run?: Run | null;
   valueBodyCache?: ValueBodyCache;
@@ -61,7 +59,6 @@ interface GraphViewProps {
 
 type LayoutDirection = 'horizontal' | 'vertical';
 
-/** How the graph decides which subgraphs to reveal vs. collapse. */
 type ExpandMode = 'zoom' | 'click' | 'all';
 
 const EXPAND_MODES: { id: ExpandMode; label: string; title: string }[] = [
@@ -74,14 +71,10 @@ const EXPAND_MODES: { id: ExpandMode; label: string; title: string }[] = [
   { id: 'all', label: 'All', title: 'Expand every subgraph' },
 ];
 
-/** Click mode (the default) reveals this many levels up front; deeper
- *  subgraphs collapse to leaves until the user clicks one open. */
 const CLICK_REVEAL_DEPTH = 2;
 
 const DIRECTION_STORAGE_PREFIX = 'baml-graph-direction:';
 
-/** Per-function layout direction, remembered across sessions. Vertical is
- *  the default until the user toggles. */
 function storedDirection(
   functionName: string | null | undefined,
 ): LayoutDirection {
@@ -106,19 +99,14 @@ function storeDirection(
       direction,
     );
   } catch {
-    /* private browsing / quota — direction just won't persist */
   }
 }
 
 const WRAP_STORAGE_KEY = 'baml-graph-wrap';
 
-/** Whether long chains wrap into rows to keep a bounded aspect ratio.
- *  Off = unbounded single row/column (full horizontal or vertical). Bounded
- *  is the default; remembered globally across functions and sessions. */
 function storedWrap(): boolean {
   if (typeof window === 'undefined') return true;
   try {
-    // Only an explicit opt-out disables wrapping; anything else stays bounded.
     return window.localStorage.getItem(WRAP_STORAGE_KEY) !== 'false';
   } catch {
     return true;
@@ -129,7 +117,6 @@ function storeWrap(wrap: boolean) {
   try {
     window.localStorage.setItem(WRAP_STORAGE_KEY, wrap ? 'true' : 'false');
   } catch {
-    /* private browsing / quota — preference just won't persist */
   }
 }
 
@@ -154,16 +141,10 @@ function GraphViewInner({
   const chrome = getChrome(theme);
   const [nodes, setNodes, onNodesChange] = useNodesState<WorkflowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<WorkflowEdge>([]);
-  // The component is remounted (keyed) per function, so the lazy initializer
-  // re-reads the remembered direction whenever the function changes.
   const [direction, setDirection] = useState<LayoutDirection>(() =>
     storedDirection(functionName),
   );
-  // Whether long chains wrap into rows (bounded aspect ratio) or extend
-  // unbounded in a single row/column. Remembered globally.
   const [wrap, setWrap] = useState<boolean>(() => storedWrap());
-  // Set when the user toggles layout direction — the next completed layout
-  // re-fits the viewport so the rotated graph is fully visible.
   const refitAfterLayoutRef = useRef(false);
   const selectedNodeIdRef = useRef(selectedNodeId);
 
@@ -178,19 +159,9 @@ function GraphViewInner({
       graphEdges,
     );
     return { graphNodes, rfEdges, rfNodes };
-    // `theme` is a dep so edge colors (baked in convert via getMarkerColors)
-    // re-resolve when the surface theme flips.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [graph, theme]);
 
-  // ── Level of detail: semantic zoom + click-to-expand ─────────────────────
-  // The full CFG is deeply nested; we render only down to a reveal depth and
-  // collapse deeper subgraphs into a single leaf. How that depth is chosen is
-  // the "Expand" mode (bottom-right menu):
-  //   • zoom  — depth follows the viewport zoom (semantic zoom)
-  //   • click — first 2 levels shown; click a node to expand deeper
-  //   • all   — everything expanded
-  // `expanded` holds containers the user clicked open; it layers on any mode.
   const maxDepth = useMemo(
     () => maxNodeDepth(graphModel.rfNodes),
     [graphModel],
@@ -199,18 +170,12 @@ function GraphViewInner({
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  // Enables node position/size transitions only after the first layout, so the
-  // initial paint snaps into place instead of flying in from the origin.
   const [layoutReady, setLayoutReady] = useState(false);
 
-  // Live viewport zoom (transform[2]). Driving the reveal depth off this — vs a
-  // separate state updated in onMove — means the initial `fitView` already maps
-  // to the right LOD, instead of showing a default depth until the first move.
   const viewportZoom = useStore((s) => s.transform[2]);
   const revealDepth =
     expandMode === 'all'
-      ? // Reveal everything with a finite depth (not Infinity) so the LOD pass
-        // still runs and stamps `data.depth` for depth-scaled layout/rendering.
+      ?
         maxDepth + 1
       : expandMode === 'click'
         ? CLICK_REVEAL_DEPTH
@@ -224,14 +189,12 @@ function GraphViewInner({
     return liftGroupValuePreviews(model.nodes, model.edges);
   }, [graphModel, revealDepth, expanded]);
 
-  // Switching modes clears manual expansions and refits to the new extent.
   const selectExpandMode = useCallback((mode: ExpandMode) => {
     setExpandMode(mode);
     setExpanded(new Set());
     refitAfterLayoutRef.current = true;
   }, []);
 
-  // Click a collapsed node to reveal its subgraph; click again to collapse.
   const toggleExpanded = useCallback((nodeId: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -271,9 +234,6 @@ function GraphViewInner({
         graphNodeValues: latestGraphNodeValues,
         customRenderers: latestCustomRenderers,
       } = runtimeInputsRef.current;
-      // Per-node execution state needs a call-to-CFG-node mapping the run
-      // store no longer carries. Until it is rebuilt from profiles-v1 call
-      // sites, no node claims to have run or not run.
       const runtimeByNode = new Map<string, GraphNodeRuntime>();
       const selectedId =
         selectedNodeIdRef.current == null
@@ -320,18 +280,6 @@ function GraphViewInner({
     [],
   );
 
-  /**
-   * What about the value previews can change a node's SIZE.
-   *
-   * `graphNodeValues` is rebuilt whenever `run` changes identity, and the run
-   * store returns a fresh object for every patch: one per payload, log line,
-   * and status change. Keying layout on the map itself therefore restarted
-   * ELK continuously for the whole of a run, which is what made the graph
-   * flicker and blank while it was executing. Previews only alter geometry
-   * when their number or rendered state changes, so that is what layout
-   * watches; the decoration effect below still repaints on every update, so
-   * values stay live without moving anything.
-   */
   const graphNodeValuesGeometryKey = useMemo(() => {
     const parts: string[] = [];
     for (const [nodeId, values] of graphNodeValues) {
@@ -346,8 +294,6 @@ function GraphViewInner({
 
   const layoutRunIdRef = useRef(0);
 
-  // Convert CFG -> ReactFlow and run layout when graph geometry changes.
-  // Runtime overlay can affect geometry when an error preview is visible.
   useEffect(() => {
     const layoutRunId = ++layoutRunIdRef.current;
     const nodesWithRuntime = decorateNodesWithRuntime(lodModel.nodes);
@@ -357,20 +303,10 @@ function GraphViewInner({
         if (layoutRunId !== layoutRunIdRef.current) return;
         setNodes(decorateNodesWithRuntime(laid));
         setEdges(laidEdges);
-        // Arm transitions for subsequent (expand/collapse) re-layouts.
         setLayoutReady(true);
         if (refitAfterLayoutRef.current) {
           refitAfterLayoutRef.current = false;
-          // Let ReactFlow commit the re-laid nodes and re-measure their rotated
-          // positions into the store before fitting — a couple of frames isn't
-          // enough (fitView then sees the pre-rotation bounds and the toggled
-          // graph looks uncentred). A short timeout matches the resize refit,
-          // which settles reliably.
           setTimeout(() => {
-            // Match the manual "fit view" control, which calls fitView() with no
-            // options (padding 0.1, instance zoom range). Passing our own tighter
-            // padding/maxZoom here left the toggled graph more zoomed out than
-            // that button; defaults make it fit just as snugly.
             fitView({ duration: 250 });
           }, 150);
         }
@@ -390,10 +326,6 @@ function GraphViewInner({
     decorateNodesWithRuntime,
   ]);
 
-  // Keep the selected node visible under LOD: if it's currently hidden, open
-  // its ancestor containers. Re-runs when the selection OR the graph/LOD model
-  // changes, so a graph update that would hide the selection re-reveals it
-  // (converges — once the ancestors are expanded the node stays visible).
   useEffect(() => {
     if (selectedNodeId == null) return;
     const id = String(selectedNodeId);
@@ -409,8 +341,6 @@ function GraphViewInner({
       ancestors.push(cur);
       cur = parentById.get(cur);
     }
-    // Only open ancestors that are actually closed at this zoom (depth past the
-    // reveal threshold) and not already manually expanded — leave open ones be.
     const toOpen = ancestors.filter(
       (a) => (depths.get(a) ?? 0) >= revealDepth && !expanded.has(a),
     );
@@ -422,7 +352,6 @@ function GraphViewInner({
     });
   }, [selectedNodeId, lodModel, graphModel, revealDepth, expanded]);
 
-  // Keep runtime node data fresh while a new ELK layout is pending.
   useEffect(() => {
     setNodes((nds) => decorateNodesWithRuntime(nds));
   }, [
@@ -435,17 +364,10 @@ function GraphViewInner({
     decorateNodesWithRuntime,
   ]);
 
-  // Auto-pan viewport to center the selected node — only when it's off-screen
   const { setCenter, getNode, getViewport, fitView } = useReactFlow();
   const containerWidth = useStore((s) => s.width);
   const containerHeight = useStore((s) => s.height);
 
-  // Refit when ReactFlow's measured container size changes — e.g. dragging the
-  // editor/graph splitter or resizing the window. ReactFlow keeps the viewport
-  // transform across resizes, so without this the graph holds its old pan/zoom
-  // and no longer fits the new size. Skip the first measurement (the `fitView`
-  // prop handles initial paint) and debounce so we fit once the drag settles,
-  // not on every intermediate width during the gesture.
   const didMeasureRef = useRef(false);
   useEffect(() => {
     if (!containerWidth || !containerHeight) return undefined;
@@ -454,16 +376,10 @@ function GraphViewInner({
       return undefined;
     }
     const t = setTimeout(() => {
-      // Defaults (padding 0.1, instance zoom range) match the manual "fit view"
-      // control so a resize fits as snugly as that button.
       fitView({ duration: 200 });
     }, 120);
     return () => clearTimeout(t);
   }, [containerWidth, containerHeight, fitView]);
-  // Auto-pan to the selected node — but the node may not be laid out yet (e.g.
-  // the LOD reveal effect above surfaces it only on a later layout). So record
-  // the request on selection change, then fulfill it once the node actually
-  // exists (the fulfill effect re-runs as `nodes` updates).
   const prevGraphRef = useRef(graph);
   const panRequestRef = useRef<string | null>(null);
   useEffect(() => {
@@ -471,7 +387,6 @@ function GraphViewInner({
       panRequestRef.current = null;
       return;
     }
-    // Skip auto-pan when the graph itself just changed (fitView handles that).
     if (prevGraphRef.current !== graph) {
       prevGraphRef.current = graph;
       panRequestRef.current = null;
@@ -484,9 +399,8 @@ function GraphViewInner({
     const id = panRequestRef.current;
     if (id == null) return;
     const target = getNode(id);
-    if (!target) return; // not laid out yet — a later layout re-runs this
+    if (!target) return;
 
-    // Absolute position by walking up the parentId chain.
     let absX = target.position.x;
     let absY = target.position.y;
     let current = target;
@@ -513,11 +427,10 @@ function GraphViewInner({
       screenY >= pad &&
       screenY <= containerHeight - pad;
     if (!isVisible) {
-      // Pan to the node; if over-zoomed, ease back to 1.0.
       const targetZoom = Math.min(zoom, 1.0);
       setCenter(centerX, centerY, { duration: 300, zoom: targetZoom });
     }
-    panRequestRef.current = null; // fulfilled
+    panRequestRef.current = null;
   }, [
     nodes,
     selectedNodeId,
@@ -530,9 +443,6 @@ function GraphViewInner({
 
   const handleNodeClick: NodeMouseHandler<WorkflowNode> = useCallback(
     (_event, node) => {
-      // Click-to-expand / collapse: a collapsed node reveals its subgraph; a
-      // node the user previously expanded collapses again. Both short-circuit
-      // the normal navigate/select.
       if (node.data?.collapsed || expanded.has(node.id)) {
         toggleExpanded(node.id);
         return;
@@ -556,13 +466,6 @@ function GraphViewInner({
         }
         style={{ height: '100%', position: 'relative', width: '100%' }}
       >
-        {/* Override @xyflow/react defaults:
-            - .react-flow__node-group has a built-in light gray fill + 1px
-              border (so nested groups stack into visible gray patches).
-            - .react-flow__node-group.selected adds a square box-shadow halo
-              on the (un-rounded) wrapper, which mismatches our rounded frame.
-            - .react-flow__node:focus adds a browser outline on click.
-          Strip all of those so our custom node styles render unobstructed. */}
         <style>{`
         .react-flow__node-group,
         .react-flow__node.parent {
@@ -727,7 +630,6 @@ function GraphViewInner({
         >
           {direction === 'horizontal' ? '\u2195' : '\u2194'}
         </button>
-        {/* Bottom-right layout controls: aspect-ratio wrap toggle + expand mode. */}
         <div
           style={{
             alignItems: 'center',
@@ -739,8 +641,6 @@ function GraphViewInner({
             zIndex: 10,
           }}
         >
-          {/* Wrap toggle: bounded aspect ratio (chain wraps into rows) vs.
-            unbounded — full horizontal / full vertical single line. */}
           <button
             aria-checked={wrap}
             aria-label="Wrap long chains into rows"
@@ -784,7 +684,6 @@ function GraphViewInner({
             </span>
             Wrap
           </button>
-          {/* Expand mode: how subgraphs are revealed (semantic zoom / click / all). */}
           <div
             aria-label="Subgraph expand mode"
             role="radiogroup"
@@ -851,8 +750,6 @@ function GraphViewInner({
 export function GraphView(props: GraphViewProps) {
   return (
     <ReactFlowProvider>
-      {/* Keyed per function so the remembered layout direction is re-read
-          when the displayed function changes. */}
       <GraphViewInner key={props.functionName ?? ''} {...props} />
     </ReactFlowProvider>
   );

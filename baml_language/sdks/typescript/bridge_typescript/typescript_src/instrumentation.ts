@@ -1,5 +1,3 @@
-// Host execution stays on the ordinary Node executor. The native guard closes
-// only after synchronous exit or native Promise settlement.
 import * as util from 'node:util';
 import { createHash } from 'node:crypto';
 import { BamlHandle, _defineHostMarker, _beginHostInvocation, _validateHostOptions, type HostCallSite } from './native.js';
@@ -18,7 +16,6 @@ const nativeThen = Promise.prototype.then;
 const nativeSpecies = Object.getOwnPropertyDescriptor(Promise, Symbol.species)?.get;
 
 function callerSite(): Site {
-    // Unlike Error.stack, this does not call a user Error.prepareStackTrace.
     const getSites = (util as unknown as { getCallSites?: () => Array<{
         scriptName: string; lineNumber: number; columnNumber: number;
     }> }).getCallSites;
@@ -32,13 +29,9 @@ function optionsHandle(options: unknown): BamlHandle | undefined {
     if (typeof options !== 'object' || util.types.isProxy(options) || !(options instanceof Options)) {
         throw new TraceUsageError('instrument accepts generated trace.Options or null');
     }
-    // The options are a reference to the runtime's instance.
     return (options as BamlReference)._toHandle();
 }
 
-/** Wrap a host function, capturing outputs and errors by default.
- * Inputs require explicit options; pass trace.empty_span() for no value capture.
- */
 export function instrument<F extends Body>(body: F): F;
 export function instrument<F extends Body>(options: unknown, body: F, display?: Display): F;
 export function instrument<F extends Body>(optionsOrBody: unknown, body?: F, display?: Display): F {
@@ -56,9 +49,6 @@ export function instrument<F extends Body>(optionsOrBody: unknown, body?: F, dis
     catch (error) { throw new TraceUsageError('invalid host trace options', { cause: error }); }
     const site = callerSite();
     const name = Object.getOwnPropertyDescriptor(target, 'name')?.value as string | undefined;
-    // Stable source content plus wrapper source coordinate; never object IDs,
-    // display labels, request metadata, or invocation IDs. Missing source on
-    // older Node releases is represented explicitly, with a content fallback.
     const source = Function.prototype.toString.call(target);
     const key = createHash('sha256').update(source).digest('hex');
     const definition = {
@@ -94,9 +84,6 @@ export function instrument<F extends Body>(optionsOrBody: unknown, body?: F, dis
             try { result = Reflect.apply(target, this, args); }
             catch (error) { finish(failureOutcome(error), error); throw error; }
             if (util.types.isPromise(result)) {
-                // Promise subclasses and altered species may execute application
-                // getters when observed. Preserve their behavior and report a
-                // recording failure rather than substituting a result.
                 if (Object.getPrototypeOf(result) !== Promise.prototype
                     || Object.getOwnPropertyDescriptor(result, 'constructor')
                     || Object.getOwnPropertyDescriptor(Promise.prototype, 'constructor')?.value !== Promise
@@ -105,9 +92,6 @@ export function instrument<F extends Body>(optionsOrBody: unknown, body?: F, dis
                     diagnostic('host trace cannot observe a customized Promise');
                 } else {
                     try {
-                        // Return the observed Promise so an unhandled rejection
-                        // remains unhandled. Returning the original while adding
-                        // a rejection observer would silently consume it.
                         return nativeThen.call(result,
                             (value: unknown) => { finish('ok', value); return value; },
                             (error: unknown) => { finish(failureOutcome(error), error); throw error; },

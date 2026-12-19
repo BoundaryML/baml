@@ -1,10 +1,3 @@
-//! The runtime's side of HTTP request tracing.
-//!
-//! Each request is opened by the VM. Native readers publish owned metadata to
-//! an engine-owned, heap-free recording producer, including when BAML is idle.
-//! Platforms without that producer queue events for the next VM-safe drain.
-//! Raw values stay private to the engine and are sanitized before capture.
-
 use std::{
     collections::HashMap,
     sync::{
@@ -15,7 +8,6 @@ use std::{
 
 use bytes::Bytes;
 
-/// A request as the program sent it. Raw: the VM sanitizes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetworkRequest {
     pub method: String,
@@ -24,44 +16,32 @@ pub struct NetworkRequest {
     pub body: Bytes,
 }
 
-/// What happened to a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NetworkEventKind {
-    /// The response's status and headers arrived. Raw: the VM sanitizes them.
     Connection {
         status: u16,
         headers: Vec<(String, String)>,
     },
-    /// A whole body that is not a stream, read once.
     Body(Bytes),
-    /// One server-sent event, when the stream parsed it.
     SseEvent {
         event: Option<String>,
         data: String,
         id: Option<String>,
     },
-    /// The server-sent event stream finished on the wire.
     StreamEnd,
-    /// The program finished reading the response. Written by the engine.
     Await,
-    /// The program closed a stream before its end. Written by the engine.
     Close,
-    /// The response was collected, or the engine shut down, before a full read.
     Drop,
-    /// Internal terminal notification; never encoded as a network event.
     Complete { error: Option<NetworkError> },
-    /// Internal application-read cancellation, without a lifecycle drop event.
     Cancelled,
 }
 
-/// Owned transport failure, safe to record without a VM heap.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkError {
     pub message: String,
     pub timeout: bool,
 }
 
-/// One queued event: its span, and when it happened on the issuing run's clock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkEvent {
     pub span: u64,
@@ -69,14 +49,12 @@ pub struct NetworkEvent {
     pub kind: NetworkEventKind,
 }
 
-/// Serialized native recording (or a VM-safe fallback queue), one per engine.
 #[derive(Debug, Default)]
 pub struct NetworkQueue(Mutex<Queue>);
 
 #[derive(Default)]
 struct Queue {
     events: Vec<Queued>,
-    // Weak ownership: tracing must not keep a response or its reader alive.
     active: HashMap<u64, Weak<Lifecycle>>,
     recorder: Option<Arc<dyn Fn(NetworkEvent) + Send + Sync>>,
     sealed: bool,
@@ -102,8 +80,6 @@ impl std::fmt::Debug for Lifecycle {
     }
 }
 
-/// A queued event, with its span's lifecycle when it was pushed through a
-/// [`NetworkContext`].
 #[derive(Debug)]
 struct Queued {
     event: NetworkEvent,
@@ -132,8 +108,6 @@ impl Queue {
 }
 
 impl NetworkQueue {
-    /// Native recording accepts only owned metadata, under the queue lock so
-    /// connection/data/drop/completion ordering survives concurrent producers.
     pub fn set_recorder(&self, record: Arc<dyn Fn(NetworkEvent) + Send + Sync>) {
         let mut queue = self.queue();
         for queued in std::mem::take(&mut queue.events) {
@@ -142,7 +116,6 @@ impl NetworkQueue {
         queue.recorder = Some(record);
     }
 
-    /// Called only after all native readers have joined and spans are terminal.
     pub fn seal(&self) {
         let record = {
             let mut queue = self.queue();
@@ -156,9 +129,6 @@ impl NetworkQueue {
         self.queue().emit(Queued { event, open: None });
     }
 
-    /// Everything queued so far, in the order it was pushed, except the
-    /// events of an explicitly closed span: nothing follows a completion.
-    /// Abandonment retains preceding events, including the response status.
     pub fn drain(&self) -> Vec<NetworkEvent> {
         let mut queue = self.queue();
         queue.active.retain(|_, weak| {
@@ -177,8 +147,6 @@ impl NetworkQueue {
             .collect()
     }
 
-    /// Abandon responses still retained by host handles or globals at shutdown.
-    /// Uses each request's issuing clock, just like its IO events.
     pub fn abandon_open(&self) {
         let mut queue = self.queue();
         let active = std::mem::take(&mut queue.active);
@@ -207,28 +175,18 @@ impl NetworkQueue {
     }
 
     fn queue(&self) -> std::sync::MutexGuard<'_, Queue> {
-        // A push never panics while holding the lock, so a poisoned queue
-        // still holds whole events.
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
-/// How the IO side reports on one traced request. The engine puts it on the
-/// per-call `SysOpContext` of an HTTP op; the IO side keeps it with the
-/// resource it returns, which reports it through its `network()`.
 #[derive(Clone)]
 pub struct NetworkContext {
-    /// The raw `TelemetryId` of the request's span.
     pub span: u64,
-    /// Reads the issuing run's clock. Any OS thread of the run may call it.
     pub now: Arc<dyn Fn() -> u64 + Send + Sync>,
     pub sink: Arc<NetworkQueue>,
-    /// Shared terminal state: closed by a read/error, or abandoned by its owner.
     open: Arc<Lifecycle>,
-    /// Shared by every clone: the URL the response came from, once it came
-    /// (after any redirects). An error reading it may quote it.
     response_url: Arc<OnceLock<String>>,
 }
 
@@ -254,19 +212,14 @@ impl NetworkContext {
         }
     }
 
-    /// Record the URL the response came from. Once: a request has one
-    /// response.
     pub fn set_response_url(&self, url: String) {
         let _ = self.response_url.set(url);
     }
 
-    /// The URL the response came from, once it came.
     pub fn response_url(&self) -> Option<&str> {
         self.response_url.get().map(String::as_str)
     }
 
-    /// Queue `kind` for this request, stamped now. Nothing once the span
-    /// ended: a stream closed early can still be read on the wire.
     pub fn push(&self, kind: NetworkEventKind) {
         let mut queue = self.sink.queue();
         if !self.is_open() {
@@ -282,8 +235,6 @@ impl NetworkContext {
         });
     }
 
-    /// Delegate ownership loss to a native reader, which may drain the rest of
-    /// its small window before choosing EOF, transport error, or abandonment.
     pub fn on_owner_lost(&self, notify: Arc<dyn Fn() + Send + Sync>) {
         *self
             .open
@@ -296,10 +247,7 @@ impl NetworkContext {
         NetworkQueue::abandon(&mut self.sink.queue(), self.span, &self.open);
     }
 
-    /// Atomically preserve the observed outcome and time before GC/shutdown.
     pub fn complete(&self, body: Option<Bytes>, error: Option<NetworkError>) {
-        // Claim the observed outcome before waiting for the recording lock;
-        // GC and shutdown cannot replace a known EOF/error with abandonment.
         let at_ticks = (self.now)();
         if self
             .open
@@ -330,8 +278,6 @@ impl NetworkContext {
         });
     }
 
-    /// Stop an explicitly cancelled body read without conflating it with
-    /// ownership abandonment. A known EOF/error wins and keeps its timestamp.
     pub fn cancel_read(&self) {
         let at_ticks = (self.now)();
         if self
@@ -351,8 +297,6 @@ impl NetworkContext {
         }
     }
 
-    /// An application read remains observable even when eager EOF already
-    /// completed the transfer. It never changes the terminal outcome/time.
     pub fn application_await(&self) {
         let mut queue = self.sink.queue();
         if self.open.state.load(Ordering::Acquire) == COMPLETED
@@ -373,8 +317,6 @@ impl NetworkContext {
         self.open.state.load(Ordering::Acquire) == OPEN
     }
 
-    /// End the span, for every clone: later events, and events queued but
-    /// not drained yet, are dropped. True the first time.
     pub fn close(&self) -> bool {
         self.open
             .state
@@ -391,15 +333,6 @@ impl std::fmt::Debug for NetworkContext {
     }
 }
 
-/// The ownership of a traced request's response, held by the runtime state
-/// the response lives in (a client body, an event stream) and by nothing
-/// else: the engine finds the span through that state's `network()`, and
-/// closes it once.
-///
-/// When the last carrier drops (the response was collected unread), it hands
-/// the span to the reader that owns the transfer, or queues a terminal `drop`.
-/// Context clones held by IO tasks do not own the response and cannot delay
-/// this.
 pub struct NetworkCarrier {
     network: NetworkContext,
 }
@@ -422,7 +355,6 @@ impl Drop for NetworkCarrier {
 }
 
 impl NetworkCarrier {
-    /// The carrier of the response `network` reports on.
     pub fn new(network: NetworkContext) -> Self {
         Self { network }
     }
@@ -431,8 +363,6 @@ impl NetworkCarrier {
         &self.network
     }
 
-    /// The span to close: once, then `None`. Closing it ends the request's
-    /// [`NetworkContext`] too.
     pub fn take_span(&self) -> Option<u64> {
         self.network.close().then_some(self.network.span)
     }
@@ -588,16 +518,13 @@ mod tests {
             status: 200,
             headers: Vec::new(),
         });
-        // Queued before the span ended, drained after: dropped.
         reader.push(NetworkEventKind::StreamEnd);
         other.push(NetworkEventKind::StreamEnd);
         let traced = NetworkCarrier::new(network);
         assert_eq!(traced.take_span(), Some(7));
         assert!(!reader.is_open());
         assert!(!reader.close());
-        // Pushed after: dropped.
         reader.push(NetworkEventKind::Body(Bytes::from_static(b"late")));
-        // The other span is untouched; so is an event queued without a context.
         sink.push(NetworkEvent {
             span: 9,
             at_ticks: 1,

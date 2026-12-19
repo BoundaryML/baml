@@ -1,4 +1,3 @@
-//! Explicit operation ownership. Inheritance never keeps the owner alive.
 use std::sync::{Arc, Mutex};
 
 use bex_vm_types::{BexRustData, Meter, Value, trace::SpanId};
@@ -25,11 +24,7 @@ pub(crate) struct OperationOptions {
     pub inputs: bool,
     pub output: bool,
     pub error: bool,
-    /// The configuration asked for no error capture (`error = false`): a span
-    /// does not record the error it ends with by default.
     pub error_declined: bool,
-    /// The engine keeps HTTP bodies out of its recordings: no error value is
-    /// recorded, requested or not (`TelemetryState::records_errors`).
     pub errors_withheld: bool,
     pub policy: super::TelemetryPolicy,
     pub(super) live_policy: Option<super::policy::OwnedPolicy>,
@@ -55,7 +50,6 @@ pub(crate) struct ManualSpan {
     pub(crate) scope: RecordingId,
     pub(crate) context: btel_types::context::Context,
     pub(crate) id: Option<SpanId>,
-    // Separate from the recording owner so activation never retains ownership.
     template: Option<ManualContext>,
     #[allow(
         clippy::option_option,
@@ -64,14 +58,11 @@ pub(crate) struct ManualSpan {
     inner: Mutex<Option<Option<Recording>>>,
 }
 
-/// Model usage charged to an owned span by the threads that ran under it,
-/// written just before its completion.
 type OwnedUsage = Arc<Mutex<Vec<btel_records::ModelUsage>>>;
 
 #[derive(Clone)]
 struct ManualContext {
     await_time: Arc<Mutex<AwaitDuration>>,
-    // Present for a span; a Timing operation's usage belongs to its parent.
     usage: Option<OwnedUsage>,
     clock: Arc<btel_clock::ClockEpoch>,
     id: TelemetryId,
@@ -80,11 +71,8 @@ struct ManualContext {
     runtime: Arc<btel_processor::TelemetryRuntime>,
 }
 
-/// Only ancestry and context change inside `run()`; execution and its clock stay put.
 pub(crate) struct ManualScope {
     await_time: Arc<Mutex<AwaitDuration>>,
-    // The span this scope ran under and its usage, which leaves the thread
-    // when the scope does.
     usage: Option<(TelemetryId, OwnedUsage)>,
     clock: Arc<btel_clock::ClockEpoch>,
     parent_id: TelemetryId,
@@ -132,7 +120,6 @@ struct Recording {
     options: OperationOptions,
     thread: btel_types::TelemetryId,
     context: ContextReference,
-    /// The snapshot `context` names, when the completion must deliver it.
     context_payload: Option<btel_snapshot::Snapshot>,
     clock: Arc<btel_clock::ClockEpoch>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -141,8 +128,6 @@ struct Recording {
 }
 
 impl ManualSpan {
-    /// # Safety
-    /// Values and definition metadata are rooted under the calling heap permit.
     #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn start_with_options(
         state: Option<&mut TelemetryState>,
@@ -199,8 +184,6 @@ impl ManualSpan {
                         },
                     )));
                 }
-                // The operation's own context, not the caller's: the
-                // announcement may not have delivered it (Timing writes none).
                 #[cfg(all(not(test), not(target_arch = "wasm32")))]
                 let (recorded_context, context_payload) = state.context_reference();
                 #[cfg(any(test, target_arch = "wasm32"))]
@@ -311,8 +294,6 @@ impl ManualSpan {
         Some(saved)
     }
 
-    /// # Safety
-    /// Caller holds the heap permit. Only the winning completion traverses value.
     #[cfg_attr(
         target_arch = "wasm32",
         expect(unused_variables, reason = "wasm publishes no completions")
@@ -335,14 +316,11 @@ impl ManualSpan {
                     Some(InvocationOutcome::Ok) => {
                         recording.options.output || policy.capture_output
                     }
-                    // A cancelled span records only its outcome.
                     Some(InvocationOutcome::Cancelled) | None => false,
                     Some(_) => {
                         !recording.options.errors_withheld
                             && (recording.options.error
                                 || policy.capture_error
-                                // A span records the error it ends with by
-                                // default; a timing operation has no value slot.
                                 || (recording.options.mode == InvocationMode::Span
                                     && !recording.options.error_declined
                                     && btel_settings::policy::SPAN_CAPTURE_ERROR))
@@ -350,7 +328,6 @@ impl ManualSpan {
                 }) {
                     recording.completion.captured_value =
                         recording.runtime.acquire_snapshot().map(|builder| {
-                            // SAFETY: the native entry holds the heap permit and roots value.
                             unsafe {
                                 snapshot::Scratch::default()
                                     .capture(builder, snapshot::Input::Value(value))
@@ -472,7 +449,6 @@ impl Recording {
         } else {
             SpanRecord::ManualSpanCompletion(Box::new(completion))
         };
-        // The usage rides the completion written next.
         let entries = self.usage.as_ref().map_or_else(Vec::new, |usage| {
             std::mem::take(
                 &mut *usage
@@ -493,7 +469,6 @@ impl Recording {
             }
         }
         if deferred {
-            // A deferred record cannot carry the snapshot it would name.
             let context = if self.context_payload.is_some() {
                 ContextReference::Unavailable
             } else {

@@ -1,10 +1,3 @@
-//! Trace-owned immutable value snapshots.
-//!
-//! `TraceHeap` is intentionally separate from the moving BEX heap. Capture
-//! hooks copy BAML-visible values into this graph under a heap permit; later
-//! consumers read and release snapshots without retaining `HeapPtr`s or live
-//! host-owned values.
-
 use std::{
     collections::HashMap,
     sync::{
@@ -19,7 +12,6 @@ use bex_vm_types::{
     Field, HeapPtr, InstanceRef, MediaContent, MediaValue, Object, Value, ValueKind,
 };
 
-/// A structured-log snapshot could not allocate its owned value graph.
 #[derive(Debug)]
 enum CopyError {
     CopyFailed,
@@ -90,7 +82,6 @@ pub enum TraceMediaContent {
     Url(String),
     Base64 {
         base64: String,
-        /// The base name of the file the content was read from.
         name: Option<String>,
     },
 }
@@ -150,7 +141,6 @@ impl TraceHeap {
         Self::default()
     }
 
-    /// Snapshot allocation failure follows the logging path's existing panic policy.
     fn unbounded<T>(result: Result<T, CopyError>) -> T {
         match result {
             Ok(value) => value,
@@ -259,9 +249,6 @@ impl TraceSnapshotBuilder {
         Ok(values)
     }
 
-    /// An instance's type arguments as a snapshot shows them: a compiled
-    /// declaration by name, a runtime declaration by its label; one with no
-    /// annotation form is left out.
     fn trace_type_args(
         class_type_args: &[bex_vm_types::RealizedTy],
     ) -> Result<Vec<baml_type::RuntimeTy>, CopyError> {
@@ -371,7 +358,6 @@ impl TraceSnapshotBuilder {
             Object::Map(map) => {
                 let map = map.data.lock();
                 let string_key = |key: &Value| {
-                    // SAFETY: the copy holds a heap permit for the entire traversal.
                     match key.as_object_ptr().map(|ptr| unsafe { ptr.get() }) {
                         Some(Object::String(key)) => Some(key),
                         _ => None,
@@ -395,7 +381,6 @@ impl TraceSnapshotBuilder {
             }
             Object::Instance => 'instance: {
                 let instance = unsafe { InstanceRef::of(ptr) }.expect("an instance pointer");
-                // Media is traced as the value it is, not as its fields.
                 if let Some(media) = bex_vm::package_baml::media::read_media(instance) {
                     break 'instance self.copy_media(&media);
                 }
@@ -418,9 +403,6 @@ impl TraceSnapshotBuilder {
                     fields,
                 })
             }
-            // A rendered prompt and a host's value are omitted. Any other instance is its declaration
-            // and type arguments, with no fields: the payload records nothing
-            // a reader could use.
             Object::RustInstance(instance) => match &instance.payload {
                 bex_vm_types::RustPayload::Prompt(_) => {
                     self.omitted(TraceOmissionReason::UnsupportedValue, "prompt AST")
@@ -532,8 +514,6 @@ impl TraceSnapshotBuilder {
             ),
         };
         if tracks_recursion {
-            // The pop is the cycle-tracker's unwind and must run in every
-            // build; only the equality check is debug-only.
             let popped = self.in_progress.pop();
             debug_assert_eq!(popped, Some(ptr));
         }
@@ -759,7 +739,6 @@ mod tests {
             )
             .unwrap(),
         );
-        // SAFETY: this test is the child's only reader or writer.
         let Object::Array(array) = (unsafe { child.get() }) else {
             unreachable!()
         };
@@ -836,8 +815,6 @@ mod tests {
             .await
             .acquire()
             .await;
-        // A host's own value: the trace reads only the payload, so the class
-        // is bare.
         let class = permit
             .tlab_mut()
             .alloc(Object::Class(Box::new(bex_vm_types::Class {
@@ -912,7 +889,6 @@ mod tests {
             "aW1hZ2UtYnl0ZXM=".into(),
             Some("image/png"),
         );
-        // A media value is an instance of a class whose fields hold it.
         let field = |name: &str| bex_vm_types::ClassField {
             name: name.into(),
             field_type: baml_type::RuntimeTy::Null,
@@ -1020,10 +996,6 @@ mod tests {
         assert_eq!(cycle.reason, TraceOmissionReason::CyclicReference);
     }
 
-    /// A container reached twice through *sibling* edges is shared, not
-    /// cyclic. The cycle tracker must unwind after each visit in every build
-    /// mode: if the unwind were debug-only, the second visit would be
-    /// reported as `CyclicReference`, corrupting structured log values.
     #[tokio::test]
     async fn trace_heap_shared_sibling_containers_are_not_cyclic() {
         let heap = BexHeap::new(Vec::new());

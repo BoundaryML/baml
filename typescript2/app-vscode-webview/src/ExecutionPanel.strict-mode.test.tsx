@@ -471,13 +471,10 @@ describe('ExecutionPanel args form', () => {
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Greet' }));
 
-    // The form renders one widget per param: a string input and enum chips.
     const nameInput = await screen.findByPlaceholderText('text');
     fireEvent.change(nameInput, { target: { value: 'Ada' } });
     fireEvent.click(await screen.findByRole('button', { name: 'Green' }));
 
-    // Raw view shows the same argsJson the form writes — the enum variant as
-    // its name — proving the form and raw input share one state.
     fireEvent.click(await screen.findByRole('button', { name: 'raw' }));
     const rawInput = await screen.findByPlaceholderText('{"key": "value"}');
     const parsed = JSON.parse((rawInput as HTMLInputElement).value);
@@ -495,8 +492,6 @@ describe('ExecutionPanel args form', () => {
       ).toBe(true);
     });
 
-    // Cmd/Ctrl+Enter from an args editor field runs with the current args.
-    // (The form was toggled to raw above, so target the raw input.)
     const runCount = port.sent.filter((msg) => msg.type === 'startRun').length;
     fireEvent.keyDown(rawInput, { key: 'Enter', metaKey: true });
     await waitFor(() => {
@@ -554,7 +549,6 @@ describe('ExecutionPanel args form', () => {
       await screen.findByRole('button', { name: 'Functions (2)' }),
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Greet' }));
-    // Wait for the seed effect, then bounce to Zero and back.
     const seeded = {
       color: 'Red',
     };
@@ -627,7 +621,6 @@ describe('ExecutionPanel args form', () => {
       target: { value: 'Ada' },
     });
 
-    // Hot-reload the same function name with a new required class field.
     act(() => {
       port.emit({
         notification: {
@@ -747,8 +740,6 @@ describe('ExecutionPanel args form', () => {
       await screen.findByRole('button', { name: 'EchoEnvelope' }),
     );
 
-    // The switch is untouched and visually false; raw state must already
-    // contain that same false value rather than an empty nested class.
     expect(await screen.findByRole('switch')).not.toBeChecked();
     fireEvent.click(await screen.findByRole('button', { name: 'raw' }));
     const rawInput = await screen.findByPlaceholderText('{"key": "value"}');
@@ -809,9 +800,6 @@ describe('ExecutionPanel args form', () => {
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Mix' }));
 
-    // Seeded to the first variant's default (int 0), which also inhabits
-    // float. Picking float must stick — first-match detection alone would
-    // snap the selection back to int and integer-gate the input.
     const floatChip = await screen.findByRole('button', { name: 'float' });
     fireEvent.click(floatChip);
     expect(floatChip.className).toContain('bg-vsc-accent');
@@ -884,12 +872,8 @@ describe('ExecutionPanel args form', () => {
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Walk' }));
 
-    // Root Tree section is open; one typed int widget for `value`.
     expect(await screen.findAllByPlaceholderText('0')).toHaveLength(1);
 
-    // Adding a child materializes a nested Tree section. It starts collapsed
-    // (depth ≥ 2) with its content unmounted — expanding it resolves the ref
-    // lazily and renders typed widgets: no raw-JSON cut-point at any depth.
     fireEvent.click(await screen.findByRole('button', { name: 'add item' }));
     const treeSections = await screen.findAllByRole('button', {
       name: 'Tree',
@@ -915,10 +899,6 @@ describe('ExecutionPanel args form', () => {
   });
 
   it('renders a self-referential alias as raw JSON instead of recursing', async () => {
-    // `type A = A | int` compiles clean and produces a table entry whose
-    // schema contains a ref back to itself with no value boundary in
-    // between. The render path must cut the cycle (raw-JSON fallback for the
-    // re-entrant ref), not stack-overflow.
     const port = new FakeRuntimePort();
 
     render(<ExecutionPanel port={port} />);
@@ -969,8 +949,6 @@ describe('ExecutionPanel args form', () => {
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Loop' }));
 
-    // Union chips render; the self-referential variant is reachable but its
-    // widget degrades to the raw-JSON textarea.
     fireEvent.click(await screen.findByRole('button', { name: 'A' }));
     expect(await screen.findByPlaceholderText('JSON (A)')).toBeInTheDocument();
   });
@@ -1023,9 +1001,6 @@ describe('ExecutionPanel args form', () => {
     );
     fireEvent.click(await screen.findByRole('button', { name: 'IsRed' }));
 
-    // The variant's name is what the engine deserializes against the enum
-    // parameter, so hydration keeps the host seed as it is even though it is
-    // non-empty (so the seeding effect correctly stays away).
     fireEvent.click(await screen.findByRole('button', { name: 'raw' }));
     const rawInput = await screen.findByPlaceholderText('{"key": "value"}');
     await waitFor(() => {

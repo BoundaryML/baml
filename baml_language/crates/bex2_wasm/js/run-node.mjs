@@ -1,10 +1,3 @@
-// Node 22+ host filesystem provider and CLI runner shared by `baml run --wasm`,
-// `baml test --wasm`, and packed `.mjs` executables.
-//
-// Wires `baml_host.fs_op` / `fs_close_handle` directly to `node:fs/promises`
-// (real OS files, permissions, symlinks, streaming handles, atomic renames —
-// zero in-wasm VFS and zero `BAML_WASM_MOUNT` / `syncBack`).
-
 import * as fs from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import * as os from "node:os";
@@ -34,7 +27,6 @@ function mapErrno(err) {
   }
 }
 
-/** Creates a Node `fs` provider implementing all 21 `fs_proto` opcodes over `node:fs/promises`. */
 export function createNodeFs() {
   const handles = new Map();
   const appendQueues = new Map();
@@ -390,10 +382,6 @@ export function createNodeFs() {
   };
 }
 
-/**
- * Runs a BAML wasm binary from Node as a CLI command (used by `baml run --wasm`,
- * `baml test --wasm`, and packed `.mjs` entrypoints).
- */
 export async function runNodeCli(
   wasmBytes,
   {

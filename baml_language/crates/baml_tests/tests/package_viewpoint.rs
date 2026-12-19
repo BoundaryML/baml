@@ -1,7 +1,3 @@
-//! Names live on edges: the executable records each package's edge table,
-//! and every host-supplied name resolves from the root's viewpoint — the
-//! root by its own name, a dependency by the name the root reaches it under.
-
 use std::sync::Arc;
 
 use baml_base::{Dependency, LangPackage, Name};
@@ -37,8 +33,6 @@ async fn call(engine: &Arc<BexEngine>, name: &str) -> Result<BexExternalValue, E
         .await
 }
 
-/// A root that declares nothing yet is still the program's root: it links,
-/// carries the prelude on its edges, and the engine boots from its viewpoint.
 #[tokio::test]
 async fn a_root_without_files_is_still_the_program_root() {
     let mut db = ProjectDatabase::new();
@@ -58,9 +52,6 @@ async fn a_root_without_files_is_still_the_program_root() {
         "the root reaches the prelude: {:?}",
         root_package.edges
     );
-    // Booting resolves the builtin error classes through the root's prelude
-    // edges, and the testing package's registry is callable from a root that
-    // declares nothing.
     let engine = engine(program);
     let registry = engine
         .call_function_bound_args(
@@ -74,11 +65,6 @@ async fn a_root_without_files_is_still_the_program_root() {
     assert!(matches!(registry, BexExternalValue::Handle(_)));
 }
 
-/// A function's display signature — what `baml run --list` and a host's
-/// function listing show — is spelled from its OWN package's root namespace:
-/// a type of that namespace bare, one of another namespace `root.`-qualified,
-/// never from the declaring file's namespace (which would leave a bare name
-/// a reader at the root cannot resolve).
 #[test]
 fn function_metadata_is_spelled_from_the_package_root() {
     let mut db = ProjectDatabase::new();
@@ -112,11 +98,6 @@ fn function_metadata_is_spelled_from_the_package_root() {
     assert_eq!(make.display_return_type, "root.util.Bar");
 }
 
-/// The root reaches package `lib` under the edge name `gadgets`, and `lib`
-/// reaches `core`. A host names `lib` as the root does — `gadgets` — never by
-/// `lib`'s own spelling, and `core`, which the root reaches only through
-/// `lib`, has no host name at all while still being linked and callable
-/// from `lib`.
 #[tokio::test]
 async fn a_host_names_a_dependency_as_the_root_reaches_it() {
     let mut db = ProjectDatabase::new();
@@ -206,13 +187,6 @@ async fn a_host_names_a_dependency_as_the_root_reaches_it() {
     ));
 }
 
-/// A `cleanup` finalizer is reached through the instance's own class, so it
-/// runs whatever the host can or cannot name: `lib`'s class (the root reaches
-/// the package as `gadgets`, never as `lib`) and `core`'s (which the root
-/// reaches only through `lib`, so no host name spells it at all) are both
-/// finalized when their instances are collected.
-///
-/// Rust-side because only the harness can build a world of several packages.
 #[tokio::test]
 async fn a_finalizer_runs_for_a_class_no_host_name_reaches() {
     let mut db = ProjectDatabase::new();
@@ -302,8 +276,6 @@ function read_log(log: string[]) -> string[] { log }
         }
     };
 
-    // The log is rooted by the test's handle; the two instances `touch`
-    // allocates alias it and are garbage once the call returns.
     let log = call("make_log", Vec::new(), false).await;
     call("touch", vec![log.clone()], false).await;
     engine.collect_garbage().await;

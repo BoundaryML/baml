@@ -1,5 +1,3 @@
-//! Recorded function metadata: names and argument-slot layouts published by the
-//! real VM → processor → publisher → file path, aligned with captured inputs.
 #![cfg(not(target_arch = "wasm32"))]
 use std::{collections::HashMap, sync::Arc};
 
@@ -34,7 +32,6 @@ function main() -> int {
 }
 "#;
 
-/// `FunctionArgs` root parameter count of a captured blob.
 fn captured_slots(root: &std::path::Path, id: proto::CasId) -> u64 {
     let mut bytes = [0; 16];
     bytes[..8].copy_from_slice(&id.low.to_le_bytes());
@@ -66,7 +63,6 @@ async fn recorded_argument_layouts_align_with_captured_input_slots() {
                 Some("greet" | "Extract" | "Nothing")
             )
         {
-            // Exercise real input capture without network/LLM calls.
             f.body_meta = Some(bex_vm_types::FunctionMeta::Llm);
         }
     }
@@ -171,7 +167,6 @@ async fn recorded_argument_layouts_align_with_captured_input_slots() {
     assert_eq!(greet[0], (Some("self".into()), true), "receiver slot first");
     assert_eq!(greet[1], (Some("customer".into()), false));
 
-    // Every captured input's slot count equals its recorded layout length.
     assert_eq!(inputs.len(), 3);
     for (path, id) in inputs {
         let function = &functions[&paths[&path]];

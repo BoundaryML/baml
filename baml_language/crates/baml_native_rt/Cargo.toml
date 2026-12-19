@@ -15,10 +15,7 @@ doctest = false
 
 [features]
 default = [  ]
-# Opt-in TokioBridge capability for user BAML `rust function`s calling Tokio-coupled crates.
-# Never enabled by default and never enabled by first-party `std_*` crates.
 tokio = [ "dep:bex2_tokio_compat" ]
-# `Serialize` and `Deserialize` for `Json` and `BigInt`.
 serde = [ "dep:serde" ]
 
 [dependencies]

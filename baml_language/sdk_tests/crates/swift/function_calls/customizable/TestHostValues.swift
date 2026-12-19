@@ -1,6 +1,3 @@
-// Host values: a key of this process's own registry crosses into BAML, which
-// holds it by reference and sends it back. Swift has no public host-value
-// type, so these tests register one directly.
 import XCTest
 import Baml
 @testable import BamlBridge
@@ -11,14 +8,10 @@ private struct Held: Error {
 
 private var registry: HostCallableRegistry { .shared }
 
-/// A host value registered for these tests, holding the one reference its
-/// registration takes; the test gives it back.
 private func registerHostValue(_ name: String) -> BamlHandle {
     BamlHandle(key: registry.register(.opaqueError(Held(name: name))), handleType: .hostValueOpaque)
 }
 
-/// Collects until the engine has given back every reference to `key` but
-/// `held`; false if it still holds one after a few seconds.
 private func releasedByTheEngine(_ key: UInt64, held: UInt64) throws -> Bool {
     let deadline = Date().addingTimeInterval(5)
     repeat {
@@ -44,7 +37,6 @@ final class TestHostValues: XCTestCase {
             registry.release(other.key, count: 1)
         }
         XCTAssertTrue(try Baml.host_value_tests.same_host_value_sync(a: sent, b: sent))
-        // Negative control: two host values are two values.
         XCTAssertFalse(try Baml.host_value_tests.same_host_value_sync(a: sent, b: other))
     }
 
@@ -57,10 +49,6 @@ final class TestHostValues: XCTestCase {
         XCTAssertEqual(back[0], sent)
     }
 
-    // A host value BAML sends back decodes even when a collection ran between
-    // the result and the decode: the result's pin holds the engine's
-    // references. The pin goes back with the result, so once BAML lets the
-    // value go, only the test's own reference is left.
     func test_host_value_back_decodes_after_baml_collects_garbage() throws {
         let sent = registerHostValue("pinned")
         let key = sent.key
@@ -68,18 +56,14 @@ final class TestHostValues: XCTestCase {
             let back = try Baml.host_value_tests.echo_host_value_sync(value: sent)
             try Baml.baml.sys.collect_garbage_sync()
             XCTAssertEqual(back, sent)
-            // Sent again under the key it came back with.
             XCTAssertTrue(try Baml.host_value_tests.same_host_value_sync(a: back, b: sent))
         }
         XCTAssertTrue(try releasedByTheEngine(key, held: 1))
         registry.release(key, count: 1)
         XCTAssertNil(registry.lookup(key))
-        // A key this process no longer resolves is never sent.
         XCTAssertThrowsError(try Baml.host_value_tests.echo_host_value_sync(value: sent))
     }
 
-    // A call that never starts gives back exactly the references its
-    // arguments took: the value held elsewhere keeps the rest.
     func test_host_values_of_a_rolled_back_call_give_back_only_its_references() throws {
         let held = registerHostValue("held")
         let gone = registerHostValue("gone")
@@ -90,10 +74,6 @@ final class TestHostValues: XCTestCase {
         XCTAssertNil(registry.lookup(held.key))
     }
 
-    // A Swift error a callback raised crosses as a host key inside the
-    // `baml.errors.HostCallable` BAML builds around it, and comes back as the
-    // original error. Once BAML lets the error go, its key is given back:
-    // the error envelope's pin went back with it.
     func test_host_values_raised_by_a_callback_are_given_back() throws {
         let before = registry.registeredKeys
         for attempt in 0..<16 {

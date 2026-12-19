@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Builds the prebuilt wasm32-unknown-unknown static archives used by Option A
-# linking (`baml pack/run/test --wasm`):
-#   - `libbex2_wasm_runtime.a` (from `bex2_wasm`)
-#   - `libstd_*.a` (all 22 stdlib crates)
-#
-# Usage:
-#   ./scripts/build-wasm-libs.sh [--profile <dev|wasm-runtime>] [--out-dir <dir>]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -71,9 +64,6 @@ if [[ "${PROFILE}" == "dev" ]]; then
   cargo build --target wasm32-unknown-unknown "${PKGS[@]}"
   ART_DIR="${TARGET_DIR}/wasm32-unknown-unknown/debug"
 else
-  # Embed LLVM bitcode so `baml-lld -flavor wasm` performs whole-program
-  # cross-archive LTO across `libbex2_wasm_runtime.a` and any linked `libstd_*.a`
-  # at pack time without duplicate `std` symbols.
   RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C linker-plugin-lto" \
     cargo build --target wasm32-unknown-unknown --profile "${PROFILE}" "${PKGS[@]}"
   ART_DIR="${TARGET_DIR}/wasm32-unknown-unknown/${PROFILE}"

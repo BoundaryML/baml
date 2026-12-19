@@ -1,7 +1,3 @@
-// The worst function's score in each of the ten runs, per metric and task, in
-// the order of CONDITIONS in skill-results-chart.tsx. Produced by running the
-// metrics over each run in the eval. One Conduit run with no skill reached the
-// 64-bit limit of the counter, so its NPath is a lower bound.
 export const SKILL_RESULTS = {
   cognitive: {
     Chess: [

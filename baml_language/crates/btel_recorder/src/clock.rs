@@ -53,8 +53,6 @@ pub(crate) fn definition(m: &EpochMetadata) -> proto::ClockEpochDefinition {
     }
 }
 
-/// Latest observation. Final only once the epoch itself reports every attached
-/// thread finished; one thread's completion is not proof the epoch settled.
 pub(crate) fn state(epoch: &btel_clock::ClockEpoch) -> proto::ClockEpochState {
     let settled = epoch.settled_status();
     proto::ClockEpochState {

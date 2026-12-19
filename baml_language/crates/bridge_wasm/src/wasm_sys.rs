@@ -31,8 +31,6 @@ impl WasmSys {
     }
 }
 
-/// Unpack a JS result object `{ exit_code, stdout_bytes, stderr_bytes }`
-/// into an `owned::sys::ProcessOutput`.
 fn unpack_shell_result(obj: &JsValue) -> Result<io::owned::sys::ProcessOutput, VmBamlError> {
     let exit_code_f64 = Reflect::get(obj, &"exit_code".into())
         .map_err(|e| VmBamlError::Io {
@@ -40,12 +38,6 @@ fn unpack_shell_result(obj: &JsValue) -> Result<io::owned::sys::ProcessOutput, V
         })?
         .as_f64()
         .unwrap_or(-1.0);
-    // `as i64` for f64 is saturating: NaN → 0, ±inf → i64 extremes,
-    // fractionals → truncated toward zero. A NaN exit code would
-    // silently become 0 (success). `FromPrimitive::from_f64` returns
-    // `None` exactly when the value is non-finite, out of `i64` range,
-    // or non-integer — for those, fall back to `-1` (the same sentinel
-    // the `unwrap_or` above uses when `exit_code` is missing entirely).
     let exit_code = <i64 as num_traits::FromPrimitive>::from_f64(exit_code_f64).unwrap_or(-1);
 
     let stdout = Reflect::get(obj, &"stdout_bytes".into())
@@ -68,7 +60,6 @@ fn unpack_shell_result(obj: &JsValue) -> Result<io::owned::sys::ProcessOutput, V
     })
 }
 
-/// Serialize `_ProcessOptions` to a JSON string for the JS callback.
 fn options_to_js(options: &io::owned::sys::ProcessOptions) -> Result<JsValue, VmRustFnError> {
     let obj = js_sys::Object::new();
     if let Some(ref cwd) = options.cwd {
@@ -191,10 +182,6 @@ impl IoNamespaceSys for WasmSys {
         _call_id: CallId,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        // BexEngine intercepts this operation before ordinary sys-op dispatch
-        // so it can release the calling VM's heap permit and coordinate a
-        // stop-the-world collection. This fallback keeps the generated IO
-        // contract complete for alternate dispatchers.
         SysOpOutput::ok(())
     }
 
@@ -297,16 +284,8 @@ impl IoNamespaceSys for WasmSys {
     }
 
     fn pid(&self, _heap: &Arc<BexHeap>, _call_id: CallId, _ctx: &SysOpContext) -> SysOpOutput<i64> {
-        // Read `globalThis.process.pid` directly rather than through an
-        // injected callback — the same feature-detection route `WasmTime`
-        // takes to `globalThis.Temporal`. Node and Node-compatible runtimes
-        // provide it; a browser does not, and neither do the `process` shims
-        // bundlers inject, which is why a non-positive or non-integral value
-        // is treated as absent (no live process ever has PID 0).
         match host_process_pid() {
             Some(pid) => SysOpOutput::ok(pid),
-            // `baml.sys.pid` declares `throws never`, so an environment
-            // without process IDs panics rather than throwing.
             None => SysOpOutput::err(VmPanic::HostUnavailable {
                 resource: "process-id".to_string(),
                 message: "the host JavaScript environment does not provide process.pid".to_string(),
@@ -315,19 +294,12 @@ impl IoNamespaceSys for WasmSys {
     }
 }
 
-/// `globalThis.process.pid`, or `None` when the host does not expose a usable
-/// process ID.
 fn host_process_pid() -> Option<i64> {
     let process = Reflect::get(&js_sys::global(), &"process".into()).ok()?;
     let pid = Reflect::get(&process, &"pid".into()).ok()?.as_f64()?;
-    // `from_f64` rejects non-finite, out-of-range, and fractional values, so
-    // only a genuine integral PID survives.
     <i64 as num_traits::FromPrimitive>::from_f64(pid).filter(|pid| *pid > 0)
 }
 
-/// The `setTimeout` delay for a sleep of `delay_nanos`: whole milliseconds,
-/// rounded up so the wait is never shorter than asked. Zero or negative does
-/// not wait, and a delay past what `setTimeout` takes clamps to its maximum.
 fn sleep_millis(delay_nanos: &num_bigint::BigInt) -> i32 {
     if delay_nanos.sign() != num_bigint::Sign::Plus {
         return 0;
@@ -361,7 +333,6 @@ fn process_timeout_millis(value: &BexExternalValue) -> Result<f64, VmRustFnError
             let nanos = u64::try_from(nanos).map_err(|_| VmBamlError::InvalidArgument {
                 message: "Process timeout must be nonnegative and fit in 64-bit nanoseconds".into(),
             })?;
-            // u64 nanoseconds produce at most 2^45 milliseconds: exactly representable in JS.
             return Ok(num_traits::ToPrimitive::to_f64(&nanos.div_ceil(1_000_000))
                 .expect("milliseconds fit in f64"));
         }

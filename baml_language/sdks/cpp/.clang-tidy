@@ -1,7 +1,3 @@
-# Naming enforcement for the std-style convention documented in STYLE.md.
-# Layout is clang-format's job (BasedOnStyle: Google); identifiers are
-# checked here. Generated code (generated/, pb/, baml_cffi.h) is excluded
-# by not being run through clang-tidy.
 Checks: 'readability-identifier-naming'
 CheckOptions:
   readability-identifier-naming.ClassCase: lower_case

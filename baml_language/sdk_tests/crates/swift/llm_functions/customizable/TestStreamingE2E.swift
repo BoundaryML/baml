@@ -1,12 +1,3 @@
-// Streaming end-to-end over the replay server — port of
-// python_pydantic2's `test_streaming_e2e.py`. Every case runs against
-// checked-in SSE recordings; no LLM keys.
-//
-// `stream_e2e_extract_stream` is the flat SDK streaming projection:
-// an ordinary function returning `BamlStream<Value>`. `next()`
-// yields `.value(partial)` until the engine's `ai.stream.Done` sentinel
-// surfaces as `.finished` (a partial can legitimately be nil, hence
-// the enum rather than Optional).
 import XCTest
 import Baml
 import BamlBridge
@@ -78,8 +69,6 @@ final class TestStreamingE2E: XCTestCase {
                     break loop
                 case .value(let partial):
                     results += 1
-                    // Python asserts hasattr(v, "title"); the Swift
-                    // analog is the typed partial's field access.
                     if let partial { _ = partial.title }
                     if results >= 10_000 {
                         XCTFail("stream never finished")

@@ -1,5 +1,3 @@
-//! Cancellation inputs at the runtime invocation boundary. These tests use
-//! the generated `CancelToken` class and its complete native source set.
 mod common;
 
 use std::sync::{Arc, OnceLock};
@@ -264,7 +262,6 @@ async fn cancelling_composite_does_not_cancel_its_sources() {
 async fn token_controls_remain_usable_under_ambient_cancellation() {
     let engine = engine();
     let token = token(&engine).await;
-    // Retain the actual bound method before cancellation, like a returned BAML callable.
     let method = engine
         .call_function(
             "query_method",
@@ -282,7 +279,6 @@ async fn token_controls_remain_usable_under_ambient_cancellation() {
     let state = wait_for_admission(&engine, id).await;
     engine.cancel_function_call(id).unwrap();
     assert_cancelled(parent.await.unwrap());
-    // The state survives the parent waiter and registration.
     control(&engine, "new", vec![], Some(state.clone()), false)
         .await
         .unwrap();
@@ -497,7 +493,6 @@ async fn callback_reentry_inherits_absolute_deadline_and_cannot_extend_it() {
     assert_cancelled(parent.await.unwrap());
     assert_cancelled(child.await.unwrap());
     assert_cancelled(grandchild.await.unwrap());
-    // A callback that exits later still retains the original expired deadline.
     assert_cancelled(
         engine
             .call_function(
@@ -510,7 +505,6 @@ async fn callback_reentry_inherits_absolute_deadline_and_cannot_extend_it() {
             )
             .await,
     );
-    // Control operations remain available after a deadline, too.
     control(&engine, "new", vec![], Some(callback_state), false)
         .await
         .unwrap();
@@ -606,8 +600,6 @@ async fn runtime_recovery_result_is_authoritative_after_deadline_cancellation() 
         engine.invocation_state(id),
         Err(EngineError::FunctionCallNotFound { .. })
     ));
-    // Recovery did not un-cancel the retained context, but it did settle the
-    // original invocation successfully. A new invocation still rejects it.
     assert_cancelled(
         engine
             .call_function(

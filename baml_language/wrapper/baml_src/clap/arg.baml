@@ -1,23 +1,11 @@
-// One argument of a command, built the way clap's `Arg` is. An arg
-// with a long or short name is an option; one with neither is a
-// positional, matched by its place among the positionals.
-
-// What happens when the argument is seen.
 enum ArgAction {
-    // Takes one value; a second occurrence is an error.
     Set,
-    // Takes one value per occurrence and keeps them all.
     Append,
-    // Takes no value; present means true.
     SetTrue,
-    // Prints help for the command.
     Help,
-    // Prints the command's version.
     Version,
 }
 
-// Display orders for the built-in help and version args, which follow
-// every declared arg.
 const HELP_DISPLAY_ORDER = 1000000;
 
 const VERSION_DISPLAY_ORDER = 1000001;
@@ -37,9 +25,7 @@ class Arg {
     conflict_ids: string[],
     require_ids: string[],
     hyphen_values_allowed: bool,
-    // Place among the command's positionals, from 1. Set when the command is built.
     index: int?,
-    // Place among the command's options in help. Set when the command is built.
     display_order: int,
 
     function new(id: string) -> Arg {
@@ -93,14 +79,11 @@ class Arg {
         self
     }
 
-    // Also accepted by every subcommand below the declaring command.
-    // The value given deepest wins, and reads the same from every level.
     function global(self, yes: bool) -> Arg {
         self.is_global = yes;
         self
     }
 
-    // Parsed as usual, left out of help.
     function hide(self, yes: bool) -> Arg {
         self.is_hidden = yes;
         self
@@ -111,7 +94,6 @@ class Arg {
         self
     }
 
-    // The only values accepted.
     function value_parser(self, values: string[]) -> Arg {
         self.possible = values;
         self
@@ -127,7 +109,6 @@ class Arg {
         self
     }
 
-    // Lets a value start with `-`, which otherwise reads as a new option.
     function allow_hyphen_values(self, yes: bool) -> Arg {
         self.hyphen_values_allowed = yes;
         self
@@ -148,7 +129,6 @@ class Arg {
         }
     }
 
-    // Whether this is a help or version arg.
     function is_builtin(self) -> bool {
         match (self.get_action()) {
             ArgAction.Help | ArgAction.Version => true,
@@ -156,7 +136,6 @@ class Arg {
         }
     }
 
-    // Whether a positional keeps taking values.
     function is_multiple(self) -> bool {
         self.get_action() == ArgAction.Append
     }
@@ -165,7 +144,6 @@ class Arg {
         self.value_label ?? self.id
     }
 
-    // Orders options in help: by declaration, then short before long.
     function sort_key(self) -> string {
         let key = match (self.short_name) {
             let short: string => {
@@ -186,8 +164,6 @@ class Arg {
         `${"0".repeat(8 - digits.length())}${digits}`
     }
 
-    // The option as help lists it: `-s, --long <VALUE>`, with the short
-    // column left blank for a long-only option.
     function help_spec(self) -> string {
         if (self.is_positional()) {
             return self.to_string();
@@ -213,8 +189,6 @@ class Arg {
         `${short}${separator}${long}${value}`.trim_end()
     }
 
-    // The help text with what clap appends to it: the default and the
-    // possible values.
     function help_annotated(self) -> string {
         let notes = [
             self.help_text,
@@ -235,8 +209,6 @@ class Arg {
             .join(" ")
     }
 
-    // A positional as usage shows it: `<NAME>` where it must be given,
-    // `[NAME]` where it may be, with `...` when it takes several.
     function positional_usage(self, required: bool) -> string {
         let many = if (self.is_multiple()) {
             "..."
@@ -250,8 +222,6 @@ class Arg {
         }
     }
 
-    // The arg as errors and usage name it: `--long <VALUE>`, `-s`,
-    // `<NAME>`, or `[NAME]...`.
     implements baml.ToString {
         function to_string(self) -> string {
             if (self.is_positional()) {

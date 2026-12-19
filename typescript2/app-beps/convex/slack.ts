@@ -172,14 +172,6 @@ function getStatusEmoji(status: string): string {
   }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// INTERNAL ACTIONS: Slack notifications
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Build the overview blocks for a BEP thread.
- * This is used both for creating new threads and updating existing ones.
- */
 interface BepOverviewData {
   number: number;
   title: string;
@@ -244,7 +236,6 @@ function buildOverviewBlocks(overview: BepOverviewData, isNew: boolean): SlackBl
     },
   ];
 
-  // Add comment info if there are any comments
   if (overview.commentCount > 0 && overview.lastComment) {
     const commenterDisplay = overview.commenters.length > 0
       ? overview.commenters.slice(0, 5).map(c => formatAuthorForSlack(c.name, c.slackUserId)).join(", ")
@@ -284,10 +275,6 @@ function buildOverviewBlocks(overview: BepOverviewData, isNew: boolean): SlackBl
   return blocks;
 }
 
-/**
- * Notify Slack when a new BEP is created.
- * Creates a new thread in #beps with the overview and stores the thread_ts.
- */
 export const notifyBepCreated = internalAction({
   args: {
     bepId: v.id("beps"),
@@ -315,10 +302,6 @@ export const notifyBepCreated = internalAction({
   },
 });
 
-/**
- * Update the Slack thread overview message for a BEP.
- * This is called when the BEP is updated, commented on, or status changes.
- */
 export const updateBepThreadOverview = internalAction({
   args: {
     bepId: v.id("beps"),
@@ -356,12 +339,6 @@ export const updateBepThreadOverview = internalAction({
   },
 });
 
-/**
- * Notify Slack when a BEP is updated with a new version.
- * Replies to the existing thread if one exists.
- * If the editor has a linked Slack account, mentions them directly.
- * Also updates the thread overview message.
- */
 export const notifyBepVersionCreated = internalAction({
   args: {
     bepId: v.id("beps"),
@@ -421,14 +398,10 @@ export const notifyBepVersionCreated = internalAction({
       });
     }
 
-    // Update the thread overview with new "last updated" info
     await ctx.runAction(internal.slack.updateBepThreadOverview, { bepId: args.bepId });
   },
 });
 
-/**
- * Format author name for Slack - mentions their Slack account if linked.
- */
 function formatAuthorForSlack(authorName: string, slackUserId?: string): string {
   if (slackUserId) {
     return `<@${slackUserId}>`;
@@ -436,9 +409,6 @@ function formatAuthorForSlack(authorName: string, slackUserId?: string): string 
   return `*${authorName}*`;
 }
 
-/**
- * Get a human-readable label for the comment type.
- */
 function getCommentTypeLabel(type: string): { emoji: string; label: string; color: string } {
   switch (type) {
     case "concern":
@@ -451,17 +421,6 @@ function getCommentTypeLabel(type: string): { emoji: string; label: string; colo
   }
 }
 
-/**
- * Notify Slack when a comment is added to a BEP.
- * Replies to the existing thread if one exists.
- * If the author has a linked Slack account, mentions them directly.
- * 
- * Improved formatting with:
- * - Type badge and context info
- * - Clean quote formatting
- * - Permalink to comment
- * - Action buttons
- */
 export const notifyCommentAdded = internalAction({
   args: {
     bepId: v.id("beps"),
@@ -490,14 +449,12 @@ export const notifyCommentAdded = internalAction({
     const isReply = !!comment.parentId;
     const actionText = isReply ? "replied to a comment" : `added a ${typeInfo.label.toLowerCase()}`;
 
-    // Truncate and format comment content for display
     const maxLength = 800;
     const truncatedContent = comment.content.length > maxLength
       ? comment.content.substring(0, maxLength) + "…"
       : comment.content;
 
     const blocks: SlackBlock[] = [
-      // Header with author and action
       {
         type: "section",
         text: {
@@ -505,7 +462,6 @@ export const notifyCommentAdded = internalAction({
           text: `${typeInfo.emoji} ${authorDisplay} ${actionText} on <${bepUrl}|*BEP-${bep.number}: ${bep.title}*>`,
         },
       },
-      // Comment content in a quote block
       {
         type: "section",
         text: {
@@ -513,7 +469,6 @@ export const notifyCommentAdded = internalAction({
           text: `>${truncatedContent.split('\n').join('\n>')}`,
         },
       },
-      // Context line with type badge
       {
         type: "context",
         elements: [
@@ -531,7 +486,6 @@ export const notifyCommentAdded = internalAction({
           },
         ],
       },
-      // Action button
       {
         type: "actions",
         block_id: `comment_actions_${args.commentId}`,
@@ -564,16 +518,10 @@ export const notifyCommentAdded = internalAction({
       });
     }
 
-    // Update the thread overview with new commenter info
     await ctx.runAction(internal.slack.updateBepThreadOverview, { bepId: args.bepId });
   },
 });
 
-/**
- * Notify Slack when a BEP's status changes.
- * Replies to the existing thread if one exists.
- * Also updates the thread overview message.
- */
 export const notifyStatusChanged = internalAction({
   args: {
     bepId: v.id("beps"),
@@ -612,15 +560,10 @@ export const notifyStatusChanged = internalAction({
       });
     }
 
-    // Update the thread overview with new status
     await ctx.runAction(internal.slack.updateBepThreadOverview, { bepId: args.bepId });
   },
 });
 
-/**
- * Look up a Slack user by email and link them to a BEPS user.
- * This is called when a special account (BoundaryML team member) logs in.
- */
 export const lookupAndLinkSlackUser = internalAction({
   args: {
     userId: v.id("users"),

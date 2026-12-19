@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Collect CI run data and select a nightly release source."""
 
 from __future__ import annotations
 
@@ -17,7 +16,6 @@ RUN_FIELDS = "headSha,databaseId,conclusion,createdAt,event,headBranch,workflowN
 
 
 def timestamp(value: str) -> dt.datetime:
-    """Parse an ISO 8601 timestamp and require an explicit timezone."""
     parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.tzinfo is None:
         raise ValueError(f"timestamp must include a timezone: {value}")
@@ -25,13 +23,11 @@ def timestamp(value: str) -> dt.datetime:
 
 
 def command_json(command: list[str]) -> object:
-    """Run a command and parse its stdout as JSON."""
     result = subprocess.run(command, check=True, text=True, capture_output=True)
     return json.loads(result.stdout)
 
 
 def fetch_recent_runs(repo: str) -> list[dict]:
-    """Fetch the CI workflow's 100 newest runs without branch or event filters."""
     value = command_json(
         [
             "gh",
@@ -53,7 +49,6 @@ def fetch_recent_runs(repo: str) -> list[dict]:
 
 
 def canary_commits(checkout: Path) -> list[dict]:
-    """Read the 10 newest commits from the checked-out canary git log."""
     result = subprocess.run(
         [
             "git",
@@ -78,7 +73,6 @@ def canary_commits(checkout: Path) -> list[dict]:
 
 
 def normalize_api_run(run: dict) -> dict:
-    """Convert a REST workflow run to the gh run list field names."""
     return {
         "headSha": run["head_sha"],
         "databaseId": run["id"],
@@ -91,7 +85,6 @@ def normalize_api_run(run: dict) -> dict:
 
 
 def fetch_runs_for_commit(repo: str, sha: str) -> list[dict]:
-    """Fetch CI workflow runs for one exact commit SHA."""
     value = command_json(
         [
             "gh",
@@ -111,7 +104,6 @@ def fetch_runs_for_commit(repo: str, sha: str) -> list[dict]:
 
 
 def fetch_commit_runs(repo: str, checkout: Path) -> dict:
-    """Fetch CI runs for the newest canary commits concurrently."""
     commits = canary_commits(checkout)
     runs = []
     errors = []
@@ -135,7 +127,6 @@ def fetch_commit_runs(repo: str, checkout: Path) -> dict:
 
 
 def eligible_ci_runs(runs: list[dict], branch: str) -> list[dict]:
-    """Filter a run snapshot locally to default-branch push runs of BAML CI."""
     return [
         run
         for run in runs
@@ -152,7 +143,6 @@ def select_candidate(
     source: str,
     branch: str = "canary",
 ) -> tuple[str, int]:
-    """Select the newest green commit without stepping past an old run gap."""
     if not commits:
         raise ValueError(f"{branch} git log returned no commits")
 
@@ -189,7 +179,6 @@ def select_with_fallback(
     observed_at: dt.datetime,
     branch: str = "canary",
 ) -> tuple[str, int, str]:
-    """Prefer the recent-run result, then try the per-commit result."""
     if not isinstance(commit_snapshot.get("commits"), list):
         raise ValueError(f"per-commit fallback did not produce a valid {branch} git log")
     commits = commit_snapshot["commits"]
@@ -242,7 +231,6 @@ def select_with_fallback(
 def collect_and_select(
     repo: str, checkout: Path, observed_at: dt.datetime, branch: str = "canary"
 ) -> tuple[str, int, str]:
-    """Always collect both run sources, then select with the primary first."""
     recent_runs = None
     try:
         recent_runs = fetch_recent_runs(repo)
@@ -265,7 +253,6 @@ def collect_and_select(
 
 
 def main() -> None:
-    """Collect both CI data sources and select the nightly source commit."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
     parser.add_argument("--branch", default="canary")

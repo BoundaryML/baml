@@ -1,20 +1,3 @@
-//! Control flow: `if` and `if let` chains, `match`, `catch`, lambdas and
-//! `spawn`.
-//!
-//! An `if … { tail } else { tail }` in expression position may stay on one
-//! line when it fits within the width rustfmt allows a one-line `if`; every
-//! other `if` chain breaks every block, the chain as a whole, as rustfmt
-//! lays an `if` out. A block's tail is statement
-//! position, as it is for rustfmt: an `if` that is a function's value
-//! breaks. A `match` always breaks, one arm
-//! per line with a trailing comma. An arm's body goes after the `=>` as a
-//! `let`'s initialiser goes after its `=` ([`Formatter::assigned`]); a
-//! braceless `return`, `break`, `continue` or `throw` body stays braceless,
-//! and a block body stays a block. `catch` clauses follow the expression
-//! they guard, their arms laid out as a `match`'s. A lambda's signature
-//! breaks like a function's; its body, like a `spawn`'s, may stay on one
-//! line when it is only a tail.
-
 use baml_syntax::{
     Token,
     nodes::{
@@ -31,11 +14,6 @@ use crate::{
     ir::{Doc, GroupId},
 };
 
-// ---------------------------------------------------------------------------
-// `if` chains
-// ---------------------------------------------------------------------------
-
-/// The head of an `if` chain, or a link of it after an `else`.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum IfHead {
     If(Id<IfExpr>),
@@ -50,12 +28,6 @@ impl IfHead {
         }
     }
 
-    /// The header up to the `{`, the block after it, and the `else` if any.
-    /// The `{` follows the header after a [`Doc::HANG_LINE`]: on its last
-    /// line when that is the header's own (`) {`, `} {`), on a line of its
-    /// own when the scrutinee's last line is a continuation line. In an `if
-    /// let` header, a comment that ends the pattern's line puts the `=` and
-    /// the scrutinee one level in.
     fn parts<'a>(self, f: &Formatter<'a>) -> (Doc<'a>, Id<Block>, Option<ElseBranch>) {
         let d = f.docs;
         match self {
@@ -92,9 +64,6 @@ impl IfHead {
         }
     }
 
-    /// Whether the chain is `if … { tail } else { tail }` — one `else`, a
-    /// block, both only a tail, no comment anywhere in it — the shape that
-    /// may stay on one line.
     fn is_short(self, f: &Formatter<'_>) -> bool {
         if f.has_comments_inside(self.node_id()) {
             return false;
@@ -119,12 +88,6 @@ impl IfHead {
     }
 }
 
-/// The chain from `head`, laid out as one: with `flat`, on one line when it
-/// is short (see [`IfHead::is_short`]) and fits within the width for a
-/// one-line `if` (see [`Heuristics`](crate::format::Heuristics)), else
-/// every block broken.
-/// The `if`s after the first are not printed as nodes of their own, so
-/// their leading and trailing comments are placed here.
 pub(super) fn if_chain<'a>(f: &Formatter<'a>, head: IfHead, flat: bool) -> Doc<'a> {
     let d = f.docs;
     let flat = flat && head.is_short(f);
@@ -168,9 +131,6 @@ pub(super) fn if_chain<'a>(f: &Formatter<'a>, head: IfHead, flat: bool) -> Doc<'
     }
 }
 
-/// Whether an expression never yields a value: `return`, `throw`, `break`,
-/// `continue`. As a block's tail it is closed with a `;`, as rustfmt closes
-/// one — the block is `never` either way.
 pub(crate) fn diverges(expr: AnyExpr) -> bool {
     matches!(
         expr,
@@ -178,9 +138,6 @@ pub(crate) fn diverges(expr: AnyExpr) -> bool {
     )
 }
 
-/// An expression in statement position — a statement's, or a block's tail:
-/// a block, an `if` chain or a `spawn` is always broken there, however
-/// short, as a `defer` is.
 pub(in crate::format) fn statement<'a>(f: &Formatter<'a>, expr: AnyExpr) -> Doc<'a> {
     match expr {
         AnyExpr::Block(block) => f.expanded_block(block),
@@ -191,7 +148,6 @@ pub(in crate::format) fn statement<'a>(f: &Formatter<'a>, expr: AnyExpr) -> Doc<
     }
 }
 
-/// An `if` in expression position: on one line when short and it fits.
 impl FormatNode for IfExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         if_chain(f, IfHead::If(id), true)
@@ -204,18 +160,11 @@ impl FormatNode for IfLetExpr {
     }
 }
 
-// ---------------------------------------------------------------------------
-// `match` and `catch`
-// ---------------------------------------------------------------------------
-
-/// `match (scrutinee) { arms }`, the parentheses added when the source left
-/// them out — a tuple scrutinee brings its own — one arm per line.
 impl FormatNode for MatchExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         let scrutinee = match f.tree.present(node.scrutinee) {
             AnyMatchScrutinee::Paren(paren) => f.node(paren),
-            // A tuple scrutinee's own parentheses are the match's: `match (a, b)`.
             AnyMatchScrutinee::Bare(tuple @ AnyExpr::Tuple(_)) => f.alt(tuple),
             AnyMatchScrutinee::Bare(expr) => parenthesised(f, expr),
             AnyMatchScrutinee::Bogus(bogus) => f.tree.absent(bogus),
@@ -242,7 +191,6 @@ impl FormatNode for MatchExpr {
     }
 }
 
-/// `(scrutinee: T)`, the inside on a line of its own when it does not fit.
 impl FormatNode for MatchParen {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -267,15 +215,6 @@ impl FormatNode for MatchParen {
     }
 }
 
-/// `head => body,` — the comma is canonical. The body goes after the `=>`
-/// as an initialiser goes after a `=`, whether or not the pattern broke over
-/// several lines (a union's alternatives, a destructure's fields): the
-/// `=>` is on the pattern's last line either way, as rustfmt keeps it.
-/// Only a guard that broke under its pattern (`guard`, the named group)
-/// sends a non-braced body to a line of its own under the head, indented,
-/// so that the guard's lines and the body's are told apart. A braced body
-/// (a block, an `if`, a `match`, …) breaks inside its own braces instead
-/// and stays on the head's last line, `=> {`.
 fn arm<'a>(
     f: &Formatter<'a>,
     head: Doc<'a>,
@@ -297,8 +236,6 @@ fn arm<'a>(
         ),
         Some(_) | None => assigned,
     };
-    // After a comment that ends the head's line, the `=>` starts the next
-    // one level in.
     let rest = d.concat([Doc::SPACE, f.token(arrow), after_arrow]);
     let rest = if head_ends_line { d.indent(rest) } else { rest };
     d.concat([head, rest, f.separator(comma, ",")])
@@ -310,19 +247,11 @@ impl FormatNode for MatchArm {
         let d = f.docs;
         let pattern_id = f.tree.present(node.pattern).node_id();
         let pattern = arm_pattern(f, f.tree.present(node.pattern));
-        // A guard stays beside the pattern while its `if cond` starts there
-        // (the condition breaking inside itself, as rustfmt keeps `1 if a`);
-        // only when even that does not fit does it go under the pattern.
-        // The condition is the named group: a body that is not braced
-        // moves to a line of its own under the head once it broke.
         let (guard, guard_group, guard_ends_line) = match node.guard {
             Some(guard) => {
                 let cond = f.tree.present(guard.cond);
                 let (cond_doc, group) = d.group_with_id(f.alt(cond));
                 let clause = d.concat([f.token(guard.kw), Doc::SPACE, cond_doc]);
-                // The beside-the-pattern variant is measured up to the
-                // condition's first line break, the condition laying itself
-                // out.
                 let doc = d.layouts([
                     d.concat([Doc::SPACE, clause]).broken(),
                     d.indent(d.concat([Doc::HARD_LINE, clause])).into(),
@@ -343,8 +272,6 @@ impl FormatNode for MatchArm {
     }
 }
 
-/// An arm's whole pattern: a union's alternatives break at the arm's
-/// indent, as rustfmt lays them out.
 fn arm_pattern<'a>(f: &Formatter<'a>, pattern: AnyPattern) -> Doc<'a> {
     match pattern {
         AnyPattern::Union(union) => f.with_comments(union, union_pattern(f, union, false)),
@@ -352,9 +279,6 @@ fn arm_pattern<'a>(f: &Formatter<'a>, pattern: AnyPattern) -> Doc<'a> {
     }
 }
 
-/// `body catch (e) { arms } catch (e, trace) { arms }`: the clauses follow
-/// the body on its last line — inside a member chain's indentation when the
-/// chain broke, so that they hang off its last call.
 impl FormatNode for CatchExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -394,8 +318,6 @@ impl FormatNode for CatchClause {
                     f.node(f.tree.present(trace.name)),
                 ])
             }),
-            // After a line comment on the `)`'s line the `{` lines up with
-            // its `}`, as after `else`.
             f.keyword(f.tree.present(node.r)),
             Doc::SPACE,
             f.braced(
@@ -425,25 +347,11 @@ impl FormatNode for CatchArm {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Lambdas and `spawn`
-// ---------------------------------------------------------------------------
-
-/// A lambda or `spawn` in both of its layouts, built from one printing of
-/// its parts: `flat`, the body on one line when it is only a tail; `hugged`,
-/// the body broken — as the last argument of a call, hugging the
-/// parentheses, or in statement position.
 pub(super) struct Forms<'a> {
     pub flat: Doc<'a>,
     pub hugged: Doc<'a>,
 }
 
-/// `(params) -> R throws E { body }`; a `=>` written for the arrow is
-/// printed as `->`. The signature breaks like a function's: `throws` under
-/// the return type first, then the parameters, the `{` on a line of its own
-/// when the signature's last line is a continuation line (see
-/// [`signature`](super::items::signature)); the body breaks once the
-/// signature did.
 pub(super) fn lambda<'a>(f: &Formatter<'a>, id: Id<LambdaExpr>) -> Forms<'a> {
     let node = f.tree.get(id);
     let d = f.docs;
@@ -478,9 +386,6 @@ impl FormatNode for LambdaExpr {
     }
 }
 
-/// `spawn name with a, b { body }`: the `with` items break one per line
-/// under the keyword when they do not fit, and the `{` then takes a line of
-/// its own (see [`Formatter::separated`] and [`Doc::HANG_LINE`]).
 pub(super) fn spawn<'a>(f: &Formatter<'a>, id: Id<SpawnExpr>) -> Forms<'a> {
     let node = f.tree.get(id);
     let d = f.docs;
@@ -488,8 +393,6 @@ pub(super) fn spawn<'a>(f: &Formatter<'a>, id: Id<SpawnExpr>) -> Forms<'a> {
         Some(with) => {
             let (clause, group) = super::items::with_clause(f, with);
             let clause = d.concat([Doc::SPACE, clause]);
-            // After a comment that ends the name's line, `with` starts the
-            // next one level in.
             let clause = match node.name {
                 Some(name) => f.continuation(name.node_id(), clause),
                 None => clause,
@@ -498,8 +401,6 @@ pub(super) fn spawn<'a>(f: &Formatter<'a>, id: Id<SpawnExpr>) -> Forms<'a> {
         }
         None => (Doc::NIL, None),
     };
-    // A comment that ends the keyword's line puts the name one level in; a
-    // bare `spawn` has only its block after it, which stays flush.
     let kw = if node.name.is_none() && node.with.is_none() {
         f.keyword(node.kw)
     } else {

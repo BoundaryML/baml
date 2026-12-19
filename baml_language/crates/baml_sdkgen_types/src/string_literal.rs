@@ -1,9 +1,5 @@
-//! String literals for Python and JavaScript source generation.
-
 use std::fmt::Write as _;
 
-/// Quote with the common Python/JavaScript escape syntax, preserving Unicode.
-/// Control bytes use `\xNN`; this is deliberately not JSON escaping.
 pub fn quoted_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');

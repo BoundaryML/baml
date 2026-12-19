@@ -1,12 +1,8 @@
-//! `ai.Retry` attempts and `ai.Fallback` member tries are spans of their own,
-//! recorded by the real engine against canned providers on 127.0.0.1.
 mod support;
 
 use serde_json::{Value as Json, json};
 use support::*;
 
-/// A provider that fails its first requests with the given statuses, then
-/// answers like Anthropic: a whole message, or a stream when asked for one.
 const PRELUDE: &str = r##"
 class Flaky {
     server: baml.http.Server,
@@ -70,8 +66,6 @@ function Ask(base_url: string) -> string {
 }
 "##;
 
-/// Each network span with its nearest attempt-span ancestor, whatever spans
-/// lie between them (the stdlib's per-request span, for now).
 const NEAREST_ATTEMPT: &str = "WITH RECURSIVE up(network, span) AS (
     SELECT span_id, parent_span_id FROM spans WHERE span_type = 'network_span'
     UNION ALL
@@ -89,10 +83,8 @@ async fn record(project: &std::path::Path, main: &str) {
     assert_eq!(results, vec![Ok(bex_engine::BexExternalValue::Int(5))]);
 }
 
-/// The span of `ai.clients.Retry`'s invoke, which each attempt sits under.
 const RETRY_INVOKE: &str = "ai.<(ai.clients.Retry as ai.Client)>.invoke";
 
-/// Input tokens summed over every span's own usage (one model each here).
 fn input_tokens(index: &mut baml_query_btel::Index) -> Json {
     sql(
         index,
@@ -102,8 +94,6 @@ fn input_tokens(index: &mut baml_query_btel::Index) -> Json {
         .clone()
 }
 
-/// A 429 then a 200: two sibling attempt spans, each with its own request,
-/// and the usage counted once, on the request that succeeded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_retry_attempt_is_a_span_with_its_own_request() {
     let project = tempfile::tempdir().unwrap();
@@ -127,8 +117,6 @@ async fn each_retry_attempt_is_a_span_with_its_own_request() {
          FROM spans a JOIN spans p ON p.span_id = a.parent_span_id
          WHERE a.span_name = 'ai.clients.retry_attempt' ORDER BY a.start_time",
     );
-    // Only the attempt number and the client's id are captured; the body
-    // runs the attempt and is recorded as an opaque closure.
     let inputs = |attempt: i64| {
         json!({"attempt": attempt, "client": "claude-opus-5-5",
             "body": {"$opaque": "closure"}})
@@ -150,8 +138,6 @@ async fn each_retry_attempt_is_a_span_with_its_own_request() {
         vec![vec![json!(1)]],
         "the attempts are siblings"
     );
-    // Each request under its own attempt: a 429, then a 200 whose invoke
-    // carries the usage.
     let requests = sql(
         &mut index,
         &format!(
@@ -181,7 +167,6 @@ async fn each_retry_attempt_is_a_span_with_its_own_request() {
     assert_eq!(input_tokens(&mut index), json!(900));
 }
 
-/// Fallback's members, tried in order: member 0 answers 500, member 1 200.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_fallback_member_try_is_a_span() {
     let project = tempfile::tempdir().unwrap();
@@ -244,9 +229,6 @@ async fn each_fallback_member_try_is_a_span() {
     );
 }
 
-/// A streamed Retry whose first open is refused: an attempt span for each
-/// open. The second attempt's span ends once its stream is open; its
-/// request's network span ends when the stream has been read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_streamed_retry_has_an_attempt_span_for_each_open() {
     let project = tempfile::tempdir().unwrap();
@@ -289,16 +271,12 @@ async fn a_streamed_retry_has_an_attempt_span_for_each_open() {
                 json!(0),
                 Json::Null
             ],
-            // The stream settles after its open's span ended, so its usage
-            // is on the settle span, not the attempt.
             vec![json!(2), json!("return"), json!(200), json!(1), Json::Null],
         ]
     );
     assert_eq!(input_tokens(&mut index), json!(900));
 }
 
-/// Two Retry calls in parallel futures: each future's attempts, and the
-/// requests under them, stay in that future.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parallel_retries_keep_their_attempts_apart() {
     let project = tempfile::tempdir().unwrap();

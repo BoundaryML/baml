@@ -1,8 +1,3 @@
-// Richards: Martin Richards' OS task-scheduler simulation, ported from the
-// Octane / Are We Fast Yet version (BSD / MIT). Idle, worker, handler and
-// device tasks pass packets through a priority scheduler. Exercises interface
-// dispatch, nullable object links, field mutation and bit operations.
-// 50 runs at COUNT = 1000; each must end with queue_count 2322, hold_count 928.
 class Packet {
   link: Packet?
   id: int

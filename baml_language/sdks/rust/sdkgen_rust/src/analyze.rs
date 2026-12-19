@@ -1,8 +1,3 @@
-//! Pool-wide analysis the emitters consume: which nominal types can be
-//! emitted, where recursive class fields need `Box`, the Rust name of every
-//! binding, and which types get serde impls under the generated crate's
-//! `serde` feature.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use baml_sdkgen_types::{
@@ -11,43 +6,17 @@ use baml_sdkgen_types::{
 
 use crate::{SkipWarning, names::RustNames};
 
-/// Results of [`analyze`]. Emitters treat this as read-only context.
 pub(crate) struct Analysis {
-    /// Nominal types (classes and enums) that will be emitted. A
-    /// reference to anything else in a signature or field makes the
-    /// referencing symbol unsupported.
     pub(crate) emitted: HashSet<Name>,
-    /// Strongly-connected-component id per emitted class and type alias.
-    /// Two nodes in the same SCC form a containment cycle through non-heap
-    /// fields; class and alias references between them are boxed at the
-    /// field site.
     scc: HashMap<Name, usize>,
-    /// The Rust spelling of every module, type, callable, field, variant
-    /// and parameter.
     pub(crate) names: RustNames,
-    /// Emitted type names per module path — the namespace synthesized
-    /// union enums must not collide with.
     type_names_by_leaf: HashMap<Vec<String>, HashSet<String>>,
-    /// The right-hand side of every emitted type alias that a statement
-    /// spells by its body. The one recursive alias the SDK emits, the stdlib's
-    /// `json`, exists as a declaration at run time and is spelled by name, so
-    /// it is not here.
     alias_bodies: HashMap<Name, Ty>,
-    /// Emitted classes and aliases whose values all have a JSON form
-    /// serde can match to BAML's own (`baml.json`), so their Rust types
-    /// get serde impls under the generated crate's `serde` feature.
     serde: HashSet<Name>,
-    /// What each class's literal fields say about a JSON object, for unions
-    /// to choose a member by.
     json_tags: HashMap<Name, JsonTag>,
     lacks_std_traits: HashSet<Name>,
     bridged: HashSet<Name>,
-    /// How each class in the pool crosses the boundary, decided by the
-    /// compiler once per declaration.
     crossings: HashMap<Name, ClassCrossing>,
-    /// `baml.json.json` and the aliases whose chain ends at it: their Rust
-    /// type is `baml_bridge::Json`, which reads a missing key as `null`
-    /// only with `serde(default)`.
     json_aliases: HashSet<Name>,
 }
 
@@ -56,13 +25,10 @@ impl Analysis {
         self.emitted.contains(name)
     }
 
-    /// Whether the alias `name` is `baml.json.json` or resolves to it.
     pub(crate) fn is_json_alias(&self, name: &Name) -> bool {
         self.json_aliases.contains(name)
     }
 
-    /// Whether a field of `owner` referencing `target` sits on a
-    /// containment cycle (and therefore needs `Box`).
     pub(crate) fn needs_box(&self, owner: &Name, target: &Name) -> bool {
         match (self.scc.get(owner), self.scc.get(target)) {
             (Some(a), Some(b)) => a == b,
@@ -70,13 +36,10 @@ impl Analysis {
         }
     }
 
-    /// The right-hand side of an emitted type alias a statement spells by
-    /// its body.
     pub(crate) fn alias_body(&self, name: &Name) -> Option<&Ty> {
         self.alias_bodies.get(name)
     }
 
-    /// Emitted type names in a module.
     pub(crate) fn type_names_in(&self, leaf: &[String]) -> HashSet<String> {
         self.type_names_by_leaf
             .get(leaf)
@@ -84,18 +47,14 @@ impl Analysis {
             .unwrap_or_default()
     }
 
-    /// How the class `name` crosses the boundary, when the pool declares it.
     pub(crate) fn crossing(&self, name: &Name) -> Option<ClassCrossing> {
         self.crossings.get(name).copied()
     }
 
-    /// Whether the emitted class `name` derives serde's traits.
     pub(crate) fn derives_serde(&self, name: &Name) -> bool {
         self.serde.contains(name)
     }
 
-    /// The classes a value of `ty` can be, through aliases and unions, each
-    /// with what its literal fields say about a JSON object.
     pub(crate) fn json_tags_in<'a>(&'a self, ty: &'a Ty) -> Vec<&'a JsonTag> {
         fn walk<'a>(
             analysis: &'a Analysis,
@@ -123,13 +82,10 @@ impl Analysis {
         out
     }
 
-    /// The literal `ty` is, through any chain of aliases.
     pub(crate) fn literal_of<'a>(&'a self, ty: &'a Ty) -> Option<&'a baml_base::Literal> {
         literal_through_aliases(ty, &self.alias_bodies)
     }
 
-    /// Whether the Rust type for `ty` implements serde's traits under the
-    /// `serde` feature.
     pub(crate) fn has_serde(&self, ty: &Ty) -> bool {
         has_serde(ty, &self.serde)
     }
@@ -139,26 +95,14 @@ impl Analysis {
     }
 }
 
-/// How a class's instances appear to a Rust host, decided by the class's
-/// [`ClassCrossing`].
 pub(crate) enum ClassShape<'a> {
-    /// Plain data: a struct the host reads and builds by these fields.
     Fields(&'a [ClassProperty]),
-    /// The engine's instance, held by reference: its declared fields are the
-    /// runtime's own internals and never reach the host.
     Opaque,
-    /// A capability or value with a crossing of its own (`ai.stream.Stream`,
-    /// `ai.FunctionSpec`, `ai.Prompt`, `baml.host.Value`): a `baml_bridge`
-    /// type stands in wherever a type names the class, so the class itself
-    /// emits nothing.
     Bridged,
-    /// A media wrapper, carried by its own wire arm.
     Media,
 }
 
 impl<'a> ClassShape<'a> {
-    /// The fields a host sees: none for a class that does not cross by its
-    /// fields.
     pub(crate) fn properties(&self) -> &'a [ClassProperty] {
         match self {
             Self::Fields(properties) => properties,
@@ -179,15 +123,12 @@ impl<'a> ClassShape<'a> {
     }
 }
 
-/// Analyze the pool. Returns the analysis plus one warning per skipped
-/// class or type alias (functions warn separately at emission time).
 pub(crate) fn analyze(
     pool: &SymbolPool,
     convention: NamingConvention,
 ) -> (Analysis, Vec<SkipWarning>) {
     let mut warnings = Vec::new();
 
-    // Deterministic iteration everywhere: sort by Name.
     let mut classes: Vec<(&Name, &baml_sdkgen_types::Class)> = Vec::new();
     let mut aliases: Vec<(&Name, &baml_sdkgen_types::TypeAlias)> = Vec::new();
     let mut enums: HashSet<Name> = HashSet::new();
@@ -211,17 +152,10 @@ pub(crate) fn analyze(
     classes.sort_by_key(|(name, _)| *name);
     aliases.sort_by_key(|(name, _)| *name);
 
-    // Per-class field requirements: either a list of nominal types the
-    // fields reference, or the reason the class is structurally
-    // unsupported.
     let mut deps: BTreeMap<&Name, Vec<Name>> = BTreeMap::new();
     let mut alive: HashSet<Name> = HashSet::new();
-    // Classes a `baml_bridge` type represents: a reference to one is
-    // representable though the class itself emits nothing.
     let mut bridged: HashSet<Name> = HashSet::new();
     for (name, class) in &classes {
-        // `$`-named types are not representable as Rust identifiers —
-        // same filter the function emitter applies.
         if name.name().as_str().contains('$') {
             warnings.push(SkipWarning::new(
                 name,
@@ -229,9 +163,6 @@ pub(crate) fn analyze(
             ));
             continue;
         }
-        // A generic class emits as a `<T: BamlValue>` struct: its own type
-        // params come into scope, so a `Ty::TypeVar` naming one is a
-        // representable field (it resolves to that Rust generic parameter).
         let class_params: Vec<&str> = class
             .generic_params
             .iter()
@@ -246,10 +177,6 @@ pub(crate) fn analyze(
                 continue;
             }
             ClassShape::Media => {
-                // BUG: a media value has no Rust representation yet (the
-                // `media_value` wire arm has no `baml_bridge` type), so a
-                // media wrapper emits nothing and any signature naming one
-                // skips.
                 warnings.push(SkipWarning::new(
                     name,
                     "media values have no Rust representation yet",
@@ -268,16 +195,6 @@ pub(crate) fn analyze(
                 warnings.push(SkipWarning::new(name, format!("field `{field}`: {reason}")));
             }
             None => {
-                // Every type parameter must appear in some field in a
-                // *non-recursive* position. An entirely unused param is an
-                // `E0392`; a param used only inside the class's own recursive
-                // references (`GNode<T> { children: GNode<T>[] }`) is the
-                // "type parameter is only used recursively" error — Rust
-                // cannot determine its variance. Either way the struct would
-                // not compile, and PhantomData would leak into the public
-                // struct literal, so skip (fail closed). An opaque class's
-                // parameters say what its instance is, through a private
-                // marker, so it needs no field to use them.
                 let mut used = HashSet::new();
                 for prop in properties {
                     collect_non_recursive_type_vars(&prop.ty, name, &mut used);
@@ -300,10 +217,6 @@ pub(crate) fn analyze(
         }
     }
 
-    // Type aliases join the same fixpoint. Alias references stay nominal in
-    // the pool, so the alias items are the SDK-surface representation of
-    // the user's named types; only recursive aliases (unrepresentable as a
-    // plain Rust `type`) and structurally unsupported right-hand sides skip.
     for (name, alias) in &aliases {
         if name.name().as_str().contains('$') {
             warnings.push(SkipWarning::new(
@@ -312,9 +225,6 @@ pub(crate) fn analyze(
             ));
             continue;
         }
-        // The stdlib's recursive `json` alias maps onto `baml_bridge::Json`
-        // rather than a Rust `type` of its expansion, so it is always
-        // representable and depends on nothing.
         if crate::translate_ty::is_canonical_json(name) {
             deps.insert(name, Vec::new());
             alive.insert((*name).clone());
@@ -328,8 +238,6 @@ pub(crate) fn analyze(
             continue;
         }
         let mut alias_deps = Vec::new();
-        // Aliases carry no type parameters of their own in the current
-        // scope, so no TypeVar is ever in scope for their right-hand side.
         match field_deps(&alias.resolves_to, &[], &mut alias_deps) {
             Err(reason) => warnings.push(SkipWarning::new(name, reason)),
             Ok(()) => {
@@ -339,9 +247,6 @@ pub(crate) fn analyze(
         }
     }
 
-    // Fixpoint: a class or alias referencing a skipped (or absent)
-    // nominal type is itself skipped. Enums never skip, so only
-    // class/alias deps can fail.
     loop {
         let mut removed = Vec::new();
         for (name, class_deps) in &deps {
@@ -370,12 +275,6 @@ pub(crate) fn analyze(
     let mut emitted = alive;
     emitted.extend(enums.iter().cloned());
 
-    // Greatest fixpoint, so recursive types keep their impls: start from
-    // every emitted class and alias, then drop each one holding a type
-    // without serde impls until nothing changes. Classes from BAML's
-    // bundled packages never start in: many render through a
-    // `baml.ToJson` override (`baml.time.PlainDate` is a date string),
-    // which a derive cannot follow, and some are `baml_bridge` handles.
     let serde_candidates: Vec<(&Name, Vec<&Ty>)> = classes
         .iter()
         .filter(|(name, _)| !baml_base::LangPackage::is_manifest_name(name.package().as_str()))
@@ -444,12 +343,6 @@ pub(crate) fn analyze(
         lacks_std_traits.extend(lacking.into_iter().cloned());
     }
 
-    // Containment graph over emitted classes and type aliases: an edge per
-    // class or alias reference reachable without crossing a heap-indirected
-    // container (`Vec`, `Map`); those already break cycles, so only
-    // direct/optional references participate. A Rust `type` alias holds its
-    // target inline, so `type Part = Text | Extra` with `class Extra { part
-    // Part }` is a cycle through the alias.
     let class_edges: BTreeMap<&Name, Vec<&Name>> = classes
         .iter()
         .filter(|(name, _)| emitted.contains(*name))
@@ -475,7 +368,6 @@ pub(crate) fn analyze(
 
     let names = RustNames::build(pool, &emitted, convention);
 
-    // Emitted type names per module, for synthesized-name de-collision.
     let mut type_names_by_leaf: HashMap<Vec<String>, HashSet<String>> = HashMap::new();
     for (name, symbol) in pool {
         if matches!(
@@ -497,7 +389,6 @@ pub(crate) fn analyze(
         })
         .map(|(name, alias)| ((*name).clone(), alias.resolves_to.clone()))
         .collect();
-    // Aliases of `json`, through any chain of aliases.
     let mut json_aliases: HashSet<Name> = HashSet::from([Name::from_dotted_path(
         baml_base::qualified_name::BAML_JSON_JSON,
     )]);
@@ -540,13 +431,6 @@ pub(crate) fn analyze(
     )
 }
 
-/// Collect the nominal types a field type references, or the reason the
-/// type cannot be represented. `generic_params` are the enclosing generic
-/// class's own type parameters, in scope for its fields (a `Ty::TypeVar`
-/// naming one is representable). Mirrors the supported subset of
-/// `translate_ty` — the two must agree, and the emission path re-checks
-/// through `translate_ty` so a disagreement fails codegen loudly rather
-/// than emitting broken code.
 fn field_deps(ty: &Ty, generic_params: &[&str], deps: &mut Vec<Name>) -> Result<(), String> {
     match ty {
         Ty::Int
@@ -568,7 +452,6 @@ fn field_deps(ty: &Ty, generic_params: &[&str], deps: &mut Vec<Name>) -> Result<
         Ty::Union(items) => {
             let (arms, _) = crate::unions::strip_null(items);
             match arms.as_slice() {
-                // Pure optionality (or the degenerate all-null union).
                 [] => Ok(()),
                 [only] => field_deps(only, generic_params, deps),
                 arms => {
@@ -591,9 +474,6 @@ fn field_deps(ty: &Ty, generic_params: &[&str], deps: &mut Vec<Name>) -> Result<
             }
             Ok(())
         }
-        // A class reference depends on the class item; its concrete type
-        // arguments are themselves types that must be representable (a
-        // generic argument referencing a skipped type poisons this field).
         Ty::Class(name, args) => {
             deps.push(name.clone());
             for arg in args {
@@ -601,24 +481,15 @@ fn field_deps(ty: &Ty, generic_params: &[&str], deps: &mut Vec<Name>) -> Result<
             }
             Ok(())
         }
-        // An enum-variant type (`Sentiment.Positive`) drops its tag to the
-        // enum, so it depends on the same enum item.
         Ty::Enum(name) | Ty::EnumVariant(name, _) => {
             deps.push(name.clone());
             Ok(())
         }
-        // `baml.json.json` is `baml_bridge::Json`, with or without its
-        // alias item in the pool.
         Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name) => Ok(()),
-        // Alias references: representable iff the alias item itself is
-        // emitted.
         Ty::TypeAlias(name) => {
             deps.push(name.clone());
             Ok(())
         }
-        // A TypeVar naming one of the enclosing generic class's own params
-        // is representable (it becomes that Rust generic parameter); any
-        // other TypeVar is not.
         Ty::TypeVar(var) => {
             if generic_params.contains(&var.as_str()) {
                 Ok(())
@@ -641,13 +512,9 @@ fn field_deps(ty: &Ty, generic_params: &[&str], deps: &mut Vec<Name>) -> Result<
     }
 }
 
-/// What a class's literal fields say about a JSON object: the union member
-/// a value is, as the engine picks it in `baml.json`.
 #[derive(Clone)]
 pub(crate) struct JsonTag {
-    /// Each literal field's JSON key and value.
     pub(crate) literals: Vec<(String, baml_base::Literal)>,
-    /// A `@json.fallback` class is the member no other member's tag matches.
     pub(crate) fallback: bool,
 }
 
@@ -667,7 +534,6 @@ impl JsonTag {
     }
 }
 
-/// The literal `ty` is, through any chain of aliases.
 fn literal_through_aliases<'a>(
     ty: &'a Ty,
     aliases: &'a HashMap<Name, Ty>,
@@ -683,7 +549,6 @@ fn literal_through_aliases<'a>(
     }
 }
 
-/// The key a class field goes by in JSON.
 pub(crate) fn json_key(prop: &ClassProperty) -> &str {
     prop.json_rename.as_deref().unwrap_or(prop.name.as_str())
 }
@@ -711,18 +576,11 @@ fn has_std_traits(ty: &Ty, lacking: &HashSet<Name>, bridged: &HashSet<Name>) -> 
     }
 }
 
-/// Whether the Rust type `translate_ty` produces for `ty` implements
-/// serde's traits in the JSON shape BAML's own `baml.json` uses, given the
-/// classes and aliases that do (`serde`).
 fn has_serde(ty: &Ty, serde: &HashSet<Name>) -> bool {
     match ty {
         Ty::Int | Ty::Float | Ty::String | Ty::Bool | Ty::Null | Ty::TypeVar(_) => true,
         Ty::Enum(_) | Ty::EnumVariant(..) => true,
-        // A literal widens to its base primitive.
         Ty::Literal(literal, ..) => !matches!(literal, baml_base::Literal::Bigint(_)),
-        // `uint8array` has no JSON form in BAML. A `bigint` is a JSON
-        // number of any size there, but `BigInt`'s own serde form is a
-        // `[sign, digits]` pair.
         Ty::Bigint | Ty::Uint8Array => false,
         Ty::List(inner) => has_serde(inner, serde),
         Ty::Map { value, .. } => has_serde(value, serde),
@@ -731,11 +589,8 @@ fn has_serde(ty: &Ty, serde: &HashSet<Name>) -> bool {
         Ty::Class(name, args) => {
             serde.contains(name) && args.iter().all(|arg| has_serde(arg, serde))
         }
-        // `baml_bridge::Json` is `serde_json::Value`: its serde form is the
-        // JSON value itself.
         Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name) => true,
         Ty::TypeAlias(name) => serde.contains(name),
-        // Functions, handles and opaque values have no JSON form.
         Ty::Media(_)
         | Ty::Unknown
         | Ty::Function { .. }
@@ -748,11 +603,6 @@ fn has_serde(ty: &Ty, serde: &HashSet<Name>) -> bool {
     }
 }
 
-/// Collect every `TypeVar` name used in a *non-recursive* position — one
-/// not reached solely as a type argument of a `self_name` self-reference.
-/// Rust requires a struct type parameter to appear at least once outside
-/// the struct's own recursive occurrences to fix its variance; a param
-/// seen only inside `self_name<…>` fails that rule.
 fn collect_non_recursive_type_vars<'a>(ty: &'a Ty, self_name: &Name, used: &mut HashSet<&'a str>) {
     match ty {
         Ty::TypeVar(var) => {
@@ -766,10 +616,6 @@ fn collect_non_recursive_type_vars<'a>(ty: &'a Ty, self_name: &Name, used: &mut 
         Ty::Union(items) | Ty::Tuple(items) => items
             .iter()
             .for_each(|item| collect_non_recursive_type_vars(item, self_name, used)),
-        // A recursive self-reference does not constrain its args' variance,
-        // so type vars appearing only there do not count as used. Arguments
-        // of a *different* generic class do count (that class's definition
-        // pins their variance).
         Ty::Class(name, args) if name != self_name => args
             .iter()
             .for_each(|arg| collect_non_recursive_type_vars(arg, self_name, used)),
@@ -777,9 +623,6 @@ fn collect_non_recursive_type_vars<'a>(ty: &'a Ty, self_name: &Name, used: &mut 
     }
 }
 
-/// Collect emitted class and type-alias references reachable without
-/// crossing `Vec` / `Map` (heap indirection already breaks the containment
-/// cycle there).
 fn non_heap_class_refs<'a>(
     ty: &'a Ty,
     emitted: &HashSet<Name>,
@@ -787,10 +630,6 @@ fn non_heap_class_refs<'a>(
     out: &mut Vec<&'a Name>,
 ) {
     match ty {
-        // A class reference is a containment edge whether or not it is
-        // generic; a generic instance stores its arguments inline, so those
-        // arguments continue the walk (an inline same-SCC argument, e.g.
-        // `GenericBox<Self>`, is a cycle too).
         Ty::Class(name, args) => {
             if emitted.contains(name) && !enums.contains(name) {
                 out.push(name);
@@ -804,23 +643,13 @@ fn non_heap_class_refs<'a>(
                 non_heap_class_refs(item, emitted, enums, out);
             }
         }
-        // Heap-indirected containers end the walk.
         Ty::List(..) | Ty::Map { .. } => {}
-        // An alias is a node of its own; its edges are what its target
-        // holds inline.
         Ty::TypeAlias(name) if emitted.contains(name) => out.push(name),
         _ => {}
     }
 }
 
-/// Iterative Tarjan SCC over the containment graph. Only classes on an
-/// actual cycle matter, but assigning every node an SCC id keeps
-/// `needs_box` a plain id comparison (a lone class is its own singleton
-/// component, and a self-loop shares its id with itself trivially — the
-/// self-loop case is why edges to the owner itself must also be present).
 fn compute_sccs(edges: &BTreeMap<&Name, Vec<&Name>>) -> HashMap<Name, usize> {
-    // Tarjan needs an explicit stack to avoid recursing on user-sized
-    // graphs. State per node: index, lowlink, on-stack flag.
     struct NodeState {
         index: usize,
         lowlink: usize,
@@ -832,10 +661,6 @@ fn compute_sccs(edges: &BTreeMap<&Name, Vec<&Name>>) -> HashMap<Name, usize> {
     let mut next_index = 0;
     let mut next_scc = 0;
     let mut sccs: HashMap<Name, usize> = HashMap::new();
-    // A singleton component only counts as a cycle when it has a
-    // self-loop; give non-self-looping singletons unique ids by default
-    // (which `needs_box` compares as inequality anyway) — the id equality
-    // test then exactly answers "is there a containment cycle".
     let mut self_loops: HashSet<&Name> = HashSet::new();
     for (name, targets) in edges {
         if targets.contains(name) {
@@ -847,7 +672,6 @@ fn compute_sccs(edges: &BTreeMap<&Name, Vec<&Name>>) -> HashMap<Name, usize> {
         if states.contains_key(*root) {
             continue;
         }
-        // Explicit DFS frame: (node, next child index to visit).
         let mut dfs: Vec<(&Name, usize)> = vec![(*root, 0)];
         while let Some((node, child_idx)) = dfs.pop() {
             if child_idx == 0 {
@@ -875,8 +699,6 @@ fn compute_sccs(edges: &BTreeMap<&Name, Vec<&Name>>) -> HashMap<Name, usize> {
                     Some(_) => {}
                 }
             } else {
-                // Node finished: propagate lowlink to the parent frame and
-                // pop a component when this node is its root.
                 let state = &states[node];
                 let (index, lowlink) = (state.index, state.lowlink);
                 if let Some((parent, _)) = dfs.last() {
@@ -892,9 +714,6 @@ fn compute_sccs(edges: &BTreeMap<&Name, Vec<&Name>>) -> HashMap<Name, usize> {
                             break;
                         }
                     }
-                    // Multi-member components are cycles; singletons only
-                    // with a self-loop. Non-cyclic nodes get no entry, so
-                    // `needs_box` is false for them.
                     if members.len() > 1 || self_loops.contains(node) {
                         for member in members {
                             sccs.insert(member.clone(), next_scc);

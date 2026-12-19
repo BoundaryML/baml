@@ -1,11 +1,3 @@
-//! The Claude Code client's prompt transport, observed at the process
-//! boundary: every prompt, text-only or not, goes to the CLI as one
-//! stream-json message on stdin. BAML cannot see a child's argv or stdin, so a
-//! fake `claude` records both and the assertions run here.
-//!
-//! The fake fills stdout past any pipe buffer before it reads stdin, so a
-//! client that wrote all of stdin before draining stdout would deadlock until
-//! its timeout instead of passing.
 #![cfg(unix)]
 
 use std::{os::unix::fs::PermissionsExt as _, path::Path};
@@ -22,7 +14,6 @@ cat > "$dir/stdin"
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"seen"},"usage":{"input_tokens":1,"output_tokens":1}}'
 "#;
 
-/// Answers, closes stdout, and lingers without ever reading stdin.
 const ANSWERS_WITHOUT_READING: &str = r#"#!/bin/sh
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"seen"},"usage":{"input_tokens":1,"output_tokens":1}}'
 exec 1>&-
@@ -86,8 +77,6 @@ fn recorded_stdin(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("stdin")).expect("fake claude recorded stdin")
 }
 
-/// Asserts argv selects stream-json input and carries no positional prompt:
-/// the schema value is the last argument.
 fn assert_prompt_left_argv(argv: &[String]) {
     assert!(
         argv.windows(2)
@@ -101,7 +90,6 @@ fn assert_prompt_left_argv(argv: &[String]) {
     );
 }
 
-/// The one stream-json line the fake recorded on stdin, parsed.
 fn recorded_message(dir: &Path) -> serde_json::Value {
     let stdin = recorded_stdin(dir);
     assert_eq!(stdin.matches('\n').count(), 1, "one stream-json line");
@@ -115,7 +103,6 @@ fn recorded_message(dir: &Path) -> serde_json::Value {
 async fn image_prompt_goes_to_stdin_as_stream_json() {
     let temp = tempfile::tempdir().expect("tempdir for fake claude");
     let executable = install_fake_claude(temp.path(), FAKE_CLAUDE);
-    // 1.5 MB of base64: past macOS's 1 MiB argv limit and every pipe buffer.
     let data = "QUJD".repeat(384 * 1024);
 
     let output = baml_test! {
@@ -149,13 +136,10 @@ async fn image_prompt_goes_to_stdin_as_stream_json() {
     assert_eq!(content[1]["source"]["data"], data.as_str());
 }
 
-/// Text-only prompts take the same path: argv would cap them (128 KiB per
-/// argument on Linux, 1 MiB in total on macOS).
 #[tokio::test]
 async fn text_prompt_goes_to_stdin_as_stream_json() {
     let temp = tempfile::tempdir().expect("tempdir for fake claude");
     let executable = install_fake_claude(temp.path(), FAKE_CLAUDE);
-    // 1.5 MB of text: past both argv limits and every pipe buffer.
     let name = "Ada".repeat(512 * 1024);
 
     let output = baml_test! {
@@ -186,8 +170,6 @@ async fn text_prompt_goes_to_stdin_as_stream_json() {
 
     let argv = recorded_argv(temp.path());
     assert_prompt_left_argv(&argv);
-    // The CLI sends the schema as a tool input schema, which the API rejects
-    // unless its root is an object, so a string output rides the envelope.
     let schema: serde_json::Value =
         serde_json::from_str(argv.last().expect("argv has a schema")).expect("schema is JSON");
     assert_eq!(schema["type"], "object");
@@ -205,8 +187,6 @@ async fn text_prompt_goes_to_stdin_as_stream_json() {
     );
 }
 
-/// A CLI that answers without reading its stdin never saw the image, so its
-/// answer must not be accepted.
 #[tokio::test]
 async fn image_prompt_fails_when_the_cli_never_reads_it() {
     let temp = tempfile::tempdir().expect("tempdir for fake claude");
@@ -235,14 +215,11 @@ async fn image_prompt_fails_when_the_cli_never_reads_it() {
     assert!(result.contains("could not receive the prompt"), "{result}");
 }
 
-/// Answers in `.result` text with no `structured_output`.
 const ANSWERS_IN_TEXT: &str = r#"#!/bin/sh
 cat > /dev/null
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"outcome\":\"ok\",\"other\":1}","usage":{"input_tokens":1,"output_tokens":1}}'
 "#;
 
-/// Only `structured_output` carries the outcome envelope: a text fallback is
-/// the answer itself, so an `outcome` key in it is data, not the envelope.
 #[tokio::test]
 async fn text_fallback_answer_is_not_unwrapped() {
     let temp = tempfile::tempdir().expect("tempdir for fake claude");

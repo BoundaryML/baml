@@ -271,7 +271,6 @@ func TestRollbackReleasesEveryCloneOfAnUnsentRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The request never reached the engine, so every clone is still Go's.
 	transaction.rollback()
 	cloned, released := lifecycle.snapshot()
 	if !reflect.DeepEqual(cloned, []uint64{77, 77}) || !reflect.DeepEqual(released, []uint64{1001, 1002}) {
@@ -288,8 +287,6 @@ func TestCommittedRequestReleasesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The engine consumes every transfer a request carries, on success and on
-	// failure; releasing a clone afterwards would release Go's own reference.
 	transaction.commit()
 	transaction.rollback()
 	if _, released := lifecycle.snapshot(); len(released) != 0 {

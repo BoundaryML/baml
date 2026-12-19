@@ -1,12 +1,3 @@
-//! Network spans around the HTTP sys-ops.
-//!
-//! The VM opens spans and supplies IO with a `NetworkContext`. Native body
-//! readers record through an engine-owned producer without needing a live VM;
-//! other platforms drain owned metadata at VM-safe boundaries. Small fetch/send
-//! bodies finish at EOF/error, and application reads independently emit await.
-//! SSE keeps its existing read/close lifecycle. Unfinished responses end with
-//! a drop and cancelled outcome on ownership loss or engine shutdown.
-
 use std::sync::Arc;
 
 use bex_external_types::BexExternalValue;
@@ -20,25 +11,18 @@ use sys_types::network::{NetworkContext, NetworkEventKind, NetworkRequest};
 
 use crate::{BexEngine, thread::BexThread};
 
-/// What an HTTP sys-op does to a network span.
 pub(crate) enum NetworkOp {
-    /// `_send`, `_fetch` or `_send_sse` opened `span` for a request to
-    /// `url`, as sent; its IO side reports through `context`.
     Opened {
         span: TelemetryId,
         context: NetworkContext,
         url: String,
     },
-    /// `Response.text`/`bytes` or `SseStream.next`/`close` on a body or
-    /// stream from the traced request `network`.
     Reads {
         operation: SysOp,
         network: NetworkContext,
     },
 }
 
-/// A span that ends with the error being thrown. Its error is captured
-/// without the `urls` it may quote: they become the sanitized URLs.
 pub(crate) struct NetworkClose {
     span: TelemetryId,
     urls: Vec<String>,
@@ -52,7 +36,6 @@ impl NetworkOp {
         }
     }
 
-    /// The span a failed or cancelled op ends, if it is still open.
     pub(crate) fn span_to_close(&self) -> Option<NetworkClose> {
         match self {
             Self::Opened { span, context, url } => context.close().then(|| NetworkClose {
@@ -67,10 +50,6 @@ impl NetworkOp {
     }
 }
 
-/// The ways an error can quote `url`: as the program wrote it, and as
-/// `reqwest` prints it, parsed (scheme and host lowercased, default port
-/// dropped, empty path made `/`, spaces and other characters
-/// percent-encoded). Each one's query is rewritten too.
 fn quoted_forms(url: &str) -> Vec<String> {
     let mut forms = vec![url.to_owned()];
     if let Ok(parsed) = url::Url::parse(url)
@@ -81,7 +60,6 @@ fn quoted_forms(url: &str) -> Vec<String> {
     forms
 }
 
-/// The span of `network`'s request, ending it: once, then `None`.
 fn take_span(network: &NetworkContext) -> Option<TelemetryId> {
     network
         .close()
@@ -94,9 +72,6 @@ fn now(vm: &BexVm) -> Option<ClockInstant> {
 }
 
 impl BexEngine {
-    /// Before a sys-op: open the span of a request about to be sent, or find
-    /// the span a read may end on its receiver. `None` for every other op,
-    /// and when telemetry is off or the auto level is `low`.
     pub(crate) fn network_before(
         &self,
         thread: &mut ActiveHeapPermit<BexThread>,
@@ -128,12 +103,6 @@ impl BexEngine {
         }
     }
 
-    /// Write the events the IO side queued, whatever thread's span they
-    /// belong to. Called after every sys-op, before its result reaches the VM,
-    /// so a span's events come before the completion that op may write. The
-    /// queue drops the events of a span that ended since they were queued.
-    /// A terminal `drop` preserves earlier queued events, then completes the
-    /// abandoned body as cancelled (not a transport error or a full read).
     pub(crate) fn drain_network_events(&self, vm: &mut BexVm) {
         let Some(telemetry) = &self.telemetry else {
             return;
@@ -157,8 +126,6 @@ impl BexEngine {
         }
     }
 
-    /// Drain the final GC drops and abandon responses still rooted by host handles
-    /// or globals after native body readers have stopped and joined.
     pub(crate) fn finish_network_spans(&self) {
         let Some(telemetry) = &self.telemetry else {
             return;
@@ -184,7 +151,6 @@ impl BexEngine {
                     continue;
                 }
                 if event.kind == NetworkEventKind::Cancelled {
-                    // SAFETY: owned cancellation contains no VM values.
                     unsafe {
                         state.close_network_span(span, at, InvocationOutcome::Cancelled, None, &[]);
                     }
@@ -192,7 +158,6 @@ impl BexEngine {
                 }
                 state.network_event(span, at, &event.kind);
                 if event.kind == NetworkEventKind::Drop {
-                    // SAFETY: a dropped response has no heap-backed error to capture.
                     unsafe {
                         state.close_network_span(span, at, InvocationOutcome::Cancelled, None, &[]);
                     }
@@ -202,9 +167,6 @@ impl BexEngine {
         state.complete_thread(InvocationOutcome::Ok);
     }
 
-    /// After an HTTP sys-op succeeded: end the span a finished read or a
-    /// `close()` ends. A response its IO side did not trace has no read to
-    /// wait for, so its span ends now.
     pub(crate) fn network_after_ok(vm: &mut BexVm, op: &NetworkOp, result: &sys_types::OpValue) {
         let Some(at) = now(vm) else {
             return;
@@ -216,8 +178,6 @@ impl BexEngine {
                 }
             }
             NetworkOp::Reads { operation, network } => {
-                // An application read stays observable even when the native
-                // reader already completed the transfer at EOF.
                 if matches!(
                     operation,
                     SysOp::BamlHttpResponseBodyText | SysOp::BamlHttpResponseBodyBytes
@@ -226,7 +186,6 @@ impl BexEngine {
                 }
                 let end = match operation {
                     SysOp::BamlHttpSseStateClose => NetworkEventKind::Close,
-                    // A stream is read to its end when `next()` finds it done.
                     SysOp::BamlHttpSseStateNext
                         if !matches!(
                             result,
@@ -245,9 +204,6 @@ impl BexEngine {
         }
     }
 
-    /// End the span of the sys-op whose error `value` is being thrown. The
-    /// program keeps the error as it is; the capture does not quote the raw
-    /// request URL.
     pub(crate) fn close_network_on_throw(thread: &mut BexThread, value: Value) {
         let Some(close) = thread.network_close.take() else {
             return;
@@ -263,8 +219,6 @@ impl BexEngine {
     }
 }
 
-/// The request a `_send`, `_fetch` or `_send_sse` call sends, from its first
-/// argument: a `baml.http.Request`, or `_fetch`'s URL.
 fn request(operation: SysOp, arg: &BexExternalValue) -> Option<NetworkRequest> {
     if operation == SysOp::BamlHttpFetch {
         return Some(NetworkRequest {
@@ -298,8 +252,6 @@ fn text(value: &BexExternalValue) -> Option<String> {
     }
 }
 
-/// Whether a `Response` or `SseStream` carries `span`: the body or stream it
-/// holds belongs to the request.
 fn carries(result: &sys_types::OpValue, span: TelemetryId) -> bool {
     let sys_types::OpValue::Instance { fields, .. } = result else {
         return false;
@@ -310,7 +262,6 @@ fn carries(result: &sys_types::OpValue, span: TelemetryId) -> bool {
     })
 }
 
-/// A read on a body or stream that belongs to a traced request.
 fn reads(vm: &BexVm, operation: SysOp, receiver: Value) -> Option<NetworkOp> {
     let Object::RustInstance(instance) = vm.get_object(receiver.as_object_ptr()?) else {
         return None;
@@ -362,8 +313,6 @@ mod tests {
             finished.store(true, Ordering::Release);
         }));
         let started = engine.sys_op_ctx.http_readers.clone();
-        // A second controlled reader exposes the exact join phase without
-        // timing a GC or assuming a particular executor scheduling order.
         let entered = sys_types::CancellationToken::new();
         let signal = entered.clone();
         assert!(started.spawn(signal.clone(), async move {

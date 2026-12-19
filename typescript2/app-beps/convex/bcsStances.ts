@@ -1,5 +1,3 @@
-// Where team members stand on a BCS proposal, per version, as BEP stances: support, neutral or
-// oppose, with an optional reason. Like bcs.ts, every function takes the server secret.
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import type { QueryCtx } from "./_generated/server";
@@ -7,7 +5,6 @@ import { byNumber, fail, versionRow } from "./bcs";
 import { userStance } from "./schema";
 import { requireServerSecret } from "./serverSecret";
 
-/** The longest reason, which keeps the stance list readable. */
 export const MAX_STANCE_CHARS = 500;
 
 async function versionOrFail(ctx: QueryCtx, number: number, version: number) {
@@ -17,7 +14,6 @@ async function versionOrFail(ctx: QueryCtx, number: number, version: number) {
   return doc;
 }
 
-/** The stances on one version, newest first, with how many of each. */
 export const list = query({
   args: { secret: v.string(), number: v.number(), version: v.number() },
   handler: async (ctx, args) => {
@@ -44,7 +40,6 @@ export const list = query({
   },
 });
 
-/** Takes or changes the member's stance on a version. */
 export const set = mutation({
   args: {
     secret: v.string(),
@@ -84,7 +79,6 @@ export const set = mutation({
   },
 });
 
-/** Withdraws the member's stance on a version. */
 export const clear = mutation({
   args: { secret: v.string(), number: v.number(), version: v.number(), author: v.string() },
   handler: async (ctx, args) => {

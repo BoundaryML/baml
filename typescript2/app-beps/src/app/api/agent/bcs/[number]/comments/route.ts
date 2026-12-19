@@ -1,6 +1,3 @@
-// A proposal's comment threads, for agents and `bep bcs comments`, as BEP agents read a BEP's:
-// every thread with its replies, where it is, and for a thread on a block of a Markdown page the
-// block's Markdown source in the current version, so an agent can find what to change.
 import { NextRequest, NextResponse } from "next/server";
 import { api } from "../../../../../../../convex/_generated/api";
 import { bcsCall, bcsId, bcsPagePath } from "@/lib/bcs-convex";
@@ -16,7 +13,6 @@ type Params = { params: Promise<{ number: string }> };
 type Reply = {
   id: string;
   author: string;
-  /** The coding agent that wrote it for the author, when one said so. */
   agent?: string;
   createdAt: string;
   editedAt?: string;
@@ -27,20 +23,14 @@ type AgentThread = {
   id: string;
   type: "discussion" | "concern" | "question";
   author: string;
-  /** The coding agent that wrote it for the author, when one said so. */
   agent?: string;
   createdAt: string;
   editedAt?: string;
-  /** Its first comment was deleted; its replies stay. */
   deleted: boolean;
   resolved: boolean;
   resolvedBy?: string;
   page: { slug: string; title: string };
   url: string;
-  /**
-   * The block it is on: the text quoted when it was started, and the block's Markdown source in
-   * the current version, null when that version no longer has the block (its text changed).
-   */
   anchor?: { block: string; quote: string; source: string | null };
   body: string;
   reactions: Record<string, string[]>;
@@ -70,8 +60,6 @@ export async function GET(request: NextRequest, { params }: Params) {
   const { proposal, threads } = found.value;
   if (!proposal || !threads) return json({ error: "No such proposal." }, 404);
 
-  // Each Markdown page's blocks, rendered as the reader renders the current version (its links
-  // included, which name a block with no text), so block ids match.
   const sources = new Map<string, Record<string, string>>();
   for (const page of proposal.pages) {
     if (page.format !== "markdown") continue;
@@ -185,7 +173,6 @@ function quoted(text: string): string {
     .join("\n");
 }
 
-/** Who wrote a comment: the member, or their agent. */
 function byline(comment: { author: string; agent?: string }): string {
   return comment.agent ? `${comment.author}'s agent ${agentName(comment.agent)}` : comment.author;
 }
@@ -204,7 +191,6 @@ function threadMarkdown(thread: AgentThread): string[] {
   if (thread.anchor) {
     lines.push("On the block:", "", quoted(thread.anchor.quote), "");
     if (thread.anchor.source !== null) {
-      // A fence longer than any backtick run inside, so the source cannot close it.
       const fence = "`".repeat(Math.max(3, ...[...thread.anchor.source.matchAll(/`+/g)].map((m) => m[0].length + 1)));
       lines.push("Its Markdown source now:", "", `${fence}markdown`, thread.anchor.source, fence, "");
     } else {

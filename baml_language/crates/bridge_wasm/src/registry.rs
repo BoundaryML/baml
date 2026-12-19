@@ -1,12 +1,3 @@
-//! Resource registry for WASM - stores HTTP response body promises and SSE streams.
-//!
-//! In `sys_native`, response bodies live in a registry as `reqwest::Response`
-//! and are consumed lazily. For WASM, the JS fetch callback returns a
-//! `bodyPromise` (`Promise<string>`); we store that and await it only when
-//! `response.text()` is called.
-//!
-//! SSE streams use reqwest's WASM byte-streaming support with `SseParser`
-//! to parse events entirely in Rust, matching the native implementation.
 #![allow(unsafe_code)]
 
 use std::{
@@ -24,29 +15,20 @@ use js_sys::Promise;
 
 use crate::send_wrapper::SendWrapper;
 
-/// An HTTP response stored in the WASM registry.
 struct ResponseEntry {
-    /// Promise that resolves to the response body text (awaited when `.text()` is called).
-    /// Wrapped for Send+Sync on WASM (single-threaded).
     body_promise: Option<SendWrapper<Promise>>,
 }
 
-/// Registry entry for a resource.
 enum RegistryEntry {
     Response(ResponseEntry),
 }
 
-/// WASM resource registry.
-///
-/// Stores HTTP response body promises, providing opaque keys.
-/// When a [`WasmResponseBody`] is dropped, it automatically removes the entry.
 pub(crate) struct WasmRegistry {
     next_key: AtomicUsize,
     entries: RwLock<HashMap<usize, RegistryEntry>>,
 }
 
 impl WasmRegistry {
-    /// Create a new empty registry.
     pub(crate) fn new() -> Self {
         Self {
             next_key: AtomicUsize::new(1),
@@ -54,7 +36,6 @@ impl WasmRegistry {
         }
     }
 
-    /// Store an HTTP response body promise; returns the key for later retrieval.
     pub(crate) fn store_body_promise(&self, body_promise: Promise) -> usize {
         let key = self.next_key.fetch_add(1, Ordering::SeqCst);
         let entry = ResponseEntry {
@@ -67,10 +48,6 @@ impl WasmRegistry {
         key
     }
 
-    /// Take the body promise for the given key.
-    ///
-    /// Keeps the entry so that the handle's Drop can remove it (Drop-driven cleanup).
-    /// Returns `None` if the handle is invalid or body was already consumed.
     pub(crate) fn take_body_promise(&self, key: usize) -> Option<Promise> {
         let mut entries = self.entries.write().unwrap();
         match entries.get_mut(&key) {
@@ -82,15 +59,11 @@ impl WasmRegistry {
         }
     }
 
-    /// Remove an entry by key (called from [`WasmResponseBody::drop`]).
     pub(crate) fn remove(&self, key: usize) {
         self.entries.write().unwrap().remove(&key);
     }
 }
 
-/// A fetched response's body (`owned::http::Response._body`).
-///
-/// Ties the response's body promise to the registry and cleans up on drop.
 pub(crate) struct WasmResponseBody {
     pub(crate) registry: Arc<WasmRegistry>,
     pub(crate) key: usize,
@@ -102,35 +75,16 @@ impl Drop for WasmResponseBody {
     }
 }
 
-// ---------------------------------------------------------------------------
-// SSE stream handle
-// ---------------------------------------------------------------------------
-
-/// A boxed byte stream from reqwest's `bytes_stream()`.
-///
-/// On WASM, this wraps a browser `ReadableStream` via reqwest's WASM backend.
 pub(crate) type ByteStream = Pin<Box<dyn Stream<Item = Result<bytes::Bytes, reqwest::Error>>>>;
 
-/// Channel receiver type for SSE events.
 pub(crate) type SseEventReceiver =
     futures::channel::mpsc::UnboundedReceiver<Result<sys_types::sse::SseEvent, String>>;
 
-/// An open event stream (`owned::http::SseStream._state`).
-///
-/// A background task (spawned via `wasm_bindgen_futures::spawn_local`) reads
-/// from the byte stream, parses SSE events, and sends them through an mpsc
-/// channel. `next()` drains available events from the receiver.
-///
-/// Dropping the receiver (via `close()` / `mark_done()`) signals the
-/// background task to exit on its next send attempt.
 pub(crate) struct WasmSseStreamHandle {
-    /// Channel receiver for parsed SSE events. `None` after `close()`.
     receiver: SendWrapper<RefCell<Option<SseEventReceiver>>>,
-    /// Bytes of events sent and not yet received, shared with the sender.
     retained: Arc<sys_types::RetainedBytes>,
 }
 
-// SAFETY: wasm32-unknown-unknown is single-threaded.
 unsafe impl Send for WasmSseStreamHandle {}
 unsafe impl Sync for WasmSseStreamHandle {}
 
@@ -142,31 +96,23 @@ impl WasmSseStreamHandle {
         }
     }
 
-    /// Bytes of events sent and not yet received.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.retained.get()
     }
 
-    /// An event left the channel.
     pub(crate) fn received(&self, event: &sys_types::sse::SseEvent) {
         self.retained.sub(event.retained_bytes());
     }
 
-    /// Returns true if the stream has been closed (receiver dropped).
     pub(crate) fn is_done(&self) -> bool {
         self.receiver.borrow().is_none()
     }
 
-    /// Close the stream by dropping the receiver.
-    ///
-    /// The background task will detect the closed channel on its next send
-    /// and exit.
     pub(crate) fn mark_done(&self) {
         self.receiver.borrow_mut().take();
         self.retained.set(0);
     }
 
-    /// Borrow the inner `RefCell` for synchronous drain and poll operations.
     pub(crate) fn receiver_ref(&self) -> &RefCell<Option<SseEventReceiver>> {
         self.receiver.inner()
     }

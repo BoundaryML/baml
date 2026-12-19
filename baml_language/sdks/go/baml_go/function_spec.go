@@ -8,30 +8,18 @@ import (
 	"github.com/boundaryml/baml-go/internal/cffi"
 )
 
-// FunctionSpec is an opaque, bound ai.FunctionSpec capability. The type
-// parameter retains the authored output type while the engine remains the sole
-// owner of the recipe.
 type FunctionSpec[TOut any] struct {
 	key       uint64
 	owner     *resultOwner
 	decodeOut func(Value) (TOut, error)
 }
 
-// EventCallback is the Go callback surface for stream lifecycle events. Event
-// is an open, evolving BAML union, so the callback receives the canonical Value
-// instead of a lossy reflected Go shape.
 type EventCallback func(context.Context, Value)
 
-// EventCallbackInput adapts an EventCallback to the ordinary host-callable ABI.
 func EventCallbackInput(callback EventCallback) Input {
 	if callback == nil {
 		return NullInput(Null{})
 	}
-	// The callback takes any event (a parameter may be stated wider than the
-	// slot declares) and returns nothing. Its declared throws is an open
-	// effect parameter, stated `unknown`: a panicking callback or an arity
-	// mismatch still fails, and that failure must stay a catchable BAML error
-	// rather than a violation of a `never` contract.
 	eventCallbackType := FunctionBAMLType(
 		[]FunctionParamBAMLType{{Type: UnknownBAMLType()}},
 		PrimitiveBAMLType(NullType),
@@ -49,7 +37,6 @@ func EventCallbackInput(callback EventCallback) Input {
 	}, eventCallbackType)
 }
 
-// DecodeFunctionSpec is the generated-code decoder for a Spec operation.
 func DecodeFunctionSpec[TOut any](
 	decodeOut func(Value) (TOut, error),
 ) func(Value) (FunctionSpec[TOut], error) {
@@ -70,7 +57,6 @@ func DecodeFunctionSpec[TOut any](
 	}
 }
 
-// BAMLInput allows a FunctionSpec to be passed back to its owning runtime.
 func (spec FunctionSpec[TOut]) BAMLInput() Input {
 	if spec.key == 0 || spec.owner == nil {
 		return InvalidInput("uninitialized BAML FunctionSpec")
@@ -78,9 +64,6 @@ func (spec FunctionSpec[TOut]) BAMLInput() Input {
 	return liveHandleInput(spec.key, cffi.BamlHandleType_ADT_FUNCTION_SPEC, spec.owner)
 }
 
-// Call executes the bound recipe and decodes its final output. Options may
-// override the client or attach an event callback through the canonical spec
-// method without synthesizing another function binding.
 func (spec FunctionSpec[TOut]) Call(ctx context.Context, options ...CallOption) (TOut, error) {
 	arguments := map[string]Input{"self": spec.BAMLInput()}
 	prepared := ApplyInvocationOptions(arguments, nil, options...)
@@ -92,7 +75,6 @@ func (spec FunctionSpec[TOut]) Call(ctx context.Context, options ...CallOption) 
 	return spec.decodeOut(value)
 }
 
-// Parse parses an existing model reply against this spec's output type.
 func (spec FunctionSpec[TOut]) Parse(ctx context.Context, json string, options ...CallOption) (TOut, error) {
 	value, err := Call(ctx, "ai.FunctionSpec.parse", map[string]Input{
 		"self": spec.BAMLInput(),
@@ -105,7 +87,6 @@ func (spec FunctionSpec[TOut]) Parse(ctx context.Context, json string, options .
 	return spec.decodeOut(value)
 }
 
-// Prompt renders the portable provider-neutral prompt for this recipe.
 func (spec FunctionSpec[TOut]) Prompt(ctx context.Context, options ...CallOption) (Prompt, error) {
 	value, err := Call(ctx, "ai.FunctionSpec.prompt", map[string]Input{"self": spec.BAMLInput()}, options...)
 	if err != nil {
@@ -114,14 +95,11 @@ func (spec FunctionSpec[TOut]) Prompt(ctx context.Context, options ...CallOption
 	return value.Prompt()
 }
 
-// BuildRequest builds the provider request as an opaque BAML value. Generated
-// request models may decode this value explicitly when they expose that type.
 func (spec FunctionSpec[TOut]) BuildRequest(ctx context.Context, options ...CallOption) (Value, error) {
 	arguments := map[string]Input{"self": spec.BAMLInput()}
 	return CallWithPreparedOptions(ctx, "ai.FunctionSpec.build_request", arguments, ApplyInvocationOptions(arguments, nil, options...))
 }
 
-// Name returns the authored function identity carried by this spec.
 func (spec FunctionSpec[TOut]) Name(ctx context.Context, options ...CallOption) (string, error) {
 	value, err := Call(ctx, "ai.FunctionSpec.name", map[string]Input{"self": spec.BAMLInput()}, options...)
 	if err != nil {
@@ -130,7 +108,6 @@ func (spec FunctionSpec[TOut]) Name(ctx context.Context, options ...CallOption) 
 	return value.String()
 }
 
-// Arguments returns the authored arguments bound into this spec.
 func (spec FunctionSpec[TOut]) Arguments(ctx context.Context, options ...CallOption) (map[string]any, error) {
 	value, err := Call(ctx, "ai.FunctionSpec.arguments", map[string]Input{"self": spec.BAMLInput()}, options...)
 	if err != nil {
@@ -147,7 +124,6 @@ func (spec FunctionSpec[TOut]) Arguments(ctx context.Context, options ...CallOpt
 	return arguments, nil
 }
 
-// OutputType returns the realized final-output type carried by this spec.
 func (spec FunctionSpec[TOut]) OutputType(ctx context.Context, options ...CallOption) (BAMLType, error) {
 	value, err := Call(ctx, "ai.FunctionSpec.output_type", map[string]Input{"self": spec.BAMLInput()}, options...)
 	if err != nil {
@@ -156,13 +132,10 @@ func (spec FunctionSpec[TOut]) OutputType(ctx context.Context, options ...CallOp
 	return value.Type()
 }
 
-// Tools returns the spec's toolbox as an opaque portable BAML value. A typed
-// Toolbox facade can decode this later without changing the FunctionSpec API.
 func (spec FunctionSpec[TOut]) Tools(ctx context.Context, options ...CallOption) (Value, error) {
 	return Call(ctx, "ai.FunctionSpec.tools", map[string]Input{"self": spec.BAMLInput()}, options...)
 }
 
-// RequestedModel returns the model the spec's bound default client asks for.
 func (spec FunctionSpec[TOut]) RequestedModel(ctx context.Context, options ...CallOption) (string, error) {
 	value, err := Call(ctx, "ai.FunctionSpec.requested_model", map[string]Input{"self": spec.BAMLInput()}, options...)
 	if err != nil {

@@ -2,11 +2,6 @@
 
 import { useEffect, useState } from "react";
 
-/**
- * Returns true when the app is in dark mode (html has class "dark").
- * Subscribes to class changes on document.documentElement so it updates
- * when the user toggles the theme.
- */
 export function useIsDark(): boolean {
   const [isDark, setIsDark] = useState(false);
 

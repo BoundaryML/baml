@@ -131,10 +131,6 @@ public static partial class BamlGeneratedContract
     }
 }
 
-/// <summary>
-/// Drives one <c>ai.stream.Stream&lt;T&gt;</c>. A partial and the settled value share
-/// the one type: a partial is <c>T</c> parsed from the text received so far.
-/// </summary>
 internal sealed class NativeBamlStreamDriver<T>
     : IBamlStreamDriver<T>
 {

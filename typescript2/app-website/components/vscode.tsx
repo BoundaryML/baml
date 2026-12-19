@@ -11,7 +11,6 @@ type FileData = {
 };
 
 type VSCodeMockProps = {
-  // Support both single file (backward compatibility) and multiple files
   code?: string;
   filename?: string;
   language?: string;
@@ -42,7 +41,6 @@ export const VSCodeMock: React.FC<VSCodeMockProps> = ({
   terminalHeight = 120,
   terminalContent,
 }) => {
-  // Determine which files to use
   const fileList = files || [{ code: code || '', filename, language }];
   const [activeFileIndex, setActiveFileIndex] = useState(0);
   const activeFile = fileList[activeFileIndex];
@@ -56,8 +54,6 @@ export const VSCodeMock: React.FC<VSCodeMockProps> = ({
   const tabBg = dark ? 'bg-[#252526]' : 'bg-gray-100';
   const statusBg = dark ? 'bg-[#007acc]' : 'bg-sky-500';
   const gutter = dark ? 'bg-[#252526]' : 'bg-gray-100';
-  // const terminalBg = dark ? 'bg-[#1e1e1e]' : 'bg-gray-900';
-  // const terminalFg = dark ? 'text-[#d4d4d4]' : 'text-gray-100';
 
   return (
     <div
@@ -66,9 +62,7 @@ export const VSCodeMock: React.FC<VSCodeMockProps> = ({
         border,
         className,
       )}
-      // style={{ height }}
     >
-      {/* Title bar */}
       <div
         className={clsx(
           'flex items-center h-8 px-3 border-b',
@@ -76,7 +70,6 @@ export const VSCodeMock: React.FC<VSCodeMockProps> = ({
           dark ? 'bg-[#2d2d2d]' : 'bg-gray-100',
         )}
       >
-        {/* macOS traffic lights */}
         <div className="flex items-center gap-2 mr-3">
           <span className="w-3 h-3 rounded-full bg-[#ff5f57]" />
           <span className="w-3 h-3 rounded-full bg-[#ffbd2f]" />
@@ -87,7 +80,6 @@ export const VSCodeMock: React.FC<VSCodeMockProps> = ({
         </span>
       </div>
 
-      {/* Tabs */}
       <div
         className={clsx(
           'flex items-center h-9 text-sm',
@@ -118,16 +110,9 @@ export const VSCodeMock: React.FC<VSCodeMockProps> = ({
         ))}
       </div>
 
-      {/* Main area */}
       <div
         className={clsx('flex w-full', bg, fg)}
-        // style={{
-        //   height: `calc(${typeof height === 'number' ? `${height}px` : height} - ${
-        //     64 + (showStatusBar ? 32 : 0) + (showTerminal ? terminalHeight : 0)
-        //   }px)`,
-        // }}
       >
-        {/* Sidebar */}
         {showSidebar && (
           <div
             className={clsx(
@@ -137,7 +122,6 @@ export const VSCodeMock: React.FC<VSCodeMockProps> = ({
               dark ? 'bg-[#252526]' : 'bg-gray-50',
             )}
           >
-            {/* Fake sidebar icons */}
             <VSCodeIcon className="codicon-files" dot />
             <VSCodeIcon className="codicon-search" />
             <VSCodeIcon className="codicon-source-control" />
@@ -146,7 +130,6 @@ export const VSCodeMock: React.FC<VSCodeMockProps> = ({
           </div>
         )}
 
-        {/* Editor */}
         <div className="flex-1 flex overflow-hidden text-sm leading-6">
           {lineNumbers && (
             <div
@@ -172,13 +155,11 @@ export const VSCodeMock: React.FC<VSCodeMockProps> = ({
         </div>
       </div>
 
-      {/* Terminal */}
       {showTerminal && false && (
         <div
           className={clsx('border-t', border)}
           style={{ height: terminalHeight }}
         >
-          {/* Terminal header */}
           <div
             className={clsx(
               'flex items-center justify-between h-8 px-3',
@@ -208,13 +189,11 @@ export const VSCodeMock: React.FC<VSCodeMockProps> = ({
               </button>
             </div>
           </div>
-          {/* Terminal content */}
           <div
             className={clsx(
               'p-3 overflow-auto font-mono text-sm',
               dark ? 'bg-[#1e1e1e]' : 'bg-white',
             )}
-            // style={{ height: terminalHeight - 32 }}
           >
             {terminalContent || (
               <div className="flex items-center">
@@ -226,7 +205,6 @@ export const VSCodeMock: React.FC<VSCodeMockProps> = ({
         </div>
       )}
 
-      {/* Status bar */}
       {showStatusBar && (
         <div
           className={clsx(

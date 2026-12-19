@@ -1,6 +1,5 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -30,9 +29,7 @@ use crate::bindings::{OwnedThrow, archive::Format, errors::Io};
 pub struct Natives;
 
 trait ArchivePlatform {
-    /// Optional cap on cumulative path-trie metadata memory.
     const MAX_PATH_METADATA_BYTES: Option<usize>;
-    /// Optional cap on total expanded bytes read into memory.
     const MAX_EXPANDED_BYTES: Option<usize>;
 
     type TarReader<'a>: Read + 'a;
@@ -119,13 +116,6 @@ struct PathNode {
     children: HashMap<OsString, usize>,
 }
 
-/// Shared component trie for archive path validation.
-///
-/// Storing each path component once at its tree level avoids quadratic
-/// ancestor-prefix memory growth on deeply nested archives, preserves lossless
-/// `OsString` keys for native TAR paths, and enforces an optional metadata byte
-/// budget across `extract`, `read_file`, and `entries` while reconstructing
-/// joined output paths lazily from node IDs.
 pub(crate) struct ArchivePaths {
     nodes: Vec<PathNode>,
     metadata_bytes: usize,
@@ -163,8 +153,6 @@ impl ArchivePaths {
     }
 }
 
-/// Rejects duplicate names and file/directory conflicts, including implicit parents.
-/// Returns `(normalized_path, trie_node_id)`.
 pub(crate) fn unique_archive_path_with_node(
     path: &Path,
     is_directory: bool,
@@ -221,7 +209,6 @@ pub(crate) fn unique_archive_path_with_node(
         }
     }
 
-    // Reached an existing node (including root node `0` when `parts.is_empty()`).
     match seen.nodes[cur].kind {
         PathNodeKind::ExplicitDir | PathNodeKind::File => {
             Err(format!("Duplicate archive path: {}", path.display()))
@@ -236,7 +223,6 @@ pub(crate) fn unique_archive_path_with_node(
     }
 }
 
-/// Rejects duplicate names and file/directory conflicts, including implicit parents.
 pub(crate) fn unique_archive_path(
     path: &Path,
     is_directory: bool,
@@ -245,20 +231,6 @@ pub(crate) fn unique_archive_path(
     unique_archive_path_with_node(path, is_directory, seen).map(|(p, _)| p)
 }
 
-/// Opens a ZIP archive and rejects archives where `zip::ZipArchive` silently
-/// dropped one or more colliding central-directory records (including Unicode
-/// Path `0x7075` overrides, prepended-stub archives, trailing-byte archives,
-/// and archives with trailing decoy EOCD records).
-///
-/// `zip::ZipArchive::new` reads `M` contiguous central-directory file headers
-/// starting at `archive.central_directory_start()` and inserts them into an
-/// insertion-ordered `IndexMap` keyed by name (`archive.len() == N <= M`).
-/// When `M == N`, entry `i` sits at the exact offset of the `i`-th contiguous
-/// CDFH record. When `M > N`, the last record `R_{M-1}` survives at some index
-/// `j < N < M` with `central_header_start() > expected_pos_j`, so verifying
-/// every entry's `central_header_start()` against the contiguous CDFH offsets
-/// directly from `archive.central_directory_start()` is exact and always agrees
-/// with whichever EOCD (ZIP32 or ZIP64) `zip` itself accepted.
 pub(crate) fn open_zip_without_duplicates(
     data: &[u8],
 ) -> Result<zip::ZipArchive<Cursor<&[u8]>>, String> {
@@ -434,18 +406,12 @@ mod tests {
         let valid = make_zip(&[("a.txt", b"one"), ("b.txt", b"two")]);
         assert!(open_zip_without_duplicates(&valid).is_ok());
 
-        // Craft a valid-looking ZIP with two identical "a.txt" central directory
-        // entries by patching the second entry's filename from "b.txt" to "a.txt"
-        // (both local header and central directory).
         let mut dup = valid;
         for i in 0..dup.len().saturating_sub(5) {
             if &dup[i..i + 5] == b"b.txt" {
                 dup[i..i + 5].copy_from_slice(b"a.txt");
             }
         }
-        // Append a trailing decoy EOCD claiming 0 entries on mismatched disk
-        // (disk_number=1, disk_with_cd=0) so `zip` rejects it and falls back
-        // to the real EOCD containing the duplicate.
         let mut decoy = [0u8; 22];
         decoy[0..4].copy_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
         decoy[4..6].copy_from_slice(&1u16.to_le_bytes());

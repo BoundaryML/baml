@@ -1,20 +1,3 @@
-// The type model the generators build cases from.
-//
-// This is tested material, not the compiler: it exists so a generator can
-// construct types and declarations as data and hand the compiler their
-// rendering. Nothing here decides subtyping or equivalence. `render.baml`
-// spells a `Ty` as source, and the conformance suite checks that spelling
-// against the compiler's own reading of it.
-//
-// Every variant that names a declaration carries the declaration itself, so a
-// rendered case can never reference a class, enum, interface, or alias that
-// it does not also declare. Shapes the language cannot spell are kept
-// unrepresentable where the type system allows (a union has at least two
-// members, a map's key is `string`, positional parameters precede named
-// ones) and rejected by the constructor where it does not (generic arity,
-// enum variants).
-
-/// The builtin concrete types.
 enum PrimKind {
     Int,
     Float,
@@ -69,13 +52,10 @@ class Prim {
     }
 }
 
-/// The bottom type, spelled `never`.
 class Never {}
 
-/// The top type, spelled `unknown`.
 class Top {}
 
-/// A literal type of a builtin: `1`, `"sheep"`, `true`.
 class Lit {
     value: int | string | bool,
 
@@ -84,16 +64,10 @@ class Lit {
     }
 }
 
-/// An enum variant used as a type: `Side.Left`.
 class EnumLit {
     decl: EnumDecl,
     variant: string,
 
-    /// `Side.Left` as a type.
-    ///
-    /// # Panics
-    ///
-    /// - `baml.panics.Unreachable` if `variant` is not declared by `decl`.
     function new(decl: EnumDecl, variant: string) -> EnumLit throws never {
         if (!decl.variants.includes(variant)) {
             throw baml.panics.Unreachable {
@@ -104,18 +78,11 @@ class EnumLit {
     }
 }
 
-/// A union of at least two members. A one-member union is its member and a
-/// zero-member union has no spelling, so neither is representable.
 class Union {
     first: Ty,
     second: Ty,
     rest: Ty[],
 
-    /// A union of `members`.
-    ///
-    /// # Panics
-    ///
-    /// - `baml.panics.Unreachable` if fewer than two members are given.
     function new(members: Ty[]) -> Union throws never {
         match (members.at(0)) {
             let first: Ty => match (members.at(1)) {
@@ -136,7 +103,6 @@ class Union {
         }
     }
 
-    /// `T?`, in its canonical form `T | null`.
     function optional(ty: Ty) -> Union throws never {
         Union {
             first: ty,
@@ -145,7 +111,6 @@ class Union {
         }
     }
 
-    /// The members, in order.
     function members(self) -> Ty[] throws never {
         [self.first, self.second].concat(self.rest)
     }
@@ -159,8 +124,6 @@ class Array {
     }
 }
 
-/// `map<string, V>`. Map keys are always `string` (E0067), so only the value
-/// type is data.
 class Map {
     value: Ty,
 
@@ -169,8 +132,6 @@ class Map {
     }
 }
 
-/// A named parameter of a function type. Only named parameters can be
-/// optional, which is why optionality lives here.
 class Named {
     name: string,
     ty: Ty,
@@ -181,8 +142,6 @@ class Named {
     }
 }
 
-/// A function type: positional parameters, then named ones, a return type,
-/// and the `throws` type (named `error` because `throws` is a keyword).
 class Fn {
     positional: Ty[],
     named: Named[],
@@ -199,17 +158,10 @@ class Fn {
     }
 }
 
-/// A class type, possibly an instantiation of a generic declaration.
 class Class {
     decl: ClassDecl,
     args: Ty[],
 
-    /// `decl` instantiated with `args`.
-    ///
-    /// # Panics
-    ///
-    /// - `baml.panics.Unreachable` if the argument count differs from the
-    ///   declaration's parameter count.
     function new(decl: ClassDecl, args: Ty[]) -> Class throws never {
         if (args.length() != decl.params.length()) {
             throw baml.panics.Unreachable {
@@ -228,43 +180,26 @@ class Enum {
     }
 }
 
-/// An associated type pinned on an interface-existential: `Iter<Item = int>`.
 class Pin {
     name: string,
     ty: Ty,
 }
 
-/// An interface used as an existential type.
 class Iface {
     decl: IfaceDecl,
     args: Ty[],
     pins: Pin[],
 
-    /// `decl` as an existential type with `args` and `pins`.
-    ///
-    /// # Panics
-    ///
-    /// - `baml.panics.Unreachable` if the argument count differs from the
-    ///   declaration's parameter count, or a pin names no associated type.
     function new(decl: IfaceDecl, args: Ty[], pins: Pin[]) -> Iface throws never {
         applies(decl, args, pins);
         Iface { decl, args, pins }
     }
 
-    /// An interface that takes nothing, as a type.
     function of(decl: IfaceDecl) -> Iface throws never {
         Iface.new(decl, [], [])
     }
 }
 
-/// Whether `args` and `pins` apply to `decl`. Every use of an interface is
-/// checked through here, so an existential and an `implements` block cannot
-/// disagree about what applying one means.
-///
-/// # Panics
-///
-/// - `baml.panics.Unreachable` if the argument count differs from the
-///   declaration's parameter count, or a pin names no associated type.
 function applies(decl: IfaceDecl, args: Ty[], pins: Pin[]) -> void throws never {
     if (args.length() != decl.params.length()) {
         throw baml.panics.Unreachable {
@@ -281,23 +216,11 @@ function applies(decl: IfaceDecl, args: Ty[], pins: Pin[]) -> void throws never 
     }
 }
 
-/// An `implements` block: the interface a class implements, its type
-/// arguments, and the associated types the block fixes.
-///
-/// Implementation is nominal, so this is the only thing that makes its class
-/// an implementor. A class that shares an interface's shape and declares no
-/// block does not implement it.
 class Impl {
     iface: IfaceDecl,
     args: Ty[],
     pins: Pin[],
 
-    /// An `implements` block for `decl` with `args` and `pins`.
-    ///
-    /// # Panics
-    ///
-    /// - `baml.panics.Unreachable` if the argument count differs from the
-    ///   declaration's parameter count, or a pin names no associated type.
     function new(decl: IfaceDecl, args: Ty[], pins: Pin[]) -> Impl throws never {
         applies(decl, args, pins);
         Impl {
@@ -307,27 +230,15 @@ class Impl {
         }
     }
 
-    /// An `implements` block for an interface that takes nothing.
     function of(decl: IfaceDecl) -> Impl throws never {
         Impl.new(decl, [], [])
     }
 }
 
-/// An alias spelled by name. Recursive aliases can only be spelled this way;
-/// a non-recursive alias may be spelled by name (to exercise transparency) or
-/// by its body.
 class Alias {
     decl: AliasDecl,
 }
 
-/// A type variable in scope: a generic parameter or `Self`. The generator
-/// that emits one is responsible for the enclosing declaration binding it.
-///
-/// A bound is spelled exactly as an existential of the same interface is
-/// (`Base`, `Lorem<int>`, `Holder<Held = string>`), because the language
-/// spells them the same way: what separates a universal from an existential
-/// is the position, not the syntax. An unbounded variable admits any type;
-/// a bounded one admits only concrete implementors.
 class Var {
     name: string,
     bound: Iface?,
@@ -336,7 +247,6 @@ class Var {
         Var { name, bound: null }
     }
 
-    /// A variable its binder writes as `<name extends bound>`.
     function bounded(name: string, bound: Iface) -> Var throws never {
         Var { name, bound }
     }
@@ -357,8 +267,6 @@ type Ty = Prim
     | Alias
     | Var;
 
-/// The immediate child types of `ty`, in spelling order. The one traversal
-/// every structural measure is written against.
 function children(ty: Ty) -> Ty[] throws never {
     match (ty) {
         Prim | Never | Top | Lit | EnumLit | Enum | Alias | Var => [],
@@ -376,18 +284,6 @@ function children(ty: Ty) -> Ty[] throws never {
     }
 }
 
-/// Every type variable `tys` mention, in first-seen order, deduplicated by
-/// name. A variable's bound is searched too, so a binder list built from
-/// this one names everything the spelling needs.
-///
-/// A bound is not a child of the variable that carries it: `children` is
-/// spelling order at the use site, where a variable is spelled by its name
-/// alone, and the structural measures are written against that.
-///
-/// # Panics
-///
-/// - `baml.panics.Unreachable` if two variables share a name and differ,
-///   which would ask one binder to declare two variables.
 function vars_of(tys: Ty[]) -> Var[] throws never {
     let out: Var[] = [];
     let seen: map<string, Var> = {};
@@ -437,22 +333,6 @@ function gather_vars(ty: Ty, out: Var[], seen: map<string, Var>) -> void throws 
     }
 }
 
-/// Whether an `implements` block may name `ty` as the type it implements for.
-///
-/// The spec's rule is that only concrete types may implement an interface,
-/// which the Taxonomy defines as the primitives, classes, enums, function
-/// types and a few builtins. Two of those are held out because the compiler
-/// and the spec disagree about them today, both recorded rather than guessed:
-/// a function type is concrete but rejected (CD-002), and `never` is accepted
-/// though it belongs to none of the three groups (G-004). A type variable is
-/// held out for a different reason: `implement<T> I for T {}` is a blanket
-/// implementation, a construct of its own rather than a target. An
-/// interface-existential is abstract, so it is no more a target than a union
-/// is.
-///
-/// An alias stands for its body, so it is a target exactly when its body is
-/// one. A recursive alias never is: its body is a union or a container of
-/// itself, and asking would not terminate.
 function is_target(ty: Ty) -> bool throws never {
     match (ty) {
         Prim | Class | Enum | Array | Map => true,
@@ -467,12 +347,9 @@ function is_target(ty: Ty) -> bool throws never {
     }
 }
 
-/// Whether `ty` mentions a type variable, and so needs a binder in scope.
 function mentions_var(ty: Ty) -> bool throws never {
     vars_of([ty]).length() > 0
 }
-
-// ─── declarations ────────────────────────────────────────────────────────────
 
 class FieldDecl {
     name: string,
@@ -481,10 +358,8 @@ class FieldDecl {
 
 class ClassDecl {
     name: string,
-    /// Generic parameter names, in order.
     params: string[],
     fields: FieldDecl[],
-    /// The interfaces this class implements, as in-body blocks.
     impls: Impl[],
 }
 
@@ -493,7 +368,6 @@ class EnumDecl {
     variants: string[],
 }
 
-/// An associated type declared on an interface, with its default if any.
 class AssocDecl {
     name: string,
     default: Ty?,
@@ -503,22 +377,13 @@ class IfaceDecl {
     name: string,
     params: string[],
     assoc: AssocDecl[],
-    /// The interfaces an implementor must also implement: the declaration's
-    /// `requires` clause, which is spelled `bounds` here because `requires`
-    /// is a keyword. Each is an applied interface, carrying its own
-    /// arguments and pins.
     bounds: Iface[],
 }
 
-/// An alias. A recursive one refers back to itself through `Alias`; build
-/// those with `recursive_alias` so the knot is tied in one place.
 class AliasDecl {
     name: string,
     body: Ty,
 
-    /// Declare a recursive alias. `body` receives the alias's own type so it
-    /// can refer back to it:
-    /// `AliasDecl.recursive("Rec", (self) -> { Union.new([Prim.int(), Array.new(self)]) })`.
     function recursive(name: string, body: (Ty) -> Ty throws never) -> AliasDecl throws never {
         let decl = AliasDecl {
             name,

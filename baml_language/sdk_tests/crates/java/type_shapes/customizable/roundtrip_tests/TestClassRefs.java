@@ -1,7 +1,3 @@
-// Roundtrip coverage for `baml_sdk.class_refs` — class composition.
-//
-// Port of python_pydantic2/type_shapes/customizable/roundtrip_tests/
-// test_class_refs.py — same test names, cases, inputs, assertions.
 package roundtrip_tests;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;

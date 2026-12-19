@@ -1,5 +1,4 @@
 #![allow(unsafe_code)]
-//! Immutable tracing builders and detached inspection snapshots.
 
 use std::sync::Arc;
 
@@ -423,14 +422,12 @@ impl BamlClassSpan for PackageTraceImpl {
         Ok(span_data(vm, *span).is_closed())
     }
     fn finish(vm: &mut BexVm, span: &Value, value: &Value) -> Result<(), VmRustFnError> {
-        // SAFETY: native entry holds the heap permit and roots the argument.
         unsafe {
             span_data(vm, *span).finish(Some(btel_types::InvocationOutcome::Ok), Some(*value));
         }
         Ok(())
     }
     fn fail(vm: &mut BexVm, span: &Value, error: &Value) -> Result<(), VmRustFnError> {
-        // SAFETY: native entry holds the heap permit and roots the argument.
         unsafe {
             span_data(vm, *span).finish(Some(btel_types::InvocationOutcome::Errored), Some(*error));
         }
@@ -450,8 +447,6 @@ impl BamlClassSpan for PackageTraceImpl {
         let original = vm.as_instance(context).expect("validated error Context");
         let stack = original.load_value(1);
         let cause = original.load_value(2);
-        // Preserve the supplied stack/cause while recording the supplied error,
-        // even when it differs from the Context's original error value.
         let recorded = vm.alloc_error_value(
             bex_vm_types::types::ErrorClass::Context,
             vec![*error, stack, cause],
@@ -463,7 +458,6 @@ impl BamlClassSpan for PackageTraceImpl {
         Ok(())
     }
     fn close(vm: &mut BexVm, span: &Value) -> Result<(), VmRustFnError> {
-        // SAFETY: no value is traversed.
         unsafe {
             span_data(vm, *span).finish(None, None);
         }
@@ -488,8 +482,6 @@ fn start_span_impl(
 ) -> Result<Value, VmRustFnError> {
     (|| -> Result<Value, String> {
         let invalid = |message: &str| message.to_owned();
-        // A named span has no function policy, but the engine's still
-        // applies: without HTTP bodies it records no error value.
         let mut options = crate::telemetry::manual::OperationOptions::default();
         options.errors_withheld = vm
             .telemetry
@@ -528,7 +520,6 @@ fn start_span_impl(
                 .as_object_ptr()
                 .and_then(|ptr| vm.callable_function_identity(ptr))
                 .ok_or_else(|| invalid("span target must be a name or a BAML function"))?;
-            // SAFETY: the callable argument roots its definition under the native heap permit.
             let Object::Function(function) = (unsafe { function.get() }) else {
                 return Err(invalid("invalid function definition"));
             };
@@ -594,7 +585,6 @@ fn start_span_impl(
                 inputs.clone(),
             ))
         });
-        // SAFETY: native builtins hold the VM heap permit; inputs remain rooted.
         let span = unsafe {
             crate::telemetry::manual::ManualSpan::start_with_options(
                 vm.telemetry.as_mut(),

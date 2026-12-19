@@ -55,7 +55,6 @@ describe('ancestorIdsOf', () => {
   });
 
   it('terminates on a cyclic parent chain', () => {
-    // A malformed tree must not hang the panel.
     const cyclic = [context('a', 'b'), context('b', 'a')];
     expect([...ancestorIdsOf(cyclic, 'a')].sort()).toEqual(['a', 'b']);
   });

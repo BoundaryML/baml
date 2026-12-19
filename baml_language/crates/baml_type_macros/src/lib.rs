@@ -1,26 +1,3 @@
-//! Procedural macro backing `baml_type`'s `Ty` family.
-//!
-//! [`ty_family!`](ty_family) takes a single tagged definition of the master
-//! `Ty` enum plus a declaration of the family members (`RuntimeTy`,
-//! `RealizedTy`, `ConcreteTy`, `ConcreteRealizedTy`) and generates, from that
-//! one source of truth:
-//!
-//! - each member enum (deep self-recursive, or shallow over a designated child
-//!   type), with only the variants whose axis is in the member's include-set,
-//!   as a node generic over its indirections plus an alias at `Boxed` (see
-//!   `node`);
-//! - the companion ("satellite") structs threaded per member (e.g.
-//!   `RuntimeFunctionParamTy`);
-//! - the mechanical `attr`/`with_attr` accessors;
-//! - the full conversion matrix (`From` widenings and `TryFrom` narrowings,
-//!   owned and by-reference) between every comparable pair of members;
-//! - for a `child: interned(Handle)` member, the hash-cons pool's kind enum
-//!   and twin satellites, with nested positions holding the handle (see
-//!   `interned_member`) — excluded from the matrix and walkers.
-//!
-//! The semantic impls (`render_with`, `Display`, the `lower_to_runtime`
-//! boundary) stay hand-written on the generated types.
-
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::parse_macro_input;
@@ -33,8 +10,6 @@ mod interned_member;
 mod node;
 mod parse;
 
-/// Generate the `Ty` family. See the crate docs for the DSL and what is
-/// emitted.
 #[proc_macro]
 pub fn ty_family(input: TokenStream) -> TokenStream {
     let parsed = parse_macro_input!(input as FamilyInput);
@@ -58,7 +33,6 @@ mod tests {
         parse::{Family, FamilyInput},
     };
 
-    /// Whether a family with a field of type `field` is refused for it.
     fn is_refused(field: &TokenStream) -> bool {
         let input: FamilyInput = syn::parse2(quote! {
             pointers refs;
@@ -85,7 +59,6 @@ mod tests {
             .any(|out| out.to_string().contains("ty_family: unsupported"))
     }
 
-    /// A family that cannot be generated is one error about the declaration.
     #[test]
     fn a_family_without_nodes_is_refused() {
         let error = |declared: TokenStream, variants: TokenStream| {
@@ -135,7 +108,6 @@ mod tests {
             quote!(#[axis(leaf)] Boxed(#[borsh(skip)] Box<u32>) = 1,),
             "`borsh` options on a variant or field",
         );
-        // Only an interned member is ordered as declared.
         let out_of_order = quote!(
             #[axis(leaf)]
             Boxed(Box<u32>) = 2,
@@ -166,20 +138,14 @@ mod tests {
             assert!(!is_refused(&accepted), "{accepted}");
         }
         for refused in [
-            // `None` would be stored differently in each member.
             quote!(Option<Ty<N>>),
             quote!(Box<[Option<Ty<N>>]>),
             quote!(Option<(u32, Ty<N>)>),
-            // The only `Option` of a box is one right around it.
             quote!(Option<Option<Box<Ty<N>>>>),
             quote!(Option<Option<Box<u32>>>),
-            // The sequence a node can hold is `Box<[..]>`.
             quote!(Vec<Ty<N>>),
-            // The member, where the conversions would not see it.
             quote!(Box<Self>),
-            // This box would stay a box whatever the family.
             quote!(Vec<Box<u32>>),
-            // These would hold an indirection, not what it points at.
             quote!((Box<u32>, u32)),
             quote!(Box<[(u32, Box<Ty<N>>)]>),
             quote!(Box<Box<u32>>),

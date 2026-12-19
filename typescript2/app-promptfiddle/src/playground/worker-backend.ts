@@ -1,16 +1,3 @@
-/**
- * Worker EditorBackend — the in-browser WASM backend for promptfiddle.
- *
- * A dedicated worker (`baml-lsp-worker.ts`) loads the BAML WASM runtime and
- * acts as BOTH:
- *   - the LSP endpoint, over a MessageChannel (BrowserMessageReader/Writer), and
- *   - the playground runtime, over the worker's own postMessage channel
- *     (wrapped by WorkerRuntimePort).
- *
- * This file owns everything WASM-specific so the shared workbench in
- * `@b/pkg-editor` stays free of WASM and can also run against a remote server.
- */
-
 import type {
   EditorBackend,
   EditorConnection,
@@ -89,9 +76,6 @@ export function createWorkerBackend(
         () => versionStatus.dispose(),
       );
 
-      // Spawn worker — WASM loads inside the worker, doesn't block main thread.
-      // The `new URL(..., import.meta.url)` must live in app source so the
-      // bundler emits the worker as an asset.
       const worker = new Worker(
         new URL('./baml-lsp-worker.ts', import.meta.url),
         { name: 'BAML Worker', type: 'module' },
@@ -115,7 +99,6 @@ export function createWorkerBackend(
         worker.removeEventListener('message', onWorkerReady),
       );
 
-      // ── VFS mutations from the WASM runtime (worker → main) ────────────
       let vfsQueue: Promise<void> = Promise.resolve();
       const enqueueVfs = (op: () => Promise<void>) => {
         vfsQueue = vfsQueue.then(op).catch((err) => {
@@ -146,7 +129,6 @@ export function createWorkerBackend(
                   vscode.Uri.file(parentPath),
                 );
               } catch {
-                /* exists */
               }
             }
             await handle.fileSystemProvider.writeFile(
@@ -177,7 +159,6 @@ export function createWorkerBackend(
       worker.addEventListener('message', onVfsChange);
       disposers.push(() => worker.removeEventListener('message', onVfsChange));
 
-      // ── LSP transport over a MessageChannel ───────────────────────────
       const channel = new MessageChannel();
       worker.postMessage(
         {
@@ -194,7 +175,6 @@ export function createWorkerBackend(
       const runtimePort = new WorkerRuntimePort(worker);
       disposers.push(() => runtimePort.dispose());
 
-      // ── Log decorations (inline display like ErrorLens) ───────────────
       let lastDecoratedEditor: TextEditor | undefined;
       const logDecorationTypes = {
         debug: vscode.window.createTextEditorDecorationType({
@@ -241,7 +221,7 @@ export function createWorkerBackend(
           for (const dec of decorations) {
             const level = dec.level as keyof typeof byLevel;
             if (!(level in byLevel)) continue;
-            const line = dec.line - 1; // Convert to 0-indexed
+            const line = dec.line - 1;
             if (line < 0) continue;
             const countSuffix = dec.count > 1 ? ` ×${dec.count}` : '';
             const text = `  // ${dec.level}: ${dec.message}${countSuffix}`;
@@ -255,7 +235,6 @@ export function createWorkerBackend(
           editor.setDecorations(logDecorationTypes.warn, byLevel.warn);
           editor.setDecorations(logDecorationTypes.error, byLevel.error);
         } catch {
-          // Silently ignore decoration errors
         }
       };
 
@@ -288,13 +267,11 @@ export function createWorkerBackend(
             try {
               d();
             } catch {
-              /* no-op */
             }
           }
           try {
             worker.postMessage({ type: 'dispose' });
           } catch {
-            /* already gone */
           }
           worker.terminate();
         },

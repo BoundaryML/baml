@@ -1,4 +1,3 @@
-//! Node's host executor owns the body; this binding owns native recording.
 use std::sync::Mutex;
 
 use bridge_ctypes::baml_bridge::cffi::BamlHandleType;
@@ -89,8 +88,6 @@ pub fn begin_host_invocation(
     caller: HostCallSite,
     inputs: Option<String>,
 ) -> napi::Result<(HostExecution, BamlHandle, Buffer)> {
-    // The definition and options are the marker's, read once when the function
-    // was instrumented: a call reads no runtime state for them.
     let marker = &marker.marker;
     let inputs = inputs
         .filter(|_| marker.options.inputs == Some(true))
@@ -116,15 +113,10 @@ pub fn begin_host_invocation(
     ))
 }
 
-// The adapter supplies a bounded tagged tree of copied data, never a JS object
-// that native conversion would inspect through getters or serializers.
 pub(crate) fn capture(wire: &str) -> HostValue {
     bridge_cffi::host_capture::decode(wire)
 }
 
-/// The marker of an instrumented function, which the wrapper keeps beside the
-/// function and the bridge reads when the function is registered as a
-/// callback. JavaScript holds it but cannot build or look into one.
 #[napi(js_name = "_HostMarker")]
 pub struct HostMarker {
     pub(crate) marker: std::sync::Arc<bex_project::HostMarker>,

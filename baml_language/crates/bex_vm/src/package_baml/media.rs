@@ -1,9 +1,3 @@
-//! Media values are instances of classes that implement `baml.media.Media`,
-//! which keep their content in five fields (`_url`, `_bytes`, `_base64`,
-//! `_mime_type`, `_name`). Where Rust hands media to a host, a prompt or a
-//! capture, it reads those fields into a [`MediaValue`]; where it builds
-//! media, it writes them.
-
 use std::sync::Arc;
 
 use baml_type::ConcreteMediaKind;
@@ -11,25 +5,15 @@ use base64::Engine as _;
 use bex_heap::TlabHolder;
 use bex_vm_types::{Class, InstanceRef, MediaContent, MediaValue, Object, Value};
 
-/// The one field a media instance is recorded with, as it was when its
-/// content was a host value; recordings keep that shape.
 pub const LEGACY_DATA_FIELD: &str = "_data";
 
-/// The media `instance` holds, or `None` when it is not media: its class
-/// does not implement `baml.media.Media`, or is a class outside `baml.media`
-/// whose MIME type names no kind. A URL wins over content, and content
-/// loaded from a URL is left out, as a host or a capture has always seen it;
-/// base64 text wins over bytes.
 pub fn read_media(instance: InstanceRef) -> Option<Arc<MediaValue>> {
     read_media_within(instance, usize::MAX).and_then(Result::ok)
 }
 
-/// Content held as bytes whose base64 text is longer than a reader takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OverLimit;
 
-/// [`read_media`] for a reader that takes at most `max_text_bytes` of base64
-/// text: content held as bytes that encode to more is not encoded.
 pub fn read_media_within(
     instance: InstanceRef,
     max_text_bytes: usize,
@@ -40,7 +24,6 @@ pub fn read_media_within(
     let field = |name: &str| {
         let slot = fields.iter().position(|field| field.name == name)?;
         let ptr = instance.load(slot).as_value()?.as_object_ptr()?;
-        // SAFETY: the instance's fields live under the caller's heap permit.
         #[allow(unsafe_code)]
         let object = unsafe { ptr.get() };
         Some(object)
@@ -80,7 +63,6 @@ pub fn read_media_within(
     ))))
 }
 
-/// A class's field names in declared order, read before allocating.
 pub fn field_names(class: &Class) -> Vec<String> {
     class
         .declared_fields()
@@ -89,9 +71,6 @@ pub fn field_names(class: &Class) -> Vec<String> {
         .collect()
 }
 
-/// The field values, in the order of `names` (a media class's fields, from
-/// [`field_names`]), of an instance that holds `media`. A field media does not
-/// fill is `null`.
 pub fn media_fields(
     names: &[String],
     media: &MediaValue,

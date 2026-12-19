@@ -1,9 +1,3 @@
-//! A runtime mount alias equal to a host package's spelling binds the MOUNT:
-//! the loader reaches a dependency slot through the artifact's pins, never
-//! through the host image by name. Needs a host program with a dependency
-//! root, which only the harness can build, so it lives here rather than in
-//! the BAML corpus.
-
 use std::sync::Arc;
 
 use baml_base::{Dependency, Name, SourceRootKind};

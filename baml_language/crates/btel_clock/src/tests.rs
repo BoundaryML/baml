@@ -16,7 +16,6 @@ fn fixture(multiplier: u64, shift: u32) -> Arc<ClockEpoch> {
 
 #[test]
 fn conversion_is_typed_clamped_and_rejects_cross_epoch_intervals() {
-    // Fractional fixed-point conversion, preserving tick resolution.
     let epoch = fixture(125, 2);
     let start = epoch.timestamp(ClockInstant::from_ticks(1_000));
     let end = epoch.timestamp(ClockInstant::from_ticks(1_032));
@@ -40,8 +39,8 @@ fn conversion_is_typed_clamped_and_rejects_cross_epoch_intervals() {
 
 #[test]
 fn retained_operation_rescales_waits_from_a_later_clock_domain() {
-    let owner = fixture(125, 2); // 31.25 ns / tick
-    let later = fixture(1, 0); // 1 ns / tick
+    let owner = fixture(125, 2);
+    let later = fixture(1, 0);
     assert_ne!(owner.domain(), later.domain());
     assert_eq!(
         owner
@@ -55,7 +54,6 @@ fn retained_operation_rescales_waits_from_a_later_clock_domain() {
             .get(),
         1_000
     );
-    // Preserve exact ticks when the work stays in the original domain.
     assert_eq!(
         owner
             .rescale_duration_from(ClockDuration::from_ticks(1), &owner)
@@ -99,18 +97,14 @@ fn detector_accounts_for_sampling_scale_error_and_the_accuracy_target() {
         epoch.assess(sample(100_000_000, 0, 100_000), origin),
         TimingStatus::Uncertain
     );
-    // Ten ppm accumulated over 30 s is expected, not a fixed-threshold fault.
     assert_eq!(
         epoch.assess(sample(30_000_000_000, 300_000, 100), origin),
         TimingStatus::Valid
     );
-    // NTP slews the reference, so 2 ms over five minutes (7 ppm) is drift,
-    // not a fault: a run that long used to lose every duration.
     assert_eq!(
         epoch.assess(sample(300_000_000_000, 2_000_000, 100), origin),
         TimingStatus::Valid
     );
-    // But drift beyond MAX_DRIFT_PPB is: 60 ms over five minutes (200 ppm).
     assert_eq!(
         epoch.assess(sample(300_000_000_000, 60_000_000, 100), origin),
         TimingStatus::Discontinuity
@@ -133,7 +127,6 @@ fn detector_accounts_for_sampling_scale_error_and_the_accuracy_target() {
         ),
         TimingStatus::Valid
     );
-    // A transient jump that reverses between samples is inherently undetectable.
     assert_eq!(
         epoch.assess(sample(100_000_000, 0, 100), origin),
         TimingStatus::Valid
@@ -177,8 +170,6 @@ fn only_runs_whose_threads_all_finished_report_a_settled_status() {
 
     let run = runtime.start_run();
     run.attach_thread();
-    // A child attaches while its parent is attached; one finished thread is
-    // not a settled run.
     run.attach_thread();
     run.finish_thread();
     assert_eq!(run.settled_status(), None);
@@ -188,7 +179,6 @@ fn only_runs_whose_threads_all_finished_report_a_settled_status() {
     assert_eq!(run.status(), settled);
     assert_eq!(run.settled_status(), Some(settled));
 
-    // An invalid run is still unsettled while a thread remains attached.
     let invalid = runtime.start_run();
     invalid.attach_thread();
     runtime.reset_after_restore();
@@ -231,7 +221,6 @@ fn validating_a_settled_run_leaves_its_status() {
     epoch.attach_thread();
     epoch.finish_thread();
     let settled = epoch.settled_status().expect("every thread finished");
-    // The same backward jump that invalidates an active run below.
     epoch.last_checked_tick.store(u64::MAX, Ordering::Relaxed);
     runtime.validate(&epoch, true);
     assert_eq!(epoch.status(), settled);
@@ -242,7 +231,6 @@ fn fault_switches_future_runs_to_os_without_reinterpreting_active_records() {
     let runtime = ClockRuntime::new(ClockMode::Monotonic);
     let epoch = runtime.start_run();
     epoch.attach_thread();
-    // A retained checkpoint ahead of the raw clock models a backward jump.
     epoch.last_checked_tick.store(u64::MAX, Ordering::Relaxed);
     let old_domain = epoch.domain();
     runtime.validate(&epoch, false);

@@ -1,13 +1,5 @@
 name: BAML SDK Release - Build Rust
 
-# Builds the Rust-specific SDK release artifact: the thin `baml_bridge` crate
-# packaged for crates.io. Its deps are all crates.io deps, so the packaged
-# `.crate` builds in isolation — `cargo package`'s verify step proves it.
-#
-# The engine cdylib the crate dlopens at runtime is NOT built here: it is a
-# language-neutral artifact shared by every dylib-loader SDK, built once by
-# `build2-bridge-cffi.reusable.yaml`.
-
 on:
   workflow_call:
     inputs:
@@ -21,13 +13,9 @@ on:
         type: string
         default: ""
         required: false
-  # Manual-only standalone trigger for testing this reusable workflow before it
-  # is wired into the release graph (with no inputs it packages a canary-stamped
-  # crate). It is otherwise invoked via `workflow_call`.
   workflow_dispatch:
 
 concurrency:
-  # suffix is important to prevent a concurrency deadlock with the calling workflow
   group: ${{ github.workflow }}-${{ github.ref }}-build-rust-sdk
   cancel-in-progress: true
 

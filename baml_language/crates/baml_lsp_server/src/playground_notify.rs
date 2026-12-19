@@ -1,21 +1,5 @@
-//! Playground notifications: what the server pushes to the webview, and how
-//! project state becomes one.
-//!
-//! These types are a wire contract. The webview decodes them as
-//! `PlaygroundNotification` (`typescript2/pkg-playground/src/worker-protocol.ts`),
-//! nested inside the `playgroundNotification` frame of
-//! [`crate::playground_ws::WsOutMessage`]; field names are the serde-camelCased
-//! spelling that file declares. Shapes here are the pre-rework ones verbatim —
-//! changing one is a protocol change, not a refactor.
-//!
-//! The *sources* are `baml_ide` (function/test listings, param schemas) and
-//! the LSP diagnostics candidate, so this module is purely the projection
-//! from analysis facts onto the wire.
-
 use baml_ide::{ParamSchema, TypeSchema};
 use serde::Serialize;
-
-// ── Project surface ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,11 +11,6 @@ pub struct FunctionInfo {
     pub source_position: FunctionSourcePosition,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<LlmCapabilities>,
-    /// Parameter schemas for the playground args form; named types inside are
-    /// refs into [`ProjectUpdate::types`]. `None` (omitted on the wire) means
-    /// no schema is available and the UI degrades to raw JSON; `Some(vec![])`
-    /// means the function takes no arguments. Do not collapse the empty vec —
-    /// the UI relies on the distinction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub params: Option<Vec<ParamSchema>>,
 }
@@ -90,30 +69,14 @@ pub struct ProjectDiagnostic {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectUpdate {
-    /// Whether the installed engine matches the current sources. `false`
-    /// means runs are refused until a rebuild lands.
     pub is_bex_current: bool,
-    /// Generation of the installed engine that backs this project update.
     pub generation: u64,
     pub functions: Vec<FunctionInfo>,
-    /// Shared type table for `FunctionInfo.params` refs: every named type
-    /// referenced from any function's schema, defined exactly once and keyed
-    /// by canonical dotted FQN. `None` (omitted on the wire) means the binary
-    /// predates the args form; `Some` may be an empty map. Same `None` ≠
-    /// `Some(empty)` discipline as `params`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub types: Option<std::collections::BTreeMap<String, TypeSchema>>,
     pub diagnostics: Vec<ProjectDiagnostic>,
 }
 
-/// One project the playground can be pointed at.
-///
-/// `path` is the project's identity everywhere else in this protocol: it is
-/// what `UpdateProject` and `OpenPlayground` name. `name` is what the package
-/// calls itself in `[package].name`, omitted entirely when it declares no
-/// name, which is most projects. A reader showing a project to a person uses
-/// the name when there is one and falls back to the directory, never to the
-/// unnamed default, which is the same string for every unnamed project.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectEntry {
@@ -121,8 +84,6 @@ pub struct ProjectEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
-
-// ── Notifications ────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -159,7 +120,6 @@ pub enum PlaygroundNotification {
         generation: u64,
         call_id: u64,
         data: Vec<u8>,
-        /// If a testset expansion failed, the name + error message.
         #[serde(skip_serializing_if = "Option::is_none")]
         expand_error: Option<TestExpandError>,
     },
@@ -172,14 +132,6 @@ pub struct TestExpandError {
     pub message: String,
 }
 
-// ── Projection from analysis facts ───────────────────────────────────────────
-
-/// Build the playground surface of `package` from a database snapshot.
-///
-/// `is_bex_current`/`generation` come from the engine runtime, and
-/// `diagnostics` from the LSP diagnostics candidate — both read on the owner
-/// thread in the same continuation that calls this, so one update never mixes
-/// two revisions' facts.
 pub fn build_project_update(
     db: &baml_db::ProjectDatabase,
     package: baml_db::SourceRoot,
@@ -228,8 +180,6 @@ pub fn build_project_update(
     }
 }
 
-/// Flatten an admitted diagnostics publication into the playground's
-/// one-line-per-diagnostic form (`file.baml:12: message`).
 pub fn flatten_diagnostics(
     documents: &[baml_lsp::diagnostics::PublishableDocument],
 ) -> Vec<ProjectDiagnostic> {

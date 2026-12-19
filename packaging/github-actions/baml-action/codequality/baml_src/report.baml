@@ -6,10 +6,8 @@ enum Metric {
     Exits,
 }
 
-/// The metrics in the order the comment shows them.
 const ALL_METRICS: Metric[] = [Metric.Cognitive, Metric.Cyclomatic, Metric.NPath, Metric.Nesting, Metric.Exits];
 
-/// A metric's name inside a sentence.
 function metric_word(metric: Metric) -> string {
     match (metric) {
         Metric.NPath => "NPath",
@@ -17,7 +15,6 @@ function metric_word(metric: Metric) -> string {
     }
 }
 
-/// Identifies a function across the base and head reports.
 class FunctionKey {
     name: string,
     file: string,
@@ -33,8 +30,6 @@ class FunctionKey {
     }
 }
 
-/// One function in the report of `baml codequality --output-format json`.
-/// Fields of the report not listed here are ignored.
 class FunctionReport {
     name: string,
     file: string,
@@ -61,7 +56,6 @@ class FunctionReport {
     }
 }
 
-/// One file in the report.
 class FileReport {
     file: string,
     lines: bigint,
@@ -71,7 +65,6 @@ class Report {
     functions: FunctionReport[],
     files: FileReport[],
 
-    /// Decodes a report, with Windows paths turned into forward-slash ones.
     function parse(text: string) -> Self throws baml.json.ParseError | baml.json.DecodeError {
         let report = baml.json.decode<Report>(text);
         Report {
@@ -84,7 +77,6 @@ class Report {
         }
     }
 
-    /// Functions by key, keeping the first of any duplicates.
     function functions_by_key(self) -> map<FunctionKey, FunctionReport> {
         let by_key: map<FunctionKey, FunctionReport> = {};
         for (let f in self.functions) {

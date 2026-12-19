@@ -1,8 +1,3 @@
-//! Regression test for BEP-027 §"`baml.argv`": the host can set argv on a
-//! constructed engine *after* compilation finishes, so `baml run`'s
-//! root-main case can derive `argv[1]` from the file the main function
-//! was compiled from. See `BexEngine::set_argv`.
-
 mod common;
 
 use std::sync::Arc;
@@ -28,7 +23,6 @@ async fn set_argv_updates_what_baml_sys_argv_returns() {
     )
     .expect("BexEngine::new should succeed");
 
-    // Patch argv as `baml run` does post-compile (see run_command.rs).
     engine.set_argv(vec![
         "/bin/baml".into(),
         "/path/to/main.baml".into(),
@@ -64,10 +58,6 @@ async fn set_argv_updates_what_baml_sys_argv_returns() {
     assert_eq!(strings[2], "extra");
 }
 
-/// `BexEngine::argv()` exposes the current argv so a host can implement
-/// read-modify-write patching (used by the `baml run` script-alias flow,
-/// which after resolving an alias replaces `argv[1]` with the
-/// post-expansion function name while preserving argv[0] and argv[2+]).
 #[test]
 fn argv_getter_returns_current_value() {
     let snapshot = common::compile_for_engine("function main() -> int { 1 }");
@@ -80,8 +70,6 @@ fn argv_getter_returns_current_value() {
 
     assert_eq!(engine.argv(), &["a", "b", "c"]);
 
-    // Round-trip a read-modify-write patch — `argv[1]` is the slot
-    // `baml run`'s script-alias flow rewrites post-resolution.
     let mut patched: Vec<String> = engine.argv().to_vec();
     patched[1] = "post-expansion-name".to_string();
     engine.set_argv(patched);

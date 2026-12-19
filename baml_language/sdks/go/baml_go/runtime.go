@@ -59,9 +59,6 @@ type pendingCall struct {
 	result chan []byte
 }
 
-// Initialize replaces the process-wide BAML runtime with the supplied
-// serialized program. Generated projects normally call this through their
-// internal bootstrap package exactly once.
 func Initialize(bytecode []byte) error {
 	return InitializeWithMetadata(bytecode, "")
 }
@@ -109,8 +106,6 @@ func ensureNativeRuntime(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown waits for spawned work, reports unreachable errors through Go's
-// panic handler, and releases the process-wide runtime.
 func Shutdown() error {
 	if err := nativeRuntime.acquire(context.Background()); err != nil {
 		return err
@@ -134,33 +129,19 @@ func reportUnhandledSpawnError(payload []byte, cancelled bool) {
 	panic(err)
 }
 
-// Input is a value supplied to a BAML callable.
 type Input struct {
 	value    *cffi.InboundValue
 	err      error
 	deferred *inputEncoder
 }
 
-// inputEncoder is indirect so exported Input retains its original comparable
-// Go representation even when it carries deferred transactional work.
 type inputEncoder struct {
 	encode func(*inputTransaction) (*cffi.InboundValue, error)
 }
 
-// inputTransaction owns what one request transfers to the engine while it is
-// encoded: native handle clones (one per occurrence, including each live head
-// of a stated type) and host-key references (one per occurrence: a fresh
-// registration or a key sent again). A request that never
-// reaches the engine rolls them back. Once it does, the engine consumes every
-// transfer it carries, on success and on every failure, so the transaction is
-// committed: releasing a clone then would release the reference Go kept,
-// since an identity-bearing row clones to its own key.
 type inputTransaction struct {
 	keys []uint64
-	// hostValueKeys holds one entry per host-key reference the request took.
 	hostValueKeys []uint64
-	// classDepth is how many generated classes enclose the value being
-	// encoded; GeneratedClass bounds it so a cyclic Go value is refused.
 	classDepth int
 }
 
@@ -172,9 +153,6 @@ func (transaction *inputTransaction) ownHostValue(key uint64) {
 	transaction.hostValueKeys = append(transaction.hostValueKeys, key)
 }
 
-// commit hands every transfer to the engine once it has the request. The
-// engine gives the host-key references back through the host-release
-// callback.
 func (transaction *inputTransaction) commit() {
 	if transaction != nil {
 		transaction.keys = nil
@@ -211,13 +189,8 @@ func (input Input) encodeValue(transaction *inputTransaction) (*cffi.InboundValu
 	return input.value, nil
 }
 
-// Null is the sole Go value corresponding to BAML's standalone null type.
-// Optional and union types use their own generated representations.
 type Null struct{}
 
-// BAMLInput and BAMLType let a standalone null participate in generic
-// parameters and reflectively encoded containers without losing its exact
-// wire descriptor.
 func (value Null) BAMLInput() Input { return NullInput(value) }
 func (Null) BAMLType() BAMLType     { return PrimitiveBAMLType(NullType) }
 
@@ -236,8 +209,6 @@ func BigInt(value *big.Int) Input {
 	return Input{value: &cffi.InboundValue{Value: &cffi.InboundValue_BigintValue{BigintValue: value.Text(16)}}}
 }
 
-// MustBigIntLiteral parses a generator-owned decimal bigint literal. Generated
-// source only calls this with compiler-validated constants.
 func MustBigIntLiteral(value string) *big.Int {
 	integer, ok := new(big.Int).SetString(value, 10)
 	if !ok {
@@ -246,14 +217,6 @@ func MustBigIntLiteral(value string) *big.Int {
 	return integer
 }
 
-// MustFloatLiteral parses compiler-owned BAML float source text at runtime.
-// Generated source must not embed float literals as Go constants: Go's
-// constant conversion loses the sign bit of -0.0 before it becomes float64.
-// strconv.ParseFloat preserves IEEE-754 details such as signed zero and uses
-// the same decimal/exponent syntax accepted by BAML's compiler. BAML has no
-// NaN or infinity literal syntax, so those non-finite spellings are rejected
-// even though strconv accepts them. Finite decimal underflow follows normal
-// IEEE rounding to signed zero; overflow is rejected.
 func MustFloatLiteral(value string) float64 {
 	parsed, err := strconv.ParseFloat(value, 64)
 	if err != nil {
@@ -277,10 +240,6 @@ func Bool(value bool) Input {
 	return Input{value: &cffi.InboundValue{Value: &cffi.InboundValue_BoolValue{BoolValue: value}}}
 }
 
-// Type encodes a reflected BAML type value. The descriptor remains opaque to
-// callers and is validated before it crosses the ABI. A type naming a runtime
-// declaration is encoded with the call, which sends a fresh reference per
-// occurrence and keeps the caller's.
 func Type(value BAMLType) Input {
 	if err := validateBAMLTypeValue(value, typeStated); err != nil {
 		return InvalidInput("invalid BAML type value: " + err.Error())
@@ -309,22 +268,15 @@ func Uint8Array(value []byte) Input {
 	}}}
 }
 
-// Value is a value returned by a BAML callable. Its typed accessors validate
-// the wire value before exposing it to generated code.
 type Value struct {
 	value *cffi.BamlOutboundValue
 	owner *resultOwner
 }
 
-// Call invokes one fully-qualified BAML callable and blocks until it returns
-// or the context is cancelled.
 func Call(ctx context.Context, function string, args map[string]Input, options ...CallOption) (Value, error) {
 	return CallWithPreparedOptions(ctx, function, args, ApplyInvocationOptions(args, nil, options...))
 }
 
-// TypeArgument binds one BAML callable type parameter to a concrete runtime
-// type. Generated generic functions construct these from Go type arguments;
-// callers normally use the generated surface instead of this wire-level type.
 type TypeArgument struct {
 	Name string
 	Type BAMLType
@@ -338,13 +290,8 @@ type callOptions struct {
 	err         error
 }
 
-// CallOption is shared by every generated callable option type. WithTypeArg
-// therefore composes with ordinary defaulted arguments and nil options remain
-// valid Go values.
 type CallOption func(*callOptions)
 
-// WithTypeArg explicitly binds one named BAML type parameter. A later binding
-// of the same name replaces the generated Go-instantiation default in place.
 func WithTypeArg(name string, value BAMLType) CallOption {
 	return func(options *callOptions) {
 		for index := range options.typeArgs {
@@ -357,14 +304,10 @@ func WithTypeArg(name string, value BAMLType) CallOption {
 	}
 }
 
-// WithArgument is the generator hook used by ordinary optional BAML
-// parameters. Public generated setters retain their type-safe signatures.
 func WithArgument(name string, value Input) CallOption {
 	return func(options *callOptions) { options.arguments[name] = value }
 }
 
-// ApplyCallOptions mutates arguments and returns an independent ordered type
-// binding slice. The engine remains authoritative for unknown parameter names.
 func ApplyCallOptions(arguments map[string]Input, defaults []TypeArgument, values ...CallOption) []TypeArgument {
 	options := callOptions{
 		arguments: arguments,
@@ -378,9 +321,6 @@ func ApplyCallOptions(arguments map[string]Input, defaults []TypeArgument, value
 	return options.typeArgs
 }
 
-// CallWithTypeArgs invokes a generic BAML callable with explicit, named type
-// bindings. Bindings use structured BAML descriptors so nested classes,
-// containers, and unions retain their complete runtime identity.
 func CallWithTypeArgs(ctx context.Context, function string, args map[string]Input, typeArgs []TypeArgument, options ...CallOption) (Value, error) {
 	return CallWithPreparedOptions(ctx, function, args, ApplyInvocationOptions(args, typeArgs, options...))
 }
@@ -503,24 +443,13 @@ func callHandle(ctx context.Context, handleKey uint64, args map[string]Input, co
 	return decodeResult(payload)
 }
 
-// waitForCallResult waits for a call's result or for ctx to end. received
-// reports whether the result was taken from the channel. A result taken
-// alongside a context error is released here, since the caller never decodes
-// it.
 func waitForCallResult(ctx context.Context, result <-chan []byte) (payload []byte, received bool, err error) {
 	select {
 	case payload := <-result:
-		// Cancellation is part of the public Go API contract. If the native
-		// result and ctx.Done become ready together, preserve the exact context
-		// error instead of nondeterministically exposing the runtime's
-		// cancellation panic envelope.
 		if err := ctx.Err(); err != nil {
 			releaseAbandonedResult(payload)
 			return nil, true, err
 		}
-		// The runtime and Go timer can observe the same deadline in different
-		// orders. Once the caller deadline has elapsed, wait for its timer to
-		// publish the exact context error instead of exposing a native panic.
 		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) && ctx.Done() != nil {
 			<-ctx.Done()
 			releaseAbandonedResult(payload)
@@ -532,14 +461,6 @@ func waitForCallResult(ctx context.Context, result <-chan []byte) (payload []byt
 	}
 }
 
-// abandonPendingCall withdraws a call whose caller stopped waiting before
-// its result arrived. If the result callback has already claimed the call,
-// it sends exactly one result, which is released here. Otherwise the callback
-// finds no pending call and releases the result itself.
-//
-// A result can hold handles to engine values and to Go host values, such as
-// a HostCallable's late error. Dropping it without releasing them pins those
-// values for the life of the process.
 func abandonPendingCall(callbackID uint32, call *pendingCall) {
 	if _, pending := pendingCalls.LoadAndDelete(callbackID); pending {
 		return
@@ -547,8 +468,6 @@ func abandonPendingCall(callbackID uint32, call *pendingCall) {
 	releaseAbandonedResult(<-call.result)
 }
 
-// releaseAbandonedResult gives back the engine references held by a result
-// that nobody will decode.
 func releaseAbandonedResult(payload []byte) {
 	result := &cffi.BamlOutboundResult{}
 	if proto.Unmarshal(payload, result) != nil {
@@ -732,22 +651,12 @@ func decodeResultEnvelope(result *cffi.BamlOutboundResult) (Value, error) {
 }
 
 func processExitCode(code int64) int {
-	// Match the Rust bridge's host contract: process APIs consume an i32 exit
-	// code, and an out-of-range BAML value falls back to a generic failure.
 	if code < math.MinInt32 || code > math.MaxInt32 {
 		return 1
 	}
 	return int(code)
 }
 
-// BamlError is the structured base payload for an ordinary BAML throw. The
-// three BEP-066 reflection channels below are distinct concrete Go errors;
-// other BAML classes remain BamlError values with their exact class identity.
-//
-// A BamlError the runtime returned owns the value the throw carried, with the
-// engine references it transferred, until the error is collected: a callback
-// that returns the error (or, when its Go surface returns no error, panics
-// with it) throws that same value on.
 type BamlError struct {
 	Kind      string
 	ClassName string
@@ -772,7 +681,6 @@ type CompilationError struct {
 
 func (failure *CompilationError) Error() string { return renderBamlError(&failure.BamlError) }
 
-// NotFound is a reflection lookup by name that found nothing.
 type NotFound struct{ BamlError }
 
 func (failure *NotFound) Error() string { return renderBamlError(&failure.BamlError) }
@@ -835,9 +743,6 @@ func decodeDiagnostics(value any) []Diagnostic {
 }
 
 func outboundFailureIdentity(value *cffi.BamlOutboundValue) (string, string) {
-	// A thrown member of a union is wrapped in the same selected-arm envelope
-	// as an ordinary union value. Aliases and throws unions must not hide the
-	// concrete class identity from the host error string.
 	for depth := 0; value != nil && depth < 64; depth++ {
 		switch item := value.Value.(type) {
 		case *cffi.BamlOutboundValue_UnionVariantValue:
@@ -867,9 +772,6 @@ func outboundFailureIdentity(value *cffi.BamlOutboundValue) (string, string) {
 	return "", ""
 }
 
-// UnexpectedNeverReturn reports native/runtime drift for a BAML function
-// whose canonical return type is never. Generated functions call this only
-// when the bridge unexpectedly receives an ok result arm.
 func UnexpectedNeverReturn(function string) error {
 	return fmt.Errorf("BAML never-returning function %q returned successfully", function)
 }
@@ -880,8 +782,6 @@ func invocationOptions(ctx context.Context, id uint64) (*cffi.InvocationOptions,
 		options.InheritedState = carrier.state
 	}
 	if deadline, ok := ctx.Deadline(); ok {
-		// Sample the remaining host budget first so the conversion cannot
-		// shorten it by the time spent querying the runtime's clock.
 		remaining := time.Until(deadline)
 		now, err := nativeInvocationClockNs(id)
 		if err != nil {

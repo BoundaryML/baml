@@ -1,5 +1,3 @@
-//! Heap traversal stays in the VM. Frozen graphs contain only owned leaves and
-//! snapshot-local indexes. Locks sample containers independently, not atomically.
 use std::borrow::Cow;
 
 use bex_vm_types::{
@@ -20,41 +18,24 @@ use crate::package_baml::media::OverLimit;
 pub(super) enum Input<'a> {
     Value(Value),
     FunctionArgs(&'a [Value]),
-    /// Built from Rust values; no heap is involved.
     Network(&'a NetworkPayload<'a>),
-    /// A generic call's type arguments by parameter name: `map<string, Type>`.
-    /// Types hold no heap values.
     TypeArgs(&'a [(&'a str, &'a bex_vm_types::RealizedTy)]),
 }
 #[derive(Default)]
 pub(super) struct Scratch {
-    // Heap addresses are construction-only. Leaf entries reuse storage, not identity.
     seen: FxHashMap<HeapPtr, SnapshotValue>,
     rust_seen: FxHashMap<usize, ObjectId>,
-    /// Objects named already, whose content is still to be captured.
     work: Vec<(Reserved, HeapPtr, usize)>,
     shaper: Shaper,
-    /// The definition groups this VM thread's captures have carried. Its
-    /// records reach the processor in the order it writes them, across OS
-    /// threads too (a producer seals before the thread suspends), so a group
-    /// it carried is stored before any later capture of its names it. A
-    /// writer that loses a capture makes it carry its groups again.
     carried: Carried,
-    /// Text replaced wherever a captured string, map key or media URL quotes
-    /// it, longest first. Empty except while a network span's error is
-    /// captured: it must not quote the request's raw URL. The heap value is
-    /// never changed.
     pub(super) rewrites: Vec<(String, String)>,
 }
 impl Scratch {
-    /// The capturing thread's shaping scratch, for captures built outside
-    /// [`Self::capture`].
     #[cfg(all(not(test), not(target_arch = "wasm32")))]
     pub(super) fn shaper(&mut self) -> &mut Shaper {
         &mut self.shaper
     }
 
-    /// [`Self::add`] for an instance field, which may be a raw float.
     fn add_field(&mut self, leaves: &mut Leaves<'_>, field: Field, depth: usize) -> SnapshotValue {
         match field {
             Field::Value(value) => self.add(leaves, value, depth),
@@ -65,8 +46,6 @@ impl Scratch {
         }
     }
 
-    /// The value as the capture holds it. An object gets its identity here
-    /// and its content later, so that what it holds can name it.
     fn add(&mut self, leaves: &mut Leaves<'_>, value: Value, depth: usize) -> SnapshotValue {
         if let Some(ptr) = value.as_object_ptr() {
             if let Some(value) = self.seen.get(&ptr) {
@@ -84,10 +63,7 @@ impl Scratch {
             ValueKind::Float(v) => return SnapshotValue::Float(v),
             ValueKind::Object(ptr) => ptr,
         };
-        // SAFETY: capture holds the heap permit and never allocates in the VM heap.
         let result = match unsafe { ptr.get() } {
-            // Boxes are an execution detail, not snapshot identity. No work item
-            // or memo-table entry for floats, even when every source box differs.
             Object::Float(v) => return SnapshotValue::Float(*v),
             Object::Int(v) => return SnapshotValue::Int(*v),
             Object::String(s) => leaves.string_value(&rewritten(&self.rewrites, s)),
@@ -101,7 +77,6 @@ impl Scratch {
                     SnapshotValue::Truncated(reason) => return SnapshotValue::Truncated(reason),
                     _ => unreachable!("enum declaration is an object"),
                 };
-                // SAFETY: enum declaration lives under the same heap permit.
                 let Object::Enum(enm) = (unsafe { v.enm.get() }) else {
                     unreachable!("variant enum")
                 };
@@ -114,22 +89,13 @@ impl Scratch {
                     None => SnapshotValue::Truncated(Limit::Bytes),
                 }
             }
-            // A class declared redacted is withheld whole, whether its
-            // instance holds fields or runtime state: nothing of the instance
-            // enters the capture, which records only that it was.
             Object::Instance | Object::RustInstance(_)
-                // SAFETY: the instance and its class live under the same heap
-                // permit.
                 if unsafe { Object::class_instance_at(ptr) }.is_some_and(|(class, _)| {
                     matches!(unsafe { class.get() }, Object::Class(class) if class.redact)
                 }) =>
             {
                 SnapshotValue::Redacted(RedactionReason::Declared)
             }
-            // Media is captured by content, as one object: not as the
-            // instance whose fields hold it. It is read once: another thread
-            // may write the fields that decide whether it is media.
-            // SAFETY: the instance lives under the same heap permit.
             _ => match unsafe { captured_media(ptr, leaves.limits().max_leaf_bytes) } {
                 Some(value) => {
                     let object = match value {
@@ -154,8 +120,6 @@ impl Scratch {
         self.seen.insert(ptr, result);
         result
     }
-    /// SAFETY: source values are live under the caller's heap permit throughout.
-    /// No collection, VM allocation, user code, future polling or I/O occurs here.
     pub(super) unsafe fn capture(&mut self, mut b: Builder, input: Input<'_>) -> Snapshot {
         self.seen.clear();
         self.rust_seen.clear();
@@ -166,14 +130,12 @@ impl Scratch {
                 b.arguments(args.iter(), |leaves, value| self.add(leaves, *value, 0))
             }
             Input::Value(value) => SnapshotRoot::Value(self.add(&mut b.leaves(), value, 0)),
-            // Built from Rust values: nothing is queued.
             Input::Network(payload) => SnapshotRoot::Value(network(&mut b, payload)),
             Input::TypeArgs(args) => {
                 SnapshotRoot::Value(type_args(&mut b, &mut self.carried, args))
             }
         };
         while let Some((slot, ptr, depth)) = self.work.pop() {
-            // SAFETY: inherited heap permit, never relinquished during traversal.
             let object = match unsafe { ptr.get() } {
                 Object::Uint8Array(data) => b.bytes(&data.lock()),
                 Object::Array(data) => {
@@ -209,13 +171,11 @@ impl Scratch {
                     })
                 }
                 Object::Instance => {
-                    // SAFETY: the instance lives under the same heap permit.
                     let instance = unsafe { InstanceRef::of(ptr) }.expect("an instance pointer");
                     let class = Value::object(instance.class());
                     match self.add(&mut b.leaves(), class, depth + 1) {
                         SnapshotValue::Object(declaration) => {
                             let class = instance.class_object();
-                            // A generic instance's type arguments; most have none.
                             let type_arguments: SmallVec<[(OwnedType, bool); 2]> =
                                 if instance.type_args().is_empty() {
                                     SmallVec::new()
@@ -232,8 +192,6 @@ impl Scratch {
                                 type_arguments,
                                 (0..instance.field_len()).zip(class.instance_fields()),
                                 |leaves, (at, field)| {
-                                    // A field declared redacted is withheld,
-                                    // its value never visited.
                                     let value = if field.redact {
                                         SnapshotValue::Redacted(RedactionReason::Declared)
                                     } else {
@@ -247,8 +205,6 @@ impl Scratch {
                         _ => unreachable!("class declaration is an object"),
                     }
                 }
-                // Its declaration and type arguments, with no fields; the
-                // payload records nothing a reader could use.
                 Object::RustInstance(instance) => {
                     let class = Value::object(instance.class);
                     match self.add(&mut b.leaves(), class, depth + 1) {
@@ -317,14 +273,12 @@ impl Scratch {
                     }
                 }
                 Object::Class(class) => {
-                    // SAFETY: inherited heap permit; the cell is the class's.
                     let definition =
                         unsafe { definitions::in_cell(ptr, &class.telemetry_definition) };
                     let definition = b.define(definition, &mut self.carried);
                     b.declaration(&class.name(), class.type_tag, false, Some(definition))
                 }
                 Object::Enum(enm) => {
-                    // SAFETY: inherited heap permit; the cell is the enum's.
                     let definition =
                         unsafe { definitions::in_cell(ptr, &enm.telemetry_definition) };
                     let definition = b.define(definition, &mut self.carried);
@@ -364,7 +318,6 @@ impl Scratch {
         b.finish(root, &mut self.shaper)
     }
 }
-/// What `text` reads as once every rewrite it quotes is applied.
 fn rewritten<'a>(
     rewrites: &[(String, String)],
     text: &'a bex_str::BexStr,
@@ -378,8 +331,6 @@ fn rewritten<'a>(
     }
     rewritten.map_or(Cow::Borrowed(text), |text| Cow::Owned(text.into()))
 }
-/// A traced request's payload. Every string, a body included, is capped at
-/// `BODY_CAPTURE_MAX_BYTES`; a longer one is recorded as truncated.
 fn network(b: &mut Builder, payload: &NetworkPayload<'_>) -> SnapshotValue {
     match *payload {
         NetworkPayload::Request {
@@ -487,7 +438,6 @@ fn string_map(b: &mut Builder, entries: &[(String, String)]) -> SnapshotValue {
     );
     object(b, map)
 }
-/// A string-keyed map of values already built.
 fn map(b: &mut Builder, value_type: OwnedType, fields: &[(&str, SnapshotValue)]) -> SnapshotValue {
     let key_type = b.leaves().ty(OwnedType::string());
     let value_type = b.leaves().ty(value_type);
@@ -505,16 +455,12 @@ fn object(b: &mut Builder, object: SnapshotObject) -> SnapshotValue {
         SnapshotValue::Object,
     )
 }
-/// Preserve immutable type metadata; replace every VM type head with owned
-/// identity. Must run under the capture's heap permit. Also whether a head
-/// names a recorded definition.
 fn owned_type(
     leaves: &mut Leaves<'_>,
     carried: &mut Carried,
     ty: &bex_vm_types::RealizedTy,
 ) -> (OwnedType, bool) {
     let mut defined = false;
-    // SAFETY: the capture holds the heap permit.
     let ty = unsafe { definitions::recorded_realized(ty) };
     let ty = ty.map_heads(&mut |head| {
         let identity = identity(leaves, carried, head);
@@ -523,7 +469,6 @@ fn owned_type(
     });
     (ty, defined)
 }
-/// A type of the capture, as [`owned_type`] owns it.
 fn described(
     leaves: &mut Leaves<'_>,
     carried: &mut Carried,
@@ -532,12 +477,8 @@ fn described(
     let (ty, defined) = owned_type(leaves, carried, ty);
     leaves.described(ty, defined)
 }
-/// A class or enum head is its recorded definition, by group and position
-/// alone: the definition holds its name. Any other head is its tag and name.
 fn identity(leaves: &mut Leaves<'_>, carried: &mut Carried, head: &TypeHead) -> TypeIdentity {
     if head.is_resolved() {
-        // SAFETY: capture holds the heap permit, and a resolved head points
-        // at its live declaration.
         if let Some(definition) = unsafe { definitions::of(head.ptr()) } {
             return TypeIdentity::Defined(leaves.define(definition, carried));
         }
@@ -547,20 +488,10 @@ fn identity(leaves: &mut Leaves<'_>, carried: &mut Carried, head: &TypeHead) -> 
         None => TypeIdentity::Unresolved(head.tag()),
     }
 }
-/// The media the object at `ptr` is captured as, or `None` when it is
-/// captured as what it is: anything that is not media, and media whose class
-/// declares a field redacted, which is captured field by field so that the
-/// redacted ones are never read. Content past the leaf limit `max_leaf_bytes`
-/// truncates the media, and is not encoded to find that out.
-///
-/// # Safety
-///
-/// `ptr` is live under the caller's heap permit.
 unsafe fn captured_media(
     ptr: HeapPtr,
     max_leaf_bytes: usize,
 ) -> Option<Result<std::sync::Arc<MediaValue>, OverLimit>> {
-    // SAFETY: the caller's.
     let instance = unsafe { InstanceRef::of(ptr) }?;
     if instance
         .class_object()
@@ -573,9 +504,6 @@ unsafe fn captured_media(
     crate::package_baml::media::read_media_within(instance, max_leaf_bytes)
 }
 
-/// A media value as the runtime holds it: its kind, MIME type and source, and
-/// loaded content as base64 text shared by handle. Fetches nothing. A part
-/// past the byte limit truncates the whole object.
 fn media(
     leaves: &mut Leaves<'_>,
     rewrites: &[(String, String)],
@@ -597,8 +525,6 @@ fn media(
                 url: leaves.label(&rewritten(rewrites, &url.as_str().into()))?,
                 data: loaded(leaves, base64_data.as_ref())?,
             },
-            // Content read from a file. Its name is all that is left of the
-            // path, and the content is always there.
             MediaContent::Base64 {
                 base64_data,
                 name: Some(name),
@@ -626,14 +552,10 @@ fn media(
 fn describe(kind: Description) -> SnapshotObject {
     SnapshotObject::Descriptive { kind, name: None }
 }
-/// Whether a value at `depth` lies past the capture's depth limit.
 fn past_depth(leaves: &Leaves<'_>, depth: usize) -> bool {
     leaves.limits().max_depth.is_some_and(|max| depth > max)
 }
 
-/// A network or type-argument snapshot as JSON, to compare shapes in tests:
-/// bytes become an array of numbers, a truncated value names its limit, a
-/// type is `"type: <type>"`.
 #[cfg(test)]
 pub(super) fn json(snapshot: &Snapshot, value: SnapshotValue) -> serde_json::Value {
     match value {
@@ -678,7 +600,6 @@ mod tests {
         RealizedTy::Null
     }
 
-    /// An instance of a bare `rust class` around `payload`.
     fn foreign_instance(
         vm: &mut crate::BexVm,
         payload: Arc<dyn bex_vm_types::BexRustData>,
@@ -709,13 +630,10 @@ mod tests {
         )
     }
 
-    /// A media value as the VM holds one: an instance of a class whose
-    /// fields hold its content.
     fn media_instance(vm: &mut crate::BexVm, media: &MediaValue) -> Value {
         media_instance_of_class(vm, media, false)
     }
 
-    /// A media instance whose class is declared redacted as `redact` says.
     fn media_instance_of_class(vm: &mut crate::BexVm, media: &MediaValue, redact: bool) -> Value {
         let field = |name: &str| bex_vm_types::ClassField {
             name: name.into(),
@@ -767,7 +685,6 @@ mod tests {
 
     fn capture(values: &[Value]) -> Snapshot {
         let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default());
-        // SAFETY: all test values remain live; fixtures do not collect during capture.
         unsafe {
             Scratch::default().capture(pool.try_acquire().unwrap(), Input::FunctionArgs(values))
         }
@@ -779,7 +696,6 @@ mod tests {
         let list = vm
             .tlab
             .alloc_array(ty(), vec![Value::object(bytes), Value::object(bytes)]);
-        // SAFETY: fixture holds the live heap with no collection.
         let Object::Array(array) = (unsafe { list.get() }) else {
             unreachable!()
         };
@@ -791,7 +707,6 @@ mod tests {
             unreachable!()
         };
         data.lock_mut(&scratch).fill(7);
-        // Captures are independent: the graph does not contribute any GC roots.
         unsafe { vm.heap.collect_garbage(&[]) };
         drop(vm);
         let root = snapshot.roots()[0];
@@ -848,20 +763,17 @@ mod tests {
         );
         assert!(matches!(roots[5], Val::Bigint(_)));
         assert!(matches!(roots[6], Val::Float(2.5)));
-        // Inline and boxed floats capture alike.
         assert!(matches!(roots[7], Val::Float(f) if f == f64::INFINITY));
     }
     #[test]
     fn media_is_captured_by_content_without_retaining_sources() {
         let mut vm = crate::vm::tests::test_vm(Vec::new());
-        // Longer than the inline capacity, so the payload is heap-backed.
         let payload = bex_str::BexStr::from("iVBORw0K".repeat(64));
         let bex_str::BexStr::Flat(stored) = &payload else {
             panic!("expected a heap-backed payload, got {payload:?}")
         };
         let stored = Arc::clone(stored);
         let sources: [Arc<MediaValue>; 3] = [
-            // Content that was read from a file: only its name is kept.
             MediaValue::from_file_content(
                 baml_type::ConcreteMediaKind::Image,
                 "/photos/2026/cat.png",
@@ -884,7 +796,6 @@ mod tests {
             .map(|source| media_instance(&mut vm, source))
             .collect();
         drop(sources);
-        // One media instance named twice is one captured object.
         let values = [instances[0], instances[1], instances[2], instances[2]];
         let snapshot = capture(&values);
         unsafe { vm.heap.collect_garbage(&[]) };
@@ -947,7 +858,6 @@ mod tests {
     fn concurrent_container_mutation_and_depth_limits_terminate() {
         let mut vm = crate::vm::tests::test_vm(Vec::new());
         let ptr = vm.tlab.alloc_array(ty(), vec![Value::int(1); 8]);
-        // SAFETY: the fixture keeps the heap live and does not collect during capture.
         let Object::Array(array) = (unsafe { ptr.get() }) else {
             unreachable!()
         };
@@ -979,7 +889,6 @@ mod tests {
                 Input::FunctionArgs(&[Value::object(ptr)]),
             )
         };
-        // The list is at the depth limit, so what it holds is cut.
         let Obj::List { items, .. } = captured_object(&snapshot, snapshot.roots()[0]) else {
             panic!()
         };
@@ -991,7 +900,6 @@ mod tests {
                 .all(|item| *item == Val::Truncated(Limit::Depth))
         );
     }
-    /// A raw float field is cut at the depth limit like any value there.
     #[test]
     fn a_raw_float_field_past_the_depth_limit_is_truncated() {
         let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits {
@@ -1028,7 +936,6 @@ mod tests {
             );
             media_instance(vm, &media)
         };
-        // Each kind at the limit, then just over it.
         let values = [
             string(&mut vm, 64),
             string(&mut vm, 65),
@@ -1043,7 +950,6 @@ mod tests {
             max_leaf_bytes: 64,
             ..Default::default()
         });
-        // SAFETY: the values stay live and nothing collects during capture.
         let snapshot = unsafe {
             Scratch::default().capture(pool.try_acquire().unwrap(), Input::FunctionArgs(&values))
         };
@@ -1057,7 +963,6 @@ mod tests {
             panic!("the bytes at the limit are held")
         };
         assert_eq!(snapshot.bytes(*data), [7; 64]);
-        // The length stays; none of the content does.
         assert!(matches!(
             captured_object(&snapshot, roots[5]),
             Obj::Uint8ArrayTruncated { original_len: 65 }
@@ -1221,8 +1126,6 @@ mod tests {
         else {
             panic!("lost class type argument");
         };
-        // A class names its recorded definition, which the capture carries:
-        // collecting the class loses neither.
         let btel_snapshot::TypeIdentity::Defined(definition) = head else {
             panic!("a class type argument names its definition: {head:?}");
         };
@@ -1237,8 +1140,6 @@ mod tests {
         assert_eq!(snapshot.name(*name).item_name().as_str(), "TestClass");
         assert_eq!(*tag, baml_type::typetag::TypeTag::from_i64(100));
         assert_eq!(snapshot.definition(*name), Some(*definition));
-        // The capture is its thread's first to name the class: it carries
-        // the group.
         assert!(snapshot.blobs().any(|blob| blob.id() == definition.group));
         let fields = snapshot.fields(*fields);
         assert_eq!(fields[0].key.as_str(), "x");
@@ -1258,8 +1159,6 @@ mod tests {
             Obj::Declaration { is_enum: true, .. }
         ));
     }
-    /// A class whose fields are each a string, redacted as `fields` says,
-    /// and the class as `redact` says.
     fn class(vm: &mut crate::BexVm, name: &str, fields: &[(&str, bool)], redact: bool) -> HeapPtr {
         let fields = fields
             .iter()
@@ -1308,9 +1207,6 @@ mod tests {
         let text = |vm: &mut crate::BexVm, text: &str| {
             Value::object(vm.tlab.alloc_string(text.to_string()))
         };
-        // `@@trace.redact class Credentials { key }`, and
-        // `class Client { name, token @trace.redact, credentials, again }`
-        // whose `credentials` and `again` hold one `Credentials`.
         let credentials_class = class(&mut vm, "Credentials", &[("key", false)], true);
         let client_class = class(
             &mut vm,
@@ -1342,8 +1238,6 @@ mod tests {
         let snapshot = capture(&[Value::object(client), Value::object(credentials)]);
         let declared = Val::Redacted(btel_snapshot::RedactionReason::Declared);
 
-        // The redacted class's instance is the marker wherever it is held,
-        // as an argument or a field, shared or not.
         assert_eq!(snapshot.roots()[1], declared);
         let Obj::Instance { fields, .. } = captured_object(&snapshot, snapshot.roots()[0]) else {
             panic!("the client is an instance")
@@ -1363,8 +1257,6 @@ mod tests {
         assert_eq!(field("credentials"), declared);
         assert_eq!(field("again"), declared);
 
-        // A capture's identity is of what it kept: another secret, of
-        // another length, captures to the same blobs under the same IDs.
         let other_token = text(&mut vm, &"other-secret".repeat(64));
         let other_key = text(&mut vm, "a different key");
         let other_credentials =
@@ -1387,7 +1279,6 @@ mod tests {
         let ids = |snapshot: &Snapshot| snapshot.blobs().map(|blob| blob.id()).collect::<Vec<_>>();
         assert_eq!(ids(&snapshot), ids(&other));
 
-        // Nothing a redaction withholds reaches any blob of the capture.
         for blob in snapshot.blobs() {
             let mut bytes = Vec::new();
             blob.write(&mut btel_snapshot::BlobScratch::default(), &mut bytes)
@@ -1402,8 +1293,6 @@ mod tests {
             }
         }
     }
-    /// A redacted class is withheld whole whatever holds its state: an
-    /// instance of runtime state, media included, is the marker too.
     #[test]
     fn a_declared_redaction_withholds_runtime_state() {
         let mut vm = crate::vm::tests::test_vm(Vec::new());
@@ -1476,8 +1365,6 @@ mod tests {
         let heap_copy = PackageBamlImpl::deep_copy(&mut vm, &original).unwrap();
         let snapshot = capture(&[original]);
         let copied_snapshot = capture(&[heap_copy]);
-        // Both walks must preserve the same graph topology and values despite
-        // distinct VM heap addresses; no source addresses appear in either graph.
         assert_eq!(format!("{snapshot:?}"), format!("{copied_snapshot:?}"));
         assert_eq!(snapshot.root_id(), copied_snapshot.root_id());
     }
@@ -1631,7 +1518,6 @@ mod tests {
             rewrites: vec![(raw.to_owned(), clean.to_owned())],
             ..Scratch::default()
         };
-        // SAFETY: the values stay live and nothing collects during capture.
         let snapshot =
             unsafe { scratch.capture(pool.try_acquire().unwrap(), Input::FunctionArgs(&values)) };
         let roots = snapshot.roots();
@@ -1691,7 +1577,6 @@ mod tests {
                 "body": r#"{"model":"claude"}"#,
             }})
         );
-        // Bodies not recorded: no body at all, not an empty one.
         assert_eq!(
             shape(&NetworkPayload::Request {
                 method: "GET",
@@ -1728,7 +1613,6 @@ mod tests {
                 "id": null,
             })
         );
-        // Identical bodies are one CAS blob.
         assert_eq!(
             capture(&NetworkPayload::Body(b"same")).root_id(),
             capture(&NetworkPayload::Body(b"same")).root_id()

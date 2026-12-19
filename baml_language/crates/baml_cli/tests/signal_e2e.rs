@@ -1,9 +1,3 @@
-// End-to-end tests for termination signals.
-//
-// SIGINT, SIGTERM and SIGHUP cancel the root call, so `defer` blocks run,
-// and the process then dies by the same signal. Covers both hosts:
-// `baml run` and a `baml pack` binary.
-
 #![cfg(unix)]
 
 mod common;
@@ -60,14 +54,11 @@ fn wait_with_timeout(child: &mut Child) -> ExitStatus {
 
 fn send(child: &Child, signal: i32) {
     let pid = libc::pid_t::try_from(child.id()).unwrap();
-    // SAFETY: `kill` with a live child pid and a valid signal number.
     #[allow(unsafe_code)]
     let rc = unsafe { libc::kill(pid, signal) };
     assert_eq!(rc, 0, "kill({pid}, {signal}) failed");
 }
 
-/// Start `cmd` in `dir`, signal it once it is serving, and check that the
-/// `defer` ran and the process died by that signal.
 fn assert_signal_runs_defer(mut cmd: Command, dir: &Path, signal: i32) {
     let ready = dir.join("ready");
     let cleanup = dir.join("cleanup");
@@ -134,9 +125,6 @@ fn pack_signal_cancels_main_and_runs_defer() {
     }
 }
 
-/// Two tasks that each hold the key the other wants. Each takes its first
-/// key and waits until the other has its own before asking for the next, so
-/// the deadlock forms every time; `ready` appears once it has.
 const DEADLOCK: &str = r#"
 class Log {
     entries: string[],
@@ -172,8 +160,6 @@ function main() -> void {
 }
 "#;
 
-/// The first signal prints where every task is and names the deadlock before
-/// it cancels the root call; the process then dies by the signal.
 #[test]
 fn first_signal_reports_where_each_task_is() {
     let tmp = tempfile::tempdir().unwrap();
@@ -212,8 +198,6 @@ fn first_signal_reports_where_each_task_is() {
     }
 }
 
-/// A second signal while the root call is still unwinding ends the process
-/// at once instead of waiting for a slow `defer`.
 #[test]
 fn second_signal_terminates_during_slow_defer() {
     let tmp = tempfile::tempdir().unwrap();
@@ -250,8 +234,6 @@ function main() -> never {
     assert_eq!(status.signal(), Some(libc::SIGINT), "got {status}");
 }
 
-/// A signal the process started with ignored (as under `nohup`) stays
-/// ignored; other signals still cancel the root call.
 #[test]
 fn inherited_ignored_signal_stays_ignored() {
     let tmp = tempfile::tempdir().unwrap();
@@ -264,7 +246,6 @@ fn inherited_ignored_signal_stays_ignored() {
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // SAFETY: `signal` is async-signal-safe, as `pre_exec` requires.
     #[allow(unsafe_code)]
     unsafe {
         cmd.pre_exec(|| {

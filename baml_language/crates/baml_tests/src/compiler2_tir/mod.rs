@@ -1,10 +1,3 @@
-//! Snapshot tests for the type-provider surface (typed renders over
-//! `baml_compiler2_hir_ty`'s tables; historically TIR's).
-//!
-//! Each test creates a minimal DB, adds a `.baml` file, runs type inference,
-//! and snapshots the fully-typed output using the same format as the onion skin
-//! tool's `run_tir2` renderer.
-
 #[cfg(test)]
 mod array_rest;
 #[cfg(test)]
@@ -14,10 +7,6 @@ mod inference;
 #[cfg(test)]
 mod list_map_spread;
 #[cfg(test)]
-// Archived tests for the superseded TIR PackageInterface API. Re-enabling
-// requires porting the fixtures and assertions to hir_ty; keeping the module
-// disconnected makes that separate repair explicit instead of compiling a
-// misleading stale contract.
 #[cfg(any())]
 mod package_interface;
 #[cfg(test)]
@@ -46,8 +35,6 @@ pub(crate) mod support {
     use baml_db::ProjectDatabase;
 
     use crate::engine::TestDbExt;
-
-    // ── Rendering helpers ────────────────────────────────────────────────────
 
     fn default_expr_suffix(default: Option<DefaultExprId>, defaults: &FunctionDefaults) -> String {
         default
@@ -137,7 +124,6 @@ pub(crate) mod support {
         }
     }
 
-    /// ` extends A & B` for a `let type` binding's bounds; empty when none.
     fn type_binding_bounds_desc(
         bounds: &[baml_compiler2_ast::TypeExpr],
         render: impl Fn(&baml_compiler2_ast::TypeExpr) -> String,
@@ -390,11 +376,9 @@ pub(crate) mod support {
             .as_ref()
             .map(|te| format!(" throws {}", te))
             .unwrap_or_default();
-        // A lambda never declares generics, so the signature has no `<…>`.
         format!("({}) ->{ret}{throws} {{ ... }}", params.join(", "))
     }
 
-    /// HIR-aware version of `format_lambda_signature` that qualifies type names.
     fn format_lambda_signature_hir(
         func_def: &baml_compiler2_ast::LambdaDef,
         prefix: &str,
@@ -430,11 +414,9 @@ pub(crate) mod support {
             .as_ref()
             .map(|te| format!(" throws {}", qualify(te)))
             .unwrap_or_default();
-        // A lambda never declares generics, so the signature has no `<…>`.
         format!("({}) ->{ret}{throws} {{ ... }}", params.join(", "))
     }
 
-    /// Like `expr_desc` but enriches Call expressions with type params from inference.
     fn expr_desc_rich(expr_id: ExprId, body: &ExprBody, inference: &InferenceResult) -> String {
         let expr = &body.exprs[expr_id];
         if let Expr::Call { callee, args, .. } = expr {
@@ -462,8 +444,6 @@ pub(crate) mod support {
         }
     }
 
-    /// Returns true if an expression is "compound" and should be rendered
-    /// with recursive indented output rather than a single-line `expr_desc`.
     fn is_compound(expr: &Expr) -> bool {
         matches!(
             expr,
@@ -475,11 +455,6 @@ pub(crate) mod support {
         )
     }
 
-    /// Format an expression's inferred type as a string.
-    ///
-    /// Renders through the canonical viewpoint (fully-qualified leaf names,
-    /// every package spelled) so the TIR dump keeps `user.X` rather than a
-    /// user-facing rendering, which elides the viewer's own package.
     fn expr_ty(
         vp: &baml_compiler2_hir_ty::render::Viewpoint<'_>,
         inference: &InferenceResult,
@@ -566,13 +541,11 @@ pub(crate) mod support {
             Expr::Lambda(func_def) => {
                 let desc = expr_desc(expr_id, body);
                 writeln!(output, "{pad}{desc} : {ty}").ok();
-                // The body is an expression in this same arena.
                 if let Some(root) = func_def.body {
                     render_expr_body_untyped(body, root, indent + 2, output);
                 }
             }
             Expr::Call { callee, args, .. } => {
-                // Show type params at call site when callee has TypeVars
                 let callee_desc = expr_desc(*callee, body);
                 let arg_strs: Vec<String> = args
                     .iter()
@@ -597,7 +570,6 @@ pub(crate) mod support {
                     arg_strs.join(", ")
                 )
                 .ok();
-                // Expand compound arguments (e.g. lambdas) below the call
                 for arg in args {
                     if is_compound(&body.exprs[arg.expr]) {
                         render_expr(vp, arg.expr, body, inference, indent + 2, output);
@@ -611,10 +583,6 @@ pub(crate) mod support {
         }
     }
 
-    /// Render a lambda's body without type information.
-    ///
-    /// The body shares the enclosing function's arena, but its types live in
-    /// the lambda's own tables, which this renderer does not hold.
     fn render_expr_body_untyped(
         body: &ExprBody,
         expr_id: ExprId,
@@ -782,7 +750,6 @@ pub(crate) mod support {
         }
     }
 
-    /// Collect unique TypeVar names from a Ty (in order of appearance).
     fn collect_typevars(ty: &baml_type::Ty) -> Vec<String> {
         let mut result = Vec::new();
         collect_typevars_inner(ty, &mut result);
@@ -969,9 +936,6 @@ pub(crate) mod support {
         }
     }
 
-    /// The dump's fully qualified item name: `package` (the file's package as
-    /// the program spells it — a package scope carries only a declared name,
-    /// which an unnamed workspace lacks) followed by the enclosing scopes.
     fn qualified_name(
         scopes: &[baml_compiler2_hir::scope::Scope],
         scope_idx: usize,
@@ -1001,7 +965,6 @@ pub(crate) mod support {
         parts.join(".")
     }
 
-    /// Render a file's TIR output in the same format as the onion skin tool.
     pub fn render_tir(db: &ProjectDatabase, file: baml_base::SourceFile) -> String {
         let vp = baml_compiler2_hir_ty::render::Viewpoint::canonical(db);
         let mut output = String::new();
@@ -1010,7 +973,6 @@ pub(crate) mod support {
         let pkg_info = baml_compiler2_hir::file_package::file_package(db, file);
         let pkg_id = pkg_info.root;
 
-        // Pre-compute throw sets for the package
         let throw_sets = baml_compiler2_hir_ty::package_interface::function_throw_sets(db, pkg_id);
 
         let mut class_cycle_map = std::collections::HashMap::new();
@@ -1040,7 +1002,6 @@ pub(crate) mod support {
                     .display_label(pkg_info.root),
             );
 
-            // ── Structural scopes (class/enum/type alias) ───────────
             if matches!(
                 scope.kind,
                 ScopeKind::Class | ScopeKind::Enum | ScopeKind::TypeAlias
@@ -1057,8 +1018,6 @@ pub(crate) mod support {
                                 );
                                 writeln!(output, "{kind_str} {fqn} {{").ok();
                                 for (fname, fty, fattrs) in resolved {
-                                    // The lowered attributes as they would be
-                                    // written, in the table's order.
                                     let mut field_attr_strs: Vec<String> = Vec::new();
                                     if let Some(description) = &fattrs.schema.description {
                                         field_attr_strs
@@ -1079,7 +1038,6 @@ pub(crate) mod support {
                                     if fattrs.redact {
                                         field_attr_strs.push("@trace.redact".to_string());
                                     }
-                                    // Format: field: Ty @field_attr
                                     let ty_str = fty.render_with(&vp);
                                     if field_attr_strs.is_empty() {
                                         writeln!(output, "  {fname}: {ty_str}").ok();
@@ -1089,7 +1047,6 @@ pub(crate) mod support {
                                     }
                                 }
                                 writeln!(output, "}}").ok();
-                                // Render class cycle diagnostic if applicable
                                 let qn = baml_type::DeclName::in_root(
                                     pkg_info.root,
                                     pkg_info.namespace_path.clone(),
@@ -1121,7 +1078,6 @@ pub(crate) mod support {
                                     resolved.render_with(&vp)
                                 )
                                 .ok();
-                                // Render type-lowering diagnostics
                                 for (span, diag) in
                                     baml_compiler2_hir_ty::lower::type_alias_lowering_diagnostics(
                                         db, alias_loc,
@@ -1144,7 +1100,6 @@ pub(crate) mod support {
                 continue;
             }
 
-            // ── Function/Lambda/Block scopes ────────────────────────
             let Some(inference) = baml_compiler2_hir_ty::ide::infer_for_scope(db, scope_id) else {
                 continue;
             };
@@ -1152,8 +1107,6 @@ pub(crate) mod support {
             let mut func_body_opt: Option<std::sync::Arc<FunctionBody>> = None;
             let mut sig_display = String::new();
             if matches!(scope.kind, ScopeKind::Function) {
-                // The authoritative scope→item link (replaces the fragile
-                // `func.span == scope.range` join, which collided on companion spans).
                 if let Some(baml_compiler2_hir::item_data::ScopeOwner::Function(func_loc)) =
                     baml_compiler2_hir::item_data::scope_owner(db, scope_id)
                 {
@@ -1190,7 +1143,6 @@ pub(crate) mod support {
                         })
                         .collect();
                     let ret = sig.ret.render_with(&vp);
-                    // Inferred throws from the package transitive throw set.
                     let inferred_throws: Option<String> = {
                         let key = baml_base::Name::new(&*fqn);
                         throw_sets
@@ -1202,9 +1154,6 @@ pub(crate) mod support {
                                 types.join(" | ")
                             })
                     };
-                    // "Written a clause?" is a source-level question, so the
-                    // display reads the syntax side; the signature itself
-                    // carries only the effective type.
                     let clause_written =
                         baml_compiler2_hir::item_data::elaborated_function_data(db, func_loc)
                             .throws
@@ -1222,7 +1171,6 @@ pub(crate) mod support {
                 }
             }
 
-            // Collect expression types for this scope — skip if none
             if inference.type_of_expr.is_empty() {
                 continue;
             }
@@ -1243,10 +1191,6 @@ pub(crate) mod support {
                 render_expr(&vp, root, body, inference, 2, &mut output);
             }
 
-            // Owner diagnostics (rendered once, on the owner's own scope):
-            // the body run's, the PARAMETER-DEFAULTS run's, the structural
-            // default rules, and the signature walk - the same union the
-            // check layer assembles.
             if matches!(scope.kind, ScopeKind::Function)
                 && let Some(owner) = baml_compiler2_hir_ty::ide::owner_for_scope(db, scope_id)
             {
@@ -1312,7 +1256,6 @@ pub(crate) mod support {
         output
     }
 
-    /// Render a file's canonical item tree as readable text.
     pub fn render_hir(db: &ProjectDatabase, file: baml_base::SourceFile) -> String {
         use baml_compiler2_ast::{Expr, ExprBody, Literal};
         use baml_compiler2_hir::{file_package::file_package, file_semantic_index};
@@ -1478,9 +1421,6 @@ pub(crate) mod support {
             }
         }
 
-        /// The firewall-`TypeRef` twin of [`type_expr_to_string_hir`]: renders one
-        /// type reference from an item's `type_refs` arena, byte-identical to the
-        /// `ast::TypeExpr` renderer above.
         fn type_ref_to_string(
             store: &baml_compiler2_hir::type_ref::TypeRefStore,
             id: baml_compiler2_hir::type_ref::TypeRefId,
@@ -1979,7 +1919,6 @@ pub(crate) mod support {
                         || "<no body>".into(),
                         |root| expr_desc_hir(root, body, prefix, local_type_names),
                     );
-                    // Replace "{ ... }" placeholder with actual body
                     sig.replace("{ ... }", &format!("{{ {body_desc} }}"))
                 }
                 Expr::OptionalChain { expr } => {
@@ -2048,8 +1987,6 @@ pub(crate) mod support {
                     initializer,
                     ..
                 } => {
-                    // The annotation is now part of the pattern (a `Chain`
-                    // link), so `pat_desc_hir` already prints it.
                     let pat = pat_desc_hir(*pattern, body, prefix, local_type_names);
                     let init = initializer
                         .map(|e| format!(" = {}", expr_desc_hir(e, body, prefix, local_type_names)))
@@ -2261,7 +2198,6 @@ pub(crate) mod support {
             }
         }
 
-        // ── Lambda capture annotations ──────────────────────────────────────
         let index = file_semantic_index(db, file);
         let mut has_captures = false;
         for (i, scope) in index.scopes.iter().enumerate() {
@@ -2276,7 +2212,6 @@ pub(crate) mod support {
                 writeln!(output, "\n--- captures ---").ok();
                 has_captures = true;
             }
-            // Build a descriptive path for the lambda scope
             let parent_name = scope
                 .parent
                 .and_then(|pid| {
@@ -2322,8 +2257,6 @@ pub(crate) mod support {
             _ => panic!("function `{function_name}` has no expression body"),
         };
 
-        // The authoritative function→scope link, replacing a `scope.range ==
-        // func.span` join.
         let inference = baml_compiler2_hir_ty::infer::infer_body(
             db,
             baml_compiler2_hir::body::BodyOwnerId::Function(func_loc),

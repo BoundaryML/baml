@@ -1,4 +1,3 @@
-"""HS-7 generated-SDK regressions for dynamic nominal stream identity."""
 
 from __future__ import annotations
 
@@ -109,7 +108,6 @@ async def _drain_runtime_stream_async_iterable(
     return final_data
 
 
-# SDK_PARITY_LINT(skip): validates Python BamlRuntimeValue identity through the generated sync stream surface
 @replay_server(recording_path="replay_extract_doc")
 def test_dynamic_runtime_stream_identity_and_flat_projection_parity():
     from baml_bridge import BamlFunctionSpec, BamlRuntimeValue
@@ -123,23 +121,13 @@ def test_dynamic_runtime_stream_identity_and_flat_projection_parity():
         hs7_open_collision_value_sync,
     )
 
-    # First mirror the original VetRec wrapper: the runtime type is constructed
-    # inside BAML and the stream is handed back as `unknown`; the handle's tag
-    # still selects the `BamlStream` wrapper.
     wrapped_final = _drain_runtime_stream(
         "wrapped", hs7_open_collision_stream_sync("ignored-by-replay-server")
     )
 
-    # Receive the same BAML-created spec as a handle through an `unknown`
-    # declaration. Its realized type argument, not its display name, must
-    # drive parse and direct-result decoding.
     dynamic_spec = hs7_open_collision_spec_sync("ignored-by-replay-server")
     assert isinstance(dynamic_spec, BamlFunctionSpec)
 
-    # Direct results and bound-spec parsing must make the same
-    # dynamic-vs-compiled identity decision as stream next/final. The direct
-    # value is decoded from JSON inside BAML so this identity check stays
-    # independent of the fixture's intentionally SSE-only replay transport.
     raw_final = json.dumps(_EXPECTED_FINAL)
     dynamic_results = {
         "direct": hs7_open_collision_value_sync(raw_final),
@@ -153,9 +141,6 @@ def test_dynamic_runtime_stream_identity_and_flat_projection_parity():
         assert data == _EXPECTED_FINAL
         _assert_repeated_pass_back(value, hs7_echo_runtime_value_sync, data)
 
-    # The flat generated shortcut selects the compiler-private `Fn@stream`
-    # entry. A compiled token keeps this parity pin independent of Python
-    # reflection while the BAML wrapper above covers live dynamic identity.
     flat_stream = hs7_dynamic_extract_stream_sync(
         "ignored-by-replay-server", _types={"T": StreamingDoc}
     )
@@ -167,13 +152,10 @@ def test_dynamic_runtime_stream_identity_and_flat_projection_parity():
     assert wrapped_final == flat_data == _EXPECTED_FINAL
 
 
-# SDK_PARITY_LINT(skip): validates Python's generated async-iterable stream surface
 @replay_server(recording_path="replay_extract_doc")
 async def test_dynamic_runtime_stream_is_an_elegant_async_iterable():
     from baml_sdk.lorem import hs7_open_collision_stream
 
-    # The runtime output type is built and bound entirely inside BAML. Python
-    # receives an ordinary async iterable of opaque, identity-preserving values.
     stream = await hs7_open_collision_stream("ignored-by-replay-server")
     final_data = await _drain_runtime_stream_async_iterable("async-for", stream)
     assert final_data == _EXPECTED_FINAL

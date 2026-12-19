@@ -1,17 +1,3 @@
-/// Tests that `raw_string` successfully deserializes to the expected JSON value.
-///
-/// The pipeline is:
-/// 1. `jsonish::parse(raw_string, ::core::default::Default::default(), true)` to parse the raw string.
-/// 2. `TyResolvedRef::coerce(&ctx, target, &parsed)` to coerce the parsed value to the target type.
-/// 3. `::serde_json::to_value(&result.value)` to serialize the result.
-/// 4. `assert_eq!(json_value, expected)` to compare.
-///
-/// Arguments:
-/// - `$name`: test function name
-/// - `$raw_string`: raw LLM output string
-/// - `$target_ty`: expression returning a `Ty<'_, &str>`
-/// - `$db`: expression returning a `TypeRefDb<'_, &str>`
-/// - `$($json)+`: expected JSON value (passed to `::serde_json::json!`)
 macro_rules! test_deserializer {
     ($name:ident, $raw_string:expr, $target_ty:expr, $db:expr, $($json:tt)+) => {
         #[test]
@@ -35,7 +21,6 @@ macro_rules! test_deserializer {
     };
 }
 
-/// Like `test_deserializer!` but expects the deserialization to fail.
 macro_rules! test_failing_deserializer {
     ($name:ident, $raw_string:expr, $target_ty:expr, $db:expr) => {
         #[test]
@@ -58,21 +43,12 @@ macro_rules! test_failing_deserializer {
                     panic!("Parsing should have failed, got: None");
                 }
                 Err(_) => {
-                    // Expected: parsing failed
                 }
             }
         }
     };
 }
 
-/// Tests partial (streaming) deserialization where `is_done=false`.
-///
-/// Arguments:
-/// - `$name`: test function name
-/// - `$raw_string`: partial raw LLM output string
-/// - `$target_ty`: expression returning a `Ty<'_, &str>`
-/// - `$db`: expression returning a `TypeRefDb<'_, &str>`
-/// - `$($json)+`: expected JSON value
 macro_rules! test_partial_deserializer {
     ($name:ident, $raw_string:expr, $target_ty:expr, $db:expr, $($json:tt)+) => {
         #[test]
@@ -96,8 +72,6 @@ macro_rules! test_partial_deserializer {
     };
 }
 
-/// Tests partial deserialization that is expected to return [`None`]: the input is incomplete
-/// and the target has no partial parse for it yet.
 macro_rules! test_partial_none_deserializer {
     ($name:ident, $raw_string:expr, $target_ty:expr, $db:expr) => {
         #[test]
@@ -118,7 +92,6 @@ macro_rules! test_partial_none_deserializer {
                     panic!("Parsing should have returned None, got: {json}");
                 }
                 Ok(None) => {
-                    // Expected: no partial parse yet
                 }
                 Err(err) => {
                     panic!("Parsing should have failed, got: {err:#?}");
@@ -128,7 +101,6 @@ macro_rules! test_partial_none_deserializer {
     };
 }
 
-/// Tests partial deserialization that is expected to fail.
 #[allow(unused_macros)]
 macro_rules! test_partial_failing_deserializer {
     ($name:ident, $raw_string:expr, $target_ty:expr, $db:expr) => {
@@ -153,7 +125,6 @@ macro_rules! test_partial_failing_deserializer {
                     panic!("Parsing should have failed, got: None");
                 }
                 Err(_) => {
-                    // Expected: parsing failed
                 }
             }
         }

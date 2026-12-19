@@ -365,8 +365,6 @@ describe('run-store-projections', () => {
       payloads: [
         payloadFixture({
           id: 'out-1',
-          // An escape sequence split across two print calls: reshaping or
-          // reordering chunks would corrupt it.
           kind: { stream: 'stdout', text: '[3', type: 'output' },
           timestampMs: 100,
         }),

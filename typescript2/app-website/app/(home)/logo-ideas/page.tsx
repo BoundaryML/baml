@@ -20,9 +20,6 @@ import {
   Split,
 } from './marks';
 
-// A review board of logo ideas for Boundary, BAML and the two together. Not linked from the site.
-// Like the site's other pages, it sits in PageShell for the shared nav and footer.
-
 export const metadata: Metadata = {
   robots: { follow: false, index: false },
   title: 'Logo ideas',
@@ -38,7 +35,6 @@ type Lane = {
   title: string;
   about: string;
   word: 'boundary' | 'baml';
-  /** The glow behind each app icon. */
   glow: string;
   ideas: Idea[];
 };
@@ -142,7 +138,6 @@ function Heading({ children }: { children: ReactNode }) {
   );
 }
 
-// The mark as an app icon: a dark rounded tile, lit from the top, with the lane's glow behind it.
 function AppIcon({ glow, idea }: { glow: string; idea: Idea }) {
   const { Mark } = idea;
   return (

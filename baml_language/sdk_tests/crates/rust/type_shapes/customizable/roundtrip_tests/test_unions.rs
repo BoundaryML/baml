@@ -1,10 +1,3 @@
-//! Roundtrip coverage for `baml_sdk::unions` — union normalization variants.
-
-// PROVISIONAL: unions have no Rust SDK design yet. This port assumes one
-// generated enum per distinct normalized union, named by joining the arm
-// type names with `Or` (`IntOrString`, `TOrString`), with the normalized
-// trailing `null` arm surfacing as `Option<..>` around the enum. Python
-// passes and compares bare arm values; Rust wraps both sides in the enum.
 use baml_sdk::unions::{
     IntOrString, StringListOrIntList, T, TOrString, UnionContainer, round_trip_dedup_sync,
     round_trip_null_to_end_sync, round_trip_optional_plus_null_sync,
@@ -39,7 +32,6 @@ fn test_unions_round_trip_dedup() {
 
 #[test]
 fn test_unions_round_trip_singleton_unwrap() {
-    // `int | int` collapses to plain `int`.
     assert_eq!(round_trip_singleton_unwrap_sync(7).unwrap(), 7);
 }
 

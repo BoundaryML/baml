@@ -1,5 +1,3 @@
-//! Roundtrip coverage for `baml_sdk::enums` — enums + EnumVariant-as-type.
-
 use baml_sdk::enums::{
     Enums, Sentiment, pick_positive_sync, pick_sentiment_sync, round_trip_enums_sync,
     round_trip_sentiment_positive_sync, round_trip_sentiment_sync,
@@ -26,8 +24,6 @@ fn test_enums_round_trip_sentiment() {
 
 #[test]
 fn test_enums_round_trip_sentiment_positive() {
-    // EnumVariant-as-type: the variant tag is dropped during TIR→codegen,
-    // so the Rust type is just `Sentiment`.
     assert_eq!(
         round_trip_sentiment_positive_sync(Sentiment::Positive).unwrap(),
         Sentiment::Positive

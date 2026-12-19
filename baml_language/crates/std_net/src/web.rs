@@ -1,7 +1,3 @@
-//! `baml.net` on wasm. The WebAssembly runtime has no sockets: `bind` and
-//! `connect` raise `HostUnavailable`, so no socket value can exist and the
-//! instance methods are unreachable.
-
 #[cfg(not(test))]
 use std::ffi::c_void;
 
@@ -21,7 +17,6 @@ use crate::bindings::{
 };
 
 pub mod net {
-    /// Has no values; a socket cannot be created on wasm.
     #[derive(Debug)]
     pub(crate) enum Never {}
 
@@ -45,11 +40,6 @@ fn unavailable(what: &str) -> OwnedPanic {
     })
 }
 
-/// Same symbol as the native fast path, which the code generator calls in
-/// place of the `TcpStream._read` shim. There is no fast path on wasm.
-///
-/// # Safety
-/// Same contract as the generated `TcpStream._read` shim.
 #[cfg(not(test))]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -60,10 +50,6 @@ pub unsafe extern "C" fn baml_std_net_tcp_read_fast(
     crate::glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_6__uread(ctx, argv)
 }
 
-/// Same symbol as the native fast path for `TcpStream._write_some`.
-///
-/// # Safety
-/// Same contract as the generated `TcpStream._write_some` shim.
 #[cfg(not(test))]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]

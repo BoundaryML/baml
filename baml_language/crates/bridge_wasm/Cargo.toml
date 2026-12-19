@@ -1,17 +1,9 @@
-# This crate only supports wasm32-unknown-unknown. Build with:
-#   cargo build -p bridge_wasm --target wasm32-unknown-unknown
 [package]
 name = "bridge_wasm"
 version = "0.1.0"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-# Despite the name, this is not "BAML on wasm" — it is the browser host for the
-# playground and editor surfaces only (promptfiddle, the app-website workbench,
-# the VS Code webview), i.e. the language server plus the playground runtime.
-# User-facing browser apps go through the published web SDK,
-# `sdks/typescript/bridge_typescript_web` (on `sys_wasm`), which shares nothing
-# with this crate above the compiler.
 description = "Browser host for the BAML playground and editor: language server, playground runtime, and the wasm platform they run on"
 
 [lib]

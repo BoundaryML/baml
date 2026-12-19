@@ -11,9 +11,6 @@ export const metadata = createMetadata({
   title: 'How BAML works',
 });
 
-// The engineering behind BAML, split out of /adopt so that page stays about getting started. The
-// nav's Platform menu and /adopt link here.
-
 export default function Page() {
   return (
     <PageShell>

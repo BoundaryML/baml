@@ -1,24 +1,4 @@
 #!/usr/bin/env python3
-"""Replay a `baml test` run under different start orders and `--fail-fast` cutoffs.
-
-For tuning `baml test --since REV --fail-fast`: how soon does the first failure
-show, how soon does the run stop, and how many genuinely failing tests does
-the cutoff skip?
-
-Inputs, both from the same checkout:
-
-    baml test --since REV --list --output-format json > list.json
-    baml test --since REV --output-format json > run.json
-
-`list.json` gives registration order and each test's priority; `run.json`
-gives each test's duration and outcome from a full run (no `--fail-fast`).
-
-Usage: test_order_sim.py LIST RUN [--slots N] [--ratios 0.25,0.5,0.75]
-
-Simplifications: each test runs for its recorded duration in one of N slots;
-testset expansion, runner middleware, and the rule that a failure inside a
-runner testset signals only through the testset's verdict are not modeled.
-"""
 import argparse
 import heapq
 import json
@@ -28,7 +8,6 @@ import sys
 def load(path):
     with open(path) as f:
         text = f.read().strip()
-    # `--output-format json` writes one document; tolerate JSONL too.
     try:
         return json.loads(text)
     except json.JSONDecodeError:
@@ -37,15 +16,13 @@ def load(path):
 
 
 def simulate(order, duration, failed, priority, slots, mode, ratio):
-    """Start tests in `order` as slots free; returns (first failure, stop, skipped failures)."""
     cutoff = -1.0
     clock = 0.0
-    running = []  # (finish time, id)
+    running = []
     first_failure = None
     skipped_failures = 0
     pending = list(order)
     while pending or running:
-        # Start whatever fits now, skipping tests the cutoff has passed.
         while pending and len(running) < slots:
             test = pending.pop(0)
             if priority[test] <= cutoff:
@@ -87,7 +64,7 @@ def main():
     priority = {t["id"]: t.get("priority", 0.0) for t in listed}
     duration = {i: float(ran[i].get("duration_ms") or 0) for i in order}
     failed = {i for i in order if ran[i].get("status") == "fail"}
-    by_priority = sorted(order, key=lambda i: -priority[i])  # stable
+    by_priority = sorted(order, key=lambda i: -priority[i])
 
     rows = []
     for name, sequence in [("registration", order), ("priority", by_priority)]:

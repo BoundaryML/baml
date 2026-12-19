@@ -1,6 +1,3 @@
-//! Check declaration hooks using the ordinary call checker in the target's
-//! generic environment. This pass never inserts an executable hook call.
-
 use baml_base::Name;
 use baml_compiler2_ast::{CallArg, Expr, ExprBody};
 use baml_compiler2_hir::{
@@ -23,7 +20,6 @@ use crate::{
     render::Spell,
 };
 
-/// Checked invocation plan shared by diagnostics and executable lowering.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraceHookPlan<'db> {
     pub function: crate::extern_loc::FunctionRef<'db>,
@@ -32,14 +28,10 @@ pub struct TraceHookPlan<'db> {
     pub return_ty: baml_type::Ty,
 }
 
-/// Parameter slots in the ordinary checked hook call, in declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookArgument {
-    /// Resolved target parameter slot, including a method's receiver.
     Target(usize),
-    /// Detached call-local tracing settings.
     Settings,
-    /// An omitted optional slot; its default executes in the hook's frame.
     Default,
 }
 
@@ -124,10 +116,6 @@ fn checked_declaration<'db>(
         .with_frame(function_generic_frame(db, function))
         .with_bounds(owner_declared_bounds(db, owner))
         .with_self_ty(crate::lower::owner_self_ty(db, function));
-    // The compiler names `trace.Options` and `trace.Settings` by identity —
-    // the `trace` package's own declarations under a `PathHead::Lang` head,
-    // which nothing the target's scope calls `trace` shadows. Without the
-    // package installed there is nothing to check the hook against.
     let Some(trace) =
         baml_compiler2_hir::package::lang_roots(db).get(baml_base::LangPackage::Trace)
     else {
@@ -157,8 +145,6 @@ fn checked_declaration<'db>(
         super::ThrowsClause::Closed(Ty::never()),
     );
 
-    // Reserve source IDs; these expressions must not accidentally acquire a
-    // body-local resolution. Hook lookup is in the declaration's namespace.
     let mut body = ExprBody::default();
     for _ in 0..target_body.exprs.len() {
         body.exprs.alloc(Expr::Missing);
@@ -217,15 +203,11 @@ fn checked_declaration<'db>(
             }
             return (vec![diagnostic], None);
         }
-        // The ordinary call checker below handles omitted defaults rather
-        // than requiring an exactly parameterless type.
         required == 0
     } else {
         false
     };
 
-    // Like tagged-template parameters, these are typed compiler inputs without
-    // source bindings. Their names cannot collide with any authored identifier.
     let mut inputs = FxHashMap::default();
     let mut args = Vec::new();
     if !callable_without_arguments {
@@ -244,9 +226,6 @@ fn checked_declaration<'db>(
     }
     context.enter_frame(super::frames::FrameKind::Template { params: inputs });
     let result = context.check_call_args(&body, call, callee, &hook_ty, bound, &args);
-    // Defaults have a separate inference owner and are not part of the
-    // callable's body throws type. This synthetic call omits every optional
-    // argument, so their effects must also satisfy the hook's `throws never`.
     let mut default_effect = None;
     if let Some(DeclRef::Source(hook)) = hook {
         let defaults = super::infer_body(db, BodyOwnerId::ParameterDefaults(hook));
@@ -260,8 +239,6 @@ fn checked_declaration<'db>(
             type_args,
         );
         context.record_throw(call, &throws);
-        // Preserve this instantiated effect through writeback so diagnostics
-        // can distinguish a throwing default from the hook body's effects.
         let effect = body.exprs.alloc(Expr::Missing);
         context.result.type_of_expr.insert(effect, throws);
         default_effect = Some(effect);

@@ -1,7 +1,3 @@
-// Iterator pipelines: an adapter chain over an array (filter, map, reduce)
-// and a `for` loop over a class that implements the iterator protocol
-// itself. 10 rounds over 2,000 numbers; about 30,000 elements pass through
-// an iterator per job.
 class Window {
   values: int[]
   pos: int

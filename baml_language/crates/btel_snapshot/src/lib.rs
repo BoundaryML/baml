@@ -1,17 +1,3 @@
-//! Independently owned capture graphs. No VM pointers, user-code execution or filesystem dependencies.
-//! Reading a blob back is `btel-core`'s (`btel_core::cas::decode_blob`), as it is for every reader.
-//!
-//! Values are inline. Only identity-bearing objects require graph IDs. Containers
-//! are sampled independently; this is not an atomic snapshot of the entire graph.
-//!
-//! A capture is plain data (`graph`) in storage reused through a pool
-//! (`pool`). A [`Builder`] fills it; finishing it shapes the data into
-//! content-addressed blobs (`shape`) and yields the immutable [`Snapshot`].
-//! Everything about a capture beyond its data, its size included, is found by
-//! walking it (`walk`) when it is shaped, never kept up to date while it is
-//! built.
-
-/// The string type the builder takes, so callers need not depend on `bex_str`.
 pub use bex_str::BexStr;
 
 mod arena;

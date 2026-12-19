@@ -1,15 +1,3 @@
-"""The run loop: build, verify, measure, summarize, write the bundle.
-
-    1. Build: pack every workload's main.baml with the speedtest driver into one
-       executable (pack time and executable size are results).
-    2. Verify: run every (workload, row) once and compare its result with the
-       workload's `expect`; a row that fails is reported, never measured.
-    3. Measure: `trials` rounds; each round runs every (workload, row) once, in
-       a seeded shuffled order, each in a fresh process. Every trial's result
-       is checked again.
-    4. Summarize and write the bundle: meta.json (baselines, compare, UI),
-       trials.csv (every trial), kpis.json and kpis.html (the KPI report).
-"""
 
 import csv
 import os
@@ -51,18 +39,13 @@ def _log(msg):
 
 
 def _cli_env():
-    # The CLI refuses to run inside coding agents without an installed skill;
-    # the harness is not an agent session.
     return {**os.environ, "DEV_BAML_CLI_DISABLE_AGENT_DETECTION": "1"}
 
 
 def build_baml(cli, workload, stage):
-    """Pack main.baml plus the driver into one executable. Returns a build record."""
     project = stage / workload["id"].replace("/", "__")
     src = project / "baml_src"
     src.mkdir(parents=True)
-    # A packed executable records at the level baked in at pack time unless
-    # baml.toml lets it read BAML_TELEMETRY, which is what each BAML row sets.
     (project / "baml.toml").write_text(
         '[package]\nname = "speedtest_workload"\n\n'
         '[pack.env_var_names]\nBAML_TELEMETRY = "BAML_TELEMETRY"\n'
@@ -81,7 +64,6 @@ def build_baml(cli, workload, stage):
 
 
 def build_go(workload, stage):
-    """Build main.go plus the Go driver into one executable. Returns a build record."""
     if "go" not in workload["files"]:
         return {"status": "missing", "error": "no main.go"}
     project = stage / "go" / workload["id"].replace("/", "__")
@@ -115,7 +97,6 @@ def _dir_bytes(path):
 
 
 class Cell:
-    """One (workload, row): its verification outcome and trials."""
 
     def __init__(self, workload, row):
         self.workload, self.row = workload, row
@@ -216,7 +197,6 @@ def cmd_run(args):
         sys.exit(f"no workloads match {args.filter}")
 
     row_list = rowmod.resolve(args.rows.split(",") if args.rows else None, telemetry=args.telemetry or args.kpi)
-    # A run of reference rows only packs nothing, so it needs no baml-cli.
     want_baml = any(r.is_baml for r in row_list)
     if want_baml and not cli.is_file():
         sys.exit(f"no baml-cli at {cli}; build it with `cargo build --release -p baml_cli -p baml_pack_host` or pass --build")
@@ -317,8 +297,6 @@ def _profile(args, cli, workloads, stage):
 def _save(args, cli, workloads, row_list, cells, builds, go_builds, versions, trials_n, timing):
     summaries = {w["id"]: {r.key: cells[(w["id"], r.key)].summary() for r in row_list} for w in workloads}
 
-    # meta.json keeps the shape baselines, `compare` and the UI read: per
-    # runner, seconds per job.
     legacy = {"vm-off": "baml", "python": "python", "node": "node", "bun": "bun"}
     results = []
     for w in workloads:

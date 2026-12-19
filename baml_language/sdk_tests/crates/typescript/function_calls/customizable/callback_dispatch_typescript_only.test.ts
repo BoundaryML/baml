@@ -1,16 +1,10 @@
 import { CancelToken } from "./baml_sdk/baml/spawn/index.js";
-/** TypeScript-only callback dispatch.
- * Node sync entries reject host callbacks. Promises use application-owned
- * AbortSignals; these assertions do not promise bridge-driven cancellation.
- * Native-blocking cases require an external process deadline.
- */
 import "./baml_sdk/index.js";
 import { BamlAbortError } from "@boundaryml/baml-bridge";
 import { describe, expect, it } from "vitest";
 import * as baml from "./baml_sdk/host_callable_tests/index.js";
 import { isTestRuntime } from "./test_runtime.js";
 
-// Computed, ignored imports keep Node builtins out of the browser bundle.
 let AsyncLocalStorage: typeof import("node:async_hooks").AsyncLocalStorage;
 let createHook: typeof import("node:async_hooks").createHook;
 let executionAsyncId: typeof import("node:async_hooks").executionAsyncId;
@@ -28,12 +22,9 @@ if (isTestRuntime("node")) {
   ));
 }
 
-// This overlay is also copied to browser/Workers SDKs. Node imports and Node
-// environment assertions belong to the Node suite only.
 describe.runIf(isTestRuntime("node"))(
   "callback_dispatch_typescript_only",
   () => {
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_entry_rejects_sync_callback_typescript_only", () => {
       const calls: number[] = [];
       const callback = (value: number) => {
@@ -46,7 +37,6 @@ describe.runIf(isTestRuntime("node"))(
       expect(calls).toEqual([]);
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_entry_rejects_promise_callback_typescript_only", () => {
       const calls: number[] = [];
       const callback = async (value: number) => {
@@ -63,7 +53,6 @@ describe.runIf(isTestRuntime("node"))(
       expect(calls).toEqual([]);
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_entry_rejects_before_dispatch_typescript_only", () => {
       const caller = threadId;
       let ran = false;
@@ -74,10 +63,9 @@ describe.runIf(isTestRuntime("node"))(
           return value;
         }, 7),
       ).toThrow(/host callable.*async/i);
-      expect(ran).toBe(false); // Rejected before dispatch on Node.
+      expect(ran).toBe(false);
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_callback_of_async_entry_runs_on_originating_loop_thread_typescript_only", async () => {
       const caller = threadId;
       expect(
@@ -88,7 +76,6 @@ describe.runIf(isTestRuntime("node"))(
       ).toBe(7);
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("async_callback_can_use_originating_loop_resources_typescript_only", async () => {
       const caller = threadId;
       let reply!: (value: number) => void;
@@ -109,7 +96,6 @@ describe.runIf(isTestRuntime("node"))(
       expect(await response).toBe(7);
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_entry_rejects_sync_callback_between_event_loop_turns_typescript_only", async () => {
       await nextTurn();
       let ran = false;
@@ -123,7 +109,6 @@ describe.runIf(isTestRuntime("node"))(
       await nextTurn();
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_entry_rejects_promise_callback_between_event_loop_turns_typescript_only", async () => {
       await nextTurn();
       let ran = false;
@@ -142,7 +127,6 @@ describe.runIf(isTestRuntime("node"))(
       await nextTurn();
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_entry_rejection_preserves_application_context_typescript_only", () => {
       const request = new AsyncLocalStorage<string>();
       let ran = false;
@@ -157,10 +141,9 @@ describe.runIf(isTestRuntime("node"))(
         );
         expect(request.getStore()).toBe("at call");
       });
-      expect(ran).toBe(false); // Context inheritance is tested on the async path below.
+      expect(ran).toBe(false);
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_callback_inherits_call_time_async_local_storage_typescript_only", async () => {
       const request = new AsyncLocalStorage<string>();
       const callback = request.run("definition", () => (value: number) => {
@@ -174,7 +157,6 @@ describe.runIf(isTestRuntime("node"))(
       expect(request.getStore()).toBeUndefined();
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("promise_callback_preserves_async_local_storage_across_suspension_typescript_only", async () => {
       const request = new AsyncLocalStorage<string>();
       const callback = async (value: number) => {
@@ -194,7 +176,6 @@ describe.runIf(isTestRuntime("node"))(
       });
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("concurrent_calls_isolate_async_local_storage_typescript_only", async () => {
       const request = new AsyncLocalStorage<number>();
       let arrivals = 0;
@@ -226,7 +207,6 @@ describe.runIf(isTestRuntime("node"))(
       }
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("reused_callback_uses_current_async_local_storage_typescript_only", async () => {
       const request = new AsyncLocalStorage<string>();
       const callback = async (value: number) => {
@@ -252,10 +232,7 @@ describe.runIf(isTestRuntime("node"))(
       expect(await request.run("B", () => callback(3))).toBe("B:3");
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("callback_reuse_across_event_loop_turns_typescript_only", async () => {
-      // Node cannot close/recreate a loop within an isolate. Reuse the same
-      // callback across completed async turns; isolate replacement is a gap.
       const callback = async (value: number) => {
         await nextTurn();
         return value;
@@ -275,7 +252,6 @@ describe.runIf(isTestRuntime("node"))(
       ).toBe(2);
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_entry_rejection_does_not_start_promise_callback_typescript_only", () => {
       const request = new AsyncLocalStorage<string>();
       let ran = false;
@@ -293,10 +269,9 @@ describe.runIf(isTestRuntime("node"))(
         ).toThrow(/host callable.*async/i);
         expect(request.getStore()).toBe("caller");
       });
-      expect(ran).toBe(false); // Node does not drive a bridge-owned JS event loop.
+      expect(ran).toBe(false);
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("repeated_dispatches_each_start_with_entry_async_local_storage_typescript_only", async () => {
       const request = new AsyncLocalStorage<string>();
       const callback = async (value: number) => {
@@ -316,7 +291,6 @@ describe.runIf(isTestRuntime("node"))(
         expect(request.getStore()).toBe("caller");
       });
     });
-    // SDK_PARITY_LINT(skip): Node AsyncResource destruction and AsyncLocalStorage
     it("cancelled_waiter_keeps_host_resource_until_promise_exit_typescript_only", async () => {
       const request = new AsyncLocalStorage<string>();
       const ctx = CancelToken.new_sync();

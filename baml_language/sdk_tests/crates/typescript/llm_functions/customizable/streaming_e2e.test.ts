@@ -1,25 +1,5 @@
-// Keyless streaming smokes — string-typed and class-typed `T`. The TypeScript
-// sibling of python_pydantic2's `test_streaming_e2e.py`, matching its style:
-// every test runs against an in-process BAML replay server (via the
-// `withReplayServer` wrapper from `replay_harness.ts`) replaying a checked-in
-// SSE recording, so the full bridge → BAML LLM client → HTTP → SSE →
-// StreamAccumulator → SAP → Stream.next()/final() path is exercised with **no
-// `OPENAI_API_KEY`**.
-//
-//   stream_e2e_extract$stream(text)     -> Stream<string, string>
-//   stream_e2e_extract_doc$stream(text) -> Stream<StreamingDoc, StreamingDoc>
-//
-// The recordings stream many SSE chunks, so each `next()` yields >= 10 partials
-// before `Done` (asserted below); finals are checked for type, not
-// exact content. The class-typed tests are the bridge-level regression guard for
-// the class-typed streaming bug (bridge-generics/streaming, doc 00).
-//
-// Run: cargo nextest run -p sdk_test_typescript llm_functions::vitest
-
 import { describe, it, expect } from "vitest";
 
-// Importing the SDK root is REQUIRED before any function call: runtime
-// initialization happens as a side effect of the root module.
 import "./baml_sdk/index.js";
 import * as lorem from "./baml_sdk/lorem/index.js";
 import { Done } from "./baml_sdk/ai/stream/index.js";
@@ -33,7 +13,6 @@ if (isTestRuntime("node")) {
 
 const T = 30_000;
 
-// The replay harness owns a local node:http listener. Web HTTP streaming is deliberately unsupported; browser/workerd tagged-handle selection, cloning, and prompt failure live in bridge_typescript_web/tests/typemap_builtins.test.ts.
 describe.runIf(isTestRuntime("node"))("streaming e2e — string-typed T", () => {
   it(
     "streaming_e2e_next_yields_10_partials_and_drains_to_stream_finished",
@@ -90,7 +69,6 @@ describe.runIf(isTestRuntime("node"))("streaming e2e — string-typed T", () => 
   );
 });
 
-// The class replay cases use the same Node-only local HTTP provider harness.
 describe.runIf(isTestRuntime("node"))("streaming e2e — class-typed T", () => {
   it(
     "streaming_e2e_next_yields_10_doc_partials_final_is_a_typed_streaming_doc",

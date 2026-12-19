@@ -1,21 +1,3 @@
-//! Everything `--since <REV>` needs from git: project files as they were at
-//! `REV` ([`files_at`], for `baml test` priorities),
-//! and `baml test` (since `HEAD` unless `--since` or `--all`): run only the tests a change
-//! can affect.
-//!
-//! The change is everything between the commit `REV` names and the working
-//! tree: committed, staged, unstaged and untracked (but not ignored) files
-//! under the project root. Both revisions of the package are analyzed with
-//! `baml_test_impact` in one database of their own, on a thread of their own,
-//! while the command compiles and starts the engine; the selection then narrows
-//! the registry with `testing.TestRegistry.retain_sites`.
-//!
-//! Whatever the analysis cannot see runs everything: a changed file under the
-//! project root that is not a `.baml` source (`baml.toml`, a prompt asset, …)
-//! other than known untracked CLI-generated output, a changed package it
-//! depends on, a base revision that does not compile, a merge conflict, or a
-//! `.baml` file the project does not load.
-
 use std::{
     collections::{BTreeMap, HashMap},
     io::{BufRead, BufReader, Read, Write},
@@ -28,18 +10,13 @@ use baml_test_impact::{Assumptions, ImpactGraph, Selection, USES_OTHER_PACKAGES}
 
 use crate::project_load::{ResolvedProject, build_db_from_sources};
 
-/// The selection for one `--incremental` run.
 pub(crate) struct Impact {
-    /// The revision as the user wrote it.
     pub(crate) rev: String,
     pub(crate) selection: Selection,
-    /// Whether every test runs only because the package uses others.
     pub(crate) uses_others: bool,
-    /// What the project vouched for, which the selection relied on.
     pub(crate) assumptions: Assumptions,
 }
 
-/// Start the analysis of the change from `rev` to the working tree.
 pub(crate) fn spawn(
     resolved: &ResolvedProject,
     rev: &str,
@@ -49,7 +26,6 @@ pub(crate) fn spawn(
     let rev = rev.to_string();
     std::thread::Builder::new()
         .name("baml-test-impact".into())
-        // Analysis recurses over syntax trees as deep as the compiler does.
         .stack_size(64 * 1024 * 1024)
         .spawn(move || {
             let baseline = (|| {
@@ -82,7 +58,6 @@ pub(crate) fn spawn(
         .expect("spawning a thread")
 }
 
-/// How a path differs between the base and the working tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {
     Added,
@@ -90,9 +65,6 @@ enum Change {
     Deleted,
 }
 
-/// The text of each of `paths` as of `rev`, from the git repository that holds
-/// `root`: `None` for a file that did not exist there, or that lies outside
-/// the repository's working tree.
 pub(crate) fn files_at(
     root: &Path,
     rev: &str,
@@ -130,13 +102,10 @@ pub(crate) fn files_at(
         .collect())
 }
 
-/// Whether `root` is in a git repository with a `HEAD` commit, so `baml test`
-/// can narrow to the changes since it by default. False without git too.
 pub fn head_exists(root: &Path) -> bool {
     resolve(root, "HEAD").is_ok()
 }
 
-/// The repository's top level (canonical) and the commit `rev` names.
 fn resolve(root: &Path, rev: &str) -> Result<(PathBuf, String)> {
     let top = PathBuf::from(
         String::from_utf8(git(root, &["rev-parse", "--show-toplevel"])?)
@@ -179,10 +148,6 @@ fn analyze(
         .map(|(path, text)| Ok((dunce_canonical(path)?, text.as_str())))
         .collect::<Result<_>>()?;
 
-    // What git reports as changed. It decides only about files the compiler
-    // does not load: the loaded `.baml` files are compared byte for byte
-    // below, since git's view of them can differ from what the compiler reads
-    // (ignored files, index flags, clean filters, submodules).
     let mut changes: BTreeMap<String, Change> = BTreeMap::new();
     let diff = git(
         top,
@@ -230,17 +195,12 @@ fn analyze(
     )?;
     for path in untracked.split(|&b| b == 0).filter(|p| !p.is_empty()) {
         let path = String::from_utf8(path.to_vec()).context("git printed a non-UTF-8 path")?;
-        // The CLI may write untracked output here even in a clean checkout.
-        // Tracked files in the directory still appear in the diff above.
         let absolute = top.join(&path);
         if is_cli_output(root, &absolute) {
             continue;
         }
         changes.insert(path, Change::Added);
     }
-    // The directory the compiler loads `.baml` files from. A deleted `.baml`
-    // file under it is a deleted source, compared below; anywhere else, also
-    // in a package of its own, it is a file a test could read.
     let source_dir = baml_db::project_source_root(root);
     let is_source = |path: &Path| {
         path.extension()
@@ -271,7 +231,6 @@ fn analyze(
         return Ok(all(reason));
     }
 
-    // The project's files at `commit`.
     let project = root
         .strip_prefix(top)
         .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -295,10 +254,6 @@ fn analyze(
         )));
     }
 
-    // The base: each loaded file as it was at `commit`. A loaded file must be
-    // a tracked file at `commit` or a new file git reports; anything else
-    // (ignored, inside a submodule, reached through a symlink, renamed by case
-    // only) has no base git can vouch for.
     let added: std::collections::BTreeSet<&str> = changes
         .iter()
         .filter(|(_, change)| **change == Change::Added)
@@ -306,7 +261,6 @@ fn analyze(
         .collect();
     let mut base: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut changed = false;
-    // (absolute, repo-relative, the loaded text if the compiler loaded it)
     let mut wanted: Vec<(PathBuf, String, Option<&str>)> = Vec::new();
     for (absolute, text) in &head {
         let Ok(rel) = absolute.strip_prefix(top) else {
@@ -334,8 +288,6 @@ fn analyze(
         }
         base.insert(absolute.clone(), (*text).to_string());
     }
-    // Deleted sources: `.baml` files at `commit`, under the source directory,
-    // that are gone from the working tree.
     for (rel, entry) in &tree {
         if rel.ends_with(".baml") && rel.starts_with(&source_prefix) && entry.kind == "blob" {
             let absolute = top.join(rel);
@@ -344,7 +296,6 @@ fn analyze(
             }
         }
     }
-    // `cat-file --batch` frames requests by newline.
     if let Some((_, rel, _)) = wanted.iter().find(|(_, rel, _)| rel.contains('\n')) {
         return Ok(all(format!(
             "`{}` has a newline in its name",
@@ -356,8 +307,6 @@ fn analyze(
         let Some(blob) = blob else {
             return Ok(all(format!("`{rel}` is missing from `{rev}`")));
         };
-        // Compare with the text the engine compiled, not a fresh disk read:
-        // the file may have changed on disk since it was loaded.
         if loaded.is_some_and(|text| text.as_bytes() == blob.as_slice()) {
             continue;
         }
@@ -372,7 +321,6 @@ fn analyze(
             changed = true;
         }
     }
-    // New files are not in the base.
     base.retain(|absolute, _| {
         absolute
             .strip_prefix(top)
@@ -381,13 +329,9 @@ fn analyze(
     });
 
     let (mut db, package) = build_db_from_sources(resolved)?;
-    // The graph walks every body on this thread; infer them in parallel first.
-    // (The base revision's are inferred by the compile check below.)
     baml_db::prime_inference_parallel(&db);
     let head_snapshot = ImpactGraph::build(&db, package).snapshot();
     if !changed {
-        // Nothing changed in the source, but tests that read environment
-        // variables still run: the head compared with itself selects them.
         return Ok(baml_test_impact::select(
             &head_snapshot,
             &head_snapshot,
@@ -412,7 +356,6 @@ fn analyze(
     ))
 }
 
-/// Whether `file` is something the CLI itself writes below the package `root`.
 fn is_cli_output(root: &Path, file: &Path) -> bool {
     let telemetry_dir = crate::project_load::baml_home(root).join(".baml/btel");
     file.starts_with(telemetry_dir.join("recordings"))
@@ -430,9 +373,6 @@ fn is_cli_output(root: &Path, file: &Path) -> bool {
         })
 }
 
-/// The first change since `commit` in a package `resolved` depends on, or in
-/// the workspace's manifest. The graph compares two revisions of one package,
-/// so any such change runs every test.
 fn changed_dependency(
     resolved: &ResolvedProject,
     root: &Path,
@@ -452,7 +392,6 @@ fn changed_dependency(
     }
     if let Some(workspace) = &resolved.workspace {
         let manifest = dunce_canonical(workspace)?.join(baml_db::BAML_WORKSPACE_TOML);
-        // A package's repository may be a submodule of the workspace's.
         if !manifest.starts_with(top) {
             return Ok(Some(format!(
                 "`{}` is outside the repository",
@@ -509,8 +448,6 @@ fn changed_dependency(
             "`{path}` changed, in a package this one uses"
         )));
     }
-    // What the compiler read can differ from what git reports: ignored files,
-    // index flags, clean filters.
     let loaded = || {
         resolved
             .dependencies
@@ -523,8 +460,6 @@ fn changed_dependency(
         .map(|(path, _)| format!("`{}` changed, in a package this one uses", path.display())))
 }
 
-/// A nested project inherits attributes from its ancestors, which are outside
-/// the project diff. Read the files directly so untracked rules are covered too.
 fn changed_ancestor_attributes(root: &Path, top: &Path, commit: &str) -> Result<Option<String>> {
     let paths: Vec<_> = root
         .ancestors()
@@ -576,10 +511,6 @@ fn attribute_lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-/// Why git may not report an edit to a file the compiler does not load:
-/// `assume-unchanged` and `skip-worktree` index flags (sparse checkouts set
-/// the latter), and clean conversion. Compare bytes when Git can normalize
-/// line endings or recode text. Loaded files are compared separately.
 fn hidden_edits(
     top: &Path,
     pathspec: &str,
@@ -697,8 +628,6 @@ fn hidden_edits(
     Ok(None)
 }
 
-/// Compare with the bytes Git would check out from this revision using the
-/// current attributes. Stream one file at a time and stop at the first mismatch.
 fn matches_base_checkout(top: &Path, commit: &str, path: &str) -> Result<bool> {
     let path_on_disk = top.join(path);
     if !std::fs::symlink_metadata(&path_on_disk).is_ok_and(|meta| meta.is_file()) {
@@ -741,14 +670,11 @@ fn matches_base_checkout(top: &Path, commit: &str, path: &str) -> Result<bool> {
     Ok(result? && status.success())
 }
 
-/// One entry of a tree at a commit.
 struct TreeEntry {
     mode: String,
     kind: String,
 }
 
-/// Every file of `commit` under `project` (relative to the top level; empty
-/// for the whole repository), by path relative to the top level.
 fn git_tree(top: &Path, commit: &str, project: &str) -> Result<BTreeMap<String, TreeEntry>> {
     let mut args = vec!["ls-tree", "-r", "-z", "--full-tree", commit];
     if !project.is_empty() {
@@ -782,7 +708,6 @@ fn all(reason: String) -> Selection {
     }
 }
 
-/// `path`, canonical, without the `\\?\` prefix Windows adds.
 fn dunce_canonical(path: &Path) -> Result<PathBuf> {
     let canonical = std::fs::canonicalize(path)
         .with_context(|| format!("could not resolve {}", path.display()))?;
@@ -796,9 +721,6 @@ fn dunce_canonical(path: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
-/// Variables that point git at a repository other than the one `-C` names
-/// (`git rev-parse --local-env-vars`). A hook for repository A that runs
-/// `baml test --project-dir B` inherits them and would make git read A.
 const GIT_LOCAL_ENV_VARS: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG",
@@ -818,7 +740,6 @@ const GIT_LOCAL_ENV_VARS: &[&str] = &[
     "GIT_COMMON_DIR",
 ];
 
-/// `git -C dir`, isolated from the caller's repository environment.
 fn git_command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir);
@@ -834,8 +755,6 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
         .stdin(Stdio::null())
         .output()
         .context("could not run git")?;
-    // `rev-parse --verify --quiet` reports a bad revision by exiting 1 with
-    // no output; the caller reads the empty output.
     if !output.status.success() && !(args.contains(&"--quiet") && output.stderr.is_empty()) {
         bail!(
             "`git {}` failed: {}",
@@ -846,9 +765,6 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// The contents of `paths` (relative to the repository's top level) at
-/// `commit`, in order, through one `git cat-file --batch`; `None` for a path
-/// the commit does not have.
 fn git_blobs<'a>(
     top: &Path,
     commit: &str,

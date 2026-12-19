@@ -1,11 +1,3 @@
-//! The record of one build (BEP-088): which commit the package was built
-//! from, the hash of its formatted source, the package it produced and the
-//! program it linked.
-//!
-//! Reading git and formatting every source file are not free, so a build
-//! that runs its program is described by a provider the engine calls only
-//! when a recording starts.
-
 use std::path::Path;
 
 use baml_db::{ProjectDatabase, SourceRoot};
@@ -13,9 +5,6 @@ use bex_project::build::{BuildFacts, new_build_id, program_record, registration,
 use btel_types::{BuildOrigin, BuildRegistration, GitHash, GitInfo};
 use gix::bstr::{BString, ByteSlice};
 
-/// How to describe this build of `package`, whose compiled form is
-/// `program`'s root. `None` when the root records no unit hash, which leaves
-/// a build of it nothing to name.
 fn describe(
     db: &ProjectDatabase,
     package: SourceRoot,
@@ -51,9 +40,6 @@ fn describe(
     })
 }
 
-/// A provider of the record of this build of `package`, for the engine that
-/// runs `program`. The program names no build of its own: the engine takes
-/// this one.
 pub(crate) fn provider(
     db: &ProjectDatabase,
     package: SourceRoot,
@@ -70,18 +56,11 @@ pub(crate) fn provider(
     )?))
 }
 
-/// Where the artifact built under `policy` from the project at
-/// `project_root` registers its build: where the artifact's own recordings
-/// go when it embeds a credential, so its spans find the build there, and
-/// otherwise where this project's do, as for `baml run`. `None` when that
-/// is not Boundary.
 fn destination(
     policy: &btel_settings::artifact::ArtifactTelemetry,
     project_root: &Path,
 ) -> Option<bex_engine::TelemetryRecording> {
     let recording = if policy.embedded.is_some() {
-        // The embedded credential alone: the names a deployment binds its
-        // own destination to mean nothing where the artifact is built.
         let embedded = btel_settings::artifact::ArtifactTelemetry {
             destination_overrides: btel_settings::artifact::DestinationOverrides::Default,
             ..policy.clone()
@@ -98,12 +77,6 @@ fn destination(
     recording.registers_builds().then_some(recording)
 }
 
-/// Registers this build of `package` with Boundary now, when the artifact
-/// built under `policy` or the project at `project_root` sends telemetry
-/// there, and stamps `program`'s root with the build, which the artifact
-/// written from it carries to its runtime. For a build that runs
-/// no program (`baml pack`, `baml generate`): a failure prints a warning and
-/// the build goes on.
 pub(crate) fn register(
     db: &ProjectDatabase,
     package: SourceRoot,
@@ -130,8 +103,6 @@ pub(crate) fn register(
     }
 }
 
-/// Where the package at `package_root` sits in git, or `None` when it is not
-/// in a repository with a work tree and a commit at `HEAD`.
 pub(crate) fn git_info(package_root: &Path) -> Option<GitInfo> {
     let repo = gix::discover(package_root).ok()?;
     let workdir = repo.workdir()?.canonicalize().ok()?;
@@ -162,16 +133,12 @@ pub(crate) fn git_info(package_root: &Path) -> Option<GitInfo> {
     Some(GitInfo {
         remote,
         hash,
-        // A status that cannot be read proves nothing clean.
         dirty: package_is_dirty(&repo, &package_path).unwrap_or(true),
         branch,
         package_path,
     })
 }
 
-/// Whether anything under `package_path` differs from `HEAD`: staged,
-/// modified, deleted, or untracked and not ignored. Scoped to the package,
-/// so unrelated edits elsewhere in the repository do not mark its build.
 fn package_is_dirty(repo: &gix::Repository, package_path: &str) -> Option<bool> {
     let patterns: Vec<BString> = if package_path.is_empty() {
         Vec::new()
@@ -191,7 +158,6 @@ fn package_is_dirty(repo: &gix::Repository, package_path: &str) -> Option<bool> 
     }
 }
 
-/// The branch a CI checked out, for the detached `HEAD` it usually leaves.
 fn ci_branch() -> Option<String> {
     [
         "GITHUB_REF_NAME",
@@ -204,13 +170,8 @@ fn ci_branch() -> Option<String> {
     .filter(|branch| !branch.is_empty())
 }
 
-/// A remote's URL in `https` form with no credentials, so one repository is
-/// one remote however it was cloned. `None` for a remote with no host (a
-/// local path), which has no such form.
 fn https_form(url: &gix::Url) -> Option<String> {
     let host = url.host.as_deref()?;
-    // A port names the transport's endpoint: it carries over only from a URL
-    // that already spoke HTTP.
     let port = match url.scheme {
         gix::url::Scheme::Http | gix::url::Scheme::Https => url.port,
         _ => None,
@@ -282,8 +243,6 @@ mod tests {
             .collect()
     }
 
-    /// A repository with a committed package at `pkg/` and a committed file
-    /// outside it.
     fn repository() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
@@ -366,13 +325,10 @@ mod tests {
         git(repo, &["checkout", "--quiet", "--detach"]);
         let info = git_info(&repo.join("pkg")).unwrap();
         assert_eq!(info.hash.as_bytes(), head(repo));
-        // A CI's own variable may name the branch; nothing else does.
         assert_eq!(info.branch, ci_branch());
         assert_eq!(info.remote, None);
 
         let plain = tempfile::tempdir().unwrap();
-        // The temporary directory may itself sit under a repository; only a
-        // directory outside every repository proves the `None`.
         if gix::discover(plain.path()).is_err() {
             assert_eq!(git_info(plain.path()), None);
         }

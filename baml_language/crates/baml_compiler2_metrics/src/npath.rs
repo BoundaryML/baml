@@ -1,20 +1,3 @@
-//! `NPath` complexity (Nejmeh 1988): the number of acyclic execution paths.
-//!
-//! Follows PMD's `NpathBaseVisitor`: sequential code multiplies, branches
-//! add, and each condition adds its count of `&&` / `||` operators. Rules
-//! for constructs Java lacks:
-//!
-//! - `match`: the sum of its arms, like a `switch`.
-//! - `catch`: the protected expression plus each handler, like `try`.
-//! - `a ?? b`: either side, like a ternary.
-//! - `?.` access and call: the full path plus the short-circuit.
-//! - `let ... else`: the binding's paths times (match, or the else branch).
-//! - Template `if` / `for`: as their statement counterparts.
-//!
-//! Lambda bodies are separate functions and contribute one path, as nested
-//! methods do in PMD. Counts are unbounded, as in PMD and Checkstyle: a long
-//! run of sequential branches passes `u64::MAX`.
-
 use baml_compiler2_ast::{
     BinaryOp, BodyNode, Expr, ExprBody, ExprId, Stmt, StmtId, TemplateSegment, TemplateTag,
 };
@@ -168,7 +151,6 @@ impl NPath<'_> {
             .product()
     }
 
-    /// The number of `&&` and `||` operators in `id`, outside nested lambdas.
     fn boolean_complexity(&self, id: ExprId) -> BigUint {
         let operators = self
             .body

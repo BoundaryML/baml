@@ -1,14 +1,3 @@
-// co_await coverage for baml::future (this file builds as a separate
-// C++20 executable; the C++17 blocking surface is covered by
-// test_cancellation.cc). No python analog: python awaits are event-loop
-// native, while C++20 ships coroutines without a task type - a minimal
-// completion-latch test_task drives the coroutines here, and the bridge
-// dispatcher thread resumes them.
-//
-// Coroutines take their inputs by value and their outputs via pointers to
-// test-owned locals (never lambda captures: a capturing lambda coroutine
-// dangles once the lambda temporary dies at the end of the launch
-// statement).
 #include <baml_sdk.h>
 #include <baml_test.h>
 
@@ -36,9 +25,6 @@ using throw_future = decltype(throws_test::ThrowMyError_async());
 
 namespace {
 
-// Minimal eager coroutine with a completion latch: the test thread blocks
-// in join() until the coroutine finishes (possibly resumed on the bridge
-// dispatcher thread) and an escaped exception rethrows there.
 struct test_task {
   struct completion_latch {
     std::mutex mu;
@@ -103,11 +89,9 @@ test_task await_expect_cancelled(sleep_future fut, bool* cancelled) {
 
 test_task await_uncaught(throw_future fut) { (void)co_await std::move(fut); }
 
-}  // namespace
+}
 
 BAML_TEST(coawait_co_await_pending_future_resumes) {
-  // A genuinely in-flight call: the coroutine suspends and the dispatcher
-  // thread resumes it when the envelope lands.
   bool completed = false;
   test_task task = await_sleep(throws_test::SleepMs_async(100), &completed);
   task.join();
@@ -122,7 +106,6 @@ BAML_TEST(coawait_co_await_yields_the_decoded_value) {
 }
 
 BAML_TEST(coawait_co_await_completed_future_fast_path) {
-  // await_ready() true: no suspension, the coroutine runs straight through.
   auto fut = baml_sdk::round_trip_int_async(7);
   fut.wait();
   int64_t got = 0;

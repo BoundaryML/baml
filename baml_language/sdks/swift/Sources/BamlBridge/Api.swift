@@ -1,18 +1,6 @@
 import CBamlBridge
 import Foundation
 
-/// The resolved `BamlApiV1` function table — the canonical bridge ABI.
-///
-/// `baml_get_api_v1()` is the only symbol a host bridge relies on; every
-/// other native entry point is a function pointer in the returned table.
-/// The table is immutable runtime-owned storage, valid for the life of
-/// the process (we link the runtime statically, so it can never unload).
-///
-/// V1 is append-only: fields beyond the original prefix may exist in a
-/// newer runtime (`struct_size` grows), and a truncated prefix means an
-/// incompatible library — both are checked once here, at first use.
-/// All V1-prefix function pointers are required, so they are unwrapped
-/// once into non-optional members.
 enum BamlApi {
     private static let v1: BamlApiV1 = {
         guard let ptr = baml_get_api_v1() else {
@@ -59,9 +47,6 @@ enum BamlApi {
     static let initializeRuntimeFromBlobWithMetadata =
         v1.initialize_runtime_from_blob_with_metadata!
 
-    /// Copy a runtime-owned buffer to a `Data` and release it exactly
-    /// once via the table's `free_buffer`. A zero-length buffer may have
-    /// a null or non-null pointer and must still be released.
     static func takeBuffer(_ buffer: BamlBuffer) -> Data {
         defer { freeBuffer(buffer) }
         guard let ptr = buffer.ptr, buffer.len > 0 else { return Data() }

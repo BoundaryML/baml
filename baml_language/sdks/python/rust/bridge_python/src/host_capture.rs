@@ -1,4 +1,3 @@
-//! Host adapters copy bounded observations before native recording.
 use btel_snapshot::host::HostValue;
 use pyo3::{prelude::*, types::PyModule};
 

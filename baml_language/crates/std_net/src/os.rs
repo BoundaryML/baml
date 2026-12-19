@@ -1,5 +1,3 @@
-//! `baml.net` on the operating system: sockets on `bex2_async_io`.
-
 #[cfg(not(test))]
 use std::ffi::c_void;
 use std::{cell::Cell, io, net::Shutdown, sync::atomic::Ordering, time::Duration};
@@ -30,10 +28,7 @@ const READ_SCRATCH_LEN: usize = 16 * 1024;
 const MAX_UDP_DATAGRAM_BYTES: usize = 65_535;
 
 thread_local! {
-    /// Reusable per-thread 16 KiB TCP read scratch buffer (never zero-filled per read;
-    /// taken out of the `Cell` during each call for re-entrancy safety).
     static TCP_READ_SCRATCH: Cell<Option<Box<[u8; READ_SCRATCH_LEN]>>> = const { Cell::new(None) };
-    /// Reusable per-thread 64 KiB UDP receive scratch buffer.
     static UDP_RECV_SCRATCH: Cell<Option<Box<[u8; MAX_UDP_DATAGRAM_BYTES]>>> = const { Cell::new(None) };
 }
 
@@ -71,8 +66,6 @@ pub mod net {
 
     use bex2_async_io::{AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket};
 
-    /// Full-duplex zero-Tokio TCP stream (zero `Mutex` — concurrent reads and writes
-    /// synchronize independently through `PollDescriptor.{read_waiter, write_waiter}`).
     pub struct TcpStream {
         pub(crate) stream: AsyncTcpStream,
         pub(crate) closed: AtomicBool,
@@ -92,7 +85,6 @@ pub mod net {
         }
     }
 
-    /// Zero-Tokio TCP listener backed by `bex2_netpoll`.
     pub struct TcpListener {
         pub(crate) listener: AsyncTcpListener,
         pub(crate) closed: AtomicBool,
@@ -112,7 +104,6 @@ pub mod net {
         }
     }
 
-    /// Full-duplex zero-Tokio UDP socket backed by `bex2_netpoll`.
     pub struct UdpSocket {
         pub(crate) socket: AsyncUdpSocket,
         pub(crate) closed: AtomicBool,
@@ -137,8 +128,6 @@ fn io_owned(message: String) -> OwnedThrow<Io::Owned> {
     OwnedThrow::Error(Io::Owned { message })
 }
 
-/// Converts signed little-endian two's-complement nanosecond bytes into a
-/// timeout duration. Non-positive values mean "no timeout" (`None`).
 fn optional_timeout_from_nanos(nanos: &BigInt) -> Option<Duration> {
     let bytes = &nanos.0;
     let &last = bytes.last()?;
@@ -165,21 +154,6 @@ fn duration_to_owned(dur: Duration) -> BamlDuration::Owned {
     }
 }
 
-// ============================================================================
-// Optimistic Immediate-Completion Fast-Path Shims for TcpStream Data Plane
-// ============================================================================
-
-/// Optimistic non-blocking `TcpStream._read(limit)` C-ABI shim:
-/// - On immediate data / EOF (`try_read` succeeds): allocates the exact `n`-byte
-///   `BytesObject` directly on the worker TLAB (0 `Vec`, 0 16 KiB zero-fill,
-///   0 `Box<Future>`, 0 `NativeAsyncOp`, 0 `SwitchFrame`), stores it in
-///   `worker.ext.async_fast_result`, and returns null (`op_ptr == null`).
-/// - On `WouldBlock` or active cancellation: delegates seamlessly to the standard
-///   generated async shim (`glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_6__uread`).
-///
-/// # Safety
-/// `ctx` must be a valid active BAML worker context and `argv` must point to two valid
-/// `RawVal` arguments (`self: TcpStream`, `limit: int`) rooted for the duration of the call.
 #[cfg(not(test))]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -216,8 +190,6 @@ pub unsafe extern "C" fn baml_std_net_tcp_read_fast(
                 .unwrap_or_else(|| Box::new([0u8; READ_SCRATCH_LEN]))
         });
         let try_res = stream.stream.try_read(&mut scratch[..cap]);
-        // Note: `stream` and `argv` are NOT accessed after this point, so GC allocation
-        // in `alloc_bytes_raw` / `Io::Owned::to_raw` is completely safe!
         match try_res {
             Ok(0) => {
                 TCP_READ_SCRATCH.with(|cell| cell.set(Some(scratch)));
@@ -244,16 +216,6 @@ pub unsafe extern "C" fn baml_std_net_tcp_read_fast(
     }
 }
 
-/// Optimistic non-blocking `TcpStream._write_some(bytes)` C-ABI shim:
-/// - Borrows `&[u8]` directly from BAML `BytesObject` (`0` `Vec<u8>` copy!).
-/// - On immediate write (`try_write` succeeds): stores `n` in `worker.ext.async_fast_result`
-///   and returns null (`0` `Box<Future>`, `0` `NativeAsyncOp`, `0` `SwitchFrame`, `0` park!).
-/// - On `WouldBlock` or active cancellation: delegates seamlessly to the standard
-///   generated async shim (`glue::__baml_rust_M_4_baml_1_3_net_9_TcpStream_13__uwrite_usome`).
-///
-/// # Safety
-/// `ctx` must be a valid active BAML worker context and `argv` must point to two valid
-/// `RawVal` arguments (`self: TcpStream`, `data: uint8array`) rooted for the duration of the call.
 #[cfg(not(test))]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -294,10 +256,6 @@ pub unsafe extern "C" fn baml_std_net_tcp_write_some_fast(
         }
     }
 }
-
-// ============================================================================
-// BEP-092 Trait Implementations (Zero Tokio, Zero Mutex, Direct BexNetPoller)
-// ============================================================================
 
 impl crate::bindings::net::TcpListener::Rust for crate::net::TcpListener {
     async fn bind(addr: String) -> Result<Self, OwnedThrow<Io::Owned>> {
@@ -379,12 +337,7 @@ impl crate::bindings::net::TcpStream::Rust for crate::net::TcpStream {
             .unwrap_or(usize::MAX)
             .min(MAX_READ_LIMIT);
 
-        // Zero-buffer-across-await loop: wait for readiness without holding a 16 KiB
-        // heap buffer while parked, then read into the thread-local scratch buffer and
-        // allocate only the exact `n` received bytes!
         loop {
-            // `NB-09`/`NB-10`: Check closed state BEFORE `try_read`, and snapshot
-            // `readiness_gen` before the syscall so concurrent readers never miss an edge.
             if self.is_closed() || self.stream.is_closed() {
                 return Err(io_owned("TCP stream is closed".to_string()));
             }
@@ -767,7 +720,6 @@ mod tests {
             let server_ok_bg = Arc::clone(&server_ok);
             let _server = spawn_native(async move {
                 let peer = Arc::new(listener.accept().await.unwrap());
-                // Shrink socket buffers to force kernel backpressure in both directions!
                 let _ = peer.stream.set_send_buffer_size(8 * 1024);
                 let _ = peer.stream.set_recv_buffer_size(8 * 1024);
 
@@ -788,7 +740,6 @@ mod tests {
                     write_done_bg.store(true, Ordering::Release);
                 });
 
-                // Concurrently read on the EXACT same `std_net::net::TcpStream`!
                 let mut got = Vec::with_capacity(TOTAL_BYTES);
                 while got.len() < TOTAL_BYTES {
                     let chunk = peer._read(4096).await.unwrap().expect("unexpected EOF");
@@ -829,7 +780,6 @@ mod tests {
                 client_write_done_bg.store(true, Ordering::Release);
             });
 
-            // Simultaneously read on the SAME `std_net::net::TcpStream` while writer hammers it!
             let mut got = Vec::with_capacity(TOTAL_BYTES);
             while got.len() < TOTAL_BYTES {
                 let chunk = client._read(4096).await.unwrap().expect("unexpected EOF");
@@ -872,7 +822,6 @@ mod tests {
             assert_eq!(dg.data, b"hello udp");
             assert!(dg.addr.starts_with("127.0.0.1:"));
 
-            // Recv with short timeout on quiet socket times out cleanly.
             let err = recv_sock
                 ._recv_from(bigint_i64(20_000_000))
                 .await

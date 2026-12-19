@@ -7,11 +7,6 @@ use crate::{
     run::{RunTarget, StartRunContext},
 };
 
-/// Root of the log/lifecycle history tree under `.baml/`.
-///
-/// `history-v1` is a fresh tree: the reader only ever meets files this
-/// writer produced. The pre-cutover `.baml/history/` tree mixed captured
-/// values with logs and is never discovered, read, or cleaned here.
 pub const HISTORY_DIR_NAME: &str = "history-v1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,7 +94,6 @@ pub fn list_boundary_dirs(search_roots: &[PathBuf]) -> Vec<PathBuf> {
     dirs
 }
 
-/// Where baml keeps the history of runs for `path`: the `.baml` of its home.
 #[must_use]
 pub fn history_home(path: impl AsRef<Path>) -> PathBuf {
     let path = path.as_ref();
@@ -114,7 +108,6 @@ fn candidate_history_roots(root: &Path) -> Vec<PathBuf> {
     roots
 }
 
-/// The homes of projects below `root`, for an editor opened above them.
 fn collect_nested_history_roots(root: &Path, depth: usize, roots: &mut Vec<PathBuf>) {
     if depth > 4 {
         return;

@@ -1,25 +1,4 @@
 /** biome-ignore-all lint/style/useFilenamingConvention: component filename matches its export */
-/**
- * Telemetry: the local observability surface for BAML executions.
- *
- * Three views over one execution, each answering a different question:
- *
- * - **Overview**: what happened, and where the time went.
- * - **Trace**: ordered by time. Contains only spans. Work that exists only
- *   in the counts appears as a chip, never as an invented row.
- * - **Timings**: ordered by call path. Renders the calling-context tree,
- *   where retained instances are pivots back into Trace.
- *
- * ## Honesty rules, enforced in pixels
- *
- * 1. An aggregate never gets a position on a time axis.
- * 2. A count never expands into rows unless every instance was retained.
- * 3. Aggregate-derived marks are dashed or faint; span-derived marks are
- *    solid, so a reader can always tell evidence from summary.
- * 4. "Not captured by policy" and "readable but not served here" are
- *    different states with different labels, because they call for
- *    different actions.
- */
 
 import {
   AlertCircle,
@@ -80,23 +59,16 @@ import {
   UNKNOWN,
 } from './format';
 
-/** The known values of a list; unknown ones are left out, never zeroed. */
 function knownValues(values: (number | null)[]): number[] {
   return values.filter((value): value is number => value != null);
 }
 
-/** A retained call's duration, or why it has none. */
 function spanDurationText(span: SpanNode): string {
   if (span.durationMs != null) return formatDuration(span.durationMs);
-  // `running` is a liveness claim; `incomplete` only says no end is recorded.
   return span.status === 'running' ? 'running' : 'no end recorded';
 }
 
 type ViewMode = 'overview' | 'trace' | 'timings';
-
-// ---------------------------------------------------------------------------
-// Shared atoms
-// ---------------------------------------------------------------------------
 
 const StatusIcon: FC<{ status: TelemetryStatus; className?: string }> = ({
   status,
@@ -108,7 +80,6 @@ const StatusIcon: FC<{ status: TelemetryStatus; className?: string }> = ({
   if (status === 'incomplete') {
     return <CircleDashed className={cn('h-3.5 w-3.5', className)} />;
   }
-  // Cancelled reads as a failure that was not ours: same glyph, amber.
   if (status === 'failed' || status === 'cancelled') {
     return <XCircle className={cn('h-3.5 w-3.5', className)} />;
   }
@@ -127,11 +98,6 @@ const SourceIcon: FC<{ sourceKind: SourceKind; className?: string }> = ({
   return <Terminal className={style} />;
 };
 
-/**
- * Kind glyph. A model call gets a brain rather than a spark: reviewers read
- * the spark as "magic" or "new", where the one thing worth seeing at a
- * glance is which calls reach a model.
- */
 const KindGlyph: FC<{ fn: string; kind: CallKind }> = ({ fn, kind }) => {
   if (kind === 'llm') {
     return (
@@ -149,7 +115,6 @@ const KindGlyph: FC<{ fn: string; kind: CallKind }> = ({ fn, kind }) => {
   );
 };
 
-/** What a recorded location's verification means for opening it now. */
 function sourceVerificationNote(source: SourceRef): string {
   switch (source.verification) {
     case 'verified':
@@ -233,13 +198,6 @@ const Panel: FC<{
   </section>
 );
 
-/**
- * A number with the bar that gives it scale.
- *
- * Reviewers found bare boxed numbers "overly sanitized": a figure with no
- * comparison in view cannot be judged. Every stat that has a natural
- * denominator carries its share here instead.
- */
 const Stat: FC<{
   label: string;
   value: string;
@@ -263,7 +221,6 @@ const Stat: FC<{
   </div>
 );
 
-/** Why a value is absent, in terms of what the reader could do about it. */
 function describeAbsence(availability: ValueAvailability): ReactNode {
   switch (availability.state) {
     case 'notCaptured':
@@ -271,21 +228,12 @@ function describeAbsence(availability: ValueAvailability): ReactNode {
     case 'lost':
       return `captured but lost before it reached the store (${availability.reason})`;
     case 'available':
-      // Available with no body means hydration hit a budget: the value is in
-      // the store and too large to have been decoded for this panel.
       return 'stored locally, but too large to decode for this view';
     default:
       return 'not applicable to this call';
   }
 }
 
-/**
- * One captured value: its structure, and its media when it holds any.
- *
- * Media never travels with the value -- an image arrives as
- * `{"$media":"image","bytes_len":N}` -- so the bytes are fetched only when
- * this is on screen and only for the value being looked at.
- */
 const CapturedValueView: FC<{
   valueRole: string;
   value: CapturedValue;
@@ -371,26 +319,17 @@ const CapturedValueView: FC<{
   );
 };
 
-// ---------------------------------------------------------------------------
-// Shell
-// ---------------------------------------------------------------------------
-
 export interface TelemetryViewProps {
-  /** Executions in this project's profile store, newest first. */
   executions: ExecutionRow[];
-  /** Evidence for the open execution; null while it loads. */
   evidence: Evidence | null;
   selectedId: string | null;
   onSelect: (executionId: string | null) => void;
   loading?: boolean;
-  /** Set when the project has never been run under the profiler. */
   storeMissing?: boolean;
   error?: string | null;
   onRefresh?: () => void;
-  /** Signatures the project reports, keyed by function name. */
   signatures?: ReadonlyMap<string, string>;
   onOpenSource?: (file: string, line: number | null) => void;
-  /** Fetches a captured value's media bytes by content id. */
   onLoadMedia?: (cid: string) => Promise<TelemetryMedia>;
 }
 
@@ -435,12 +374,7 @@ export const TelemetryView: FC<TelemetryViewProps> = ({
   );
 };
 
-// ---------------------------------------------------------------------------
-// Executions
-// ---------------------------------------------------------------------------
-
 const SOURCE_FILTERS: Array<{ key: SourceKind; label: string }> = [
-  // The CLI entry point is `baml run`, so the filter says what was typed.
   { key: 'cli', label: 'Runs' },
   { key: 'playground', label: 'Playground' },
   { key: 'test', label: 'Tests' },
@@ -459,9 +393,6 @@ const ExecutionsList: FC<{
   const [sourceFilter, setSourceFilter] = useState<SourceKind | 'all'>('all');
   const [failedOnly, setFailedOnly] = useState(false);
 
-  // Only offer a filter that something can match. Origin is not recorded
-  // for most executions, so a fixed row of buttons would be mostly dead
-  // controls; these appear as the data gains the ability to fill them.
   const availableFilters = useMemo(() => {
     const present = new Set(executions.map((row) => row.sourceKind));
     return SOURCE_FILTERS.filter((filter) => present.has(filter.key));
@@ -473,8 +404,6 @@ const ExecutionsList: FC<{
       if (sourceFilter !== 'all' && row.sourceKind !== sourceFilter) {
         return false;
       }
-      // Failed means the execution itself failed. A run that succeeded while
-      // handling errors is not a failure; it gets a badge, not this filter.
       if (failedOnly && row.status !== 'failed') return false;
       if (!query) return true;
       return `${row.target} ${row.entryPoint}`.toLowerCase().includes(query);
@@ -605,10 +534,6 @@ const ExecutionRowView: FC<{
   row: ExecutionRow;
   onOpen: (row: ExecutionRow) => void;
 }> = ({ row, onOpen }) => {
-  // `errors` is the population count of errored CALLS, not of distinct
-  // failures: one throw marks every frame it unwinds through, so a single
-  // retried request shows up as five. Calling that "caught" also claimed an
-  // interpretation the number does not carry.
   const erroredCalls =
     row.status !== 'failed' && (row.errors ?? 0) > 0 ? row.errors : null;
   const tracedPct =
@@ -709,10 +634,6 @@ const ExecutionRowView: FC<{
   );
 };
 
-// ---------------------------------------------------------------------------
-// Detail
-// ---------------------------------------------------------------------------
-
 const ExecutionDetail: FC<{
   execution: ExecutionRow;
   evidence: Evidence | null;
@@ -738,8 +659,6 @@ const ExecutionDetail: FC<{
     null,
   );
 
-  // The two pivots. Opening a span keeps its context selected and the other
-  // way round, so switching views preserves what the reader was looking at.
   const openSpan = useCallback((span: SpanNode) => {
     setSelectedSpanId(span.id);
     if (span.contextId) setSelectedContextId(span.contextId);
@@ -771,8 +690,6 @@ const ExecutionDetail: FC<{
           <h1 className="truncate font-vsc-mono text-[14px] font-semibold">
             {execution.target}
           </h1>
-          {/* Reviewers could not tell whether they were looking at one call
-              or every call of this function. This says which. */}
           <span className="truncate text-[12px] text-vsc-text-faint">
             one execution
             {execution.startedMs != null &&
@@ -863,16 +780,6 @@ const ExecutionDetail: FC<{
   );
 };
 
-/**
- * A running execution, which has no evidence to show yet.
- *
- * The profiler publishes an execution's threads, calling contexts, spans,
- * and errors when its root returns. Until then the store holds the fact that
- * it started and nothing else: every counter reads zero and every relation
- * is empty. Rendering the normal panels over that shows a screen of blanks
- * and "not recorded", which reads as a broken or damaged run rather than one
- * that has not finished.
- */
 const RunningExecution: FC<{ execution: ExecutionRow }> = ({ execution }) => (
   <div className="flex min-h-[320px] items-start justify-center p-6">
     <div className="w-full max-w-xl rounded-md border border-vsc-border bg-vsc-surface p-5">
@@ -902,10 +809,6 @@ const RunningExecution: FC<{ execution: ExecutionRow }> = ({ execution }) => (
   </div>
 );
 
-// ---------------------------------------------------------------------------
-// Overview
-// ---------------------------------------------------------------------------
-
 export const OverviewTab: FC<{
   execution: ExecutionRow;
   evidence: Evidence;
@@ -923,7 +826,6 @@ export const OverviewTab: FC<{
       ),
     ),
   );
-  // Only contexts with a supported self time can be ranked by it.
   const hotContexts = evidence.contexts
     .filter(
       (context) =>
@@ -932,20 +834,9 @@ export const OverviewTab: FC<{
     .sort((left, right) => (right.selfMs ?? 0) - (left.selfMs ?? 0))
     .slice(0, 5);
 
-  // The recorded error captures are the truth about what went wrong. An
-  // earlier version walked failing spans instead, which only ever saw the
-  // calls capture policy happened to retain and could not name the error at
-  // all. Throw captures carry the throw site, the whole stack, and the value.
-  // Recordings without throw identity send errored-call entries instead:
-  // an error value seen on one retained call, with no origin, which must not
-  // be presented as a distinct error.
   const throwCaptures = evidence.errors.filter(
     (error) => error.grain === 'throw',
   );
-  // Each entry is one error: a fresh throw, or a raise proven to pass along
-  // one thrown outside this execution. Raises whose origin is ambiguous or
-  // unresolved are shown but are not distinct errors: they may belong to one
-  // already listed.
   const distinctErrors = throwCaptures.filter(
     (error) =>
       error.originState !== 'ambiguous' && error.originState !== 'unresolved',
@@ -956,9 +847,6 @@ export const OverviewTab: FC<{
   const erroredSpans = evidence.spans.filter(
     (span) => span.status === 'failed',
   );
-  // Call paths that recorded errors. When nothing errored was retained,
-  // these are the only account of what failed: the counts cover every call,
-  // so a path with errors names where they happened even with no span.
   const erroredContexts = useMemo(
     () =>
       evidence.contexts
@@ -967,12 +855,6 @@ export const OverviewTab: FC<{
     [evidence.contexts],
   );
 
-  // `execution.errors` counts errored CALLS, not errors: one throw marks
-  // every frame it unwinds through. Reporting that number as "errors" turns
-  // one bug into eight, and subtracting one for the failure is not a fix.
-  // The list omits this rollup. On opening a run, use context outcomes only
-  // when they cover its full completed population. Missing/limited context
-  // results, unknown outcomes and unsafe integer sums remain unknown.
   const contextErrors = sumOf(evidence.contexts, (context) => context.errors);
   const totalErrors =
     execution.errors ??
@@ -1036,8 +918,6 @@ export const OverviewTab: FC<{
                 <div className="mt-0.5 font-vsc-mono text-[15px] font-semibold text-vsc-text-bright">
                   {execution.target}
                 </div>
-                {/* The run failed but no capture reached the store, which is a
-                  different situation from a failure we can explain. */}
                 <div className="mt-1 text-[12px] text-vsc-text-muted">
                   No error was captured for this execution, so there is nothing
                   here to say what went wrong.
@@ -1277,20 +1157,9 @@ export const OverviewTab: FC<{
   );
 };
 
-/**
- * What went wrong, from the recorded error captures.
- *
- * Two counts are deliberately kept apart. One throw unwinds through every
- * frame above it, so a single bug commonly marks a dozen calls as errored;
- * reporting that as "12 errors" makes one problem look like twelve. The
- * capture count is the number of things that went wrong, and the errored-call
- * count is how far each one travelled.
- */
 const ErrorsPanel: FC<{
   errors: ErrorCapture[];
-  /** Errors with their own origin; the rest passed one along unproven. */
   distinctCount: number;
-  /** Null when how many calls errored is not recorded. */
   erroredCalls: number | null;
   failed: boolean;
   target: string;
@@ -1358,15 +1227,6 @@ const ErrorsPanel: FC<{
   </section>
 );
 
-/**
- * Error values seen on retained calls that ended in an error, from
- * recordings that keep no throw occurrences.
- *
- * Each row is one call, not one error. One throw can end several of these
- * calls, and two equal values can still be two throws, so rows are neither
- * counted as errors nor merged, and nothing here names where anything was
- * thrown.
- */
 const ErroredCallsPanel: FC<{
   entries: ErrorCapture[];
   failed: boolean;
@@ -1449,12 +1309,10 @@ const ErroredCallsPanel: FC<{
   </section>
 );
 
-/** A frame outside the user's own code: builtin runtime or a provider. */
 function isBuiltinFrame(fqn: string): boolean {
   return !fqn.startsWith('user.');
 }
 
-/** Words for a raise's origin state, for a pill and its explanation. */
 function originNote(
   error: ErrorCapture,
 ): { label: string; title: string } | null {
@@ -1474,7 +1332,6 @@ function originNote(
   }
 }
 
-/** How one raise passed the error along. */
 function stepVerb(kind: string | null): string {
   switch (kind) {
     case 'await':
@@ -1513,8 +1370,6 @@ const ErrorCaptureView: FC<{
   onOpenSource?: (file: string, line: number | null) => void;
 }> = ({ error, spanIds, onOpenSpan, onOpenSource }) => {
   const [showAllFrames, setShowAllFrames] = useState(false);
-  // The user's own frames are what they can act on; the runtime and provider
-  // frames below them are usually noise, so they collapse by default.
   const userFrames = error.stack.filter((frame) => !isBuiltinFrame(frame));
   const hiddenCount = error.stack.length - userFrames.length;
   const frames =
@@ -1679,10 +1534,6 @@ const ErrorCaptureView: FC<{
   );
 };
 
-/**
- * Threads, drawn like a trace: each lane starts at its real offset on the
- * execution clock, indented under the thread that spawned it.
- */
 const ThreadsPanel: FC<{
   threads: ThreadLane[];
   wallMs: number;
@@ -1752,14 +1603,9 @@ const ThreadsPanel: FC<{
   );
 };
 
-// ---------------------------------------------------------------------------
-// Trace
-// ---------------------------------------------------------------------------
-
 interface TraceRow {
   span: SpanNode;
   depth: number;
-  /** Ancestor levels that still have a following sibling, for tree lines. */
   ancestorsWithMore: boolean[];
   lastChild: boolean;
 }
@@ -1800,13 +1646,6 @@ function flattenTrace(spans: SpanNode[]): TraceRow[] {
   return rows;
 }
 
-/**
- * Tree guides for one row.
- *
- * Reviewers found the call tree hard to read as bare indentation. These are
- * the lines that make ancestry visible: a vertical rule for each ancestor
- * level that still has work below it, and an elbow into this row.
- */
 const TreeGuides: FC<{
   ancestorsWithMore: boolean[];
   lastChild: boolean;
@@ -1864,8 +1703,6 @@ const TraceTab: FC<{
   const visibleRows = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return rows;
-    // Keep matching spans plus their retained ancestors, so depth stays
-    // meaningful instead of collapsing every match to the left margin.
     const keep = new Set<string>();
     const byId = new Map(evidence.spans.map((span) => [span.id, span]));
     for (const span of evidence.spans) {
@@ -2063,9 +1900,6 @@ const SpanRowView: FC<{
             <XCircle className="h-3.5 w-3.5 shrink-0 text-vsc-yellow" />
           )}
         </span>
-        {/* Aggregate-only siblings on this call path: a chip, never a row,
-            because they have no position in time. This pivots to Timings,
-            which is not what the row does, so it keeps its own click. */}
         {gap && (
           <button
             className="ml-1.5 flex shrink-0 items-center gap-0.5 rounded border border-dashed border-vsc-border px-1 py-px text-[11px] text-vsc-text-muted hover:border-vsc-accent/40 hover:text-vsc-accent"
@@ -2144,8 +1978,6 @@ const SpanInspector: FC<{
             <div className="truncate font-vsc-mono text-[15px] font-semibold">
               {span.fn}
             </div>
-            {/* Reviewers asked to see what the function actually takes and
-                returns while reading its trace. */}
             {signature && (
               <div className="mt-0.5 break-words font-vsc-mono text-[11px] text-vsc-text-muted">
                 {signature}
@@ -2230,10 +2062,6 @@ const SpanInspector: FC<{
   );
 };
 
-// ---------------------------------------------------------------------------
-// Timings
-// ---------------------------------------------------------------------------
-
 export interface ContextTreeNode {
   context: ContextNode;
   children: ContextTreeNode[];
@@ -2257,8 +2085,6 @@ function buildContextTree(
     if (parent) parent.children.push(node);
     else roots.push(node);
   }
-  // Folded rows always sort last: they stand for leftovers, not for work
-  // that outranks a named path.
   const sortRec = (list: ContextTreeNode[]) => {
     list.sort((left, right) => {
       if (left.context.folded !== right.context.folded) {
@@ -2289,12 +2115,7 @@ const TimingsTab: FC<{
 }) => {
   const [sortKey, setSortKey] = useState<SortKey>('total');
   const [ascending, setAscending] = useState(false);
-  // The flame keeps one stable picture; the toggle only decides whether
-  // waiting time counts toward width.
   const [includeAwait, setIncludeAwait] = useState(true);
-  // A model call sits on several frames of client plumbing. Showing only the
-  // reader's own functions is the difference between a three-row flame and a
-  // ten-row one, so it is the default.
   const [userOnly, setUserOnly] = useState(true);
   const hasRuntimeFrames = useMemo(
     () =>
@@ -2307,8 +2128,6 @@ const TimingsTab: FC<{
     [evidence.contexts],
   );
 
-  // Only offer the running view when some wait was actually recorded;
-  // otherwise the two modes are the same picture under different names.
   const awaitKnown = evidence.contexts.some(
     (context) => (context.subtreeAwaitMs ?? 0) > 0,
   );
@@ -2326,8 +2145,6 @@ const TimingsTab: FC<{
             return context.totalMs;
         }
       };
-      // Unknown values sort last in either direction: they are not the
-      // smallest or the largest, just not recorded.
       const [a, b] = [value(left), value(right)];
       if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;
       return ascending ? a - b : b - a;
@@ -2347,10 +2164,6 @@ const TimingsTab: FC<{
       ),
     [evidence.contexts],
   );
-  // Elapsed, or elapsed minus every wait inside the call. Subtracting only
-  // the frame's own wait would change nothing for user code, because the
-  // frame that suspends is always a transport leaf far below it.
-  // Null when the width is not known: the flame draws only measured time.
   const metric = useCallback(
     (context: ContextNode): number | null => {
       if (includeAwait) return context.totalMs;
@@ -2376,8 +2189,6 @@ const TimingsTab: FC<{
     evidence.contexts[0] ??
     null;
 
-  // Every ancestor of the selection, so the tree can reveal a row that sits
-  // under a parent the reader had collapsed.
   const revealIds = useMemo(
     () => ancestorIdsOf(evidence.contexts, selected?.id ?? null),
     [evidence.contexts, selected],
@@ -2462,9 +2273,6 @@ const TimingsTab: FC<{
             </div>
             <div className="grid shrink-0 grid-cols-[minmax(200px,1fr)_92px_72px_64px_84px_84px_72px] border-b border-vsc-border bg-vsc-surface px-2 py-1 text-[11px] font-semibold text-vsc-text-faint">
               <span className="uppercase tracking-wide">Context</span>
-              {/* Reviewers read a bare "%" as a share of something that adds
-                  to 100. This one nests, so children can exceed their
-                  parent's share; the label and title say what it measures. */}
               <span
                 className="text-right uppercase tracking-wide"
                 title="Share of the execution's wall time spent in this path including its children. Nested paths overlap, so these do not add up to 100%."
@@ -2572,19 +2380,6 @@ const SortHeader: FC<{
   </button>
 );
 
-/**
- * Left-heavy flame graph. Width encodes time within the parent; the x axis
- * carries no ordering meaning, which is why nothing here is labelled with a
- * timestamp.
- */
-/**
- * The ids of every ancestor of `id`.
- *
- * Selecting a context from Overview or from a Trace pivot can land on a row
- * nested under parents the reader collapsed. Those ancestors are forced open
- * so the selection is actually in the document; without it the inspector
- * describes a row that cannot be found or scrolled to.
- */
 export function ancestorIdsOf(
   contexts: ContextNode[],
   id: string | null,
@@ -2593,7 +2388,6 @@ export function ancestorIdsOf(
   if (id == null) return ids;
   const byId = new Map(contexts.map((context) => [context.id, context]));
   let parentId = byId.get(id)?.parentId ?? null;
-  // A malformed tree must not hang the panel.
   while (parentId != null && !ids.has(parentId)) {
     ids.add(parentId);
     parentId = byId.get(parentId)?.parentId ?? null;
@@ -2601,22 +2395,11 @@ export function ancestorIdsOf(
   return ids;
 }
 
-/**
- * Make a whole row selectable.
- *
- * Rows here are grids of cells, and the obvious way to build them is to make
- * each cell that should respond its own button. That leaves every gap
- * between cells dead, so whether a click registers depends on hitting text
- * rather than on the row the reader aimed at. The row owns the click
- * instead; cells are plain markup, and only a control that does something
- * *different* stays a button and stops propagation.
- */
 export function rowActivation(onActivate: () => void) {
   return {
     onClick: onActivate,
     onKeyDown: (event: ReactKeyboardEvent) => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
-      // Space scrolls the pane otherwise, which loses the reader's place.
       event.preventDefault();
       onActivate();
     },
@@ -2625,33 +2408,16 @@ export function rowActivation(onActivate: () => void) {
   };
 }
 
-/**
- * The same click affordance for a real table row.
- *
- * A `<tr>` keeps its row semantics: announcing it as a button would strip
- * the column context that makes a table readable non-visually. The row is a
- * pointer convenience, and the labelled control inside it remains the
- * keyboard and screen-reader path.
- */
 export function tableRowActivation(onActivate: () => void) {
   return { onClick: onActivate };
 }
 
-/** A control inside a row whose action is not the row's action. */
 export function stopRowActivation(event: {
   stopPropagation: () => void;
 }): void {
   event.stopPropagation();
 }
 
-/**
- * A segmented control that says what it controls and which option is live.
- *
- * The unlabelled pair this replaces read as two buttons: clicking one
- * swapped the highlight, but neither the name of the setting nor which
- * value was active was on screen. The prefix answers the first and the
- * filled segment answers the second.
- */
 const ModeToggle: FC<{
   label: string;
   value: string;
@@ -2692,36 +2458,20 @@ const ModeToggle: FC<{
   </div>
 );
 
-/** Pixels a frame needs before its name is worth drawing. */
 const FLAME_LABEL_MIN_PX = 34;
 
-/** Pixels below which a frame is folded in with its small siblings. */
 const FLAME_MIN_PX = 3;
 
-/** One frame's slot in the laid-out flame. */
 export interface FlameSlot {
   node: ContextTreeNode;
-  /** Share of the parent's width, already summing to at most 1. */
   fraction: number;
 }
 
-/**
- * Lay out one node's children so their widths sum to at most the parent.
- *
- * Two things break naive layout. Spawned subtrees overlap their parent in
- * wall time, so children can sum past it; and giving every child a minimum
- * width means many small siblings overflow, which is what squashes a row
- * into unreadable slivers. So widths are normalised, and anything below the
- * visible threshold is folded into one summed sliver rather than each being
- * padded up to a size it did not earn.
- */
 export function layoutChildren(
   node: ContextTreeNode,
   parentPx: number,
   metric: (context: ContextNode) => number | null,
 ): { slots: FlameSlot[]; foldedCount: number; foldedFraction: number } {
-  // Unknown time takes no width: the flame draws measured time only, and
-  // the table beside it lists contexts whose time is not recorded.
   const width = (context: ContextNode): number => metric(context) ?? 0;
   const own = width(node.context);
   const childSum = node.children.reduce(
@@ -2745,15 +2495,6 @@ export function layoutChildren(
   return { foldedCount, foldedFraction, slots };
 }
 
-/**
- * Replace runtime frames with the user code underneath them.
- *
- * A single model call sits on seven frames of client plumbing, which is what
- * turns a three-function program into a ten-deep flame where nothing legible
- * belongs to the reader. Collapsing lifts user descendants up to their
- * nearest user ancestor; a subtree that is entirely runtime disappears, and
- * the time it used stays visible as unfilled width under its parent.
- */
 export function collapseToUserFrames(
   nodes: ContextTreeNode[],
 ): ContextTreeNode[] {
@@ -2770,8 +2511,6 @@ export function collapseToUserFrames(
 }
 
 function isUserContext(context: ContextNode): boolean {
-  // Folded overflow rows have no name to judge; they stand for real calls,
-  // so hiding them would quietly drop work from the picture.
   if (context.folded) return true;
   return context.fqn == null || context.fqn.startsWith('user.');
 }
@@ -2788,7 +2527,6 @@ function findNode(
   return null;
 }
 
-/** The path from a root down to `id`, for the zoom breadcrumb. */
 function pathToNode(
   nodes: ContextTreeNode[],
   id: string,
@@ -2803,14 +2541,6 @@ function pathToNode(
   return null;
 }
 
-/**
- * Left-heavy flame graph.
- *
- * Width is time within the parent; the x axis carries no ordering, which is
- * why nothing here is labelled with a timestamp. Anything too narrow to read
- * is reached by zooming into it rather than by being drawn at a size it did
- * not earn.
- */
 const FlameGraph: FC<{
   roots: ContextTreeNode[];
   selectedId: string | null;
@@ -2822,8 +2552,6 @@ const FlameGraph: FC<{
   const [width, setWidth] = useState(900);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  // Label and fold thresholds are in pixels, so the layout has to know how
-  // wide it actually is rather than guess from fractions alone.
   useEffect(() => {
     const element = containerRef.current;
     if (!element) return;
@@ -2846,7 +2574,6 @@ const FlameGraph: FC<{
     maxOf(knownValues(visibleRoots.map((r) => metric(r.context)))),
   );
 
-  // A zoom that survives a toggle would point at a node no longer shown.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset on toggle
   useEffect(() => {
     setZoomId(null);
@@ -2902,7 +2629,6 @@ const FlameGraph: FC<{
 
 const FlameNode: FC<{
   node: ContextTreeNode;
-  /** Measured width of this frame, so thresholds can be real pixels. */
   pxWidth: number;
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -2943,8 +2669,6 @@ const FlameNode: FC<{
           {slots.map((slot) => (
             <div
               key={slot.node.context.id}
-              // Percentages of this row sum to at most 1, so no child is
-              // pushed out of the parent's width.
               style={{ flex: `0 0 ${slot.fraction * 100}%` }}
             >
               <FlameNode
@@ -2980,7 +2704,6 @@ const ContextTreeRows: FC<{
   onSelect: (id: string) => void;
   evidence: Evidence;
   rootTotalMs: number;
-  /** Ancestors of the selection, which stay open however they were left. */
   revealIds: ReadonlySet<string>;
 }> = ({
   node,
@@ -2998,17 +2721,11 @@ const ContextTreeRows: FC<{
   const rowRef = useRef<HTMLDivElement | null>(null);
   const selected = selectedId === context.id;
 
-  // Arriving from Overview or from a Trace pivot selects a row that may be
-  // anywhere in a long tree. Selecting without revealing leaves the reader
-  // looking at an unchanged screen, with the inspector describing something
-  // they cannot find.
   useEffect(() => {
     if (!selected) return;
     rowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [selected]);
 
-  // An ancestor of the selection opens even if it was collapsed by hand,
-  // because the alternative is a selected row that is not in the document.
   const open = !collapsed || revealIds.has(context.id);
   const retained = evidence.spans.filter(
     (span) => span.contextId === context.id,
@@ -3070,7 +2787,6 @@ const ContextTreeRows: FC<{
             )}
           </span>
         </div>
-        {/* Share, with the bar that makes it comparable at a glance. */}
         <div className="flex items-center justify-end gap-1.5 pr-1">
           {!context.folded && share != null && (
             <>
@@ -3203,7 +2919,6 @@ export const ContextInspector: FC<{
   const distribution = summarizeDurations(exemplars, context.enters);
   const path = contextPath(evidence, context);
   const signature = signatures?.get(context.fn);
-  // Time in children is what remains; unknown if any part is.
   const childMs =
     context.totalMs != null && context.selfMs != null && context.awaitMs != null
       ? Math.max(0, context.totalMs - context.selfMs - context.awaitMs)
@@ -3301,9 +3016,6 @@ export const ContextInspector: FC<{
             </p>
           )}
 
-        {/* Where this path's own time went, as one bar rather than three
-            disconnected boxes. Running, waiting, and time in children are
-            disjoint parts of the total, so they genuinely compose. */}
         <div>
           <SectionHeading>
             Time in this path:{' '}
@@ -3311,8 +3023,6 @@ export const ContextInspector: FC<{
               ? 'not recorded'
               : formatDuration(context.totalMs)}
           </SectionHeading>
-          {/* Drawn only when every part is known: a bar with an unknown
-              part left out would show the known parts as the whole. */}
           {barMs != null &&
             context.selfMs != null &&
             context.awaitMs != null &&
@@ -3390,8 +3100,6 @@ export const ContextInspector: FC<{
                   value={formatDuration(distribution.max)}
                 />
               </div>
-              {/* Quantiles over a policy-chosen subset would describe the
-                  sample and be read as the population. */}
               <p className="mt-1.5 text-[11px] text-vsc-text-faint">
                 {distribution.total == null
                   ? `From the ${distribution.retained} retained calls. The path's call count is not recorded, so this is a sample, not a distribution over all of them.`

@@ -1,11 +1,3 @@
-//! `SemanticIndexBuilder` — walks `Vec<ast::Item>` and builds `FileSemanticIndex`.
-//!
-//! Allocates scopes in DFS pre-order with `TextRange`, builds the `ItemTree`,
-//! collects `FileSymbolContributions`, and records expression→scope mappings
-//! with per-scope `ScopeBindings`.
-//!
-//! Scope chain: Project → Package → Namespace* → File → Items.
-
 use std::sync::Arc;
 
 use baml_base::{AttributePosition, Name, SourceFile};
@@ -37,15 +29,8 @@ struct PathRootReference {
     owner_lambda: Option<FileScopeId>,
 }
 
-/// Per introduced name: its source range and the `Pattern::Bind` node that
-/// introduces it.
 type PatternNames = FxHashMap<Name, (TextRange, ast::PatId)>;
 
-/// The head name used to seed an impl's stable `ImplId` from a target
-/// `TypeExpr`: the last path segment (interface/class name), or a coarse shape
-/// tag for non-path for-targets (primitives, list/map/union). This only needs
-/// to be position-independent and reasonably collision-distributed — the
-/// `LocalItemId` collision index disambiguates anything that shares a head.
 fn impl_head_name(te: &ast::TypeExpr) -> Name {
     match &te.kind {
         ast::TypeExprKind::Path { path, .. } => {
@@ -58,35 +43,20 @@ fn impl_head_name(te: &ast::TypeExpr) -> Name {
 pub struct SemanticIndexBuilder<'db> {
     db: &'db dyn crate::Db,
     file: SourceFile,
-    /// The namespace the file's items belong to, whose own items claim a
-    /// written path's first segment before any package does.
     namespace_path: Vec<Name>,
 
     scopes: Vec<Scope>,
     scope_bindings: Vec<ScopeBindings>,
-    /// Owning item -> its scope. Inverse of `Scope::owner`.
     item_scopes: FxHashMap<ItemScopeOwner, FileScopeId>,
-    /// Stack of currently-open scope IDs.
     scope_stack: Vec<FileScopeId>,
-    /// Depth of class scopes we're inside (> 0 means methods shouldn't
-    /// contribute to top-level symbols — they belong to the class scope).
     class_depth: u32,
-    /// The class most recently allocated: the owner of the in-body
-    /// `implements` blocks that follow it in the item list.
     last_class: Option<LocalItemId<ClassMarker>>,
 
-    /// Expression to lexical scope mappings, sorted by arena-safe key at the end.
     expr_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
-    /// Lambda expression -> the `Lambda` scope it opened (span-free join).
     lambda_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
 
-    /// Path root resolutions, sorted by arena-safe expression key at the end.
     path_resolutions: Vec<(ExprMetadataKey, PathResolution)>,
-    /// Arena namespace active while walking an expression body or defaults.
     expr_metadata_scope_stack: Vec<ExprMetadataScope>,
-    /// Path-root references collected while walking source order. Unlike
-    /// `expr_scopes`, this carries the scope and innermost lambda context at
-    /// collection time so capture analysis does not rely on arena-local `ExprId`s.
     path_root_references: Vec<PathRootReference>,
     lambda_stack: Vec<FileScopeId>,
 
@@ -123,25 +93,17 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
-    /// Set lowering diagnostics produced during CST → AST lowering.
     #[must_use]
     pub fn with_lowering_diagnostics(mut self, diags: Vec<LoweringDiagnostic>) -> Self {
         self.lowering_diagnostics = diags;
         self
     }
 
-    /// Build the `FileSemanticIndex` from a list of AST items.
-    ///
-    /// `file_range` is the full text range of the file (used for
-    /// Project/Package/Namespace/File scopes).
     pub fn build(mut self, items: &[ast::Item], file_range: TextRange) -> FileSemanticIndex<'db> {
         let pkg_info = file_package(self.db, self.file);
         self.namespace_path.clone_from(&pkg_info.namespace_path);
 
-        // Build scope chain: Project → Package → Namespace* → File
         self.push_scope(ScopeKind::Project, None, file_range);
-        // A structural scope: its name is never consulted for resolution; it
-        // carries the package's own name, when it declares one, for dumps.
         self.push_scope(
             ScopeKind::Package,
             pkg_info.root.self_name(self.db),
@@ -153,28 +115,23 @@ impl<'db> SemanticIndexBuilder<'db> {
         let file_name = Name::new(self.file.path(self.db).file_name());
         self.push_scope(ScopeKind::File, Some(file_name), file_range);
 
-        // Walk AST items
         for item in items {
             self.lower_item(item);
         }
         self.validate_phase1_builtin_contracts(items);
 
-        // Pop: File, Namespace*, Package, Project
-        self.pop_scope(); // File
+        self.pop_scope();
         for _ in &pkg_info.namespace_path {
-            self.pop_scope(); // Namespace*
+            self.pop_scope();
         }
-        self.pop_scope(); // Package
-        self.pop_scope(); // Project
+        self.pop_scope();
+        self.pop_scope();
 
-        // Sort expr_scopes for binary search
         self.expr_scopes.sort_by_key(|(key, _)| *key);
         self.lambda_scopes.sort_by_key(|(key, _)| *key);
 
-        // Sort path_resolutions for binary search
         self.path_resolutions.sort_by_key(|(key, _)| *key);
 
-        // Pre-intern ScopeIds for each FileScopeId
         let scope_ids: Vec<ScopeId<'db>> = (0..self.scopes.len())
             .map(|i| {
                 #[allow(clippy::cast_possible_truncation)]
@@ -191,7 +148,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             }))
         };
 
-        // Drops the collision counter — it has no meaning once the tree is built.
         let (item_tree, item_tree_source_map) = self.item_tree.finish();
 
         FileSemanticIndex {
@@ -212,8 +168,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
-    // ── Scope management ────────────────────────────────────────────────────
-
     fn push_scope(&mut self, kind: ScopeKind, name: Option<Name>, range: TextRange) {
         #[allow(clippy::cast_possible_truncation)]
         let id = FileScopeId::new(self.scopes.len() as u32);
@@ -224,17 +178,13 @@ impl<'db> SemanticIndexBuilder<'db> {
             name,
             owner: None,
             range,
-            descendants: id.next()..id.next(), // empty initially; filled on pop
+            descendants: id.next()..id.next(),
             is_template_body: false,
         });
         self.scope_bindings.push(ScopeBindings::new());
         self.scope_stack.push(id);
     }
 
-    /// Link a scope to the item it was opened for.
-    ///
-    /// Recorded here, at the one place that knows both, rather than recovered
-    /// later by comparing `item.span == scope.range`.
     fn record_scope_owner(&mut self, scope: FileScopeId, owner: ItemScopeOwner) {
         self.scopes[scope.index() as usize].owner = Some(owner);
         self.item_scopes.insert(owner, scope);
@@ -251,9 +201,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         *self.scope_stack.last().expect("no current scope")
     }
 
-    // ── Expression recording ─────────────────────────────────────────────────
-
-    /// Record that an expression belongs to the current scope.
     fn current_expr_metadata_key(&self, expr_id: ast::ExprId) -> ExprMetadataKey {
         let scope = *self
             .expr_metadata_scope_stack
@@ -267,8 +214,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.expr_scopes.push((key, self.current_scope_id()));
     }
 
-    /// Build a dotted scope path from the current scope stack, e.g. `Foo.Bar`.
-    /// Skips structural scopes (Project, Package, Namespace, File).
     fn current_scope_path(&self) -> Option<Name> {
         let parts: Vec<&str> = self
             .scope_stack
@@ -291,11 +236,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
-    /// Emit a `DuplicateDefinition` diagnostic for any parameter name that
-    /// appears more than once in a function or lambda signature. Applies
-    /// uniformly to positional and defaulted parameters — both share the
-    /// same `params` vector, and any name collision among them would make
-    /// later references to the name ambiguous within the body.
     fn emit_duplicate_param_diagnostics(&mut self, params: &[ast::Param]) {
         self.emit_duplicate_diagnostics(
             params
@@ -304,10 +244,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         );
     }
 
-    /// `root` is the path to the package itself
-    /// ([`crate::package::ROOT_SEGMENT`]) and names nothing else: not a
-    /// binding, an item, or a type parameter — so `root.X` always means this
-    /// package's `X`.
     fn reject_root_name(&mut self, name: &Name, span: TextRange) {
         if name.as_str() == crate::package::ROOT_SEGMENT {
             self.diagnostics
@@ -315,15 +251,12 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
-    /// [`Self::reject_root_name`] over an item's type parameters.
     fn reject_root_generics(&mut self, generics: &[ast::GenericParam]) {
         for generic in generics {
             self.reject_root_name(&generic.name, generic.name_span);
         }
     }
 
-    /// Emit `DuplicateDefinition` diagnostics for any name declared at more
-    /// than one of `sites` (name, name span, kind), the first one first.
     fn emit_duplicate_diagnostics<'a>(
         &mut self,
         sites: impl IntoIterator<Item = (&'a Name, TextRange, DefinitionKind)>,
@@ -346,8 +279,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
-    /// Walk an `ExprBody` arena in source order, recording expression ownership
-    /// and local bindings in the lexical scope that owns each expression.
     fn walk_expr_body(&mut self, body: &ast::ExprBody, source_map: &ast::AstSourceMap) {
         let metadata_scope = ExprMetadataScope::Body(self.current_scope_id());
         self.expr_metadata_scope_stack.push(metadata_scope);
@@ -358,8 +289,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         debug_assert_eq!(popped, Some(metadata_scope));
     }
 
-    /// Takes the parameter list and default arena separately so it serves both
-    /// declared functions and lambdas, which no longer share a type.
     fn walk_parameter_defaults(&mut self, params: &[ast::Param], defaults: &ast::FunctionDefaults) {
         let metadata_scope = ExprMetadataScope::ParameterDefault(self.current_scope_id());
         self.expr_metadata_scope_stack.push(metadata_scope);
@@ -372,13 +301,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         debug_assert_eq!(popped, Some(metadata_scope));
     }
 
-    /// Walk an expression, recording its `FileScopeId` and (for `Block`s)
-    /// optionally pushing a `ScopeKind::Block` scope around the contents.
-    ///
-    /// `push_block_scope`: pass `true` for nested expressions; pass `false`
-    /// when walking the root body of a function/lambda (the function/lambda
-    /// scope is already on the stack — pushing another `Block` scope would
-    /// double-wrap the body).
     fn walk_expr(
         &mut self,
         expr_id: ast::ExprId,
@@ -440,8 +362,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                 if let Some(span) = source_map.type_binding_name_span(stmt_id) {
                     self.reject_root_name(name, span);
                 }
-                // The operand and the `else` block are ordinary expressions
-                // in the enclosing scope (`T` is not yet in scope in either).
                 self.walk_expr(*operand, body, source_map, true);
                 if let Some(else_branch) = else_branch {
                     self.walk_expr(*else_branch, body, source_map, true);
@@ -457,11 +377,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                     self.walk_expr(*initializer, body, source_map, true);
                 }
                 if let Some(else_expr) = else_branch {
-                    // `let … else { … }` — the else block runs in the
-                    // enclosing scope BEFORE the pattern's names are
-                    // registered, so walk it before `register_local_pattern`.
-                    // The block-expr's own push_scope/pop_scope keeps any
-                    // inner bindings from leaking out.
                     self.walk_expr(*else_expr, body, source_map, true);
                 }
                 self.register_local_pattern(
@@ -496,20 +411,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                 ..
             } => {
                 self.walk_expr(*condition, body, source_map, true);
-                // Push a Block scope around the body and the C-style for
-                // `after` step, mirroring `Stmt::For`. While the body is
-                // itself an `Expr::Block` (which pushes its own scope), the
-                // wrapping scope here gives the while-statement its own
-                // identity in the scope tree, so downstream consumers (LSP
-                // find-references, capture analysis, MIR `binding_locals`
-                // lookup) can anchor on the while-statement boundary
-                // symmetrically with for-statements.
-                //
-                // The `after` step (set by C-style `for (init; cond; after)`
-                // desugaring) runs at the same level as the body, not inside
-                // it — it must be able to see the surrounding-scope locals
-                // declared by the for-init, so it stays within this wrapping
-                // scope but outside the body's own block scope.
                 self.push_scope(ScopeKind::Block, None, source_map.stmt_span(stmt_id));
                 self.walk_expr(*loop_body, body, source_map, true);
                 if let Some(after) = after {
@@ -522,17 +423,8 @@ impl<'db> SemanticIndexBuilder<'db> {
                 scrutinee,
                 body: loop_body,
             } => {
-                // Scrutinee is evaluated in the enclosing scope (re-evaluated
-                // each iteration, but lexically outside the loop body) —
-                // mirrors `Stmt::While`'s condition and `Stmt::For`'s
-                // collection. Walk it BEFORE pushing the body scope so its
-                // paths don't falsely resolve to the loop's own bindings.
                 self.walk_expr(*scrutinee, body, source_map, true);
 
-                // Push ONE Block scope spanning the whole while-let statement,
-                // mirroring `Stmt::While` / `Stmt::For`. The pattern bindings
-                // live in THIS scope and are visible to the body (which adds
-                // its own nested block scope); they vanish after the loop.
                 self.push_scope(ScopeKind::Block, None, source_map.stmt_span(stmt_id));
                 self.register_local_pattern(
                     *pattern,
@@ -561,9 +453,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                 self.walk_expr(*value, body, source_map, true);
             }
             ast::Stmt::Defer { body: defer_body } => {
-                // The defer body is an inline `Expr::Block` in this same
-                // `ExprBody`; walk it so its references/bindings are recorded.
-                // The block's own push_scope/pop_scope contains inner bindings.
                 self.walk_expr(*defer_body, body, source_map, true);
             }
             ast::Stmt::Break
@@ -586,11 +475,8 @@ impl<'db> SemanticIndexBuilder<'db> {
                 then_branch,
                 else_branch,
             } => {
-                // Scrutinee is evaluated in the enclosing scope.
                 self.walk_expr(*scrutinee, body, source_map, true);
 
-                // Then-branch sees pattern bindings; push a fresh scope and
-                // register them before walking. Mirrors `walk_match_arm`.
                 let then_span = source_map.expr_span(*then_branch);
                 self.push_scope(ScopeKind::MatchArm, None, then_span);
                 let visible_from = source_map.pattern_span(*pattern).start();
@@ -605,7 +491,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                 self.pop_scope();
 
                 if let Some(else_branch) = else_branch {
-                    // Else-branch never sees pattern bindings.
                     self.walk_expr(*else_branch, body, source_map, true);
                 }
             }
@@ -627,11 +512,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                 );
             }
             ast::Expr::Template { tag, .. } => match tag {
-                // Tagged (`Custom`): the tag is an ordinary value reference in
-                // the ENCLOSING scope, and the template body is its own lambda
-                // scope so references to enclosing locals inside `${...}` are
-                // computed as captures (BEP-049 §10 — MIR hand-rolls the body
-                // closure off these captures).
                 ast::TemplateTag::Custom {
                     tag,
                     body: flatten_body,
@@ -639,11 +519,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                     self.walk_expr(*tag, body, source_map, true);
                     self.walk_template_lambda_body(expr_id, *flatten_body, body, source_map);
                 }
-                // Untagged (`Default`): no closure. The template is realized by
-                // the desugared `elaborated` concat in the ENCLOSING scope, so
-                // we walk that directly — it contains the same `${…}` exprs and
-                // any `${for}` bindings (in normal loop scopes), with no capture
-                // boundary. The structured `segments` are diagnostics-only.
                 ast::TemplateTag::Default { elaborated } => {
                     self.walk_expr(*elaborated, body, source_map, true);
                 }
@@ -651,9 +526,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             ast::Expr::Object {
                 fields, spreads, ..
             } => {
-                // A field named twice explicitly is an error. A field that also
-                // comes from a `...spread` is not: explicit fields override
-                // whatever the spread supplies.
                 let mut seen_fields: FxHashMap<&Name, usize> = FxHashMap::default();
                 let mut sites_by_field: Vec<(&Name, Vec<TextRange>)> = Vec::new();
                 for field in fields {
@@ -685,18 +557,12 @@ impl<'db> SemanticIndexBuilder<'db> {
                 if let Some(root) = path.first() {
                     let use_scope = self.current_scope_id();
                     let use_offset = source_map.expr_span(expr_id).start();
-                    // A compiler-written path names its package by identity
-                    // or an item of this namespace: its first segment refers
-                    // to nothing in scope, so a lambda it sits in captures no
-                    // binding spelled like it.
                     if matches!(path.origin(), baml_base::PathOrigin::Written) {
                         self.record_path_root_reference(root, use_scope, use_offset);
                     }
                     self.resolve_path_expr(expr_id, path, use_scope, use_offset);
                 }
             }
-            // Every other node opens no scope and checks nothing: walk its
-            // children (`Block` and `Lambda` never reach here, see `walk_expr`).
             _ => {
                 let mut children = Vec::new();
                 body.expr_children(expr_id, &mut children);
@@ -712,19 +578,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
-    /// Walk a *tagged* template's segments inside a fresh `ScopeKind::Lambda`
-    /// scope spanning the whole template expression (BEP-049 §10). This makes
-    /// the body a capture boundary: interpolation references to enclosing
-    /// locals are recorded as captures (consumed by MIR when it hand-rolls the
-    /// body closure). Untagged templates do NOT use this — they walk segments
-    /// inline (no closure, no captures).
-    ///
-    /// The lambda's parameters (the tag's `body: (...) -> baml.TaggedString`
-    /// params) are NOT registered here: the tag is a cross-file item whose
-    /// signature cannot be resolved during the semantic-index walk (it would
-    /// cycle `file_semantic_index` -> `package_items`), so MIR (and TIR) inject
-    /// the params instead. `${for}` bindings still nest in their own block
-    /// scopes via `walk_template_segment`.
     fn walk_template_lambda_body(
         &mut self,
         expr_id: ast::ExprId,
@@ -732,48 +585,17 @@ impl<'db> SemanticIndexBuilder<'db> {
         body: &ast::ExprBody,
         source_map: &ast::AstSourceMap,
     ) {
-        // The enclosing real lambda (if any) — captured BEFORE we push the
-        // template's synthetic lambda. See the transitive-capture propagation
-        // at the end of this function.
         let enclosing_lambda = self.lambda_stack.last().copied();
 
-        // Span-free scope join, keyed by the template expression — the same
-        // registration `walk_lambda_expr` does for real lambdas, so type
-        // inference can enter this scope without spans.
         let key = self.current_expr_metadata_key(expr_id);
         self.push_scope(ScopeKind::Lambda, None, source_map.expr_span(expr_id));
         let scope_id = self.current_scope_id();
         self.lambda_scopes.push((key, scope_id));
-        // Mark this as a synthetic template body: it is a Lambda scope for
-        // capture-analysis purposes, but TIR types its body inline in the
-        // enclosing scope, so `inference_owner_scope` must climb past it.
         self.scopes[scope_id.index() as usize].is_template_body = true;
         self.lambda_stack.push(scope_id);
-        // Walk the desugared flatten block's CONTENTS inline in THIS synthetic
-        // Lambda scope: its `${…}` exprs referencing enclosing locals become
-        // captures, its synthetic accumulator `let`s register as lambda-locals,
-        // and any `${for}` binding nests in a child block scope. The Lambda scope
-        // range stays == the template-expr span, which MIR matches to find these
-        // captures.
-        //
-        // `push_block_scope = false` keeps a block body's contents in this scope
-        // (no child block scope) while still recording the block's own `ExprId`
-        // in `expr_scopes`, so MIR/TIR scope lookups for the synthetic body
-        // resolve. For a non-block body this matches the old `walk_expr(.., true)`
-        // — `push_block_scope` is consulted only for `Expr::Block`.
         self.walk_expr(flatten_body, body, source_map, false);
         self.analyze_lambda_captures(scope_id);
 
-        // BEP-049 §10 — transitive capture through a *synthetic* lambda. When a
-        // tagged template sits inside a user lambda `f`, every var the template
-        // body captures from *beyond* `f` must also be captured BY `f`: TIR types
-        // the template body inline in `f`'s scope, and MIR forwards the template
-        // closure's captures up through `f`. A real nested lambda gets this for
-        // free (its references attribute to it AND its captures thread up); the
-        // template's references attribute only to *this* synthetic lambda, so we
-        // re-record each capture as a reference owned by `f`. Without this, `f`
-        // never learns it must capture the var → TIR reports it unresolved
-        // (`[E0003]`) and MIR cannot forward it.
         if let Some(enclosing) = enclosing_lambda {
             let at = source_map.expr_span(expr_id).start();
             let captures = self.scope_bindings[scope_id.index() as usize]
@@ -801,9 +623,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         source_map: &ast::AstSourceMap,
         visible_from: TextSize,
     ) {
-        // Walk the pattern structurally. `collect_pattern_names` returns the
-        // set of names introduced and emits diagnostics for duplicate names
-        // and Or-alternative mismatches as it goes.
         let names =
             Self::collect_pattern_names(&body.patterns, pat_id, source_map, &mut self.diagnostics);
 
@@ -823,18 +642,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
-    /// Recursively walk a pattern and return the set of names it introduces
-    /// into scope, paired with the source range of each binding's first
-    /// occurrence. Emits diagnostics in two situations:
-    ///
-    /// 1. **Duplicate names within a single pattern.** Within `Class { a, a }`
-    ///    or a chain like `let Foo { x }: let x = ...`, the same name binding
-    ///    appears twice — illegal.
-    ///
-    /// 2. **`Or` alternatives that don't bind the same names.** Each `Or`
-    ///    alternative is its own scope, so duplicates *across* alternatives
-    ///    are fine. But if alternatives bind *different* names, the arm body
-    ///    would only sometimes see a given name — illegal.
     fn collect_pattern_names(
         patterns: &la_arena::Arena<ast::Pattern>,
         pat_id: ast::PatId,
@@ -903,10 +710,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                 result
             }
             ast::Pattern::Or(parts) => {
-                // Each alternative is its own branch. Collect them
-                // independently; duplicates are checked per-branch (already
-                // done by the recursive call), and across-branch parity is
-                // checked here.
                 let branch_sets: Vec<PatternNames> = parts
                     .iter()
                     .map(|id| Self::collect_pattern_names(patterns, *id, source_map, diagnostics))
@@ -926,9 +729,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                     }
                     if !mismatched.is_empty() {
                         has_mismatch = true;
-                        // Tighten the span to cover just the Or's branches
-                        // rather than the whole containing pattern (which can
-                        // pull in surrounding trivia and span multiple lines).
                         let or_span = match (parts.first(), parts.last()) {
                             (Some(first), Some(last)) => {
                                 let first_range = source_map.pattern_span(*first);
@@ -945,23 +745,14 @@ impl<'db> SemanticIndexBuilder<'db> {
                 }
 
                 if has_mismatch {
-                    // On mismatch, suppress the Or's bindings entirely so
-                    // downstream scopes don't depend on branch order
-                    // (`let x | _` vs `_ | let x` would otherwise behave
-                    // differently). The primary diagnostic above captures
-                    // the error.
                     PatternNames::default()
                 } else {
-                    // Every branch introduces the same set, so the first
-                    // branch's contribution is representative.
                     branch_sets.into_iter().next().unwrap_or_default()
                 }
             }
         }
     }
 
-    /// Merge `source` into `target`. Any name already present in `target`
-    /// produces a `DuplicatePatternBinding` diagnostic.
     fn merge_with_dup_check(
         target: &mut PatternNames,
         source: PatternNames,
@@ -1101,13 +892,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         let metadata_scope = ExprMetadataScope::Body(scope_id);
         self.expr_metadata_scope_stack.push(metadata_scope);
         if let Some(lambda_body) = lambda.body {
-            // The body shares this arena, but it still gets its own metadata
-            // namespace keyed by the lambda's scope. That keeps HIR agreeing
-            // with TIR's `infer_lambda_body` and MIR's `lower_lambda`, both of
-            // which look expression metadata up under the lambda scope. A
-            // mismatch here does not fail loudly: `path_resolution` simply
-            // misses, flow narrowing silently stops inside every lambda, and
-            // reconstructed closure signatures silently degrade to `unknown`.
             self.walk_expr(lambda_body, body, source_map, false);
             self.analyze_lambda_captures(scope_id);
         }
@@ -1170,11 +954,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         false
     }
 
-    /// Record how the path's first segment reads here. A path source wrote
-    /// starts at a binding in scope, else at the package it names or a plain
-    /// name ([`crate::package::path_head`]). A path the compiler wrote names
-    /// a language package by identity or an item of this namespace, whatever
-    /// the scope binds ([`crate::package::compiler_path_head`]).
     fn resolve_path_expr(
         &mut self,
         expr_id: ast::ExprId,
@@ -1217,8 +996,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         });
     }
 
-    // ── Item lowering ────────────────────────────────────────────────────────
-
     fn lower_item(&mut self, item: &ast::Item) {
         match item {
             ast::Item::Function(f) => {
@@ -1246,7 +1023,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
-    /// Valid Rust/Cargo crate identifier: non-empty ASCII `[a-z][a-z0-9_]*`.
     fn is_valid_rust_crate_name(name: &str) -> bool {
         let mut bytes = name.bytes();
         let Some(first) = bytes.next() else {
@@ -1264,8 +1040,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         let loc = FunctionLoc::new(self.db, self.file, local_id);
         self.reject_root_generics(&f.generic_params);
 
-        // Only contribute as a top-level symbol if not inside a class.
-        // Methods belong to the class scope, not the package namespace.
         if self.class_depth == 0 {
             self.reject_root_name(&f.name, f.name_span);
             self.value_contributions.push((
@@ -1373,10 +1147,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.record_scope_owner(class_scope, ItemScopeOwner::Class(local_id));
 
         for method in &c.methods {
-            // `to_string` / `to_json` are not magic methods: each must be provided
-            // by implementing `baml.ToString` / `baml.ToJson`, never declared
-            // directly on the class. (Methods inside `implements I { ... }` blocks
-            // are the impl's, not `c.methods`, so an interface impl is fine.)
             if let Some(method_kind) = MagicMethod::named(method.name.as_str()) {
                 self.diagnostics
                     .push(Hir2Diagnostic::MagicMethodMustImplementInterface {
@@ -1386,8 +1156,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                     });
             }
         }
-        // Unified per-scope duplicate detection: all members (fields, methods)
-        // share one namespace so cross-kind collisions are also caught.
         self.emit_duplicate_diagnostics(
             c.fields
                 .iter()
@@ -1399,11 +1167,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                 ),
         );
 
-        // Walk class methods — inside class scope, so methods won't be
-        // contributed as top-level symbols. `Class::methods` carries ONLY the
-        // class-level methods: an in-body `implements I { … }` block is its
-        // own item (the AST gives it the class as its for-target), so its
-        // methods live on the `ImplBlock` and resolve through the impl tier.
         self.class_depth += 1;
         let method_ids: Vec<_> = c.methods.iter().map(|m| self.lower_function(m)).collect();
         self.class_depth -= 1;
@@ -1412,14 +1175,9 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.pop_scope();
     }
 
-    /// Lower an `implements` block, in either spelling: the AST has already
-    /// given an in-body block the class's generics and the class as its
-    /// for-target, so one path serves both.
     fn lower_implements_for(&mut self, imp: &ast::ImplementsForDef) {
         self.class_depth += 1;
         self.reject_root_generics(&imp.generic_params);
-        // A class-like scope named after the for-target's root, so TIR can
-        // resolve `self` and the block's type variables in method bodies.
         let scope_name = match &imp.for_target.kind {
             baml_compiler2_ast::TypeExprKind::Path { path, .. } => path.first().cloned(),
             _ => None,
@@ -1429,9 +1187,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         let mut method_ids = Vec::new();
         for method in &imp.methods {
             let fid = self.lower_function(method);
-            // BEP-044: remember which interface this method came from so
-            // `default.<name>()` calls inside the body can resolve back to
-            // the interface's default function.
             self.item_tree.record_method_interface_target(
                 fid,
                 imp.interface_target.clone(),
@@ -1467,27 +1222,10 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.record_scope_owner(impl_scope, ItemScopeOwner::Impl(impl_id));
     }
 
-    /// Lower an `interface I { ... }` declaration (BEP-044).
-    ///
-    /// Mirrors `lower_class`: contributes the interface name to the type
-    /// namespace, pushes a member scope, walks default-method bodies so their
-    /// expressions get HIR scope coverage, and stores everything in the item
-    /// tree via `alloc_interface`.
     fn lower_interface(&mut self, i: &ast::InterfaceDef) {
-        // Contribute the interface's name to the type namespace first so
-        // that within its own scope (and inside the bodies of its default
-        // methods) `Self`-style references resolve back to this interface.
-        // The interface's `local_id` is allocated only after the default
-        // methods so we can record their `FunctionMarker` ids on the
-        // interface.
         self.push_scope(ScopeKind::Class, Some(i.name.clone()), i.span);
         let interface_scope = self.current_scope_id();
 
-        // BEP-044: default methods are lowered inside the interface's
-        // `Class`-kind scope so the semantic index reports the interface
-        // as their enclosing type. Without that, MIR can't resolve `self`
-        // back to the interface and field/method dispatch inside a default
-        // body falls through to dynamic map lookup.
         self.class_depth += 1;
         let mut method_ids: Vec<_> = i
             .default_methods
@@ -1495,9 +1233,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             .map(|m| self.lower_function(m))
             .collect();
         self.class_depth -= 1;
-        // Required signatures are the SAME item kind, just bodyless
-        // (r-a's shape); no body walk, so no scope coverage needed — but
-        // the names a signature declares are checked like a body's.
         method_ids.extend(i.required_methods.iter().map(|m| {
             self.reject_root_generics(&m.generic_params);
             for param in &m.params {
@@ -1506,8 +1241,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             self.item_tree.alloc_function_signature(m)
         }));
 
-        // An interface is a contract, not a data type: neither it nor its
-        // fields take attributes.
         crate::attrs::reject_attributes(
             &i.attributes,
             AttributePosition::Interface,
@@ -1534,8 +1267,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             },
         ));
 
-        // Member duplicate detection — interface fields and method names share
-        // a single namespace (just like classes).
         let fields = i
             .fields
             .iter()
@@ -1706,8 +1437,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
-    /// Whether `function` is a `rust function`: implemented in Rust, as
-    /// opposed to a `builtin function` the compiler implements.
     fn is_rust_function(function: &ast::FunctionDef) -> bool {
         matches!(
             function.body,
@@ -1717,8 +1446,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         )
     }
 
-    /// `Rust` and `Natives`, the names generated Rust bindings take for
-    /// themselves (BEP-092).
     fn is_reserved_rust_name(name: &Name) -> bool {
         matches!(name.as_str(), "Rust" | "Natives")
     }
@@ -1743,9 +1470,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                 return;
             }
 
-            // Only a body can compute a default the caller left out, and a
-            // call through a value does not know which function it reaches,
-            // so it cannot compute it either.
             if matches!(kind, ast::BuiltinKind::Vm | ast::BuiltinKind::Io) {
                 for param in function
                     .params
@@ -1800,11 +1524,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             ast::TypeExprKind::Path {
                 path, generic_args, ..
             } => {
-                // Allow `baml.errors.*`, `root.errors.*`, `baml.json.*`, and
-                // BEP-066's `reflect.errors.*` (fully qualified).
-                // `baml.json.ParseError` / `baml.json.DecodeError` /
-                // `baml.json.SerializationError` are stdlib error types just like
-                // `baml.errors.*` ones; they need the same exemption.
                 let is_core_builtin_error = path.len() >= 3
                     && (path[0].as_str() == "baml" || path[0].as_str() == "root")
                     && (path[1].as_str() == "errors" || path[1].as_str() == "json");
@@ -1812,11 +1531,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                     && path[0].as_str() == "reflect"
                     && path[1].as_str() == "errors";
                 let is_builtin_error = is_core_builtin_error || is_reflection_error;
-                // Allow single-segment class names (e.g. `ParseError`) in
-                // builtin files — the class is resolvable in the current namespace
-                // and TIR will type-check it.  This allows builtin functions to
-                // declare `throws` for classes defined in the same stdlib namespace
-                // without requiring the full `baml.json.ParseError` path.
                 let is_builtin_class_ref = path.len() == 1
                     && generic_args.is_empty()
                     && path[0]
@@ -1828,14 +1542,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                     && generic_args.is_empty()
                     && !is_builtin_class_ref
                     && allowed_generic_params.iter().any(|name| name == &path[0]);
-                // A projection off one of the function's own generic params —
-                // e.g. `T.Error` for `<T extends Iface>`, which parses as a
-                // dotted path at this phase. The concrete error is the
-                // implementor's associated type, resolved at the call site; the
-                // host fn just propagates whatever the dispatched method throws
-                // (the declared `throws` is erased for builtins). Lets a builtin
-                // declare `throws T.Error` instead of an unconstrained error
-                // param that call sites cannot pin.
                 let is_generic_param_projection = path.len() >= 2
                     && generic_args.is_empty()
                     && allowed_generic_params.iter().any(|name| name == &path[0]);
@@ -1852,13 +1558,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                     Self::collect_invalid_builtin_throw_types(ty, allowed_generic_params, invalid);
                 }
             }
-            // A projection off one of the function's own generic params — e.g.
-            // `T.Error` for `<T extends Iface>`. The concrete error is the
-            // implementor's associated type, resolved at the call site; the host
-            // fn just propagates whatever the dispatched method throws (the
-            // declared `throws` is erased for builtins), so this is sound. Lets a
-            // builtin declare `throws T.Error` rather than an unconstrained error
-            // param that call sites cannot pin.
             ast::TypeExprKind::AssociatedTypeProjection { base, .. }
                 if matches!(
                     &base.kind,
@@ -1867,9 +1566,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                             && path.len() == 1
                             && allowed_generic_params.iter().any(|name| name == &path[0])
                 ) => {}
-            // `throws never` and `throws unknown` are the two explicit effect
-            // bounds and are both valid for host-bound functions. The latter
-            // is needed by continuations that execute user bytecode.
             ast::TypeExprKind::Never | ast::TypeExprKind::Unknown => {}
             _ => invalid.push(Self::render_type_expr(type_expr)),
         }

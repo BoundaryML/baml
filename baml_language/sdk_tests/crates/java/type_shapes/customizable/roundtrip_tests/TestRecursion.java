@@ -1,10 +1,3 @@
-// Roundtrip coverage for `baml_sdk.recursion` — recursive classes / SCCs.
-//
-// All recursive child fields are optional, so finite values are built by
-// terminating recursion with `null`.
-//
-// Port of python_pydantic2/type_shapes/customizable/roundtrip_tests/
-// test_recursion.py — same test names, cases, inputs, assertions.
 package roundtrip_tests;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -41,11 +34,6 @@ class TestRecursion {
 
     @Test
     void test_recursion_int_binary_tree_deeper_than_the_wire_is_refused() {
-        // A class level costs the wire three of the 100 nested messages it
-        // carries (the class, its field's entry, the field's value), and an
-        // argument sits two messages below the call: a chain of 32 trees
-        // crosses, and 33 is refused before anything is sent, with the error
-        // an argument that cannot be encoded raises, never a panic.
         IntBinaryTree atTheLimit = leftChain(32);
         assertEquals(atTheLimit, Fns.round_trip_int_binary_tree(atTheLimit));
         for (int nodes : new int[] {33, 1000}) {

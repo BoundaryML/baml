@@ -1,5 +1,3 @@
-//! Case-insensitive, Windows-safe routing for generated `.g.cs` files.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,

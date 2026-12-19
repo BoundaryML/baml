@@ -55,7 +55,7 @@ async function authenticateRequest(
     };
   }
 
-  const token = authHeader.slice(7); // Remove "Bearer " prefix
+  const token = authHeader.slice(7);
 
   if (!token) {
     return { error: "Empty token.", status: 401 };
@@ -112,7 +112,6 @@ export async function POST(
 
   const convex = new ConvexHttpClient(convexUrl);
 
-  // Authenticate via Bearer token
   const authResult = await authenticateRequest(request, convex);
   if ("error" in authResult) {
     return jsonResponse({ error: authResult.error }, authResult.status);
@@ -126,7 +125,6 @@ export async function POST(
     return jsonResponse({ error: "Invalid JSON body." }, 400);
   }
 
-  // Validate required fields
   if (!body.commentId || typeof body.commentId !== "string") {
     return jsonResponse({ error: "Missing or invalid 'commentId' field." }, 400);
   }
@@ -140,7 +138,6 @@ export async function POST(
   }
 
   try {
-    // Fetch the BEP to verify it exists
     const bepData = await convex.query(api.beps.getByNumber, { number: bepNumber });
 
     if (!bepData) {
@@ -150,7 +147,6 @@ export async function POST(
       );
     }
 
-    // Get the current version (first in the desc-sorted list)
     const versions = bepData.versions as BepVersion[];
     const currentVersion = versions.length > 0 ? versions[0] : null;
 
@@ -161,7 +157,6 @@ export async function POST(
       );
     }
 
-    // Verify the parent comment exists and belongs to this BEP
     const allComments = await convex.query(api.comments.allByBepNewestFirst, {
       bepId: bepData._id,
       versionId: currentVersion._id,
@@ -182,10 +177,8 @@ export async function POST(
       );
     }
 
-    // Use the root comment if replying to a nested reply
     const rootCommentId = parentComment.parentId ?? parentComment._id;
 
-    // Add the reply comment
     const commentId = await convex.mutation(api.comments.add, {
       bepId: bepData._id,
       versionId: currentVersion._id,
@@ -194,7 +187,6 @@ export async function POST(
       authorId: user._id as Id<"users">,
       type: body.type ?? "discussion",
       content: trimmedContent,
-      // Include anchor so reply appears in context
       anchor: parentComment.anchor,
     });
 
@@ -225,7 +217,6 @@ export async function POST(
   }
 }
 
-// Also support GET to show usage instructions
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ number: string }> }

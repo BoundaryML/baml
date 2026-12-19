@@ -3,8 +3,6 @@ import XCTest
 
 @testable import BamlBridge
 
-/// A media value holds content, never a path. Content that was read from a
-/// file keeps the base name of that file.
 final class MediaTests: XCTestCase {
     func testNamedContentSurvivesThePortablePayload() throws {
         let handle = try BamlMedia.fromFileContent(
@@ -18,8 +16,6 @@ final class MediaTests: XCTestCase {
         XCTAssertEqual(decoded.fileContent.base64, "aGk=")
     }
 
-    /// A media value always has a kind; the wire's reserved or unknown
-    /// kinds name none.
     func testPortableMediaWithoutAKindIsRefused() {
         for raw in [0, 5, 42] {
             var media = BamlBridge_Cffi_V1_BamlValueMedia()
@@ -29,8 +25,6 @@ final class MediaTests: XCTestCase {
         }
     }
 
-    /// The runtime gives a PDF built from a URL its MIME type when none is
-    /// given; the portable payload says the same, and an image gets none.
     func testThePortablePayloadCarriesTheMimeTypeTheRuntimeChose() throws {
         let pdf = try BamlMedia.fromUrl(.pdf, "https://example.com/doc", mimeType: nil)
         XCTAssertEqual(try BamlMedia.mimeType(of: pdf), "application/pdf")

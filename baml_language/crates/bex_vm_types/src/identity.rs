@@ -1,17 +1,3 @@
-//! Program and package content identity.
-//!
-//! Lives in the pure data layer beside [`crate::Program`]'s
-//! `source_content_hash` field: the compiler stamps it at compile time
-//! and hosts restamp it when materializing a program from stored bytes
-//! (the field is `borsh(skip)` — in-memory metadata, not compiled
-//! content).
-//!
-//! A package has no persistent identity (BEP-085): at run time it is a heap
-//! object, and a name reaches it only along an edge. What persists is what
-//! the hashes here say about its content, and the claim its manifest makes.
-//! Nothing in the compiler or runtime keys a package by either; they are
-//! carried for tooling and telemetry to correlate builds by.
-
 use baml_base::PackageClaim;
 use borsh::{BorshDeserialize, BorshSerialize};
 
@@ -36,42 +22,27 @@ macro_rules! content_hash {
 }
 
 content_hash! {
-    /// Hash of a package's public API: the payload of the interface its
-    /// dependents compile against. Covers which package it claims to be, the
-    /// compiler version, and the interface hash of every direct dependency.
     PackageInterfaceHash
 }
 
 content_hash! {
-    /// Hash of a full compiled package, function bodies included
-    /// ([`CompilationUnitHasher`]).
     CompilationUnitHash
 }
 
 content_hash! {
-    /// Hash of a package's formatted, normalized source text
-    /// ([`package_source_hash`]).
     SourceHash
 }
 
-/// What a compile records about the package it produced (BEP-085): the
-/// content hashes, what it was compiled against, and what it claims to be.
-/// A function of the package's sources, its claim, the compiler, and its
-/// dependencies' interfaces, so equal builds record equal metadata.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PackageMetadata {
     pub compilation_unit_hash: CompilationUnitHash,
     pub package_interface: PackageInterfaceHash,
-    /// The interface of every package this one reaches directly, the
-    /// language packages included, in edge order, each once.
     pub dependencies: Vec<PackageInterfaceHash>,
     pub claimed: PackageClaim,
-    /// The compiler that built the package: `baml_version::CANONICAL_VERSION`.
     pub compiler_version: String,
 }
 
 impl PackageMetadata {
-    /// The package as a build reports it to BCS (BEP-088).
     #[must_use]
     pub fn record(&self) -> btel_types::PackageRecord {
         btel_types::PackageRecord {
@@ -85,24 +56,6 @@ impl PackageMetadata {
     }
 }
 
-/// Hashes a compiled package into its [`CompilationUnitHash`]:
-///
-/// ```text
-/// SHA-256( "baml-compilation-unit-v2"
-///        ‖ framed(baml_version::CANONICAL_VERSION (utf8))
-///        ‖ package interface hash
-///        ‖ 0, or 1 ‖ framed(claimed version (utf8))
-///        ‖ everything written: the package's compiled output, Borsh )
-/// ```
-///
-/// The interface hash carries the claimed identity and the dependencies'
-/// interfaces in, so the unit hash moves with either. The claimed version is
-/// not in the interface and is hashed here: BCS names a package by its unit
-/// hash, and two versions of one content are two packages. The compiled output is
-/// hashed in a machine-independent form ([`normalize_for_unit_hash`]),
-/// without its source positions: they are numbered by the database that
-/// compiled it, and they move with whitespace and comments, neither of
-/// which is the package's content.
 pub struct CompilationUnitHasher(sha2::Sha256);
 
 impl CompilationUnitHasher {
@@ -139,14 +92,6 @@ impl std::io::Write for CompilationUnitHasher {
     }
 }
 
-/// Put each function of `objects` in the form its package is hashed in.
-///
-/// Where in the source it came from is removed: its span, its line tables,
-/// and the spans its debug locals are in scope for. A file is numbered by
-/// the database that compiled it, and a position moves with every edit above
-/// it, so neither belongs in a hash of the compiled package. The path of its
-/// source file is spelled with `/`, whatever separator the compiling
-/// platform displays paths with.
 pub fn normalize_for_unit_hash(objects: &mut [crate::Object]) {
     let nowhere = baml_base::Span::default();
     for object in objects {
@@ -167,18 +112,6 @@ pub fn normalize_for_unit_hash(objects: &mut [crate::Object]) {
     }
 }
 
-/// The hash of a package's source text (BEP-088):
-///
-/// ```text
-/// SHA-256( "baml-package-source-v1"
-///        ‖ for each file, sorted by path bytes ascending:
-///            framed(path (utf8)) ‖ framed(file bytes) )
-/// ```
-///
-/// The caller passes paths and text already normalized (package-relative
-/// `/`-separated paths, formatted text with `\n` line endings), so equal
-/// code hashes equally on every machine. The compiler version is not an
-/// input: the same text under two compilers is the same source.
 #[must_use]
 pub fn package_source_hash<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> SourceHash {
     use sha2::Digest;
@@ -193,37 +126,12 @@ pub fn package_source_hash<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8
     SourceHash(hasher.finalize().into())
 }
 
-/// One package of a linked program, as [`linked_program_id`] reads it: what
-/// was compiled, and which packages its edges were bound to.
 #[derive(Clone, Copy, Debug)]
 pub struct LinkedPackage<'a> {
     pub unit: CompilationUnitHash,
     pub edges: &'a [crate::types::ProgramEdge],
 }
 
-/// The identity of a linked program: a function of what was linked, so one
-/// link set is one program however many times it is linked, cached, or run.
-///
-/// ```text
-/// first 16 bytes of SHA-256( "baml-linked-program-v1"
-///                          ‖ root ordinal as u32 big-endian
-///                          ‖ package count as u64 big-endian
-///                          ‖ for each package, in program order:
-///                              compilation unit hash
-///                            ‖ edge count as u64 big-endian
-///                            ‖ for each edge, in table order:
-///                                framed(name (utf8))
-///                              ‖ target ordinal as u32 big-endian
-///                              ‖ kind (0 dependency, 1 re-exported) )
-/// ```
-///
-/// A unit hash covers the interfaces a package was compiled against, not
-/// which packages its edges were bound to: two packages with one interface
-/// are interchangeable to it. The edges say which was linked.
-///
-/// with the version and variant bits of a `UUIDv8` (RFC 9562's custom
-/// layout), so it never collides with the random `UUIDv7` a program gets
-/// when it has no content identity.
 #[must_use]
 pub fn linked_program_id(root: u32, packages: &[LinkedPackage<'_>]) -> [u8; 16] {
     use sha2::Digest;
@@ -252,36 +160,12 @@ pub fn linked_program_id(root: u32, packages: &[LinkedPackage<'_>]) -> [u8; 16] 
     id
 }
 
-/// `len(x)` as u64 big-endian, then `x`.
 fn update_framed(hasher: &mut sha2::Sha256, bytes: &[u8]) {
     use sha2::Digest;
     hasher.update(u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_be_bytes());
     hasher.update(bytes);
 }
 
-/// The conservative source-content program hash (profiling streams spec
-/// §2.3):
-///
-/// ```text
-/// SHA-256( "baml-program-v1"
-///        ‖ framed(baml_version::CANONICAL_VERSION (utf8))
-///        ‖ for each file, sorted by path bytes ascending:
-///            framed(path) ‖ framed(file bytes) )
-///
-/// where framed(x) = len(x) as u64 big-endian ‖ x
-/// ```
-///
-/// Every variable-length field carries its own length, so no two distinct
-/// inputs share a byte stream: a delimiter alone would not do, since path
-/// and file bytes may contain any byte value.
-///
-/// A file's path is whatever bytes tell it from the program's other files.
-///
-/// Any byte change in any compiled file — comments and whitespace included —
-/// or a compiler version change yields a new hash. Two byte-identical builds
-/// in different processes produce identical hashes, so profiling
-/// `ContextKey`s are comparable across executions of one build. A later
-/// semantic hash must use a NEW domain string, never `"baml-program-v1"`.
 #[must_use]
 pub fn program_content_hash<'a, P: AsRef<[u8]>>(
     files: impl IntoIterator<Item = (P, &'a [u8])>,
@@ -328,8 +212,6 @@ mod tests {
             ("b.baml", b"beta".as_slice()),
         ]);
         assert_ne!(base, path_flip, "path bytes are part of the identity");
-        // Cross-platform golden for the formula (pinned to CANONICAL_VERSION
-        // "0.17.0"; regenerate deliberately on a version bump).
         if baml_version::CANONICAL_VERSION == "0.17.0" {
             assert_eq!(
                 hex::encode(base),
@@ -342,9 +224,6 @@ mod tests {
     fn version_and_first_path_cannot_be_confused() {
         use sha2::{Digest, Sha256};
 
-        // Recomputes the documented formula for one file, with the version
-        // as a parameter (`CANONICAL_VERSION` is a constant, so the real
-        // entry point cannot vary it).
         fn formula(version: &str, path: &str, bytes: &[u8]) -> [u8; 32] {
             let mut hasher = Sha256::new();
             hasher.update(b"baml-program-v1");
@@ -355,16 +234,12 @@ mod tests {
             hasher.finalize().into()
         }
 
-        // Ties the formula above to the shipping one: if `program_content_hash`
-        // stops framing the version, this equality breaks.
         assert_eq!(
             program_content_hash([("a.baml", b"alpha".as_slice())]),
             formula(baml_version::CANONICAL_VERSION, "a.baml", b"alpha"),
             "the entry point must hash the documented framing"
         );
 
-        // Unframed, "0.17.1" + "0a.baml" and "0.17.10" + "a.baml" concatenate
-        // to identical bytes.
         assert_ne!(
             formula("0.17.1", "0a.baml", b"same"),
             formula("0.17.10", "a.baml", b"same"),
@@ -372,8 +247,6 @@ mod tests {
         );
     }
 
-    /// BCS recomputes the hash over the source a build uploads and refuses
-    /// one that differs: this is the vector of its own verification test.
     #[test]
     fn package_source_hash_is_the_hash_bcs_verifies() {
         use std::fmt::Write as _;
@@ -412,7 +285,6 @@ mod tests {
             "field boundaries must not depend on the content bytes"
         );
 
-        // The documented formula, which names no compiler version.
         let mut hasher = Sha256::new();
         hasher.update(b"baml-package-source-v1");
         for field in [b"a.baml".as_slice(), b"alpha", b"b.baml", b"beta"] {
@@ -446,7 +318,6 @@ mod tests {
         assert_ne!(base, id(0, &[(a, &[]), (b, &to_first)]), "the root");
         assert_ne!(base, id(1, &[(b, &to_first), (a, &[])]), "the order");
         assert_ne!(base, id(1, &[(a, &[])]));
-        // The same units bound differently are another program.
         for other in [
             edge("lib", 1, EdgeKind::Dependency),
             edge("other", 0, EdgeKind::Dependency),
@@ -500,8 +371,6 @@ mod tests {
 
     #[test]
     fn path_and_content_boundaries_cannot_be_confused() {
-        // Length framing (unlike a NUL delimiter) also survives paths and
-        // file bytes that themselves contain the delimiter byte.
         assert_ne!(
             program_content_hash([("a\0b.baml", b"c".as_slice())]),
             program_content_hash([("a.baml", b"\0bc".as_slice())]),

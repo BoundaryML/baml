@@ -1,8 +1,3 @@
-// Reading a large live structure (from the native-bench live_walk case):
-// setup() builds a tree of 262,144 nodes in heap order, each with a parent
-// pointer and a children array, once and untimed. Each job walks it
-// recursively once: no allocation, no garbage. (The native-bench case used
-// 1,048,576 nodes and four walks; one VM walk of that size takes seconds.)
 class TNode {
   value: int
   parent: TNode | null

@@ -1,18 +1,3 @@
-//! `baml.sap`: schema-aligned parsing (SAP) of an LLM's text into a declared
-//! type.
-//!
-//! VM natives, not sys ops: parsing does no IO, so it runs on the calling VM
-//! with the heap at hand. `_new_parse_cache<T>` builds the parse model from the
-//! class instantiations and declarations `T` reaches, and the parse methods
-//! allocate their result directly on the heap, so no definition table is
-//! copied and no value tree is landed by name.
-//!
-//! A type that implements `baml.FromLlmOutput` is parsed as its `Shape`. The
-//! parse then builds it from the shape value read, with its `from_llm_output`,
-//! which is BAML code: the native yields to call it ([`ShapedRead`]). A value
-//! `from_llm_output` refuses does not fit the type, so the parse runs again
-//! without the values refused, and a union moves on to its next member.
-
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -50,22 +35,13 @@ use crate::{
     errors::{VmBamlError, VmInternalError, VmPanic, VmRustFnError},
 };
 
-/// The state of a `baml.sap._ParseCache<T>`: the parse model for `T`.
-///
-/// A foreign payload is a GC leaf, so the model holds no heap pointers: it
-/// names declarations by tagged name, and each parse maps those names back to
-/// the declarations through [`Declarations`].
 struct ParseCache {
     model: CompiledSapModel,
-    /// Whether the target reaches a type a model writes as its
-    /// `baml.FromLlmOutput` shape. A parse of one that does not never yields.
     has_shapes: bool,
 }
 
 impl bex_vm_types::BexRustData for ParseCache {
     fn measure(&self, _: &mut bex_vm_types::Meter) {
-        // The model is bounded by the class instantiations the target type
-        // reaches, not by data, and the parser crate does not expose its size.
     }
 }
 
@@ -91,8 +67,6 @@ impl BamlNamespaceSap for PackageBamlImpl {
             Ok(target) => target,
             Err(error) => return NativeCallResult::Error(error),
         };
-        // The type of a coercion is often data, so one the parser cannot
-        // model is an answer for the caller, not a bug of the program.
         let (model, has_shapes) = match build_model(vm, &target) {
             Ok(built) => built,
             Err(e) => {
@@ -135,14 +109,11 @@ impl BamlNamespaceSap_ParseCache for PackageBamlImpl {
     }
 }
 
-/// Parse `text` with the model in `cache`.
 fn text_read(vm: &mut BexVm, cache: Value, text: &BexStr, mode: Mode) -> NativeCallResult {
     let cache = vm
         .foreign_payload::<ParseCache>(&cache)
         .map_err(VmRustFnError::from)
         .and_then(|cache| {
-            // An unresolvable target is a schema bug, not an incomplete
-            // reply: it reports before the text is looked at.
             cache
                 .model
                 .resolved_target()
@@ -166,8 +137,6 @@ fn text_read(vm: &mut BexVm, cache: Value, text: &BexStr, mode: Mode) -> NativeC
     }
 }
 
-/// What a read is for: the final parse of a reply, the parse of the part a
-/// stream has received, or the coercion of a value that arrived parsed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Final,
@@ -180,8 +149,6 @@ impl Mode {
         self != Mode::Partial
     }
 
-    /// The error for a value that does not align: `baml.errors.ParseError`
-    /// for a coercion, `baml.errors.LlmClient` for a parse.
     fn mismatch(self, message: String) -> VmRustFnError {
         match self {
             Mode::Coerce => parse_error(message),
@@ -189,9 +156,6 @@ impl Mode {
         }
     }
 
-    /// [`Self::mismatch`] for the parser's failure. A coercion names where the
-    /// value that does not align is, as `baml.json` decoding does: `... at
-    /// .meeting.at`.
     fn misaligned(self, error: &ParsingError) -> VmRustFnError {
         match self {
             Mode::Coerce => parse_error(located_message(error)),
@@ -199,8 +163,6 @@ impl Mode {
         }
     }
 
-    /// The result of a read that produced no value: a partial reply that
-    /// does not parse yet.
     fn no_value(self, vm: &mut BexVm) -> NativeCallResult {
         match self {
             Mode::Partial => {
@@ -217,19 +179,11 @@ impl Mode {
     }
 }
 
-/// What a read's first parse came to.
 enum FirstRead {
-    /// The value, allocated: nothing in it is a shape value.
     Value(Value),
-    /// The parsed tree, which has shape values for `from_llm_output` to
-    /// build from.
     Shaped(Box<Parsed<'static>>),
 }
 
-/// Read `input` with `model` as `target`. A value with no shaped part is
-/// allocated at once, straight from the parser's tree. Otherwise the read
-/// calls `from_llm_output` for each shaped part ([`ShapedRead`]), and keeps
-/// `source()`, the input it may parse again.
 fn read(
     vm: &mut BexVm,
     model: &CompiledSapModel,
@@ -268,16 +222,12 @@ fn read(
     .run(vm)
 }
 
-/// What a read parses: a model's text, or a value that arrived parsed.
 #[derive(Clone, Copy)]
 enum Input<'a> {
     Text(&'a str),
     Json(&'a serde_json::Value),
 }
 
-/// Parse `input` with `model` and hand the value, aligned to the model's
-/// target, to `f`; `None` for a partial reply that does not parse yet. A
-/// shape value in `rejections` does not parse as its type.
 fn with_tree<R>(
     model: &CompiledSapModel,
     input: Input<'_>,
@@ -290,9 +240,6 @@ fn with_tree<R>(
             match jsonish::parse(text, jsonish::ParseOptions::default(), mode.is_done()) {
                 Ok(value) => value,
                 Err(e) if mode.is_done() => return Err(mode.mismatch(e.to_string())),
-                // A reply that opens with a fence or with prose before the
-                // JSON cannot be coerced until the JSON starts: skip the
-                // partial, wait for text.
                 Err(_) => return Ok(None),
             }
         }
@@ -310,10 +257,6 @@ fn with_tree<R>(
     }
 }
 
-/// The parser's failure as a sentence that says where: the innermost reason
-/// that alone explains it, then ` at <path>` unless it is at the root. When
-/// several readings failed there (each member of a union), each follows on
-/// its own line.
 fn located_message(error: &ParsingError) -> String {
     use std::fmt::Write;
     let (error, path) = error.located();
@@ -327,7 +270,6 @@ fn located_message(error: &ParsingError) -> String {
     message
 }
 
-/// Whether any part of `value` is a shape value.
 fn has_shaped(value: &BamlValueWithFlags<'_, '_, '_, NamedTy>) -> bool {
     match &value.value {
         BamlValue::Shaped(_) => true,
@@ -338,15 +280,11 @@ fn has_shaped(value: &BamlValueWithFlags<'_, '_, '_, NamedTy>) -> bool {
     }
 }
 
-/// The input a [`ShapedRead`] parses again when `from_llm_output` refuses a
-/// value, with its parse model.
 enum Source {
-    /// A model's text, with the parse model for its target.
     Text {
         cache: Arc<ParseCache>,
         text: String,
     },
-    /// A value that arrived parsed, with the parse model for its target.
     Json {
         model: Arc<CompiledSapModel>,
         json: serde_json::Value,
@@ -369,8 +307,6 @@ impl Source {
     }
 }
 
-/// The `T` of the current `_new_parse_cache<T>` or `_ParseCache<T>` method
-/// call: the first type argument either way.
 fn parse_target(vm: &BexVm) -> Result<RealizedTy, VmRustFnError> {
     vm.current_call_type_args().first().cloned().ok_or_else(|| {
         VmInternalError::SapValue {
@@ -380,71 +316,32 @@ fn parse_target(vm: &BexVm) -> Result<RealizedTy, VmRustFnError> {
     })
 }
 
-/// What a parse of `target` can build, and every declaration it can name.
-///
-/// The parser builds each class at every instantiation the target reaches
-/// through the fields it reads (not `@skip` ones). A generic class is a type
-/// constructor, so `Box<int>` and `Box<string>` are reached as two classes,
-/// each with its field types realized at its own arguments. Realization goes
-/// through the VM, so a field typed by an associated-type projection resolves
-/// to its implementation's binding.
-///
-/// An instantiation is identified by its arguments with each union spelled
-/// flat and without repeats ([`RealizedTy::flatten_union`]), the spelling the
-/// parse model keys it by. So `class Opt<T> { inner: Opt<T?>? }` at `int`
-/// reaches `Opt<int?>` and then `Opt<int?>` again, not a new `Opt<(int?)?>`.
-///
-/// A class instantiation or enum that implements `baml.FromLlmOutput` is read
-/// as its `Shape`: the walk follows the shape, not the fields or variants.
 struct ParseReach {
-    /// Each class instantiation reached, in the order its walk finished.
     classes: Vec<ReachedClass>,
-    /// The enums reached, in the order first reached.
     enums: Vec<TypeHead>,
-    /// The type aliases reached, in the order first reached.
     aliases: Vec<TypeHead>,
-    /// The interface-existential types reached, in the order first reached. Nothing parses
-    /// as one, but the model names each, so a container of one is typed
-    /// exactly.
     interfaces: Vec<RealizedTy>,
-    /// Every nominal head, of any kind, that a type of the parse model names:
-    /// those of the target, of the read fields' types (type arguments
-    /// included), and of alias bodies. A parsed value's types name no other.
     heads: Vec<TypeHead>,
-    /// Each class instantiation (its arguments flat) or enum that a model
-    /// writes as its `baml.FromLlmOutput` shape, with the shape, in the order
-    /// first reached.
     shapes: Vec<(RealizedTy, RealizedTy)>,
 }
 
 struct ReachedClass {
     head: TypeHead,
-    /// The instantiation's arguments, each union spelled flat.
     args: Box<[RealizedTy]>,
-    /// The type of every field, `@skip` ones included, realized at `args`;
-    /// `None` for a class only the runtime builds, which no parse builds.
     fields: Option<Vec<RealizedTy>>,
 }
 
-/// Why a target has no parse model.
 enum ReachError {
-    /// A generic class that reaches itself at ever-growing arguments, as
-    /// `class Nest<T> { inner: Nest<T[]>? }` does: it has infinitely many
-    /// instantiations, so no finite parse model (nor output format).
     NonRegular {
         class: String,
         from: String,
         to: String,
     },
-    /// A class type with the wrong number of type arguments, such as a
-    /// generic class reflected without its arguments: it names no type.
     Arity {
         class: String,
         expected: usize,
         found: usize,
     },
-    /// The `baml.FromLlmOutput` shape of a type cannot be read, or shapes
-    /// reach ever more types.
     Shape(String),
 }
 
@@ -475,10 +372,6 @@ impl fmt::Display for ReachError {
     }
 }
 
-/// Origins of the type being walked relative to each class instantiation on
-/// the ancestry stack, to tell a recursive class that closes from one whose
-/// arguments grow forever. The output-format renderer and the render validator
-/// apply the same test to the same flat spelling of arguments.
 type ReachOrigins = baml_type::template::TyTemplateOrigins<TypeHead>;
 
 impl ParseReach {
@@ -510,16 +403,12 @@ struct ReachWalk<'vm> {
     seen_classes: HashSet<(TypeHead, Box<[RealizedTy]>)>,
     seen_declarations: HashSet<TypeHead>,
     seen_heads: HashSet<TypeHead>,
-    /// Each class instantiation and enum asked for its `baml.FromLlmOutput`
-    /// shape, and whether it has one.
     shape_checked: HashMap<RealizedTy, bool>,
-    /// The class instantiations whose fields are being walked, outermost first.
     ancestry: Vec<(TypeHead, Box<[RealizedTy]>)>,
     reach: ParseReach,
 }
 
 impl ReachWalk<'_> {
-    /// Records every head `ty` names (see [`ParseReach::heads`]).
     fn record_heads(&mut self, ty: &RealizedTy) {
         let Self {
             seen_heads, reach, ..
@@ -535,7 +424,6 @@ impl ReachWalk<'_> {
         match ty {
             RealizedTy::Class(head, args) => self.visit_class(*head, args, origins),
             RealizedTy::Enum(_) if self.visit_shaped(ty)? => Ok(()),
-            // A variant type stays a variant of its enum, shaped or not.
             RealizedTy::Enum(head) | RealizedTy::EnumVariant(head, _) => {
                 if self.seen_declarations.insert(*head) {
                     self.reach.enums.push(*head);
@@ -551,8 +439,6 @@ impl ReachWalk<'_> {
                     unreachable!("a type alias's head is a type alias: {head:?}")
                 };
                 self.record_heads(&alias.definition);
-                // An alias takes no type arguments, so its body is relative to
-                // no enclosing class.
                 self.visit(
                     &alias.definition,
                     &ReachOrigins::opaque(self.ancestry.len()),
@@ -581,8 +467,6 @@ impl ReachWalk<'_> {
                 }
                 Ok(())
             }
-            // Nothing the parser builds is named below these; whether it can
-            // model them at all is the converter's call.
             RealizedTy::Null
             | RealizedTy::Unknown
             | RealizedTy::Int
@@ -638,8 +522,6 @@ impl ReachWalk<'_> {
                 });
             }
         }
-        // A class only the runtime builds is reached, but nothing past it:
-        // the JSON analysis gives it no JSON form.
         let Ok(class_fields) = class.buildable_fields() else {
             self.seen_classes.insert(identity.clone());
             let (head, args) = identity;
@@ -661,14 +543,6 @@ impl ReachWalk<'_> {
                 continue;
             }
             self.record_heads(field_ty);
-            // NOTE: an associated-type projection in a field template has no
-            // origin through its realized binding, so an instantiation that
-            // grows only through an impl's binding is not caught as non-regular
-            // (the output-format renderer shares the gap); the walk would not
-            // terminate. No such program compiles today: a projection on a
-            // class's own type parameter crashes emit (see the `BUG:` in
-            // `baml_compiler2_emit::items`), and one with another base reduces
-            // at compile time, so the walk sees its binding's template.
             let field_origins =
                 origins.through_field(&head, class.generic_param_count, &field.field_template);
             self.visit(field_ty, &field_origins)?;
@@ -686,14 +560,9 @@ impl ReachWalk<'_> {
     }
 }
 
-/// Distinct shaped types one walk follows before it refuses: a shape that
-/// names its own type at ever-growing arguments would reach new ones forever.
 const MAX_SHAPED_TYPES: usize = 1024;
 
 impl ReachWalk<'_> {
-    /// Whether `ty`, a class instantiation (its arguments flat) or an enum, is
-    /// read as its `baml.FromLlmOutput` shape. The first time one is, the
-    /// walk records it and follows the shape.
     fn visit_shaped(&mut self, ty: &RealizedTy) -> Result<bool, ReachError> {
         if let Some(&shaped) = self.shape_checked.get(ty) {
             return Ok(shaped);
@@ -712,22 +581,17 @@ impl ReachWalk<'_> {
         }
         self.reach.shapes.push((ty.clone(), shape.clone()));
         self.record_heads(&shape);
-        // A shape is a type of its own, not relative to any enclosing class.
         self.visit(&shape, &ReachOrigins::opaque(self.ancestry.len()))?;
         Ok(true)
     }
 }
 
-/// The shaped types `ty` reaches, with their shapes ([`ParseReach::shapes`]);
-/// none when the parser cannot model `ty`.
 pub(crate) fn shapes_reached(vm: &BexVm, ty: &RealizedTy) -> Vec<(RealizedTy, RealizedTy)> {
     ParseReach::of(vm, ty)
         .map(|reach| reach.shapes)
         .unwrap_or_default()
 }
 
-/// The declaration of a reached class. Total by invariant: a class type's head
-/// is a live class declaration.
 fn reached_class(vm: &BexVm, head: TypeHead) -> &Class {
     let Object::Class(class) = vm.get_object(head.ptr()) else {
         unreachable!("a class type's head is a class: {head:?}")
@@ -735,8 +599,6 @@ fn reached_class(vm: &BexVm, head: TypeHead) -> &Class {
     class
 }
 
-/// The parse model's name for `class` instantiated at `args`: also how a
-/// failure about one of its fields names it, on every path.
 fn model_name(class: &Class, args: &[RealizedTy]) -> NamedTy {
     NamedTy::class(
         DefKey::new(class.type_tag, class.name()),
@@ -744,7 +606,6 @@ fn model_name(class: &Class, args: &[RealizedTy]) -> NamedTy {
     )
 }
 
-/// Why the parser cannot model a target.
 enum ModelError {
     Reach(ReachError),
     Convert(Box<ConvertError>),
@@ -759,11 +620,6 @@ impl fmt::Display for ModelError {
     }
 }
 
-/// The parse model for `target`, built from what it reaches.
-///
-/// A union member the parser cannot build is dropped, as `baml.json.schema`
-/// drops it: one with no JSON form or no values, and a class with a `@skip`
-/// field whose type has no empty value to hold.
 fn build_model(vm: &BexVm, target: &RealizedTy) -> Result<(CompiledSapModel, bool), ModelError> {
     let reach = ParseReach::of(vm, target).map_err(ModelError::Reach)?;
     let has_shapes = !reach.shapes.is_empty();
@@ -831,8 +687,6 @@ fn build_model(vm: &BexVm, target: &RealizedTy) -> Result<(CompiledSapModel, boo
     .map_err(|e| ModelError::Convert(Box::new(e)))
 }
 
-/// The tree the text stage would have produced for `json`, had it been
-/// written out: every value complete, nothing repaired.
 fn parsed_tree(json: &serde_json::Value) -> jsonish::Value<'_> {
     use jsonish::CompletionState::Complete;
     match json {
@@ -853,7 +707,6 @@ fn parsed_tree(json: &serde_json::Value) -> jsonish::Value<'_> {
     }
 }
 
-/// A parse failure, as `baml.errors.LlmClient`.
 fn llm_client(message: impl Into<String>) -> VmRustFnError {
     VmBamlError::LlmClient {
         message: message.into(),
@@ -861,7 +714,6 @@ fn llm_client(message: impl Into<String>) -> VmRustFnError {
     .into()
 }
 
-/// A coercion failure, as `baml.errors.ParseError`.
 fn parse_error(message: impl Into<String>) -> VmRustFnError {
     VmBamlError::ParseError {
         message: message.into(),
@@ -869,14 +721,10 @@ fn parse_error(message: impl Into<String>) -> VmRustFnError {
     .into()
 }
 
-/// The declarations a parse target reaches, by tag, for mapping the model's
-/// tagged names back to the heap. Built and used between two yields, so no
-/// collection moves them meanwhile.
 struct Declarations(HashMap<TypeTag, HeapPtr>);
 
 impl Declarations {
     fn reached_by(vm: &BexVm, target: &RealizedTy) -> Result<Self, VmRustFnError> {
-        // The target's model was built, so its reach closes.
         let reach = ParseReach::of(vm, target).map_err(|e| invariant(e.to_string()))?;
         Ok(Self(
             reach
@@ -895,7 +743,6 @@ impl Declarations {
         })
     }
 
-    /// `ty` with each tagged name replaced by the head of its declaration.
     fn realize(&self, ty: &ParseTy) -> Result<RealizedTy, VmRustFnError> {
         ty.try_map_heads(&mut |name: &DefKey| {
             self.get(name).map(|ptr| TypeHead::new(ptr, name.tag()))
@@ -907,9 +754,6 @@ fn invariant(message: String) -> VmRustFnError {
     VmInternalError::SapValue { message }.into()
 }
 
-/// A parsed value, before it is allocated: what the parser produced, with the
-/// types its lists and maps are allocated at. Its strings borrow the text
-/// they were read from until [`Parsed::into_owned`].
 enum Parsed<'s> {
     String(Cow<'s, str>),
     Int(i64),
@@ -936,22 +780,17 @@ enum Parsed<'s> {
     },
     Class {
         name: NamedTy,
-        /// The fields read, by declared name.
         fields: IndexMap<String, Parsed<'s>>,
     },
-    /// A shape value, which its type's `from_llm_output` builds from.
     Shaped {
         name: NamedTy,
-        /// The value's [`shape_key`], for a refusal to name it.
         key: String,
         shape: Box<Parsed<'s>>,
     },
-    /// What `from_llm_output` built.
     Built(Value),
 }
 
 impl<'s> Parsed<'s> {
-    /// The parser's value, as the parsed tree.
     fn of(value: &BamlValueWithFlags<'s, '_, '_, NamedTy>) -> Result<Self, VmRustFnError> {
         Ok(match &value.value {
             BamlValue::String(s) => Parsed::String(s.value.clone()),
@@ -1035,7 +874,6 @@ impl<'s> Parsed<'s> {
         })
     }
 
-    /// The tree, holding its own strings, to keep across a yield.
     fn into_owned(self) -> Parsed<'static> {
         match self {
             Parsed::String(s) => Parsed::String(Cow::Owned(s.into_owned())),
@@ -1081,7 +919,6 @@ impl<'s> Parsed<'s> {
         }
     }
 
-    /// The children of this node, in order.
     fn children(&self) -> Vec<&Parsed<'s>> {
         match self {
             Parsed::List { items, .. } | Parsed::Tuple { items, .. } => items.iter().collect(),
@@ -1092,7 +929,6 @@ impl<'s> Parsed<'s> {
         }
     }
 
-    /// The `index`-th child of this node, in the order of [`Self::children`].
     fn child_mut(&mut self, index: usize) -> Option<&mut Parsed<'s>> {
         match self {
             Parsed::List { items, .. } | Parsed::Tuple { items, .. } => items.get_mut(index),
@@ -1103,14 +939,11 @@ impl<'s> Parsed<'s> {
         }
     }
 
-    /// The node at `path`, a list of child indexes from this one.
     fn at_mut(&mut self, path: &[usize]) -> Option<&mut Parsed<'s>> {
         path.iter()
             .try_fold(self, |node, &index| node.child_mut(index))
     }
 
-    /// The path of every shape value in the tree, the one to build last
-    /// first: a shape value inside another is built before it.
     fn shaped_paths(&self) -> Vec<Vec<usize>> {
         fn walk(node: &Parsed<'_>, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
             for (index, child) in node.children().into_iter().enumerate() {
@@ -1128,7 +961,6 @@ impl<'s> Parsed<'s> {
         out
     }
 
-    /// Hand every value `from_llm_output` built to a collection's visitor.
     fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
         if let Parsed::Built(value) = self {
             value.visit_roots(visitor);
@@ -1141,7 +973,6 @@ impl<'s> Parsed<'s> {
     }
 }
 
-/// Allocate `value`: the same value the parser produced, on the heap.
 fn to_heap(
     vm: &mut BexVm,
     value: &BamlValueWithFlags<'_, '_, '_, NamedTy>,
@@ -1227,8 +1058,6 @@ fn to_heap(
     })
 }
 
-/// [`to_heap`] for a parsed tree a [`ShapedRead`] keeps: every shape value in
-/// it is built.
 fn parsed_to_heap(
     vm: &mut BexVm,
     value: &Parsed<'_>,
@@ -1312,7 +1141,6 @@ fn heap_tuple(
     Ok(Value::object(vm.tlab.alloc_tuple(tuple)))
 }
 
-/// The variant `variant` of the enum `decl`.
 fn heap_variant(
     vm: &mut BexVm,
     declarations: &Declarations,
@@ -1331,9 +1159,6 @@ fn heap_variant(
     Ok(Value::object(vm.alloc_variant(enm, index)))
 }
 
-/// An instance of the class instantiation `name`, each field allocated by
-/// `read` from the value the parser read for it. A `@skip` field the parser
-/// did not read holds its type's empty value.
 fn heap_instance(
     vm: &mut BexVm,
     declarations: &Declarations,
@@ -1351,7 +1176,6 @@ fn heap_instance(
     let Object::Class(declaration) = vm.get_object(class) else {
         return Err(invariant(format!("`{name}` is not a class")));
     };
-    // A parse builds only a class the JSON analysis gave a JSON form.
     let declared = declaration.buildable_fields().map_err(|unbuildable| {
         invariant(format!("a parse built `{name}`, which is {unbuildable:?}"))
     })?;
@@ -1381,37 +1205,19 @@ fn heap_instance(
     ))
 }
 
-/// A read whose value has shaped parts: it calls `from_llm_output` for each,
-/// innermost first, through `baml.sap._Rejected._build`, which turns a thrown
-/// `baml.json.DecodeError` into a `_Rejected`.
-///
-/// A refusal means the shape value does not fit its type. The read builds
-/// every other shape value of the tree first, and collects every refusal.
-/// Then it parses its source again once, with all of them refused, so a
-/// union tries its next member, and the parse fails where no member is left.
-/// The new tree is built the same way. A pass that refuses nothing ends the
-/// read. Each refusal is new, and there are finitely many shape values in a
-/// source, so the passes end.
 struct ShapedRead {
     source: Source,
     target: RealizedTy,
     mode: Mode,
     rejections: Rejections<NamedTy>,
     tree: Parsed<'static>,
-    /// The shape values this pass still has to build, the next one last.
     pending: Vec<Vec<usize>>,
-    /// The shape values this pass refused, or did not build because a shape
-    /// value inside them was refused: the next tree reads them anew.
     refused: Vec<Vec<usize>>,
-    /// The shape value `from_llm_output` is building now.
     building: Option<Vec<usize>>,
-    /// The declarations the target reaches, until a collection moves them.
     declarations: Option<Declarations>,
 }
 
 impl ShapedRead {
-    /// Build the next shape value. Once the pass has built them all, parse
-    /// again if it refused any, or allocate the whole value.
     fn run(mut self, vm: &mut BexVm) -> NativeCallResult {
         let next = match self.next_call(vm) {
             Ok(next) => next,
@@ -1438,10 +1244,6 @@ impl ShapedRead {
         }
     }
 
-    /// The `_build` call for the next shape value this pass builds, or `None`
-    /// once the pass is done. A shape value that holds a refused one is not
-    /// built, and one this read already refused is refused again without a
-    /// call.
     #[allow(clippy::type_complexity)]
     fn next_call(
         &mut self,
@@ -1468,8 +1270,6 @@ impl ShapedRead {
                     "a pending shape value is not in the parsed tree".to_string(),
                 ));
             };
-            // The same shape value twice in one answer: `from_llm_output`
-            // already refused it.
             if self.rejections.contains_key(&(name.clone(), key.clone())) {
                 self.refused.push(path);
                 continue;
@@ -1483,7 +1283,6 @@ impl ShapedRead {
         Ok(None)
     }
 
-    /// `built` is what `_build` returned for the shape value being built.
     fn built(mut self, vm: &mut BexVm, built: Value) -> NativeCallResult {
         let Some(path) = self.building.take() else {
             return NativeCallResult::Error(invariant(
@@ -1510,8 +1309,6 @@ impl ShapedRead {
         self.run(vm)
     }
 
-    /// Parse the source again, with every refusal so far, and start a pass
-    /// over the new tree.
     fn reparse(mut self, vm: &mut BexVm) -> NativeCallResult {
         let tree = match with_tree(
             self.source.model(),
@@ -1544,8 +1341,6 @@ impl RootHaver for ShapedRead {
             building: _,
             declarations,
         } = self;
-        // A cache of the declarations the target reaches: forgotten at every
-        // collection rather than walked, and worked out again when needed.
         *declarations = None;
         tree.visit_roots(visitor);
         target.visit_roots(visitor);
@@ -1558,8 +1353,6 @@ impl Continuation for ShapedRead {
     }
 }
 
-/// `baml.sap._Rejected._build`, the wrapper a shaped read calls
-/// `from_llm_output` through.
 fn build_function(vm: &BexVm) -> Result<HeapPtr, VmRustFnError> {
     let rejected = vm.lang_object(crate::lang_items::BAML_SAP_REJECTED);
     let Object::Class(class) = vm.get_object(rejected) else {
@@ -1574,8 +1367,6 @@ fn build_function(vm: &BexVm) -> Result<HeapPtr, VmRustFnError> {
         .ok_or_else(|| invariant("`baml.sap._Rejected` has no `_build`".to_string()))
 }
 
-/// The message of `value` when it is a `baml.sap._Rejected`: what
-/// `from_llm_output` threw.
 fn refusal(vm: &BexVm, value: Value) -> Option<String> {
     let instance = vm.get_instance(value.as_object_ptr()?)?;
     if instance.class() != vm.lang_object(crate::lang_items::BAML_SAP_REJECTED) {
@@ -1589,8 +1380,6 @@ fn refusal(vm: &BexVm, value: Value) -> Option<String> {
     )
 }
 
-/// The value a `@skip` field holds in a parsed instance. The parser never reads
-/// the field, so it gets its type's empty value.
 fn skipped_field_default(
     vm: &mut BexVm,
     class: &NamedTy,
@@ -1609,18 +1398,6 @@ fn skipped_field_default(
     empty_value(vm, field_type, &mut Vec::new())?.ok_or_else(|| no_default(&field_type.to_string()))
 }
 
-/// The empty value of `ty`: `null` for a nullable type, the zero of a number,
-/// `false`, `""`, an empty list or map, a literal's own value, an enum's first
-/// variant, and a class of its fields' empty values. `None` when `ty` has none
-/// (media, functions, a class that contains itself, ...).
-///
-/// `within` holds the classes and aliases being built, to stop a type that
-/// needs its own empty value.
-///
-/// This is the value a `@skip` field holds whenever a model's answer is read
-/// under the names a model is shown: here, and in `baml.json.decode`
-/// with `Naming.Aliased`. [`baml_type::json_inhabit::has_empty_value`] is the
-/// same rule as a predicate.
 pub(super) fn empty_value(
     vm: &mut BexVm,
     ty: &RealizedTy,
@@ -1705,11 +1482,9 @@ pub(super) fn empty_value(
             let Object::Class(declaration) = vm.get_object(class) else {
                 return Ok(None);
             };
-            // Media has no empty value, whatever its fields admit.
             if declaration.media.is_some() {
                 return Ok(None);
             }
-            // A class only the runtime builds has no empty value.
             let Ok(declared) = declaration.buildable_fields() else {
                 return Ok(None);
             };

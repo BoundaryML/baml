@@ -1,11 +1,5 @@
 use std::{env, process::Command};
 
-/// Runs `git` against the checkout being built.
-///
-/// `safe.directory=*` lets Git read a checkout owned by another uid, as in CI
-/// job containers, `cross`/maturin build containers, and dev containers. It
-/// grants nothing new: this build script already runs code from the same
-/// checkout.
 fn git_output(args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .args(["-c", "safe.directory=*"])
@@ -31,9 +25,6 @@ fn track_git_head() {
     }
 }
 
-/// Whether `value` is a Git object name: 40 (SHA-1) or 64 (SHA-256) lowercase
-/// hex digits. Lowercase only, so a commit has exactly one spelling and
-/// fingerprints compare byte for byte.
 fn is_commit_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64)
         && value
@@ -45,8 +36,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=BAML_GIT_SHA");
     track_git_head();
 
-    // An explicit `BAML_GIT_SHA` (release CI, source archives) wins over the
-    // checkout's HEAD. An empty value counts as unset.
     let commit = match env::var("BAML_GIT_SHA") {
         Ok(value) if !value.trim().is_empty() => {
             let value = value.trim();
@@ -64,8 +53,6 @@ fn main() {
         }
     };
 
-    // Empty when no commit is known. `lib.rs` decides whether the stamped
-    // channel may build without one.
     println!(
         "cargo:rustc-env=BAML_ARTIFACT_BUILD_COMMIT={}",
         commit.unwrap_or_default()

@@ -1,6 +1,4 @@
-// Roundtrip coverage for baml_sdk/primitives — ported from
-// python_pydantic2/.../roundtrip_tests/test_primitives.py.
-import "./baml_sdk/index.js"; // initializes the BAML runtime
+import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import {
   Primitives,

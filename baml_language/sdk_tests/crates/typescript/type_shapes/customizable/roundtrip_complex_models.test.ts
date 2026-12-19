@@ -1,4 +1,3 @@
-// Roundtrip coverage for a complex nested object graph.
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import {
@@ -113,12 +112,6 @@ describe("roundtrip complex_models", () => {
   });
 
   it("complex_models_round_trip_complex_profile_accepts_plain_object_literals_no_class_constructors", () => {
-    // The encoder treats a plain object and a `new X({...})` instance
-    // identically — both become a tagless `map_value` that the engine coerces
-    // to the declared parameter type. So the whole graph can be one nested
-    // object literal; the single `: ComplexProfile` annotation gives every
-    // nested literal its contextual type, so tsc verifies the shapes. Enum
-    // members (`AccountTier.Enterprise`) are values, not constructors.
     const profile: ComplexProfile = {
       id: "profile-001",
       tier: AccountTier.Enterprise,
@@ -228,22 +221,13 @@ describe("roundtrip complex_models", () => {
 
     const result = round_trip_complex_profile_sync(profile);
 
-    // `toEqual` passes because it checks *structural* equality: it recurses
-    // through field values and ignores both object identity and the
-    // prototype/class. `result` is a freshly decoded `ComplexProfile`
-    // *instance*; `profile` is a plain object literal — equal in value, but a
-    // different object of a different type.
     expect(result).toEqual(profile);
 
-    // The distinction `toEqual` ignores: the decoded value carries the
-    // generated class prototype, while the literal carries `Object.prototype`.
     expect(result).toBeInstanceOf(ComplexProfile);
     expect(Object.getPrototypeOf(result)).not.toBe(
       Object.getPrototypeOf(profile),
     );
 
-    // `toStrictEqual` additionally checks the type (constructor), so it fails
-    // on that prototype mismatch even though every field value matches.
     expect(result).not.toStrictEqual(profile);
   });
 });

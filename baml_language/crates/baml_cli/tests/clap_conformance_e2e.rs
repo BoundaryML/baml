@@ -1,18 +1,3 @@
-//! The wrapper's command-line parser (`wrapper/baml_src/clap`) is a port
-//! of clap to BAML. This test holds it to clap: the same commands are built
-//! with both, thousands of generated command lines are parsed by both, and
-//! every outcome must agree.
-//!
-//! What must agree:
-//! - whether the command line is accepted, and the kind of error if not;
-//! - when accepted: the subcommand chosen and every value at every level,
-//!   defaults and propagated globals included;
-//! - help and version text, ignoring trailing spaces;
-//! - the whole error message: the problem, its tips and the usage under it.
-//!
-//! The port's one feature beyond clap, `external_subcommand_passthrough`,
-//! has no clap twin and is covered by the BAML tests next to the parser.
-
 mod common;
 
 use std::{
@@ -129,8 +114,6 @@ fn host() -> Command {
         )
 }
 
-/// A command and the tokens its generated command lines are drawn from:
-/// its own vocabulary, near misses, and tokens that are special anywhere.
 struct Subject {
     name: &'static str,
     command: fn() -> Command,
@@ -242,10 +225,8 @@ const SUBJECTS: &[Subject] = &[
     },
 ];
 
-/// Command lines per subject.
 const CASES: usize = 4000;
 
-/// A small deterministic generator, so a failure reproduces.
 struct Xorshift(u64);
 
 impl Xorshift {
@@ -302,7 +283,6 @@ fn collect(
 
 fn clap_outcome(subject: &Subject, args: &[String]) -> Outcome {
     let command = (subject.command)();
-    // clap takes the program name from the first argument.
     let argv = std::iter::once(command.get_name().to_string()).chain(args.iter().cloned());
     match command.try_get_matches_from(argv) {
         Ok(matches) => {
@@ -331,7 +311,6 @@ fn clap_outcome(subject: &Subject, args: &[String]) -> Outcome {
     }
 }
 
-/// Text with trailing spaces dropped: clap pads help rows that have no help.
 fn tidy(text: &str) -> String {
     text.lines()
         .map(str::trim_end)
@@ -341,9 +320,7 @@ fn tidy(text: &str) -> String {
         .to_string()
 }
 
-/// How the two outcomes differ, or `None` when they agree.
 fn difference(baml: &Outcome, clap: &Outcome) -> Option<String> {
-    // `ErrorKind.InvalidValue` on one side, `InvalidValue` on the other.
     let kind = baml.kind.rsplit('.').next().unwrap_or(&baml.kind);
     if kind != clap.kind {
         return Some(format!("kind: baml {kind}, clap {}", clap.kind));
@@ -368,7 +345,6 @@ fn difference(baml: &Outcome, clap: &Outcome) -> Option<String> {
     }
 }
 
-/// A project holding the parser and the commands under test.
 fn materialize() -> tempfile::TempDir {
     let project = tempfile::tempdir().expect("create a temporary project");
     let parser = project.path().join("baml_src/clap");
@@ -382,7 +358,6 @@ fn materialize() -> tempfile::TempDir {
     for entry in std::fs::read_dir(&source).expect("the wrapper's parser sources") {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap();
-        // The parser's own tests are not part of the parser.
         if name != "tests.baml" {
             std::fs::copy(&path, parser.join(name)).unwrap();
         }
@@ -428,8 +403,6 @@ fn baml_outcomes(project: &Path, subject: &Subject, cases: &[Vec<String>]) -> Ve
 #[test]
 fn the_baml_parser_agrees_with_clap() {
     let project = materialize();
-    // Each distinct difference, with the first command line that shows it
-    // and how many do.
     let mut differences: BTreeMap<String, (Vec<String>, usize)> = BTreeMap::new();
     let mut differing = 0;
     for subject in SUBJECTS {

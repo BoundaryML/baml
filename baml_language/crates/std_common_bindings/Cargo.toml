@@ -10,7 +10,6 @@ repository.workspace = true
 license.workspace = true
 
 [lib]
-# It is all generated, without tests.
 test = false
 
 [lints]

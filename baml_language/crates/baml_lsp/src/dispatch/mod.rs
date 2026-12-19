@@ -1,24 +1,3 @@
-//! The protocol dispatch tables.
-//!
-//! Requests come in two kinds, declared once in `define_request_tables!`:
-//!
-//! - **owner-inline** — served on the owner thread from session/root
-//!   bookkeeping alone (`initialize`, `shutdown`, …); they never run a
-//!   tracked query and respond before `dispatch_request` returns;
-//! - **snapshot** — everything document- or position-based: the owner mints
-//!   a [`crate::snapshot::Snapshot`] for the session and hands the typed
-//!   handler to the executor; the answer comes back as
-//!   [`OwnerEvent::RequestDone`], and [`GlobalState::handle_event`] responds.
-//!
-//! Notifications are all owner-inline and reduce to
-//! [`crate::mutation::SourceMutation`] batches plus executor jobs
-//! (discovery, reloads); `define_notification_table!` declares them. Every
-//! method string is spelled exactly once, next to a handler whose parameter
-//! and result types are the `lsp_types` ones for that method — the tables
-//! type-check the wire contract. Anything not listed is
-//! [`LspError::RequestNotSupported`] / [`LspError::NotificationNotSupported`];
-//! the host decides whether to log.
-
 mod events;
 mod notifications;
 mod proto;
@@ -74,10 +53,6 @@ fn to_value<T: serde::Serialize>(value: T) -> Result<serde_json::Value, LspError
     serde_json::to_value(value).map_err(LspError::RequestSerializeError)
 }
 
-/// Declare the request tables. Owner handlers are
-/// `fn(&mut GlobalState, SessionKey, Params) -> Result<Result, LspError>`;
-/// snapshot handlers are `fn(&Snapshot, Params) -> Result<Result, LspError>`
-/// and must be `Send` (they run on the executor).
 macro_rules! define_request_tables {
     (
         owner { $($owner_method:tt => $owner_fn:ident),* $(,)? }
@@ -85,10 +60,6 @@ macro_rules! define_request_tables {
         snapshot_commit { $($commit_method:tt => $commit_fn:ident),* $(,)? }
     ) => {
         impl GlobalState {
-            /// Route one request. Owner-inline requests respond before this
-            /// returns; snapshot requests respond from
-            /// [`GlobalState::handle_event`] once their job reports back.
-            /// `respond` is called exactly once either way.
             pub fn dispatch_request(
                 &mut self,
                 session: SessionKey,
@@ -117,10 +88,6 @@ macro_rules! define_request_tables {
                         }
                     )*
                     $(
-                        // Snapshot handlers whose result must be recorded in
-                        // owner state BEFORE the response leaves (semantic
-                        // token baselines): the pool computes, the owner
-                        // commits then responds — one `OwnerEvent::Call`.
                         lsp_request_method!($commit_method) => {
                             let (_, params): (_, lsp_request_params!($commit_method)) =
                                 match req.extract(lsp_request_method!($commit_method)) {
@@ -216,15 +183,9 @@ macro_rules! define_request_tables {
     };
 }
 
-/// Declare the notification table. Handlers are
-/// `fn(&mut GlobalState, SessionKey, Params) -> Result<(), LspError>`.
 macro_rules! define_notification_table {
     ( $($method:tt => $handler:ident),* $(,)? ) => {
         impl GlobalState {
-            /// Route one notification. `Err` means the notification was not
-            /// applied (unknown method, malformed params, a rejected
-            /// mutation); the host decides whether to log it. Nothing is
-            /// sent to the client from here.
             pub fn dispatch_notification(
                 &mut self,
                 session: SessionKey,
@@ -293,8 +254,6 @@ define_notification_table! {
 }
 
 impl GlobalState {
-    /// The lifecycle gate every request passes: `initialize` exactly once,
-    /// everything else only between `initialize` and `shutdown`.
     fn admit_request(&self, session: SessionKey, method: &str) -> Result<(), LspError> {
         let lifecycle = self.session(session)?.lifecycle;
         let is_initialize = method == lsp_request_method!("initialize");

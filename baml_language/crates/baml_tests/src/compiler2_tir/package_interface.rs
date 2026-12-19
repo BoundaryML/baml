@@ -1,13 +1,3 @@
-//! BEP-066 mounted-package linking: the enriched `PackageInterface` export schema.
-//!
-//! These tests pin the *derivation* of the new loc-free rows — interface
-//! surfaces (params/bounds/`requires`/associated types/fields/methods), class
-//! field attributes and per-parameter bounds, function bounds and stable
-//! fully-qualified names, and the full namespace set — plus borsh round-trip
-//! and cross-database byte determinism. The mounted-package integration suites
-//! additionally pin their source-less type, call, runtime, and artifact
-//! consumption; these focused tests keep the derivation contract readable.
-
 use baml_base::Name;
 use baml_compiler2_tir::{
     package_interface::{
@@ -132,9 +122,6 @@ fn fixture_db() -> ProjectDatabase {
         "util/helpers.baml",
         "function helper() -> int throws never {\n    1\n}\n",
     );
-    // A namespace whose ONLY item is an interface: before interface export its
-    // namespace was invisible in the interface (interfaces were dropped and
-    // nothing else exported from it).
     db.file("shapes/only_iface.baml", "interface Marker {\n}\n");
     db
 }
@@ -166,9 +153,6 @@ fn method<'a>(methods: &'a [ExportedFunction], name: &str) -> &'a ExportedFuncti
         .unwrap_or_else(|| panic!("method {name} is exported"))
 }
 
-/// The unique exported impl of `interface_name` whose for-type satisfies
-/// `for_ty` — panics on zero or several (the fixtures are written so each
-/// lookup is unambiguous).
 #[track_caller]
 fn impl_row<'a>(
     iface: &'a PackageInterface,
@@ -228,14 +212,11 @@ fn interface_export_carries_full_symbolic_surface() {
     assert!(param_bounds.is_empty());
     assert!(requires.is_empty(), "Source requires nothing");
 
-    // `type Item extends Anchor` — bound realized, no default.
     let item = assoc(associated_types, "Item");
     let bound = item.bound.as_ref().expect("Item carries its Anchor bound");
     assert_eq!(bound.name.name().as_str(), "Anchor");
     assert!(item.default.is_none());
 
-    // `type Items = Self.Item[]` — default pre-lowered with symbolic `Self`:
-    // a list of a projection onto the symbolic receiver.
     let items = assoc(associated_types, "Items");
     assert!(items.bound.is_none());
     let default = items.default.as_ref().expect("Items carries its default");
@@ -258,15 +239,12 @@ fn interface_export_carries_full_symbolic_surface() {
         "projection base must be the symbolic Self type variable"
     );
 
-    // Fields with schema attributes, resolved in the interface's own scope.
     let (field_name, field_ty, attrs) = &fields[0];
     assert_eq!(field_name.as_str(), "label");
     assert!(matches!(field_ty, Ty::String));
     assert_eq!(attrs.alias.as_deref(), Some("lbl"));
     assert_eq!(attrs.description.as_deref(), Some("source label"));
 
-    // Required AND default methods (exported split), signatures with
-    // symbolic `Self`.
     let next = method(required_methods, "next");
     assert!(
         matches!(&next.params[0].ty, Ty::TypeVar(p, _) if p.as_str() == "Self"),
@@ -297,8 +275,6 @@ fn interface_requires_closure_is_pre_realized() {
     let db = fixture_db();
     let iface = user_interface(&db);
 
-    // `Feed requires Source<Item = Self.Item>` — the pinning idiom: the pin
-    // must survive as a symbolic projection onto Feed's own `Self`.
     let ExportedType::Interface { requires, .. } = lookup(iface, &[], "Feed") else {
         panic!("Feed must export as ExportedType::Interface");
     };
@@ -325,8 +301,6 @@ fn interface_requires_closure_is_pre_realized() {
         "the projection is onto the REQUIRING interface's symbolic Self"
     );
 
-    // `Swapped<A, B> requires Pair<B, A>` — generic-argument substitution at
-    // identity args: the parent entry carries the child's params, swapped.
     let ExportedType::Interface {
         generic_params,
         param_bounds,
@@ -442,7 +416,6 @@ fn namespace_set_is_complete() {
         "a namespace whose only item is an interface is still in the set"
     );
 
-    // And the interface-only namespace now has a structural row too.
     assert!(matches!(
         lookup(iface, &["shapes"], "Marker"),
         ExportedType::Interface { .. }
@@ -462,7 +435,6 @@ fn enriched_interface_borsh_round_trips() {
     let decoded: PackageInterface = borsh::from_slice(&bytes).expect("deserialize");
     assert_eq!(iface, &decoded);
 
-    // The stdlib exercises the gnarly idioms — round-trip it too.
     let stdlib = package_interface(
         &db,
         baml_compiler2_hir::package::lang_roots(&db)
@@ -476,9 +448,6 @@ fn enriched_interface_borsh_round_trips() {
 
 #[test]
 fn enriched_interface_derivation_is_deterministic() {
-    // Two independently built databases over the same sources must produce
-    // byte-identical borsh — the soundness foundation for B-694-style caching
-    // of the enriched schema.
     let db1 = fixture_db();
     let db2 = fixture_db();
 
@@ -510,7 +479,6 @@ fn enriched_interface_derivation_is_deterministic() {
 fn stdlib_interfaces_derive_enriched() {
     let db = make_db();
 
-    // Every stdlib package derives its enriched interface without panicking.
     for package in baml_base::LangPackage::ALL {
         let name = package.manifest_name();
         let iface = package_interface(
@@ -525,8 +493,6 @@ fn stdlib_interfaces_derive_enriched() {
         );
     }
 
-    // Spot-check the gnarliest idiom: `Iterator requires
-    // Iterable<Item = Self.Item, Error = Self.Error>`.
     let baml = package_interface(
         &db,
         baml_compiler2_hir::package::lang_roots(&db)
@@ -587,13 +553,6 @@ fn stdlib_interfaces_derive_enriched() {
 
 #[test]
 fn self_in_requirement_generic_args_and_bounds_stays_symbolic() {
-    // `Self` written inside a `requires` clause's generic ARGUMENTS (not an
-    // associated-type binding) must export as the symbolic rigid `Self` — the
-    // closure walker previously lowered these argument positions with no
-    // `Self` in scope, silently producing `Ty::Error`. The bound positions
-    // (interface-level `T extends Parent<Self>` and method-level
-    // `f<U extends Parent<Self>>`) already resolved symbolically — pinned
-    // here so they cannot regress.
     let mut db = make_db();
     db.file(
         "self_shapes.baml",
@@ -619,8 +578,6 @@ interface M {
     assert_no_diagnostic_errors(&db);
     let iface = user_interface(&db);
 
-    // `requires Parent<Self>` — the CRTP shape: the argument is the symbolic
-    // rigid `Self` type variable.
     let ExportedType::Interface { requires, .. } = lookup(iface, &[], "Crtp") else {
         panic!("Crtp must export as ExportedType::Interface");
     };
@@ -632,9 +589,6 @@ interface M {
         requires[0].generics[0]
     );
 
-    // `requires Parent<Self.Item>` — the argument is a symbolic projection
-    // onto the REQUIRING interface's `Self` (unpinned at the declaration, so
-    // it must not collapse).
     let ExportedType::Interface { requires, .. } = lookup(iface, &[], "Projected") else {
         panic!("Projected must export as ExportedType::Interface");
     };
@@ -649,7 +603,6 @@ interface M {
         "requirement generic arg `Self.Item` must stay a symbolic projection, got {arg:?}"
     );
 
-    // Interface-level param bound using `Self` (already symbolic — pinned).
     let ExportedType::Interface { param_bounds, .. } = lookup(iface, &[], "Recur") else {
         panic!("Recur must export as ExportedType::Interface");
     };
@@ -659,7 +612,6 @@ interface M {
         param_bounds[0][0].generics[0]
     );
 
-    // Method-level generic bound using `Self` (already symbolic — pinned).
     let ExportedType::Interface {
         required_methods, ..
     } = lookup(iface, &[], "M")
@@ -674,16 +626,12 @@ interface M {
     );
 }
 
-// ── Exported implementation rows ───────────────────────────────────────────
-
 #[test]
 fn in_body_impl_exports_with_field_links() {
     let db = fixture_db();
     assert_no_diagnostic_errors(&db);
     let iface = user_interface(&db);
 
-    // `class Sticker { implements Labeled { tag as kind } }` — the in-body
-    // shape with an explicit field link and no overrides.
     let row = impl_row(iface, "Labeled", is_class_named("Sticker"));
     assert_eq!(row.interface.name.name().as_str(), "Labeled");
     assert_eq!(row.interface.name.package().as_str(), "user");
@@ -715,8 +663,6 @@ fn in_body_impl_exports_with_field_links() {
     assert_eq!(class_qtn.name().as_str(), "Sticker");
     assert!(row.methods.is_empty(), "no overrides were written");
 
-    // `class Card { implements Anchor { … } }` — in-body with an override:
-    // the method row carries the class-qualified fqn and the interface target.
     let card = impl_row(iface, "Anchor", is_class_named("Card"));
     assert!(
         matches!(&card.origin, ExportedImplOrigin::InBodyClass { class_qtn }
@@ -747,10 +693,6 @@ fn out_of_body_impl_realizes_self_to_the_for_type() {
     let db = fixture_db();
     let iface = user_interface(&db);
 
-    // `implement Mergeable for Tone` — a free impl on an enum; `Self` in the
-    // override's signature (receiver, parameter, AND return position) must
-    // realize to the for-type, never leak as `Ty::Error` (the
-    // `function_signature_ty` free-impl deficiency this export bypasses).
     let row = impl_row(
         iface,
         "Mergeable",
@@ -781,8 +723,6 @@ fn out_of_body_impl_realizes_self_to_the_for_type() {
     );
     assert!(matches!(&merge.sig.callable_throws, Ty::Never));
     assert!(merge.sig.generic_params.is_empty());
-    // A free-impl method's fqn renders owner-less — identity is the structural
-    // (impl, name) pair, and MIR's scoped symbol is reconstructed downstream.
     assert_eq!(merge.sig.callable_fqn, "user.merge");
 }
 
@@ -791,7 +731,6 @@ fn generic_impl_exports_params_bounds_and_patterns() {
     let db = fixture_db();
     let iface = user_interface(&db);
 
-    // `implement<T extends Anchor> Pair<T, T> for Box<T>`.
     let row = impl_row(iface, "Pair", is_class_named("Box"));
     assert!(matches!(row.origin, ExportedImplOrigin::OutOfBody));
     assert_eq!(
@@ -809,7 +748,6 @@ fn generic_impl_exports_params_bounds_and_patterns() {
     assert_eq!(row.param_bounds[0].len(), 1);
     assert_eq!(row.param_bounds[0][0].name.name().as_str(), "Anchor");
 
-    // The interface head carries the impl's args over its own params.
     assert_eq!(row.interface.generics.len(), 2);
     for arg in &row.interface.generics {
         assert!(
@@ -827,7 +765,6 @@ fn generic_impl_exports_params_bounds_and_patterns() {
     assert_eq!(args.len(), 1);
     assert!(matches!(&args[0], Ty::TypeVar(p, _) if p.as_str() == "T"));
 
-    // The override's signature stays parametric over the impl's `T`.
     let first = impl_method(&row.methods, "first");
     assert!(
         matches!(&first.sig.params[0].ty, Ty::Class(qtn, args, _)
@@ -845,15 +782,6 @@ fn generic_impl_exports_params_bounds_and_patterns() {
 
 #[test]
 fn dep_interface_rows_resolve_only_for_mounted_packages() {
-    // BEP-066 mounted-package linking: an `ExportedType::Interface` row resolves through
-    // `PackageResolutionContext::resolve_type` ONLY when the dependency
-    // is a MOUNTED (source-less) package — its rows are the sole
-    // representation. A source-backed dependency's interface rows stay
-    // invisible (its interfaces resolve through source items on the loc path),
-    // preserving pre-export resolution for every source-backed dep.
-    //
-    // Every path into a dependency is written in full, from its edge name: a
-    // path that starts at one of its namespaces (`iter.Range`) names nothing.
     use baml_compiler2_tir::package_interface::package_resolution_context;
 
     let mut db = make_db();
@@ -872,7 +800,6 @@ fn dep_interface_rows_resolve_only_for_mounted_packages() {
 
     let path = |parts: &[&str]| -> Vec<Name> { parts.iter().map(|p| Name::new(*p)).collect() };
 
-    // The source-backed row IS exported…
     let baml = package_interface(
         &db,
         baml_compiler2_hir::package::lang_roots(&db)
@@ -887,8 +814,6 @@ fn dep_interface_rows_resolve_only_for_mounted_packages() {
         "baml.iter.Iterator is exported as an interface row"
     );
 
-    // …but the package-prefixed dep search must not resolve through it
-    // (baml has source; its interfaces resolve via source items).
     assert!(
         res_ctx
             .resolve_type(&db, &path(&["baml", "iter", "Iterator"]), &[])
@@ -896,20 +821,16 @@ fn dep_interface_rows_resolve_only_for_mounted_packages() {
         "source-backed dep interface row must stay invisible to package-prefixed resolution"
     );
 
-    // A MOUNTED dependency's interface row resolves.
     let (_, ty) = res_ctx
         .resolve_type(&db, &path(&["app", "Marker"]), &[])
         .expect("mounted interface row resolves via the package-prefixed path");
     assert!(matches!(ty, Ty::Interface(ref qtn, _, _, _) if qtn.name().as_str() == "Marker"));
 
-    // Contrast: a dep CLASS in the same namespace still resolves through the
-    // interface rows — the gate is interface-specific.
     let (_, ty) = res_ctx
         .resolve_type(&db, &path(&["baml", "iter", "Range"]), &[])
         .expect("dep class resolves via the package-prefixed path");
     assert!(matches!(ty, Ty::Class(ref qtn, _, _) if qtn.name().as_str() == "Range"));
 
-    // Without the edge name in front, neither is a path to anything.
     for unqualified in [&["iter", "Iterator"][..], &["iter", "Range"], &["Marker"]] {
         assert!(
             res_ctx.resolve_type(&db, &path(unqualified), &[]).is_none(),
@@ -924,16 +845,12 @@ fn impl_assoc_bindings_export_pins_and_filled_defaults() {
     let db = fixture_db();
     let iface = user_interface(&db);
 
-    // `class Deck { implements Source { type Item = Card … } }` — the explicit
-    // pin plus the interface's `type Items = Self.Item[]` default, filled at
-    // this impl's receiver.
     let row = impl_row(iface, "Source", is_class_named("Deck"));
     assert!(
         matches!(&row.origin, ExportedImplOrigin::InBodyClass { class_qtn }
         if class_qtn.name().as_str() == "Deck")
     );
 
-    // Rows in interface declaration order: Item (pinned), Items (defaulted).
     assert_eq!(
         row.associated_types
             .iter()
@@ -943,8 +860,6 @@ fn impl_assoc_bindings_export_pins_and_filled_defaults() {
     );
     let (_, item) = &row.associated_types[0];
     assert!(matches!(item, Ty::Class(qtn, ..) if qtn.name().as_str() == "Card"));
-    // The default keeps its `Self.Item` projection symbolic over the receiver
-    // (the runtime/consumer reduces it back through this same impl).
     let (_, items) = &row.associated_types[1];
     let Ty::List(inner, _) = items else {
         panic!("Items must fill as a list, got {items:?}");
@@ -956,7 +871,6 @@ fn impl_assoc_bindings_export_pins_and_filled_defaults() {
         "Items default stays a projection on the receiver, got {inner:?}"
     );
 
-    // The interface head carries the same bindings, sorted by name.
     assert_eq!(row.interface.associated_types.len(), 2);
     assert_eq!(
         row.interface
@@ -967,7 +881,6 @@ fn impl_assoc_bindings_export_pins_and_filled_defaults() {
         ["Item", "Items"]
     );
 
-    // The override types against the pinned assoc.
     let next = impl_method(&row.methods, "next");
     assert!(matches!(&next.sig.return_type, Ty::Class(qtn, ..)
         if qtn.name().as_str() == "Card"));
@@ -979,7 +892,6 @@ fn blanket_impl_exports_the_bare_typevar_pattern() {
     let db = fixture_db();
     let iface = user_interface(&db);
 
-    // `implement<T> Tagged for T`.
     let row = impl_row(iface, "Tagged", |ty| matches!(ty, Ty::TypeVar(..)));
     assert!(matches!(row.origin, ExportedImplOrigin::OutOfBody));
     assert_eq!(row.generic_params.len(), 1);
@@ -1007,7 +919,6 @@ fn blanket_impl_exports_the_bare_typevar_pattern() {
 fn stdlib_impls_export_and_int_equals_is_complete() {
     let db = make_db();
 
-    // Every stdlib package derives its impls table without panicking.
     for package in baml_base::LangPackage::ALL {
         let name = package.manifest_name();
         let _ = &package_interface(
@@ -1019,7 +930,6 @@ fn stdlib_impls_export_and_int_equals_is_complete() {
         .impls;
     }
 
-    // Spot-check `implement Equals for int` (baml.ops).
     let baml = package_interface(
         &db,
         baml_compiler2_hir::package::lang_roots(&db)
@@ -1059,15 +969,6 @@ fn stdlib_impls_export_and_int_equals_is_complete() {
     );
 }
 
-// ── Mounted source-less packages in type positions ─────────────────────────
-
-/// A package mounted as a `borsh(PackageInterface)`
-/// blob — with NO source files — resolves in TYPE positions at check level.
-/// Each test compiles a fixture "library" package (files under
-/// `<builtin>/app/…` so `file_package` assigns them the package name `app`),
-/// captures its interface blob, mounts it in a FRESH database as `app`, and
-/// runs `collect_diagnostics` over consumer code. The call/runtime integration
-/// suites exercise the same blobs beyond this check-level module.
 pub(super) mod mounted {
     use baml_base::Name;
     use baml_compiler2_tir::package_interface::package_interface;
@@ -1075,18 +976,10 @@ pub(super) mod mounted {
 
     use super::super::support::make_db;
 
-    /// Compile `files` as the source of a library package named `app` and
-    /// capture its `ArtifactKind::PackageInterface` envelope. The files ride
-    /// under `<builtin>/app/…` so `file_package` assigns them the `app`
-    /// package — the blob's qualified names therefore read `app.…`, matching
-    /// the mount alias exactly (re-aliasing a blob under a different name is
-    /// out of scope for this PR).
     pub(crate) fn app_blob(files: &[(&str, &str)]) -> Vec<u8> {
         let mut db = make_db();
         let app = db.dependency("app");
         for (path, src) in files {
-            // A source-bearing `Dependency` root at `<builtin>/app`: library
-            // fixtures ride the same `<builtin>/` emit group the stdlib does.
             db.file(format!("<builtin>/app/{path}"), src);
         }
         assert_no_diagnostic_errors(&db);
@@ -1099,8 +992,6 @@ pub(super) mod mounted {
             .expect("serialize app interface")
     }
 
-    /// A fresh consumer database with `blob` mounted as `app` and NO `app`
-    /// source anywhere.
     fn consumer_db(blob: Vec<u8>, files: &[(&str, &str)]) -> ProjectDatabase {
         let mut db = make_db();
         db.mount("app", blob);
@@ -1110,7 +1001,6 @@ pub(super) mod mounted {
         db
     }
 
-    /// The check-level error messages (with codes) for user files of `db`.
     fn error_messages(db: &ProjectDatabase) -> Vec<String> {
         baml_db::collect_diagnostics(db)
             .iter()
@@ -1134,9 +1024,6 @@ pub(super) mod mounted {
         );
     }
 
-    /// The shared library fixture: a class implementing a library interface
-    /// (in-body impl), blob-side `Equals`/`Compare` impls, an enum, an alias,
-    /// and a free function.
     const LIB: &str = r#"
 interface Describable {
     function describe(self) -> string throws never
@@ -1266,7 +1153,6 @@ function f(c: Card) -> int throws never {
 
     #[test]
     fn user_impl_of_mounted_interface_missing_method_is_rejected() {
-        // E0113: the blob row's REQUIRED method list drives coverage.
         let db = consumer_db(
             lib_blob(),
             &[(
@@ -1287,8 +1173,6 @@ class Card {
 
     #[test]
     fn user_impl_of_mounted_interface_signature_mismatch_is_rejected() {
-        // E0120: the override must conform to the blob row's symbolic-Self
-        // signature.
         let db = consumer_db(
             lib_blob(),
             &[(
@@ -1329,8 +1213,6 @@ function m(s: app.Status) -> int throws never {
         );
         assert_clean(&db);
 
-        // A missing arm gets the normal non-exhaustive diagnostic, fed by the
-        // blob's variant list.
         let db = consumer_db(
             blob,
             &[(
@@ -1366,9 +1248,6 @@ function a(s: app.Score) -> int throws never {
 
     #[test]
     fn operators_resolve_through_blob_impl_rows() {
-        // `==` is universal; `<` is the check-observable consumer of the blob's
-        // `Equals`/`Compare` rows (ordering requires `baml.ops.Compare`
-        // membership, discharged through the mounted impls table).
         let db = consumer_db(
             lib_blob(),
             &[(
@@ -1403,8 +1282,6 @@ function n() -> int throws never {
 
     #[test]
     fn function_reference_and_call_type_from_mounted_signature() {
-        // References and direct calls share the exported signature and both
-        // receive a loc-free External resolution.
         let db = consumer_db(
             lib_blob(),
             &[(
@@ -1425,10 +1302,6 @@ function r() -> int throws never {
 
     #[test]
     fn user_impl_overlapping_mounted_blanket_impl_is_coherence_checked() {
-        // The blob exports `implement<T> Taggable for T`. A user impl of
-        // `app.Taggable` for a local class overlaps it — E0132, attributed
-        // primary-only at the user's impl (the blob row has no span), with
-        // the partner rendered structurally.
         let db = consumer_db(
             lib_blob(),
             &[(
@@ -1452,9 +1325,6 @@ implement app.Taggable for Mine {
 
     #[test]
     fn llm_companions_of_mounted_return_type_resolve_in_consumer_expansion() {
-        // A consumer-side declarative LLM function's companions (`@spec`,
-        // `@stream`, ...) name the mounted return type, which must resolve
-        // with no dependency source.
         let db = consumer_db(
             lib_blob(),
             &[(

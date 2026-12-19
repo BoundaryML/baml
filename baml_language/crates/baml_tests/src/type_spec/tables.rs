@@ -1,9 +1,3 @@
-//! Recorded-table assertions (S16): the fattened `InferenceResult`
-//! carries MIR's inputs alongside the types; these tests pin each
-//! table's entries on small bodies, keyed by source snippet. The
-//! corpus-scale check is the differential MIR gate; these pin the
-//! per-road recording semantics the gate builds on.
-
 use baml_compiler2_hir_ty::{
     infer::{CallTypeArgPlan, MemberResolution, MethodCallee, Receiver, infer_body},
     render::Viewpoint,
@@ -11,9 +5,6 @@ use baml_compiler2_hir_ty::{
 
 use crate::engine::TestDbExt;
 
-/// Every recorded member resolution in `source`, as sorted
-/// `(snippet, kind)` pairs - the snippet is the recorded expression's
-/// exact text, so assertions read as the language they pin.
 fn member_resolutions(source: &str) -> Vec<(String, String)> {
     let mut db = crate::compiler2_tir::support::make_db();
     let file = db.file("test.baml", source);
@@ -33,9 +24,6 @@ fn member_resolutions(source: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The dispatch MODE of a resolution. A class-inherent method spells its
-/// binding too, as the historical names did; an interface method's binding
-/// is the separate axis [`receiver`] reads.
 fn kind(resolution: &MemberResolution<'_>) -> &'static str {
     match resolution {
         MemberResolution::Field { .. } => "Field",
@@ -61,8 +49,6 @@ fn kind(resolution: &MemberResolution<'_>) -> &'static str {
     }
 }
 
-/// Every recorded METHOD resolution in `source` with whether the access
-/// binds its receiver, as sorted `(snippet, "Bound" | "Unbound")` pairs.
 fn method_receivers(source: &str) -> Vec<(String, &'static str)> {
     let mut db = crate::compiler2_tir::support::make_db();
     let file = db.file("test.baml", source);
@@ -141,8 +127,6 @@ function mr_calls() -> int throws never {
         resolutions.contains(&("mr_free".into(), "Free".into())),
         "direct call records Free at the callee: {resolutions:?}"
     );
-    // The call spelling and the value spelling both record the static
-    // as UnboundMethod (no receiver; `self` stays a parameter).
     assert_eq!(
         resolutions
             .iter()
@@ -187,20 +171,12 @@ function mr_concrete(d: Dog) -> string throws never {
         resolutions.contains(&("n.describe".into(), "InterfaceVirtualMethod".into())),
         "existential method call is a virtual slot: {resolutions:?}"
     );
-    // An implements-block method is Impl-owned (never a class-inherent
-    // method), so a concrete receiver resolves through the impl tier and
-    // the record is InterfaceConcreteMethod carrying the impl block, the
-    // resolved body, and the carried owner frame.
     assert!(
         resolutions.contains(&("d.describe".into(), "InterfaceConcreteMethod".into())),
         "concrete receiver resolves through the matched impl: {resolutions:?}"
     );
 }
 
-/// The binding axis is independent of the dispatch mode: `recv.m()` binds
-/// its receiver whether the callee is inherent, a virtual slot, or a
-/// statically-matched impl; `I.m(recv)` and `(C as I).m(recv)` never do —
-/// there `self` is the written first argument.
 #[test]
 fn records_method_binding_axis() {
     let source = r#"
@@ -533,12 +509,6 @@ function sc_companion() -> baml.Map<string, int> throws never {
     assert_eq!(extraction_throws.as_deref(), Some("unknown"));
 }
 
-// The inference tables behind a scoped `type T = …` binding, which BAML
-// cannot observe: the call plan carries the binding's own rigid parameter
-// (marked by the scoped index bit) while the name is in scope, and the
-// shadowed static class again once the block closes. The observable
-// semantics live in `baml_src/scoped_type_bindings` and the
-// `scoped_type_*` diagnostic projects.
 #[test]
 fn scoped_type_bindings_are_rigid_frame_parameters() {
     use baml_compiler2_hir_ty::diagnostics::TirTypeError;
@@ -703,12 +673,6 @@ function pd_take(a: int, tag: string = "t", n: int = 1 + 2, bad: int = "x") -> i
 
 #[test]
 fn call_plan_waits_for_sibling_vars() {
-    // The finish fixpoint must not commit a bounded var from its ground
-    // lowers while a sibling var occurring in a DEFERRED lower is still
-    // solvable (rustc solves fallback only at quiescence): deep_equals'
-    // T here has lowers {"caught", "caught" | ?T_gen[]} and must wait
-    // for ?T_gen = int, giving string | int[] - not commit to string
-    // from the ground subset and silently fail the deferred bound.
     let source = r#"
 function de_eq<T>(a: T, b: T) -> bool throws never {
     true
@@ -756,11 +720,6 @@ function de_probe() -> bool throws never {
 
 #[test]
 fn call_plan_effect_solves_from_deferred_lambda() {
-    // Goals before solving (rustc's fulfillment-before-defaults, round
-    // ordering): E's only REGISTERED bound is the declared-throws upper
-    // (`throws unknown`), while the lambda argument's `throws never`
-    // lower rides a deferred sub - draining goals first lands the lower
-    // before E commits, so E = never, not the minimum-upper unknown.
     let source = r#"
 function ir_probe() -> int {
     let it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2, 3, 4]);
@@ -797,10 +756,6 @@ function ir_probe() -> int {
 
 #[test]
 fn assign_target_chain_records() {
-    // A member/place assignment target types as an ordinary place
-    // expression (r-a's infer_assignee_expr): the chain's types and
-    // resolutions record - MIR's slot road resolves the store through
-    // them - and the field's type is the value's expectation.
     let source = r#"
 class FaNode {
     value int
@@ -823,11 +778,6 @@ function fa_probe(n: FaNode) -> int throws never {
 
 #[test]
 fn union_field_access_records_virtual_view() {
-    // Proper dyn (ruled 2026-08-11): a field access on a UNION receiver
-    // whose members all share one realized declaring-interface view
-    // records InterfaceVirtualField through that view - TIR's
-    // "authoritative for union receivers" rule - so MIR emits the
-    // virtual read instead of falling back to a tag switch.
     let source = r#"
 interface UvHasSound {
     sound string
@@ -853,12 +803,6 @@ function uv_probe(animal: UvCat | UvDog) -> string throws never {
 
 #[test]
 fn pattern_ascription_records_written_nominal() {
-    // Ruling 3 (S15): bindings record the WRITTEN pattern type; aliases
-    // are nominal by design. The scrutinee's structural analysis may
-    // expand the alias transiently, but the recorded type is the
-    // declared form (rustc's user_provided_types discipline - the
-    // written annotation is the artifact, normalization never
-    // overwrites it).
     let source = r#"
 function pa_probe() -> int {
     let j: baml.json.json = baml.json.parse("[1, 2, 3]");

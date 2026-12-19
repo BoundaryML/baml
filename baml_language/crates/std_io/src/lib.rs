@@ -1,8 +1,5 @@
-//! Native BEP-092 implementation for `baml.io`.
-
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -47,7 +44,6 @@ impl crate::bindings::io::Rust for Natives {
     }
 }
 
-/// Standard I/O on the operating system.
 #[cfg(not(target_family = "wasm"))]
 mod os {
     use std::{
@@ -64,8 +60,6 @@ mod os {
     pub(crate) struct Os;
 
     impl IoPlatform for Os {
-        /// Writes to standard output or error and flushes. Errors are ignored, as
-        /// `print` has no error channel.
         fn write_out(stream: Stream, bytes: &[u8]) {
             let _ = match stream {
                 Stream::Stdout => {
@@ -96,12 +90,6 @@ mod os {
             })
         }
     }
-
-    // ============================================================================
-    // Lazy Dedicated Stdin Reader Thread + Queue (`NB-62`)
-    // ============================================================================
-    // Never consumes `BlockingPool` threads for `std::io::stdin().read_line()`, so
-    // cancelled `baml.io.input()` calls can never exhaust the shared blocking pool!
 
     struct StdinWaiterState {
         result: Option<Result<String, String>>,
@@ -254,8 +242,6 @@ mod os {
     }
 }
 
-/// On wasm, stdout/stderr go to the host's `write` import and `input` raises
-/// `HostUnavailable`.
 #[cfg(any(target_family = "wasm", test))]
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 mod web {

@@ -1,5 +1,3 @@
-//! The second pass: mapping an arena and filling it.
-
 use std::{
     io,
     mem::{align_of, needs_drop, size_of},
@@ -17,25 +15,13 @@ use super::{
 };
 use crate::{layout::align_up_16, space::os_page_size};
 
-/// Frees a [`PackageArena`] allocated by [`PackageArenaBuilder`].
-///
-/// # Safety
-/// Called only by [`PackageArena::release`] after every registered [`ArenaDrop`]
-/// has run and no references into the arena remain.
 unsafe fn free_package_arena(arena: ThinPtr<PackageArena>) {
-    // SAFETY: the caller's contract: the arena is still mapped and nothing
-    // else refers to it.
     let contents_len = usize::try_from(*unsafe { arena.as_ref() }.size())
         .unwrap_or_else(|_| unreachable!("arena size fits in usize"));
-    // `PackageArenaBuilder::new` mapped exactly the arena's fields and its contents.
     let mapped_len = PackageArena::contents_offset() + contents_len;
-    // SAFETY: what `pages::map` returned for that length, and by the
-    // caller's contract nothing refers into it.
     unsafe { pages::unmap(arena.addr().cast::<u8>(), mapped_len) };
 }
 
-/// Where the sections of the image an arena carries are, while the arena is
-/// built: all of it writable, none of it executable yet.
 #[derive(Debug, Clone, Copy)]
 pub struct ImageSections {
     pub read_only: NonNull<[u8]>,
@@ -43,29 +29,17 @@ pub struct ImageSections {
     pub data: NonNull<[u8]>,
 }
 
-/// Bump-allocates heap objects, [`ArenaList`]s, [`ArenaMap`]s, and [`ArenaDrop`]
-/// nodes into one contiguous [`PackageArena`].
-///
-/// If dropped before [`Self::finish`] (e.g. on panic), every already-registered
-/// object/list is released and the arena is unmapped.
 pub struct PackageArenaBuilder {
     arena: ThinPtr<PackageArena>,
     image: ImageSections,
-    /// What [`ArenaAlloc::alloc_data`] hands out: the data section after
-    /// the image's own data. `data_used` and `data_capacity` count from it.
     data_base: NonNull<u8>,
     data_used: usize,
     data_capacity: usize,
-    /// How many drops the arena's list has room for.
     drops_capacity: usize,
-    /// How many of those have been asked for. How many have been filled in
-    /// is the length of the arena's own list.
     drops_requested: usize,
 }
 
 impl PackageArenaBuilder {
-    /// Maps a new zeroed [`PackageArena`] with the given capacity. All of it
-    /// is writable, and none of it executable, until [`Self::finish`].
     pub fn new(capacity: ArenaCapacity) -> Self {
         let page = os_page_size();
         assert!(
@@ -82,10 +56,6 @@ impl PackageArenaBuilder {
             in_memory(Some(image.data)),
         );
 
-        // The list of drops and the image's constants share the pages of
-        // the arena's own fields, which have the same access. The code
-        // starts on a page boundary, with the constants before it and the
-        // data after any page of it.
         let drops_offset =
             PackageArena::contents_offset().next_multiple_of(align_of::<ArenaDrop>());
         let drops_len = capacity
@@ -98,7 +68,6 @@ impl PackageArenaBuilder {
             .expect(overflow);
         let read_only_offset = text_offset - read_only_before_text;
         let data_offset = end_of(text_offset, in_memory(image.data_after_text()));
-        // Declarations follow the image's own data.
         let image_data_end = image_data_len.checked_next_multiple_of(16).expect(overflow);
         let data_len = end_of(image_data_end, capacity.data);
         let mapped_len = end_of(data_offset, data_len)
@@ -112,9 +81,6 @@ impl PackageArenaBuilder {
             offset: offset as u64,
             len: len as u64,
         };
-        // SAFETY: `base` is a fresh page-aligned mapping of `mapped_len`
-        // bytes, which is the arena's fields and `contents_len` more, and
-        // the list of drops starts inside it, aligned.
         unsafe {
             PackageArena::init_header(
                 wide,
@@ -128,9 +94,7 @@ impl PackageArenaBuilder {
                 (capacity.drops != 0).then(|| base.add(drops_offset).cast::<ArenaDrop>()),
             );
         }
-        // SAFETY: an arena was just initialized there.
         let arena = unsafe { ThinPtr::<PackageArena>::from_addr(base.cast()) };
-        // SAFETY: every offset is inside the mapping or at its end.
         let bytes_at = |offset: usize, len: usize| {
             NonNull::slice_from_raw_parts(unsafe { base.add(offset) }, len)
         };
@@ -141,7 +105,6 @@ impl PackageArenaBuilder {
                 text: bytes_at(text_offset, text_len),
                 data: bytes_at(data_offset, image_data_len),
             },
-            // SAFETY: inside the mapping or at its end, as above.
             data_base: unsafe { base.add(data_offset + image_data_end) },
             data_used: 0,
             data_capacity: capacity.data,
@@ -150,73 +113,41 @@ impl PackageArenaBuilder {
         }
     }
 
-    /// Where the image this arena was given room for goes. The caller
-    /// fills these in before finishing.
     pub fn image_sections(&mut self) -> ImageSections {
         self.image
     }
 
-    /// Returns the [`ThinPtr<PackageArena>`] being built.
     pub fn arena_ptr(&self) -> ThinPtr<PackageArena> {
         self.arena
     }
 
-    /// Puts `drop` on the arena's list of things to release, in room that
-    /// [`ArenaAlloc::alloc_drop_node`] was asked for.
-    ///
-    /// # Safety
-    /// `drop` is for something initialized in this arena that has not been
-    /// registered before.
     unsafe fn link_drop(&mut self, drop: ArenaDrop) {
         let registered = unsafe { self.arena.as_ref() }.drops().len();
         assert!(
             registered < self.drops_requested as u64,
             "a drop was registered that no room was asked for"
         );
-        // SAFETY: the builder has the arena to itself, and fewer drops are
-        // registered than were asked for, which is no more than its list
-        // has room for.
         unsafe { PackageArena::push_drop(self.arena, drop) };
     }
 
-    /// Reserves an uninitialized slot for a sized object `T` without registering a drop yet.
     pub fn reserve_slot<T>(&mut self) -> NonNull<T> {
         self.alloc_data(size_of::<T>(), align_of::<T>()).cast()
     }
 
-    /// Reserves an uninitialized 16-byte-aligned slot for an unsized object of
-    /// `total_size` bytes without registering a drop yet.
     pub fn reserve_unsized_slot(&mut self, total_size: usize) -> NonNull<u8> {
         self.alloc_data(align_up_16(total_size), 16)
     }
 
-    /// Registers an [`ArenaDrop::object`] node for an already-initialized heap
-    /// object living inside this arena.
-    ///
-    /// # Safety
-    /// `obj` must point to a completely initialized `bex2_heap_types` heap object
-    /// inside this arena that has not been registered for drop before.
     pub unsafe fn register_object_drop(&mut self, obj: ThinPtr<Object>) {
         self.alloc_drop_node();
         unsafe { self.link_drop(ArenaDrop::object(obj)) };
     }
 
-    /// Registers an [`ArenaDrop::list`] node for an already-initialized slice
-    /// living inside this arena.
-    ///
-    /// # Safety
-    /// `first` must point to `len` initialized `T` elements inside this arena
-    /// that have not been registered for drop before.
     pub unsafe fn register_list_drop<T>(&mut self, first: NonNull<T>, len: usize) {
         self.alloc_drop_node();
         unsafe { self.link_drop(ArenaDrop::list(first, len)) };
     }
 
-    /// Allocates and writes a sized `bex2_heap_types` heap object `T`,
-    /// automatically registering an [`ArenaDrop::object`] node when `needs_drop::<T>()`.
-    ///
-    /// `T` must be a valid `bex2_heap_types` object layout starting with an
-    /// initialized `ObjectHeader` (because [`ArenaDrop::object`] drops via `entomb()`).
     pub fn write_object<T>(&mut self, val: T) -> ThinPtr<T> {
         let slot = self.alloc_value::<T>().cast::<T>();
         unsafe {
@@ -229,10 +160,6 @@ impl PackageArenaBuilder {
         }
     }
 
-    /// Allocates and writes a single sized Rust value `T` inside this arena,
-    /// automatically registering an [`ArenaDrop::list`] node of length 1 when
-    /// `needs_drop::<T>()`. Unlike [`Self::write_object`], `T` does not need an
-    /// `ObjectHeader`.
     pub fn write_value<T>(&mut self, val: T) -> ThinPtr<T> {
         let slot = self.alloc_value::<T>().cast::<T>();
         unsafe {
@@ -244,8 +171,6 @@ impl PackageArenaBuilder {
         }
     }
 
-    /// Writes `items` into a contiguous [`ArenaList<T>`], automatically
-    /// registering an [`ArenaDrop::list`] node when `needs_drop::<T>()`.
     pub fn write_slice<T>(&mut self, items: impl ExactSizeIterator<Item = T>) -> ArenaList<T> {
         let len = items.len();
         let Some(first) = self.alloc_slice::<T>(len) else {
@@ -265,7 +190,6 @@ impl PackageArenaBuilder {
         unsafe { ArenaList::from_raw_parts(first, len as u64) }
     }
 
-    /// Writes `entries` into an [`ArenaMap<K, V>`].
     pub fn write_map<K, V>(
         &mut self,
         entries: impl ExactSizeIterator<Item = (K, V)>,
@@ -273,20 +197,11 @@ impl PackageArenaBuilder {
         ArenaMap::from_list(self.write_slice(entries.map(MapEntry::from)))
     }
 
-    /// Consumes the builder and returns the finished [`ThinPtr<PackageArena>`]:
-    /// its machine code is executable, and that, its constants and its own
-    /// fields are no longer writable.
-    ///
-    /// # Panics
-    /// If the operating system refuses to change the access of part of the
-    /// arena. Use [`Self::try_finish`] to handle that.
     pub fn finish(self) -> ThinPtr<PackageArena> {
         self.try_finish()
             .unwrap_or_else(|error| panic!("could not protect a package arena: {error}"))
     }
 
-    /// [`Self::finish`], reporting a refusal by the operating system instead
-    /// of panicking. On failure the arena is released.
     pub fn try_finish(self) -> io::Result<ThinPtr<PackageArena>> {
         debug_assert!(
             self.data_used == self.data_capacity && self.drops_requested == self.drops_capacity,
@@ -294,24 +209,16 @@ impl PackageArenaBuilder {
         );
         let arena = self.arena;
         let base = arena.addr().cast::<u8>();
-        // The arena's fields, its drops and the image's constants: every
-        // page before the code.
         let text = self.image.text;
         let read_only_pages = text.addr().get() - base.addr().get();
-        // SAFETY: a whole number of pages at the start of the arena's
-        // mapping, and `self` holds no reference into them.
         unsafe { pages::protect(base, read_only_pages, Protection::Read)? };
         if !text.is_empty() {
             let text_pages = text.len().next_multiple_of(os_page_size());
-            // SAFETY: `new` mapped at least the code rounded up to a page
-            // before the data, and `self` holds no reference into it.
             unsafe {
                 pages::protect(text.cast(), text_pages, Protection::ReadExecute)?;
                 pages::flush_instruction_cache(text.cast(), text.len())?;
             }
         }
-        // The arena is the caller's now: do not release it as an abandoned
-        // builder would. Nothing else in the builder owns anything.
         std::mem::forget(self);
         Ok(arena)
     }
@@ -328,8 +235,6 @@ impl ArenaAlloc for PackageArenaBuilder {
             self.data_used,
             self.data_capacity
         );
-        // SAFETY: `start + size <= data_capacity`, so the offset is inside
-        // the data section.
         unsafe { self.data_base.add(start) }
     }
 
@@ -345,7 +250,6 @@ impl ArenaAlloc for PackageArenaBuilder {
 
 impl Drop for PackageArenaBuilder {
     fn drop(&mut self) {
-        // Only reached for a builder that was never finished.
         unsafe { PackageArena::release(self.arena) };
     }
 }
@@ -380,8 +284,6 @@ mod tests {
         sizer.alloc_slice::<CountedDrop<'_>>(3);
         sizer.alloc_slice::<MapEntry<SharedStr, u64>>(2);
         let cap = sizer.capacity();
-        // One drop each for the string, the slice and the map: none of them
-        // takes room in the data.
         assert_eq!(cap.drops, 3);
 
         let text = "a heap string longer than twenty-nine bytes for arena test";
@@ -434,16 +336,15 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 2);
     }
 
-    /// A function with the C signature `fn() -> i32` that returns 42.
     #[cfg(target_arch = "aarch64")]
     const RETURN_42: &[u8] = &[
-        0x40, 0x05, 0x80, 0x52, // mov w0, #42
-        0xc0, 0x03, 0x5f, 0xd6, // ret
+        0x40, 0x05, 0x80, 0x52,
+        0xc0, 0x03, 0x5f, 0xd6,
     ];
     #[cfg(target_arch = "x86_64")]
     const RETURN_42: &[u8] = &[
-        0xb8, 0x2a, 0x00, 0x00, 0x00, // mov eax, 42
-        0xc3, // ret
+        0xb8, 0x2a, 0x00, 0x00, 0x00,
+        0xc3,
     ];
 
     #[cfg(all(
@@ -479,7 +380,6 @@ mod tests {
         let sections = *unsafe { arena.as_ref() }.sections();
         let page = crate::space::os_page_size() as u64;
         let address = |section: NonNull<[u8]>| section.addr().get();
-        // The header's extents are where the builder said the image goes.
         assert_eq!(sections.text.range_in(arena).start, address(places.text));
         assert_eq!(sections.text.len, image.text);
         assert_eq!(
@@ -488,9 +388,6 @@ mod tests {
         );
         assert_eq!(sections.read_only.len, 5);
         assert_eq!(sections.data.range_in(arena).start, address(places.data));
-        // The image's sections lie where its extents alone say, relative to
-        // the code: that is what lets a compiler resolve references between
-        // them before the arena exists.
         assert_eq!(sections.text.offset % page, 0);
         assert_eq!(
             sections.text.offset - sections.read_only.offset,
@@ -500,12 +397,10 @@ mod tests {
             sections.data.offset - sections.text.offset,
             image.data_after_text().unwrap()
         );
-        // Declarations follow the image's data, aligned for any of them.
         assert_eq!(cell.as_ptr().addr(), address(places.data) + 16);
         assert_eq!(sections.data.len, 16 + 8);
 
         unsafe {
-            // The code runs, the constant reads back, and the data is still writable.
             let function: extern "C" fn() -> i32 = std::mem::transmute(places.text.cast::<u8>());
             assert_eq!(function(), 42);
             assert_eq!(
@@ -517,8 +412,6 @@ mod tests {
             PackageArena::release(arena);
         }
 
-        // An arena with no image has those sections empty, and its fields
-        // and its data on a page each.
         let mut sizer = PackageArenaSizer::new();
         sizer.alloc_data(16, 16);
         let mut builder = PackageArenaBuilder::new(sizer.capacity());

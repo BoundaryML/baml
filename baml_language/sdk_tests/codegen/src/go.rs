@@ -1,12 +1,3 @@
-//! Go SDK test codegen.
-//!
-//! Stages the shared fixture corpus — whose supported behavior mirrors the
-//! Python pydantic2 tests, plus an `unsupported_only` package proving deferred
-//! symbols leave valid Go behind — and one synthetic `package_edges` fixture
-//! for Go-specific cross-package import collisions. `package_edges` has no
-//! `baml_src`: it is built from a hand-constructed [`SymbolPool`] below,
-//! because the collisions it exercises are not expressible in BAML source.
-
 use std::{env, path::Path};
 
 use baml_base::{Literal, Name as BaseName};
@@ -64,13 +55,6 @@ fn ty_callable(params: Vec<Ty>, ret: Ty) -> Ty {
     }
 }
 
-/// Generate every Go fixture SDK. Called by the `go` subcommand of the
-/// `sdk_test_codegen` binary, which `crates/go/setup.sh` runs before
-/// `go mod tidy`.
-///
-/// Codegen failures abort rather than being recorded: this only runs when
-/// someone is running the Go suite, so a panic here should stop the setup
-/// script outright instead of surfacing later as a separate test.
 pub fn run_all(ctx: &CodegenCtx) {
     let fixtures = fixtures::checked_shared(&ctx.fixtures_root);
 
@@ -90,9 +74,6 @@ pub fn run_all(ctx: &CodegenCtx) {
     stage_package_edges(&ctx.crate_dir);
 }
 
-/// This fixture is also generated a second time with `package_name` set,
-/// beside its `baml_sdk/`, so `go test ./...` compiles a renamed SDK and the
-/// fixture's `package_name_test.go` consumes it.
 const RENAMED_FIXTURE: &str = "docstrings_etc";
 const RENAMED_PACKAGE: &str = "docs_sdk";
 
@@ -120,14 +101,11 @@ fn stage_renamed_sdk(crate_dir: &Path, pool: &SymbolPool, baml_bytecode: &[u8]) 
 }
 
 fn stage_output(crate_dir: &Path, fixture: &str, output: sdkgen_go::Generated) {
-    // Skipped symbols are expected while Go's type coverage grows (stdlib
-    // pools alone skip hundreds), so summarize like the Rust harness does.
     if !output.warnings.is_empty() {
         eprintln!(
             "warning: sdkgen_go skipped {} unsupported symbol(s) in fixture `{fixture}`",
             output.warnings.len()
         );
-        // The same debugging switch the Rust harness reads.
         #[allow(clippy::disallowed_methods)]
         let list_reasons = env::var_os("SDKGEN_SKIP_REASONS").is_some();
         if list_reasons {
@@ -143,8 +121,6 @@ fn stage_output(crate_dir: &Path, fixture: &str, output: sdkgen_go::Generated) {
     write_codegen_output(&sdk, output.files, fixture);
 
     let mut overlay = Overlay::new(&fixture_root);
-    // Copied (not symlinked): Go resolves modules by path, and a symlink out of
-    // the module root confuses the toolchain.
     overlay.copy_tree(&customizable, "");
     overlay.file(
         "go.mod",
@@ -438,14 +414,10 @@ fn stage_package_edges(crate_dir: &Path) {
             true,
         ),
         synthetic_class_with_methods(static_factory, vec![], static_methods),
-        // A real pool declares the capability classes the companions return;
-        // the generator decides how they cross from the declaration.
         synthetic_capability_class(
             Name::new(BaseName::new("ai"), vec![], BaseName::new("FunctionSpec")),
             baml_sdkgen_types::ClassCrossing::FunctionSpec,
         ),
-        // An opaque class crosses as the engine's reference: a function over
-        // one is generated over the class's reference wrapper.
         (session.clone(), {
             let (_, symbol) = synthetic_class_with_methods(session.clone(), vec![], vec![]);
             let Symbol::Class(mut class) = symbol else {
@@ -579,8 +551,6 @@ fn synthetic_class_with_methods(
     (name, Symbol::Class(class))
 }
 
-/// A generic standard-library class whose crossing is its own: it has no
-/// fields a host reads.
 fn synthetic_capability_class(
     name: Name,
     crossing: baml_sdkgen_types::ClassCrossing,

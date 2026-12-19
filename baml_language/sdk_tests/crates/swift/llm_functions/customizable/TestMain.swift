@@ -1,7 +1,3 @@
-// llm_functions codegen shape + shorthand-key wiring — port of
-// python_pydantic2's llm test_main.py. Binding-existence tests are
-// compile-time facts in Swift (touching the symbol IS the test);
-// build_request tests exercise the real header pipeline.
 import XCTest
 import Foundation
 import Baml
@@ -22,6 +18,4 @@ final class TestMain: XCTestCase {
     }
 
 
-    // NOTE: the legacy `*_build_request` binding is gone. Request previews now
-    // start with `Fn_spec(...)` and call `buildRequest()` on that value.
 }

@@ -10,17 +10,6 @@ import { ThirdBentoAnimation } from '@/components/third-bento-animation';
 import { VSCodeMock } from '@/components/vscode';
 import { cn } from '@/lib/utils';
 
-// import { FirstBentoAnimation } from '@/todo/(marketing)/_components/first-bento-animation';
-// import { FourthBentoAnimation } from '@/todo/(marketing)/_components/fourth-bento-animation';
-// import { SecondBentoAnimation } from '@/todo/(marketing)/_components/second-bento-animation';
-// import { SecurityShieldBackground } from '@/todo/(marketing)/_components/security-shield-background';
-// import { ThirdBentoAnimation } from '@/todo/(marketing)/_components/third-bento-animation';
-// import { FirstBentoAnimation } from '@/todo/(marketing)/_components/first-bento-animation';
-// import { FourthBentoAnimation } from '@/todo/(marketing)/_components/fourth-bento-animation';
-// import { SecondBentoAnimation } from '@/todo/(marketing)/_components/second-bento-animation';
-// import { SecurityShieldBackground } from '@/todo/(marketing)/_components/security-shield-background';
-// import { ThirdBentoAnimation } from '@/todo/(marketing)/_components/third-bento-animation';
-
 export const Highlight = ({
   children,
   className,
@@ -42,7 +31,6 @@ export const Highlight = ({
 
 export const BLUR_FADE_DELAY = 0.15;
 
-// Team pricing constants
 export const TEAM_PRICING = {
   BASE_PRICE_MONTHLY: 25,
   BASE_PRICE_YEARLY: 20,
@@ -271,19 +259,6 @@ export const siteConfig = {
         ),
         id: 1,
         title: 'Define your functions',
-        // component: (
-        //   <VSCodeMock
-        //     className="w-full"
-        //     code={bamlCode}
-        //     dark={false}
-        //     filename="agent.baml"
-        //     // height={650}
-        //     language="TypeScript"
-        //     lineNumbers
-        //     showSidebar={false}
-        //     showStatusBar={false}
-        //   />
-        // ),
         video: '/define-agents.mp4',
       },
       {
@@ -299,11 +274,6 @@ export const siteConfig = {
             className="w-full"
             dark={false}
             files={[
-              // {
-              //   code: bamlCode,
-              //   filename: 'agent.baml',
-              //   language: 'BAML',
-              // },
               {
                 code: bamlCodePython,
                 filename: 'main.py',
@@ -324,11 +294,6 @@ export const siteConfig = {
                 filename: 'main.go',
                 language: 'Go',
               },
-              // {
-              //   code: bamlCodeJava,
-              //   filename: 'Main.java',
-              //   language: 'Java',
-              // },
             ]}
             lineNumbers
             showSidebar={false}
@@ -342,7 +307,6 @@ export const siteConfig = {
     "https://api.example.com/auth/logout"
   ]
 }`}
-                // className="text-green-400"
                 delay={1000}
                 duration={30}
               />
@@ -380,13 +344,6 @@ export const siteConfig = {
         id: 4,
         title: 'Deploy your AI',
       },
-      // {
-      //   component: <IterateTestDemo />,
-      //   content:
-      //     'Test and iterate on your prompts directly within the editor, enabling rapid experimentation and debugging.',
-      //   id: 4,
-      //   title: '4. Iterate & Test',
-      // },
     ],
     title: 'Complete workflow for first-class LLM functions',
   },
@@ -412,26 +369,6 @@ export const siteConfig = {
       ],
       title: 'Company',
     },
-    // {
-    //   links: [
-    //     {
-    //       id: 12,
-    //       title: 'VS Code Extension',
-    //       url: 'https://marketplace.visualstudio.com/items?itemName=boundaryml.baml',
-    //     },
-    //     {
-    //       id: 13,
-    //       title: 'JetBrains Plugin',
-    //       url: 'https://plugins.jetbrains.com/plugin/24002-baml',
-    //     },
-    //     {
-    //       id: 14,
-    //       title: 'BAML CLI',
-    //       url: 'https://developer.boundaryml.com/cli',
-    //     },
-    //   ],
-    //   title: 'Products',
-    // },
     {
       links: [
         { id: 18, title: 'Docs', url: '/docs' },
@@ -441,24 +378,6 @@ export const siteConfig = {
       ],
       title: 'Resources',
     },
-    // {
-    //   links: [
-    //     { id: 3, title: 'All Comparisons', url: '/comparisons' },
-    //     { id: 4, title: 'vs LangChain', url: '/comparisons#langchain' },
-    //     { id: 5, title: 'vs OpenAI SDK', url: '/comparisons#openai-sdk' },
-    //     { id: 6, title: 'vs Anthropic SDK', url: '/comparisons#anthropic-sdk' },
-    //     { id: 7, title: 'vs TypeScript', url: '/comparisons#typescript' },
-    //     { id: 8, title: 'vs Zod', url: '/comparisons#zod' },
-    //     {
-    //       id: 9,
-    //       title: 'vs Pydantic',
-    //       url: '/comparisons#pydantic',
-    //     },
-    //     { id: 10, title: 'vs JSDoc', url: '/comparisons#jsdoc' },
-    //     { id: 11, title: 'vs GraphQL', url: '/comparisons#graphql' },
-    //   ],
-    //   title: 'Compare',
-    // },
     {
       links: [
         { id: 20, title: 'GitHub', url: 'https://github.com/boundaryml' },
@@ -479,7 +398,6 @@ export const siteConfig = {
       'Where typed prompt boundaries meet existing Python, TypeScript, and Ruby code.',
     items: [
       {
-        // content: <SecurityShieldBackground />,
         description:
           'Write .baml files in your repo. Keep schema, prompt, and tests next to the code that calls them.',
         id: 1,
@@ -537,8 +455,6 @@ export const siteConfig = {
       { href: '/blog', id: 9, name: 'Blog' },
       { href: '/podcast', id: 4, name: 'Podcast' },
       { href: '/who-are-we', id: 5, name: 'Team' },
-      // { href: '/play', id: 5, name: 'Playground' },
-      // { href: '/pricing', id: 7, name: 'Pricing' },
     ],
   },
   pricing: {

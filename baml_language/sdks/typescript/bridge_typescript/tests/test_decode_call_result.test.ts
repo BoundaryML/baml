@@ -1,10 +1,3 @@
-// test_decode_call_result.test.ts — exercises the BamlOutboundResult decode
-// path directly, by hand-building wire holders. Covers two behaviors that the
-// engine-driven round-trip tests don't reach:
-//   1. inline media_value / prompt_ast_value reconstruct portable wrappers.
-//   2. error/panic arms surface a BamlError/BamlPanic carrying the decoded
-//      value, BAML trace, and class FQN — not just a formatted string.
-
 import { baml_bridge } from '../dist/proto/baml_cffi.js';
 import { decodeCallResult } from '../dist/index.js';
 import {
@@ -54,8 +47,6 @@ describe('decodeCallResult — FunctionSpec capability', () => {
 });
 
 describe('decodeCallResult — thrown value carries structured detail', () => {
-    // An unmapped class FQN decodes to a plain object (the bare bridge has no
-    // generated typemap), so `.value` is `{ message }` and `.className` is the FQN.
     const thrown: baml_bridge.cffi.v1.IBamlOutboundValue = {
         classValue: {
             name: 'baml.errors.GenericSdkError',
@@ -77,7 +68,6 @@ describe('decodeCallResult — thrown value carries structured detail', () => {
         expect(err.className).toBe('baml.errors.GenericSdkError');
         expect(err.bamlTrace).toEqual(trace);
         expect(err.value).toMatchObject({ message: 'boom' });
-        // The formatted message still surfaces the className + message + trace.
         expect(err.message).toContain('baml.errors.GenericSdkError');
         expect(err.message).toContain('boom');
     });

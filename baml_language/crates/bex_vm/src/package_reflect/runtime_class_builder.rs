@@ -1,11 +1,3 @@
-//! BEP-066 recursive runtime-class builders.
-//!
-//! A builder's state is plain Rust data in a `rust class` instance, and a
-//! pending type's op is a BAML enum variant. Every BAML heap value retained by
-//! a builder or pending expression is stored in an ordinary instance/array
-//! field, so existing GC tracing and relocation remain the single source of
-//! truth for heap reachability.
-
 use std::{
     collections::{HashSet, VecDeque},
     sync::{
@@ -42,11 +34,8 @@ const PENDING_OP: baml_base::LangItem = crate::lang_items::REFLECT_CLASS_PENDING
 
 static NEXT_BUILDER_ID: AtomicU64 = AtomicU64::new(1);
 
-/// A builder's shared state, which its `_state` instance holds.
 type BuilderHandle = bex_vm_types::payload::ClassBuilder;
 
-/// How a pending type is built from its roots: a `reflect.class._PendingOp`,
-/// whose variants are these, in this order.
 #[derive(Clone, Copy, Debug)]
 enum PendingOp {
     Direct,
@@ -56,10 +45,8 @@ enum PendingOp {
 }
 
 impl PendingOp {
-    /// Every op, in the order `_PendingOp` declares its variants.
     const ALL: [Self; 4] = [Self::Direct, Self::Array, Self::Optional, Self::Union];
 
-    /// The `_PendingOp` variant this op is.
     fn value(self, vm: &mut BexVm) -> Value {
         let enm = vm.lang_object(PENDING_OP);
         debug_assert!(
@@ -70,7 +57,6 @@ impl PendingOp {
         Value::object(vm.alloc_variant(enm, self as usize))
     }
 
-    /// The op the `_PendingOp` variant `value` is.
     fn of(vm: &BexVm, value: Value) -> Result<Self, String> {
         let invalid = || "pending type has an invalid op".to_string();
         let ptr = value.as_object_ptr().ok_or_else(invalid)?;
@@ -83,14 +69,11 @@ impl PendingOp {
     }
 }
 
-/// A pending type's op, read out of its `_op` field.
 #[derive(Clone, Copy)]
 struct PendingHandle {
     op: PendingOp,
 }
 
-/// The schema metadata a field root carries, independent of how its type is
-/// spelled. Empty for a bare `type` or a bare `PendingType`.
 #[derive(Clone, Default)]
 struct FieldMeta {
     alias: Option<String>,
@@ -99,8 +82,6 @@ struct FieldMeta {
     other: IndexMap<String, String>,
 }
 
-/// A field root that names a not-yet-frozen builder, bare or wrapped in
-/// `reflect.WithMeta`.
 struct PendingFieldRoot {
     pending: Value,
     meta: Option<FieldMeta>,
@@ -121,8 +102,6 @@ struct ClassPlan {
     ty: bex_vm_types::RealizedTy,
 }
 
-/// A group member's identity once its declaration exists: the type headed at
-/// it, which is what every reference to the member resolves to.
 struct ClassIdentityPlan {
     ty: bex_vm_types::RealizedTy,
 }
@@ -147,14 +126,10 @@ struct PreparedField {
 type PreparedGroup = IndexMap<u64, Vec<PreparedField>>;
 type BuilderDiagnostics = Vec<Diagnostic>;
 
-/// Lock a builder's state, charging what it grew by since the last call to
-/// the VM's allocation account.
 fn lock_state<'a>(handle: &'a BuilderHandle, vm: &BexVm) -> MeteredGuard<'a, BuilderState> {
     handle.lock(vm.tlab.alloc_debt())
 }
 
-/// Whether `value` is an instance of the stdlib class `class` — by identity:
-/// a class that merely renders under the same name is not it.
 fn is_instance_of(vm: &BexVm, value: Value, class: baml_base::LangItem) -> bool {
     vm.as_instance(&value)
         .is_ok_and(|instance| vm.lang_declaration(class) == Some(instance.class()))
@@ -194,10 +169,6 @@ fn pending_parts(vm: &BexVm, value: Value) -> Result<(HeapPtr, PendingHandle), S
     Ok((ptr, PendingHandle { op }))
 }
 
-/// Split a field root into the pending reference it names and the metadata
-/// attached to it. `None` when the root is not a pending reference at all —
-/// a `type` value or a `reflect.WithMeta<reflect.Type>` row, which the ordinary
-/// resolved-field path reads.
 fn pending_field_root(vm: &BexVm, root: Value) -> Option<Result<PendingFieldRoot, String>> {
     if is_instance_of(vm, root, PENDING) {
         return Some(Ok(PendingFieldRoot {
@@ -369,9 +340,6 @@ impl BamlClassClassBuilder for PackageReflectImpl {
             match resolve_pending_if_ready(vm, root.pending, &[])
                 .map_err(|message| compilation_error(vm, DiagnosticId::TypeMismatch, message))?
             {
-                // The group this reference names is already frozen, so the
-                // field stores an ordinary type — re-wrapped so metadata the
-                // caller attached to the pending reference is not dropped.
                 Some(resolved) => {
                     reflected_type_row(vm, resolved).map_err(|message| {
                         compilation_error(vm, DiagnosticId::TypeMismatch, message)
@@ -389,8 +357,6 @@ impl BamlClassClassBuilder for PackageReflectImpl {
                     };
                     (stored, Vec::new())
                 }
-                // Still pending: store the root exactly as written (wrapper
-                // included) and wire the builders into one recursive group.
                 None => {
                     let builders = direct_builders(vm, root.pending).map_err(|message| {
                         compilation_error(vm, DiagnosticId::TypeMismatch, message)
@@ -455,8 +421,6 @@ impl BamlClassClassBuilder for PackageReflectImpl {
                     format!("class builder `{builder_name}` is frozen and cannot be mutated"),
                 ));
             }
-            // Check every name before appending any, so a collision leaves the
-            // builder as it was.
             if let Some((field, _)) = copied
                 .iter()
                 .find(|(field, _)| state.fields.iter().any(|f| f.name == field.name))
@@ -730,7 +694,6 @@ fn prepare_group(
             }
             fields.push(row);
         }
-        // Each attribute claims every key left over, so only one field may.
         if fields
             .iter()
             .filter(|field| field.json.flatten || field.json.fallback)
@@ -940,16 +903,9 @@ fn build_group(
             )));
         }
     };
-    // A class's type is headed at its own declaration, so the declarations come
-    // first — as field-less placeholders. A recursive group needs that order
-    // anyway: members name each other, and only a pointer can be handed out
-    // before the thing it points at is complete.
     let mut plans = IndexMap::new();
     let mut identities = IndexMap::new();
     for node in group.values() {
-        // Counter tag: runtime-created declarations are identified by their
-        // heap object, and by this tag across a serialization boundary; the
-        // item name is display data only.
         let type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
         let ptr = vm.tlab.alloc(Object::Class(Box::new(Class {
             path: bex_vm_types::types::LocalName::new(
@@ -961,8 +917,6 @@ fn build_group(
             alias: None,
             docstring: None,
             other: IndexMap::new(),
-            // A runtime-built class cannot declare streaming behaviour yet:
-            // the builder's metadata surface has no slot for it.
             stream_done: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
             media: None,
@@ -998,8 +952,6 @@ fn build_group(
             &witness_diagnostics,
         )));
     }
-    // Reject the whole registration before any builder learns its resolved
-    // type: a failed attempt must leave the group retryable.
     let rules =
         prepare_class_witnesses(vm, &plans[&start_id].ty, witnesses).map_err(|diagnostic| {
             VmRustFnError::thrown_fresh(alloc_compilation_error(vm, &[diagnostic]))
@@ -1050,9 +1002,6 @@ fn build_group(
             });
         }
         let plan = &plans[&node.id];
-        // SAFETY: the group's classes belong to this builder until it freezes
-        // them, and nothing else can name one: its type is published below,
-        // once the class is complete.
         #[expect(unsafe_code, reason = "fill a class the builder still owns")]
         let mut metered = unsafe { vm.get_object_mut(plan.ptr) };
         let Object::Class(class) = &mut *metered else {
@@ -1085,9 +1034,6 @@ fn cloned_type_value(vm: &BexVm, value: Value) -> Option<TypeValue> {
     Some((**value).clone())
 }
 
-/// `unpublished` maps the builders of a group being frozen to their types,
-/// which those builders do not hold yet; a type resolved through one is not
-/// cached on its pending value, so nothing BAML can reach names it early.
 fn resolve_pending_if_ready(
     vm: &mut BexVm,
     pending: Value,

@@ -1,5 +1,3 @@
-//! Which package a command acts on, and reading that package into memory.
-
 use std::{
     collections::{BTreeMap, HashSet},
     ops::Deref,
@@ -15,7 +13,6 @@ use baml_db::{
     workspace::{self, NativeFiles, Package, Packages, Problems},
 };
 
-/// `--file` and `--project-dir` both name a source location.
 pub(crate) fn validate_file_project_flags(
     file: Option<&Path>,
     project: Option<&Path>,
@@ -45,8 +42,6 @@ pub(crate) fn resolve_standalone_file(file_path: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
-/// Resolve a path suitable for project discovery. When `from` is omitted,
-/// discovery starts at the current directory.
 pub(crate) fn resolve_search_start(from: Option<&Path>) -> Result<PathBuf> {
     resolve_project_search_start(from).with_context(|| match from {
         Some(from) => format!("could not resolve path: {}", from.display()),
@@ -54,10 +49,6 @@ pub(crate) fn resolve_search_start(from: Option<&Path>) -> Result<PathBuf> {
     })
 }
 
-/// Where `from` (or cwd when omitted) is, with its resolved path.
-///
-/// Outside a workspace, a folder that is named is its own project when it has a
-/// `baml_src/`, or when it is in no project at all.
 fn locate(from: Option<&Path>) -> Result<(PathBuf, workspace::Location)> {
     let start = resolve_search_start(from)?;
     let mut location = workspace::locate(&NativeFiles, &start);
@@ -70,7 +61,6 @@ fn locate(from: Option<&Path>) -> Result<(PathBuf, workspace::Location)> {
     Ok((start, location))
 }
 
-/// The error for a command that needs a project where there is none.
 pub(crate) fn not_in_a_project(from: Option<&Path>) -> Result<anyhow::Error> {
     Ok(anyhow::anyhow!(
         "`{}` doesn't look like it belongs to a BAML project — no `{BAML_TOML}` and no \
@@ -81,13 +71,8 @@ pub(crate) fn not_in_a_project(from: Option<&Path>) -> Result<anyhow::Error> {
     ))
 }
 
-/// The packages of a workspace that a command acts on.
 #[derive(clap::Args, Clone, Debug, Default)]
 pub struct PackagesArgs {
-    /// Act on this package of the workspace, by its `name`. Repeatable.
-    ///
-    /// By default the command acts on the package you are in, or on every
-    /// package from anywhere else in the workspace.
     #[arg(
         short = 'p',
         long = "package",
@@ -96,25 +81,18 @@ pub struct PackagesArgs {
     )]
     pub packages: Vec<String>,
 
-    /// Act on every package of the workspace.
     #[arg(long, conflicts_with = "packages", help_heading = "Package options")]
     pub workspace: bool,
 }
 
 impl PackagesArgs {
-    /// Whether the command line chose packages.
     pub(crate) fn is_explicit(&self) -> bool {
         self.workspace || !self.packages.is_empty()
     }
 }
 
-/// The package of a workspace that a command acts on.
 #[derive(clap::Args, Clone, Debug, Default)]
 pub struct PackageArg {
-    /// Act on this package of the workspace, by its `name`.
-    ///
-    /// By default the command acts on the package you are in, or on the only
-    /// one there is.
     #[arg(
         short = 'p',
         long = "package",
@@ -124,11 +102,9 @@ pub struct PackageArg {
     pub package: Option<String>,
 }
 
-/// One package, with every package it uses, as they are written.
 #[derive(Clone)]
 pub(crate) struct Selected {
     root: PathBuf,
-    /// The top of its workspace.
     workspace: Option<PathBuf>,
     packages: Rc<Packages<'static>>,
 }
@@ -142,7 +118,6 @@ impl Deref for Selected {
 }
 
 impl Selected {
-    /// The package at `root`, which is in no workspace.
     pub(crate) fn alone(root: &Path) -> Self {
         let mut packages = Packages::new(&NativeFiles);
         packages.load(root);
@@ -153,7 +128,6 @@ impl Selected {
         }
     }
 
-    /// Refuse it if something in it has to change.
     fn sound(self) -> Result<Self> {
         if self.problems.is_empty() {
             return Ok(self);
@@ -162,24 +136,17 @@ impl Selected {
     }
 }
 
-/// The packages a command can act on from where it runs.
 pub(crate) struct Scope {
-    /// The top of the workspace; `None` for a package that is in none.
     pub(crate) workspace: Option<PathBuf>,
     pub(crate) packages: Vec<Selected>,
-    /// The package `from` is in. Anywhere else in a workspace is its top.
     here: Option<PathBuf>,
 }
 
 impl Scope {
-    /// The packages around `from` (or cwd when omitted), or `None` when it is
-    /// in no project. A project with anything to change is an error that says
-    /// what.
     pub(crate) fn find(from: Option<&Path>) -> Result<Option<Self>> {
         Self::look(from, false)
     }
 
-    /// With `lenient`, a dependency that can't be used is no error.
     fn look(from: Option<&Path>, lenient: bool) -> Result<Option<Self>> {
         let (start, location) = locate(from)?;
         let scope = match (&location.workspace, &location.package) {
@@ -210,8 +177,6 @@ impl Scope {
         if !lenient {
             problems.extend(loaded.dependency_problems);
         }
-        // Finding packages skips ignored files; a command run in an ignored
-        // package still has to hear that it is in the wrong place.
         if let Some(here) = &here
             && !loaded.members.contains(here)
             && problems.is_empty()
@@ -234,7 +199,6 @@ impl Scope {
         })
     }
 
-    /// [`Self::find`], where being in no project is an error too.
     pub(crate) fn open(from: Option<&Path>) -> Result<Self> {
         if let Some(scope) = Self::find(from)? {
             return Ok(scope);
@@ -242,7 +206,6 @@ impl Scope {
         Err(not_in_a_project(from)?)
     }
 
-    /// The package called `name`.
     fn take(&mut self, name: &str) -> Result<Selected> {
         match self
             .packages
@@ -281,8 +244,6 @@ impl Scope {
         Ok(())
     }
 
-    /// The one package a command acts on: the one called `name`, else the one
-    /// `from` is in, else the only one. `command` is what the user typed.
     pub(crate) fn one(mut self, name: Option<&str>, command: &str) -> Result<Selected> {
         self.refuse_empty()?;
         if let Some(name) = name {
@@ -313,8 +274,6 @@ impl Scope {
         );
     }
 
-    /// The packages a command acts on: the chosen ones, else the one `from` is
-    /// in, else all of them.
     pub(crate) fn many(mut self, chosen: &PackagesArgs) -> Result<Vec<Selected>> {
         self.refuse_empty()?;
         if chosen.packages.is_empty() {
@@ -335,7 +294,6 @@ impl Scope {
     }
 }
 
-/// Whether `command` has `-p`.
 fn takes_package(command: &str) -> bool {
     let root = crate::commands::RuntimeCli::command();
     command
@@ -349,8 +307,6 @@ fn takes_package(command: &str) -> bool {
         })
 }
 
-/// The BAML files that naming `path` stands for: that file, or those in that
-/// folder, ignored ones too, and below it.
 fn named_baml_files(path: &Path) -> Vec<PathBuf> {
     let is_baml = |path: &PathBuf| path.extension().is_some_and(|ext| ext == "baml");
     if path.is_file() {
@@ -371,8 +327,6 @@ fn named_baml_files(path: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// The user named `start`. Refuse to act on the project around it when that
-/// doesn't read the BAML files there: they would be skipped without a word.
 fn refuse_unread_files(start: &Path, location: &workspace::Location) -> Result<()> {
     let folder = project_search_dir(start);
     let packages = match (&location.package, &location.workspace) {
@@ -385,11 +339,9 @@ fn refuse_unread_files(start: &Path, location: &workspace::Location) -> Result<(
         .map(|root| project_source_root(root))
         .filter(|source| source.is_dir())
         .collect();
-    // Loading the package reports that it has no source folder.
     if source_roots.is_empty() && location.package.is_some() {
         return Ok(());
     }
-    // The folder of a package, or one above it, stands for the package.
     if !start.is_file()
         && source_roots
             .iter()
@@ -401,7 +353,6 @@ fn refuse_unread_files(start: &Path, location: &workspace::Location) -> Result<(
     if files.is_empty() {
         return Ok(());
     }
-    // Compared without links: a package may reach a folder through one.
     let real = |path: PathBuf| std::fs::canonicalize(&path).unwrap_or(path);
     let read: HashSet<PathBuf> = source_roots
         .iter()
@@ -415,7 +366,6 @@ fn refuse_unread_files(start: &Path, location: &workspace::Location) -> Result<(
     match (&location.package, source_roots.as_slice()) {
         (Some(_), [source]) if !folder.starts_with(source) => {
             let own_package = match &location.workspace {
-                // A file next to the source folder.
                 _ if project_source_root(&folder) == *source => String::new(),
                 Some(_) => format!(
                     ", or into a package of their own in `{}/` or `{}/`, which `baml new <NAME>` \
@@ -441,10 +391,6 @@ fn refuse_unread_files(start: &Path, location: &workspace::Location) -> Result<(
     }
 }
 
-/// The folder of the package `from` (or cwd when omitted) is in, or of the only
-/// package of its workspace. `None` if there are several, also when some of
-/// them can't be loaded. Reads no more than it has to, so it works for commands
-/// that don't load the package's sources.
 pub(crate) fn find_project_root_from(from: Option<&Path>) -> Result<Option<PathBuf>> {
     let (start, location) = locate(from)?;
     if from.is_some() {
@@ -460,17 +406,11 @@ pub(crate) fn find_project_root_from(from: Option<&Path>) -> Result<Option<PathB
     Ok((packages.len() == 1).then(|| packages.remove(0)))
 }
 
-/// Whether `from` (or cwd when omitted) is in a package or a workspace.
 pub(crate) fn is_in_project(from: Option<&Path>) -> Result<bool> {
     let (_, location) = locate(from)?;
     Ok(location.package.is_some() || location.workspace.is_some())
 }
 
-/// [`find_project_root_from`], where the top of a workspace has to be in order,
-/// and several packages are an error that asks for the one `command` should act
-/// on.
-/// Where baml keeps what it writes for the package at `root`: the top of its
-/// workspace, or the package's own folder.
 pub(crate) fn baml_home(root: &Path) -> PathBuf {
     bex_events::history::path::history_home(root)
 }
@@ -486,20 +426,12 @@ pub(crate) fn one_project_root(from: Option<&Path>, command: &str) -> Result<Opt
 
 type DepEdge = (String, PathBuf);
 
-/// A package with its sources read.
 #[derive(Clone, Default)]
 pub(crate) struct ResolvedPackage {
-    /// The folder holding `baml_src/`, and `baml.toml` when there is one; or,
-    /// outside any project, the folder the command looked from.
     pub root: PathBuf,
-    /// `[package].name`, or the folder's name without a `baml.toml`; empty
-    /// outside any project.
     pub name: String,
-    /// What its `baml.toml` says it is.
     pub claim: PackageClaim,
-    /// Discovered `.baml` files with contents, in discovery (sorted) order.
     pub files: Vec<(PathBuf, String)>,
-    /// Direct dependency edges `(edge_name, canonical_dep_root)`.
     pub dep_edges: Vec<DepEdge>,
 }
 
@@ -515,23 +447,14 @@ impl ResolvedPackage {
     }
 }
 
-/// A package with every source it needs read into memory but no
-/// [`ProjectDatabase`] built yet.
-///
-/// [`build_db_from_sources`] reuses these already-read contents instead of
-/// re-reading from disk.
 #[derive(Clone, Default)]
 pub(crate) struct ResolvedProject {
     pub package: ResolvedPackage,
-    /// The top of the workspace the package is in.
     pub workspace: Option<PathBuf>,
-    /// Everything reached through `[dependencies]`, each after the ones it
-    /// reaches itself.
     pub dependencies: Vec<ResolvedPackage>,
 }
 
 impl ResolvedProject {
-    /// What a command that looked from `root` and found no project acts on.
     pub(crate) fn projectless(root: PathBuf) -> Self {
         let package = ResolvedPackage {
             root,
@@ -544,14 +467,10 @@ impl ResolvedProject {
     }
 }
 
-/// Reads the sources of the packages that one package uses.
 struct Walk<'a> {
     packages: &'a Packages<'static>,
-    /// Leave out an unusable dependency instead of failing.
     lenient: bool,
-    /// Finished packages, in the order they were finished.
     done: Vec<ResolvedPackage>,
-    /// The packages from the first one to the one being read, with their names.
     stack: Vec<(PathBuf, &'a str)>,
 }
 
@@ -601,10 +520,6 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The `.baml` files of the package at `root`, read across worker threads.
-/// `collect` on an indexed parallel iterator preserves discovery order, so
-/// `FileId` assignment (and with it diagnostic ordering) is the same as for a
-/// serial read.
 fn read_sources(root: &Path) -> Result<Vec<(PathBuf, String)>> {
     use rayon::prelude::*;
     discover_baml_files(&project_source_root(root))
@@ -617,11 +532,7 @@ fn read_sources(root: &Path) -> Result<Vec<(PathBuf, String)>> {
         .collect()
 }
 
-/// Read `package` and everything it depends on into memory.
 pub(crate) fn resolve_package(package: &Selected) -> Result<ResolvedProject> {
-    // Unknown keys are advisory, not fatal: a typo (`[scriptz]`,
-    // `nmae = ...`) warns rather than silently no-ops, but a
-    // forward-compatible manifest still loads.
     for warning in manifest::unknown_field_warnings(&package.manifest) {
         crate::reporter::print_warning_once(warning);
     }
@@ -658,9 +569,6 @@ fn read_package(selected: &Selected, lenient: bool) -> Result<ResolvedProject> {
     })
 }
 
-/// Take out of `files` those of other packages that are in the `baml_src/` of
-/// the one at `root`. Discovery stops at an inner `baml.toml` by itself; this is
-/// for a package without one.
 fn leave_to_inner_packages(root: &Path, files: &mut Vec<(PathBuf, String)>, roots: &[PathBuf]) {
     let source_root = project_source_root(root);
     let resolved = canonicalize_lossy(&source_root);
@@ -674,9 +582,6 @@ fn leave_to_inner_packages(root: &Path, files: &mut Vec<(PathBuf, String)>, root
     files.retain(|(path, _)| !inner.iter().any(|root| path.starts_with(root)));
 }
 
-/// The package introspection (`describe`, `mir`, `run -e`) acts on, or `None`
-/// in no project. A dependency that can't be loaded is left out, and a package
-/// in no workspace may also have an unusable name or a broken manifest.
 pub(crate) fn resolve_leniently(
     from: Option<&Path>,
     name: Option<&str>,
@@ -703,14 +608,6 @@ pub(crate) fn resolve_leniently(
     read_package(&package, true).map(Some)
 }
 
-/// A fresh [`ProjectDatabase`] holding the embedded stdlib and one empty
-/// `Workspace` root at `root` (package [`RESERVED_USER_PACKAGE`]) — the one
-/// database shape every CLI command compiles in. Returns the workspace root
-/// handle so the caller can add files under it.
-///
-/// This is the constructor for databases that hold no package: standalone
-/// `--file` compiles, `-e` expression probes, and the projectless
-/// introspection fallback.
 pub(crate) fn workspace_db(root: &Path) -> (ProjectDatabase, SourceRoot) {
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();
@@ -720,8 +617,6 @@ pub(crate) fn workspace_db(root: &Path) -> (ProjectDatabase, SourceRoot) {
     (db, workspace)
 }
 
-/// Build a [`ProjectDatabase`] from already-read sources, returning the
-/// `Workspace` root they were added under.
 pub(crate) fn build_db_from_sources(
     resolved: &ResolvedProject,
 ) -> Result<(ProjectDatabase, SourceRoot)> {
@@ -729,22 +624,17 @@ pub(crate) fn build_db_from_sources(
     Ok((db, roots[0]))
 }
 
-/// One [`ProjectDatabase`] with a `Workspace` root for each of `packages`, in
-/// that order, and a `Dependency` root for everything else they reach.
 pub(crate) fn build_db_from_packages(
     packages: &[ResolvedProject],
 ) -> Result<(ProjectDatabase, Vec<SourceRoot>)> {
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();
-    // By resolved path: dependencies have those, and `packages` may not.
     let mut roots: BTreeMap<PathBuf, SourceRoot> = BTreeMap::new();
 
     let add = |db: &mut ProjectDatabase, spec: SourceRootSpec, package: &ResolvedPackage| {
         let source_root = db
             .add_source_root(spec.claiming(package.claim.clone()))
             .unwrap_or_else(|err| unreachable!("each package is added once: {err}"));
-        // Bulk registration: one root-file-list write instead of one per file
-        // (the per-file path is O(files²) Vec copies + one salsa revision each).
         db.add_or_update_files_in(
             source_root,
             package
@@ -785,8 +675,6 @@ pub(crate) fn build_db_from_packages(
     for package in used {
         let from = canonicalize_lossy(&package.root);
         for (name, target) in &package.dep_edges {
-            // Resolution has refused reserved names and cycles already, or left
-            // them out.
             let _ = db.add_dependency(
                 roots[&from],
                 Dependency {
@@ -799,9 +687,6 @@ pub(crate) fn build_db_from_packages(
     Ok((db, workspaces))
 }
 
-/// The `--project-dir` that names the one package `command` acts on (see
-/// [`Scope::one`]). `from` as it is when it already does, or when it is in no
-/// project, which is for the loader to report.
 pub(crate) fn one_project_dir(
     from: Option<&Path>,
     name: Option<&str>,
@@ -860,7 +745,6 @@ mod tests {
         resolve_project_sources(from).map(|project| project.package.name)
     }
 
-    /// A project's files, relative to `root`.
     fn relative_files(files: &[PathBuf], root: &Path) -> Vec<String> {
         files
             .iter()
@@ -871,8 +755,6 @@ mod tests {
             .collect()
     }
 
-    /// Whichever way a directory without `baml_src/` is named, the one error
-    /// says where the files belong, and none of its files are read.
     #[test]
     fn a_project_without_baml_src_is_an_error() {
         let tmp = TempDir::new().unwrap();
@@ -932,8 +814,6 @@ mod tests {
         );
     }
 
-    /// A folder next to `baml_src/` is in the project, so naming it loads the
-    /// project. If it has BAML files, they would be skipped: that is an error.
     #[test]
     fn an_explicit_folder_next_to_baml_src_never_skips_its_files() {
         let tmp = TempDir::new().unwrap();
@@ -967,8 +847,6 @@ mod tests {
         }
     }
 
-    /// An explicit folder with a `baml_src/` is that project, also inside one
-    /// that has a manifest.
     #[test]
     fn an_explicit_folder_with_baml_src_is_its_own_project() {
         let tmp = TempDir::new().unwrap();
@@ -990,7 +868,6 @@ mod tests {
         );
     }
 
-    /// A folder in `baml_src/` with its own `baml.toml` is another package.
     #[test]
     fn a_package_inside_baml_src_keeps_its_files() {
         let tmp = TempDir::new().unwrap();
@@ -1012,8 +889,6 @@ mod tests {
         );
     }
 
-    /// `baml_src/` alone (no `baml.toml`) is a valid manifest-less project:
-    /// `baml.toml` is opt-in. Sources load from `baml_src/` only.
     #[test]
     fn accepts_baml_src_only_without_baml_toml() {
         let tmp = TempDir::new().unwrap();
@@ -1027,16 +902,12 @@ mod tests {
         assert!(files[0].ends_with("main.baml"));
     }
 
-    /// A manifest-less `baml_src/` project loads *only* `baml_src/` — loose
-    /// `.baml` files at the root are NOT slurped, so the discovery stays
-    /// bounded and can't trigger the workspace hang.
     #[test]
     fn baml_src_only_ignores_loose_root_files() {
         let tmp = TempDir::new().unwrap();
         let src = tmp.path().join("baml_src");
         fs::create_dir(&src).unwrap();
         fs::write(src.join("main.baml"), "function main() -> int { 1 }").unwrap();
-        // Loose file at the root (no baml.toml) must NOT be discovered.
         fs::write(
             tmp.path().join("stray.baml"),
             "function wrong() -> int { 2 }",
@@ -1049,8 +920,6 @@ mod tests {
         assert!(files[0].ends_with("main.baml"));
     }
 
-    /// `baml.toml` with no `[package]` table → manifest error at load
-    /// time, before any sources are discovered.
     #[test]
     fn rejects_baml_toml_without_package_table() {
         let tmp = TempDir::new().unwrap();
@@ -1060,7 +929,6 @@ mod tests {
         assert!(msg.contains("[package]"), "got: {msg}");
     }
 
-    /// `baml.toml` with `[package]` but no `name` field → likewise.
     #[test]
     fn rejects_baml_toml_with_package_but_no_name() {
         let tmp = TempDir::new().unwrap();
@@ -1070,7 +938,6 @@ mod tests {
         assert!(msg.contains("name"), "got: {msg}");
     }
 
-    /// Empty `[package].name = \"\"` is also rejected.
     #[test]
     fn rejects_baml_toml_with_empty_name() {
         let tmp = TempDir::new().unwrap();
@@ -1079,8 +946,6 @@ mod tests {
         assert!(format!("{err}").contains("cannot be empty"));
     }
 
-    /// `resolve_project_name` returns `[package].name` when a manifest is
-    /// present.
     #[test]
     fn resolve_project_name_uses_package_name() {
         let tmp = TempDir::new().unwrap();
@@ -1093,9 +958,6 @@ mod tests {
         assert_eq!(resolve_project_name(Some(tmp.path())).unwrap(), "my_app");
     }
 
-    /// `resolve_project_name` falls back to the directory name for a
-    /// manifest-less project (cargo-style), so `baml pack` can name the
-    /// artifact without a `baml.toml`.
     #[test]
     fn resolve_project_name_falls_back_to_dir_name() {
         let tmp = TempDir::new().unwrap();
@@ -1189,10 +1051,6 @@ mod tests {
         assert!(files[0].ends_with("main.baml"));
     }
 
-    // ── load_project_or_default (read-only / introspection path) ────────────
-
-    /// An explicit project without a `baml.toml` is loaded for introspection:
-    /// user files and the stdlib are both loaded.
     #[test]
     fn introspection_loads_explicit_project_and_stdlib() {
         let tmp = TempDir::new().unwrap();
@@ -1209,7 +1067,6 @@ mod tests {
         assert_eq!(files.len(), 1, "got files: {files:?}");
         assert!(files[0].ends_with("a.baml"));
         assert_eq!(root, std::fs::canonicalize(tmp.path()).unwrap());
-        // The builtin `baml` package is present even with no user files.
         let baml_pkg = baml_db::baml_compiler2_hir::package::lang_roots(db)
             .get(baml_db::LangPackage::Baml)
             .unwrap();
@@ -1221,8 +1078,6 @@ mod tests {
         );
     }
 
-    /// A manifest-less `baml_src/` project is a real project for introspection,
-    /// matching `run`/`pack` discovery.
     #[test]
     fn introspection_loads_baml_src_only_project() {
         let tmp = TempDir::new().unwrap();
@@ -1237,8 +1092,6 @@ mod tests {
         assert!(files[0].ends_with("main.baml"));
     }
 
-    /// `load_project_or_default` walks up to find an ancestor marker, so
-    /// introspection from a subdirectory resolves the enclosing project.
     #[test]
     fn walk_up_finds_ancestor_project() {
         let tmp = TempDir::new().unwrap();
@@ -1246,7 +1099,6 @@ mod tests {
         let src = tmp.path().join("baml_src");
         fs::create_dir(&src).unwrap();
         fs::write(src.join("main.baml"), "function main() -> int { 1 }").unwrap();
-        // A nested directory we invoke from.
         let nested = src.join("nested");
         fs::create_dir(&nested).unwrap();
 
@@ -1257,7 +1109,6 @@ mod tests {
         assert!(files[0].ends_with("main.baml"));
     }
 
-    /// The same walk-up works for manifest-less `baml_src/` projects.
     #[test]
     fn walk_up_finds_ancestor_baml_src_only_project() {
         let tmp = TempDir::new().unwrap();
@@ -1274,8 +1125,6 @@ mod tests {
         assert!(files[0].ends_with("main.baml"));
     }
 
-    /// Walk-up tolerates a malformed manifest — introspection doesn't need
-    /// a valid `[package].name`, unlike the strict `load_project_from` path.
     #[test]
     fn walk_up_tolerates_invalid_manifest() {
         let tmp = TempDir::new().unwrap();
@@ -1287,17 +1136,12 @@ mod tests {
         )
         .unwrap();
 
-        // Strict loader rejects it...
         assert!(load_project_from(Some(tmp.path())).is_err());
-        // ...but the introspection loader still loads the files.
         let loaded = load_project_or_default(Some(tmp.path())).unwrap();
         let files = &loaded.files;
         assert_eq!(files.len(), 1, "got files: {files:?}");
     }
 
-    /// `baml.toml` + `baml_src/` project layout: only the `baml_src/`
-    /// subdirectory is walked, so stray `.baml` files outside (e.g. a
-    /// stale top-level `test_simple.baml`) aren't pulled in.
     #[test]
     fn baml_src_layout_walks_only_baml_src_subtree() {
         let tmp = TempDir::new().unwrap();
@@ -1305,7 +1149,6 @@ mod tests {
         let src = tmp.path().join("baml_src");
         fs::create_dir(&src).unwrap();
         fs::write(src.join("main.baml"), "function main() -> int { 1 }").unwrap();
-        // Loose file at the root should NOT be discovered.
         fs::write(
             tmp.path().join("stray.baml"),
             "function wrong() -> int { 2 }",
@@ -1365,20 +1208,16 @@ mod tests {
         );
         assert!(lenient.package.files[0].0.ends_with("main.baml"));
 
-        // The dependency owns its files without a `baml.toml` too.
         fs::remove_file(dep_dir.join("baml.toml")).unwrap();
         let manifest_less = resolve_project_sources(Some(tmp.path())).unwrap();
         assert_eq!(manifest_less.package.files.len(), 1);
         assert_eq!(manifest_less.dependencies[0].files.len(), 1);
 
-        // Removing root `main.baml` leaves only dependency sources: the root
-        // stays empty, yet the session is non-empty because `sub` has sources.
         fs::remove_file(tmp.path().join("baml_src/main.baml")).unwrap();
         let dep_only_session = ProjectSession::open(Some(tmp.path()), None, "baml run").unwrap();
         assert!(dep_only_session.resolved.package.files.is_empty());
         assert!(!dep_only_session.is_empty());
 
-        // Removing the dependency source too makes the session genuinely empty.
         fs::remove_file(dep_dir.join("baml_src/lib.baml")).unwrap();
         let empty_session = ProjectSession::open(Some(tmp.path()), None, "baml run").unwrap();
         assert!(empty_session.is_empty());
@@ -1424,7 +1263,6 @@ mod tests {
             "expected reserved dependency error, got: {err}"
         );
 
-        // Lenient loader skips the invalid `root` edge without panicking and keeps `good`.
         let loaded = load_project_or_default(Some(&app_dir)).unwrap();
         assert_eq!(loaded.files.len(), 1);
     }
@@ -1450,7 +1288,6 @@ mod workspace_tests {
             project
         }
 
-        /// `app`, `auth` and `search`, where `search` calls `auth` `identity`.
         fn workspace() -> Self {
             Self::new(&[
                 ("baml.workspace.toml", ""),
@@ -1491,7 +1328,6 @@ mod workspace_tests {
             ProjectSession::open_lenient(Some(&self.root().join(from)), None, "baml describe")
         }
 
-        /// What strict and lenient loading both say about `from`.
         fn error(&self, from: &str) -> String {
             let strict = self.open(from).err().expect("an error").to_string();
             let lenient = self.open_lenient(from).err().expect("an error");
@@ -1545,8 +1381,6 @@ mod workspace_tests {
         assert!(unusable.ends_with("name = \"my_auth\""), "{unusable}");
     }
 
-    /// The current folder can be spelled differently from a resolved path, as
-    /// on Windows, where only the latter has a `\\?\` prefix.
     #[cfg(unix)]
     #[test]
     fn a_package_is_the_same_however_its_path_is_spelled() {
@@ -1570,7 +1404,6 @@ mod workspace_tests {
             assert!(uses.iter().any(|dependency| dependency.root == roots[1]));
         }
 
-        // One inside the other, without a manifest.
         project.write(
             "old/baml.toml",
             &manifest("old", "x = { path = \"baml_src/x\" }"),
@@ -1602,8 +1435,6 @@ mod workspace_tests {
         assert!(error.contains("dependency cycle: `a -> b -> a`"), "{error}");
     }
 
-    // ── Workspaces ────────────────────────────────────────────────────────
-
     #[test]
     fn commands_for_several_packages_act_on_the_one_here_or_on_all() {
         let project = Project::workspace();
@@ -1631,7 +1462,6 @@ mod workspace_tests {
             let error = project.one(from, None, "baml run").unwrap_err().to_string();
             assert!(error.contains("`baml run -p app`"), "{error}");
             assert!(error.contains("`app`, `auth`, `search`"), "{error}");
-            // A command without `-p` says what else to do.
             let error = project.one(from, None, "baml mir").unwrap_err().to_string();
             assert!(error.contains("--project-dir"), "{error}");
             assert_eq!(project.one(from, Some("auth"), "baml run").unwrap(), "auth");
@@ -1658,8 +1488,6 @@ mod workspace_tests {
         );
     }
 
-    /// A package that can't be loaded still counts, so the other one is not
-    /// taken for the only one.
     #[test]
     fn a_broken_package_does_not_make_the_other_one_the_only_one() {
         let project = Project::new(&[
@@ -1674,7 +1502,6 @@ mod workspace_tests {
         let error = one_project_root(Some(&top), "baml local recordings query").unwrap_err();
         assert!(error.to_string().contains("name = \"au_th\""), "{error}");
 
-        // So does a folder that only lacks its `baml.toml`.
         fs::remove_file(top.join("packages/auth/baml.toml")).unwrap();
         let error = one_project_root(Some(&top), "baml local recordings query").unwrap_err();
         assert!(error.to_string().contains("has no `baml.toml`"), "{error}");
@@ -1691,7 +1518,6 @@ mod workspace_tests {
         }
     }
 
-    /// `-p` and `--workspace` also work in a project that is no workspace.
     #[test]
     fn a_single_package_can_be_named() {
         let project = Project::new(&[
@@ -1704,7 +1530,6 @@ mod workspace_tests {
         assert!(project.many("", &["web"], false).is_err());
     }
 
-    /// Whichever package a command is for, the layout has to be right.
     #[test]
     fn a_layout_error_stops_every_command() {
         let project = Project::workspace();
@@ -1751,8 +1576,6 @@ mod workspace_tests {
         assert_eq!(project.many("docs", &[], false).unwrap().len(), 3);
     }
 
-    /// Finding packages skips what git ignores; a command in an ignored
-    /// package is still told that it is in the wrong place.
     #[test]
     fn an_ignored_package_is_misplaced_from_inside_it() {
         let project = Project::workspace();
@@ -1766,8 +1589,6 @@ mod workspace_tests {
         assert!(error.contains("`tools/report/`"), "{error}");
     }
 
-    /// Several packages share one database: each is there once, and a package
-    /// that is selected itself is not loaded again as a dependency.
     #[test]
     fn selected_packages_share_one_database() {
         let project = Project::workspace();

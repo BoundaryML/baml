@@ -1,9 +1,3 @@
-//! Printing a running program's `log.*` events to stdio, for `baml run`,
-//! `baml test` and packed binaries.
-//!
-//! This is only the stdio sink. The VM records every `log.*` event into
-//! telemetry on its own, whatever the level here.
-
 #![expect(clippy::print_stdout, clippy::print_stderr)]
 
 use std::ffi::OsStr;
@@ -15,18 +9,8 @@ use bex_engine::{
 };
 use clap::ValueEnum;
 
-/// The environment variable that sets the filter, under `--log` for the CLI
-/// commands. A packed binary, whose arguments are the target's, reads it alone,
-/// under the name its publisher chose (see [`crate::PackLog`]).
 pub const LOG_ENV: &str = "BAML_LOG";
 
-/// The most verbose `log.*` level printed.
-///
-/// Variants are declared least to most verbose, so the derived order is the
-/// filter: an event prints when its level's filter is at most this one.
-///
-/// No default: each host chooses its own (`info` for the CLI, `off` for a
-/// packed program).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
 pub enum LogFilter {
     Off,
@@ -34,13 +18,10 @@ pub enum LogFilter {
     Warn,
     Info,
     Debug,
-    /// The same as `Debug`: no event is more verbose. Accepted because it is
-    /// the conventional most-verbose setting.
     Trace,
 }
 
 impl LogFilter {
-    /// The filter the variable `name` sets; `None` when it is unset.
     pub fn from_env(name: &str) -> Result<Option<Self>, EnvError> {
         baml_env::os_var(name)
             .as_deref()
@@ -48,8 +29,6 @@ impl LogFilter {
             .transpose()
     }
 
-    /// Parsed as clap parses `--log`: a name, in any case, and nothing else.
-    /// A value that is not unicode can match no name.
     fn from_env_value(name: &str, value: &OsStr) -> Result<Self, EnvError> {
         value
             .to_str()
@@ -106,7 +85,6 @@ enum Stream {
 }
 
 impl LogOutput {
-    /// Logs of a program whose own output is the command's stdout (`run`).
     pub fn passthrough(filter: LogFilter, command: &'static str) -> Self {
         Self {
             filter,
@@ -115,8 +93,6 @@ impl LogOutput {
         }
     }
 
-    /// Logs kept off stdout, which carries something else: a command's result
-    /// (`test`), or a packed program's own output.
     pub fn status(filter: LogFilter, command: &'static str) -> Self {
         Self {
             filter,
@@ -160,8 +136,6 @@ impl LogOutput {
         }
     }
 
-    /// Run `future` to completion, printing logs as they arrive.
-    // Native only, like `baml_exec`'s `tokio` dependency.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn block_on<T>(
         self,
@@ -222,7 +196,6 @@ mod tests {
         assert_eq!(parse("Debug").unwrap(), LogFilter::Debug);
         assert_eq!(parse("trace").unwrap(), LogFilter::Trace);
 
-        // `--log` rejects these too: no trimming, and empty is not unset.
         for value in ["loud", "", " info"] {
             assert_eq!(
                 parse(value).unwrap_err().to_string(),

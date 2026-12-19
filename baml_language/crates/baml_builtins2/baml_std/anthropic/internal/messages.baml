@@ -1,32 +1,3 @@
-// The live Anthropic client: one Messages API call per turn, SAP output
-// mode (the schema rides in the prompt text; tools are native).
-// Mirrors _planv2/pages/02_guides/03_clients/05_the_built_in_clients.md.
-//
-// PLAN §1.5 — typed wire classes, not JSON blobs. Every request field, every
-// response field and every SSE event this client touches is a real BAML class.
-// `baml.json.json` shows up in exactly three places, all of them genuinely
-// open-ended: the `request_body` passthrough, a tool's `input_schema`, and the
-// `cache_control` directive (the `args` of a `${cache(args)}` in the prompt,
-// sent as written).
-//
-// Layering, so a future `vertex` package can reuse this: BODY construction
-// (`messages_request` / `messages_body`) is factored away
-// from URL/auth/header construction (`_request`). Vertex's
-// `rawPredict` sends the same body with `model` removed and `anthropic_version`
-// added — `BodyParams` + `request_body` express exactly that.
-
-// ---------------------------------------------------------------------------
-// Local rejections.
-
-/// (internal) Every LOCAL, pre-send rejection in the Anthropic client throws ONE error
-/// identity: `ai.errors.InvalidRequest` with a null status code — the class
-/// the Responses, Google, Images and Bedrock clients already use.
-///
-/// It matters that this is an `ai.errors.Failure` and not
-/// `baml.errors.InvalidArgument`: `ai.errors.normalize` flattens a non-Failure
-/// into an untyped `baml.errors.UnknownError`, and `ai.Fallback` only advances
-/// to the next member on a TYPED failure. A missing key in one member of a
-/// fallback chain has to fall through, not abort the chain.
 function _reject(detail: string) -> ai.errors.InvalidRequest {
     ai.errors.InvalidRequest {
         provider: "anthropic",
@@ -36,11 +7,6 @@ function _reject(detail: string) -> ai.errors.InvalidRequest {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Request: the typed wire model of POST /v1/messages.
-
-/// A media payload source. `type` selects which of the other fields the API
-/// reads: "url" -> url; "base64" -> media_type + data.
 class AnthSource {
     type: string,
     media_type: string?,
@@ -51,14 +17,9 @@ class AnthSource {
 class AnthTextBlock {
     type: string,
     text: string,
-    // Prompt-caching directive: {"type":"ephemeral"}, or with a lifetime
-    // {"type":"ephemeral","ttl":"1h"}. Deliberately untyped: it is the `args`
-    // of a `${cache(args)}` in the prompt, sent as written.
     cache_control: baml.json.json?,
 }
 
-/// "image" or "document": one {source} shape, different tags. (There is no
-/// audio block: the Messages API has no audio input modality at all.)
 class AnthMediaBlock {
     type: string,
     source: AnthSource,
@@ -69,13 +30,10 @@ class AnthToolUseBlock {
     type: string,
     id: string,
     name: string,
-    // The arguments object the model produced: arbitrary JSON by definition.
     input: baml.json.json,
     cache_control: baml.json.json?,
 }
 
-/// `content` is the plain string for a text-only result and a block list
-/// (text, image, document) when the result carries media.
 class AnthToolResultBlock {
     type: string,
     tool_use_id: string,
@@ -94,7 +52,6 @@ class AnthMessageParam {
 class AnthToolParam {
     name: string,
     description: string,
-    // JSON Schema for the argument object: arbitrary JSON by definition.
     input_schema: baml.json.json,
     cache_control: baml.json.json?,
 }
@@ -110,8 +67,6 @@ class AnthThinkingParam {
     budget_tokens: int?,
 }
 
-/// The complete request body. Optional fields are dropped before serialization
-/// (see _anth_drop_nulls), so an unset option never reaches the wire.
 class MessagesRequest {
     model: string,
     max_tokens: int,
@@ -127,51 +82,25 @@ class MessagesRequest {
     stream: bool?,
 }
 
-// ---------------------------------------------------------------------------
-// Response envelope. from_string ignores unknown fields; only what the
-// client reads is typed, and EVERY field the API may omit is optional
-// (a required int here is an InvalidResponse waiting to happen).
-
 class ContentBlock {
     type: string,
     text: string?,
     thinking: string?,
-    // Present on `thinking` blocks under extended thinking. Retained here for
-    // completeness; ai.content.Reasoning has no signature slot to carry it, so
-    // it is not replayable yet (see the report's shared-file requests).
     signature: string?,
     id: string?,
     name: string?,
     input: map<string, unknown>?,
 }
 
-/// `usage.output_tokens_details`: the breakdown of `output_tokens`. Under
-/// extended thinking (this client's own `ThinkingConfig`) `thinking_tokens` is
-/// the count the model generated as internal reasoning.
 class AnthOutputTokensDetails {
     thinking_tokens: int?,
 }
 
 class Usage {
-    // NOTE (cross-provider semantics, accepted): Anthropic's `input_tokens`
-    // counts only the tokens AFTER the last cache breakpoint —
-    // `total_input_tokens = input_tokens + cache_read_input_tokens +
-    // cache_creation_input_tokens` — while `ai.events.Usage.input_tokens`
-    // elsewhere (OpenAI) is the full prompt with the cached part as a SUBSET.
-    // The provider number is reported verbatim, so a heavily cached prompt
-    // reports a small `input_tokens`; normalizing it would need the
-    // cache_creation slot `ai.events.Usage` does not have yet (folding cache
-    // writes into `cached_input_tokens` would misreport cost — they are billed
-    // ABOVE the input rate), so a partial sum here would trade one wrong number
-    // for another. Cost accounting must read the cache counters too.
     input_tokens: int?,
     output_tokens: int?,
     output_tokens_details: AnthOutputTokensDetails?,
-    // Tokens served FROM the prompt cache (billed at a fraction of the input
-    // rate) — this is what `cached_input_tokens` means.
     cache_read_input_tokens: int?,
-    // Tokens WRITTEN to the prompt cache on this request. Decoded so the
-    // number is not silently lost; ai.events.Usage has no slot for it yet.
     cache_creation_input_tokens: int?,
 }
 
@@ -186,31 +115,6 @@ class Response {
     usage: Usage?,
 }
 
-// ---------------------------------------------------------------------------
-// Serialization helpers.
-
-/// (internal) Drop null-valued map entries, recursively. BAML serializes an unset optional
-/// field as an explicit `null`, which the Messages API rejects for several
-/// parameters; the typed request classes above therefore go through this on
-/// their way to the wire, which is exactly serde's `skip_serializing_if =
-/// "Option::is_none"` in the Rust builders this replaces.
-///
-/// Nulls INSIDE arrays are preserved (a JSON Schema `"enum": [null]` survives),
-/// and the three OPAQUE subtrees below are copied verbatim. The passthrough merge —
-/// where `null` means "delete this key" — still runs AFTER this, on the
-/// already-pruned base.
-///
-/// `input` (a replayed tool call's arguments) and `input_schema` (a tool's JSON
-/// Schema) are user/model JSON whose keys are DATA, not request parameters: a
-/// null there means "the model answered null" / `"default": null`, not "unset
-/// option". Pruning them rewrote conversation history on replay — every optional
-/// tool parameter the model answered with null silently vanished from the
-/// replayed tool_use, and the generated schema types optionals as
-/// `["string","null"]` and marks them required, so a null answer is the
-/// schema-conformant one.
-///
-/// `cache_control` is the `args` of a `${cache(args)}` in the prompt, which
-/// this client sends as written.
 function _anth_verbatim_subtree(key: string) -> bool {
     key == "input" || key == "input_schema" || key == "cache_control"
 }
@@ -246,33 +150,17 @@ function _anth_drop_nulls(j: baml.json.json) -> baml.json.json {
     }
 }
 
-// ---------------------------------------------------------------------------
-// ai.Prompt lowering.
-
-/// An intermediate lowered message: role plus typed wire content blocks.
-/// tool_results marks a user message that is an open tool_result group.
 class Message {
     role: string,
     tool_results: bool,
     blocks: AnthBlock[],
 }
 
-/// Anthropic carries system content outside the alternating messages list.
-/// Keep that split provider-local while preserving the authored prompt roles.
 class Prompt {
     system: AnthBlock[],
     messages: Message[],
 }
 
-/// (internal) Anthropic places a cache breakpoint ON a content block, while a
-/// `${cache(args)}` in the prompt sits BETWEEN parts. The breakpoint goes on
-/// the last block lowered before the delimiter, so everything up to and
-/// including that block is the cached prefix, and `args` is the value of
-/// `cache_control`, as written.
-///
-/// Nothing is set when `blocks` is empty (there is no content before the
-/// delimiter in its message) or when `args` is null. A second delimiter with no
-/// block in between overwrites the first.
 function _anth_apply_cache_control(blocks: AnthBlock[], cache_control: baml.json.json?) -> void {
     match (cache_control) {
         null => null,
@@ -297,16 +185,6 @@ function _anth_apply_cache_control(blocks: AnthBlock[], cache_control: baml.json
     };
 }
 
-/// (internal) One media part -> its `{type, source}` block. `resolve_media(_, false)`
-/// passes an ordinary http(s) URL straight through as `source.type: "url"`
-/// (Anthropic fetches it itself) and inlines everything else as base64 —
-/// sys_llm's `send_url` default for this provider.
-/// The four image media types the Messages API accepts on a base64 source. It
-/// validates the declared `media_type` against the actual bytes, so anything
-/// else is a 400 — including `image/svg+xml` (which `baml.media.Image.infer_mime_type`
-/// produces for an `.svg` source) and `image/png` guessed for an unknown
-/// extension. Checking here keeps the error client-side and specific; the check
-/// is per-provider because the allowed set is.
 function _anth_supported_image_mime(mime: string) -> bool {
     let m = mime.to_lower_case();
     m == "image/jpeg" || m == "image/png" || m == "image/gif" || m == "image/webp"
@@ -323,8 +201,6 @@ function _media_block(
         ai.wire.resolve_media(media, false)
     };
     let source = if let url: string = resolved.url {
-        // A URL source carries no media_type: Anthropic fetches and sniffs the
-        // bytes itself, so the guessed mime never reaches the wire.
         AnthSource {
             type: "url",
             media_type: null,
@@ -351,19 +227,6 @@ function _media_block(
     }
 }
 
-/// One content block at `position` -> its wire block, or null when it lowers
-/// to nothing. The Messages API's input modalities, per position:
-///
-///   position    | text   | image  | pdf    | audio  | video
-///   system      | Accept | Reject | Reject | Reject | Reject
-///   user        | Accept | Accept | Accept | Reject | Reject
-///   assistant   | Accept | Reject | Reject | Reject | Reject
-///   tool_result | Accept | Accept | Accept | Reject | Reject
-///
-/// Image and document blocks are user input: they belong in a user message
-/// or inside a `tool_result` (whose content is a list of the same blocks).
-/// There is no audio or video input block at all, so those are rejected
-/// everywhere — an invented `{"type":"input_audio"}` used to guarantee a 400.
 function _lower_block(
     block: ai.content.Block,
     position: string,
@@ -371,8 +234,6 @@ function _lower_block(
 ) -> AnthBlock? {
     match (block) {
         let text: ai.content.Text => {
-            // The API rejects empty and whitespace-only text blocks, and a
-            // rendered prompt routinely produces them around media parts.
             if (text.text.trim() == "") {
                 null
             } else {
@@ -420,11 +281,6 @@ function _lower_blocks(
     out
 }
 
-/// (internal) One prompt message as Messages API blocks. Text and media lower
-/// exactly as they do for a journal turn; a `${cache(args)}` sets
-/// `cache_control` on the block before it (`_anth_apply_cache_control`), and
-/// the text on either side is trimmed where it faces the delimiter
-/// (`ai.wire.prompt_parts`). A `${cache()}` carries `default_cache_args`.
 function _prompt_blocks(
     message: ai.PromptMessage,
     position: string,
@@ -482,8 +338,6 @@ function _lower_prompt(
                 "user"
             };
             let blocks = _prompt_blocks(message, role, default_cache_args, preview = preview);
-            // A message that lowered to nothing (all-whitespace text) is
-            // dropped: `content: []` is a 400.
             if (blocks.length() > 0) {
                 messages.push(Message {
                     role: role,
@@ -500,13 +354,6 @@ function _lower_prompt(
     }
 }
 
-// ---------------------------------------------------------------------------
-// ai.Journal lowering. Anthropic requires strict user/assistant alternation and
-// tool_result blocks in a user message immediately after the assistant
-// tool_use message, so consecutive tool results group into ONE user message.
-
-/// (internal) A tool result's `content`: the plain string when the result is
-/// text only (one text block, or nothing), the block list otherwise.
 function _tool_result_content(blocks: AnthBlock[]) -> string | AnthBlock[] {
     if (blocks.length() == 0) {
         return "";
@@ -519,7 +366,6 @@ function _tool_result_content(blocks: AnthBlock[]) -> string | AnthBlock[] {
     blocks
 }
 
-/// (internal) Append one tool_result block, extending the trailing group when open.
 function _push_tool_result(
     msgs: Message[],
     id: string,
@@ -533,7 +379,6 @@ function _push_tool_result(
         is_error: is_error,
         cache_control: null,
     };
-    // .at returns null on an empty list, covering the no-messages case.
     if let m: Message = msgs.at(msgs.length() - 1) {
         if (m.tool_results) {
             m.blocks.push(block);
@@ -553,8 +398,6 @@ function _push_tool_result(
     }
 }
 
-/// (internal) ai.RunStarted/ai.ToolRequested/ai.Usage/ai.FinalProduced are not promptable and skip;
-/// skipped events never close an open tool_result group.
 function _lower_journal(j: ai.Journal, preview: bool = false) -> Message[] {
     let msgs: Message[] = [];
     for (let e in j.entries()) {
@@ -594,17 +437,9 @@ function _lower_journal(j: ai.Journal, preview: bool = false) -> Message[] {
                             });
                             null
                         },
-                        // Dropped: replaying thinking without its signature is
-                        // rejected by the API, and ai.content.Reasoning has no
-                        // signature field. ai.wire.sanitize_for_client already
-                        // drops foreign-client reasoning; this drops the rest.
                         let r: ai.content.Reasoning => null,
                     };
                 }
-                // An assistant turn that lowers to nothing is dropped rather
-                // than sent as `content: []` (the reasoning-only turn that made
-                // the API 400). ai.wire.sanitize_for_client removes most of
-                // these upstream; this is the belt to its braces.
                 if (blocks.length() > 0) {
                     msgs.push(Message {
                         role: "assistant",
@@ -633,17 +468,6 @@ function _lower_journal(j: ai.Journal, preview: bool = false) -> Message[] {
     msgs
 }
 
-/// (internal) The API wants user and assistant to alternate, and several paths here can
-/// leave two of the same role side by side: a dropped assistant turn (a
-/// reasoning-only reply lowers to no blocks) leaves the user turns that
-/// bracketed it adjacent, and the rendered prompt can end on the role the
-/// journal opens with. The leading-role repair above only fixes an
-/// assistant-FIRST list, so a mid-conversation clash reached the wire.
-///
-/// Concatenating the block lists of same-role neighbours repairs every such
-/// shape. Block order is preserved and messages are joined in order, so a
-/// `cache_control` marker still sits on exactly the block it was placed on.
-/// `_push_tool_result`'s grouping becomes a special case of this.
 function _render_messages(msgs: Message[]) -> AnthMessageParam[] {
     let out: AnthMessageParam[] = [];
     for (let m in msgs) {
@@ -663,12 +487,6 @@ function _render_messages(msgs: Message[]) -> AnthMessageParam[] {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Body construction, factored away from URL/auth so a Vertex `rawPredict`
-// client can reuse it verbatim.
-
-/// Everything the body builder needs that is not in ai.ModelTurnInput. A host
-/// that is not `anthropic.Client` (Vertex, Bedrock) builds one of these.
 class BodyParams {
     model: string,
     max_tokens: int,
@@ -679,16 +497,10 @@ class BodyParams {
     thinking: root.ThinkingConfig?,
     tool_choice: root.ToolChoice?,
     request_body: baml.json.json?,
-    // The provider journal sanitization compares against, with `model`.
     provider: string,
-    // What a `${cache()}` in the prompt sends as `cache_control` — the host
-    // client's `default_cache_args()`.
     default_cache_args: baml.json.json,
 }
 
-/// The `cache_control` a `${cache()}` sends on the Messages wire: an ephemeral
-/// breakpoint with the default 5-minute lifetime. Shared by every client that
-/// speaks that wire (`anthropic.Client`, Claude on `google.VertexClient`).
 function default_cache_control() -> baml.json.json throws never {
     { "type": "ephemeral" }
 }
@@ -724,7 +536,6 @@ function _tool_params(toolbox: ai.tools.Toolbox) -> AnthToolParam[] {
 
 function _tool_choice_param(choice: root.ToolChoice?) -> AnthToolChoiceParam {
     match (choice) {
-        // The API's own default, sent explicitly so the wire shape is stable.
         null => AnthToolChoiceParam {
             type: "auto",
             name: null,
@@ -752,8 +563,6 @@ function _thinking_param(thinking: root.ThinkingConfig?) -> AnthThinkingParam? {
     }
 }
 
-/// The typed Messages request for one model turn. Public so a Vertex/Bedrock
-/// client can build the identical body and re-target it.
 function messages_request(
     params: BodyParams,
     input: ai.ModelTurnInput,
@@ -764,8 +573,6 @@ function messages_request(
     let lowered_prompt = _lower_prompt(prompt, params.default_cache_args, preview = preview);
     let system = lowered_prompt.system;
     let lowered = lowered_prompt.messages;
-    // Sanitize BEFORE lowering: foreign-client reasoning, empty turns and
-    // orphaned tool calls are repaired once, in ai.wire, for every provider.
     for (
         let message in _lower_journal(
             ai.wire.sanitize_for_client(input.journal, params.provider, params.model),
@@ -775,17 +582,8 @@ function messages_request(
         lowered.push(message);
     }
 
-    // The API requires a non-empty message list that starts with a user
-    // message. Normal role-less prompts already lower to user; these two flags
-    // cover the shapes that do not.
     let first_role = lowered.at(0)?.role ?? "";
-    // System-only (or assistant-first WITH system content): promote the system
-    // blocks into a leading user message — the old first-turn fallback — rather
-    // than flattening an otherwise well-formed prompt.
     let promote_system = first_role != "user" && system.length() > 0;
-    // Assistant-first with NO system content: there is nothing to promote, so
-    // synthesize the leading user turn the API insists on. Without this the
-    // request is a guaranteed 400.
     let synthesize_user = lowered.length() > 0 && first_role != "user" && system.length() == 0;
     let ordered: Message[] = if (promote_system) {
         [
@@ -824,8 +622,6 @@ function messages_request(
         };
     }
 
-    // Promoted system blocks are already the first user message; sending them
-    // twice would duplicate the instructions.
     let system_param: AnthBlock[]? = if (promote_system || system.length() == 0) {
         null
     } else {
@@ -859,8 +655,6 @@ function messages_request(
     }
 }
 
-/// The serialized request body: typed request -> json -> drop unset optionals
-/// -> deep-merge the caller's `request_body` passthrough (LAST, per P0.3).
 function messages_body(
     params: BodyParams,
     input: ai.ModelTurnInput,
@@ -872,11 +666,6 @@ function messages_body(
     baml.json.stringify(ai.wire.merge_request_body(base, params.request_body))
 }
 
-// ---------------------------------------------------------------------------
-// The client: URL, headers, auth.
-
-/// (internal) `?a=1&b=2` for the client's query_params, or "" when there are none.
-/// Values are used verbatim: the stdlib has no percent-encoder yet.
 function _query_suffix(query_params: map<string, string>?) -> string {
     match (query_params) {
         null => "",
@@ -894,10 +683,6 @@ function _query_suffix(query_params: map<string, string>?) -> string {
     }
 }
 
-/// (internal) Defaults, then the caller's headers, then auth. User headers come FIRST so
-/// `anthropic-beta` (and `anthropic-dangerous-direct-browser-access`, which the
-/// WASM playground needs) are reachable and `anthropic-version` is overridable;
-/// `x-api-key` is applied last so a stray header cannot break authentication.
 function _headers(c: root.Client, preview: bool = false) -> map<string, string> {
     let headers: map<string, string> = {
         "anthropic-version": "2023-06-01",
@@ -914,8 +699,6 @@ function _headers(c: root.Client, preview: bool = false) -> map<string, string> 
     headers
 }
 
-/// (internal) The shared request builder: identical body for both paths, plus the
-/// `stream: true` flag on the streaming one.
 function _request(
     c: root.Client,
     input: ai.ModelTurnInput,
@@ -931,34 +714,23 @@ function _request(
     }
 }
 
-/// The request one `invoke` would send, for tests and for debugging.
 function render(c: root.Client, input: ai.ModelTurnInput) -> baml.http.Request {
     _request(c, input, false, preview = false)
 }
 
-/// The request one `render` would send. URL media remains a URL reference.
 function preview(c: root.Client, input: ai.ModelTurnInput) -> baml.http.Request {
     _request(c, input, false, preview = true)
 }
 
-/// (internal) One wire stop_reason string -> the canonical stop reason.
-///
-/// `end_turn`/`stop_sequence` are the only reasons that mean "the model said
-/// everything it meant to say". `pause_turn`, `model_context_window_exceeded`
-/// and anything Anthropic ships next are TRUNCATIONS, so they map to MaxTokens
-/// (the runner's "incomplete answer" outcome) rather than silently reporting a
-/// truncated candidate as a successful completion.
 function _stop_reason(s: string) -> ai.content.StopReason {
     match (s) {
         "end_turn" | "stop_sequence" => ai.content.StopReason.Complete,
         "tool_use" => ai.content.StopReason.ToolUse,
         "refusal" => ai.content.StopReason.Refused,
-        // max_tokens, pause_turn, model_context_window_exceeded, unknown.
         _ => ai.content.StopReason.MaxTokens,
     }
 }
 
-/// One decoded response -> canonical content blocks and stop reason.
 function parse(resp: Response) -> ai.ModelTurn {
     let content: ai.content.ModelBlock[] = [];
     for (let b in resp.content) {
@@ -982,8 +754,6 @@ function parse(resp: Response) -> ai.ModelTurn {
                 });
                 null
             },
-            // redacted_thinking and server-tool blocks: nothing canonical to
-            // build from them yet.
             _ => null,
         };
     }
@@ -1001,7 +771,6 @@ function parse(resp: Response) -> ai.ModelTurn {
     }
 }
 
-/// One decoded response's usage, null when it reported none.
 function usage(resp: Response) -> ai.events.Usage? {
     match (resp.usage) {
         let u: Usage => {
@@ -1017,8 +786,6 @@ function usage(resp: Response) -> ai.events.Usage? {
     }
 }
 
-/// (internal) Anthropic's counts, as a response or a stream event reports
-/// them, in `ai.events.Usage`'s terms.
 function _events_usage(
     input: int?,
     output: int?,
@@ -1027,21 +794,15 @@ function _events_usage(
     thinking: int?,
 ) -> ai.events.Usage {
     ai.events.Usage {
-        // Anthropic's input_tokens excludes both cache counts.
         input_tokens: ai.internal.total_input_tokens(input, cache_read, cache_creation),
         output_tokens: output,
-        // Cache READS are the cached-input tokens. Cache WRITES
-        // (cache_creation_input_tokens) are billed above the normal input
-        // rate, so they have their own count.
         cached_input_tokens: cache_read,
-        // Extended thinking: the reasoning share of output_tokens.
         reasoning_tokens: thinking,
         cache_write_input_tokens: cache_creation,
         uncached_input_tokens: input,
     }
 }
 
-/// The one internal entry point: render, send, normalize — one model turn.
 function invoke(c: root.Client, input: ai.ModelTurnInput) -> ai.ModelTurn {
     let req =
         ai.LlmTimeoutOptions._resolve(c.timeout)._apply(_request(c, input, false, preview = false));
@@ -1062,19 +823,6 @@ function invoke(c: root.Client, input: ai.ModelTurnInput) -> ai.ModelTurn {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Streaming (Messages API SSE).
-//
-// Wire events: `message_start` carries `message.usage` (input + cache tokens)
-// and the resolved model; `content_block_start` opens a block and names a
-// tool_use call; `content_block_delta` carries `text_delta` / `input_json_delta`
-// / `thinking_delta` / `signature_delta`; `message_delta` carries
-// `delta.stop_reason` and cumulative `usage.output_tokens`; `message_stop` ends
-// the turn; `ping` is a keepalive; `error` is a MID-STREAM failure that must
-// not be mistaken for a short but successful turn.
-
-/// Streaming usage objects carry only some fields per event, so every field
-/// is optional (unlike the non-streaming Usage).
 class AnthStreamUsage {
     input_tokens: int?,
     output_tokens: int?,
@@ -1083,8 +831,6 @@ class AnthStreamUsage {
     output_tokens_details: AnthOutputTokensDetails?,
 }
 
-/// One event's usage, with the meanings a non-streamed turn's usage has, and
-/// the model it names.
 function _anth_stream_meta(
     stop: ai.content.StopReason?,
     usage: AnthStreamUsage?,
@@ -1111,7 +857,6 @@ function _anth_stream_meta(
 class AnthStreamDelta {
     type: string?,
     text: string?,
-    // input_json_delta: one fragment of the tool's argument JSON.
     partial_json: string?,
     thinking: string?,
     signature: string?,
@@ -1119,7 +864,6 @@ class AnthStreamDelta {
     stop_sequence: string?,
 }
 
-/// The block `content_block_start` opens.
 class AnthStreamContentBlock {
     type: string?,
     id: string?,
@@ -1140,7 +884,6 @@ class AnthStreamError {
     message: string?,
 }
 
-/// The envelope of one SSE `data:` payload.
 class AnthStreamEvent {
     type: string?,
     index: int?,
@@ -1151,7 +894,6 @@ class AnthStreamEvent {
     error: AnthStreamError?,
 }
 
-/// One tool call being assembled across `input_json_delta` events.
 class AnthStreamToolCall {
     index: int,
     id: string,
@@ -1159,10 +901,6 @@ class AnthStreamToolCall {
     args_json: string,
 }
 
-/// What a stream carried that `ai.stream.Event` cannot yet express:
-/// tool calls, extended thinking and the raw stop reason. The decoder folds
-/// them here so nothing is silently dropped; wiring them to the consumer
-/// needs the stdlib extensions listed in the workstream report.
 class AnthStreamState {
     thinking: string,
     signature: string,
@@ -1180,9 +918,6 @@ class AnthStreamState {
         }
     }
 
-    /// The assembled tool calls as canonical content blocks. An argument
-    /// fragment stream that never completed decodes as an empty argument map
-    /// rather than throwing.
     function tool_uses(self) -> ai.content.ToolUse[] {
         let out: ai.content.ToolUse[] = [];
         for (let call in self.tool_calls) {
@@ -1214,7 +949,6 @@ function _anth_stream_call_at(state: AnthStreamState, index: int?) -> AnthStream
     null
 }
 
-/// (internal) Preserve a valid in-band provider error and its native type.
 function _anth_stream_failure(error: AnthStreamError?, raw: string) -> ai.errors.Failure {
     if let reported: AnthStreamError = error {
         ai.errors.ProviderError {
@@ -1235,8 +969,6 @@ function _anth_stream_failure(error: AnthStreamError?, raw: string) -> ai.errors
     }
 }
 
-/// One `SseStream.next()` batch -> provider-agnostic stream events, folding
-/// everything Event cannot carry into `state`.
 function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[] {
     let out: ai.stream.Event[] = [];
     for (let raw in ai.stream.decode_sse_batch(batch)) {
@@ -1292,7 +1024,6 @@ function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[
                                     null
                                 },
                                 _ => {
-                                    // A text block may open with content already in it.
                                     if let text: string = block.text {
                                         if (text != "") {
                                             out.push(ai.stream.TextDelta { text: text });
@@ -1324,15 +1055,12 @@ function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[
                                     ) {
                                         call.args_json = `${call.args_json}${d.partial_json ?? ""}`;
                                     }
-                                    // Tool input is content with no TextDelta.
                                     if ((d.partial_json ?? "") != "") {
                                         out.push(ai.stream.ContentSeen {});
                                     }
                                     null
                                 },
                                 "thinking_delta" => {
-                                    // Deliberately NOT a TextDelta: thinking is not part
-                                    // of the answer the parser will see.
                                     state.thinking = `${state.thinking}${d.thinking ?? ""}`;
                                     if ((d.thinking ?? "") != "") {
                                         out.push(ai.stream.ContentSeen {});
@@ -1366,7 +1094,6 @@ function decode_batch(batch: string, state: AnthStreamState) -> ai.stream.Event[
                         out.push(ai.stream.TurnDone {});
                         null
                     },
-                    // content_block_stop and ping carry nothing to fold.
                     _ => null,
                 };
                 null
@@ -1388,8 +1115,6 @@ function _stream_open_failure(error: baml.errors.Io | baml.errors.Timeout) -> ne
     }
 }
 
-/// The streaming entry point: the same request as `invoke` with
-/// `stream: true`, wrapped in an ai.TurnStream over the SSE connection.
 function invoke_stream(c: root.Client, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
     let limits = ai.LlmTimeoutOptions._resolve(c.timeout);
     let req = limits._apply(_request(c, input, true, preview = false));
@@ -1399,11 +1124,6 @@ function invoke_stream(c: root.Client, input: ai.ModelTurnInput) -> ai.stream.Tu
         baml.errors.Timeout => _stream_open_failure(e),
     };
     let state = AnthStreamState.new();
-    // `require_terminal`: the Messages stream ends with an explicit
-    // `message_stop`, which the decoder yields as TurnDone. A connection that
-    // closes before it (proxy timeout, dropped socket, provider killing the
-    // response mid-generation) is a TRUNCATED turn, and without this opt-in the
-    // stream would report the partial text as a successful, complete answer.
     let stream = ai.stream.TurnStream.from_sse(
         sse,
         (batch: string) -> {

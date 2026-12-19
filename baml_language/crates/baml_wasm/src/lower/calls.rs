@@ -1,6 +1,3 @@
-//! Terminators and calls: direct, tail, indirect, virtual, `reflect.call_any`,
-//! BEP-092, and unimplemented builtins.
-
 use baml_bcu::{
     FuncId as MirFuncId, LocalTypeDecl, TypeDefId,
     mir::{
@@ -40,7 +37,6 @@ use super::{
 use crate::ir::{Callee, Effects, LocalId, Operand, Terminator, ValueLocal};
 
 impl<'a> FnCx<'_, 'a> {
-    /// Runs `f` with the current unwind target replaced by `u`.
     fn with_unwind<T>(&mut self, u: Option<Unwind>, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         let saved = self.unwind;
         self.unwind = u;
@@ -293,7 +289,6 @@ impl<'a> FnCx<'_, 'a> {
             } => {
                 let eu = self.eff_unwind(*unwind)?;
                 self.with_unwind(eu, |s| {
-                    // Non-resumable fast paths for primitive-keyed map HeapCalls.
                     if args.len() >= 2
                         && is_prim_map_access(
                             s.static_operand_ty(&args[0]),
@@ -365,8 +360,6 @@ impl<'a> FnCx<'_, 'a> {
     ) -> R<()> {
         let d = self.eval_i64(disc)?;
         if self.m.is_scion() && arms.iter().any(|(k, _)| matches!(k, SwitchKey::Class(_))) {
-            // In scion mode, nominal class TypeTags are patched at graft time;
-            // emit a dynamic comparison chain loading each class tag from the arena.
             for (k, t) in arms {
                 match k {
                     SwitchKey::Int(n) => {
@@ -423,7 +416,6 @@ impl<'a> FnCx<'_, 'a> {
                 .into_iter()
                 .map(|t| t.map_or(other, |t| self.edge_target(bb, t)))
                 .collect();
-            // index = (d - min) <u range ? (d - min) : range
             let off = self.new_i64();
             self.get(d);
             self.i64c(min);
@@ -457,14 +449,12 @@ impl<'a> FnCx<'_, 'a> {
         Ok(())
     }
 
-    /// Classes for the virtual-call class-pointer fast path.
     fn nominal_cases(
         &self,
         iface: TypeDefId,
         generics: &[TyTemplate],
         method: &str,
     ) -> Vec<(TypeDefId, MirFuncId)> {
-        // In scion mode, foreign/dynamic impl rules resolve through `VirtualResolve`.
         if self.m.is_scion() {
             return Vec::new();
         }
@@ -544,10 +534,6 @@ impl<'a> FnCx<'_, 'a> {
         out
     }
 
-    // ---- trampolines ----
-
-    /// Calls a trampoline (table index `fn_idx`) with an argument vector and
-    /// returns its result.
     fn call_trampoline_raw(
         &mut self,
         fn_idx: LocalId,
@@ -590,8 +576,6 @@ impl<'a> FnCx<'_, 'a> {
         self.call_trampoline_raw(fn_idx, argv, Operand::I32(len32(args.len())), ta, nta)
     }
 
-    /// A trampoline call whose type arguments are the callable's bound ones
-    /// (`bound`, when nonzero) or else `fallback`.
     fn call_trampoline_targs(
         &mut self,
         fn_idx: LocalId,
@@ -626,7 +610,6 @@ impl<'a> FnCx<'_, 'a> {
         self.call_trampoline(fn_idx, args, ta, nta)
     }
 
-    /// Calls a callable value: a closure, bound method, or raw function.
     pub(crate) fn lower_indirect_call(
         &mut self,
         callee: ValueLocal,
@@ -693,8 +676,6 @@ impl<'a> FnCx<'_, 'a> {
         Ok(res)
     }
 
-    /// The callable's bound type arguments: their address (in the worker's
-    /// `call_args` buffer, valid until the next prepared call) and count.
     fn callable_type_args(&mut self, callee: ValueLocal) -> (Operand, LocalId) {
         let len = self.scratch(8);
         let ptr = self.rt_inline(
@@ -707,17 +688,12 @@ impl<'a> FnCx<'_, 'a> {
         (Operand::Local(ptr), n)
     }
 
-    /// Runs a prepare call (`CallAnyPrepare` or `CallValuePrepare`, whose
-    /// last argument is the `PreparedCallArgs` out slot appended here) and
-    /// calls the trampoline it returns with the argument and type-argument
-    /// slices it wrote.
     fn prepare_and_call_trampoline(&mut self, imp: RtImport, args: &[A]) -> R<ValueLocal> {
         let slot = self.scratch(u32_of(PREPARED_CALL_ARGS_SIZE));
         self.zero_frame(slot, u32_of(PREPARED_CALL_ARGS_SIZE));
         let mut all = args.to_vec();
         all.push(A::P(Operand::FrameAddr(slot)));
         let tramp = self.rt_check(imp, &all)?[0];
-        // Pointers and counts are 8-byte fields whose low half is the value.
         let field = |s: &mut Self, off: usize| {
             s.frame_addr(slot);
             s.i(I::I32Load(mem(u32_of(off), 2)));
@@ -730,8 +706,6 @@ impl<'a> FnCx<'_, 'a> {
         self.call_trampoline_raw(tramp, argv, argc, ta, nta)
     }
 
-    /// Calls a callable value whose arguments are remapped by `layout`
-    /// (named and optional parameters).
     pub(crate) fn lower_indirect_call_with_layout(
         &mut self,
         callee: ValueLocal,
@@ -758,7 +732,6 @@ impl<'a> FnCx<'_, 'a> {
         )
     }
 
-    /// `virtual_resolve` and a trampoline call.
     fn virtual_resolve_and_invoke(
         &mut self,
         recv: ValueLocal,
@@ -781,10 +754,6 @@ impl<'a> FnCx<'_, 'a> {
                 max_frame = max_frame.max(program.impl_rules[ri].1.generic_arity);
             }
         }
-        // In open-world / scion builds, a later-grafted package may register a
-        // generic `implements` rule for `iface` not statically visible here;
-        // reserve baseline capacity so `VirtualResolve` can always deliver its
-        // bound frame type arguments.
         if self.m.is_scion() || self.m.reach.has_runtime_compile() {
             max_frame = max_frame.max(16);
         }
@@ -852,8 +821,6 @@ impl<'a> FnCx<'_, 'a> {
         self.call_trampoline(f, args, buf, nta)
     }
 
-    // ---- direct calls ----
-
     fn tail_ok(&self, callee: &CompiledFuncSpec, dest: &Place, target: MirBlockId) -> bool {
         let frame = TailCallFrame {
             has_unwind_handler: self.unwind.is_some(),
@@ -863,7 +830,6 @@ impl<'a> FnCx<'_, 'a> {
         is_tail_position_call(self.body, self.spec, callee, dest, target, frame)
     }
 
-    /// Type arguments padded to the callee's arity with `unknown`.
     fn padded_type_args(
         &mut self,
         callee: &CompiledFuncSpec,
@@ -895,8 +861,6 @@ impl<'a> FnCx<'_, 'a> {
         Ok(out)
     }
 
-    /// Emits a direct call to a compiled function with the given wasm
-    /// argument operands (after `fp`). Returns `None` for a tail call.
     fn emit_baml_call(
         &mut self,
         callee: &'a CompiledFuncSpec,
@@ -907,8 +871,6 @@ impl<'a> FnCx<'_, 'a> {
         if tail.is_some_and(|(d, t)| self.tail_ok(callee, d, t))
             && tail_call_stack_growth_ok(self.spec, callee)
         {
-            // Tail recursion has no loop back edge to poll on; poll before
-            // the tail call so it cannot starve other tasks.
             let scc = self.m.recursive_scc[self.spec.id.as_usize()];
             if self.m.options.preemption_polls
                 && scc != u32::MAX
@@ -934,8 +896,6 @@ impl<'a> FnCx<'_, 'a> {
         };
         let effects = Effects {
             may_collect: true,
-            // Any Wasm frame has a stack-limit check that can raise
-            // `StackOverflow`, even in a call-free leaf with scratch space.
             may_throw: true,
             may_suspend: self.m.may_suspend[callee.id.as_usize()],
         };
@@ -973,7 +933,6 @@ impl<'a> FnCx<'_, 'a> {
                 .lower_direct_call_values(fid, type_args, &vals, tail)?
                 .map(Val::Boxed));
         }
-        // Inline trivial single-op `baml.*` stdlib wrappers directly at the call site.
         if let Some(method) = classify_stdlib_inline_method(self.m.program, fid) {
             match (method, arg_ops) {
                 (StdlibInlineMethod::ArrayLength, [a]) => {
@@ -1114,7 +1073,6 @@ impl<'a> FnCx<'_, 'a> {
         Ok(&reach.funcs[cfid.as_usize()])
     }
 
-    /// A direct call with already-boxed arguments.
     pub(crate) fn lower_direct_call_values(
         &mut self,
         fid: MirFuncId,
@@ -1240,7 +1198,6 @@ impl<'a> FnCx<'_, 'a> {
         }
     }
 
-    /// `baml_rt_unimplemented_native_stdlib(name)`: raises an exception.
     pub(crate) fn unimplemented_native_stdlib(&mut self, name: &str) -> R<ValueLocal> {
         let a = self.raw_bytes_operand(name.as_bytes())?;
         self.rt_out_check(
@@ -1419,14 +1376,6 @@ impl<'a> FnCx<'_, 'a> {
     }
 }
 
-/// Whether a `return_call` from `caller` to `callee` stays clear of a V8
-/// bug: on arm64, V8's baseline compiler (Liftoff) aborts the process
-/// (`Check failed: is_int9(x)` in `PrepareTailCall`) when a tail call needs
-/// about 33 or more stack-passed parameter slots more than the caller
-/// received. Such calls are emitted as ordinary calls.
-///
-/// The estimate is conservative in both directions: the callee's stack slots
-/// assume few argument registers, the caller's assume many.
 fn tail_call_stack_growth_ok(caller: &CompiledFuncSpec, callee: &CompiledFuncSpec) -> bool {
     fn counts(spec: &CompiledFuncSpec) -> (usize, usize) {
         let mut types = vec![ValType::I32];

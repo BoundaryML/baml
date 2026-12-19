@@ -1,8 +1,3 @@
-/* The /v3 hero. Colors and type come from v2.css, which this page also loads. Depth comes from light and
-   layering rather than outlines: windows sit on a soft glow, and run off into the black below them.
-
-   /v3 holds its content to a 1200px column, narrower than the 1440px the other pages use, so the hero
-   has wide margins. The nav is shared with /v2, so its container is narrowed here to line up with it. */
 .v3-page {
   --v3-wrap: calc(1200px + 2 * var(--frame-pad));
 }
@@ -14,9 +9,6 @@
   max-width: var(--v3-wrap);
 }
 
-/* A diagram style with no boxes, for the styled versions: no frame, no card outlines or fills, and no
-   outlined cells. Text, the deploy line, dividers, and the line back to build stay. Cards keep the page
-   color so a panel that grows over the rows above still hides them. */
 .ds-theme-bare {
   --ds-ground: var(--ds-page);
   --ds-card: var(--ds-page);
@@ -27,7 +19,6 @@
   --ds-pattern: none;
 }
 .ds-theme-bare .ds-card {
-  /* Beats the inline accent tint on the BAML cards. */
   background: var(--ds-page) !important;
 }
 .ds-theme-bare .border {
@@ -61,7 +52,6 @@
   backdrop-filter: blur(16px);
 }
 
-/* A wash of the brand color that fades out well before the edges of the stage. */
 .v3-glow {
   position: absolute;
   pointer-events: none;
@@ -73,12 +63,10 @@
   );
 }
 
-/* The stage dissolves into the page, so a window reads as continuing below the fold. */
 .v3-fade {
   mask-image: linear-gradient(180deg, #000 72%, transparent);
 }
 
-/* A step of the loop, and the light it picks up while the comet passes through it. */
 .v3-stage {
   color: rgb(255 255 255 / 0.32);
   transition:
@@ -105,7 +93,6 @@
   stroke: var(--color-clover-100);
 }
 
-/* A product card in the loop, lit while the comet is on it. */
 .v3-card {
   transition:
     border-color 300ms ease-out,
@@ -119,7 +106,6 @@
     0 40px 90px -20px #000;
 }
 
-/* A toolchain's reach, drawn left to right as the page arrives. */
 .v3-reach {
   background: linear-gradient(
     90deg,
@@ -141,7 +127,6 @@
     0 0 90px -14px rgb(from var(--color-clover-core) r g b / 0.65);
 }
 
-/* A tool joining the stack lands with its own light. */
 .v3-tool-on {
   background: linear-gradient(
     180deg,
@@ -178,7 +163,6 @@
   }
 }
 
-/* A failed call landing in the function. */
 @keyframes v3-hit {
   from {
     box-shadow:
@@ -236,8 +220,6 @@
   }
 }
 
-/* The exploded stack. Each plate is a top face and four edges in 3D; the keynote look is machined metal
-   and glass under a spotlight, and the blueprint look is white linework on blue paper. */
 .v3-plate-top,
 .v3-plate-side,
 .v3-part {
@@ -398,7 +380,6 @@
   }
 }
 
-/* A window whose lights have gone out: no surface, no edge, no lift. */
 .v3-off {
   background: #000;
   border-color: rgb(255 255 255 / 0.05);

@@ -1,12 +1,3 @@
-//! Runtime lifecycle and call execution over the engine's C ABI.
-//!
-//! Every operation goes through the [`crate::capi::Api`] symbol table of
-//! the engine shared library loaded on first use, with the same
-//! `BamlOutboundResult` envelope as every other language bridge on the
-//! way out. Calls are fire-and-forget at the ABI (`call_function`), with
-//! results delivered through the registered callback and correlated by
-//! the completion registry in [`crate::completion`].
-
 use std::{
     collections::HashMap,
     ffi::CString,
@@ -21,11 +12,6 @@ use crate::{
     wire,
 };
 
-/// Initialize (or replace) the process-global runtime from the
-/// borsh-encoded bytecode a generated SDK embeds.
-///
-/// Generated SDKs call this lazily on first use; it is public for hosts
-/// that want eager, fallible startup.
 pub fn initialize_from_bytecode(bytecode: &[u8]) -> Result<(), SdkError> {
     initialize_from_bytecode_with_metadata(bytecode, None)
 }
@@ -35,9 +21,6 @@ pub fn initialize_from_bytecode_with_metadata(
     embedded_baml_toml: Option<&str>,
 ) -> Result<(), SdkError> {
     let api = capi::api()?;
-    // SAFETY: the bytecode slice is valid for the duration of the call;
-    // the engine copies what it keeps, and returns an owned status buffer
-    // that `take_status` reads and frees.
     let manifest = embedded_baml_toml
         .map(CString::new)
         .transpose()
@@ -56,45 +39,19 @@ pub fn initialize_from_bytecode_with_metadata(
     api.take_status(status).map_err(SdkError::new)
 }
 
-/// Shut down the process-global runtime: wait for in-flight calls and
-/// spawned work to finish (with no timeout), complete telemetry delivery
-/// (sealing the recording), and release the runtime.
-///
-/// The bridge already runs this when the process exits normally (`main`
-/// returns, `std::process::exit` on Unix, a test binary finishes), so a call
-/// still running at exit keeps the process alive until it finishes. Call it
-/// yourself where exit handlers do not run (a signal, `std::process::abort`,
-/// `panic = "abort"`, `std::process::exit` on Windows) or to flush before
-/// exiting.
-///
-/// Blocks the calling thread until shutdown completes; from async code, run
-/// it with `tokio::task::spawn_blocking` rather than stalling an executor
-/// thread. Repeated calls return `Ok(())`, as does a call when the engine
-/// never loaded (it is not loaded just to be shut down). Calls made after
-/// shutdown fail until a runtime is initialized again, which a generated
-/// SDK does not do on its own.
 pub fn shutdown() -> Result<(), SdkError> {
     let Some(api) = capi::loaded_api() else {
         return Ok(());
     };
-    // SAFETY: the engine returns an owned status buffer that `take_status`
-    // reads and frees exactly once.
     #[expect(unsafe_code)]
     let status = unsafe { (api.shutdown_runtime)() };
     api.take_status(status).map_err(SdkError::new)
 }
 
-/// The process that registered the exit hook.
 static EXIT_HOOK_PID: AtomicU32 = AtomicU32::new(0);
 
-/// Run [`shutdown`] when the process exits normally, as the Python, C++ and
-/// Swift bridges do with `atexit`. Like theirs, it waits for in-flight calls
-/// and spawned work without a time limit. Called once, when the engine
-/// library loads.
 pub(crate) fn shutdown_at_exit() {
     EXIT_HOOK_PID.store(std::process::id(), Ordering::Relaxed);
-    // SAFETY: `atexit` only records the function pointer, and
-    // `shutdown_on_exit` lives as long as the process.
     #[expect(unsafe_code)]
     let status = unsafe { libc::atexit(shutdown_on_exit) };
     if status != 0 {
@@ -106,8 +63,6 @@ pub(crate) fn shutdown_at_exit() {
 }
 
 extern "C" fn shutdown_on_exit() {
-    // A forked child inherits the hook, but neither the engine's threads
-    // nor the parent's recording.
     if std::process::id() != EXIT_HOOK_PID.load(Ordering::Relaxed) {
         return;
     }
@@ -116,8 +71,6 @@ extern "C" fn shutdown_on_exit() {
     }
 }
 
-/// Initialize (or replace) the process-global runtime by compiling BAML
-/// source files (`file name → content`, names relative to `root_path`).
 pub fn initialize_from_files(
     root_path: &str,
     files: &HashMap<String, String>,
@@ -129,8 +82,6 @@ pub fn initialize_from_files(
         .map_err(|e| SdkError::new(format!("failed to encode source files: {e}")))?;
     let files_json = CString::new(files_json)
         .map_err(|_| SdkError::new("source contents contain an interior NUL byte"))?;
-    // SAFETY: both pointers are NUL-terminated C strings that outlive the
-    // call; the engine copies what it keeps.
     #[expect(unsafe_code)]
     let ok = unsafe { (api.create_baml_runtime)(root.as_ptr(), files_json.as_ptr()) };
     if ok.is_null() {
@@ -143,12 +94,6 @@ pub fn initialize_from_files(
     }
 }
 
-/// Execute a BAML function call, blocking until it completes.
-///
-/// Refuses to run inside an async runtime (parking an executor thread on
-/// the completion would stall it): generated `_sync` functions return
-/// [`Error::CalledSyncFromAsync`] and callers switch to the async binding
-/// (the plain name).
 pub fn invoke_sync<R: BamlValue, E: BamlValue>(
     fqn: &str,
     encode: impl FnOnce(&mut Arguments) -> Result<Vec<wire::BamlTyArg>, ArgumentError>,
@@ -156,11 +101,6 @@ pub fn invoke_sync<R: BamlValue, E: BamlValue>(
     invoke_sync_with_options(fqn, encode, crate::invocation::InvocationOptions::default())
 }
 
-/// Execute a BAML function call asynchronously.
-///
-/// The engine drives the call on its own runtime inside the bridge
-/// library; the returned future only awaits the completion, so it is
-/// executor-agnostic.
 pub async fn invoke<R: BamlValue, E: BamlValue>(
     fqn: &str,
     encode: impl FnOnce(&mut Arguments) -> Result<Vec<wire::BamlTyArg>, ArgumentError>,
@@ -168,8 +108,6 @@ pub async fn invoke<R: BamlValue, E: BamlValue>(
     invoke_with_options(fqn, encode, crate::invocation::InvocationOptions::default()).await
 }
 
-/// An allocated call the engine has not yet been handed: released if it
-/// never is.
 struct CallAllocation<'a> {
     api: &'a capi::Api,
     id: u64,
@@ -177,7 +115,6 @@ struct CallAllocation<'a> {
 
 impl<'a> CallAllocation<'a> {
     fn new(api: &'a capi::Api) -> Result<Self, SdkError> {
-        // SAFETY: the validated revision-3 table allocates and checks its own ID.
         #[expect(unsafe_code)]
         let id = unsafe { (api.new_function_call)() };
         if id == 0 {
@@ -200,7 +137,6 @@ impl<'a> CallAllocation<'a> {
 impl Drop for CallAllocation<'_> {
     fn drop(&mut self) {
         if self.id != 0 {
-            // SAFETY: only this guard owns the unsubmitted allocation.
             #[expect(unsafe_code)]
             unsafe {
                 (self.api.release_function_call)(self.id);
@@ -209,8 +145,6 @@ impl Drop for CallAllocation<'_> {
     }
 }
 
-/// Canonical controlled entry. The deadline is fixed before the argument
-/// encoder runs. Async callers execute this on their first poll.
 #[doc(hidden)]
 pub fn invoke_sync_with_options<R: BamlValue, E: BamlValue>(
     fqn: &str,
@@ -270,7 +204,6 @@ pub async fn invoke_handle_with_options<R: BamlValue, E: BamlValue>(
     decode::decode_result(&receiver.wait().await)
 }
 
-/// The call target of a BAML function handle. Key 0 names no handle.
 fn handle_target(handle: u64) -> Result<wire::call_function_args::CallTarget, SdkError> {
     if handle == 0 {
         return Err(SdkError::new("cannot invoke a zero BAML function handle"));
@@ -278,20 +211,12 @@ fn handle_target(handle: u64) -> Result<wire::call_function_args::CallTarget, Sd
     Ok(wire::call_function_args::CallTarget::FunctionHandle(handle))
 }
 
-/// Encode the call and fire it through the C ABI. The registered
-/// completion is returned to be waited on; pre-call failures inside the
-/// engine also arrive through it as error envelopes (one result channel).
-/// An argument the bridge cannot encode fails the call before anything is
-/// sent, and what its encoding created is released.
 pub(crate) fn dispatch_controlled<E>(
     target: wire::call_function_args::CallTarget,
     encode: impl FnOnce(&mut Arguments) -> Result<Vec<wire::BamlTyArg>, ArgumentError>,
     options: crate::invocation::InvocationOptions,
 ) -> Result<completion::Receiver, Error<E>> {
     let api = capi::api()?;
-    // Host-callable dispatch must be installed before the engine can hold
-    // a callable handle; every handle rides a call that passes through
-    // here first.
     crate::host_value::ensure_callbacks_registered(api);
     let mut allocation = CallAllocation::new(api)?;
     let call_id = allocation.id;
@@ -309,13 +234,11 @@ pub(crate) fn dispatch_controlled<E>(
     .encode_to_vec();
     let mut receiver = completion::register(api);
     receiver.bind_call_id(call_id);
-    // SAFETY: input bytes remain live through synchronous preparation.
     #[expect(unsafe_code)]
     unsafe {
         (api.call_function)(args.as_ptr(), args.len(), receiver.dispatch_id());
     }
     allocation.submitted();
-    // The engine took over every reference the request carries.
     encoder.commit();
     Ok(receiver)
 }

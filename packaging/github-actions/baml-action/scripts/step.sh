@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Runs one step of the BAML action: check, fmt, test, or codequality.
 set -euo pipefail
 
 step="${1:?usage: step.sh check|fmt|test|codequality}"
@@ -7,12 +6,8 @@ project="${INPUT_PROJECT:-.}"
 work="${RUNNER_TEMP:?}/baml-action"
 mkdir -p "$work"
 
-# CI is not an agent, and its logs have no terminal to color or animate.
 flags=(--color never)
 
-# The flag that names a project directory was renamed from `--project` to
-# `--project-dir`, and the action runs whichever toolchain the caller selects.
-# Probe from the project so the wrapper resolves the toolchain the steps use.
 project_flag=--project
 if [[ "$(cd "$project" && baml check --help 2>/dev/null || true)" == *--project-dir* ]]; then
   project_flag=--project-dir
@@ -29,8 +24,6 @@ run_check() {
 }
 
 run_fmt() {
-  # Capture instead of piping into `grep -q`: under pipefail, grep exiting
-  # early can fail the pipeline with SIGPIPE.
   local help
   help="$(baml fmt --help 2>/dev/null || true)"
   if [[ "$help" != *--check* ]]; then
@@ -40,8 +33,6 @@ run_fmt() {
   baml_in "$project" fmt --check
 }
 
-# Fetches commit $1 if this (often shallow) checkout lacks it; fails if it
-# can't.
 ensure_commit() {
   local root
   root="$(git -C "$project" rev-parse --show-toplevel 2>/dev/null)" || return 1
@@ -49,10 +40,6 @@ ensure_commit() {
     git -C "$root" fetch --quiet --no-tags --depth=1 origin "$1" >&2
 }
 
-# Adds to `args` the `baml test` arguments that pick what to compare with.
-# Toolchains with `--all` run only the tests a change can affect, compared with
-# `HEAD` by default. Run the full suite unless the workflow opts in and
-# supplies a usable pull request base or previous push tip.
 add_since_args() {
   local help
   help="$(cd "$project" && baml test --help 2>/dev/null || true)"
@@ -76,8 +63,6 @@ run_test() {
   add_since_args
   local status=0
   baml_in "$project" "${args[@]}" || status=$?
-  # Toolchains that predate the three-code scheme exit 5 for "no tests were
-  # found"; newer ones exit 0.
   if [[ $status -eq 5 ]]; then
     echo "::notice::baml test found no tests in $project"
     return 0
@@ -90,8 +75,6 @@ measure() {
   baml_in "$dir" codequality --output-format json >"$out"
 }
 
-# Prints the base branch's report path, or nothing if the base can't be
-# measured. A base without the project directory has no functions yet.
 measure_base() {
   local root prefix base_dir
   root="$(git -C "$project" rev-parse --show-toplevel)"
@@ -105,8 +88,6 @@ measure_base() {
   if [[ ! -d "$base_dir/$prefix" ]]; then
     echo '{"functions": [], "files": []}' >"$work/base.json"
     echo "$work/base.json"
-  # Measure the base with the head's toolchain, not whatever the base's
-  # baml.toml selects, so a toolchain bump doesn't read as a code change.
   elif BAML_TOOLCHAIN="$BAML_RESOLVED_VERSION" measure "$base_dir/$prefix" "$work/base.json"; then
     echo "$work/base.json"
   fi
@@ -122,7 +103,6 @@ post_comment() {
 
   local marker existing
   marker="$(head -n1 "$body")"
-  # $ENV is jq's, not the shell's.
   # shellcheck disable=SC2016
   existing="$(MARKER="$marker" gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
     --jq '.[] | select(.body | startswith($ENV.MARKER)) | .id')" || {
@@ -143,7 +123,6 @@ post_comment() {
 run_codequality() {
   local summary="$work/codequality.md"
 
-  # Report-only, so an older toolchain skips it instead of failing the job.
   if ! baml codequality --help >/dev/null 2>&1; then
     echo "::warning::baml codequality is not available in BAML $(baml --version 2>/dev/null); use a newer toolchain or set codequality: false"
     return 0
@@ -169,9 +148,6 @@ run_codequality() {
     base_args=(--base "$base_report")
   fi
 
-  # The renderer is a BAML project pinned to its own toolchain, so drop
-  # setup-baml's BAML_TOOLCHAIN and run from its directory to let its baml.toml
-  # choose. Paths are resolved here first because `project` may be relative.
   local status head_sha project_prefix
   head_sha="$(git -C "$project" rev-parse HEAD)"
   project_prefix="$(git -C "$project" rev-parse --show-prefix)"

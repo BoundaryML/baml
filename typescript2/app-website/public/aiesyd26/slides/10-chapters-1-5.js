@@ -1,10 +1,6 @@
-// Workshop chapters 1 to 5: setup, dynamic compilation, a first agent, our own loop, code mode.
-// Every prompt, command, transcript and code block is from page/workshop.src.html (sections 1 to 5)
-// or the repo's git tags. Code sources: talk/deck/code/c1-*.baml.
 (() => {
   const g = (a) => `<a href="#${a}">#${a}</a>`;
 
-  // shared styles: a heading at the top left, or on the left beside tall code ("split")
   const css = `<style>
     .c1 .code,.c1 .term{position:absolute}
     .c1.split h2{max-width:600px;font-size:64px}
@@ -13,9 +9,6 @@
     .c1 .cap{position:absolute;font:400 22px/1.4 var(--sans);color:var(--muted)}
   </style>`;
 
-  // =====================================================================================
-  // Chapter 1: Overview (setup)
-  // =====================================================================================
   Deck.chapter(1, [
     `Chapter 1 is setup. By the end of it, everyone has BAML installed, is logged in to Boundary Cloud, and has a server running on port 4321. Guide: ${g("overview")}.`,
   ]);
@@ -91,9 +84,6 @@
     `Everyone should have the echo bot answering on port 4321. If not, put a hand up now: everything after this builds on it. (Note: Chapter 2 in the guide is the dynamic compilation walkthrough we covered in Act 4, ${g("dynamic-compilation")}; we'll wire it up in Chapter 5.)`,
   ], { sub: "Everyone echoing?" });
 
-  // =====================================================================================
-  // Chapter 3: A first agent (step-2, step-3)
-  // =====================================================================================
   const P3 = "What are the top 3 stories on Hacker News right now?";
 
   Deck.chapter(3, [
@@ -113,7 +103,6 @@
     html: `${css}<div class="kicker">Chapter 3</div><h2>Add a model and one tool</h2>${Deck.arch({ chapter: 3, build: 1, turn: 2 })}`,
   });
 
-  // ---- the guide's "An agent is just a while loop" (#loop), redrawn at slide scale and animated
   const LS = 2.2, LX = 190, LY = 300;
   const tp = (d) => { let i = 0; return d.replace(/-?\d+(\.\d+)?/g, (n) => (i++ % 2 === 0 ? LX + LS * n : LY + LS * n).toFixed(1)); };
   const LEDGES = [
@@ -130,7 +119,6 @@
     ["result", "add the result", "history.push(...)", 230, 222, 150],
     ["reply", "reply", "ends the turn", 540, 12, 140],
   ];
-  // the end state of each step: model calls so far, loop edges drawn, reply reached
   const LEND = [{ n: 0 }, { n: 1, loop: 1 }, { n: 4, loop: 1 }, { n: 5, loop: 1, reply: 1 }];
   const loopAnim = (() => {
     let timers = [], last = -1;
@@ -259,7 +247,6 @@
     notes: [`Read it out, give people time to paste it. Watch the tool events stream into the chat. Guide: ${g("http-tool")}.`],
   });
 
-  // ---- the guide's step-3 transcript, replayed beside the architecture
   const HN = "https://hacker-news.firebaseio.com/v0";
   const IDS = ["50800677", "50803268", "50798828"];
   const BODIES = [
@@ -304,9 +291,6 @@
     `Checkpoint, steps 1 to 3. A BAML HTTP server streams events to a browser. An AI function returns a typed value, and you can see its prompt. <code>tools:</code> turns an AI function into an agent with no loop code. Guide: ${g("build-chat")}.`,
   ]);
 
-  // =====================================================================================
-  // Chapter 4: Our own loop (step-4)
-  // =====================================================================================
   const P4 = "Compare pikachu and charizard: types and base stats.";
 
   Deck.chapter(4, [`We write the loop from 3.2 ourselves. Guide: ${g("build-agent")}.`]);
@@ -362,7 +346,6 @@
     notes: [`Same kind of question, a harder API. Paste it and watch each action and result arrive. Guide: ${g("history")}.`],
   });
 
-  // ---- the guide's history tape (#tape), from a real step 4 run
   const TAPE = [
     ["u", "user", P4, 1],
     ["a", "action", "http_request GET pokeapi.co/api/v2/pokemon/pikachu", 2],
@@ -419,9 +402,6 @@
     `Now every step goes through our code. We can see it, stop it, change it. That's what every later chapter hooks into. But look at that tape: four requests, five model calls. Guide: ${g("history")}.`,
   ]);
 
-  // =====================================================================================
-  // Chapter 5: Make it dynamic: code mode (step-5)
-  // =====================================================================================
   Deck.chapter(5, [`The model stops asking for one request at a time and writes a program instead. Guide: ${g("code-mode")}.`]);
   Deck.problem(5, "Every HTTP request costs a whole model call.", [
     "The Pokémon question in chapter 4 took four requests, so four model calls of about five seconds each, and every response went back into the history.",
@@ -494,10 +474,8 @@
       <div class="cap" data-at="2" style="left:670px;top:700px;width:1110px">Pure computation has no checkpoint: <code>while (true) { i += 1; }</code> keeps running.</div>`,
   });
 
-  // ---- the guide's "every way a model-written program can end" (#seq-run): two of its cases
   const SL = [330, 750, 1170, 1590];
   const SROWS = [
-    // [kind, from, to, label, at, until, slot]
     ["go", 0, 1, "<code>run_code(source)</code>", 1, null, 0],
     ["go", 1, 2, `<code>create_baml_program({ "run.baml": source })</code>`, 2, null, 1],
     ["back", 2, 1, "program", 3, null, 2],
@@ -601,7 +579,6 @@
       ${Deck.promptCorner(P4)}`,
   });
 
-  // ---- the guide's side-by-side (#lanes): two real runs of the same question
   const U = 142, TX = 340;
   const blk = (s, e, t, cls = "") => `<span class="blk ${cls}" style="left:${s * U}px;width:${(e - s) * U - 8}px;--d:${s * 260}ms">${t}</span>`;
   const lane = (lbl, blocks) => `<div class="ln"><span class="lbl">${lbl}</span><div class="trk">${blocks}</div></div>`;

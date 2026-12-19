@@ -52,7 +52,6 @@ fn qualified_value_columns_and_comparisons_use_baml_semantics() {
         "{}",
         t.sql
     );
-    // Constant on the left: the operator flips.
     let t = ok("SELECT span_id FROM spans WHERE 30 < input_args['customer']['age']");
     assert!(t.sql.contains("'>', 30, 'sql')"), "{}", t.sql);
     let t = ok("SELECT span_id FROM spans WHERE output_value['ok'] = true");
@@ -128,7 +127,6 @@ fn handles_flow_through_ctes_subqueries_and_aliases() {
         "WITH x AS (SELECT span_id AS id, input_args AS a FROM spans)
                 SELECT id, a['customer']['name'] FROM x WHERE a['customer']['age'] > 1",
     );
-    // The CTE keeps the handle; the outer query navigates and renders it.
     assert!(t.sql.contains("input_args AS \"a\""), "{}", t.sql);
     assert!(
         t.sql
@@ -143,7 +141,6 @@ fn handles_flow_through_ctes_subqueries_and_aliases() {
     assert_eq!(t.columns[1].name, "a['customer']['name']");
     let t = ok("SELECT s.o['total'] FROM (SELECT output_value AS o FROM spans) s");
     assert!(t.sql.contains("__btel_nav(s.o, 'total')"), "{}", t.sql);
-    // A navigated projection inside a CTE stays navigable.
     let t = ok(
         "WITH c AS (SELECT input_args['customer'] AS customer FROM spans) SELECT customer['age'] FROM c",
     );
@@ -158,8 +155,6 @@ fn handles_flow_through_ctes_subqueries_and_aliases() {
 
 #[test]
 fn a_name_reused_in_separate_scopes_binds_to_its_own_relation() {
-    // `output_value` is a value in `spans` but a plain text column of the CTE, and
-    // the alias `c` means different relations inside and outside EXISTS.
     let t = ok("WITH c AS (SELECT 'x' AS output_value, span_id FROM spans)
                 SELECT c.output_value FROM c
                 WHERE EXISTS (SELECT 1 FROM spans c WHERE c.output_value['n'] = 1)");
@@ -175,7 +170,6 @@ fn a_name_reused_in_separate_scopes_binds_to_its_own_relation() {
         fails("WITH c AS (SELECT 'x' AS output_value FROM spans) SELECT output_value['n'] FROM c")
             .contains("not a BAML value")
     );
-    // Inner scope shadows the outer column of the same name.
     let t = ok("SELECT (SELECT COUNT(*) FROM spans WHERE output_value['n'] = 1) FROM processes");
     assert!(
         t.sql.contains("__btel_cmp(__btel_nav(output_value, 'n')"),
@@ -322,14 +316,12 @@ fn set_operations_keep_handles_until_the_output_boundary() {
             }
         ]
     );
-    // User CTEs stay first and visible to the branches.
     let t = ok(
         "WITH errs AS (SELECT error_value FROM spans WHERE status = 'user_error')
                 SELECT error_value FROM errs UNION SELECT output_value FROM spans",
     );
     assert!(t.sql.starts_with("WITH errs AS ("), "{}", t.sql);
     assert!(t.sql.contains(", \"__set\"(\"__c0\") AS ("), "{}", t.sql);
-    // Inside a CTE a set operation keeps handles for the outer query.
     let t = ok(
         "WITH v AS (SELECT output_value FROM spans UNION ALL SELECT error_value FROM spans)
                 SELECT v.output_value['name'] FROM v",
@@ -354,7 +346,6 @@ fn set_operation_branches_agree_on_value_columns() {
             "{sql}"
         );
     }
-    // Expression subqueries render values in each branch, so kinds may differ.
     ok(
         "SELECT span_name FROM spans WHERE span_name IN (SELECT span_name FROM spans UNION SELECT output_value FROM spans)",
     );
@@ -364,7 +355,6 @@ fn set_operation_branches_agree_on_value_columns() {
 fn positions_skip_hidden_kind_columns() {
     let t =
         ok("SELECT output_value, span_name, COUNT(*) FROM spans GROUP BY 1, 2 ORDER BY 2, 3 DESC");
-    // Physical columns: output_value, output_value kind, span_name, count.
     assert!(t.sql.contains("GROUP BY 1, 3"), "{}", t.sql);
     assert!(t.sql.contains("ORDER BY 3, 4 DESC"), "{}", t.sql);
     assert!(
@@ -397,7 +387,6 @@ fn value_inspection_functions_take_values() {
     );
 }
 
-/// SQLite's plan for the translation, on an empty index with every view.
 fn plan(sql: &str) -> String {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
     crate::store::ensure_schema(&mut conn).unwrap();
@@ -446,8 +435,6 @@ fn id_filters_keep_the_test_and_add_the_stored_parts() {
         "{}",
         t.sql
     );
-    // Left alone: a bare `?` (repeating it renumbers parameters), negation,
-    // other operators, and columns of a CTE.
     for sql in [
         "SELECT 1 FROM spans WHERE span_id = ?",
         "SELECT 1 FROM spans WHERE span_id NOT IN ('a:1')",
@@ -487,7 +474,6 @@ fn id_filters_are_index_lookups() {
         for lookup in lookups {
             assert!(plan.contains(lookup), "{sql}: no {lookup}\n{plan}");
         }
-        // Scans only read a subquery's already-filtered rows.
         let subqueries: Vec<&str> = plan
             .lines()
             .filter_map(|line| line.strip_prefix("CO-ROUTINE "))
@@ -522,7 +508,6 @@ fn recursive_ctes_walk_span_trees_with_values() {
         )
         .contains("BAML value in one branch")
     );
-    // A non-recursive CTE in a WITH RECURSIVE clause translates as usual.
     ok("WITH RECURSIVE x AS (SELECT span_id FROM spans) SELECT * FROM x");
 }
 

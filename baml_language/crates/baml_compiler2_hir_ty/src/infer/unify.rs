@@ -1,24 +1,3 @@
-//! The inference table: an ena union-find over [`InferVar`]s with
-//! snapshot/rollback and eager, occurs-checked `Eq` unification - the
-//! rust-analyzer `InferenceTable` shape, per the constraint-system design in
-//! this crate's README.
-//!
-//! S5 scope: equality only. The settled `VarData` bounds
-//! (lowers/uppers/obligations for `Sub` constraints and the obligation
-//! worklist) join with the first `Sub` constraints; until then a variable's
-//! class carries its solver state and its policy (`VarValue`). Policy
-//! lives INSIDE the ena value - the undo log must govern it, or a rollback
-//! frees an index whose stale policy then misclassifies the variable that
-//! reuses it.
-//!
-//! Unification discipline (rustc's `TypeVariableValue` model): both sides are
-//! shallow-resolved before relating, so two `Known` roots never merge inside
-//! ena's pure value-merge - a known root is unified structurally against the
-//! other side instead. `Error` unifies with everything (a diagnostic was
-//! already emitted; never cascade). Unions unify positionally for now: the
-//! ACI-equality cases (reordered/var-bearing unions in invariant positions)
-//! are the deferred-with-budget class that arrives with `Sub` constraints.
-
 use baml_compiler2_ast::ExprId;
 use baml_type::{
     ParamTy,
@@ -27,8 +6,6 @@ use baml_type::{
 use ena::unify as ut;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// Local ena key for [`InferVar`] (orphan rules keep `UnifyKey` out of
-/// `baml_type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct VarKey(InferVar);
 
@@ -48,41 +25,17 @@ impl ut::UnifyKey for VarKey {
     }
 }
 
-/// What a variable IS - one total axis, from which every behavior derives
-/// (the predicates below). Carried inside the ena value - never in a side
-/// table keyed by creation index - so the undo log governs it: a rollback
-/// that frees an index for reuse also reverts its policy. (The side-table
-/// version survived rollback, so a fresh VALUE variable reusing a freed
-/// index inherited the old kind and could silently default to `never` as
-/// an "effect".)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VarPolicy {
-    /// An ordinary value variable (call instantiations, holes): demands
-    /// must agree, and an unconstrained class is an error (ruling 2).
     #[default]
     Value,
-    /// A throws-channel variable: unconstrained defaults to `never` at
-    /// finalize - BAML's only defaulting rule (S12).
     Effect,
-    /// An unannotated lambda parameter: monomorphic source, initially
-    /// untyped, so its first ground demand commits and later incompatible
-    /// demands diagnose at their own use sites.
     LambdaParam,
-    /// Element/value of an EMPTY container literal (the honest
-    /// replacement for TIR's Evolving sentinels): first-demand order on
-    /// disagreeing demands (ruling 1), and a ground `unknown` demand
-    /// commits the slot to top - TIR's frozen-Evolving behavior at
-    /// exactly the demanded case.
     ContainerSlot,
-    /// An empty map's key slot takes its first demand, but cannot absorb
-    /// `unknown`: an erased container still needs a hashable key type.
     MapKeySlot,
 }
 
 impl VarPolicy {
-    /// Whether the first ground demand commits the class, with later
-    /// incompatible demands reporting at their own sites - where an
-    /// ordinary var (a call instantiation) fails resolution instead.
     pub fn first_demand_commits(self) -> bool {
         match self {
             VarPolicy::LambdaParam | VarPolicy::ContainerSlot | VarPolicy::MapKeySlot => true,
@@ -90,10 +43,6 @@ impl VarPolicy {
         }
     }
 
-    /// Whether a ground `unknown` demand commits the class to the top type.
-    /// ONLY container-shaped slots absorb: committing an ordinary or
-    /// lambda-parameter variable to `unknown` would poison its real
-    /// solution (and launder "couldn't infer" into `unknown`).
     pub fn absorbs_unknown(self) -> bool {
         match self {
             VarPolicy::ContainerSlot => true,
@@ -104,8 +53,6 @@ impl VarPolicy {
         }
     }
 
-    /// Whether an unconstrained class defaults to `never` at finalize
-    /// (S12) instead of erroring.
     pub fn defaults_to_never(self) -> bool {
         match self {
             VarPolicy::Effect => true,
@@ -116,17 +63,6 @@ impl VarPolicy {
         }
     }
 
-    /// The class policy after a var-var union. `Value` is the identity; a
-    /// lambda parameter absorbed into a container class takes that class's
-    /// policy (its behavior set is a strict superset - real case:
-    /// `let xs = []; xs.push(x)` inside a lambda unions the element slot with
-    /// the parameter). An effect class joining any specialized class is not
-    /// constructible under the current minting discipline (effects only ever
-    /// unify with throws slots - ground, effect vars, or plain hole vars -
-    /// and with the value slots invariance ties them to, which the effect
-    /// default then leaves open: `InferenceContext::effect_default_keep_open`);
-    /// debug-assert and keep the effect policy - a throws channel cannot
-    /// afford to lose its `never` default.
     fn join(self, other: VarPolicy) -> VarPolicy {
         match (self, other) {
             (VarPolicy::Effect, VarPolicy::Effect) => VarPolicy::Effect,
@@ -145,31 +81,11 @@ impl VarPolicy {
     }
 }
 
-/// Solver state of a variable's equivalence class.
-///
-/// Policy is UNSOLVED-ONLY state, so it lives inside that variant: every
-/// behavior it drives (first-demand order, `unknown` absorption, the
-/// `never` default) is consulted only while the class is open, and a
-/// var-var union merges only open classes (`unify` shallow-resolves both
-/// sides first). Solving retires the policy - a solved class IS its
-/// solution, nothing more. A rollback of the solving step restores the
-/// `Unsolved` value, policy included, through the ena undo log.
 #[derive(Debug, Clone, PartialEq)]
 enum VarValue {
     Unsolved {
         policy: VarPolicy,
-        /// The block-scope depth the class was minted in (see
-        /// [`InferenceTable::bind_scoped_param`]): a solution may mention
-        /// a scoped `let type T = …` parameter only from a depth at most this.
-        /// A var-var union keeps the shallower depth, since the merged
-        /// class is observable from the outer scope.
         universe: u32,
-        /// Whether the class has been related to the `Error` sentinel. The
-        /// relation itself is a no-op (`Error` unifies with everything, the
-        /// diagnostic for it was already reported), but the class then owes
-        /// no "cannot infer" of its own: the evidence that would have
-        /// determined it was the error. A var-var union keeps the taint of
-        /// either side. Carried in the ena value so a rollback reverts it.
         tainted: bool,
     },
     Solved(Ty),
@@ -183,8 +99,6 @@ impl ut::UnifyValue for VarValue {
             (VarValue::Solved(_), VarValue::Solved(_)) => unreachable!(
                 "unify shallow-resolves before relating, so two solved roots never merge"
             ),
-            // The solving moment (`bind`/`solve` union a solution into an
-            // open class): the policy has done its job and retires.
             (VarValue::Solved(ty), VarValue::Unsolved { .. })
             | (VarValue::Unsolved { .. }, VarValue::Solved(ty)) => VarValue::Solved(ty.clone()),
             (
@@ -207,8 +121,6 @@ impl ut::UnifyValue for VarValue {
     }
 }
 
-/// Every inference variable `ty` names, in walk order (`ty` is expected to
-/// be resolved, so each is an open class or an alias of one).
 fn collect_infer_vars(ty: &Ty, out: &mut Vec<InferVar>) {
     if !ty.has_infer() {
         return;
@@ -220,10 +132,6 @@ fn collect_infer_vars(ty: &Ty, out: &mut Vec<InferVar>) {
     for_each_child(ty.kind(), |child| collect_infer_vars(child, out));
 }
 
-/// A structural mismatch: the innermost pair of types that failed to unify.
-/// `escaped` names the block-scoped parameter when the failure is a
-/// solution that would leave its block (`right` mentions it; `left` is the
-/// variable), rather than a shape mismatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnifyError {
     pub left: Ty,
@@ -231,54 +139,29 @@ pub struct UnifyError {
     pub escaped: Option<ParamTy>,
 }
 
-/// One deposited bound and where it was deposited: the expression the
-/// relation was checked at, when the road had one (a pattern walk has
-/// none). A bound that turns out to carry a block-scoped parameter past
-/// its block is reported at its anchor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bound {
     pub ty: Ty,
     pub anchor: Option<ExprId>,
 }
 
-/// Sub-constraint evidence accumulated on an unsolved variable's class:
-/// lower bounds are values flowing INTO the variable, upper bounds are
-/// contexts it flows into. Resolution derives the solution from these
-/// (widen fresh lowers, lowers must agree, checked against the uppers).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VarBounds {
     pub lowers: Vec<Bound>,
     pub uppers: Vec<Bound>,
 }
 
-/// A revertible point in the table's history; see
-/// [`InferenceTable::snapshot`]. The bounds map is snapshotted by clone
-/// (rust-analyzer snapshots its fulfillment context the same way); the ena
-/// undo log covers the union-find AND every class's [`VarPolicy`] - the whole
-/// of the table's remaining state, so nothing survives a rollback.
 pub struct Snapshot {
     vars: ut::Snapshot<ut::InPlace<VarKey>>,
     bounds: FxHashMap<u32, VarBounds>,
-    /// The scope depth the snapshot was taken at. Not restored - a probe is
-    /// expected to open and close scopes symmetrically, and the rollback
-    /// asserts it did.
     universe: u32,
 }
 
 #[derive(Default)]
 pub struct InferenceTable {
     vars: ut::InPlaceUnificationTable<VarKey>,
-    /// Bounds per CLASS, keyed by the root's index; var-var unions merge the
-    /// two roots' entries.
     bounds: FxHashMap<u32, VarBounds>,
-    /// The current block-scope depth: how many `let type T = …` bindings are
-    /// open. Fresh variables record it; see
-    /// [`InferenceTable::bind_scoped_param`]. Not part of a snapshot: the
-    /// walk opens and closes scopes symmetrically inside any probe.
     universe: u32,
-    /// The depth each scoped parameter was bound at, by parameter index.
-    /// Append-only (a statement binds its parameter once), so it needs no
-    /// rollback either.
     scoped_params: FxHashMap<u32, u32>,
 }
 
@@ -287,7 +170,6 @@ impl InferenceTable {
         InferenceTable::default()
     }
 
-    /// Allocates a fresh, unconstrained VALUE variable.
     pub fn new_var(&mut self) -> InferVar {
         self.new_var_of(VarPolicy::Value)
     }
@@ -302,24 +184,6 @@ impl InferenceTable {
             .0
     }
 
-    /// Opens the scope of a block-level `let type T = …` binding: variables
-    /// minted from here until the matching
-    /// [`InferenceTable::close_scopes_to`] live one universe deeper and may
-    /// be solved to `param`; variables minted outside may not (rustc's
-    /// universe check on placeholders - an outer `let xs = []` must not
-    /// become `T[]` through a push inside the block). The scope opens at
-    /// the STATEMENT, not the block: a value created earlier in the same
-    /// block has its type fixed at allocation, and the parameter's frame
-    /// slot is bound only when the statement runs, so that value cannot
-    /// carry `T` even though it dies with the block.
-    ///
-    /// Depths are reused: two sibling blocks each binding one parameter both
-    /// open universe `n + 1`. That is sound because a universe only ever
-    /// compares against the depth a parameter is registered at, and closing a
-    /// scope retires its parameters to a depth no variable can reach (see
-    /// [`InferenceTable::close_scopes_to`]) - so a sibling that reuses the
-    /// depth cannot take the earlier block's parameter even though the two
-    /// blocks opened the same number.
     pub fn bind_scoped_param(&mut self, param: &ParamTy) {
         self.universe += 1;
         let previous = self.scoped_params.insert(param.index(), self.universe);
@@ -329,14 +193,6 @@ impl InferenceTable {
         );
     }
 
-    /// Closes every scope deeper than `depth`, the enclosing block's count of
-    /// open bindings.
-    ///
-    /// A closed parameter is RETIRED rather than left at its old depth: it
-    /// keeps a registration, so a later mention still counts as escaping, but
-    /// at a depth deeper than any variable can be minted at, so the ordinary
-    /// check refuses it for every variable - including one in a sibling block
-    /// that reuses the depth this one just gave up.
     pub fn close_scopes_to(&mut self, depth: u32) {
         debug_assert!(depth <= self.universe, "scopes close innermost first");
         for registered in self.scoped_params.values_mut() {
@@ -347,8 +203,6 @@ impl InferenceTable {
         self.universe = depth;
     }
 
-    /// The root of every still-open class minted deeper than `depth`: the
-    /// variables a closing block leaves behind, in index order.
     pub fn unsolved_vars_deeper_than(&mut self, depth: u32) -> Vec<InferVar> {
         let len = u32::try_from(self.vars.len())
             .unwrap_or_else(|_| unreachable!("variable count fits in u32"));
@@ -367,10 +221,6 @@ impl InferenceTable {
         out
     }
 
-    /// Moves `var`'s open class out to `depth`: the block that minted it
-    /// has closed, so the class is observable from the enclosing scope and
-    /// may no longer take that block's parameters as a solution. A class
-    /// already at or above `depth`, or solved, is left alone.
     pub fn demote_to(&mut self, var: InferVar, depth: u32) {
         let VarValue::Unsolved {
             policy,
@@ -393,10 +243,6 @@ impl InferenceTable {
         );
     }
 
-    /// The first block-scoped parameter in `ty` (through solved variables)
-    /// that `var`'s class may not take as a solution: one bound deeper than
-    /// the class was minted, or one this table never saw bound. `None` for
-    /// a solved class - its solution was judged when it was made.
     pub fn escaping_scoped_param(&mut self, var: InferVar, ty: &Ty) -> Option<ParamTy> {
         fn walk(
             scoped_params: &FxHashMap<u32, u32>,
@@ -420,8 +266,6 @@ impl InferenceTable {
                 walk(scoped_params, universe, child, escaped);
             });
         }
-        // No body binds a scoped parameter in the common case, and this
-        // sits on every solve and bound deposit: skip the resolution walk.
         if self.scoped_params.is_empty() {
             return None;
         }
@@ -434,14 +278,10 @@ impl InferenceTable {
         escaped
     }
 
-    /// Allocates a fresh variable of `policy`, as a type.
     pub fn new_var_ty_of(&mut self, policy: VarPolicy) -> Ty {
         Ty::infer_var(self.new_var_of(policy))
     }
 
-    /// What `var`'s still-open equivalence class IS; behaviors derive
-    /// from it ([`VarPolicy`]'s predicates). `None` once solved - policy
-    /// retires at solution, so a solved class has none to ask about.
     pub fn unsolved_policy(&mut self, var: InferVar) -> Option<VarPolicy> {
         match self.vars.probe_value(VarKey(var)) {
             VarValue::Unsolved { policy, .. } => Some(policy),
@@ -449,29 +289,21 @@ impl InferenceTable {
         }
     }
 
-    /// [`InferenceTable::new_var`] wrapped as a type.
     pub fn new_var_ty(&mut self) -> Ty {
         Ty::infer_var(self.new_var())
     }
 
-    /// Returns the canonical representative when `var`'s equivalence class
-    /// still lacks a solution.
     pub fn unsolved_root_var(&mut self, var: InferVar) -> Option<InferVar> {
         let root = self.vars.find(VarKey(var));
         matches!(self.vars.probe_value(root), VarValue::Unsolved { .. }).then_some(root.0)
     }
 
-    /// Marks every open class `ty` names (through solved variables) as
-    /// related to the `Error` sentinel: see `VarValue::Unsolved::tainted`.
-    /// A solved class is left alone - its solution is its answer.
     pub fn taint_vars_in(&mut self, ty: &Ty) {
         for root in self.open_roots_in(ty) {
             self.taint_root(root);
         }
     }
 
-    /// The roots of the open classes `ty` names (through solved
-    /// variables), each once, in walk order.
     pub fn open_roots_in(&mut self, ty: &Ty) -> Vec<InferVar> {
         if !ty.has_infer() {
             return Vec::new();
@@ -490,10 +322,6 @@ impl InferenceTable {
         roots
     }
 
-    /// Makes `var`'s open VALUE class an EFFECT class: unconstrained, it
-    /// defaults to `never` at finalize. Only a still-plain value class is
-    /// promoted - a class that already took on another policy (a lambda
-    /// parameter, a container slot) keeps it.
     pub fn promote_to_effect(&mut self, var: InferVar) {
         let key = self.vars.find(VarKey(var));
         let VarValue::Unsolved {
@@ -514,8 +342,6 @@ impl InferenceTable {
         );
     }
 
-    /// Marks the open class rooted at `root` as related to the `Error`
-    /// sentinel ([`Self::taint_vars_in`] for one class).
     pub fn taint_root(&mut self, root: InferVar) {
         let key = self.vars.find(VarKey(root));
         let VarValue::Unsolved {
@@ -529,8 +355,6 @@ impl InferenceTable {
         if tainted {
             return;
         }
-        // `union_value` merges through `unify_values`: the policy join and
-        // universe min are idempotent, so only the taint changes.
         self.vars.union_value(
             key,
             VarValue::Unsolved {
@@ -541,8 +365,6 @@ impl InferenceTable {
         );
     }
 
-    /// Whether `var`'s open class was related to the `Error` sentinel. A
-    /// solved class is never tainted: its solution stands on its own.
     pub fn is_tainted(&mut self, var: InferVar) -> bool {
         matches!(
             self.vars.probe_value(VarKey(var)),
@@ -550,11 +372,6 @@ impl InferenceTable {
         )
     }
 
-    /// Defaults every still-unsolved effect class to `never`, except the
-    /// classes rooted in `keep_open` (a class that also holds a slot the
-    /// program must determine is not an effect's to default). Returns
-    /// whether any class was defaulted: a quiescence tier of the
-    /// fulfillment loop, after which obligations re-run.
     pub fn default_unsolved_effects_to_never(&mut self, keep_open: &[InferVar]) -> bool {
         let keep_open: Vec<VarKey> = keep_open
             .iter()
@@ -576,8 +393,6 @@ impl InferenceTable {
         defaulted
     }
 
-    /// Replaces a solved variable at the ROOT of `ty` with its solution,
-    /// repeatedly; never descends into children.
     pub fn shallow_resolve(&mut self, ty: &Ty) -> Ty {
         let mut ty = ty.clone();
         loop {
@@ -591,9 +406,6 @@ impl InferenceTable {
         }
     }
 
-    /// Substitutes every solved variable in `ty`, at any depth. Unresolved
-    /// variables remain as `Infer` nodes (`resolve_all` at finalization is
-    /// what forbids them).
     pub fn resolve_completely(&mut self, ty: &Ty) -> Ty {
         if !ty.has_infer() {
             return ty.clone();
@@ -608,19 +420,12 @@ impl InferenceTable {
         )
     }
 
-    /// Eagerly unifies `left` and `right` structurally, solving variables.
-    /// Symmetric; errors carry the innermost mismatching pair.
     pub fn unify(&mut self, left: &Ty, right: &Ty) -> Result<(), UnifyError> {
         let left = self.shallow_resolve(left);
         let right = self.shallow_resolve(right);
-        // Interning makes structural equality pointer equality.
         if left == right {
             return Ok(());
         }
-        // Error unifies with everything: a diagnostic was already emitted.
-        // The other side's open classes are tainted by it - the evidence
-        // that would have determined them was the error, so none of them
-        // owes a "cannot infer" of its own (see `VarValue::Unsolved::tainted`).
         match (
             matches!(left.kind(), InferTy::Error),
             matches!(right.kind(), InferTy::Error),
@@ -650,8 +455,6 @@ impl InferenceTable {
                     if !(merged.lowers.is_empty() && merged.uppers.is_empty()) {
                         self.bounds.insert(merged_root, merged);
                     }
-                    // The merged class took the shallower universe; every
-                    // variable its bounds carry is observable through it now.
                     self.generalize_bounds_into(InferVar::new(merged_root));
                 }
                 Ok(())
@@ -662,8 +465,6 @@ impl InferenceTable {
         }
     }
 
-    /// Runs `f` inside a snapshot: rolled back on `Err`, committed on `Ok` -
-    /// the probing primitive method resolution and call checking build on.
     pub fn commit_if_ok<T, E>(
         &mut self,
         f: impl FnOnce(&mut InferenceTable) -> Result<T, E>,
@@ -704,8 +505,6 @@ impl InferenceTable {
         self.vars.commit(snapshot.vars);
     }
 
-    /// Records a lower bound (a value flowing into the variable), deposited
-    /// at `anchor`.
     pub fn add_lower_bound(&mut self, var: InferVar, ty: Ty, anchor: Option<ExprId>) {
         self.generalize_into(var, &ty);
         let root = self.vars.find(VarKey(var)).0.index();
@@ -716,8 +515,6 @@ impl InferenceTable {
             .push(Bound { ty, anchor });
     }
 
-    /// Records an upper bound (a context the variable flows into),
-    /// deposited at `anchor`.
     pub fn add_upper_bound(&mut self, var: InferVar, ty: Ty, anchor: Option<ExprId>) {
         self.generalize_into(var, &ty);
         let root = self.vars.find(VarKey(var)).0.index();
@@ -728,17 +525,6 @@ impl InferenceTable {
             .push(Bound { ty, anchor });
     }
 
-    /// rustc's generalizer at a relation: once `ty` is a bound or the
-    /// solution of `var`'s class, every open variable inside it is
-    /// observable through that class, so it may take no block-scoped
-    /// parameter the class may not. Each is lowered to the class's
-    /// universe, and so is everything that can flow into it (the open
-    /// variables in its own bounds, transitively): a value reaches an
-    /// outer class through any of them, and the universe check at its
-    /// eventual solve is what refuses the parameter, at the deposit's
-    /// anchor. A var-var union keeps the shallower depth for the same
-    /// reason. Universes only differ while some binding is open, so the
-    /// walk is skipped otherwise.
     pub fn generalize_into(&mut self, var: InferVar, ty: &Ty) {
         if self.scoped_params.is_empty() {
             return;
@@ -782,8 +568,6 @@ impl InferenceTable {
         }
     }
 
-    /// [`InferenceTable::generalize_into`] over every bound `var`'s class
-    /// already carries: for a class whose universe just dropped.
     fn generalize_bounds_into(&mut self, var: InferVar) {
         if self.scoped_params.is_empty() {
             return;
@@ -806,18 +590,11 @@ impl InferenceTable {
         }
     }
 
-    /// The accumulated bounds of `var`'s equivalence class (empty when
-    /// none). Structural-resolution input.
     pub fn var_bounds(&mut self, var: InferVar) -> VarBounds {
         let root = self.vars.find(VarKey(var)).0.index();
         self.bounds.get(&root).cloned().unwrap_or_default()
     }
 
-    /// Bounds accumulated on classes that DIRECT unification has since
-    /// solved, as `(solution, bounds)` pairs; the ledger entries are
-    /// removed. Binding a variable must discharge its pending evidence by
-    /// replay (the engine re-drives each bound against the solution),
-    /// never by dropping it.
     pub fn take_solved_class_bounds(&mut self) -> Vec<(Ty, VarBounds)> {
         let roots: Vec<u32> = self.bounds.keys().copied().collect();
         let mut out = Vec::new();
@@ -831,8 +608,6 @@ impl InferenceTable {
         out
     }
 
-    /// Every still-unsolved class that has accumulated bounds, as
-    /// `(representative var, bounds)`. Resolution input.
     pub fn unsolved_bounded_vars(&mut self) -> Vec<(InferVar, VarBounds)> {
         let roots: Vec<u32> = self.bounds.keys().copied().collect();
         let mut out = Vec::new();
@@ -847,25 +622,15 @@ impl InferenceTable {
         out
     }
 
-    /// Whether `var`'s class already carries a solution. Resolution
-    /// passes iterate a var list collected up front, and a
-    /// generalization step can ALIAS two listed vars mid-pass - the
-    /// later var must be re-checked before acting on it (rustc's
-    /// shallow-resolve-before-relating discipline).
     pub fn is_solved(&mut self, var: InferVar) -> bool {
         matches!(self.vars.probe_value(VarKey(var)), VarValue::Solved(_))
     }
 
-    /// Solves `var := ty` directly (resolution-time binding; unlike
-    /// [`InferenceTable::unify`] this performs no occurs check because the
-    /// solution was derived from resolved bounds).
     pub fn solve(&mut self, var: InferVar, ty: Ty) {
         self.generalize_into(var, &ty);
         self.vars.union_value(VarKey(var), VarValue::Solved(ty));
     }
 
-    /// Solves `var := ty` after the occurs check. `var_ty` is the variable as
-    /// a type, for the error value.
     fn bind(&mut self, var: InferVar, ty: &Ty, var_ty: &Ty) -> Result<(), UnifyError> {
         if self.occurs(VarKey(var), ty) {
             return Err(UnifyError {
@@ -887,9 +652,6 @@ impl InferenceTable {
         Ok(())
     }
 
-    /// Whether `root`'s equivalence class occurs anywhere inside `ty`
-    /// (resolving through solved variables). Binding on occurrence would
-    /// build an infinite type.
     fn occurs(&mut self, root: VarKey, ty: &Ty) -> bool {
         if !ty.has_infer() {
             return false;
@@ -916,10 +678,6 @@ impl InferenceTable {
         found
     }
 
-    /// Structural unification of two non-var, non-equal heads: same head with
-    /// identical non-child payload recurses on children; anything else is a
-    /// mismatch. Leaf pairs never match here - equal leaves were caught by
-    /// pointer equality in [`InferenceTable::unify`].
     fn unify_kinds(&mut self, left: &Ty, right: &Ty) -> Result<(), UnifyError> {
         let mismatch = || UnifyError {
             left: left.clone(),
@@ -945,8 +703,6 @@ impl InferenceTable {
                 vec![(lv.clone(), rv.clone()), (le.clone(), re.clone())]
             }
             (InferTy::Union(lm), InferTy::Union(rm)) if lm.len() == rm.len() => {
-                // Positional; the ACI (reorder/absorb) equality class defers
-                // to the budgeted machinery that lands with Sub constraints.
                 lm.iter().cloned().zip(rm.iter().cloned()).collect()
             }
             (InferTy::Interface(ln, la, lassoc), InferTy::Interface(rn, ra, rassoc))
@@ -1077,7 +833,6 @@ mod tests {
         let b = table.new_var_ty();
         table.unify(&a, &Ty::int()).unwrap();
         table.unify(&b, &Ty::int()).unwrap();
-        // Both known: relate the solutions, never merge known roots.
         table.unify(&a, &b).unwrap();
         assert!(table.unify(&a, &Ty::string()).is_err());
     }
@@ -1087,7 +842,6 @@ mod tests {
         let mut table = InferenceTable::new();
         let a = table.new_var_ty();
         assert!(table.unify(&a, &Ty::list(a.clone())).is_err());
-        // Also through a chain: ?b := ?a, ?a = List(?b).
         let b = table.new_var_ty();
         table.unify(&a, &b).unwrap();
         assert!(table.unify(&a, &Ty::list(b.clone())).is_err());
@@ -1099,7 +853,6 @@ mod tests {
         let a = table.new_var_ty();
         table.unify(&Ty::error(), &Ty::int()).unwrap();
         table.unify(&a, &Ty::error()).unwrap();
-        // The var stays unsolved rather than being poisoned with Error.
         assert_eq!(table.shallow_resolve(&a), a);
     }
 
@@ -1112,14 +865,11 @@ mod tests {
         assert!(!table.is_tainted(a));
         table.unify(&Ty::infer_var(a), &Ty::error()).unwrap();
         assert!(table.is_tainted(a));
-        // Nested: the error relates to a type that names the class.
         table
             .unify(&Ty::error(), &Ty::list(Ty::infer_var(elem)))
             .unwrap();
         assert!(table.is_tainted(elem));
         assert!(!table.is_tainted(untouched));
-        // The taint is a property of the open class: an alias sees it,
-        // and a solution retires it.
         let alias = table.new_var();
         table
             .unify(&Ty::infer_var(alias), &Ty::infer_var(a))
@@ -1190,7 +940,6 @@ mod tests {
 
     #[test]
     fn vars_solve_through_deep_nesting() {
-        // Map<?k, List<Box<?e>>> = Map<string, List<Box<int | null>>>
         let mut table = InferenceTable::new();
         let k = table.new_var_ty();
         let e = table.new_var_ty();
@@ -1210,8 +959,6 @@ mod tests {
 
     #[test]
     fn union_members_solve_positionally() {
-        // (int | ?a | ?b) = (int | string | bool), including a nested union
-        // member: List(int | (string | ?x)) = List(int | (string | bool)).
         let mut table = InferenceTable::new();
         let a = table.new_var_ty();
         let b = table.new_var_ty();
@@ -1234,10 +981,6 @@ mod tests {
         assert_eq!(table.shallow_resolve(&x), Ty::bool());
     }
 
-    /// Pins the S5 limitation: ground unions unify positionally, so a
-    /// reordered but ACI-equal union is a mismatch today. The budgeted ACI
-    /// machinery that lands with Sub constraints (README, constraint-system
-    /// decision) relaxes this; when it does, this test flips.
     #[test]
     fn reordered_unions_do_not_unify_yet() {
         let mut table = InferenceTable::new();
@@ -1253,8 +996,6 @@ mod tests {
 
     #[test]
     fn repeated_var_constrains_both_positions() {
-        // Pair<?a, ?a> = Pair<int, ?b>: the second position relates the
-        // now-solved ?a against ?b, so ?b := int.
         let mut table = InferenceTable::new();
         let a = table.new_var_ty();
         let b = table.new_var_ty();
@@ -1265,7 +1006,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(table.shallow_resolve(&b), Ty::int());
-        // And a later contradiction on either alias is caught.
         assert!(table.unify(&b, &Ty::string()).is_err());
     }
 
@@ -1273,7 +1013,6 @@ mod tests {
     fn diamond_of_var_unions_resolves_from_one_binding() {
         let mut table = InferenceTable::new();
         let vars: Vec<Ty> = (0..6).map(|_| table.new_var_ty()).collect();
-        // Chain pairs, then cross-link into a diamond, then bind one end.
         table.unify(&vars[0], &vars[1]).unwrap();
         table.unify(&vars[2], &vars[3]).unwrap();
         table.unify(&vars[4], &vars[5]).unwrap();
@@ -1287,8 +1026,6 @@ mod tests {
 
     #[test]
     fn var_bound_to_composite_containing_other_vars() {
-        // ?b = List(?a); ?b = List(int) => ?a := int, and a type mentioning
-        // ?b resolves through both hops.
         let mut table = InferenceTable::new();
         let a = table.new_var_ty();
         let b = table.new_var_ty();
@@ -1317,7 +1054,6 @@ mod tests {
         assert_eq!(table.shallow_resolve(&p), Ty::int());
         assert_eq!(table.shallow_resolve(&r), Ty::bool());
         assert_eq!(table.shallow_resolve(&e), Ty::never());
-        // Arity mismatch is a head mismatch, not a partial solve.
         assert!(
             table
                 .unify(
@@ -1330,8 +1066,6 @@ mod tests {
 
     #[test]
     fn occurs_check_rejects_deeply_buried_cycles() {
-        // ?a = Map<string, List<(int | Box<?a>)>> must be rejected, however
-        // deep the occurrence and even through an aliased var.
         let mut table = InferenceTable::new();
         let a = table.new_var_ty();
         let alias = table.new_var_ty();
@@ -1366,7 +1100,6 @@ mod tests {
         let b = table.new_var_ty();
         let outer: Result<(), ()> = table.commit_if_ok(|table| {
             table.unify(&a, &Ty::int()).map_err(|_| ())?;
-            // Inner probe fails and must roll back only its own work.
             let inner: Result<(), ()> = table.commit_if_ok(|table| {
                 table.unify(&b, &Ty::string()).map_err(|_| ())?;
                 Err(())
@@ -1390,17 +1123,12 @@ mod tests {
         let once = table.resolve_completely(&ty);
         let twice = table.resolve_completely(&once);
         assert_eq!(once, twice);
-        // Var-free input returns the same interned handle, no rebuild.
         let ground = map(Ty::string(), Ty::list(Ty::bool()));
         assert_eq!(table.resolve_completely(&ground), ground);
     }
 
     #[test]
     fn rollback_reverts_var_kinds_with_their_indices() {
-        // A rolled-back probe frees its variable indices for reuse. The
-        // kind must be freed WITH the index: when it lived in side tables,
-        // the fresh value variable below inherited the dead effect var's
-        // kind and was silently defaulted to `never`.
         let mut table = InferenceTable::new();
         let snapshot = table.snapshot();
         let _effect = table.new_var_ty_of(VarPolicy::Effect);
@@ -1426,8 +1154,6 @@ mod tests {
         let mut table = InferenceTable::new();
         let slot = table.new_var_ty_of(VarPolicy::ContainerSlot);
         let plain = table.new_var_ty();
-        // Unioning a plain var into a container-slot class adopts the
-        // class's policy (`Value` is the join identity).
         table.unify(&slot, &plain).unwrap();
         let InferTy::InferVar { var: plain_var, .. } = plain.kind().clone() else {
             unreachable!("fresh var");
@@ -1436,10 +1162,8 @@ mod tests {
             table.unsolved_policy(plain_var),
             Some(VarPolicy::ContainerSlot)
         );
-        // Solving retires the policy: a solved class IS its solution.
         table.unify(&plain, &Ty::int()).unwrap();
         assert_eq!(table.unsolved_policy(plain_var), None);
-        // A rollback of the solving step restores it, policy included.
         let mut table = InferenceTable::new();
         let slot = table.new_var_ty_of(VarPolicy::ContainerSlot);
         let InferTy::InferVar { var, .. } = slot.kind().clone() else {
@@ -1454,9 +1178,6 @@ mod tests {
 
     #[test]
     fn lambda_param_joining_container_slot_takes_the_stronger_policy() {
-        // `let xs = []; xs.push(x)` inside a lambda: the element slot and
-        // the parameter var union, and the class must keep BOTH behaviors
-        // (first-demand order AND unknown absorption).
         let mut table = InferenceTable::new();
         let param = table.new_var_ty_of(VarPolicy::LambdaParam);
         let slot = table.new_var_ty_of(VarPolicy::ContainerSlot);
@@ -1482,10 +1203,8 @@ mod tests {
 
         table.bind_scoped_param(&param);
         let inner = table.new_var();
-        // Minted inside the binding's scope: may take the parameter.
         table.unify(&Ty::infer_var(inner), &scoped).unwrap();
         assert_eq!(table.shallow_resolve(&Ty::infer_var(inner)), scoped);
-        // Minted outside: may not, even under a constructor, and stays open.
         let err = table
             .unify(&Ty::infer_var(outer), &Ty::list(scoped.clone()))
             .unwrap_err();
@@ -1497,8 +1216,6 @@ mod tests {
         );
         assert_eq!(table.escaping_scoped_param(inner, &scoped), None);
 
-        // A var-var union is observable from the shallower scope, so the
-        // merged class takes the shallower universe.
         let inner_alias = table.new_var();
         table
             .unify(&Ty::infer_var(inner_alias), &Ty::infer_var(outer))
@@ -1508,15 +1225,12 @@ mod tests {
             Some(param.clone())
         );
 
-        // After the block closes, a fresh variable is outer again, and the
-        // closed parameter still counts as escaping.
         table.close_scopes_to(0);
         let later = table.new_var();
         assert_eq!(
             table.escaping_scoped_param(later, &scoped),
             Some(param.clone())
         );
-        // A rollback restores the universe with the rest of the var state.
         let snapshot = table.snapshot();
         table.unify(&Ty::infer_var(later), &Ty::int()).unwrap();
         table.rollback_to(snapshot);
@@ -1542,8 +1256,6 @@ mod tests {
         );
         assert_eq!(table.unsolved_vars_deeper_than(0), vec![inner, solved]);
 
-        // Closing: a class the block leaves open moves out, and from there
-        // the closed parameter is an escape for it too.
         table.close_scopes_to(0);
         table.demote_to(inner, 0);
         assert_eq!(table.unsolved_vars_deeper_than(0), vec![solved]);
@@ -1551,7 +1263,6 @@ mod tests {
             table.escaping_scoped_param(inner, &scoped),
             Some(param.clone())
         );
-        // Demotion never lifts a class deeper or touches a solved one.
         table.demote_to(before, 0);
         assert_eq!(table.escaping_scoped_param(before, &scoped), Some(param));
         table.unify(&Ty::infer_var(solved), &Ty::int()).unwrap();
@@ -1575,13 +1286,9 @@ mod tests {
         let inner = table.new_var();
         let carried = table.new_var();
         table.add_lower_bound(inner, Ty::infer_var(carried), None);
-        // Minted inside the binding's scope: both may take the parameter.
         assert_eq!(table.escaping_scoped_param(inner, &scoped), None);
         assert_eq!(table.escaping_scoped_param(carried, &scoped), None);
 
-        // Depositing `inner[]` into the outer class makes `inner` observable
-        // from outside, and through its own bound so is `carried`: neither may
-        // take the parameter any more (rustc's generalizer).
         table.add_lower_bound(outer, Ty::list(Ty::infer_var(inner)), None);
         assert_eq!(
             table.escaping_scoped_param(inner, &scoped),
@@ -1592,7 +1299,6 @@ mod tests {
             Some(param.clone())
         );
 
-        // A SOLUTION carries its variables out the same way a bound does.
         let via_solution = table.new_var();
         assert_eq!(table.escaping_scoped_param(via_solution, &scoped), None);
         table.solve(outer, Ty::list(Ty::infer_var(via_solution)));
@@ -1601,8 +1307,6 @@ mod tests {
             Some(param.clone())
         );
 
-        // So does a var-var union, which takes the shallower depth: the merged
-        // class's own bounds are generalized with it.
         let holder = table.new_var();
         let deep = table.new_var();
         table.add_upper_bound(holder, Ty::infer_var(deep), None);
@@ -1615,8 +1319,6 @@ mod tests {
             Some(param.clone())
         );
 
-        // Closing the scope RETIRES the parameter: a variable minted after it,
-        // at the very depth a sibling block reuses, still cannot take it.
         table.close_scopes_to(0);
         let sibling_depth = table.new_var();
         table.bind_scoped_param(&ParamTy::new(

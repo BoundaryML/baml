@@ -1,6 +1,5 @@
 import { parseBookPerspective } from './book-perspectives';
 
-/** Paths are relative to content/baml/book. No frontmatter controls routing. */
 export function bookFileIdentity(path: string) {
   const shared = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.mdx$/.exec(path);
   if (shared) {

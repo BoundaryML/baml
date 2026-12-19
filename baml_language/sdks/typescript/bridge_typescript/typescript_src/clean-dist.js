@@ -1,4 +1,3 @@
-// clean-dist.js - remove generated package artifacts before rebuilding.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

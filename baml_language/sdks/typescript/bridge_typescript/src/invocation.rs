@@ -1,4 +1,3 @@
-//! Private host projections injected into the generated invocation facade.
 use bridge_ctypes::{
     CffiHandleTableEntry, HANDLE_TABLE, TableKey, baml_bridge::cffi::BamlHandleType,
 };
@@ -52,8 +51,6 @@ impl Drop for CancellationWatch {
     }
 }
 
-/// The JS Invocation owns this watcher. A weak TSFN neither retains its JS
-/// owner nor pins the event loop; dropping the owner stops native observation.
 #[napi(js_name = "_watchInvocationCancellation", ts_return_type = "object")]
 pub fn watch_invocation_cancellation(
     handle: &BamlHandle,

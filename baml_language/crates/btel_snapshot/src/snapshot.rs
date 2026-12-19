@@ -1,4 +1,3 @@
-//! A finished capture: its data and the blobs it was shaped into, immutable.
 use std::sync::Arc;
 
 use baml_type::DeclarationName;
@@ -16,11 +15,6 @@ use crate::{
     shape::{BlobEntry, BlobIndex},
 };
 
-/// Exclusive pointer-sized owner, frozen before publication.
-/// ```compile_fail
-/// fn cloneable<T: Clone>() {}
-/// cloneable::<btel_snapshot::Snapshot>();
-/// ```
 pub struct Snapshot(pub(crate) Lease);
 const _: () = assert!(std::mem::size_of::<Snapshot>() == std::mem::size_of::<usize>());
 const _: () = assert!(std::mem::size_of::<Option<Snapshot>>() == std::mem::size_of::<usize>());
@@ -43,20 +37,14 @@ impl std::fmt::Debug for Snapshot {
     }
 }
 
-/// What a capture's content says about how it was captured.
 #[cfg(any(test, feature = "stats"))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CaptureStats {
-    /// Leaf bytes copied into the capture: `uint8array` content and strings
-    /// short enough to live in their handle.
     pub copied_bytes: usize,
-    /// Leaf bytes held by handle: every other string, and bigints.
     pub shared_bytes: usize,
-    /// Whether a limit cut any part of the capture.
     pub limited: bool,
 }
 
-/// One content-addressed blob of a shaped snapshot.
 #[derive(Clone, Copy)]
 pub struct Blob<'s> {
     pub(crate) snapshot: &'s Snapshot,
@@ -74,23 +62,15 @@ impl<'s> Blob<'s> {
     pub fn index(&self) -> BlobIndex {
         self.index
     }
-    /// Exact length of what [`Self::write`] writes.
     pub fn encoded_len(&self) -> u64 {
         self.entry().encoded_len
     }
-    /// Whether this is a definition group the capture carries
-    /// ([`crate::Carried`]) rather than part of the capture.
     pub fn is_definition(&self) -> bool {
         matches!(self.entry().content, crate::shape::Content::Definition(_))
     }
-    /// The definition groups this one names by ID, which follow its
-    /// [`Self::children`] in its child table. The capture carries a group
-    /// only when its stream names it first ([`crate::Carried`]).
     pub fn named(&self) -> &'s [CasId] {
         &self.snapshot.0.shape.named[self.entry().named.indexes()]
     }
-    /// The blobs of this capture that this one's values continue in, in the
-    /// order of its child table.
     pub fn children(&self) -> impl ExactSizeIterator<Item = Blob<'s>> + use<'s> {
         let snapshot = self.snapshot;
         snapshot.0.shape.children[self.entry().children.indexes()]
@@ -109,13 +89,9 @@ impl Snapshot {
         debug_assert!(!lease.shape.blobs.is_empty(), "a snapshot is shaped");
         Self(lease)
     }
-    /// The processor has taken this capture from the producers: it no longer
-    /// counts against its pool's budget, whoever holds it from here on.
-    /// Idempotent.
     pub fn uncharge(&self) {
         self.0.uncharge();
     }
-    /// The blob a recording references for this capture.
     pub fn root_blob(&self) -> Blob<'_> {
         let last = self
             .0
@@ -132,7 +108,6 @@ impl Snapshot {
     pub fn root_id(&self) -> CasId {
         self.root_blob().id()
     }
-    /// The blob at `index`, which must come from this snapshot.
     pub fn blob(&self, index: BlobIndex) -> Blob<'_> {
         assert!(
             (index.0 as usize) < self.0.shape.blobs.len(),
@@ -143,7 +118,6 @@ impl Snapshot {
             index,
         }
     }
-    /// Every blob, each after the blobs it references; the root is last.
     pub fn blobs(&self) -> impl ExactSizeIterator<Item = Blob<'_>> + '_ {
         (0..self.0.shape.blobs.len()).map(|index| Blob {
             snapshot: self,
@@ -186,7 +160,6 @@ impl Snapshot {
     pub fn string(&self, id: StringId) -> &BexStr {
         &self.0.graph.strings[id.0 as usize]
     }
-    /// A name: an enum variant, a function, a MIME type, a URL or a path.
     pub fn label(&self, id: LabelId) -> &BexStr {
         &self.0.graph.labels[id.0 as usize]
     }
@@ -196,11 +169,9 @@ impl Snapshot {
     pub fn bytes(&self, data: Uint8ArrayData) -> &[u8] {
         &self.0.graph.bytes[data.range.indexes()]
     }
-    /// A declaration's name.
     pub fn name(&self, id: NameId) -> &DeclarationName {
         &self.0.graph.names[id.0 as usize].name
     }
-    /// The recorded definition a declaration is identified by, if any.
     pub fn definition(&self, id: NameId) -> Option<DefinitionRef> {
         self.0.graph.names[id.0 as usize].definition
     }
@@ -216,7 +187,6 @@ impl Snapshot {
     pub fn object_count(&self) -> usize {
         self.0.graph.objects.len()
     }
-    /// What the capture's content says about how it was captured.
     #[cfg(any(test, feature = "stats"))]
     pub fn stats(&self) -> CaptureStats {
         let graph = &self.0.graph;

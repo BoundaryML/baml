@@ -1,44 +1,9 @@
-// root.VertexClient — the Vertex AI backend for Gemini.
-//
-// The request BODY is identical to the Gemini Developer API (everything in
-// `gemini.baml` in this namespace is reused verbatim); Vertex differs in three
-// places only:
-//
-//   1. the URL carries the project and the region:
-//      https://{location}-aiplatform.googleapis.com/v1/projects/{project}
-//          /locations/{location}/publishers/google/models/{model}:{verb}
-//      with the region-less host `aiplatform.googleapis.com` for the `global`
-//      location;
-//   2. auth is a Google Cloud OAuth2 bearer token (minted by
-//      `root.internal.gcp_access_token`, the one Rust seam), plus the
-//      `x-goog-user-project` quota header — or, in express mode, a `key`
-//      query parameter and no credentials at all;
-//   3. Anthropic models live under a different publisher and speak the
-//      Anthropic Messages wire format through `:rawPredict` /
-//      `:streamRawPredict` (see `_vertex_anthropic_body`);
-//   4. media URLs are NOT fetched and inlined: Vertex resolves them itself, so
-//      an http(s)/gs:// URL rides through as `fileData.fileUri`
-//      (`gemini_build_body(.., fetch_url = false)`).
-
-/// (internal) The OAuth2 scope every Vertex call is minted for.
 function _vertex_scope() -> string {
     "https://www.googleapis.com/auth/cloud-platform"
 }
 
-/// (internal) The credential document a request authenticates with (null for
-/// Application Default Credentials), and a note naming the `env.NAME` options
-/// skipped on the way to it (see `ai.wire.unset_credentials_note`), for the
-/// error when it cannot be used.
 type VertexCredentials = (string?, string);
 
-/// (internal) The credential to authenticate with, in the client's order:
-/// `credentials_json`, the file `credentials_file` names, the
-/// `GOOGLE_APPLICATION_CREDENTIALS_CONTENT` env var, else Application Default
-/// Credentials (a null `document`).
-///
-/// A configured source is used AS-IS: a broken value raises rather than
-/// silently cascading to the next one. A source whose `env.NAME` is unset or
-/// blank is not configured (see `ai.wire.resolve_credential`).
 function _vertex_credentials(c: root.VertexClient) -> VertexCredentials {
     if let document: string = ai.wire.resolve_credential(c.credentials_json, null) {
         return (document, "");
@@ -73,8 +38,6 @@ function _vertex_credentials(c: root.VertexClient) -> VertexCredentials {
     (null, skipped)
 }
 
-/// (internal) The failure for a credential that could not be used, from the
-/// project lookup or the token mint alike.
 function _vertex_auth_failure(
     error: baml.errors.Io | baml.errors.AccessError,
     skipped: string,
@@ -91,22 +54,14 @@ function _vertex_auth_failure(
     }
 }
 
-/// (internal) Express mode: a Vertex API key, which replaces the whole OAuth2 flow with a
-/// `key` query parameter. Opt-in only — an ambient GOOGLE_API_KEY must never
-/// silently downgrade a project-scoped client.
 function _vertex_express_key(c: root.VertexClient) -> string? {
     c.resolved_api_key()
 }
 
-/// (internal) A `key` the caller put in `query_params` directly is express mode too (the
-/// spelling sys_llm and the old engine used).
 function _vertex_key_in_query(c: root.VertexClient) -> bool {
     c.query_params?.get("key") != null
 }
 
-/// (internal) Preview only needs to know that a key was configured. Inspecting the
-/// Credential union avoids reading an env.Ref whose value may be absent or
-/// secret; the live request still resolves it normally.
 function _vertex_has_configured_express_key(c: root.VertexClient) -> bool {
     match (c.api_key) {
         let literal: string => true,
@@ -123,13 +78,6 @@ function _vertex_is_express(c: root.VertexClient, preview: bool = false) -> bool
     }
 }
 
-/// The region the request is routed to: the explicit option, else
-/// `GOOGLE_CLOUD_LOCATION` / `GOOGLE_CLOUD_REGION`, else the multi-region
-/// `global` endpoint (google-genai's default for the Vertex backend).
-///
-/// An explicitly-set empty string is honored, producing a deliberately broken
-/// URL, so a misconfigured deployment surfaces instead of silently reaching a
-/// different region.
 function vertex_location(c: root.VertexClient) -> string {
     if let explicit: string = c.location {
         return explicit;
@@ -147,18 +95,6 @@ function vertex_location(c: root.VertexClient) -> string {
     "global"
 }
 
-/// The project the request is billed to: the explicit option, else
-/// `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT`, else whatever the credential
-/// document and the google-auth chain report. Null means "not discoverable".
-///
-/// Express mode never consults credentials — a keyed request has none, and the
-/// ADC chain would otherwise reach for the GCE metadata server.
-/// Express mode is decided BEFORE the environment is consulted: an express key
-/// is issued for the project-less express endpoint, and an ambient
-/// `GOOGLE_CLOUD_PROJECT` (which every Cloud Run / GCE runtime sets by itself)
-/// is not a configuration of THIS client — letting it through would silently
-/// re-point a keyed client at a project-scoped URL the key cannot authorize.
-/// An explicit `project_id` option still wins, since that IS configuration.
 function vertex_project_id(c: root.VertexClient, preview: bool = false) -> string? {
     let explicit = ai.wire.resolve_credential(c.project_id, null);
     if let configured: string = explicit {
@@ -178,7 +114,6 @@ function vertex_project_id(c: root.VertexClient, preview: bool = false) -> strin
         }
     }
     if (preview) {
-        // Do not enter the ADC/credential-file chain during a request preview.
         "preview-project"
     } else {
         let (let document, let skipped) = _vertex_credentials(c);
@@ -188,8 +123,6 @@ function vertex_project_id(c: root.VertexClient, preview: bool = false) -> strin
     }
 }
 
-/// (internal) The publisher segment of the model path. Anthropic models are served by
-/// their own publisher with the Anthropic Messages wire format.
 function _vertex_publisher(c: root.VertexClient) -> string {
     if (c.model.starts_with("claude")) {
         "anthropic"
@@ -198,17 +131,10 @@ function _vertex_publisher(c: root.VertexClient) -> string {
     }
 }
 
-/// (internal) The multi-region (data-residency) endpoints. `us` and `eu` are not regions
-/// in the `{region}-aiplatform.googleapis.com` sense: they are served by
-/// `aiplatform.{us|eu}.rep.googleapis.com`.
 function _vertex_is_multi_region(location: string) -> bool {
     location == "us" || location == "eu"
 }
 
-/// (internal) The `.../publishers/<publisher>/models` prefix a model name is appended to.
-///
-/// An explicit base_url replaces the whole prefix (the caller owns the path),
-/// which is also how a test points the client at a mock server.
 function _vertex_models_base(c: root.VertexClient, preview: bool = false) -> string {
     if let explicit: string = c.resolved_base_url() {
         return explicit;
@@ -218,8 +144,6 @@ function _vertex_models_base(c: root.VertexClient, preview: bool = false) -> str
     let host = if (location == "global") {
         "aiplatform.googleapis.com"
     } else if (_vertex_is_multi_region(location)) {
-        // The data-residency multi-region endpoints have their own host shape;
-        // `us-aiplatform.googleapis.com` does not resolve.
         `aiplatform.${location}.rep.googleapis.com`
     } else {
         `${location}-aiplatform.googleapis.com`
@@ -228,8 +152,6 @@ function _vertex_models_base(c: root.VertexClient, preview: bool = false) -> str
     if let resolved: string = project {
         `https://${host}/v1/projects/${resolved}/locations/${location}/publishers/${publisher}/models`
     } else if (_vertex_is_express(c, preview = preview)) {
-        // Express mode has no project: the key selects the tenant, and the
-        // request goes to the project-less global endpoint.
         `https://aiplatform.googleapis.com/v1/publishers/${publisher}/models`
     } else {
         throw ai.errors.InvalidRequest {
@@ -241,8 +163,6 @@ function _vertex_models_base(c: root.VertexClient, preview: bool = false) -> str
     }
 }
 
-/// (internal) The method suffix: generateContent verbs for Gemini, rawPredict verbs for
-/// the Anthropic publisher.
 function _vertex_method(c: root.VertexClient, stream: bool) -> string {
     if (_vertex_publisher(c) == "anthropic") {
         if (stream) {
@@ -255,7 +175,6 @@ function _vertex_method(c: root.VertexClient, stream: bool) -> string {
     }
 }
 
-/// The full endpoint for one call, query parameters included.
 function vertex_url(c: root.VertexClient, stream: bool, preview: bool = false) -> string {
     let with_params = root.internal._gm_apply_query(
         `${_vertex_models_base(c, preview = preview)}/${c.model}${_vertex_method(c, stream)}`,
@@ -272,15 +191,6 @@ function vertex_url(c: root.VertexClient, stream: bool, preview: bool = false) -
     }
 }
 
-/// (internal) Claude on Vertex is served by `publishers/anthropic` through `:rawPredict`,
-/// whose body is the Anthropic Messages format rather than generateContent.
-/// The body is built by the anthropic package's lowering (kept factored from
-/// URL/auth for exactly this reuse); Vertex additionally requires
-/// `anthropic_version` in the body and does NOT take `model` there — the model
-/// is named by the endpoint URL. `{"model": null}` is the deletion spelling of
-/// `merge_request_body`, applied over the Anthropic body the shared lowering
-/// built; a caller who needs it back can put it in `request_body`, which merges
-/// after these fields.
 function _vertex_anthropic_body(
     c: root.VertexClient,
     input: ai.ModelTurnInput,
@@ -297,8 +207,6 @@ function _vertex_anthropic_body(
         stop_sequences: c.stop_sequences,
         thinking: null,
         tool_choice: null,
-        // The caller's request_body merges over the Vertex constants, so an
-        // explicit anthropic_version wins.
         request_body: ai.wire.merge_request_body(vertex_fields, c.request_body),
         provider: "vertex",
         default_cache_args: c.default_cache_args(),
@@ -306,19 +214,14 @@ function _vertex_anthropic_body(
     anthropic.internal.messages_body(params, input, stream, preview = preview)
 }
 
-/// ai.ModelTurnInput -> one Vertex generateContent request.
 function vertex_render(c: root.VertexClient, input: ai.ModelTurnInput) -> baml.http.Request {
     _vertex_request(c, input, false, preview = false)
 }
 
-/// The request one Vertex `render` would send. Preview skips ADC, credential
-/// file, and metadata-server access and uses a deterministic bearer marker.
 function vertex_preview(c: root.VertexClient, input: ai.ModelTurnInput) -> baml.http.Request {
     _vertex_request(c, input, false, preview = true)
 }
 
-/// (internal) The shared request builder: the Gemini body, the Vertex URL, and either a
-/// bearer token or an express key.
 function _vertex_request(
     c: root.VertexClient,
     input: ai.ModelTurnInput,
@@ -342,10 +245,6 @@ function _vertex_request(
             ),
             c.safety_settings,
             c.request_body,
-            // Vertex resolves media URLs server-side: an http(s)/gs:// URL
-            // goes through as `fileData.fileUri` instead of being fetched and
-            // base64-inlined (sys_llm's `send_url` default for this backend),
-            // which also keeps large media out of the inline size cap.
             fetch_url = false,
             preview = preview,
         )
@@ -354,7 +253,6 @@ function _vertex_request(
     let headers: map<string, string> = { "content-type": "application/json" };
     let with_user = root.internal._gm_apply_headers(headers, c.headers);
     if (_vertex_is_express(c, preview = preview)) {
-        // The key rides the URL; nothing else to authenticate.
         null
     } else {
         if (preview) {
@@ -367,8 +265,6 @@ function _vertex_request(
                 _ => throw _vertex_auth_failure(e, skipped),
             };
             let _ = with_user.set("authorization", `Bearer ${token}`);
-            // google-auth parity (`Credentials.apply`): bill quota to the
-            // configured project, unless the caller set the header themselves.
             if (with_user.get("x-goog-user-project") == null) {
                 if let quota: string = root.internal.gcp_quota_project_id(document) {
                     let _ = with_user.set("x-goog-user-project", quota);
@@ -385,8 +281,6 @@ function _vertex_request(
     }
 }
 
-/// The one internal entry point: render, send, normalize — one model turn.
-/// Claude models round-trip the Anthropic Messages format instead.
 function vertex_invoke(c: root.VertexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
     let req = ai.LlmTimeoutOptions._resolve(c.timeout)._apply(vertex_render(c, input));
     if (_vertex_publisher(c) == "anthropic") {
@@ -428,10 +322,6 @@ function _vertex_decode_batch(batch: string) -> ai.stream.Event[] {
     root.internal._gm_decode_batch(batch, "vertex")
 }
 
-/// The streaming entry point: the same request against
-/// `:streamGenerateContent?alt=sse` (Gemini) or `:streamRawPredict` (Claude,
-/// which streams Anthropic Messages SSE and reuses that decoder), wrapped in
-/// an ai.TurnStream.
 function vertex_invoke_stream(
     c: root.VertexClient,
     input: ai.ModelTurnInput,
@@ -440,10 +330,6 @@ function vertex_invoke_stream(
     let req = limits._apply(_vertex_request(c, input, true, preview = false));
     let started = baml.time.Instant.now();
     let sse = root.internal._gm_open_sse(req, "vertex");
-    // Both decoders yield an explicit `TurnDone` (Anthropic's `message_stop`,
-    // Gemini's `finishReason` fragment), so both streams are strict: a
-    // connection cut mid-answer raises instead of reporting the partial text
-    // as a completed turn.
     let stream = if (_vertex_publisher(c) == "anthropic") {
         let state = anthropic.internal.AnthStreamState.new();
         ai.stream.TurnStream.from_sse(
@@ -484,7 +370,6 @@ function vertex_invoke_stream(
         http_request: if (c.capture_wire) {
             baml.http.Request {
                 method: req.method,
-                // Express mode signs the request with `?key=…` in the URL.
                 url: ai.wire.redact_url_secrets(req.url),
                 headers: ai.wire.redact_request_headers(req.headers),
                 body: req.body,

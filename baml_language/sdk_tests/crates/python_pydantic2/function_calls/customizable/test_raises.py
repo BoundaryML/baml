@@ -1,12 +1,3 @@
-"""32d — throws-contract `Raises:` docstring coverage.
-
-Pins how `sdkgen_python_pydantic2` renders the inferred throws contract
-(`callable_throws`) into a Google-style `Raises:` block on generated
-functions' docstrings, using **unqualified** type names. The runtime
-`__doc__` (read by `inspect.getdoc`) is driven by the `.py` `__doc__ =`
-trailer for free functions; methods carry their `Raises:` in the `.pyi`
-only (the 32d decision), so the method case asserts on the stub source.
-"""
 
 import inspect
 
@@ -56,8 +47,6 @@ def test_raises_summary_precedes_raises_block():
 
 
 def test_raises_inferred_contract_without_clause_still_raises():
-    # No written `throws` clause, but the body throws ParseError — the
-    # inferred contract (callable_throws) still surfaces a Raises block.
     from baml_sdk.raises_test import InferredThrow_sync
 
     doc = inspect.getdoc(InferredThrow_sync)
@@ -73,11 +62,9 @@ def test_raises_non_throwing_function_has_no_raises_block():
 
 
 def test_raises_method_raises_block_in_pyi():
-    # Methods carry `Raises:` in the .pyi (pyright/IDE surface) per the 32d
-    # decision; the runtime `.py` __doc__ trailer is free-functions-only.
     import baml_sdk.raises_test as mod
 
-    pyi_src = open(mod.__file__ + "i").read()  # __init__.py -> __init__.pyi
+    pyi_src = open(mod.__file__ + "i").read()
 
     load_block = _def_block(pyi_src, "def load(")
     assert "Raises:" in load_block and "ParseError" in load_block, load_block
@@ -87,10 +74,8 @@ def test_raises_method_raises_block_in_pyi():
 
 
 def _def_block(src: str, marker: str) -> str:
-    """The `.pyi` source from `marker` up to the next def/decorator line."""
     start = src.index(marker)
     rest = src[start + len(marker) :]
-    # Stop at the next sibling member (a `def`/`async def`/`@staticmethod`).
     ends = [
         rest.find("\n    def "),
         rest.find("\n    async def "),

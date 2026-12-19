@@ -22,14 +22,9 @@ pub(super) fn parse_func(
     if let Ok(mut v) = serde_json::from_str(str) {
         match &mut v {
             Value::String(_, completion_state) => {
-                // The string must have been contained in quotes in order
-                // to parse as a JSON string, therefore it is complete.
                 *completion_state = CompletionState::Complete;
             }
             Value::Number(_, completion_state) => {
-                // A bare number could have more digits coming (e.g. "42"
-                // might become "420"), so mark it as Incomplete unless the
-                // caller told us the input is done.
                 *completion_state = if is_done {
                     CompletionState::Complete
                 } else {
@@ -74,13 +69,6 @@ pub(super) fn parse_func(
                     }
                 }
                 _ => {
-                    // In the case of multiple JSON objects:
-                    // Consider it as:
-                    // [item1, item2, ..., itemN, [item1, item2, ..., itemN], str]
-                    // AKA:
-                    //  - All the items individually
-                    //  - All the items as a list
-                    //  - The original string
 
                     let others = items
                         .iter()
@@ -134,7 +122,6 @@ pub(super) fn parse_func(
                         .pop()
                         .unwrap_or_else(|| unreachable!("We just checked the length"));
                     match &first {
-                        // if the string is the same, then we can drop this condition.
                         Value::String(content, completion_state) if content == str => {}
                         _ => {
                             let ret = Value::AnyOf(
@@ -171,7 +158,6 @@ pub(super) fn parse_func(
                         let (v, fixes) = items
                             .pop()
                             .unwrap_or_else(|| unreachable!("We just checked the length"));
-                        // drop the fix if the string is the same
                         if fixes.is_empty()
                             && matches!(&v, Value::String(content, ..) if content == str)
                         {
@@ -183,13 +169,6 @@ pub(super) fn parse_func(
                         }
                     }
                     _ => {
-                        // In the case of multiple JSON objects:
-                        // Consider it as:
-                        // [item1, item2, ..., itemN, [item1, item2, ..., itemN], str]
-                        // AKA:
-                        //  - All the items individually
-                        //  - All the items as a list
-                        //  - The original string
 
                         let items = items
                             .into_iter()
@@ -228,8 +207,6 @@ pub fn parse(str: &str, options: ParseOptions, is_done: bool) -> Result<Value<'_
     let res = parse_func(str, options, is_done)?;
     let mut res = res.simplify(is_done);
     if is_done {
-        // Nothing more is coming: every node, including one the fixing parser
-        // left open (`[1, 2, 3`), is as complete as it will ever be.
         res.complete_deeply();
     }
     Ok(res)
@@ -332,11 +309,6 @@ mod tests {
 
     #[test]
     fn test_markdown_multi_item_does_not_reparse_entire_input_as_string() {
-        // When markdown parsing yields multiple items (e.g., multiple code blocks plus trailing text),
-        // we should only parse the trailing text in JsonMarkdownString mode, not the full original input.
-        //
-        // Re-parsing the full input can create nested AnyOf structures that later leak via Display
-        // (e.g. strings like `AnyOf[{,AnyOf[{,{},],]]i`).
         fn contains_trimmed_string(value: &Value, needle: &str) -> bool {
             match value {
                 Value::String(s, _) => s.trim() == needle,

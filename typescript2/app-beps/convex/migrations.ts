@@ -1,16 +1,5 @@
 import { mutation } from "./_generated/server";
 
-/**
- * Migration: User Roles to New Format
- *
- * This migration converts legacy roles to the new role format:
- *   - admin → bdfl
- *   - shepherd → team
- *   - member → unset
- *
- * Run this migration ONCE after deploying the schema changes:
- *   npx convex run migrations:migrateUserRoles
- */
 export const migrateUserRoles = mutation({
   args: {},
   handler: async (ctx) => {
@@ -52,15 +41,6 @@ export const migrateUserRoles = mutation({
   },
 });
 
-/**
- * Migration: Content Model Refactor (Phase 9)
- *
- * This migration updates existing data from the old 4-field section model
- * (summary, motivation, proposal, alternatives) to the new single `content` field model.
- *
- * Run this migration ONCE after deploying the schema changes:
- *   npx convex run migrations:migrateToContentModel
- */
 export const migrateToContentModel = mutation({
   args: {},
   handler: async (ctx) => {
@@ -70,17 +50,14 @@ export const migrateToContentModel = mutation({
       errors: [] as string[],
     };
 
-    // Migrate BEPs
     const beps = await ctx.db.query("beps").collect();
 
     for (const bep of beps) {
       try {
-        // Check if already migrated (has content field)
         if ("content" in bep && typeof bep.content === "string") {
           continue;
         }
 
-        // Build content from old fields
         const oldBep = bep as unknown as {
           _id: typeof bep._id;
           summary?: string;
@@ -106,10 +83,8 @@ export const migrateToContentModel = mutation({
 
         const content = sections.join("\n\n");
 
-        // Update the BEP with the new content field
         await ctx.db.patch(bep._id, {
           content,
-          // Remove old fields by setting them to undefined (Convex will delete them)
         });
 
         results.bepsMigrated++;
@@ -118,17 +93,14 @@ export const migrateToContentModel = mutation({
       }
     }
 
-    // Migrate BEP Versions
     const versions = await ctx.db.query("bepVersions").collect();
 
     for (const version of versions) {
       try {
-        // Check if already migrated
         if ("content" in version && typeof version.content === "string") {
           continue;
         }
 
-        // Build content from old fields
         const oldVersion = version as unknown as {
           _id: typeof version._id;
           summary?: string;
@@ -154,7 +126,6 @@ export const migrateToContentModel = mutation({
 
         const content = sections.join("\n\n");
 
-        // Update the version with the new content field
         await ctx.db.patch(version._id, {
           content,
         });
@@ -165,9 +136,6 @@ export const migrateToContentModel = mutation({
       }
     }
 
-    // Migrate comments from sectionId/sectionSlug to pageId
-    // Since we're removing sections entirely, existing section comments
-    // will be associated with the main content (pageId = undefined)
     const comments = await ctx.db.query("comments").collect();
 
     let commentsMigrated = 0;
@@ -179,11 +147,8 @@ export const migrateToContentModel = mutation({
           sectionSlug?: string;
         };
 
-        // If comment has old sectionId/sectionSlug fields, clear them
-        // The pageId field will default to undefined (main content)
         if (oldComment.sectionId || oldComment.sectionSlug) {
           await ctx.db.patch(comment._id, {
-            // pageId will be undefined, associating with main content
           });
           commentsMigrated++;
         }
@@ -200,15 +165,6 @@ export const migrateToContentModel = mutation({
   },
 });
 
-/**
- * Migration: Assign Version IDs to Comments (Phase 10)
- *
- * This migration assigns existing comments to their BEP's latest version.
- * Comments without a versionId will be assigned to the current (latest) version.
- *
- * Run this migration ONCE after deploying the schema changes:
- *   npx convex run migrations:migrateCommentsToVersions
- */
 export const migrateCommentsToVersions = mutation({
   args: {},
   handler: async (ctx) => {
@@ -218,10 +174,8 @@ export const migrateCommentsToVersions = mutation({
       errors: [] as string[],
     };
 
-    // Get all comments
     const comments = await ctx.db.query("comments").collect();
 
-    // Group comments by bepId for efficiency
     const commentsByBep = new Map<string, typeof comments>();
     for (const comment of comments) {
       const bepIdStr = comment.bepId.toString();
@@ -231,14 +185,11 @@ export const migrateCommentsToVersions = mutation({
       commentsByBep.get(bepIdStr)!.push(comment);
     }
 
-    // For each BEP, get the latest version and assign it to comments without versionId
     for (const [bepIdStr, bepComments] of commentsByBep) {
       try {
-        // Get the first comment to extract the actual bepId
         const sampleComment = bepComments[0];
         if (!sampleComment) continue;
 
-        // Get the latest version for this BEP
         const latestVersion = await ctx.db
           .query("bepVersions")
           .withIndex("by_bep", (q) => q.eq("bepId", sampleComment.bepId))
@@ -250,7 +201,6 @@ export const migrateCommentsToVersions = mutation({
           continue;
         }
 
-        // Update all comments for this BEP that don't have a versionId
         for (const comment of bepComments) {
           if (comment.versionId) {
             results.commentsSkipped++;

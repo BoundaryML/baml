@@ -1,6 +1,5 @@
 'use client';
 
-// pages/index.tsx
 import Ansi from 'ansi-to-react';
 import clsx from 'clsx';
 import {
@@ -12,7 +11,6 @@ import {
   Text,
   XIcon,
 } from 'lucide-react';
-// import BamlLogo from "./baml-lamb-white.png";
 import Image from 'next/image';
 import { useEffect, useMemo, useState } from 'react';
 import { RWebShare } from 'react-web-share';
@@ -32,7 +30,6 @@ import {
 import { Separator } from '@/components/ui/separator';
 import type { BCFLFunction, Question, TestResult } from '../_loader/types';
 import { calculateContent, calculateCost } from '../_loader/utils';
-// Import JSONL data using ES modules
 // @ts-expect-error - JSONL imports
 import mergedData from '../data/merged.jsonl';
 // @ts-expect-error - JSONL imports
@@ -75,7 +72,6 @@ function useURLState<T extends string | number>(
       const params = new URLSearchParams(searchParams ?? '');
       params.set(key, state.toString());
 
-      // Update the URL without using a router
       const url = `${pathname}?${params.toString()}`;
       console.log('Setting URL to', url);
 
@@ -85,9 +81,6 @@ function useURLState<T extends string | number>(
           '',
           `${pathname}?${params.toString()}`,
         );
-        // router.push(url).catch((e) => {
-        //   console.error(e);
-        // });
       }
     }
   }, [key, state, initialized, pathname, searchParams, router]);
@@ -111,7 +104,6 @@ const QualifierIcon: React.FC<{ qualifier: string }> = ({ qualifier }) => {
           <Image
             alt="baml"
             className="mb-0 mt-0"
-            // fill
             height={9}
             src={'/bamllogopurple.svg'}
             width={18}
@@ -344,20 +336,6 @@ const TestTypeSelector: React.FC<{
             </p>
             {astTests.map((testType) => renderTestType(testType, testType))}
           </div>
-          {/* <div>
-            <h3 className="text-md font-semibold">Executable Tests</h3>
-            <p className="text-sm text-gray-500 mb-2">
-              Tests call some actual python code and check for correctness of
-              the response
-              <span className="flex flex-row gap-2 text-yellow-500">
-                <TriangleAlertIcon className="w-4 h-4" /> We&apos;ve found many
-                evaluations that are out of date.
-              </span>
-            </p>
-            {executableTests.map((testType) =>
-              renderTestType(testType, testType.substring("executable_".length))
-            )}
-          </div> */}
         </div>
       </RadioGroup>
     </div>
@@ -430,8 +408,6 @@ const questions = Object.entries(questionFiles).flatMap(([testType, data]) => {
 });
 
 const TestResultsTable: React.FC<{
-  // results: TestResult[];
-  // questions: Question[];
 }> = () => {
   const testTypes = useMemo(
     () => Array.from(new Set(results.map((r) => r.test_type))).sort(),
@@ -514,14 +490,11 @@ const TestResultsTable: React.FC<{
     [filteredQuestions, selectedQuestionIdx],
   );
 
-  // use arrow keys to navigate between questions
   useEffect(() => {
     const validIds = filteredQuestions.map((q) => q.idx);
     const handleKeyDown = (e: KeyboardEvent) => {
-      // use left and right arrow keys to navigate between questions
       if (e.key === 'ArrowLeft') {
         setSelectedQuestionIdx((prev) => {
-          // Find the largest index that is less than the current index
           if (prev === 0) {
             return validIds.at(-1) ?? prev;
           }
@@ -530,7 +503,6 @@ const TestResultsTable: React.FC<{
         });
       } else if (e.key === 'ArrowRight') {
         setSelectedQuestionIdx((prev) => {
-          // Find the smallest index that is greater than the current index
           if (prev === validIds.at(-1)) {
             return validIds.at(0) ?? prev;
           }
@@ -546,7 +518,6 @@ const TestResultsTable: React.FC<{
     };
   }, [filteredQuestions]);
 
-  // anytime filteredQuestsoins changes, reset the selected question unless it's already selected
   useEffect(() => {
     if (!filteredQuestions.find((q) => q.idx === selectedQuestionIdx)) {
       setSelectedQuestionIdx(filteredQuestions[0]?.idx ?? 0);
@@ -776,13 +747,6 @@ const TestResultsTable: React.FC<{
                         ))}
                       </div>
                     </div>
-                    {/* <div>
-                    <span className="text-muted-foreground text-sm">
-                      {result.question.length > 100
-                        ? `${result.question.slice(0, 100)}...`
-                        : result.question}
-                    </span>
-                  </div> */}
                   </div>
                 ))}
               </ScrollArea>
@@ -804,7 +768,6 @@ const TestResultsTable: React.FC<{
 };
 
 const ShareButton: React.FC<{ idx: number }> = ({ idx }) => {
-  // Get the base URL
   const baseUrl =
     typeof window !== 'undefined'
       ? `${window.location.href}#question-preview`

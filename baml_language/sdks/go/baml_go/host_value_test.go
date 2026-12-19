@@ -12,8 +12,6 @@ func hostValueWire(key uint64) Value {
 	return handleWireValue(&cffi.BamlOutboundHandle{Key: key, HandleType: cffi.BamlHandleType_HOST_VALUE_OPAQUE})
 }
 
-// hostKeyCount is how many references to key Go has handed out, or 0 when
-// it is not registered.
 func hostKeyCount(key uint64) uint64 {
 	hostValues.Lock()
 	defer hostValues.Unlock()
@@ -37,9 +35,6 @@ func sendHostValue(t *testing.T, value HostValue) (uint64, *inputTransaction) {
 	return handle.GetKey(), transaction
 }
 
-// A host value is registered when first sent, sent again under the same
-// registration (one more reference) while BAML holds it, and decodes back to
-// the same host value.
 func TestHostValueRoundTripsAsItsOwnValue(t *testing.T) {
 	original := &struct{ name string }{"original"}
 	value := NewHostValue(original)
@@ -72,8 +67,6 @@ func TestHostValueRoundTripsAsItsOwnValue(t *testing.T) {
 	}
 }
 
-// A rolled-back send frees its registration, and the next send registers
-// again rather than naming a key BAML never received.
 func TestHostValueRollbackReregisters(t *testing.T) {
 	value := NewHostValue(42)
 	first, transaction := sendHostValue(t, value)
@@ -88,8 +81,6 @@ func TestHostValueRollbackReregisters(t *testing.T) {
 	retry.rollback()
 }
 
-// A rolled-back re-send gives back only the reference it took: the one BAML
-// holds stays.
 func TestHostValueRollbackOfResendKeepsTheHeldReference(t *testing.T) {
 	value := NewHostValue("held")
 	key, transaction := sendHostValue(t, value)
@@ -108,8 +99,6 @@ func TestHostValueRollbackOfResendKeepsTheHeldReference(t *testing.T) {
 	}
 }
 
-// Equality is identity, not liveness: a host value is still itself after
-// BAML lets it go, and sent again it is registered afresh as the same cell.
 func TestHostValueEqualitySurvivesRelease(t *testing.T) {
 	value := NewHostValue("kept")
 	key, transaction := sendHostValue(t, value)
@@ -134,9 +123,6 @@ func TestHostValueEqualitySurvivesRelease(t *testing.T) {
 	}
 }
 
-// A send racing the engine's release of the last reference either takes its
-// reference first, so the key survives, or registers afresh: the key sent is
-// always registered.
 func TestHostValueResendRacingReleaseNeverSendsADeadKey(t *testing.T) {
 	baseline := registeredHostValueCount()
 	for range 500 {
@@ -175,8 +161,6 @@ func TestHostValueResendRacingReleaseNeverSendsADeadKey(t *testing.T) {
 	}
 }
 
-// A host key the engine sent Go is sent back with one more reference, which a
-// rollback gives back; a key no longer registered is refused.
 func TestReceivedHostKeyIsResentWithAReference(t *testing.T) {
 	_, key := registerHostCell("received")
 	handle := &cffi.BamlOutboundHandle{Key: key, HandleType: cffi.BamlHandleType_HOST_VALUE_OPAQUE}
@@ -198,8 +182,6 @@ func TestReceivedHostKeyIsResentWithAReference(t *testing.T) {
 	}
 }
 
-// A result owns the pin of each host value it carries and releases it once;
-// the host value decodes to the cell that was sent.
 func TestResultReleasesHostValuePinOnce(t *testing.T) {
 	released := installOutboundReleaseRecorder(t)
 	value := NewHostValue("pinned")

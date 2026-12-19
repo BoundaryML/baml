@@ -1,6 +1,3 @@
-//! Deterministic, local-first symbol interner (`ModuleInterner`) for lowering
-//! one package directly into `baml_bcu::BcuModule`.
-
 use baml_base::{FileId, Name, SourceFile, SourceRoot, Span};
 use baml_bcu::{
     BcuFileId, BcuModule, BcuSpan, FuncId, FuncKey, GlobalId, Id, LocalClassDecl, LocalClassField,
@@ -56,11 +53,6 @@ pub(super) enum LocalFuncSpec<'db> {
     PackageInit,
 }
 
-/// Snapshot of a [`ModuleInterner`]'s table lengths before lowering or
-/// inlining a single function on a parallel worker.
-///
-/// Every ID strictly below its corresponding checkpoint length is shared
-/// 1-to-1 with the main interner and needs no remapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct InternerCheckpoint {
     pub(super) deps: usize,
@@ -70,9 +62,6 @@ pub(super) struct InternerCheckpoint {
     pub(super) funcs: usize,
 }
 
-/// `'static + Send` record of the new dependencies, foreign files, and imports
-/// interned while a parallel worker lowered or inlined one function, in exact
-/// first-encounter order.
 #[derive(Default)]
 pub(super) struct ImportDelta {
     pub(super) deps: Vec<SourceRoot>,
@@ -92,8 +81,6 @@ impl ImportDelta {
     }
 }
 
-/// Per-function lookup table mapping a parallel worker's item-local import IDs
-/// (`>= base.*`) into the main [`ModuleInterner`]'s ID space.
 pub(super) struct DeltaRemap {
     base: InternerCheckpoint,
     deps: Vec<DepSlot>,
@@ -147,16 +134,12 @@ impl DeltaRemap {
     }
 }
 
-/// `id` itself below `base`, else the main interner's id `table` records for it.
 fn shifted<K>(base: usize, table: &[Id<K>], id: Id<K>) -> Id<K> {
     id.as_usize()
         .checked_sub(base)
         .map_or(id, |offset| table[offset])
 }
 
-/// Intern each of a worker's `items` (the ones it assigned ids `expected(0..)`
-/// to) into the main interner, in order; also whether every id came out as
-/// the worker's.
 fn replay<T, I: PartialEq>(
     items: Vec<T>,
     expected: impl Fn(usize) -> I,
@@ -176,19 +159,11 @@ fn replay<T, I: PartialEq>(
     (mapped, same)
 }
 
-/// Deterministic, local-first symbol interner for lowering one package into a
-/// [`BcuModule`].
-///
-/// Construction (`ModuleInterner::new`) pre-assigns every local `TypeDefId`,
-/// `GlobalId`, `FuncId`, and `BcuFileId` before any import is interned,
-/// upholding `SymbolTable`'s local-first layout invariant by construction.
 pub struct ModuleInterner<'db> {
     pub(super) db: &'db dyn crate::Db,
     pub(super) root: SourceRoot,
     pub(super) deps: DependencyTable,
 
-    // Source files (package files first, plus any foreign files reached by O2
-    // cross-package inlining spans).
     pub(super) files: Vec<String>,
     pub(super) file_line_starts: Vec<Vec<u32>>,
     pub(super) foreign_file_owners: Vec<(BcuFileId, DepSlot)>,
@@ -197,14 +172,12 @@ pub struct ModuleInterner<'db> {
     file_by_root_path: FxHashMap<(SourceRoot, String), BcuFileId>,
     known_files: FxHashMap<FileId, SourceFile>,
 
-    // TypeDefs: locals occupy `0..local_type_specs.len()`, imports follow.
     pub(super) local_type_specs: Vec<LocalTypeSpec<'db>>,
     type_def_decls: Vec<DeclName>,
     local_type_by_head: FxHashMap<DeclName, TypeDefId>,
     type_import_by_head: FxHashMap<DeclName, TypeDefId>,
     pub(super) type_imports: Vec<TypeDefRef>,
 
-    // Globals: locals occupy `0..local_lets.len()`, imports follow.
     pub(super) local_lets: Vec<(LetLoc<'db>, DeclName)>,
     global_decls: Vec<DeclName>,
     global_refs: Vec<HirGlobalRef<'db>>,
@@ -213,7 +186,6 @@ pub struct ModuleInterner<'db> {
     global_import_by_head: FxHashMap<DeclName, GlobalId>,
     pub(super) global_imports: Vec<baml_bcu::GlobalRef>,
 
-    // Funcs: locals occupy `0..local_func_specs.len()`, imports follow.
     pub(super) local_func_specs: Vec<LocalFuncSpec<'db>>,
     func_targets: Vec<ResolvedFunc<'db>>,
     local_func_by_loc: FxHashMap<FunctionLoc<'db>, FuncId>,
@@ -226,14 +198,10 @@ pub struct ModuleInterner<'db> {
 }
 
 impl<'db> ModuleInterner<'db> {
-    /// Pre-register all local files, nominal type definitions, globals, and
-    /// callables of `root` in deterministic order.
     pub fn new(db: &'db dyn crate::Db, root: SourceRoot) -> Self {
         let root_files: Vec<SourceFile> = root.files(db).clone();
         let lowering = RuntimeLowering::of(db, root);
 
-        // 1. Files: own package's files first; also index visible packages'
-        //    files so O2 cross-package inlining spans can be interned cleanly.
         let mut files = Vec::with_capacity(root_files.len());
         let mut file_line_starts = Vec::with_capacity(root_files.len());
         let mut file_sources = Vec::with_capacity(root_files.len());
@@ -257,8 +225,6 @@ impl<'db> ModuleInterner<'db> {
             }
         }
 
-        // 2. Local nominal type definitions (classes, enums, interfaces,
-        //    recursive aliases), matching `baml_compiler2_emit`'s bucket order.
         let mut local_type_specs = Vec::new();
         let mut type_def_decls = Vec::new();
         let mut local_type_by_head = FxHashMap::default();
@@ -329,7 +295,6 @@ impl<'db> ModuleInterner<'db> {
             }
         }
 
-        // 3. Local globals (`let` / `const`), in file order.
         let mut local_lets = Vec::new();
         let mut global_decls = Vec::new();
         let mut global_refs = Vec::new();
@@ -347,8 +312,6 @@ impl<'db> ModuleInterner<'db> {
             }
         }
 
-        // 4. Local functions: slot-owning functions, then global initializers
-        //    in dependency order, then `$init` if the package has globals.
         let mut local_func_specs = Vec::new();
         let mut func_targets = Vec::new();
         let mut local_func_by_loc = FxHashMap::default();
@@ -416,10 +379,6 @@ impl<'db> ModuleInterner<'db> {
         }
     }
 
-    /// Reconstruct a [`ModuleInterner`] seeded with every local and imported
-    /// symbol of an existing [`BcuModule`], preserving all existing IDs 1-to-1
-    /// so post-pass transformations (such as O2 inlining or standalone
-    /// `resolve_dispatches`) can append new imports without shifting existing IDs.
     pub fn from_module(
         db: &'db dyn crate::Db,
         root: SourceRoot,
@@ -428,7 +387,6 @@ impl<'db> ModuleInterner<'db> {
         let resolver = BcuResolver::new(db, root, module)?;
         let mut interner = Self::new(db, root);
 
-        // Replay dependency slots in exact order.
         for (idx, &dep_root) in resolver.slot_roots.iter().enumerate().skip(1) {
             let assigned = interner.deps.slot(db, dep_root);
             debug_assert_eq!(
@@ -438,7 +396,6 @@ impl<'db> ModuleInterner<'db> {
             );
         }
 
-        // Replay extra files beyond own package's files.
         interner
             .foreign_file_owners
             .clone_from(&module.foreign_file_owners);
@@ -461,7 +418,6 @@ impl<'db> ModuleInterner<'db> {
             }
         }
 
-        // Replay type_def imports.
         debug_assert_eq!(
             interner.local_type_specs.len(),
             module.type_defs.local_len()
@@ -475,7 +431,6 @@ impl<'db> ModuleInterner<'db> {
             interner.type_import_by_head.insert(decl, id);
         }
 
-        // Replay global imports.
         debug_assert_eq!(interner.local_lets.len(), module.globals.local_len());
         for (id, import_ref) in module.globals.iter_imports() {
             let decl = resolver
@@ -490,7 +445,6 @@ impl<'db> ModuleInterner<'db> {
             interner.global_import_by_head.insert(decl, id);
         }
 
-        // Replay func imports.
         debug_assert_eq!(interner.local_func_specs.len(), module.funcs.local_len());
         for (id, import_key) in module.funcs.iter_imports() {
             let resolved = resolver
@@ -507,8 +461,6 @@ impl<'db> ModuleInterner<'db> {
         Ok(interner)
     }
 
-    /// Record the current table lengths so a parallel worker can drain and
-    /// rewind everything interned while processing one function.
     pub(super) fn checkpoint(&self) -> InternerCheckpoint {
         InternerCheckpoint {
             deps: self.deps.len(),
@@ -519,9 +471,6 @@ impl<'db> ModuleInterner<'db> {
         }
     }
 
-    /// Drain every dependency, foreign file, and import added since `cp` into a
-    /// `'static + Send` [`ImportDelta`], rewinding this interner back to `cp`
-    /// in $O(|\Delta|)$ time.
     pub(super) fn drain_delta(&mut self, cp: InternerCheckpoint) -> ImportDelta {
         let deps = self.deps.drain_roots_from(cp.deps);
 
@@ -594,14 +543,6 @@ impl<'db> ModuleInterner<'db> {
         }
     }
 
-    /// Replay a worker's per-function [`ImportDelta`] into `self` in exact
-    /// first-encounter order, returning the O(1) [`DeltaRemap`] table for
-    /// rewriting that function's worker-local import IDs (`>= base.*`).
-    ///
-    /// Dependency slots are replayed first (in slot order) before any import
-    /// space, matching `baml_compiler2_emit`'s parallel merge proof: every
-    /// package encountered by the function is interned in the exact order the
-    /// serial pass interns it, regardless of which import space referenced it.
     pub(super) fn merge_delta(
         &mut self,
         base: InternerCheckpoint,
@@ -706,12 +647,10 @@ impl<'db> ModuleInterner<'db> {
         id
     }
 
-    /// Look up the local [`FuncId`] of a declared function in this package.
     pub fn local_func_id(&self, loc: FunctionLoc<'db>) -> Option<FuncId> {
         self.local_func_by_loc.get(&loc).copied()
     }
 
-    /// Intern a [`SourceFile`] into [`BcuFileId`].
     pub(crate) fn intern_file(&mut self, file: SourceFile) -> BcuFileId {
         let fid = file.file_id(self.db);
         if let Some(&id) = self.file_by_id.get(&fid) {
@@ -741,8 +680,6 @@ impl<'db> ModuleInterner<'db> {
         id
     }
 
-    /// Intern a `baml_base::Span` into a [`BcuSpan`], returning `None` for
-    /// sentinel/fake spans.
     pub(crate) fn intern_span(&mut self, span: Span) -> Option<BcuSpan> {
         if span.file_id == FileId::sentinel() {
             return None;
@@ -768,8 +705,6 @@ impl<'db> ModuleInterner<'db> {
         ))
     }
 
-    /// Intern any nominal type declaration head (`Class`, `Enum`, `Interface`,
-    /// or recursive `TypeAlias`) into [`TypeDefId`].
     pub(crate) fn intern_type_def(&mut self, head: &DeclName) -> TypeDefId {
         if head.root() == self.root {
             return *self.local_type_by_head.get(head).unwrap_or_else(|| {
@@ -793,25 +728,21 @@ impl<'db> ModuleInterner<'db> {
         id
     }
 
-    /// Intern a [`ClassRef`] into [`TypeDefId`].
     pub(crate) fn intern_class(&mut self, class: ClassRef<'db>) -> TypeDefId {
         let head = layout::class_head(self.db, class);
         self.intern_type_def(&head)
     }
 
-    /// Intern an [`EnumRef`] into [`TypeDefId`].
     pub(crate) fn intern_enum(&mut self, enum_ref: EnumRef<'db>) -> TypeDefId {
         let head = layout::enum_head(self.db, enum_ref);
         self.intern_type_def(&head)
     }
 
-    /// Intern an [`InterfaceRef`] into [`TypeDefId`].
     pub(crate) fn intern_interface(&mut self, interface: InterfaceRef<'db>) -> TypeDefId {
         let head = layout::interface_head(self.db, interface);
         self.intern_type_def(&head)
     }
 
-    /// Intern a top-level global (`HirGlobalRef`) into [`GlobalId`].
     pub(crate) fn intern_global(&mut self, global: HirGlobalRef<'db>) -> GlobalId {
         match global {
             DeclRef::Source(binding) => {
@@ -856,7 +787,6 @@ impl<'db> ModuleInterner<'db> {
         id
     }
 
-    /// Intern a callable ([`FunctionRef`]) into [`FuncId`].
     pub(crate) fn intern_func(&mut self, func: FunctionRef<'db>) -> FuncId {
         if let DeclRef::Source(func_loc) = func
             && let Some(&id) = self.local_func_by_loc.get(&func_loc)
@@ -884,7 +814,6 @@ impl<'db> ModuleInterner<'db> {
         id
     }
 
-    /// Intern a global initializer (`LetLoc`) into [`FuncId`].
     pub(crate) fn intern_global_init(&mut self, binding: LetLoc<'db>) -> FuncId {
         if let Some(&id) = self.local_init_by_let.get(&binding) {
             return id;
@@ -896,7 +825,6 @@ impl<'db> ModuleInterner<'db> {
         )
     }
 
-    /// Intern any [`ResolvedFunc`] into [`FuncId`].
     pub(crate) fn intern_resolved_func(&mut self, target: ResolvedFunc<'db>) -> FuncId {
         match target {
             ResolvedFunc::Function(func_ref) => self.intern_func(func_ref),
@@ -1044,8 +972,6 @@ impl<'db> ModuleInterner<'db> {
         }
     }
 
-    // ── Type conversion helpers ─────────────────────────────────────────────
-
     pub(crate) fn intern_runtime_ty(
         &mut self,
         ty: &baml_type::RuntimeTy<DeclName>,
@@ -1080,8 +1006,6 @@ impl<'db> ModuleInterner<'db> {
     ) -> bcu_mir::RuntimeInterface {
         iface.map_heads(&mut |decl: &DeclName| self.intern_type_def(decl))
     }
-
-    // ── Local declaration builders ──────────────────────────────────────────
 
     pub(super) fn build_local_class_decl(
         &mut self,
@@ -1430,7 +1354,6 @@ impl<'db> BcuLookup<'db> for ModuleInterner<'db> {
     }
 }
 
-/// Build the byte-offset table of line starts (`[0, pos_after_nl_1, ...]`).
 #[allow(clippy::cast_possible_truncation)]
 fn build_line_starts(text: &str) -> Vec<u32> {
     let mut starts = vec![0u32];

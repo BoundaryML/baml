@@ -1,9 +1,3 @@
-//! Unified tests for IO operations.
-//!
-//! These tests only assert bytecode shape, so they compile without invoking the
-//! VM. Running `baml.io.input` against real stdin would block on a TTY (and only
-//! returns EOF in CI by accident).
-
 use baml_tests::engine::{OptLevel, compile_source_with_opt, display_user_functions};
 
 fn bytecode_of(source: &str) -> String {

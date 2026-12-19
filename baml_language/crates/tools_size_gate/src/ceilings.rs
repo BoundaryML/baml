@@ -1,11 +1,3 @@
-//! Rewrite the absolute size ceilings in `.cargo/size-gate.toml` in place,
-//! preserving the file's structure via `toml_edit`.
-//!
-//! This is the write-side counterpart to the per-platform `max_file_bytes`
-//! / `max_gzip_bytes` ceilings that `compare.rs` reads. The daily baseline
-//! refresh (`bake`) calls this so that the absolute ceiling tracks the
-//! freshly recorded baseline rather than drifting away from it.
-
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Context, Result};
@@ -17,16 +9,6 @@ use crate::{
     measure::ArtifactMeasurement,
 };
 
-/// Update every per-platform ceiling in `.cargo/size-gate.toml` to sit
-/// `margin_pct` above the supplied measurements.
-///
-/// For each (platform, artifact) pair we write the ceiling for the
-/// artifact's *gated* metric only: `max_file_bytes` for file-gated
-/// artifacts (binaries) and `max_gzip_bytes` for gzip-gated ones (WASM).
-/// Existing tables are preserved; only the value on
-/// the ceiling key is replaced.
-///
-/// Returns `true` if the config file was changed on disk.
 pub(crate) fn sync_ceilings(
     workspace_root: &Path,
     config: &Config,
@@ -43,8 +25,6 @@ pub(crate) fn sync_ceilings(
     let mut updates = 0u32;
     for (platform, artifacts) in measurements {
         for (name, measurement) in artifacts {
-            // Only touch artifacts the config actually knows about; the
-            // gate metric decides which ceiling key we write.
             let Some(artifact_config) = config.artifacts.get(name) else {
                 eprintln!("  skipping ceiling for unknown artifact `{name}`");
                 continue;
@@ -63,10 +43,6 @@ pub(crate) fn sync_ceilings(
         }
     }
 
-    // Only write when the rendered config actually differs. Rewriting the
-    // identical bytes would be harmless for git, but skipping keeps the log
-    // honest ("nothing changed" → no baseline-refresh PR) and avoids a
-    // needless mtime bump.
     let rendered = doc.to_string();
     if rendered == content {
         eprintln!("ceilings unchanged in {}", config_path.display());
@@ -78,7 +54,6 @@ pub(crate) fn sync_ceilings(
     Ok(true)
 }
 
-/// `bytes` grown by `margin_pct`, rounded up to the next whole byte.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -89,9 +64,6 @@ fn ceiling_for(bytes: u64, margin_pct: f64) -> u64 {
     scaled.ceil() as u64
 }
 
-/// Set `artifacts.<name>.platform.<platform>.<key> = value`, creating any
-/// intermediate tables that don't already exist. Existing tables (and the
-/// comments attached to them) are left untouched.
 fn set_ceiling(doc: &mut DocumentMut, name: &str, platform: &str, key: &str, value: u64) {
     let platform_table = doc
         .as_table_mut()
@@ -115,9 +87,6 @@ fn set_ceiling(doc: &mut DocumentMut, name: &str, platform: &str, key: &str, val
     }
 }
 
-/// A fresh empty table marked implicit so we never emit a redundant
-/// `[artifacts]` / `[artifacts.x.platform]` header for a table that only
-/// exists to hold a deeper one.
 fn implicit_table() -> Item {
     let mut t = Table::new();
     t.set_implicit(true);
@@ -138,7 +107,6 @@ mod tests {
     #[test]
     fn ceiling_rounds_up() {
         assert_eq!(ceiling_for(1_000_000, 3.0), 1_030_000);
-        // Round up rather than truncate.
         assert_eq!(ceiling_for(1_000_001, 3.0), 1_030_002);
         assert_eq!(ceiling_for(0, 3.0), 0);
     }

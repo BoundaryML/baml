@@ -1,6 +1,3 @@
-//! Integration tests for test collection: `testing.registry()` called the
-//! way a host calls it, and the registry's entry points run through it.
-
 mod common;
 
 use std::sync::Arc;
@@ -11,7 +8,6 @@ use bex_engine::{
 use common::compile_for_engine;
 use sys_native::SysOpsExt;
 
-/// Build an engine from BAML source.
 fn make_engine(source: &str) -> Arc<BexEngine> {
     let snapshot = compile_for_engine(source);
     Arc::new(
@@ -24,7 +20,6 @@ fn make_engine(source: &str) -> Arc<BexEngine> {
     )
 }
 
-/// The root package's live `testing.TestRegistry`, as a host asks for it.
 async fn collect_tests(engine: &Arc<BexEngine>) -> Result<BexExternalValue, EngineError> {
     engine
         .call_function_bound_args(
@@ -36,7 +31,6 @@ async fn collect_tests(engine: &Arc<BexEngine>) -> Result<BexExternalValue, Engi
         .await
 }
 
-/// A project with no test blocks still answers with a registry: an empty one.
 #[tokio::test]
 async fn collect_tests_no_tests_returns_an_empty_registry() {
     let source = "";
@@ -71,7 +65,6 @@ async fn collect_tests_no_tests_returns_an_empty_registry() {
     );
 }
 
-/// A project with nested testsets should produce a non-null registry Handle.
 #[tokio::test]
 async fn collect_tests_nested_testset_returns_handle() {
     let source = r#"
@@ -93,7 +86,6 @@ async fn collect_tests_nested_testset_returns_handle() {
     );
 }
 
-/// Helper: serialize a registry via the registry's `serialize` method.
 async fn serialize_registry(
     engine: &Arc<BexEngine>,
     registry: BexExternalValue,
@@ -108,7 +100,6 @@ async fn serialize_registry(
         .await
 }
 
-/// Helper: expand a testset by name via the registry's `expand_set` method.
 async fn expand_testset(
     engine: &Arc<BexEngine>,
     registry: BexExternalValue,
@@ -124,7 +115,6 @@ async fn expand_testset(
         .await
 }
 
-/// Helper: run every registered child through the stdlib's parallel test path.
 async fn run_all_tests(
     engine: &Arc<BexEngine>,
     registry: BexExternalValue,
@@ -169,8 +159,6 @@ fn int_field(value: &BexExternalValue, name: &str) -> i64 {
     }
 }
 
-/// Serializing a registry with unexpanded testsets should work (the match on
-/// nullable `expansions.get(name)` should hit the `null` arm without error).
 #[tokio::test]
 async fn serialize_registry_with_unexpanded_testsets() {
     let source = r#"
@@ -185,8 +173,6 @@ async fn serialize_registry_with_unexpanded_testsets() {
         .await
         .expect("collect_tests should succeed");
 
-    // Serialize without expanding the testset first — this exercises the `null`
-    // arm of the `match (expanded)` in `TestRegistry.serialize`.
     let serialized = serialize_registry(&engine, registry)
         .await
         .expect("serialize should succeed even with unexpanded testsets");
@@ -196,13 +182,8 @@ async fn serialize_registry_with_unexpanded_testsets() {
     );
 }
 
-/// Reproduces the user's EXACT file — "vibes" is nested INSIDE "test".
-/// Includes union-return-type function (`Foo() -> string | image`) to check
-/// if Discriminant instructions cause "expected variant, got any" errors.
 #[tokio::test]
 async fn collect_tests_user_exact_file_full_lifecycle() {
-    // NOTE: "vibes" is INSIDE "test" — the closing brace of "test" comes
-    // AFTER "vibes". This is the exact structure from the user's file.
     let source = r##"
         const GPT4o = openai.ResponsesClient.new(model = "gpt-4o");
 
@@ -275,36 +256,26 @@ async fn collect_tests_user_exact_file_full_lifecycle() {
 
     let engine = make_engine(source);
 
-    // Step 1: Collect tests
     let registry = collect_tests(&engine)
         .await
         .expect("collect_tests should succeed");
 
-    // Step 2: Serialize before expansion
     serialize_registry(&engine, registry.clone())
         .await
         .expect("serialize before expansion should succeed");
 
-    // Step 3: Expand "root::test" testset (runs collector lambda with for loops + nested testsets)
     expand_testset(&engine, registry.clone(), "root::test")
         .await
         .expect("expand 'test' should succeed");
 
-    // Step 4: Serialize after expanding "test"
     serialize_registry(&engine, registry.clone())
         .await
         .expect("serialize after expanding 'test' should succeed");
 
-    // Step 5: Expand "root::test::vibes" (second-level nested testset)
     expand_testset(&engine, registry.clone(), "root::test::vibes")
         .await
         .expect("expand 'root::test::vibes' should succeed");
 
-    // Step 6: Expand third-level testsets.
-    // "root::test::vibes::happy" collector lambda calls GenerateTests(5, "happy") which
-    // is an LLM function. Without OPENAI_API_KEY, the expansion fails with a
-    // runtime error — but crucially NOT "expected variant, got any" (which was
-    // the bug). The expected error is about the missing env var.
     for name in &[
         "root::test::happy",
         "root::test::sad",
@@ -314,8 +285,6 @@ async fn collect_tests_user_exact_file_full_lifecycle() {
         let result = expand_testset(&engine, registry.clone(), name).await;
         if let Err(e) = &result {
             let err_str = format!("{e}");
-            // The "expected variant, got any" error was the bug we fixed.
-            // Any other error (like missing env var) is acceptable.
             assert!(
                 !err_str.contains("expected variant, got any"),
                 "BUG: enum variant not resolved for testset '{name}': {e}"
@@ -323,15 +292,11 @@ async fn collect_tests_user_exact_file_full_lifecycle() {
         }
     }
 
-    // Step 7: Final serialize
     serialize_registry(&engine, registry)
         .await
         .expect("final serialize should succeed");
 }
 
-/// Class spreads inside concurrently spawned test bodies must retain a valid
-/// frame-local region. `TestRegistry.run_all` spawns every child, and each
-/// child races its body against a timeout future.
 #[tokio::test]
 async fn collect_tests_run_all_parallel_class_spreads_keep_local_slots_in_bounds() {
     let source = r#"
@@ -391,10 +356,6 @@ async fn collect_tests_run_all_parallel_class_spreads_keep_local_slots_in_bounds
     assert_eq!(int_field(&report, "total"), 3);
 }
 
-// ── `run_filtered` scheduling: `baml test --since` / `--fail-fast` ──────────
-
-/// Run every test through the CLI's entry point with a change-aware schedule:
-/// each `(leaf id, priority)`, a `--fail-fast` mode, and a slot budget.
 async fn run_scheduled(
     engine: &Arc<BexEngine>,
     registry: BexExternalValue,
@@ -477,9 +438,6 @@ const ALL_FAIL: &str = r#"
     }
 "#;
 
-/// With one slot and `immediate`, only the first test to start runs, so the
-/// one failure names the highest-priority test, even nested two testsets deep
-/// under lower-priority top-level tests.
 #[tokio::test]
 async fn run_filtered_starts_the_highest_priority_test_first() {
     for (top, priorities) in [
@@ -516,7 +474,6 @@ async fn run_filtered_starts_the_highest_priority_test_first() {
     }
 }
 
-/// `tiered` keeps starting tests at or above half the failing test's priority.
 #[tokio::test]
 async fn run_filtered_tiered_cuts_below_the_ratio() {
     let report = scheduled(
@@ -531,7 +488,6 @@ async fn run_filtered_tiered_cuts_below_the_ratio() {
         1,
     )
     .await;
-    // `deep` fails at 1.0: `mid` (0.5) still runs; `high` (0.3) and `low` do not.
     let mut failed = names_field(&report, "failed_names");
     failed.sort();
     assert_eq!(
@@ -544,7 +500,6 @@ async fn run_filtered_tiered_cuts_below_the_ratio() {
     assert_eq!(skipped, ["root::low", "root::outer::high"], "{report:?}");
 }
 
-/// Without `--fail-fast` a schedule only reorders: everything runs.
 #[tokio::test]
 async fn run_filtered_without_fail_fast_runs_everything() {
     let report = scheduled(ALL_FAIL, &[("root::outer::inner::deep", 1.0)], "off", 1).await;
@@ -555,12 +510,6 @@ async fn run_filtered_without_fail_fast_runs_everything() {
     );
 }
 
-/// A failure a `PassRate` runner tolerates stops nothing; its testset's own
-/// failing verdict does.
-///
-/// `PassRate` runs its tests outside the shared slot budget, so the first
-/// `after` test starts alongside them; the slow `after` tests make the rest
-/// start well after the testset's verdict.
 #[tokio::test]
 async fn run_filtered_judges_a_runner_testset_by_its_verdict() {
     let source = |threshold: &str| {
@@ -600,8 +549,6 @@ async fn run_filtered_judges_a_runner_testset_by_its_verdict() {
     );
 }
 
-/// A `Sequential` testset keeps registration order whatever the priorities;
-/// the cutoff only drops its tail.
 #[tokio::test]
 async fn run_filtered_keeps_sequential_order() {
     let source = r#"
@@ -622,8 +569,6 @@ async fn run_filtered_keeps_sequential_order() {
         1,
     )
     .await;
-    // Not `third` first, despite its priority; and `second` failing inside a
-    // runner does not stop the testset, whose verdict comes after `third`.
     assert_eq!(
         names_field(&report, "passed_names"),
         ["root::seq::first", "root::seq::third"],
@@ -635,8 +580,6 @@ async fn run_filtered_keeps_sequential_order() {
     );
 }
 
-/// A Sequential runner transfers its reservation to an expanding child
-/// testset so another branch cannot take the slot while it expands.
 #[tokio::test]
 async fn run_filtered_keeps_a_reservation_for_a_nested_sequential_child() {
     let source = r#"
@@ -692,8 +635,6 @@ async fn run_filtered_keeps_the_next_sequential_leaf_ahead_of_lower_priority_wai
     assert_eq!(int_field(&report, "passed"), 3, "{report:?}");
 }
 
-/// Throwing and failing bodies all hand their slot back: with one slot, a
-/// suite of them still finishes.
 #[tokio::test]
 async fn run_filtered_loses_no_slot_to_a_throwing_test() {
     let source = r#"
@@ -711,8 +652,6 @@ async fn run_filtered_loses_no_slot_to_a_throwing_test() {
     assert_eq!(int_field(&report, "passed"), 2, "{report:?}");
 }
 
-/// A testset that shares its name with a test is scheduled by its leaves'
-/// priorities, not the test's.
 #[tokio::test]
 async fn run_filtered_ranks_a_testset_by_its_leaves() {
     let source = r#"
@@ -739,7 +678,6 @@ async fn run_filtered_ranks_a_testset_by_its_leaves() {
     );
 }
 
-/// A testset whose collector throws fails fast like a failing test.
 #[tokio::test]
 async fn run_filtered_fails_fast_on_a_testset_that_cannot_expand() {
     let source = r#"
@@ -763,7 +701,6 @@ async fn run_filtered_fails_fast_on_a_testset_that_cannot_expand() {
     );
 }
 
-/// A runner that calls each child itself, then reports `verdict`.
 fn manual_runner(verdict: &str, wait_for_cutoff: bool) -> String {
     format!(
         r#"
@@ -837,8 +774,6 @@ async fn scheduled_manual_cutoff(source: &str, child: &str) -> BexExternalValue 
     report
 }
 
-/// A custom runner that calls a child after `--fail-fast` cut the run off
-/// gets a skip: the child does not start, and is reported skipped.
 #[tokio::test]
 async fn run_filtered_skips_a_custom_runner_child_after_the_cutoff() {
     let source = format!(
@@ -853,8 +788,6 @@ async fn run_filtered_skips_a_custom_runner_child_after_the_cutoff() {
         "#,
         manual_runner("pass", true)
     );
-    // `first` starts first and fails while `manual`'s runner waits; the child
-    // the runner then calls must not start.
     let report = scheduled_manual_cutoff(&source, "root::manual::a").await;
     assert_eq!(
         names_field(&report, "failed_names"),
@@ -873,8 +806,6 @@ async fn run_filtered_skips_a_custom_runner_child_after_the_cutoff() {
     );
 }
 
-/// A runner's failing verdict with no failed child still lets the report
-/// name the tests the cutoff skipped.
 #[tokio::test]
 async fn run_filtered_names_skips_after_a_verdict_only_failure() {
     let source = format!(
@@ -901,8 +832,6 @@ async fn run_filtered_names_skips_after_a_verdict_only_failure() {
     );
 }
 
-/// Leaves of `Sequential` testsets hold the run's slots: with one slot, two
-/// such testsets do not run leaves at the same time.
 #[tokio::test]
 async fn run_filtered_sequential_testsets_share_the_slot_budget() {
     let source = r#"
@@ -936,8 +865,6 @@ async fn run_filtered_sequential_testsets_share_the_slot_budget() {
     assert_eq!(int_field(&report, "passed"), 4, "{report:?}");
 }
 
-/// A testset a custom runner starts after the cutoff does not expand or run
-/// its own runner.
 #[tokio::test]
 async fn run_filtered_skips_a_custom_runner_testset_after_the_cutoff() {
     let source = format!(
@@ -972,8 +899,6 @@ async fn run_filtered_skips_a_custom_runner_testset_after_the_cutoff() {
     );
 }
 
-/// A literal test inside a testset with a computed name takes the priority
-/// the change analysis files under `*`.
 #[tokio::test]
 async fn run_filtered_ranks_a_test_under_a_computed_testset_name() {
     let source = r#"

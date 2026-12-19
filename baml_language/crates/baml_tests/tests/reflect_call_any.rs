@@ -1,7 +1,3 @@
-//! Runtime semantics of BEP-062's AnyFunction slice: `reflect.AnyFunction`
-//! coercion carried to runtime, `reflect.signature`, and `reflect.call_any`
-//! (argument checking, callee defaults, error propagation).
-
 use baml_tests::{
     baml_test,
     engine::{IndexMap, OptLevel, compile_source_with_opt, run_compiled},
@@ -56,9 +52,6 @@ async fn call_any_rejects_a_return_outside_inferred_r() {
         OptLevel::One,
     );
 
-    // Preserve `lie`'s declared `string` signature while deliberately making
-    // its bytecode return an `int`. This models a faulty dynamic/host callee
-    // without allowing another boundary to reject the value first.
     let lie_idx =
         baml_tests::engine::function_index(&program, "user.lie").expect("user.lie should exist");
     let Object::Function(lie) = program

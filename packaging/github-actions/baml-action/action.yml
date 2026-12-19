@@ -54,14 +54,10 @@ outputs:
 runs:
   using: composite
   steps:
-    # One job can run this action more than once; don't let an earlier run's
-    # report leak into this run's summary.
     - name: Reset work directory
       shell: bash
       run: rm -rf "$RUNNER_TEMP/baml-action"
 
-    # Tested against the setup-baml next to it. The mirror sync rewrites this
-    # line to the setup-baml commit it published from the same source commit.
     - name: Set up BAML
       id: setup
       uses: ./packaging/github-actions/setup-baml

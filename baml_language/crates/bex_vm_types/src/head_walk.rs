@@ -1,29 +1,7 @@
-//! Every [`TypeHead`] an [`Object`] reaches.
-//!
-//! A head is a pointer into the heap, so the collector must trace and repoint it
-//! exactly like any other reference. The walk *within* a type is generated
-//! (`visit_heads`/`visit_heads_mut`), so a new head-bearing position in the type
-//! family is covered automatically. The list of type-carrying **object fields**
-//! below is not: adding one means adding it here, and the loader's closing
-//! assertion is what catches a miss.
-//!
-//! Three callers share this: the loader binds each head to the declaration it
-//! names, the collector traces heads as live edges, and it repoints them when a
-//! declaration moves. All three need *every* head, so the shared and mutable
-//! forms are expanded from one macro rather than written twice — a body that
-//! could drift is a body that will.
-//!
-//! `Object::Future` walks through [`crate::types::Future::visit_heads`]: its
-//! output types live behind accessors, but their heads are ordinary heap
-//! edges — the future's *root* walk only repoints the future object itself,
-//! so liveness and repointing of the output-type declarations happen here.
-
 use crate::{Function, Object, TypeHead};
 
 macro_rules! walk_function_heads {
     ($name:ident, $visit:ident $(, $mut:tt)?) => {
-        /// Call `f` on every head a function reaches: its signature, its
-        /// bounds, and the type templates in its constant pool.
         pub fn $name(func: &$($mut)? Function, f: &mut impl FnMut(&$($mut)? TypeHead)) {
             func.return_type.$visit(f);
             func.throws_type.$visit(f);
@@ -64,7 +42,6 @@ walk_function_heads!(visit_function_heads_mut, visit_heads_mut, mut);
 
 macro_rules! walk_object_heads {
     ($name:ident, $visit:ident, $func_walk:ident $(, $mut:tt)?) => {
-        /// Call `f` on every head `object` reaches.
         pub fn $name(object: &$($mut)? Object, f: &mut impl FnMut(&$($mut)? TypeHead)) {
             match object {
                 Object::Class(class) => match &$($mut)? class.body {
@@ -77,7 +54,6 @@ macro_rules! walk_object_heads {
                             }
                         }
                     }
-                    // A kind names no type.
                     crate::ClassBody::RustType(_) => {}
                 },
                 Object::Interface(iface) => {
@@ -134,9 +110,6 @@ macro_rules! walk_object_heads {
                 Object::Function(func) => $func_walk(func, f),
                 Object::TypeAlias(alias) => alias.definition.$visit(f),
                 Object::Type(value) => value.ty.$visit(f),
-                // A payload's element type, where it has one, is the
-                // instance's type argument; an interface witness also holds
-                // the type it is witnessed at.
                 Object::RustInstance(instance) => {
                     for arg in &$($mut)? *instance.class_type_args {
                         arg.$visit(f);
@@ -218,8 +191,6 @@ macro_rules! walk_object_heads {
                         ty.$visit(f);
                     }
                 }
-                // Carry no head. `Package` and `Enum` reference declarations by
-                // pointer, and the rest are plain values.
                 Object::Package(_)
                 | Object::Enum(_)
                 | Object::Variant(_)

@@ -1,15 +1,3 @@
-//! CLIF generators for anchor stubs, uniform C-ABI trampolines, class hook
-//! adapters (`FromJson`, `ToJson`, `Eq`, `ToString`, `Cleanup`), and
-//! `baml_program_init`.
-//!
-//! Every C->BAML entry stub pushes a stack-allocated [`AnchorSegment`] onto
-//! `mutator.header.anchor_head` with `stop_fp = get_frame_pointer()`, and
-//! restores `anchor_head = prev` before returning. Every runtime call stub
-//! (`build_anchor_stub`) updates the top `AnchorSegment`'s `(sp, pc, fp)`
-//! around the C runtime call so GC stack walking cleanly traverses every
-//! active BAML segment across re-entrant BAML -> Rust -> BAML callbacks
-//! without ever reading Rust frames.
-
 use bex2_abi::{
     ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_PREV_OFFSET,
     ANCHOR_SEGMENT_SIZE, ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET,
@@ -37,7 +25,6 @@ use crate::{
     },
 };
 
-/// Loads an 8-byte thin pointer from a runtime `.bss` pointer table at slot `idx`.
 fn load_table_ptr(
     builder: &mut FunctionBuilder<'_>,
     table_gv: ir::GlobalValue,
@@ -50,7 +37,6 @@ fn load_table_ptr(
         .load(types::I64, MemFlagsData::trusted(), base, off)
 }
 
-/// Pushes a `(hdr: I64, pay: I64)` runtime `Value` onto `call_args` adapted to `abi`.
 fn push_adapted_value_parts(
     builder: &mut FunctionBuilder<'_>,
     abi: CallValAbi,
@@ -64,7 +50,6 @@ fn push_adapted_value_parts(
     }
 }
 
-/// A missing/omitted argument placeholder adapted to `abi`.
 fn adapted_omitted(
     builder: &mut FunctionBuilder<'_>,
     abi: CallValAbi,
@@ -78,8 +63,6 @@ fn adapted_omitted(
     }
 }
 
-/// Reboxes the return value(s) of a `CallConv::Tail` internal BAML call into
-/// `(ret_hdr: I64, ret_pay: I64)`.
 fn rebox_call_return(
     builder: &mut FunctionBuilder<'_>,
     ret_abi: CallValAbi,
@@ -98,12 +81,6 @@ fn rebox_call_return(
     }
 }
 
-/// Stores `(ret_hdr, ret_pay)` into `*out_ptr` when `out_ptr != null` and
-/// returns from the C-ABI stub.
-///
-/// For unboxed scalar returns (`ret_abi != CallValAbi::Boxed`), checks
-/// `mutator.header.has_exception` first so exceptions still write `Value::NULL`
-/// `(0, 0)` into `*out_ptr` (cold path) rather than a synthetic `0`/`0.0`/`false`.
 fn store_out_and_return(
     builder: &mut FunctionBuilder<'_>,
     mutator: ir::Value,
@@ -156,16 +133,12 @@ fn store_out_and_return(
     builder.ins().return_(&[]);
 }
 
-/// The `(sp, pc, fp)` field offsets of an `AnchorSegment`, in store order.
 const ANCHOR_FRAME_OFFSETS: [usize; 3] = [
     ANCHOR_SEGMENT_SP_OFFSET,
     ANCHOR_SEGMENT_PC_OFFSET,
     ANCHOR_SEGMENT_FP_OFFSET,
 ];
 
-/// The compiled caller's `(sp, pc, fp)` read off the frame pointer `my_fp`:
-/// `[my_fp + 0]` is the saved caller fp, `[my_fp + 8]` the return address, and
-/// `my_fp + 16` the caller's sp at the call site.
 fn caller_frame(builder: &mut FunctionBuilder<'_>, my_fp: ir::Value) -> [ir::Value; 3] {
     let mem = MemFlagsData::trusted();
     let fp = builder.ins().load(types::I64, mem, my_fp, 0);
@@ -174,13 +147,11 @@ fn caller_frame(builder: &mut FunctionBuilder<'_>, my_fp: ir::Value) -> [ir::Val
     [sp, pc, fp]
 }
 
-/// Loads the `(sp, pc, fp)` of the `AnchorSegment` at `seg`.
 fn load_anchor_frame(builder: &mut FunctionBuilder<'_>, seg: ir::Value) -> [ir::Value; 3] {
     let mem = MemFlagsData::trusted();
     ANCHOR_FRAME_OFFSETS.map(|o| builder.ins().load(types::I64, mem, seg, off(o)))
 }
 
-/// Stores `(sp, pc, fp)` into the `AnchorSegment` at `seg`.
 fn store_anchor_frame(builder: &mut FunctionBuilder<'_>, seg: ir::Value, frame: [ir::Value; 3]) {
     let mem = MemFlagsData::trusted();
     for (v, o) in frame.into_iter().zip(ANCHOR_FRAME_OFFSETS) {
@@ -188,7 +159,6 @@ fn store_anchor_frame(builder: &mut FunctionBuilder<'_>, seg: ir::Value, frame: 
     }
 }
 
-/// The state a C->BAML entry stub saves on entry and restores before returning.
 struct EntryFrame {
     mutator: ir::Value,
     saved_pinned: ir::Value,
@@ -197,14 +167,6 @@ struct EntryFrame {
 }
 
 impl EntryFrame {
-    /// Saves the caller's pinned register, pushes a stack-allocated
-    /// `AnchorSegment` onto `mutator.header.anchor_head` bounding GC stack
-    /// walking at this stub's own frame pointer, and pins `mutator`.
-    ///
-    /// When entered directly from compiled BAML via `lower_indirect_call`
-    /// (`prev_head != 0 && prev_head.anchor_fp == 0`), also records the compiled
-    /// caller's `(sp, pc, fp)` into `prev_head` so outer BAML frames stay GC-walked
-    /// across closures (`futures.map((f) -> await f)`).
     fn enter(builder: &mut FunctionBuilder<'_>, mutator: ir::Value) -> Self {
         let saved_pinned = builder.ins().get_pinned_reg(types::I64);
 
@@ -273,16 +235,6 @@ impl EntryFrame {
         }
     }
 
-    /// Reloads the pinned `OSWorker` register after the BAML call (so a task
-    /// that migrated across workers pops the anchor and checks exceptions on
-    /// the current one), restores `anchor_head` there, clears `prev_head`'s
-    /// anchor fields if [`EntryFrame::enter`] populated them, and restores the
-    /// caller's pinned register when the caller was external. Returns the
-    /// current worker.
-    ///
-    /// Invoked from compiled BAML (`lower_indirect_call`) or
-    /// `baml_rt_task_boot_trampoline`, `saved_pinned == mutator`, so the
-    /// post-call pinned register is kept.
     fn exit(self, builder: &mut FunctionBuilder<'_>) -> ir::Value {
         let worker = builder.ins().get_pinned_reg(types::I64);
 
@@ -326,8 +278,6 @@ impl EntryFrame {
     }
 }
 
-/// Creates the function `cl_id` with `sig`, runs `imports` on it, then builds
-/// its body from the entry block's parameters.
 fn define_stub<I>(
     cl_id: CraneliftFuncId,
     sig: ir::Signature,
@@ -352,14 +302,12 @@ fn define_stub<I>(
     func
 }
 
-/// Where a stub reads `TypeKey::Unknown`'s `TypeObject` pointer from.
 #[derive(Clone, Copy)]
 enum UnknownTySource {
     TableSlot(ir::GlobalValue, usize),
     DirectAddr(ir::GlobalValue),
 }
 
-/// Imports `TypeKey::Unknown` into `func` when `needed`.
 fn import_unknown_ty(
     func: &mut ir::Function,
     reach: &ReachableSet,
@@ -384,8 +332,6 @@ fn import_unknown_ty(
     })
 }
 
-/// Imports `spec`'s compiled body and, when it takes type arguments, the
-/// `Unknown` type source.
 fn import_callee(
     func: &mut ir::Function,
     spec: &CompiledFuncSpec,
@@ -401,7 +347,6 @@ fn import_callee(
     )
 }
 
-/// The `(TAG_OBJ_TYPE header, TypeObject pointer)` of `TypeKey::Unknown`.
 fn load_unknown_ty(
     builder: &mut FunctionBuilder<'_>,
     src: UnknownTySource,
@@ -418,7 +363,6 @@ fn load_unknown_ty(
     (hdr, ptr)
 }
 
-/// Loads the `(header, payload)` of the `Value` at `base + byte_off`.
 fn load_value(
     builder: &mut FunctionBuilder<'_>,
     base: ir::Value,
@@ -440,12 +384,6 @@ fn omitted_hdr(builder: &mut FunctionBuilder<'_>) -> ir::Value {
         .iconst(types::I64, i64::from(TruncatedTypeTag::OMITTED.raw()))
 }
 
-/// Builds a tiny Cranelift anchor wrapper for a `baml_rt_*` runtime function.
-///
-/// The wrapper loads the current `AnchorSegment` from `mutator.header.anchor_head`,
-/// saves its prior `(sp, pc, fp)`, captures the caller's compiled frame `(sp, pc, fp)`
-/// off its own frame pointer (`get_frame_pointer()`), writes them into the segment,
-/// calls the real `baml_rt_*` C function, restores the prior `(sp, pc, fp)`, and returns.
 pub(crate) fn build_anchor_stub(
     stub: CraneliftFuncId,
     spec: &RuntimeCallSpec,
@@ -474,7 +412,6 @@ pub(crate) fn build_anchor_stub(
                 .ins()
                 .brif(has_seg, anchored_bb, &[], unanchored_bb, &[]);
 
-            // Fast/normal path: update the active AnchorSegment's (sp, pc, fp).
             builder.switch_to_block(anchored_bb);
             builder.seal_block(anchored_bb);
 
@@ -483,8 +420,6 @@ pub(crate) fn build_anchor_stub(
             let prev = load_anchor_frame(builder, seg);
             store_anchor_frame(builder, seg, caller);
 
-            // Track active Rust-frame depth across anchored C-ABI runtime calls (`NB-93`/`NB-94`)
-            // so `return_to_scheduler` immediately hard-traps if any runtime helper ever parks.
             let rust_depth_off = off(OS_WORKER_RUST_DEPTH_OFFSET);
             let prev_depth = builder.ins().load(types::I32, mem, mutator, rust_depth_off);
             let next_depth = builder.ins().iadd_imm_s(prev_depth, 1);
@@ -501,9 +436,6 @@ pub(crate) fn build_anchor_stub(
             store_anchor_frame(builder, seg, prev);
             builder.ins().return_(&results);
 
-            // Trap when called outside any C->BAML AnchorSegment (`NB-17`):
-            // calling a GC-capable runtime function unanchored would miss all
-            // stack roots in this frame.
             builder.switch_to_block(unanchored_bb);
             builder.seal_block(unanchored_bb);
             builder.ins().trap(ir::TrapCode::unwrap_user(1));
@@ -511,31 +443,15 @@ pub(crate) fn build_anchor_stub(
     )
 }
 
-/// What a uniform `TrampolineFn` entry stub wraps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrampolineKind {
-    /// A compiled function or closure. For closures `args[0]` is the
-    /// `ClosureObject` `Value` (whose payload is passed as `closure_ptr`) and
-    /// missing type arguments come from its captured `TypeObject`s; otherwise
-    /// they default to `Unknown`.
     Function,
-    /// A class hook (`FromJson`, `ToJson`, `Eq`, `Hash`, `ToString`) whose
-    /// callee must take at least `min_arity` parameters. Missing type arguments
-    /// come from the `self_kind` receiver's inline prefix, else `Unknown`.
     ClassHook {
         self_kind: HookSelfKind,
         min_arity: usize,
     },
 }
 
-/// Builds a uniform C-ABI `TrampolineFn` entry stub `cl_id` for `spec`:
-/// `extern "C" fn(mutator: *mut c_void, args: *const Value, arg_count: usize, out: *mut Value, type_args: *const Value, type_arg_count: usize)`.
-///
-/// `args[base..arg_count]` are the value parameters (`base` is 1 for a
-/// [`TrampolineKind::Function`] closure, else 0), with missing trailing
-/// parameters filled as `Value::OMITTED`. `type_args[0..type_arg_count]` are
-/// the resolved frame + method type arguments; the missing ones are filled
-/// per [`TrampolineKind`].
 pub(crate) fn build_trampoline(
     cl_id: CraneliftFuncId,
     spec: &CompiledFuncSpec,
@@ -651,10 +567,6 @@ pub(crate) fn build_trampoline(
     ))
 }
 
-/// Pushes `type_arity` type-argument `(hdr, pay)` pairs of a
-/// [`TrampolineKind::Function`] onto `call_args`: `explicit_ta[i]` when
-/// `i < ntypeargs`, else the closure's captured `TypeObject` `i` when
-/// `clo_ptr` is given, else `Unknown`.
 fn push_function_type_args(
     builder: &mut FunctionBuilder<'_>,
     clo_ptr: Option<ir::Value>,
@@ -706,8 +618,6 @@ fn push_function_type_args(
     }
 }
 
-/// Loads `spec.arity` value arguments from `args_ptr[arg_base_idx..argc]` according to
-/// `spec.param_abis`, padding out-of-bounds defaulted parameters with `Value::OMITTED` / `0`.
 #[allow(clippy::too_many_arguments)]
 fn push_trampoline_value_args(
     builder: &mut FunctionBuilder<'_>,
@@ -769,26 +679,13 @@ fn jump_with(builder: &mut FunctionBuilder<'_>, block: ir::Block, vals: &[ir::Va
     builder.ins().jump(block, &args);
 }
 
-/// How a class-hook adapter obtains the receiver's runtime type arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HookSelfKind {
-    /// Hook does not take `self` as arg 0 (e.g. `FromJson`) or target type has
-    /// no instance type-argument prefix (e.g. an enum).
     None,
-    /// `self` is a BAML `InstanceObject` whose `type_args` (`u16` at
-    /// `INSTANCE_TYPE_ARGS_OFFSET`) precede `slots: [SharedValue]` at
-    /// `INSTANCE_SLOTS_OFFSET` (16 bytes per `Value`).
     BamlInstance,
-    /// `self` is a `RustInstanceObject` whose `type_args` (`u16` at
-    /// `RUST_INSTANCE_TYPE_ARGS_OFFSET`) precede `slots: [ThinPtr<TypeObject>]`
-    /// at `RUST_INSTANCE_SLOTS_OFFSET` (8 bytes per pointer).
     RustInstance,
 }
 
-/// Pushes `type_arity` type-argument `(hdr, pay)` pairs onto `call_args`,
-/// preferring explicit `(type_args_ptr, ntypeargs)` when supplied, then reading
-/// directly from `self_ptr`'s inline prefix slots when the hook takes an
-/// instance receiver (`NB-25`), and falling back to `TypeKey::Unknown`.
 fn push_hook_type_args(
     builder: &mut FunctionBuilder<'_>,
     self_kind: HookSelfKind,
@@ -887,12 +784,6 @@ fn push_hook_type_args(
     }
 }
 
-/// Builds a C-ABI `CleanupFn` adapter:
-/// `extern "C" fn(mutator: *mut c_void, obj: *mut u8)`.
-///
-/// Validates `callee_spec.arity >= 1` and pads any extra defaulted parameters
-/// with `Value::OMITTED`.
-/// How [`build_cleanup_hook_adapter`] computes the receiver instance's `Value` header.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum CleanupHeader {
     Static(u64),
@@ -943,7 +834,6 @@ pub(crate) fn build_cleanup_hook_adapter(
             let frame = EntryFrame::enter(builder, mutator);
 
             let zero = builder.ins().iconst(types::I64, 0);
-            // Exact nominal class `Value` header including `IS_PANIC` (`NB-43`).
             let inst_hdr = match header {
                 CleanupHeader::Static(bits) => builder.ins().iconst(types::I64, bits.cast_signed()),
                 CleanupHeader::ScionSlot { is_panic, .. } => {
@@ -1004,13 +894,6 @@ pub(crate) fn build_cleanup_hook_adapter(
     ))
 }
 
-/// Builds the exported `baml_program_init(mutator: *mut c_void)` function:
-/// 1. Calls `baml_rt_init_static_metadata` to materialize static descriptors
-///    into `.bss` runtime pointer tables, patch `ExportTable` type slots,
-///    populate all well-known builtin class/enum descriptors on `Runtime`, and
-///    pre-allocate the zero-alloc `(StackOverflow, Context)` pair.
-/// 2. Runs every reachable package `$init` in `program.init_order`, returning
-///    early if `mutator.header.has_exception != 0`.
 pub(crate) fn build_program_init(
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
@@ -1089,8 +972,6 @@ pub(crate) fn build_program_init(
         )| {
             let mutator = params[0];
 
-            // 1. Materialize Borsh StaticProgramMetadata -> writable `.bss` tables + ExportTable patches
-            //    + all well-known classes + pre-allocated StackOverflow pair.
             let meta_ptr = builder.ins().symbol_value(types::I64, static_meta_gv);
             let meta_len = builder.ins().iconst(
                 types::I64,
@@ -1126,8 +1007,6 @@ pub(crate) fn build_program_init(
                 let _ = builder.ins().call(reg_ref, &[symtab_ptr, symtab_count]);
             }
 
-            // 1b. If this binary reaches `reflect.Package.compile`, register
-            //     the linked `libbaml_native_compiler.a` hooks.
             if let Some(compiler_init) = compiler_init_ref {
                 let _ = builder.ins().call(compiler_init, &[]);
             }
@@ -1185,9 +1064,6 @@ pub(crate) fn build_program_init(
     )
 }
 
-/// Builds a dynamic scion's `$init` entry point (`ProgramInitFn(mutator: *mut c_void)`),
-/// running only the scion's own reachable `$init` functions (metadata was already grafted
-/// directly into the `PackageArena`).
 pub(crate) fn build_scion_package_init(
     init_fn_id: CraneliftFuncId,
     reach: &ReachableSet,
@@ -1274,9 +1150,6 @@ pub(crate) fn build_scion_package_init(
     )
 }
 
-/// Builds the exported C `main(argc: c_int, argv: *const *const c_char) -> c_int`
-/// entrypoint `c_main_fn` for packed BAML executables, forwarding directly to
-/// `rt_main_fn` (`baml_rt_main`).
 pub(crate) fn build_c_main(
     c_main_fn: CraneliftFuncId,
     rt_main_fn: CraneliftFuncId,

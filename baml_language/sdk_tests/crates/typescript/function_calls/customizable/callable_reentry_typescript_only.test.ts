@@ -1,8 +1,3 @@
-/** TypeScript-only callable reentry.
- * Node sync entries reject host callbacks. Promises use application-owned
- * AbortSignals; these assertions do not promise bridge-driven cancellation.
- * Native-blocking cases require an external process deadline.
- */
 import "./baml_sdk/index.js";
 import { describe, expect, it } from "vitest";
 import * as baml from "./baml_sdk/host_callable_tests/index.js";
@@ -22,7 +17,6 @@ if (isTestRuntime("node")) {
 describe.runIf(isTestRuntime("node"))(
   "callable_reentry_typescript_only",
   () => {
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_entry_rejects_callback_before_sync_reentry_typescript_only", () => {
       const calls: Array<[string, number]> = [];
       const leaf = (value: number) => {
@@ -39,7 +33,6 @@ describe.runIf(isTestRuntime("node"))(
       expect(calls).toEqual([]);
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_entry_rejects_callback_before_async_reentry_typescript_only", () => {
       let ran = false;
       const callback = (value: number) => {
@@ -52,10 +45,9 @@ describe.runIf(isTestRuntime("node"))(
           6,
         ),
       ).toThrow(/host callable.*async/i);
-      expect(ran).toBe(false); // No nested loop pumping on Node.
+      expect(ran).toBe(false);
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("async_reentry_preserves_async_local_storage_typescript_only", async () => {
       const request = new AsyncLocalStorage<string>();
       const seen: Array<[string, number]> = [];
@@ -89,7 +81,6 @@ describe.runIf(isTestRuntime("node"))(
       ]);
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("promise_callback_sync_reentry_rejects_host_callback_typescript_only", async () => {
       const seen: number[] = [];
       const callback = async (value: number) => {
@@ -109,7 +100,6 @@ describe.runIf(isTestRuntime("node"))(
       );
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_callback_sync_reentry_rejects_host_callback_typescript_only", async () => {
       const seen: number[] = [];
       const callback = (value: number) => {
@@ -125,7 +115,6 @@ describe.runIf(isTestRuntime("node"))(
       );
     });
 
-    // SDK_PARITY_LINT(skip): Node event loop, AsyncLocalStorage, or cooperative Promise cancellation
     it("sync_entry_rejects_callback_before_recursive_reentry_typescript_only", () => {
       const seen: number[] = [];
       const callback = (value: number): number => {

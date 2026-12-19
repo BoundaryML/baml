@@ -1,17 +1,3 @@
-//! Colored, hyperlinked terminal output: a stream-bound [`Painter`] that owns
-//! the color decision, plus the BAML syntax highlighting it renders (used by
-//! `baml describe`).
-//!
-//! Reuses the compiler's own semantic-token classifier
-//! (`baml_ide::semantic_tokens`) instead of a separate TextMate/Sublime
-//! grammar. `describe` has already compiled the project by the time it renders,
-//! so classification is effectively free (it reads Salsa-cached queries) and can
-//! never drift from the language the way a hand-maintained grammar would.
-//!
-//! [`Highlighter`] caches the per-file token set so a single description (body +
-//! dependency/reference rows, which can touch several files) computes each file's
-//! tokens at most once.
-
 use std::{cell::RefCell, collections::HashMap, fmt::Write, path::Path, rc::Rc};
 
 use baml_db::{
@@ -56,14 +42,10 @@ fn style_for(token_type: SemanticTokenType, modifiers: ModifierSet) -> Style {
     style.force_styling(true)
 }
 
-/// [`style_for`] with no modifiers, for synthesized text (labels, paths) that
-/// has no real token behind it.
 fn style_for_plain(token_type: SemanticTokenType) -> Style {
     style_for(token_type, ModifierSet::empty())
 }
 
-/// Color for a definition kind, used to highlight listing rows (which have no
-/// source slice to tokenize). Maps each kind onto the same palette as the body.
 fn kind_style(kind: DefinitionKind) -> Style {
     use DefinitionKind as K;
     use SemanticTokenType as T;
@@ -81,15 +63,10 @@ fn kind_style(kind: DefinitionKind) -> Style {
     })
 }
 
-/// Highlight a (possibly dotted) name as it would appear in source: each
-/// qualifier segment in the namespace color, the `.` separators as punctuation,
-/// and the final segment in `leaf_kind`'s color.
 fn highlight_fqn(name: &str, leaf_kind: DefinitionKind) -> String {
     highlight_fqn_opt(name, Some(leaf_kind))
 }
 
-/// Like [`highlight_fqn`] but the leaf kind is optional; `None` (a namespace or
-/// package path) colors the whole path in the namespace color.
 fn highlight_fqn_opt(name: &str, leaf_kind: Option<DefinitionKind>) -> String {
     let namespace = style_for_plain(SemanticTokenType::Namespace);
     let dot = style_for_plain(SemanticTokenType::Operator);
@@ -110,27 +87,11 @@ fn highlight_fqn_opt(name: &str, leaf_kind: Option<DefinitionKind>) -> String {
     out
 }
 
-/// Like [`highlight_fqn`], padded with plain trailing spaces so the *visible*
-/// text occupies `width` columns (ANSI escapes don't count toward width).
 fn highlight_name_padded(name: &str, leaf_kind: DefinitionKind, width: usize) -> String {
     let pad = width.saturating_sub(name.chars().count());
     format!("{}{}", highlight_fqn(name, leaf_kind), " ".repeat(pad))
 }
 
-// ── Classifier-based highlighting for synthesized fragments ─────────────────────
-
-/// Highlight an arbitrary BAML fragment that has no source backing (synthesized
-/// signatures, keyword-doc examples).
-///
-/// Runs the exact compiler classifier the LSP uses: the fragment is parsed as a
-/// scratch file in a private in-memory project and rendered from the resulting
-/// tokens. Everything syntactic (keywords, strings, numbers, comments,
-/// declarations, primitive types) classifies as it would in an editor; a name
-/// only a real project could resolve (a user type mentioned in prose-level
-/// example code) stays at the default foreground — the same neutrality the
-/// editor shows for an unresolved name.
-///
-/// Always emits color; callers go through [`Painter::fragment`], which gates.
 fn highlight_str(text: &str) -> String {
     let toks = classify_fragment(text).unwrap_or_default();
     styled_from_tokens(text, 0, &toks)
@@ -166,9 +127,6 @@ fn classify_fragment(text: &str) -> Result<Vec<SemanticToken>, Vec<baml_parser::
     })
 }
 
-/// One memoized highlight outcome: the spans, or the classification error
-/// that made the fragment unhighlightable (cached too, so a failing fragment
-/// is not re-parsed per render).
 type CachedHighlight = Result<Vec<HighlightSpan>, DiagnosticMessageHighlightError>;
 
 #[derive(Default)]
@@ -256,7 +214,7 @@ fn fragment_spans(
         .collect())
 }
 
-#[allow(clippy::print_stderr)] // rendering failures must remain visible
+#[allow(clippy::print_stderr)]
 fn report_diagnostic_highlight_error(args: std::fmt::Arguments<'_>) {
     eprintln!("error rendering diagnostics: {args}");
 }
@@ -265,9 +223,6 @@ fn fragment_text_size(size: usize) -> TextSize {
     TextSize::from(u32::try_from(size).expect("diagnostic fragment exceeds 4 GiB"))
 }
 
-/// Render `slice` (the source text starting at byte offset `slice_start`) with
-/// every overlapping token colored; bytes no token claims stay plain. Assumes
-/// `tokens` is sorted by start; on overlap the first writer wins.
 fn styled_from_tokens(slice: &str, slice_start: usize, tokens: &[SemanticToken]) -> String {
     let end = slice_start + slice.len();
     let mut out = String::new();
@@ -298,15 +253,10 @@ fn styled_from_tokens(slice: &str, slice_start: usize, tokens: &[SemanticToken])
     out
 }
 
-// ── Terminal hyperlinks (OSC 8) ────────────────────────────────────────────────
-
-/// Wrap `text` in an OSC 8 terminal hyperlink to `uri`.
 fn osc8(uri: &str, text: &str) -> String {
     format!("\x1b]8;;{uri}\x1b\\{text}\x1b]8;;\x1b\\")
 }
 
-/// Minimal `file://` URI builder. Percent-encodes the few characters most likely
-/// to break a URI in a source path; not a full RFC 3986 encoder.
 fn file_uri(path: &Path) -> String {
     let mut s = String::from("file://");
     for ch in path.to_string_lossy().chars() {
@@ -321,29 +271,16 @@ fn file_uri(path: &Path) -> String {
     s
 }
 
-// ── Painter ─────────────────────────────────────────────────────────────────────
-
-/// Owns the color decision for one output stream and produces colored-or-plain
-/// text accordingly.
-///
-/// Construct stdout painters through the output context and [`Painter::stderr`] so the decision matches
-/// where the text is written; call sites then never branch on color and the
-/// helpers never have to guess which stream they're feeding (which previously
-/// risked leaking codes into a redirected sibling stream).
 pub struct Painter {
     color: bool,
     hyperlinks: bool,
 }
 
 impl Painter {
-    /// Built by the output module only: stdout painters come from
-    /// [`crate::output::Context`], stderr ones from
-    /// [`crate::output::stderr_painter`].
     pub(crate) fn new(color: bool, hyperlinks: bool) -> Self {
         Self { color, hyperlinks }
     }
 
-    /// Painter for stderr-bound output.
     pub fn stderr() -> Self {
         crate::output::stderr_painter()
     }
@@ -352,12 +289,10 @@ impl Painter {
         style.force_styling(self.color).apply_to(text).to_string()
     }
 
-    /// A section header, in the brand accent.
     pub fn accent(&self, text: impl std::fmt::Display) -> String {
         self.apply(crate::reporter::accent_style(), text)
     }
 
-    /// Secondary text: hints, locations, column headers.
     pub fn dim(&self, text: impl std::fmt::Display) -> String {
         self.apply(crate::reporter::secondary_style(), text)
     }
@@ -366,33 +301,26 @@ impl Painter {
         self.apply(Style::new().bold(), text)
     }
 
-    /// A state that is on or healthy.
     pub fn good(&self, text: impl std::fmt::Display) -> String {
         self.apply(Style::new().green().bold(), text)
     }
 
-    /// A state that is off or failing.
     pub fn bad(&self, text: impl std::fmt::Display) -> String {
         self.apply(Style::new().red().bold(), text)
     }
 
-    /// A URL the reader may want to open.
     pub fn url(&self, text: impl std::fmt::Display) -> String {
         self.apply(Style::new().cyan(), text)
     }
 
-    /// Whether this stream renders color. Also gates the verbatim-vs-cleaned body
-    /// rendering fork in `describe` (a behavior choice, not just a color toggle).
     pub fn enabled(&self) -> bool {
         self.color
     }
 
-    /// A dotted name: namespace-colored qualifiers, leaf colored by `leaf_kind`.
     pub fn fqn(&self, name: &str, leaf_kind: DefinitionKind) -> String {
         self.fqn_opt(name, Some(leaf_kind))
     }
 
-    /// Like [`Painter::fqn`] but the leaf kind is optional (`None` => namespace).
     pub fn fqn_opt(&self, name: &str, leaf_kind: Option<DefinitionKind>) -> String {
         if self.color {
             highlight_fqn_opt(name, leaf_kind)
@@ -401,7 +329,6 @@ impl Painter {
         }
     }
 
-    /// A name whose *visible* width is padded to `width` columns.
     pub fn name_padded(&self, name: &str, leaf_kind: DefinitionKind, width: usize) -> String {
         if self.color {
             highlight_name_padded(name, leaf_kind, width)
@@ -410,7 +337,6 @@ impl Painter {
         }
     }
 
-    /// A definition-kind label padded to `width` columns, colored by kind.
     pub fn kind_label(&self, kind: DefinitionKind, width: usize) -> String {
         let label = kind.as_str();
         if self.color {
@@ -422,7 +348,6 @@ impl Painter {
         }
     }
 
-    /// An arbitrary BAML fragment with no source backing (signatures, examples).
     pub fn fragment(&self, text: &str) -> String {
         if self.color {
             highlight_str(text)
@@ -431,7 +356,6 @@ impl Painter {
         }
     }
 
-    /// `text` styled as a keyword (for keyword-doc headers).
     pub fn keyword(&self, text: &str) -> String {
         if self.color {
             style_for_plain(SemanticTokenType::Keyword)
@@ -442,10 +366,6 @@ impl Painter {
         }
     }
 
-    /// A `display:line_label` location, rendered as a clickable `file://`
-    /// hyperlink when enabled and `abs_path` is a real (absolute)
-    /// file. Plain `display:line_label` otherwise (pipes / JSON / tests / builtin
-    /// `<...>` paths).
     pub fn location(&self, abs_path: &Path, display: &str, line_label: &str) -> String {
         let text = format!("{display}:{line_label}");
         if self.hyperlinks && abs_path.is_absolute() {
@@ -456,10 +376,6 @@ impl Painter {
     }
 }
 
-// ── Source highlighting ─────────────────────────────────────────────────────────
-
-/// Highlights source ranges using the compiler's semantic tokens, caching the
-/// token set per file so repeated lookups within one render are cheap.
 pub struct Highlighter<'db> {
     db: &'db ProjectDatabase,
     cache: RefCell<HashMap<SourceFile, Rc<[SemanticToken]>>>,
@@ -473,7 +389,6 @@ impl<'db> Highlighter<'db> {
         }
     }
 
-    /// Semantic tokens for `file`, computed once and cached (sorted by start).
     fn tokens(&self, file: SourceFile) -> Rc<[SemanticToken]> {
         if let Some(cached) = self.cache.borrow().get(&file) {
             return Rc::clone(cached);
@@ -495,10 +410,6 @@ impl<'db> Highlighter<'db> {
             .collect()
     }
 
-    /// Highlight the verbatim source slice `file.text()[range]`.
-    ///
-    /// Styling is re-opened on every line so no SGR run crosses a `'\n'`, which
-    /// keeps the result safe to `split('\n')` for line-budgeting by the caller.
     pub fn range(&self, file: SourceFile, range: TextRange) -> String {
         let text = file.text(self.db);
         let start: usize = range.start().into();
@@ -510,13 +421,8 @@ impl<'db> Highlighter<'db> {
         styled_from_tokens(slice, start, &self.tokens(file))
     }
 
-    /// Highlight the full source line(s) enclosing `range`, trimmed of
-    /// surrounding whitespace. Used for reference previews, where only the
-    /// reference span is known but the whole line is shown.
     pub fn enclosing_line(&self, file: SourceFile, range: TextRange) -> String {
         let text = file.text(self.db);
-        // Clamp both bounds: a stale/out-of-range `range` must not panic the
-        // `text[..start]` / `text[end..]` slices below.
         let start: usize = usize::min(range.start().into(), text.len());
         let end: usize = usize::min(range.end().into(), text.len());
         let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
@@ -529,8 +435,6 @@ impl<'db> Highlighter<'db> {
     }
 }
 
-/// Apply `style` to `seg`, re-opening it on each line so no escape run spans a
-/// newline.
 fn push_styled(out: &mut String, seg: &str, style: &Style) {
     for (i, line) in seg.split('\n').enumerate() {
         if i > 0 {
@@ -556,20 +460,13 @@ mod tests {
 
     use super::{Highlighter, MessageHighlighter, highlight_str, style_for};
 
-    /// One rendering effect of an SGR escape, decoded from its parameter list.
-    /// Modeling decoded effects (not raw byte fragments) keeps the assertions
-    /// valid however `console` chooses to batch attributes into sequences
-    /// (`\x1b[1m\x1b[33m` and `\x1b[1;33m` decode identically).
     #[derive(Debug, PartialEq)]
     enum Sgr {
         Attr(u16),
-        /// `38;5;N` indexed foreground.
         Palette(u16),
-        /// `38;2;r;g;b` truecolor foreground.
         Rgb,
     }
 
-    /// Decode every SGR effect applied anywhere in `out`.
     fn sgr_effects(out: &str) -> Vec<Sgr> {
         let mut effects = Vec::new();
         for seq in out.split("\u{1b}[").skip(1) {
@@ -596,8 +493,6 @@ mod tests {
         effects
     }
 
-    /// The effects active exactly where `needle` is rendered: decode the text
-    /// before it and drop everything cancelled by a reset (`0`).
     fn effects_at(out: &str, needle: &str) -> Vec<Sgr> {
         let prefix = &out[..out.find(needle).unwrap_or_else(|| {
             panic!("{needle:?} not found in {out:?}");
@@ -617,8 +512,6 @@ mod tests {
     const ITALIC: Sgr = Sgr::Attr(3);
     const YELLOW: Sgr = Sgr::Attr(33);
 
-    /// Ordinary names must keep the terminal's default foreground: forcing a
-    /// concrete color (the old white) breaks on light backgrounds.
     #[test]
     fn variable_keeps_default_foreground() {
         let styled = style_for(SemanticTokenType::Variable, ModifierSet::empty())
@@ -675,9 +568,6 @@ mod tests {
         );
     }
 
-    /// The whole palette must be background-agnostic: named ANSI colors and
-    /// attributes only — no fixed 256-color values, no truecolor, no forced
-    /// white/black.
     #[test]
     fn rendered_body_uses_no_fixed_colors() {
         let mut db = ProjectDatabase::new();
@@ -705,14 +595,10 @@ function make(v: int) -> Point {
         );
         for effect in sgr_effects(&out) {
             match effect {
-                // Palette slots 0-15 are theme-controlled (console renders
-                // bright colors as `38;5;8..=15`); 16 and up is the fixed
-                // cube, which ignores the terminal scheme.
                 Sgr::Palette(idx) => {
                     assert!(idx < 16, "fixed-cube 256-color {idx} in: {out:?}");
                 }
                 Sgr::Rgb => panic!("truecolor in: {out:?}"),
-                // 30/37 are concrete black/white foregrounds.
                 Sgr::Attr(n) => {
                     assert!(n != 30 && n != 37, "forced black/white in: {out:?}");
                 }
@@ -720,10 +606,6 @@ function make(v: int) -> Point {
         }
     }
 
-    /// Fragments run through the real compiler classifier, not a side lexer:
-    /// a declaration gets the class color *and* the bold declaration modifier,
-    /// and stdlib types the italic `defaultLibrary` modifier — signals the old
-    /// lexer path could never produce.
     #[test]
     fn fragment_classifies_via_compiler() {
         let out = highlight_str("class Foo {\n  x int\n}");
@@ -739,11 +621,6 @@ function make(v: int) -> Point {
         );
     }
 
-    /// A fragment that mentions names with no project behind them must not
-    /// crash. Syntactic positions still classify (a constructor name reads as
-    /// a type even unresolved), but a member on an unresolvable receiver has
-    /// no signal and stays at the default foreground — the same neutrality an
-    /// editor shows.
     #[test]
     fn fragment_with_unresolved_names_stays_neutral() {
         let out = highlight_str("let x = SomeUnknownClass { field: rcv.member() };");

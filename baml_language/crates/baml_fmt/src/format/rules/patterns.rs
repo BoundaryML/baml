@@ -1,8 +1,3 @@
-//! Patterns: `let x: int`, `_`, `Point { x, y: let py }`, `[a, ..rest]: T[]`,
-//! a type, `(p)`, `(a, b)`, `A | B`. A destructure's fields and an array pattern's
-//! elements lay out like an object's and an array's: all on one line, or one
-//! per line with a trailing comma.
-
 use baml_syntax::{
     nodes::{
         AnyArrayPatternElement, ArrayPattern, BindingPattern, DestructurePattern, FieldPattern,
@@ -17,8 +12,6 @@ use crate::{
     ir::Doc,
 };
 
-/// `: pattern`; comments between the `:` and the pattern put it one level
-/// in, as after a type ascription's `:`.
 fn ascription<'a>(f: &Formatter<'a>, ascription: Option<PatternAscription>) -> Doc<'a> {
     ascription.map_or(Doc::NIL, |ascription| {
         f.docs.concat([
@@ -28,7 +21,6 @@ fn ascription<'a>(f: &Formatter<'a>, ascription: Option<PatternAscription>) -> D
     })
 }
 
-/// `let x`, `x`, `let x: int | string`
 impl FormatNode for BindingPattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -41,7 +33,6 @@ impl FormatNode for BindingPattern {
     }
 }
 
-/// `_` or `let _`
 impl FormatNode for WildcardPattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -53,7 +44,6 @@ impl FormatNode for WildcardPattern {
     }
 }
 
-/// `let Point<T> { x, y: let py }`
 impl FormatNode for DestructurePattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -88,7 +78,6 @@ impl FormatNode for DestructurePattern {
     }
 }
 
-/// `x` or `x: pattern`
 impl FormatNode for FieldPattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -96,7 +85,6 @@ impl FormatNode for FieldPattern {
     }
 }
 
-/// `[a, ..let rest]: T[]`
 impl FormatNode for ArrayPattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -130,7 +118,6 @@ impl FormatNode for ArrayPattern {
     }
 }
 
-/// `..` or `..pattern`
 impl FormatNode for RestPattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -147,7 +134,6 @@ impl FormatNode for TypePattern {
     }
 }
 
-/// `(inner)`, the inside on a line of its own when it does not fit.
 impl FormatNode for ParenPattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -166,8 +152,6 @@ impl FormatNode for ParenPattern {
     }
 }
 
-/// `(a, b)`, or `(a,)` with the comma that tells a one-element tuple pattern
-/// from a parenthesised one; one element per line when it does not fit.
 impl FormatNode for TuplePattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -181,10 +165,6 @@ impl FormatNode for TuplePattern {
     }
 }
 
-/// `A | B | C`; when it does not fit, each `| B` takes a line of its own,
-/// one level in under the first alternative — except as a match or catch
-/// arm's whole pattern, where the `|` lines sit at the arm's indent, as
-/// rustfmt lays out an arm's alternatives (`indent` false).
 pub(super) fn union_pattern<'a>(f: &Formatter<'a>, id: Id<UnionPattern>, indent: bool) -> Doc<'a> {
     let node = f.tree.get(id);
     let d = f.docs;

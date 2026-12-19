@@ -1,11 +1,3 @@
-//! Backtick strings. One on a single line prints as written. One spanning
-//! lines is laid out so that its content sits one level past the line it
-//! starts on and its closing backticks close that level, the lines keeping
-//! their indentation relative to one another — when that cannot change its
-//! value: no block tag, no interpolation spanning lines, and the dedented
-//! text (BEP-049 §12, then escapes) the same before and after. Otherwise it
-//! prints as written.
-
 use baml_base::{dedent::dedent_backtick, escape::unescape_backtick_string_literal};
 use baml_syntax::{
     nodes::{AnyTemplatePart, BacktickString},
@@ -27,9 +19,6 @@ impl FormatNode for BacktickString {
             return f.verbatim(id);
         };
         let d = f.docs;
-        // One level past the line the literal starts on for the content; the
-        // closing backticks at that line's level. One literal, so that both
-        // are relative to that line.
         let level = " ".repeat(f.indent_width);
         let content: String = content
             .lines()
@@ -56,8 +45,6 @@ impl FormatNode for BacktickString {
     }
 }
 
-/// Whether moving the literal's lines cannot change its value: no block
-/// tag, and no interpolation spanning lines.
 fn reindent_is_safe(f: &Formatter<'_>, id: Id<BacktickString>) -> bool {
     let tree = f.tree;
     !tree
@@ -71,9 +58,6 @@ fn reindent_is_safe(f: &Formatter<'_>, id: Id<BacktickString>) -> bool {
         })
 }
 
-/// The literal's backticks and its content dedented (BEP-049 §12), the
-/// lines keeping their indentation relative to one another, or `None` when
-/// a literal laid out from that content would not have the same value.
 fn reindented(text: &str) -> Option<(&str, String)> {
     let ticks = text.bytes().take_while(|&byte| byte == b'`').count();
     if ticks == 0 || text.len() < ticks * 2 {

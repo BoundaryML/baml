@@ -1,14 +1,3 @@
-//! Model B1 parallel Cranelift codegen (`LinkedMirProgram -> NativeObject`).
-//!
-//! 1. Builds the target ISA with frame pointers preserved, inline probe stack,
-//!    and raw return addresses (`sign_return_address = false` on Apple arm64).
-//! 2. Pre-declares every function and `.rodata` symbol deterministically.
-//! 3. Lowers & compiles all functions in parallel via `rayon` (longest-first
-//!    scheduling, thread-local `Context` + `FunctionBuilderContext`).
-//! 4. Feeds precompiled machine code + relocations into `ObjectModule`
-//!    sequentially in deterministic `CraneliftFuncId` order, emits `baml_stack_maps`
-//!    and `.rodata` descriptors, and returns bit-for-bit deterministic `.o` bytes.
-
 use std::str::FromStr;
 
 use baml_bcu::{LocalTypeDecl, mir::OptLevel};
@@ -41,7 +30,6 @@ use crate::{
     trampoline::{self, CleanupHeader, HookSelfKind, TrampolineKind},
 };
 
-/// What to build for a [`ScheduledJob`]'s `cl_func_id`.
 enum CompileJob<'a> {
     MirFunc(CompiledFuncId),
     Trampoline(CompiledFuncId, TrampolineKind),
@@ -68,14 +56,6 @@ struct CompiledUnit {
     disasm: Option<String>,
 }
 
-/// Verifies the GC stack-walk invariant `fp + 2 * WORD_SIZE == caller_sp` using
-/// Cranelift's actual compiled [`MachBufferFrameLayout`] (`NB-80`).
-///
-/// Cranelift preserves `fp + 16 == caller_sp` iff the prologue's incoming-arg
-/// resize `tail_args_size - incoming_args_size` is zero. Whenever a `return_call`
-/// requires more stack argument space than the caller's incoming argument area,
-/// Cranelift shifts the saved `(FP, LR)` down by that difference, breaking our
-/// GC stack walker.
 pub(crate) fn verify_tail_call_frame_invariant(
     func: &ir::Function,
     compiled: &CompiledCode,
@@ -103,7 +83,6 @@ fn set_flag(builder: &mut impl Configurable, name: &str, value: &str) -> Result<
         .map_err(|e| CompileError::Codegen(format!("failed to set {name}: {e}")))
 }
 
-/// Builds the Cranelift [`OwnedTargetIsa`] for `target` and `options`.
 fn build_isa(
     target: &TargetTriple,
     options: CompileOptions,
@@ -128,9 +107,6 @@ fn build_isa(
         OptLevel::Zero => "none",
         OptLevel::One | OptLevel::Two => "speed",
     };
-    // Keep Cranelift's CLIF IR verifier enabled in debug/test builds (or when
-    // `BAML_VERIFY_IR` is set), and skip it in release builds to avoid ~15%
-    // codegen overhead once CLIF lowering is verified by tests.
     let enable_verifier = cfg!(debug_assertions) || std::env::var_os("BAML_VERIFY_IR").is_some();
     let mut flag_builder = settings::builder();
     for (name, value) in [
@@ -143,11 +119,6 @@ fn build_isa(
         ("preserve_frame_pointers", "true"),
         ("enable_probestack", "true"),
         ("probestack_strategy", "inline"),
-        // Reserve the target pinned register (`x21` on AArch64, `r15` on x86_64)
-        // to carry `mutator: *mut Mutator` across internal BAML calls without
-        // passing it as an explicit argument. Both registers are callee-saved in
-        // AppleAarch64, SystemV, and WindowsFastcall and are saved/restored by
-        // every C->BAML entry stub in `trampoline.rs`.
         ("enable_pinned_reg", "true"),
     ] {
         set_flag(&mut flag_builder, name, value)?;
@@ -158,16 +129,9 @@ fn build_isa(
         detail: e.to_string(),
     })?;
 
-    // Disable pointer authentication signing on AArch64 return addresses so raw
-    // saved LR values on the stack match `baml_stack_maps` return-address entries.
     if matches!(triple.architecture, Architecture::Aarch64(_)) {
         set_flag(&mut isa_builder, "sign_return_address", "false")?;
 
-        // Enable `FEAT_LSE2` single-copy 128-bit atomic `ldp`/`stp` ONLY on
-        // Apple Silicon Darwin/macOS (guaranteed by Apple's arm64 ABI). All
-        // other AArch64 targets (e.g. `aarch64-unknown-linux-gnu`) default to
-        // portable `has_lse2 = false` regardless of the build host (`NB-73`),
-        // unless explicitly requested via `isa_overrides`.
         let enable_lse2 = matches!(
             triple.operating_system,
             OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)
@@ -179,10 +143,6 @@ fn build_isa(
         )?;
     }
 
-    // Enable `cmpxchg16b` on x86_64 so Cranelift natively lowers 128-bit atomic
-    // `Value` slot operations (`atomic_load.i128`, `atomic_store.i128`, `atomic_cas.i128`).
-    // Default `has_avx = false` (portable baseline regardless of build host,
-    // `NB-73`); callers/tests may opt in explicitly via `isa_overrides`.
     if matches!(triple.architecture, Architecture::X86_64) {
         set_flag(&mut isa_builder, "has_cmpxchg16b", "true")?;
         set_flag(&mut isa_builder, "has_avx", "false")?;
@@ -200,8 +160,6 @@ fn build_isa(
         .map_err(|e| CompileError::Codegen(format!("failed to build TargetIsa: {e}")))
 }
 
-/// Runs the full pure AOT compilation pipeline from [`LinkedMirProgram`] to
-/// in-memory relocatable `.o` bytes.
 pub(crate) fn compile_program(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -212,7 +170,6 @@ pub(crate) fn compile_program(
     compile_program_with_isa_overrides(program, roots, pack, target, options, &[])
 }
 
-/// Internal compilation entry point allowing explicit ISA flag overrides in tests.
 pub(crate) fn compile_program_with_isa_overrides(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -229,7 +186,6 @@ pub(crate) fn compile_program_with_isa_overrides(
         .map_err(|e| CompileError::Module(e.to_string()))?;
     let mut module = ObjectModule::new(obj_builder);
 
-    // 1. Reachability closure + deterministic symbol pre-declaration.
     let can_compile = reaches_runtime_compile(program, roots);
     let reach = if can_compile {
         let seeded = seed_language_roots(program, roots);
@@ -253,7 +209,6 @@ pub(crate) fn compile_program_with_isa_overrides(
         can_compile,
     )?;
 
-    // 2. Build the complete list of compilation jobs.
     let mut jobs: Vec<ScheduledJob> = Vec::new();
 
     for spec in &reach.funcs {
@@ -283,7 +238,6 @@ pub(crate) fn compile_program_with_isa_overrides(
         });
     }
 
-    // Class hook adapters in deterministic `reach.types` order.
     for &tid in &reach.types {
         let Some(hooks) = symbols.class_hook_funcs.get(&tid) else {
             continue;
@@ -313,7 +267,6 @@ pub(crate) fn compile_program_with_isa_overrides(
                 )
             };
             let job = match kind {
-                // `from_json(j)` receives JSON, not `self`.
                 HookKind::FromJson => hook(HookSelfKind::None, 1),
                 HookKind::Eq | HookKind::Hash => hook(self_kind, 2),
                 HookKind::ToJson | HookKind::ToString => hook(self_kind, 1),
@@ -344,7 +297,6 @@ pub(crate) fn compile_program_with_isa_overrides(
         });
     }
 
-    // 3. Longest-first scheduling for balanced parallel utilization.
     jobs.sort_by(|a, b| {
         b.weight
             .cmp(&a.weight)
@@ -456,7 +408,6 @@ pub(crate) fn compile_program_with_isa_overrides(
                     .map(|r| ModuleReloc::from_mach_reloc(r, &ctx.func, sched.cl_func_id))
                     .collect();
 
-                // Extract per-call-site GC stack maps.
                 let mut stack_maps = Vec::new();
                 for (ret_offset, _frame_size, umap) in compiled.buffer.user_stack_maps() {
                     let mut slots: Vec<u32> = Vec::new();
@@ -498,7 +449,6 @@ pub(crate) fn compile_program_with_isa_overrides(
         )
         .collect::<Result<Vec<_>, _>>()?;
 
-    // 4. Sort sequentially by `CraneliftFuncId` for 100% deterministic object emission.
     compiled_units.sort_unstable_by_key(|u| u.cl_func_id.as_u32());
 
     let function_count = compiled_units.len();
@@ -532,7 +482,6 @@ pub(crate) fn compile_program_with_isa_overrides(
         }
     }
 
-    // 5. Emit `baml_stack_maps` and all static `.rodata` descriptors.
     rodata::emit_stack_maps(&mut module, &symbols, &all_stack_maps)?;
     rodata::emit_all_rodata(
         &mut module,
@@ -566,9 +515,6 @@ pub(crate) fn compile_program_with_isa_overrides(
     })
 }
 
-/// Compiles a single dynamically-linked package ([`DynamicPackagePlan`]) into a
-/// position-independent [`Scion`] (`ArenaImage` + native machine code + GC stack maps)
-/// via [`ScionModule`] for `reflect.Package.compile`.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn compile_dynamic_scion(
     plan: &DynamicPackagePlan<'_>,
@@ -584,9 +530,6 @@ pub(crate) fn compile_dynamic_scion(
     let mut module =
         ScionModule::new(isa.clone()).map_err(|e| CompileError::Module(e.to_string()))?;
 
-    // 1. Open-world reachability rooted at every callable and global of the new package.
-    // `CompileRoots::root_package` already includes all user-callable free functions and globals;
-    // add methods, interface defaults, and impl methods in O(N) using a seen set.
     let root_pkg = program.package(plan.root_package());
     let mut roots = CompileRoots::root_package(program);
     let mut seen_funcs: rustc_hash::FxHashSet<baml_bcu::FuncId> =
@@ -616,11 +559,9 @@ pub(crate) fn compile_dynamic_scion(
         },
     );
 
-    // 2. Declare functions, bake declarations into `module.arena()`, and register patch slots.
     let symbols = CompiledSymbols::declare_scion(&mut module, plan, surface_bytes, &reach, c_conv)?;
     let scion_slots = symbols.scion.as_ref().expect("scion slots present");
 
-    // 3. Build compilation jobs for all local BAML functions, trampolines, anchor stubs, hooks, and `$init`.
     let mut jobs: Vec<ScheduledJob<'_>> = Vec::new();
     for spec in &reach.funcs {
         let cl_id = symbols.internal_func_id(spec.id);

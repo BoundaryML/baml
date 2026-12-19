@@ -1,4 +1,3 @@
-"""Ownership of queued and partially decoded host-call arguments."""
 
 from collections import Counter
 import gc
@@ -57,8 +56,6 @@ def test_discarded_args_do_not_release_borrowed_host_registry_keys():
     key, _ = _seed_media_handle()
     owner = BamlPyHandle(key, kind.ADT_MEDIA_IMAGE)
     call = baml_outbound_pb2.BamlToHostCall()
-    # Numeric keys in the host registry have independent authority. Even when
-    # a borrowed host key matches an ordinary key, it must not release that row.
     for host_kind in (kind.HOST_VALUE_CALLABLE, kind.HOST_VALUE_OPAQUE):
         handle = call.args.add().value.handle_value
         handle.key = key
@@ -183,7 +180,7 @@ def test_decode_failure_counts_repeated_keys_and_ignores_borrowed_host_keys(
     try:
         with pytest.raises(pydantic.ValidationError, match="deliberate argument"):
             _invoke_host_callable(lambda *args: None, call.SerializeToString())
-        assert _handle_refcount(key) == 1  # Only the original owner remains.
+        assert _handle_refcount(key) == 1
     finally:
         while (_handle_refcount(key) or 0) > 1:
             _release_wire_handle(key)
@@ -198,7 +195,6 @@ _CONTAINERS = ["arguments", "list", "map", "class", "union", "tuple", "carried_t
 def test_decode_failure_preserves_transferred_owner_and_releases_remaining(
     container, decoding_models
 ):
-    # Every occurrence owns a reference, even when all references share a key.
     slab = 0xDEC0DE + _CONTAINERS.index(container)
     key, kind = _seed_heap_handle(slab)
     owner = BamlPyHandle(key, kind)
@@ -242,9 +238,9 @@ def test_decode_failure_preserves_transferred_owner_and_releases_remaining(
         with pytest.raises(pydantic.ValidationError, match="deliberate argument"):
             _invoke_host_callable(lambda *args: None, call.SerializeToString())
         assert len(decoding_models) == 1
-        assert _handle_refcount(key) == 2  # Original owner and captured wrapper.
+        assert _handle_refcount(key) == 2
         decoding_models.clear()
-        gc.collect()  # A validation traceback can retain already-decoded values.
+        gc.collect()
         assert _handle_refcount(key) == 1
     finally:
         decoding_models.clear()

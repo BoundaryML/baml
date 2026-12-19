@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Build and smoke-test the exact binary package inside an ephemeral Arch container."""
 
 from __future__ import annotations
 

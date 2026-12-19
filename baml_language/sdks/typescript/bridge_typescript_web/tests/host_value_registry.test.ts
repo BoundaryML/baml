@@ -28,7 +28,6 @@ describe("raw Web host-value registry", () => {
     expect(raw.releaseWebHostValue(key)).toBe(true);
     expect(raw._testWebHostValueRegistered(key)).toBe(false);
     expect(() => raw.sendWebHostValueAgain(key)).toThrow(/no longer registered/);
-    // A release for a key that is gone is ignored.
     expect(raw.releaseWebHostValue(key)).toBe(false);
   });
 
@@ -47,7 +46,6 @@ describe("raw Web host-value registry", () => {
   });
 
   it("rolls back callable registrations when a later value cannot encode", async () => {
-    // Importing the runtime registers its host adapter with the bridge.
     await import("@boundaryml/baml-bridge-web");
     const before = raw._testWebHostValueCount();
     expect(() => raw._encodeWebInbound([() => "registered first", Symbol("cannot encode")], "value"))

@@ -1,6 +1,3 @@
-//! Shared MIR pattern matchers (`match_plain_spawn`, `plan_layout`,
-//! `is_tail_position_call`, `resolve_interface_method_index`).
-
 use std::{convert::Infallible, ops::ControlFlow};
 
 use baml_base::LangPackage;
@@ -15,19 +12,13 @@ use baml_mir_linker::{LinkedMirProgram, PackageKind};
 
 use crate::reach::{CompiledFuncSpec, NamedType, ReachableSet};
 
-/// A plain `spawn { body }` found by [`match_plain_spawn`].
 #[derive(Debug, Clone)]
 pub struct PlainSpawnMatch {
-    /// The body closure operand stored into the `Plan`.
     pub body_operand: Operand,
-    /// `Future<T, E>` template from the `Plan` type arguments, when present.
     pub future_ty_template: Option<TyTemplate>,
-    /// Statement indices in the matched block that construct the `Plan` and
-    /// its empty modifier arrays. The backend skips them.
     pub skip_stmts: Vec<usize>,
 }
 
-/// Resolves `baml.future.Plan`'s `(TypeDefId, generic_param_count, [body, semaphores, cancel_tokens, root])`.
 pub fn plan_layout(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -50,10 +41,6 @@ pub fn plan_layout(
     ))
 }
 
-/// Detects a modifier-free `spawn { body }` where `Plan.new` was inlined in
-/// `bb_idx` as `AggregateKind::Class(Plan, [body, _, [], [], false])` and
-/// immediately consumed by `Terminator::Spawn { plan, .. }` with no other
-/// non-drop references to the `Plan` local (or its empty `[]` array locals).
 pub fn match_plain_spawn(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -70,9 +57,6 @@ pub fn match_plain_spawn(
     match_plain_spawn_with_counts(program, reach, body, bb_idx, &counts)
 }
 
-/// Like [`match_plain_spawn`], reusing precomputed per-local mention counts
-/// from [`count_all_local_non_drop_mentions`] so functions with many spawns
-/// stay O(N) instead of O(N^2).
 pub fn match_plain_spawn_with_counts(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -177,7 +161,6 @@ pub fn match_plain_spawn_with_counts(
     })
 }
 
-/// Counts non-drop, non-landing mentions of every local in `body` in a single pass.
 pub fn count_all_local_non_drop_mentions(body: &MirFunctionBody) -> Vec<usize> {
     struct AllMentions {
         counts: Vec<usize>,
@@ -209,7 +192,6 @@ pub fn count_all_local_non_drop_mentions(body: &MirFunctionBody) -> Vec<usize> {
     v.counts
 }
 
-/// Counts non-drop, non-landing mentions of `target` in `body`.
 pub fn count_local_non_drop_mentions(body: &MirFunctionBody, target: Local) -> usize {
     struct Mentions {
         target: Local,
@@ -235,7 +217,6 @@ pub fn count_local_non_drop_mentions(body: &MirFunctionBody, target: Local) -> u
     v.count
 }
 
-/// Resolves the method index of `method_name` on interface `iface_tid`.
 pub fn resolve_interface_method_index(
     program: &LinkedMirProgram,
     iface_tid: TypeDefId,
@@ -252,7 +233,6 @@ pub fn resolve_interface_method_index(
     u32::try_from(pos).ok()
 }
 
-/// Frame state of the calling function that rules out a tail call.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TailCallFrame {
     pub has_unwind_handler: bool,
@@ -260,7 +240,6 @@ pub struct TailCallFrame {
     pub saves_handling_context: bool,
 }
 
-/// Backend-independent tail-position check for a direct call.
 pub fn is_tail_position_call(
     body: &MirFunctionBody,
     caller: &CompiledFuncSpec,
@@ -287,8 +266,6 @@ pub fn is_tail_position_call(
     }
 }
 
-/// Returns `true` if `bb_id` reaches `Return` through at most 8 `Goto`s over
-/// `Nop`/`Drop`-only blocks with no unwind edge.
 pub fn block_trivially_returns(body: &MirFunctionBody, mut bb_id: BlockId) -> bool {
     for _ in 0..8 {
         let bb = &body.blocks[bb_id.0];
@@ -309,7 +286,6 @@ pub fn block_trivially_returns(body: &MirFunctionBody, mut bb_id: BlockId) -> bo
     false
 }
 
-/// Returns `true` if `bb_id` copies `src` into `_0` (plus `Nop`/`Drop`) and returns.
 pub fn block_copies_to_ret_and_returns(body: &MirFunctionBody, bb_id: BlockId, src: Local) -> bool {
     let bb = &body.blocks[bb_id.0];
     if bb.unwind.is_some() {
@@ -338,23 +314,17 @@ pub fn block_copies_to_ret_and_returns(body: &MirFunctionBody, bb_id: BlockId, s
     }
 }
 
-/// Returns `true` when `ty` is a primitive map key that can never carry custom
-/// `Hash`/`Eq` hooks or float `-0.0`/`NaN` edge cases.
 #[inline]
 pub fn is_prim_map_key_ty(ty: &RuntimeTy) -> bool {
     matches!(ty, RuntimeTy::String | RuntimeTy::Int | RuntimeTy::Bool)
 }
 
-/// Returns `true` when both the container's static key type and the lookup key
-/// expression are hook-free primitive map key types (`string`, `int`, `bool`).
 #[inline]
 pub fn is_prim_map_access(map_ty: Option<&RuntimeTy>, key_ty: Option<&RuntimeTy>) -> bool {
     matches!(map_ty, Some(RuntimeTy::Map { key, .. }) if is_prim_map_key_ty(key))
         && key_ty.is_some_and(is_prim_map_key_ty)
 }
 
-/// Trivial single-operation `baml.*` stdlib methods that backends can inline
-/// directly at direct call sites (skipping wrapper frame setup / stack checks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StdlibInlineMethod {
     ArrayLength,
@@ -368,7 +338,6 @@ pub enum StdlibInlineMethod {
     StringLength,
 }
 
-/// Classifies a direct call target `fid` as a trivial inlineable `baml.*` stdlib method.
 pub fn classify_stdlib_inline_method(
     program: &LinkedMirProgram,
     fid: FuncId,

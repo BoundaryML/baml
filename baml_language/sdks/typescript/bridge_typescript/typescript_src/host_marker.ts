@@ -1,4 +1,3 @@
-// Declaration metadata holds no invocation, callback executor, or environment.
 import type { _HostMarker } from './native.js';
 export type HostMarker = { readonly marker: _HostMarker; readonly identity: object };
 const markers = new WeakMap<Function, HostMarker>();

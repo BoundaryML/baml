@@ -1,27 +1,4 @@
-// String-builder style: the registration and anchor bodies are assembled
-// by appending rendered fragments; the `write!`-into-String alternative
-// buys nothing here but noise (same rationale as `emit.rs`).
 #![allow(clippy::format_push_string)]
-
-//! Java SDK emitter. Produces a `baml_sdk/` tree from a `SymbolPool`:
-//! one `.java` file per generated top (Java allows one public type per
-//! file), a per-package `Fns` holder binding free functions to the
-//! `baml_bridge.BamlFfi` runtime entry points, minted sealed-union
-//! types, a root `Baml.java` runtime anchor, and the compiled BAML
-//! bytecode as a base64 LZ4 classpath resource (`inlinedbaml.b64` — Java
-//! caps a static initializer at 64KB of JVM bytecode, so a
-//! `new byte[]{...}` literal like TS's `_inlinedbaml.ts` cannot work).
-//!
-//! Unlike TS, Java needs no barrel/`index` files: a package exists by
-//! virtue of its directory, so container namespaces emit nothing.
-//! Type expressions come from `translate_ty` and are fully qualified,
-//! so no import machinery exists either.
-//!
-//! Not yet emitted (later capabilities): explicit generic type-args
-//! overloads, the typemap, runtime init in `Baml.java`.
-//!
-//! Generated-API conventions live in
-//! `sdks/agent-docs/bridge-ref/ref-java-codegen-conventions.md`.
 
 mod emit;
 mod routing;
@@ -50,8 +27,6 @@ use crate::{
     tuples::TupleTable,
 };
 
-/// Banner prepended to every generated `.java` file. Mirrors the TS
-/// emitter's `NODE_BANNER`.
 const JAVA_BANNER: &str = "\
 // ----------------------------------------------------------------------------
 //
@@ -65,24 +40,10 @@ const JAVA_BANNER: &str = "\
 
 ";
 
-/// The one class that crosses by its fields whose body the `baml-bridge`
-/// runtime library ships rather than the generator: the stream's exhaustion
-/// sentinel, which the runtime's `BamlStream` returns and the Kotlin layer
-/// matches on, so it exists before any SDK is generated. It is registered in
-/// the typemap by the runtime (`TypeRegistry`'s static block), so the emitter
-/// must not also generate a split-package `Done.java`. Every other class is
-/// decided by its [`ClassCrossing`].
 const RUNTIME_SHIPPED_SENTINEL: &str = AI_STREAM_DONE;
 
-/// One enum typemap entry: (BAML FQN, Java binary name, per-variant
-/// (java const ident, wire name)).
 type EnumRegistration = (String, String, Vec<(String, String)>);
 
-/// One union typemap registration. `alias_fqn` is `None` for the structural
-/// registration (keyed by the arm set, derived runtime-side from the arms) and
-/// `Some(fqn)` for a recursive alias's second registration under its own FQN.
-/// `arms` is per-arm `(arm-token BamlType expression, record binary name)` in
-/// declaration order.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct UnionReg {
     alias_fqn: Option<String>,
@@ -90,8 +51,6 @@ struct UnionReg {
     arms: Vec<(String, String)>,
 }
 
-/// Build the Java SDK output tree for `pool`. Returned paths are
-/// relative to the `baml_sdk/` output root.
 pub fn to_source_code(
     pool: &SymbolPool,
     baml_bytecode: &[u8],
@@ -100,9 +59,6 @@ pub fn to_source_code(
     to_source_code_internal(pool, baml_bytecode, None, naming_convention)
 }
 
-/// One generated class's `TypeRegistry.registerClass` call: the BAML FQN, the
-/// Java binary name, field names and descriptor expressions in declaration
-/// order, and the type parameter names of a generic class.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ClassRegistration {
     fqn: String,
@@ -118,15 +74,12 @@ fn to_source_code_internal(
     embedded_baml_toml: Option<&str>,
     naming_convention: NamingConvention,
 ) -> HashMap<PathBuf, String> {
-    // Only `PreserveCase` is wired up so far.
     assert!(
         matches!(naming_convention, NamingConvention::PreserveCase),
         "sdkgen_java only supports naming_convention = PreserveCase (got {naming_convention})",
     );
     let mut out: HashMap<PathBuf, String> = HashMap::new();
 
-    // Alias table for translate_ty: non-recursive aliases erase at
-    // use sites; recursive ones keep a nominal name.
     let mut aliases = AliasTable::new();
     let mut crossings = CrossingTable::new();
     for (name, symbol) in pool {
@@ -141,21 +94,12 @@ fn to_source_code_internal(
         }
     }
 
-    // The root runtime anchor is `baml_sdk.Baml` — unless a user BAML type at
-    // the ROOT namespace already claims the `Baml` name (its generated file
-    // would otherwise be overwritten by `out.insert`), in which case the ANCHOR
-    // escapes to `Baml$` (the same trailing-`$` policy as `Fns` → `Fns$`) and
-    // the user's `Baml` file is preserved. The chosen name threads through every
-    // `<root>.Baml.ensure()` reference (the `Fns` holders and each binding
-    // class's runtime-init static block).
     let anchor_ident = root_anchor_ident(pool);
     let target_ident = root_facade_ident(pool, "Target");
     let options_ident = root_facade_ident(pool, "BamlOptions");
     let invocation_ident = root_facade_ident(pool, "Invocation");
     let anchor_fqn = format!("baml_sdk.{anchor_ident}");
 
-    // Group symbols per package. BTreeMap/BTreeSet for deterministic
-    // output independent of the pool's HashMap iteration order.
     let mut sink = UnionSink::default();
     for (name, symbol) in pool {
         if !matches!(symbol, Symbol::Function(_)) {
@@ -181,26 +125,14 @@ fn to_source_code_internal(
         .map(str::to_string),
     );
     let tuples = TupleTable::collect(pool, &aliases, &crossings, &root_reserved);
-    // Typemap entries generated into Baml.java's static initializer:
-    // (BAML FQN, Java binary name, per-kind payload). Field order is
-    // carried explicitly because the JVM does not guarantee
-    // getDeclaredFields() order and the decoder constructs via the
-    // canonical constructor positionally. Classes also carry a parallel
-    // per-field decode-descriptor array (same order as the field idents).
     let mut class_registry: Vec<ClassRegistration> = Vec::new();
     let mut enum_registry: Vec<EnumRegistration> = Vec::new();
-    // (BAML FQN, Java binary name) per class that crosses as an opaque
-    // reference: decoded from its handle, never built from fields.
     let mut opaque_registry: Vec<(String, String)> = Vec::new();
     let mut fns_per_package: BTreeMap<PackagePath, Vec<(u32, String, &Function)>> = BTreeMap::new();
     let mut type_idents_per_package: BTreeMap<PackagePath, BTreeSet<String>> = BTreeMap::new();
-    let mut type_files: Vec<(PackagePath, String, String)> = Vec::new(); // (pkg, ident, body)
+    let mut type_files: Vec<(PackagePath, String, String)> = Vec::new();
     let mut recursive_aliases: Vec<(PackagePath, String, String, &Ty)> = Vec::new();
     let mut union_registry: Vec<UnionReg> = Vec::new();
-    // (alias FQN, body descriptor expression) per recursive alias. A
-    // descriptor names a recursive alias rather than expanding it, and an
-    // alias is transparent, so the bridge reads the body to find the member
-    // a value inhabits (an empty list under `json` is a `json[]`).
     let mut alias_bodies: Vec<(String, String)> = Vec::new();
 
     for (name, symbol) in pool {
@@ -229,10 +161,6 @@ fn to_source_code_internal(
                 }
                 let ident = java_identifier(class.name.name().as_str());
                 match class.crossing {
-                    // A class that crosses as its own wire value (media, a
-                    // prompt), as a live capability (a stream, a function
-                    // spec) or as a host's handle to its own value is the
-                    // runtime library's wrapper, never generated.
                     ClassCrossing::Media(_)
                     | ClassCrossing::Prompt
                     | ClassCrossing::Stream
@@ -318,8 +246,6 @@ fn to_source_code_internal(
                     function,
                 ));
             }
-            // Non-recursive aliases erase at every use site; recursive
-            // aliases mint a nominal type (emitted below).
             Symbol::TypeAlias(alias) if alias.recursive => {
                 let ident = java_identifier(name.name().as_str());
                 type_idents_per_package
@@ -356,8 +282,6 @@ fn to_source_code_internal(
         }
     }
 
-    // Per-package free-function holders. `Fns$` when a generated type
-    // in the same package is already named `Fns`.
     for (pkg, mut entries) in fns_per_package {
         entries.sort_by(|a, b| (a.0, a.1.as_str()).cmp(&(b.0, b.1.as_str())));
         let functions: Vec<(String, &Function)> =
@@ -390,9 +314,6 @@ fn to_source_code_internal(
         );
     }
 
-    // Recursive aliases: a recursive alias over a union renders as a
-    // minted union under the alias's own name; other recursive shapes
-    // get a reserved placeholder until the aliases capability lands.
     for (pkg, ident, alias_fqn, resolves_to) in recursive_aliases {
         let ctx = TranslateCtx {
             aliases: &aliases,
@@ -412,10 +333,6 @@ fn to_source_code_internal(
                 .collect();
             let (union_binary, arm_entries) =
                 union_registration(&pkg, &ident, &arms, &aliases, &crossings);
-            // Two registrations — by the arm SET (structural, derived runtime-side)
-            // AND by the alias's own FQN: the engine may send self_type either
-            // resolved (the member union) or as the alias node, depending on how
-            // the declared type was spelled.
             union_registry.push(UnionReg {
                 alias_fqn: None,
                 union_binary: union_binary.clone(),
@@ -435,18 +352,6 @@ fn to_source_code_internal(
         out.insert(java_file_path(&pkg, &ident), with_package(&pkg, &body));
     }
 
-    // Anonymous multi-arm unions no longer mint nominal files: they
-    // render inline as the runtime's generic arity family
-    // (`baml_bridge.Union{n}<...>`) and decode is type-directed via the
-    // per-binding descriptors, so nothing records into `sink.unions`.
-    // The only nominal union files are the recursive aliases emitted
-    // above (a positional generic cannot reference itself).
-
-    // Host-callable functional interfaces (design point E): a callable whose
-    // own type carries optional params / arity > 2 has no `java.util.function`
-    // shape, so `translate_callable` minted a `@FunctionalInterface` (recorded in
-    // `sink.callbacks`, deduped per package). Emit one file per interface beside
-    // its owning package, after all rendering has populated the sink.
     for (pkg, entries) in &sink.callbacks {
         for (_, iface) in entries {
             out.insert(
@@ -456,10 +361,6 @@ fn to_source_code_internal(
         }
     }
 
-    // Root runtime anchor. Loading any generated class must (in a
-    // later phase) trigger idempotent runtime initialization from the
-    // embedded bytecode — the Java analog of Python's root-package
-    // import side effect.
     let root = PackagePath {
         segments: Vec::new(),
     };
@@ -481,9 +382,6 @@ fn to_source_code_internal(
         ));
     }
     for reg in &union_registry {
-        // Arm tokens are BamlType builder EXPRESSIONS (emitted raw); record binary
-        // names are strings. The structural key is derived runtime-side from the
-        // arms, so the emitter renders no grammar string.
         let tokens: Vec<String> = reg.arms.iter().map(|(t, _)| t.clone()).collect();
         let records: Vec<String> = reg.arms.iter().map(|(_, r)| format!("{r:?}")).collect();
         let union_binary = &reg.union_binary;
@@ -509,10 +407,6 @@ fn to_source_code_internal(
     } in &class_registry
     {
         let field_list: Vec<String> = fields.iter().map(|f| format!("{f:?}")).collect();
-        // Field descriptors are BamlType builder expressions (or the literal
-        // `null` for a wire-driven field) — emitted raw. A generic class also
-        // names its type parameters, so the encoder can substitute an
-        // instance's bound arguments into the descriptors that mention them.
         let type_param_list = if type_params.is_empty() {
             String::new()
         } else {
@@ -603,12 +497,6 @@ fn to_source_code_internal(
         out.insert(java_file_path(&root, &options_ident), with_package(&root, &replace_java_ident("public final class BamlOptions extends baml_bridge.InvocationOptions { private BamlOptions() { super(null, null, null); } public static BamlOptions empty() { return new BamlOptions(); } }\n", "BamlOptions", &options_ident)));
     }
 
-    // Compiled BAML bytecode as an embedded-bytecode text resource (base64
-    // of an LZ4 frame), passed to the bridge as raw bytes and decoded
-    // natively. Text keeps the emitter's
-    // `HashMap<PathBuf, String>` contract (raw bytecode is not valid
-    // UTF-8) and dodges Java's 64KB static-initializer / constant-pool
-    // limits that rule out a byte-array literal.
     out.insert(
         PathBuf::from("inlinedbaml.b64"),
         baml_sdkgen_types::embedded_bytecode_base64(baml_bytecode),
@@ -620,7 +508,6 @@ fn to_source_code_internal(
         );
     }
 
-    // Prepend the do-not-edit banner to every `.java` file.
     for (path, content) in &mut out {
         let is_java = path
             .extension()
@@ -660,15 +547,6 @@ pub fn to_source_code_with_bytecode_and_metadata(
     )
 }
 
-/// A structural string token for a type, used ONLY as the emitter-internal
-/// dedup key for a minted host-callable functional interface
-/// ([`crate::translate_ty::callback_signature_key`]) — it never crosses to the
-/// Java runtime. A generic class carries its concrete args (`Wrapper<int>` vs
-/// `Wrapper<string>`) so distinct instantiations get distinct keys. (Union arm
-/// tokens and decode descriptors are typed `BamlType`s now — see
-/// `crate::translate_ty::registry_arm_expr` / `descriptor_expr`; this token no
-/// longer feeds any registry key or wire comparison, so it carries the raw
-/// literal value with no escaping.)
 pub(crate) fn signature_token(ty: &Ty, aliases: &AliasTable, crossings: &CrossingTable) -> String {
     match ty {
         Ty::Int => "int".to_string(),
@@ -679,12 +557,6 @@ pub(crate) fn signature_token(ty: &Ty, aliases: &AliasTable, crossings: &Crossin
         Ty::Null => "null".to_string(),
         Ty::Uint8Array => "uint8array".to_string(),
         Ty::Unknown => "unknown".to_string(),
-        // A generic class carries its concrete type args in its identity token
-        // (`Wrapper<int>` vs `Wrapper<string>`) — kept for parity with
-        // `registry_arm_expr`, which distinguishes two instantiations so a union /
-        // registry key can't silently first-win. (The class *descriptor* path
-        // stays bare — see `descriptor_expr`'s `Class` arm — so class decode still
-        // resolves by FQN.)
         Ty::Class(name, _) if crate::translate_ty::is_host_value(name, crossings) => {
             "handle".to_string()
         }
@@ -721,15 +593,13 @@ pub(crate) fn signature_token(ty: &Ty, aliases: &AliasTable, crossings: &Crossin
         },
         Ty::Media(kind) => format!("media:{}", format!("{kind:?}").to_lowercase()),
         Ty::Function { .. } => "callable".to_string(),
-        // Types the Java SDK does not model yet collapse to the opaque
-        // `unknown` token (the conservative "?"-token fallback).
         Ty::Interface(..)
         | Ty::Type
         | Ty::Resource
         | Ty::PromptAst
         | Ty::Never
         | Ty::Future(..) => "unknown".to_string(),
-        Ty::Union(..) => "union".to_string(), // banned by validate(); defensive
+        Ty::Union(..) => "union".to_string(),
         Ty::Tuple(items) => {
             let inner: Vec<String> = items
                 .iter()
@@ -740,9 +610,6 @@ pub(crate) fn signature_token(ty: &Ty, aliases: &AliasTable, crossings: &Crossin
     }
 }
 
-/// The canonical dotted BAML FQN of a named type (`pkg.namespace….Name`),
-/// shared by [`signature_token`] and the typed decode-descriptor builders in
-/// [`crate::translate_ty`].
 pub(crate) fn baml_fqn(name: &baml_sdkgen_types::Name) -> String {
     let mut s = String::from(name.package().as_str());
     for seg in name.namespace() {
@@ -754,12 +621,6 @@ pub(crate) fn baml_fqn(name: &baml_sdkgen_types::Name) -> String {
     s
 }
 
-/// Build one union registry entry: the sealed interface's binary name and
-/// per-arm `(arm-token BamlType expression, record binary name)` pairs in
-/// declaration order. Record binary names use the `$` nested separator
-/// (`baml_sdk.unions.UnionIntOrString$IntValue`). The registry key is derived
-/// runtime-side from the arm set (sorted + distinct `List<BamlType>`), so the
-/// emitter renders no signature string.
 fn union_registration(
     pkg: &PackagePath,
     ident: &str,
@@ -782,11 +643,6 @@ fn union_registration(
     (union_binary, arm_entries)
 }
 
-/// The root runtime-anchor class name: `Baml`, or `Baml$` when a user BAML type
-/// at the ROOT namespace generates a file that would claim the `Baml` name (a
-/// root-package `Class`/`Enum`/recursive `TypeAlias`). Non-recursive aliases
-/// erase (no file), and functions land on `Fns`, so only those three kinds can
-/// collide. Mirrors the `Fns` → `Fns$` holder escape.
 fn root_type_claimed(pool: &SymbolPool, ident: &str) -> bool {
     pool.iter().any(|(name, symbol)| {
         route(name).segments.is_empty()
@@ -815,8 +671,6 @@ fn root_facade_ident(pool: &SymbolPool, ident: &str) -> String {
     }
 }
 
-/// Replace a generator-owned Java identifier without altering longer names such
-/// as `InvocationOptions` or `DynamicTarget`.
 fn replace_java_ident(source: &str, ident: &str, replacement: &str) -> String {
     let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
     let mut out = String::new();
@@ -871,7 +725,6 @@ mod tests {
         }
     }
 
-    // Type constructors that keep the fixture builders readable.
     fn t_int() -> Ty {
         Ty::Int
     }
@@ -914,7 +767,6 @@ mod tests {
     fn t_null() -> Ty {
         Ty::Null
     }
-    /// `T?` — a nullable BAML type (`T | null`).
     fn t_opt(inner: Ty) -> Ty {
         Ty::Union(Box::new([inner, t_null()]))
     }
@@ -993,9 +845,6 @@ mod tests {
         })
     }
 
-    /// A one-argument method `Function` (same shape the pool builder
-    /// hands the class emitter). The receiver is never listed here —
-    /// the emitter prepends it for instance methods.
     fn method_fn(name: &str, arg: (&str, Ty), ret: Ty, span: u32) -> Function {
         Function {
             name: BaseName::new(name),
@@ -1034,8 +883,6 @@ mod tests {
         })
     }
 
-    /// A recursive type alias `RecList = int | RecList[]` — self-
-    /// referential, so `recursive: true`.
     fn recursive_alias_sym(n: &Name, span: u32) -> Symbol {
         Symbol::TypeAlias(TypeAlias {
             name: n.clone(),
@@ -1291,10 +1138,6 @@ mod tests {
 
     #[test]
     fn class_accessor_escapes_object_final_method_names() {
-        // A field may legally be called `wait`, but its accessor may not:
-        // `wait()` cannot override `java.lang.Object`'s final `wait()`, so the
-        // generated class would not compile. The field keeps its name and the
-        // accessor takes the `$` escape.
         let mut pool = SymbolPool::new();
         let n = name("user", &["collide"], "Collide");
         pool.insert(
@@ -1309,14 +1152,12 @@ mod tests {
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("collide/Collide.java")];
 
-        // Fields keep the BAML names.
         assert!(file.contains("private final long wait;"), "{file}");
         assert!(
             file.contains("private final java.lang.String notify;"),
             "{file}"
         );
 
-        // Accessors are escaped, and read the unescaped field.
         assert!(file.contains("public long wait$() {"), "{file}");
         assert!(file.contains("return this.wait;"), "{file}");
         assert!(
@@ -1324,10 +1165,8 @@ mod tests {
             "{file}"
         );
 
-        // A non-colliding field is untouched.
         assert!(file.contains("public long ok() {"), "{file}");
 
-        // The un-escaped forms must not be declared as methods.
         assert!(!file.contains("public long wait() {"), "{file}");
     }
 
@@ -1393,10 +1232,6 @@ mod tests {
 
     #[test]
     fn baml_param_name_yields_to_user_argument_named_baml() {
-        // A BAML argument can be literally
-        // named `baml`; the synthetic cancellation parameter must escape
-        // (`baml` -> `baml$`) instead of colliding (javac: "variable baml is
-        // already defined").
         let mut pool = SymbolPool::new();
         pool.insert(
             name("user", &["lorem"], "reserved_args"),
@@ -1427,7 +1262,6 @@ mod tests {
             file.contains(", $RET0, baml$);"),
             "escaped name must thread to the runtime call: {file}"
         );
-        // The plain pair keeps the user's `baml` untouched.
         assert!(
             file.contains("reserved_args(java.lang.String baml) {"),
             "{file}"
@@ -1442,8 +1276,6 @@ mod tests {
         let file = &out[&PathBuf::from("lorem/Fns.java")];
         assert!(file.contains("public final class Fns {"));
         assert!(file.contains("public static long extract_resume(long x) {"));
-        // The return-type decode descriptor is a typed `baml_bridge.BamlType`,
-        // pooled into a per-holder constant and passed by name as the last call arg.
         assert!(
             file.contains(
                 "private static final baml_bridge.BamlType $RET0 = baml_bridge.BamlType.INT;"
@@ -1456,9 +1288,6 @@ mod tests {
         assert!(file.contains(
             "public static java.util.concurrent.CompletableFuture<java.lang.Long> extract_resume_async(long x) {"
         ));
-        // The async sibling returns the callAsync future itself (the object
-        // that owns `cancel`), reinterpreted to the element type via a
-        // wildcard-bridge cast — no `thenApply` stage.
         assert!(
             file.contains(
                 "return (java.util.concurrent.CompletableFuture<java.lang.Long>) (java.util.concurrent.CompletableFuture<?>) (java.util.concurrent.CompletableFuture<java.lang.Object>) (java.util.concurrent.CompletableFuture<?>) baml_bridge.BamlFfi.callAsync(\"user.lorem.extract_resume\", new java.lang.String[] {\"x\"}, new java.lang.Object[] {x}, $RET0);"
@@ -1467,8 +1296,6 @@ mod tests {
         );
         assert!(!file.contains("thenApply"), "{file}");
 
-        // Trailing-`baml` overload pair (cancellation): `BamlOptions` last,
-        // threaded to the runtime as the final callSync/callAsync argument.
         assert!(
             file.contains("public static long extract_resume(long x, baml_sdk.BamlOptions baml) {"),
             "{file}"
@@ -1493,10 +1320,6 @@ mod tests {
 
     #[test]
     fn throwing_function_renders_throws_tags_on_both_siblings() {
-        // A free function that throws `ParseError | TimeoutError` documents
-        // one `@throws <UnqualifiedName>` tag per arm, in source order, on
-        // both the sync binding and its `_async` sibling; the summary
-        // precedes the tags.
         let mut pool = SymbolPool::new();
         let f = Function {
             name: BaseName::new("LoadDoc"),
@@ -1524,14 +1347,10 @@ mod tests {
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("raises_test/Fns.java")];
 
-        // Both arms, unqualified (FQN leaf only), one tag per line.
         assert!(file.contains(" * @throws ParseError\n"), "{file}");
         assert!(file.contains(" * @throws TimeoutError\n"), "{file}");
-        // Each entry point carries the same javadoc: the required-only pair
-        // (sync + async) and its trailing-`baml` overload pair → four of each.
         assert_eq!(file.matches("@throws ParseError").count(), 4, "{file}");
         assert_eq!(file.matches("@throws TimeoutError").count(), 4, "{file}");
-        // The summary precedes the `@throws` block.
         let summary = file.find("Load a document from a path.").unwrap();
         let throws = file.find("@throws").unwrap();
         assert!(summary < throws, "{file}");
@@ -1539,7 +1358,6 @@ mod tests {
 
     #[test]
     fn non_throwing_function_has_no_throws_tags() {
-        // `func_sym` has no throws contract → no `@throws` tag anywhere.
         let mut pool = SymbolPool::new();
         pool.insert(name("user", &["lorem"], "extract_resume"), func_sym(0));
         let out = emit_sdk(&pool);
@@ -1549,8 +1367,6 @@ mod tests {
 
     #[test]
     fn throwing_methods_render_throws_tags() {
-        // Both a static and an instance method surface their single-arm
-        // throws contract as an `@throws` tag on the generated class.
         let mut pool = SymbolPool::new();
         let n = name("user", &["raises_test"], "DocLoader");
         let mut load = method_fn("load", ("path", t_string()), t_string(), 2);
@@ -1583,8 +1399,6 @@ mod tests {
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("methods_on_classes/Greeter.java")];
 
-        // Static method: `static` binding, no receiver — same shape as a
-        // free function, bound to `<class fqn>.<method>`.
         assert!(file.contains("public static java.lang.String create(java.lang.String name) {"));
         assert!(file.contains(
             "return (java.lang.String) baml_bridge.BamlFfi.callSync(\"user.methods_on_classes.Greeter.create\", new java.lang.String[] {\"name\"}, new java.lang.Object[] {name}, $RET0);"
@@ -1593,8 +1407,6 @@ mod tests {
             "public static java.util.concurrent.CompletableFuture<java.lang.String> create_async(java.lang.String name) {"
         ));
 
-        // Instance method: non-static, receiver prepended as `self` /
-        // `this` in the runtime arrays.
         assert!(file.contains("public java.lang.String greet(java.lang.String greeting) {"));
         assert!(!file.contains("public static java.lang.String greet("));
         assert!(file.contains(
@@ -1608,7 +1420,6 @@ mod tests {
             "return (java.util.concurrent.CompletableFuture<java.lang.String>) (java.util.concurrent.CompletableFuture<?>) (java.util.concurrent.CompletableFuture<java.lang.Object>) (java.util.concurrent.CompletableFuture<?>) baml_bridge.BamlFfi.callAsync(\"user.methods_on_classes.Greeter.greet\", new java.lang.String[] {\"self\", \"greeting\"}, new java.lang.Object[] {this, greeting}, $RET0);"
         ), "{file}");
 
-        // Trailing-`baml` overloads land on both the static and instance methods.
         assert!(file.contains(
             "public static java.lang.String create(java.lang.String name, baml_sdk.BamlOptions baml) {"
         ), "{file}");
@@ -1655,8 +1466,6 @@ mod tests {
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("reflect/Package.java")];
 
-        // A handle wrapper: binds its private constructor as the decode factory,
-        // has no public constructor and none of the declared fields.
         assert!(
             file.contains("public final class Package extends baml_bridge.BamlOpaque {"),
             "{file}"
@@ -1670,10 +1479,7 @@ mod tests {
         assert!(!file.contains("public Package("), "{file}");
         assert!(!file.contains("_inner"), "{file}");
         assert!(!file.contains("equals("), "{file}");
-        // Not generic: no type arguments to read back.
         assert!(!file.contains("bamlTypeArgs"), "{file}");
-        // Methods send the instance itself as the receiver; a position typed as
-        // the class decodes through its descriptor.
         assert!(file.contains(
             "baml_bridge.BamlFfi.callSync(\"reflect.Package.merge\", new java.lang.String[] {\"self\", \"other\"}, new java.lang.Object[] {this, other}, $RET0);"
         ), "{file}");
@@ -1681,7 +1487,6 @@ mod tests {
             "private static final baml_bridge.BamlType $RET0 = baml_bridge.BamlType.classByFqn(\"reflect.Package\");"
         ), "{file}");
 
-        // Registered by name alone, never as a by-fields class.
         let anchor = &out[&PathBuf::from("Baml.java")];
         assert!(anchor.contains(
             "baml_bridge.TypeRegistry.registerOpaqueClass(\"reflect.Package\", \"baml_sdk.reflect.Package\");"
@@ -1692,9 +1497,6 @@ mod tests {
         );
     }
 
-    /// A generic opaque class reads back the type arguments the engine stated
-    /// for its instance, escaping the readback from a BAML method that claims
-    /// its name.
     #[test]
     fn generic_opaque_class_reads_back_its_type_arguments() {
         let mut pool = SymbolPool::new();
@@ -1733,7 +1535,6 @@ mod tests {
     #[test]
     fn optional_args_emit_configurator_overload_and_opts_class() {
         use baml_sdkgen_types::{DefaultLiteral, FunctionArgumentDefault};
-        // (required int x, optional int opt1 default, optional string opt2 default)
         let mut pool = SymbolPool::new();
         let f = Function {
             name: BaseName::new("optional_args_probe"),
@@ -1778,14 +1579,11 @@ mod tests {
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("Fns.java")];
 
-        // The required-only pair is preserved: its base arrays carry ONLY the
-        // required arg, so untouched optionals are absent (engine defaults).
         assert!(file.contains("public static long optional_args_probe(long x) {"));
         assert!(file.contains(
             "return (java.lang.Long) baml_bridge.BamlFfi.callSync(\"user.optional_args_probe\", new java.lang.String[] {\"x\"}, new java.lang.Object[] {x}, $RET0);"
         ));
 
-        // The configurator overload pair: a trailing Consumer<...$Opts>.
         assert!(file.contains(
             "public static long optional_args_probe(long x, java.util.function.Consumer<optional_args_probe$Opts> $cfg) {"
         ));
@@ -1793,16 +1591,12 @@ mod tests {
             "public static java.util.concurrent.CompletableFuture<java.lang.Long> optional_args_probe_async(long x, java.util.function.Consumer<optional_args_probe$Opts> $cfg) {"
         ));
 
-        // Overload body: run the configurator, then append the touched
-        // optionals onto the required base arrays via the opts accessors.
         assert!(file.contains("optional_args_probe$Opts $opts = new optional_args_probe$Opts();"));
         assert!(file.contains("$cfg.accept($opts);"));
         assert!(file.contains(
             "baml_bridge.BamlFfi.callSync(\"user.optional_args_probe\", $opts.$names(new java.lang.String[] {\"x\"}), $opts.$args(new java.lang.Object[] {x}), $RET0);"
         ));
 
-        // The configurator overload gains its own trailing-`baml` pair, with
-        // `baml` after the Consumer (always last).
         assert!(file.contains(
             "public static long optional_args_probe(long x, java.util.function.Consumer<optional_args_probe$Opts> $cfg, baml_sdk.BamlOptions baml) {"
         ), "{file}");
@@ -1813,14 +1607,12 @@ mod tests {
             "baml_bridge.BamlFfi.callSync(\"user.optional_args_probe\", $opts.$names(new java.lang.String[] {\"x\"}), $opts.$args(new java.lang.Object[] {x}), $RET0, baml);"
         ), "{file}");
 
-        // Nested opts class with BOXED fluent setters (null must be passable).
         assert!(file.contains("public static final class optional_args_probe$Opts {"));
         assert!(file.contains("public optional_args_probe$Opts opt1(java.lang.Long v) {"));
         assert!(file.contains("public optional_args_probe$Opts opt2(java.lang.String v) {"));
         assert!(file.contains("this.$values.put(\"opt1\", v);"));
         assert!(file.contains("this.$touched.add(\"opt1\");"));
 
-        // Package-visible accessors the binding reads.
         assert!(file.contains("java.lang.String[] $names(java.lang.String[] base) {"));
         assert!(file.contains("java.lang.Object[] $args(java.lang.Object[] base) {"));
     }
@@ -1865,7 +1657,6 @@ mod tests {
         let file = &out[&PathBuf::from("Fns.java")];
         assert!(file.contains("public probe_stream$Opts client(java.lang.Object v) {"));
         assert!(file.contains("this.$values.put(\"client\", v);"));
-        // The callback is nullable, so `null` stays `null`.
         assert!(
             file.contains("this.$values.put(\"on_event\", baml_bridge.BamlTypedCallable.orNull(v")
         );
@@ -1964,16 +1755,13 @@ mod tests {
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("OptBox.java")];
 
-        // Required-only instance binding: receiver prepended as self/this.
         assert!(file.contains("public long probe(long arg0) {"));
-        // Configurator overload keeps the receiver first, the Consumer last.
         assert!(file.contains(
             "public long probe(long arg0, java.util.function.Consumer<probe$Opts> $cfg) {"
         ));
         assert!(file.contains(
             "baml_bridge.BamlFfi.callSync(\"user.OptBox.probe\", $opts.$names(new java.lang.String[] {\"self\", \"arg0\"}), $opts.$args(new java.lang.Object[] {this, arg0}), $RET0);"
         ));
-        // The nested opts class is static (instantiable from an instance method).
         assert!(file.contains("public static final class probe$Opts {"));
         assert!(file.contains("public probe$Opts opt1(java.lang.Long v) {"));
     }
@@ -1981,9 +1769,6 @@ mod tests {
     #[test]
     fn optional_args_callable_mints_functional_interface_and_types_param() {
         use baml_sdkgen_types::{CallableParam, CodegenFunctionParamMode};
-        // A free function taking a callable whose own type carries optionals
-        // (`(x: int, y?: int, z?: int) -> int`): the param types as the minted
-        // interface, and the interface file is emitted beside `Fns`.
         let mut pool = SymbolPool::new();
         let callback_ty = Ty::Function {
             params: Box::new([
@@ -2034,7 +1819,6 @@ mod tests {
         pool.insert(name("user", &["host_cb"], "call_cb"), Symbol::Function(f));
         let out = emit_sdk(&pool);
 
-        // The Fns param is typed as the minted interface (not Object).
         let fns = &out[&PathBuf::from("host_cb/Fns.java")];
         assert!(
             fns.contains(
@@ -2043,8 +1827,6 @@ mod tests {
             "{fns}"
         );
 
-        // The interface file: extends the marker, single-abstract SAM, the
-        // dispatch reshape, and a nested Opts bag with nullable accessors.
         let iface = &out[&PathBuf::from("host_cb/IntOptCallback.java")];
         assert!(
             iface
@@ -2068,7 +1850,6 @@ mod tests {
             "{iface}"
         );
         assert!(iface.contains("final class Opts {"), "{iface}");
-        // The Opts bag accessors are `@Nullable` by design (null ⇒ BAML omitted).
         assert!(
             iface.contains("public java.lang.@org.jspecify.annotations.Nullable Long y() {"),
             "{iface}"
@@ -2112,7 +1893,6 @@ mod tests {
         let _ = emit_sdk(&pool);
     }
 
-    /// `(x: int) -> int throws never`, the callable type the position tests use.
     fn t_int_to_int() -> Ty {
         use baml_sdkgen_types::{CallableParam, CodegenFunctionParamMode};
         Ty::Function {
@@ -2126,15 +1906,12 @@ mod tests {
         }
     }
 
-    /// The descriptor a function-typed position of `(x: int) -> int` decodes
-    /// against when the position is spelled `host`.
     fn int_to_int_descriptor(host: &str) -> String {
         format!(
             "baml_bridge.BamlType.function({host}.class, java.util.List.of(new baml_bridge.BamlType.Param(null, baml_bridge.BamlType.INT, false)), baml_bridge.BamlType.INT, baml_bridge.BamlType.NEVER)"
         )
     }
 
-    /// A function with no arguments returning `ret`.
     fn returning(fn_name: &str, ret: Ty) -> Symbol {
         Symbol::Function(Function {
             name: BaseName::new(fn_name),
@@ -2157,8 +1934,6 @@ mod tests {
         );
         let out = emit_sdk(&pool);
         let fns = &out[&PathBuf::from("Fns.java")];
-        // The owning interface is the method's return type, and the return
-        // descriptor names it: the decoder builds the closure, no wrapper call.
         let owning = fns
             .split("public static ")
             .nth(1)
@@ -2172,17 +1947,14 @@ mod tests {
     #[test]
     fn nested_callable_positions_decode_into_their_functional_type() {
         let mut pool = SymbolPool::new();
-        // `fn_list() -> ((x: int) -> int)[]`: a list element.
         pool.insert(
             name("user", &[], "fn_list"),
             returning("fn_list", t_list(t_int_to_int())),
         );
-        // `fn_or_string() -> ((x: int) -> int) | string`: a union option.
         pool.insert(
             name("user", &[], "fn_or_string"),
             returning("fn_or_string", t_union(vec![t_int_to_int(), t_string()])),
         );
-        // `hof(cb: (f: (x: int) -> int) -> int) -> int`: a callback's parameter.
         let cb = Ty::Function {
             params: Box::new([baml_sdkgen_types::CallableParam {
                 name: Some(BaseName::new("f")),
@@ -2211,7 +1983,6 @@ mod tests {
                 origin: origin(1),
             }),
         );
-        // `class Holder { f (x: int) -> int }`: a field.
         let holder = name("user", &[], "Holder");
         pool.insert(
             holder.clone(),
@@ -2251,7 +2022,7 @@ mod tests {
         pool.insert(cls.clone(), class_sym(&cls, &[], 0));
         pool.insert(name("user", &["lorem"], "extract_resume"), func_sym(1));
         let out = emit_sdk(&pool);
-        assert!(out.contains_key(&PathBuf::from("lorem/Fns.java"))); // the user class
+        assert!(out.contains_key(&PathBuf::from("lorem/Fns.java")));
         let holder = &out[&PathBuf::from("lorem/Fns$.java")];
         assert!(holder.contains("public final class Fns$ {"));
     }
@@ -2271,16 +2042,12 @@ mod tests {
         );
         let out = emit_sdk(&pool);
         let container = &out[&PathBuf::from("unions/UnionContainer.java")];
-        // Anonymous unions render inline as the runtime's arity family;
-        // no nominal sealed type (and no `unions$` file) is minted.
         assert!(
             container.contains(
                 "private final baml_bridge.Union2<java.lang.Long, java.lang.String> value;"
             )
         );
         assert!(!out.contains_key(&PathBuf::from("unions$/UnionIntOrString.java")));
-        // registerClass carries a parallel per-field decode-descriptor
-        // array (typed `baml_bridge.BamlType[]`) as its fourth argument.
         let anchor = &out[&PathBuf::from("Baml.java")];
         assert!(anchor.contains(
             "baml_bridge.TypeRegistry.registerClass(\"user.unions.UnionContainer\", \"baml_sdk.unions.UnionContainer\", new java.lang.String[] {\"value\"}, new baml_bridge.BamlType[] {baml_bridge.BamlType.union(baml_bridge.BamlType.INT, baml_bridge.BamlType.STRING)});"
@@ -2289,10 +2056,6 @@ mod tests {
 
     #[test]
     fn recursive_alias_mints_nominal_union_and_registers() {
-        // A recursive alias keeps its minted nominal sealed type (a
-        // positional generic can't reference itself) and still emits BOTH
-        // union registrations: the structural signature AND the alias's
-        // own FQN.
         let mut pool = SymbolPool::new();
         let n = name("user", &["aliases"], "RecList");
         pool.insert(n.clone(), recursive_alias_sym(&n, 0));
@@ -2305,19 +2068,12 @@ mod tests {
         assert!(file.contains("record IntValue(java.lang.Long value) implements RecList {}"));
 
         let anchor = &out[&PathBuf::from("Baml.java")];
-        // Structural registration: keyed runtime-side by the arm SET, so the
-        // emitter passes the sealed name + the typed arm tokens (no signature
-        // string). Arms: `int` and `list<RecList>` (the alias's self-reference).
         assert!(anchor.contains(
             "baml_bridge.TypeRegistry.registerUnion(\"baml_sdk.aliases.RecList\", new baml_bridge.BamlType[] {baml_bridge.BamlType.INT, baml_bridge.BamlType.list(baml_bridge.BamlType.classByFqn(\"user.aliases.RecList\"))},"
         ), "{anchor}");
-        // Alias-FQN registration (the engine may send self_type either way).
         assert!(anchor.contains(
             "baml_bridge.TypeRegistry.registerUnionAlias(\"user.aliases.RecList\", \"baml_sdk.aliases.RecList\", new baml_bridge.BamlType[] {baml_bridge.BamlType.INT, baml_bridge.BamlType.list(baml_bridge.BamlType.classByFqn(\"user.aliases.RecList\"))},"
         ), "{anchor}");
-        // The alias's body as the exact type it names, its self-reference kept
-        // as the alias token: what the bridge reads to state an empty
-        // `RecList[]` member.
         assert!(anchor.contains(
             "baml_bridge.TypeRegistry.registerAliasBody(\"user.aliases.RecList\", baml_bridge.BamlType.union(baml_bridge.BamlType.INT, baml_bridge.BamlType.list(baml_bridge.BamlType.typeAlias(\"user.aliases.RecList\"))));"
         ), "{anchor}");
@@ -2354,8 +2110,6 @@ mod tests {
         assert!(file.contains("package baml_sdk.void$;"));
     }
 
-    /// A host's own value is the host's handle, `baml_bridge.BamlHandle`, in
-    /// every position a type names it, and its class emits nothing.
     #[test]
     fn host_value_class_is_the_host_handle() {
         use baml_sdkgen_types::{CallableParam, ClassCrossing, CodegenFunctionParamMode};
@@ -2447,7 +2201,6 @@ mod tests {
         assert!(definitions.is_empty(), "{definitions:?}");
     }
 
-    /// A class with no members, crossing as `crossing`.
     fn crossing_sym(n: &Name, crossing: baml_sdkgen_types::ClassCrossing, span: u32) -> Symbol {
         let Symbol::Class(mut class) = class_sym(n, &[], span) else {
             unreachable!("class_sym builds a class");
@@ -2488,8 +2241,6 @@ mod tests {
         );
         let resp = name("baml", &["http"], "Response");
         pool.insert(resp.clone(), class_sym(&resp, &[], 5));
-        // A class crossing as media is the runtime's media wrapper whatever
-        // it is called, and a class named like one crosses by its fields.
         let clip = name("user", &["shapes"], "Clip");
         pool.insert(
             clip.clone(),
@@ -2510,7 +2261,6 @@ mod tests {
         assert!(!out.contains_key(&PathBuf::from("shapes/Clip.java")));
         assert!(out.contains_key(&PathBuf::from("baml/http/Response.java")));
         assert!(out.contains_key(&PathBuf::from("shapes/Prompt.java")));
-        // A field of the media-crossing class is spelled by its wrapper.
         let mut pool = SymbolPool::new();
         pool.insert(
             clip.clone(),
@@ -2543,9 +2293,6 @@ mod tests {
         );
     }
 
-    // -- explicit generics: emitter surface ----------------------------------
-
-    /// A generic free function (`identity<T>(x: T) -> T`).
     fn generic_identity_sym(span: u32) -> Symbol {
         Symbol::Function(Function {
             name: BaseName::new("identity"),
@@ -2575,7 +2322,6 @@ mod tests {
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("generic_tests/Fns.java")];
 
-        // The required-only pair and its trailing-`baml` pair are preserved.
         assert!(
             file.contains("public static <T> T identity(T x) {"),
             "{file}"
@@ -2585,9 +2331,6 @@ mod tests {
             "{file}"
         );
 
-        // The `types` overload (no ctx) threads the bag through the 6-arg
-        // runtime call with a `null` ctx, and binds the argument's declared
-        // type `T` by the bag, so a value under it states the bound type.
         assert!(
             file.contains("public static <T> T identity(T x, baml_bridge.BamlTypes types) {"),
             "{file}"
@@ -2598,8 +2341,6 @@ mod tests {
             ),
             "{file}"
         );
-        // Without the bag the value carries the open slot type `T`: its own
-        // type binds `T`, and one with none (an empty list) is refused.
         assert!(
             file.contains(
                 "return (T) baml_bridge.BamlFfi.callSync(\"user.generic_tests.identity\", new java.lang.String[] {\"x\"}, new java.lang.Object[] {new baml_bridge.BamlTypedValue(x, $RET0)}, $RET0);"
@@ -2607,7 +2348,6 @@ mod tests {
             "{file}"
         );
 
-        // The `types` + `baml` overload passes both, in `(baml, types)` order.
         assert!(
             file.contains(
                 "public static <T> T identity(T x, baml_bridge.BamlTypes types, baml_sdk.BamlOptions baml) {"
@@ -2619,7 +2359,6 @@ mod tests {
             "{file}"
         );
 
-        // The async siblings gain the same two overloads.
         assert!(
             file.contains(
                 "public static <T> java.util.concurrent.CompletableFuture<T> identity_async(T x, baml_bridge.BamlTypes types) {"
@@ -2627,16 +2366,12 @@ mod tests {
             "{file}"
         );
 
-        // Exactly four sync + four async entry points (8 declarations): the
-        // required-only base's {types?}×{baml?} family.
         assert_eq!(file.matches("public static <T>").count(), 8, "{file}");
-        // A free function has no receiver, so no explicit-bag receiver guard.
         assert!(!file.contains("reified receiver"), "{file}");
     }
 
     #[test]
     fn non_generic_function_emits_no_types_overload() {
-        // `func_sym` is non-generic: only the required-only + ctx pairs, no bag.
         let mut pool = SymbolPool::new();
         pool.insert(name("user", &["lorem"], "extract_resume"), func_sym(0));
         let out = emit_sdk(&pool);
@@ -2647,8 +2382,6 @@ mod tests {
     #[test]
     fn generic_optional_function_emits_full_overload_matrix() {
         use baml_sdkgen_types::{DefaultLiteral, FunctionArgumentDefault};
-        // A generic (`<T>`) function with one optional arg → the worst-case
-        // matrix: {opts?}×{types?}×{baml?} = 8 pairs = 16 entry-point methods.
         let mut pool = SymbolPool::new();
         let f = Function {
             name: BaseName::new("probe"),
@@ -2681,19 +2414,13 @@ mod tests {
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("Fns.java")];
 
-        // 16 generic entry-point declarations (the opts class is `public static
-        // final class`, not `public static <T>`, so it doesn't count).
         assert_eq!(file.matches("public static <T>").count(), 16, "{file}");
-        // The fullest overload stacks every trailing param in order:
-        // `f(required…, opts, types, baml)`.
         assert!(
             file.contains(
                 "public static <T> T probe(T x, java.util.function.Consumer<probe$Opts> $cfg, baml_bridge.BamlTypes types, baml_sdk.BamlOptions baml) {"
             ),
             "{file}"
         );
-        // The configurator + types overload routes the opts accessors AND the
-        // bag through the runtime call.
         assert!(
             file.contains(
                 "baml_bridge.BamlFfi.callSync(\"user.probe\", $opts.$names(new java.lang.String[] {\"x\"}), $opts.$args(new java.lang.Object[] {new baml_bridge.BamlTypedValue(x, $RET0)}), $RET0, baml, types);"
@@ -2713,7 +2440,6 @@ mod tests {
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("generic_tests/GenericBox.java")];
 
-        // Reified factory: one BamlType token per class type param, then fields.
         assert!(
             file.contains(
                 "public static <T> GenericBox<T> of(baml_bridge.BamlType $t0, T value) {"
@@ -2732,7 +2458,6 @@ mod tests {
         );
         assert!(file.contains("        return $instance;"), "{file}");
 
-        // Readback delegates to the side-table.
         assert!(
             file.contains("public java.util.List<baml_bridge.BamlType> bamlTypeArgs() {"),
             "{file}"
@@ -2785,8 +2510,6 @@ mod tests {
 
     #[test]
     fn baml_type_args_readback_escapes_on_field_collision() {
-        // A BAML field literally named `bamlTypeArgs` claims that accessor name,
-        // so the readback method escapes to `bamlTypeArgs$()` (the Fns→Fns$ rule).
         let mut pool = SymbolPool::new();
         let n = name("user", &["g"], "Weird");
         pool.insert(
@@ -2795,9 +2518,7 @@ mod tests {
         );
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("g/Weird.java")];
-        // The field's own accessor keeps the un-escaped name.
         assert!(file.contains("public T bamlTypeArgs() {"), "{file}");
-        // The readback escapes.
         assert!(
             file.contains("public java.util.List<baml_bridge.BamlType> bamlTypeArgs$() {"),
             "{file}"
@@ -2834,12 +2555,10 @@ mod tests {
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("g/GenericBox.java")];
 
-        // The bare + ctx overloads take no bag and carry no guard.
         assert!(
             file.contains("public <U> java.lang.String pair_with(U other) {"),
             "{file}"
         );
-        // The explicit-bag overload exists and guards the receiver.
         assert!(
             file.contains(
                 "public <U> java.lang.String pair_with(U other, baml_bridge.BamlTypes types) {"
@@ -2851,8 +2570,6 @@ mod tests {
             "{file}"
         );
         assert!(file.contains("reified receiver"), "{file}");
-        // The guard rides only the two explicit-bag overloads (types-only and
-        // types+ctx), each sync + async → exactly four occurrences.
         assert_eq!(
             file.matches("if (baml_bridge.TypeRegistry.typeArgsOf(this).isEmpty()) {")
                 .count(),
@@ -2884,8 +2601,6 @@ mod tests {
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("g/GenericBox.java")];
 
-        // A static re-declares the class param plus its own; the `new` keyword
-        // escapes to `new$`; the explicit-bag overload exists with NO guard.
         assert!(
             file.contains("public static <T, V> ")
                 && file.contains("new$(V value, baml_bridge.BamlTypes types)"),
@@ -2894,13 +2609,8 @@ mod tests {
         assert!(!file.contains("reified receiver"), "{file}");
     }
 
-    // -- double field equality (NaN / ±0.0) ----------------------------------
-
     #[test]
     fn double_field_uses_double_compare_and_hashcode() {
-        // A `double` field must NOT use `==` (NaN != NaN; +0.0 == -0.0 with
-        // differing hashCodes breaks the equals/hashCode contract). Use
-        // Double.compare in equals and Double.hashCode in hashCode.
         let mut pool = SymbolPool::new();
         let n = name("user", &["primitives"], "Floaty");
         pool.insert(
@@ -2921,8 +2631,6 @@ mod tests {
         );
     }
 
-    // -- runtime-init static block on binding-bearing classes ----------------
-
     #[test]
     fn class_with_bindings_emits_runtime_init_static_block() {
         let mut pool = SymbolPool::new();
@@ -2938,7 +2646,6 @@ mod tests {
         );
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("methods_on_classes/Greeter.java")];
-        // The FIRST-touched entrypoint (`Greeter.create()`) must boot the runtime.
         assert!(
             file.contains("    static {\n        baml_sdk.Baml.ensure();\n    }"),
             "{file}"
@@ -2955,16 +2662,11 @@ mod tests {
         );
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("p/Plain.java")];
-        // A pure value class is only reached via decode (runtime already up).
         assert!(!file.contains("ensure()"), "{file}");
     }
 
-    // -- `_async` sibling collision escape -----------------------------------
-
     #[test]
     fn async_sibling_escapes_on_user_async_named_collision() {
-        // A user function `foo_async` collides with the generated `_async`
-        // sibling of `foo`; foo's SYNTHETIC sibling escapes to `foo_async$`.
         let mut pool = SymbolPool::new();
         pool.insert(
             name("user", &["lorem"], "foo"),
@@ -2976,21 +2678,14 @@ mod tests {
         );
         let out = emit_sdk(&pool);
         let file = &out[&PathBuf::from("lorem/Fns.java")];
-        // foo's sync + escaped async.
         assert!(file.contains("public static long foo() {"), "{file}");
         assert!(file.contains("foo_async$("), "{file}");
-        // The user's own foo_async sync + its (unescaped) async sibling.
         assert!(file.contains("public static long foo_async() {"), "{file}");
         assert!(file.contains("foo_async_async("), "{file}");
     }
 
-    // -- root `Baml` anchor collision escape ---------------------------------
-
     #[test]
     fn user_root_type_named_baml_escapes_anchor() {
-        // A user root-level type named `Baml` must NOT be clobbered by the
-        // generated anchor; the ANCHOR escapes to `Baml$` and every
-        // `<root>.Baml.ensure()` reference threads the escaped name.
         let mut pool = SymbolPool::new();
         let baml = name("user", &[], "Baml");
         pool.insert(
@@ -3000,12 +2695,10 @@ mod tests {
         pool.insert(name("user", &["lorem"], "extract_resume"), func_sym(1));
         let out = emit_sdk(&pool);
 
-        // The user's Baml type keeps Baml.java (not overwritten).
         let user = &out[&PathBuf::from("Baml.java")];
         assert!(user.contains("public final class Baml {"), "{user}");
         assert!(!user.contains("public static void ensure()"), "{user}");
 
-        // The anchor lives at Baml$.java.
         let anchor = &out[&PathBuf::from("Baml$.java")];
         assert!(anchor.contains("public final class Baml$ {"), "{anchor}");
         assert!(
@@ -3013,7 +2706,6 @@ mod tests {
             "{anchor}"
         );
 
-        // The Fns holder references the escaped anchor.
         let fns = &out[&PathBuf::from("lorem/Fns.java")];
         assert!(fns.contains("baml_sdk.Baml$.ensure();"), "{fns}");
     }
@@ -3050,12 +2742,8 @@ mod tests {
         );
     }
 
-    // ---- JSpecify nullness annotations ---------------------------------------
-
     #[test]
     fn nullable_field_accessor_return_is_annotated() {
-        // A `string?` field: the private field, constructor param, and accessor
-        // return all carry `@Nullable`; a non-null `int` field is untouched.
         let mut pool = SymbolPool::new();
         let n = name("user", &["nn"], "Doc");
         pool.insert(
@@ -3079,19 +2767,16 @@ mod tests {
             file.contains("public java.lang.@org.jspecify.annotations.Nullable String title() {"),
             "{file}"
         );
-        // The constructor param is annotated too.
         assert!(
             file.contains("java.lang.@org.jspecify.annotations.Nullable String title"),
             "{file}"
         );
-        // The non-null primitive field stays a bare unboxed `long`.
         assert!(file.contains("public long count() {"), "{file}");
         assert!(!file.contains("Nullable Long count"), "{file}");
     }
 
     #[test]
     fn nullable_list_element_field_is_annotated() {
-        // A `(string?)[]` field: the element is `@Nullable`, the list is not.
         let mut pool = SymbolPool::new();
         let n = name("user", &["nn"], "Tags");
         pool.insert(
@@ -3110,8 +2795,6 @@ mod tests {
 
     #[test]
     fn nullable_param_and_return_are_annotated() {
-        // `fn find(needle: string?) -> string?`: the required param and both the
-        // sync return and the async future's element type carry `@Nullable`.
         let mut pool = SymbolPool::new();
         let f = Function {
             name: BaseName::new("find"),
@@ -3148,10 +2831,6 @@ mod tests {
 
     #[test]
     fn unit_return_is_a_void_method() {
-        // `fn settle(x: null) -> null`: a unit return is a `void` method with
-        // no `return` and no `@Nullable`, and its async sibling completes with
-        // `java.lang.Void`. A unit *parameter* still has a value to pass, so it
-        // stays the boxed, nullable `Void`.
         let mut pool = SymbolPool::new();
         pool.insert(
             name("user", &["unit"], "settle"),
@@ -3177,8 +2856,6 @@ mod tests {
     #[test]
     fn nullable_optional_setter_param_is_annotated() {
         use baml_sdkgen_types::{DefaultLiteral, FunctionArgumentDefault};
-        // A nullable optional arg (`hint?: string?`) → its `$Opts` setter param
-        // is `@Nullable`; a non-null optional's setter is not.
         let mut pool = SymbolPool::new();
         let f = Function {
             name: BaseName::new("probe"),

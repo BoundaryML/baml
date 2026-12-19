@@ -1,8 +1,3 @@
-//! Instances the runtime keeps to itself (`baml.hash.DefaultHasher`) cross as
-//! references: one passed back is the same instance, wherever a class can
-//! sit. Its state shows which instance a call reached: one hasher fed "a" and
-//! then "b" hashes as a fresh one fed "ab".
-
 use std::sync::{Arc, Mutex};
 
 use baml_sdk::baml::hash::DefaultHasher;
@@ -21,7 +16,6 @@ fn test_references_a_returned_instance_passed_back_is_the_same_instance() {
         fed_twice,
         hash_after_sync(make_hasher_sync().unwrap(), "ab".to_string()).unwrap()
     );
-    // Negative control: a fresh hasher fed only "b" differs.
     assert_ne!(
         fed_twice,
         hash_after_sync(make_hasher_sync().unwrap(), "b".to_string()).unwrap()

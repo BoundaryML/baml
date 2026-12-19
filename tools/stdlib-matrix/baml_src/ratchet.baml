@@ -1,21 +1,3 @@
-// Ratchet: compare a fresh run against a previously generated report.
-//
-// Both sides are the canonical JSON, decoded into SymbolMatrix, so this
-// compares structures rather than rendered text — nothing here parses markdown.
-//
-// The baseline is whatever report the caller supplies: reports are artifacts,
-// not checked-in files, so CI passes a previous run's and a human can diff any
-// two.
-//
-// The gate is the report's *inputs* (its provenance). Comparing output would be
-// the wrong key: it stops being deterministic once model judgments land, and it
-// would fire for tool edits that reword a note without changing any fact about
-// either stdlib. The inputs decide whether an older report still describes
-// reality.
-//
-// Differences under identical inputs are still reported, as an advisory: they
-// mean the tool itself changed between the two reports.
-
 function short_sha(sha: string) -> string {
     if (sha.length() <= 12) {
         sha
@@ -24,8 +6,6 @@ function short_sha(sha: string) -> string {
     }
 }
 
-/// Human-readable lines for each input that moved. Empty means the baseline was
-/// built from exactly these inputs.
 function provenance_changes(before: MatrixProvenance, now: MatrixProvenance) -> string[] {
     let changes: string[] = [];
     if (before.baml_surface_sha256 != now.baml_surface_sha256) {
@@ -49,11 +29,6 @@ function provenance_changes(before: MatrixProvenance, now: MatrixProvenance) -> 
     changes
 }
 
-/// How the compared surface moved. A shrinking BAML surface or lost matches are
-/// regressions; more of either is an improvement. A moving TypeScript surface is
-/// neither — it reflects their release, not our work. Symbols still awaiting a
-/// judgement are reported on their own: an unjudged symbol is work outstanding,
-/// not a finding either way.
 function count_changes(before: MatrixCounts, now: MatrixCounts) -> BaselineComparison {
     let comparison = BaselineComparison {
         up_to_date: false,

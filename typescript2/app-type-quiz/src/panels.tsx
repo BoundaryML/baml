@@ -1,5 +1,3 @@
-// The pieces of a question and its reveal, each a view of a BAML value.
-
 import { useMemo } from 'react';
 import { highlight } from './highlight';
 import { segments } from './prose';
@@ -18,7 +16,6 @@ export function Code({ source }: { source: string }) {
   );
 }
 
-/** Prose from BAML, with the types it names set as code. */
 export function Prose({ text }: { text: string }) {
   return (
     <>
@@ -51,12 +48,6 @@ export function Claims({ claims }: { claims: Claim[] }) {
   );
 }
 
-/**
- * One program of a question. Before an answer it is bare, and labelled only
- * when it is one of two, since a lone program needs no name to be referred
- * to. After one it carries what the compiler made of it and what that turns
- * on, which for two programs is the part where they differ.
- */
 export function Program({
   files,
   label,
@@ -100,8 +91,6 @@ export function CompilerSays({ reported }: { reported: Reported }) {
       <p>The compiler says:</p>
       <ul>
         {reported.messages.map((message, at) => (
-          // A code can repeat (one E0068 per alias in a cycle), so the
-          // position keys the row; the list is never reordered.
           <li key={`${at}:${reported.codes[at] ?? ''}`}>
             <code className="code">{reported.codes[at] ?? ''}</code>{' '}
             <Prose text={message} />
@@ -112,10 +101,6 @@ export function CompilerSays({ reported }: { reported: Reported }) {
   );
 }
 
-/**
- * The spec's own words on a rule the learner keeps missing, shown before a
- * case that turns on it.
- */
 export function Teach({ rule }: { rule: Rule }) {
   const where =
     'heading' in rule.spec
@@ -138,11 +123,6 @@ export function Teach({ rule }: { rule: Rule }) {
   );
 }
 
-/**
- * The scoring rule, shown whole. It is derived from the abstain bar, so
- * answering beats holding back exactly when the learner is surer than the
- * bar: the honest play is the best one, and there is nothing to game.
- */
 export function PointsRule({ points }: { points: Points }) {
   return (
     <p className="rule-line">
@@ -152,7 +132,6 @@ export function PointsRule({ points }: { points: Points }) {
   );
 }
 
-/** A number with its sign, and a real minus. */
 export function signed(n: number): string {
   if (n > 0) {
     return `+${n}`;
@@ -163,7 +142,6 @@ export function signed(n: number): string {
   return '0';
 }
 
-/** A share as a whole percentage. */
 export function percent(share: number): string {
   return `${Math.round(share * 100)}%`;
 }

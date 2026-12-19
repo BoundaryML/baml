@@ -1,22 +1,10 @@
 #![warn(clippy::disallowed_methods)]
 use std::io::Write as _;
 
-/// The compiler workload is dominated by small short-lived allocations
-/// (`Ty` trees, `Vec`s, `SmolStr`s): the system allocator measured ~35% of
-/// remaining single-threaded CPU in the cold-compile audit. Installing
-/// mimalloc as the global allocator substantially cuts cold `baml check` /
-/// `baml build` wall time. This affects allocation only, not any rendered
-/// bytes.
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
-    // `check` lowers and type-checks files on rayon's workers, and the
-    // compiler recurses once per nesting level (the parser bounds nesting;
-    // lowering and type checking follow the same shape). The default 2 MiB
-    // worker stack is tight for that in a debug build: reserve 16 MiB per
-    // worker, virtual and committed lazily. `RUST_MIN_STACK` in
-    // `.cargo/config.toml` gives tests the same figure.
     rayon::ThreadPoolBuilder::new()
         .stack_size(16 << 20)
         .build_global()
@@ -29,11 +17,6 @@ fn main() {
 
     let argv: Vec<String> = std::env::args().collect();
 
-    // Route every top-level error through the graphical printer
-    // (bold-red "Error:" header + cause chain) so plain bails look the
-    // same as compiler diagnostics. Returning `Result<()>` from `main`
-    // would defer to anyhow's Debug printer instead, which renders the
-    // header uncolored.
     let exit_code = match baml_cli::run_cli(argv) {
         Ok(code) => code,
         Err(e) => {

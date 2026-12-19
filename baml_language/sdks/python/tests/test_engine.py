@@ -1,14 +1,3 @@
-"""
-Tests for bridge_python: Python → PyO3 → bridge_cffi → bex_engine pipeline.
-
-These tests embed BAML source directly and call functions through the full stack.
-No LLM calls — only pure expression functions — so these run without API keys.
-
-Run with:
-    cd baml_language/crates/bridge_python
-    uv run maturin develop --uv
-    uv run pytest tests/ -v
-"""
 
 import json
 import os
@@ -33,10 +22,6 @@ from baml_bridge import (
     set_unhandled_spawn_error_handler,
 )
 
-
-# ============================================================================
-# BAML source files used by tests.
-# ============================================================================
 
 EXPR_FUNCS_BAML = """\
 function ReturnOne() -> int {
@@ -96,13 +81,7 @@ function MakeCounter(start: int) -> () -> int throws never {
 """
 
 
-# ============================================================================
-# Helpers
-# ============================================================================
-
-
 def make_runtime(baml_source: str) -> BamlRuntime:
-    """Create a BamlRuntime from a single BAML source string."""
     return BamlRuntime.initialize_runtime(
         ".", {"main.baml": baml_source}
     )
@@ -140,12 +119,6 @@ raise SystemExit(42)
     assert "boom" in result.stderr
 
 
-# A host chooses what an unobserved spawn error does to its process
-# (`set_unhandled_spawn_error_handler`). The state is process-wide and the
-# default ends the process, so each case runs in a child process: `main` leaves
-# a failed task unobserved, `cancelled_main` cancels a task whose cleanup then
-# fails, and `cancelled_after_failure_main` cancels a task that has already
-# failed. A child that survives exits with status 42.
 UNHANDLED_SPAWN_SCRIPT = """\
 import json
 import sys
@@ -226,7 +199,6 @@ run("main")
 """
     )
 
-    # The process went on to its own exit, and the handler was the only report.
     assert result.returncode == 42, result.stderr
     assert "boom" not in result.stderr
     assert json.loads(result.stdout) == [
@@ -282,8 +254,6 @@ run("main")
     )
 
     assert result.returncode == 42, result.stderr
-    # `sys.unraisablehook` reports the handler's exception, and with it the
-    # error of the spawned task that the handler did not report.
     assert "the handler has a defect" in result.stderr
     assert "boom" in result.stderr
 
@@ -310,8 +280,6 @@ run("cancelled_after_failure_main")
 """
     )
 
-    # The task had failed before anything cancelled it, and the flag is still
-    # set: it says that the task was cancelled, not that the cancel came first.
     assert result.returncode == 42, result.stderr
     [seen] = json.loads(result.stdout)
     assert seen["cancelled"] is True
@@ -346,8 +314,6 @@ def test_set_unhandled_spawn_error_handler_returns_the_handler_it_replaces():
         set_unhandled_spawn_error_handler(original)
 
 
-# A call whose cleanup outlasts it: cancelled, it unwinds into a `defer` that
-# runs shielded for a minute.
 SLOW_CLEANUP_SCRIPT = """\
 import threading
 from baml_bridge import BamlRuntime, call_function_sync
@@ -392,7 +358,6 @@ print(f"shutdown took {time.monotonic() - started:.1f}s")
 
     assert result.returncode == 0, result.stderr
     took = float(result.stdout.strip().removeprefix("shutdown took ").removesuffix("s"))
-    # The timeout plus one bounded settle window, not the cleanup's minute.
     assert took < 20
 
 
@@ -406,8 +371,6 @@ def test_shutdown_timeout_is_validated():
 
 @pytest.mark.skipif(os.name == "nt", reason="SIGINT delivery to a child is POSIX-only")
 def test_exit_wait_ends_on_ctrl_c():
-    # Exit waits for the call with no bound, as Python waits for non-daemon
-    # threads; Ctrl+C ends that wait.
     process = subprocess.Popen(
         [sys.executable, "-c", SLOW_CLEANUP_SCRIPT + "import time\ntime.sleep(0.5)\n"],
         stdout=subprocess.PIPE,
@@ -415,7 +378,6 @@ def test_exit_wait_ends_on_ctrl_c():
         text=True,
     )
     try:
-        # Past the script's own sleep, so the process is waiting at exit.
         with pytest.raises(subprocess.TimeoutExpired):
             process.wait(timeout=3)
         process.send_signal(signal.SIGINT)
@@ -447,9 +409,6 @@ except KeyboardInterrupt:
 
 @pytest.mark.skipif(os.name == "nt", reason="SIGINT delivery to a child is POSIX-only")
 def test_ctrl_c_interrupts_a_sync_call():
-    # Ctrl+C during a sync call raises promptly, and it cancels the call: exit
-    # waits for in-flight calls, so a call left running would hold the process
-    # for the full minute.
     import time
 
     process = subprocess.Popen(
@@ -471,20 +430,13 @@ def test_ctrl_c_interrupts_a_sync_call():
     assert took < 5, stdout
 
 
-# ============================================================================
-# TEST: Basics — initialization and version
-# ============================================================================
-
-
 class TestBasics:
     def test_get_version(self):
-        """get_version() returns a non-empty string."""
         v = get_version()
         assert isinstance(v, str)
         assert len(v) > 0
 
     def test_initialize_runtime_valid(self):
-        """initialize_runtime succeeds with valid BAML source."""
         rt = make_runtime(EXPR_FUNCS_BAML)
         assert rt is not None
 
@@ -492,7 +444,6 @@ class TestBasics:
         reason="bex_engine does not validate BAML at initialization time"
     )
     def test_initialize_runtime_invalid_baml(self):
-        """initialize_runtime raises on invalid BAML source (type error)."""
         bad_baml = 'function Bad() -> int { "not an int" }'
         with pytest.raises(Exception):
             BamlRuntime.initialize_runtime(
@@ -500,14 +451,12 @@ class TestBasics:
             )
 
     def test_initialize_runtime_empty(self):
-        """initialize_runtime succeeds with empty source (no functions)."""
         rt = BamlRuntime.initialize_runtime(
             ".", {"empty.baml": ""}
         )
         assert rt is not None
 
     def test_generated_bytecode_version_skew_fails_before_deserialization(self):
-        """Generated SDK imports report bridge skew instead of a bytecode panic."""
         generated_toolchain = "999.0.0"
         embedded_baml_toml = f"""\
 [package]
@@ -539,13 +488,7 @@ version = "{generated_toolchain}"
         assert "Failed to deserialize BAML bytecode" not in message
 
 
-# ============================================================================
-# TEST: Sync function calls through the full pipeline
-# ============================================================================
-
-
 class TestCallFunctionSync:
-    """Test call_function_sync: Python → PyO3 → bridge_cffi → bex_engine."""
 
     def test_return_one(self):
         rt = make_runtime(EXPR_FUNCS_BAML)
@@ -559,7 +502,6 @@ class TestCallFunctionSync:
         assert result.result() == 42
 
     def test_call_return_one(self):
-        """Function calling another function."""
         rt = make_runtime(EXPR_FUNCS_BAML)
         result = call_function_sync(rt,"CallReturnOne", {})
         assert result.result() == 1
@@ -568,45 +510,36 @@ class TestCallFunctionSync:
         reason="bex_engine bug: nested call expressions not yet supported"
     )
     def test_chained_calls(self):
-        """Chained function calls: ReturnNumber(CallReturnOne())."""
         rt = make_runtime(EXPR_FUNCS_BAML)
         result = call_function_sync(rt,"ChainedCalls", {})
         assert result.result() == 1
 
     def test_add_numbers(self):
-        """Multiple arguments in correct order."""
         rt = make_runtime(EXPR_FUNCS_BAML)
         result = call_function_sync(rt,"AddNumbers", {"a": 10, "b": 32})
         assert result.result() == 42
 
     def test_bool_to_int(self):
-        """Boolean argument → int result via if/else."""
         rt = make_runtime(EXPR_FUNCS_BAML)
         assert call_function_sync(rt,"BoolToInt", {"b": True}).result() == 1
         assert call_function_sync(rt,"BoolToInt", {"b": False}).result() == 0
 
     def test_identity_string(self):
-        """String argument round-trip."""
         rt = make_runtime(EXPR_FUNCS_BAML)
         result = call_function_sync(rt,"Identity", {"s": "hello world"})
         assert result.result() == "hello world"
 
     def test_return_null(self):
-        """Null return type."""
         rt = make_runtime(EXPR_FUNCS_BAML)
         result = call_function_sync(rt,"ReturnNull", {})
         assert result.result() is None
 
     def test_return_float(self):
-        """Float argument round-trip."""
         rt = make_runtime(EXPR_FUNCS_BAML)
         result = call_function_sync(rt,"ReturnFloat", {"f": 3.14})
         assert abs(result.result() - 3.14) < 0.001
 
     def test_raw_list_is_judged_by_the_type_it_states(self):
-        """This process has no generated SDK, so the bridge knows no declared
-        types and a raw Python list states the type its elements give it:
-        `[1]` is an `int[]` and takes that arm."""
         rt = make_runtime(EXPR_FUNCS_BAML)
         result = call_function_sync(rt, "ClassifyAmbiguousEmptyList", {"value": [1]})
         assert result.result() == "ints"
@@ -625,9 +558,6 @@ class TestCallFunctionSync:
         assert next_value.call_sync() == 42
 
     def test_missing_argument_raises(self):
-        """A missing required argument is the error the engine threw. This
-        process has no generated SDK, so the thrown value is of a class with
-        no Python class."""
         rt = make_runtime(EXPR_FUNCS_BAML)
         with pytest.raises(BamlError, match="argument") as exc_info:
             call_function_sync(rt,"ReturnNumber", {})
@@ -638,8 +568,6 @@ class TestCallFunctionSync:
         assert "argument" in thrown.fields["message"]
 
     def test_function_not_found_is_a_panic(self):
-        """The program has no such function: no BAML code ran that could catch
-        it."""
         rt = make_runtime(EXPR_FUNCS_BAML)
         with pytest.raises(BamlPanic, match="not found") as exc_info:
             call_function_sync(rt,"NoSuchFunction", {})
@@ -647,13 +575,7 @@ class TestCallFunctionSync:
         assert isinstance(exc_info.value.value, BamlClassInstance)
 
 
-# ============================================================================
-# TEST: Async function calls
-# ============================================================================
-
-
 class TestCallFunctionAsync:
-    """Test call_function (async): Python → PyO3 → bridge_cffi → bex_engine."""
 
     @pytest.mark.asyncio
     async def test_return_one_async(self):

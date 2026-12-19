@@ -1,12 +1,3 @@
-//! Host-call argument validation: a host value that is not a member of its
-//! declared parameter type is rejected at the call boundary as a
-//! `TypeMismatch`, before the VM runs type-specialized code (`AddInt`, typed
-//! field loads) that trusts the declared type. Covers the argument itself and
-//! every node inside it — list elements, map values, class fields, alias
-//! bodies (BoundaryML/baml#5332). The engine converts nothing: a conversion a
-//! language allows (an `int` where a `float` is declared) is the host's to
-//! make before it states the value.
-
 mod common;
 
 use std::sync::Arc;
@@ -74,8 +65,6 @@ async fn call(
     call_on(&engine(), function, args, true).await
 }
 
-/// Assert the call is rejected as a `TypeMismatch` whose message contains each
-/// of `needles`.
 async fn assert_rejected(function: &str, args: Vec<BexExternalValue>, needles: &[&str]) {
     assert_mismatch(call(function, args).await, needles);
 }
@@ -136,7 +125,6 @@ async fn float_param_takes_a_float_and_refuses_an_int() {
         .await
         .unwrap();
     assert_eq!(out, BexExternalValue::Float(1.5));
-    // Widening is the host's conversion, made before it states the value.
     assert_rejected(
         "half",
         vec![BexExternalValue::Int(3)],
@@ -155,7 +143,6 @@ async fn optional_int_param() {
         .await
         .unwrap();
     assert_eq!(out, BexExternalValue::Int(2));
-    // Union selection already rejects a value no member admits.
     assert_rejected("maybe_plus", vec![string("bad")], &["string"]).await;
 }
 
@@ -174,7 +161,6 @@ async fn list_param_checks_elements() {
         &["'string[]'", "`int[]`"],
     )
     .await;
-    // A node that is not what its container states is refused where it sits.
     assert_rejected(
         "first_plus",
         vec![list(WireTy::int(), vec![string("bad")])],

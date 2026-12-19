@@ -1,29 +1,3 @@
-//! Swift SDK generator for BAML.
-//!
-//! Mirrors `sdkgen_python_pydantic2`'s public entry point: consumes a
-//! [`baml_sdkgen_types::SymbolPool`] plus borsh-serialized bytecode and
-//! returns generated Swift sources as `(relative_path, content)` pairs.
-//! The paths are relative to the generated package's `Sources/Baml/`
-//! output root (the harness / CLI decides where that root lives).
-//!
-//! Phase 2 scope: free functions (required + optional args), classes as
-//! Equatable/Sendable structs, enums, non-recursive type aliases —
-//! over the type subset in `translate_ty`. Symbols whose signature the
-//! translator can't spell are skipped (a fixpoint removes classes with
-//! unsupported fields, then anything referencing them) — the generated
-//! package must always compile; coverage widens phase by phase.
-//!
-//! Recursive classes: Swift structs can't contain themselves, so any
-//! field whose (optional-stripped) class target can reach the
-//! containing class through direct (non-List/Map) references is boxed
-//! with the runtime's `@BamlIndirect` `CoW` wrapper.
-//!
-//! Unlike Python (which binds callables at runtime with
-//! `define_function`), Swift cannot synthesize functions, so this
-//! generator emits real `func` bodies that call
-//! `BamlRuntime.shared.callSync(...)` / `call(...)` from the
-//! `BamlBridge` runtime package.
-
 mod diagnostics;
 mod emit;
 mod translate_ty;
@@ -44,9 +18,6 @@ use emit::{
 };
 use translate_ty::{TranslateCtx, holds_native_tuple, normalize_union, slot_expr, translate_ty};
 
-/// Build the Swift SDK output tree using precompiled BAML bytecode as
-/// the runtime payload. Returned paths are relative to the generated
-/// `Sources/Baml/` root.
 pub fn to_source_code_with_bytecode(
     pool: &SymbolPool,
     baml_bytecode: &[u8],
@@ -83,25 +54,15 @@ fn to_source_code_with_optional_metadata(
     let ctx = build_translate_ctx(pool);
     let boxed_fields = compute_boxed_fields(pool, &ctx);
 
-    // namespace path -> (sort_key -> rendered decl), BTree-sorted for
-    // deterministic output.
-    // Iterate in sorted key order for deterministic output (the pool is
-    // a HashMap).
     let mut sorted_pool: Vec<(&Name, &Symbol)> = pool.iter().collect();
     sorted_pool.sort_by_key(|(key, _)| *key);
 
-    // Every skip is recorded with the type that failed translation and
-    // surfaced in the generated `_BamlSkipped.swift` manifest — absent
-    // API must never be silent.
     let mut skips: Vec<diagnostics::Skip> = Vec::new();
     let free_callable_names = allocate_free_callable_names(pool);
 
     let mut namespaces: BTreeMap<Vec<String>, BTreeMap<String, String>> = BTreeMap::new();
     for (key, symbol) in sorted_pool {
         let fqn = key.to_string();
-        // A class the BamlBridge runtime spells (`BamlStream`,
-        // `BamlFunctionSpec`, `BamlPrompt`, `BamlHandle`) is never a
-        // generated struct.
         if let Symbol::Class(class) = symbol
             && runtime_owned(class.crossing)
         {
@@ -176,8 +137,6 @@ fn to_source_code_with_optional_metadata(
             .insert(sort_key(symbol, &bare), rendered);
     }
 
-    // Ensure ancestor namespaces exist so deep paths (`a.b.Thing`)
-    // get their intermediate enums rendered.
     let paths: Vec<Vec<String>> = namespaces.keys().cloned().collect();
     for path in paths {
         for depth in 1..path.len() {
@@ -185,12 +144,6 @@ fn to_source_code_with_optional_metadata(
         }
     }
 
-    // A function and a child namespace can share a name in BAML
-    // (Python separates module vs attribute lookup), but in Swift the
-    // namespace enum and the func collide in one scope. The namespace
-    // wins — it carries arbitrarily many symbols — and the colliding
-    // function is dropped (e.g. vendor `factory.open()` vs the
-    // `factory.open.*` namespace).
     let all_paths: Vec<Vec<String>> = namespaces.keys().cloned().collect();
     for path in &all_paths {
         if path.is_empty() {
@@ -220,13 +173,8 @@ fn to_source_code_with_optional_metadata(
     );
 
     let root_decls = namespaces.remove(&Vec::new()).unwrap_or_default();
-    // Named `BamlRoot.swift`, NOT `Baml.swift`: the stdlib namespace
-    // emits `baml.swift`, and macOS filesystems are case-insensitive —
-    // the two would clobber each other.
     out.insert(PathBuf::from("BamlRoot.swift"), render_root(&root_decls));
 
-    // One file per top-level namespace segment; deeper segments nest as
-    // enums inside it.
     let mut by_top: BTreeMap<String, BTreeMap<Vec<String>, BTreeMap<String, String>>> =
         BTreeMap::new();
     for (ns, decls) in namespaces {
@@ -242,9 +190,6 @@ fn to_source_code_with_optional_metadata(
     out
 }
 
-/// Fixpoint over named types: start assuming every candidate class /
-/// alias is supported, then repeatedly drop any whose definition uses
-/// an unsupported type, until stable. Enums are always supported.
 fn build_translate_ctx(pool: &SymbolPool) -> TranslateCtx {
     let mut supported_classes: BTreeSet<String> = BTreeSet::new();
     let mut supported_aliases: BTreeSet<String> = BTreeSet::new();
@@ -258,9 +203,6 @@ fn build_translate_ctx(pool: &SymbolPool) -> TranslateCtx {
             Symbol::Enum(_) => {
                 supported_enums.insert(key.to_string());
             }
-            // Non-recursive aliases become `typealias`; recursive ones
-            // are representable only when union-backed (a nominal
-            // family-shaped enum — `typealias` can't self-reference).
             Symbol::TypeAlias(alias)
                 if !alias.recursive || recursive_union_alias_arms(alias).is_some() =>
             {
@@ -328,18 +270,11 @@ fn build_translate_ctx(pool: &SymbolPool) -> TranslateCtx {
     }
 }
 
-/// force boxing. Aliases resolve through (they're non-recursive here).
 fn direct_class_targets(ty: &Ty, pool: &SymbolPool, out: &mut Vec<String>) {
     match ty {
-        // Parameterized targets box exactly like bare ones —
-        // `GenericLinkedList<T>` self-references store inline via
-        // Optional the same way.
         Ty::Class(name, _) => out.push(name.to_string()),
         Ty::Union(members) => {
             let (non_null, _) = normalize_union(members);
-            // A >=2-arm union renders as an `indirect` BamlUnionN — its
-            // payload is heap-boxed, so it breaks cycles on its own.
-            // Only the Optional collapse (1 arm) stores inline.
             if non_null.len() == 1 {
                 direct_class_targets(&non_null[0], pool, out);
             }
@@ -360,11 +295,7 @@ fn direct_class_targets(ty: &Ty, pool: &SymbolPool, out: &mut Vec<String>) {
     }
 }
 
-/// `(class FQN, field name)` pairs that must be `@BamlIndirect`-boxed:
-/// the field's direct class target can reach the containing class back
-/// through direct references (self-recursion, mutual recursion, SCCs).
 fn compute_boxed_fields(pool: &SymbolPool, ctx: &TranslateCtx) -> BTreeSet<(String, String)> {
-    // Adjacency over supported classes via direct references.
     let mut edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut field_targets: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for (key, symbol) in pool {
@@ -389,7 +320,6 @@ fn compute_boxed_fields(pool: &SymbolPool, ctx: &TranslateCtx) -> BTreeSet<(Stri
         }
     }
 
-    // reaches(b, a): DFS over direct edges.
     let reaches = |from: &str, to: &str| -> bool {
         let mut stack = vec![from.to_string()];
         let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -416,8 +346,6 @@ fn compute_boxed_fields(pool: &SymbolPool, ctx: &TranslateCtx) -> BTreeSet<(Stri
     boxed
 }
 
-/// Whether the `BamlBridge` runtime spells a class crossing this way, so no
-/// generated struct stands for it.
 fn runtime_owned(crossing: ClassCrossing) -> bool {
     match crossing {
         ClassCrossing::Stream
@@ -428,7 +356,6 @@ fn runtime_owned(crossing: ClassCrossing) -> bool {
     }
 }
 
-/// The type variables `ty` mentions.
 fn type_vars_in(ty: &Ty, out: &mut Vec<String>) {
     if let Ty::TypeVar(param) = ty {
         out.push(param.as_str().to_string());
@@ -439,7 +366,6 @@ fn type_vars_in(ty: &Ty, out: &mut Vec<String>) {
     });
 }
 
-/// The Swift declaration of `class`, or why it has none.
 fn render_supported_class(
     class: &Class,
     key: &Name,
@@ -448,9 +374,6 @@ fn render_supported_class(
     skips: &mut Vec<diagnostics::Skip>,
 ) -> Result<String, String> {
     let fqn = key.to_string();
-    // Inside the class's own codec, a type variable is the type argument the
-    // instance's slot was stated with, so every one a field names must be
-    // the class's own.
     for prop in stored_fields(class) {
         let mut vars = Vec::new();
         type_vars_in(&prop.ty, &mut vars);
@@ -501,9 +424,6 @@ fn render_supported_class(
         });
     }
 
-    // Methods skip individually when their signature is unsupported —
-    // an unemittable method never drops the class (fields alone decide
-    // supportability, matching Python).
     let mut methods = Vec::new();
     let field_names: BTreeSet<String> = class
         .properties
@@ -567,12 +487,7 @@ fn render_supported_class(
         ClassCrossing::Opaque => Ok(render_opaque_class(class, key, &methods)),
         ClassCrossing::Fields => Ok(render_class(class, key, &fields, &methods, None)),
         ClassCrossing::Media(kind) => {
-            // A media class is the media type itself on the wire: the struct
-            // stores the engine's handle to its media, whatever fields the
-            // BAML class declares.
             let data = media_handle_field();
-            // `url()`, `name()` and `mime_type()` read the host's handle, as
-            // every SDK's media accessors do.
             for (method, accessor, doc) in [
                 (
                     "url",
@@ -609,7 +524,6 @@ fn render_supported_class(
     }
 }
 
-/// The one field of a media struct, `_data`: the engine's handle to the media.
 fn media_handle_field() -> RenderedField {
     RenderedField {
         name: "_data".to_string(),
@@ -622,10 +536,6 @@ fn media_handle_field() -> RenderedField {
     }
 }
 
-/// The declared fields the generated Swift type of `class` stores, which
-/// decide whether the class is emitted. An opaque class stores none: it holds
-/// the engine's instance, whose fields are the runtime's own. A media class
-/// declares none: its struct stores its media's handle ([`media_handle_field`]).
 fn stored_fields(class: &Class) -> &[ClassProperty] {
     match class.crossing {
         ClassCrossing::Opaque | ClassCrossing::Media(_) => &[],
@@ -639,8 +549,6 @@ fn stored_fields(class: &Class) -> &[ClassProperty] {
 
 fn allocate_free_callable_names(pool: &SymbolPool) -> HashMap<String, (String, String)> {
     let mut scopes: BTreeMap<Vec<String>, Vec<(String, String)>> = BTreeMap::new();
-    // Child namespaces are enums in the same Swift scope as the functions,
-    // so a generated name (a companion or a `_sync` twin) must avoid them.
     let mut children: BTreeMap<Vec<String>, BTreeSet<String>> = BTreeMap::new();
     for (name, symbol) in pool {
         let ns = translate_ty::namespace_for(name);
@@ -671,12 +579,6 @@ fn allocate_free_callable_names(pool: &SymbolPool) -> HashMap<String, (String, S
     allocated
 }
 
-/// Allocate every callable in one Swift declaration scope in a single
-/// pass: `(async name, blocking name)`. Authored API names keep their
-/// spelling; synthesized names (`@` companions, then every `_sync` twin)
-/// take a numeric suffix when they would collide with an authored name,
-/// another synthesized name, or a `reserved` name (child namespaces,
-/// stored properties) in the same scope.
 fn allocate_callable_names<'a>(
     raw_names: impl IntoIterator<Item = &'a str>,
     reserved: &BTreeSet<String>,
@@ -696,7 +598,6 @@ fn allocate_callable_names<'a>(
         candidate
     };
     let mut plain: Vec<(&str, String)> = Vec::new();
-    // Authored names first, so a synthesized name never displaces one.
     for raw in raw_names.iter().filter(|raw| !raw.contains(['@', '$'])) {
         used.insert((*raw).to_string());
         plain.push((raw, (*raw).to_string()));
@@ -714,10 +615,6 @@ fn allocate_callable_names<'a>(
         .collect()
 }
 
-/// `Some(non-null arms)` when this alias is a recursive union with >=2
-/// arms after normalization — the shape that gets a nominal
-/// family-surface enum. Null-bearing recursive union aliases are
-/// unsupported (the nominal enum can't carry the `?`; no fixture).
 pub(crate) fn recursive_union_alias_arms(alias: &TypeAlias) -> Option<(Vec<Ty>, bool)> {
     if !alias.recursive {
         return None;
@@ -730,8 +627,6 @@ pub(crate) fn recursive_union_alias_arms(alias: &TypeAlias) -> Option<(Vec<Ty>, 
         .then_some((non_null, nullable))
 }
 
-/// Recursive union aliases whose union carries null (stdlib `json`):
-/// their references need a `?` suffix.
 fn nullable_aliases_for(
     pool: &SymbolPool,
     supported_aliases: &BTreeSet<String>,
@@ -751,8 +646,6 @@ fn nullable_aliases_for(
     out
 }
 
-/// Bodies of the supported non-recursive aliases, which a slot spells in
-/// place of the alias.
 fn alias_bodies_for(
     pool: &SymbolPool,
     supported_aliases: &BTreeSet<String>,
@@ -769,7 +662,6 @@ fn alias_bodies_for(
         .collect()
 }
 
-/// Can this alias's definition be emitted under `ctx`?
 fn alias_definition_ok(alias: &TypeAlias, ctx: &TranslateCtx) -> bool {
     if let Some((arms, _)) = recursive_union_alias_arms(alias) {
         return arms.iter().all(|m| translate_ty(m, ctx).is_some());
@@ -777,10 +669,6 @@ fn alias_definition_ok(alias: &TypeAlias, ctx: &TranslateCtx) -> bool {
     !alias.recursive && translate_ty(&alias.resolves_to, ctx).is_some()
 }
 
-/// Emit one supported alias: recursive unions get a nominal enum with
-/// the exact `BamlUnionN` surface under the USER'S name (never invented);
-/// everything else is a plain `typealias` (union targets spell as
-/// `BamlUnionN<...>` via `translate_ty`).
 fn render_alias(alias: &TypeAlias, key: &Name, ctx: &TranslateCtx) -> Option<String> {
     if let Some((arms, nullable)) = recursive_union_alias_arms(alias) {
         return emit::render_recursive_union_alias(key, &arms, nullable, ctx);
@@ -788,7 +676,6 @@ fn render_alias(alias: &TypeAlias, key: &Name, ctx: &TranslateCtx) -> Option<Str
     render_type_alias(alias, key, ctx)
 }
 
-/// Backtick-escape Swift keywords that can appear as BAML identifiers.
 pub(crate) fn escape_ident(name: &str) -> String {
     const KEYWORDS: &[&str] = &[
         "associatedtype",
@@ -841,8 +728,6 @@ pub(crate) fn escape_ident(name: &str) -> String {
         "throws",
         "true",
         "try",
-        // Not keywords, but special in type positions when used as
-        // nested type names (metatype syntax, existentials).
         "Type",
         "Protocol",
         "Any",
@@ -896,7 +781,6 @@ fn render_namespace_file(
     out
 }
 
-/// Recursively render `enum <seg> { decls…; child enums… }`.
 fn render_ns_enum(
     seg: &str,
     path: &[String],
@@ -911,7 +795,6 @@ fn render_ns_enum(
             out.push_str(&indent_lines(rendered, depth + 1));
         }
     }
-    // Immediate children: paths extending `path` by one segment.
     let mut children: Vec<String> = Vec::new();
     for ns in ns_map.keys() {
         if ns.len() == path.len() + 1 && ns.starts_with(path) {
@@ -929,13 +812,6 @@ fn render_ns_enum(
     out
 }
 
-/// The bytecode payload (base64 of an LZ4 frame, which the bridge decodes
-/// natively) as ONE single-line string literal, handed to the bridge as its
-/// UTF-8 bytes. Two rejected alternatives, both fatal at engine sizes: a
-/// `[UInt8]` literal type-checks element-by-element, and a `"…" + "…"` chunk
-/// chain builds a `+` expression whose type-check is super-linear in the
-/// number of chunks (observed: 55+ minutes for a multi-MB payload). A single
-/// literal is a single token — instant.
 fn render_inlined_baml(baml_bytecode: &[u8], embedded_baml_toml: Option<&str>) -> String {
     let mut out = String::from(
         "// Generated by BAML. DO NOT EDIT.\n\
@@ -1002,14 +878,11 @@ mod tests {
         assert_eq!(allocated["extract_stream_sync"].0, "extract_stream_sync");
         assert_eq!(allocated["extract@spec"].0, "extract_spec_2");
         assert_eq!(allocated["extract@stream"].0, "extract_stream");
-        // `extract_stream_sync` is authored, so the companion's twin moves.
         assert_eq!(allocated["extract@stream"].1, "extract_stream_sync_2");
     }
 
     #[test]
     fn sync_twins_never_displace_authored_names() {
-        // Sibling `foo` and `foo_sync`: both authored names survive, and
-        // `foo`'s blocking twin takes the next free spelling.
         let allocated = allocate_callable_names(["foo", "foo_sync"], &BTreeSet::new());
         assert_eq!(
             allocated["foo"],
@@ -1019,8 +892,6 @@ mod tests {
             allocated["foo_sync"],
             ("foo_sync".to_string(), "foo_sync_sync".to_string())
         );
-        // A reserved name (a child namespace or a stored property) is
-        // avoided the same way.
         let reserved = BTreeSet::from(["bar_sync".to_string()]);
         let allocated = allocate_callable_names(["bar"], &reserved);
         assert_eq!(
@@ -1113,8 +984,6 @@ mod tests {
 
     #[test]
     fn literal_types_are_stated_as_declared() {
-        // Swift spells a literal by its base type; the slot still carries the
-        // literal, in a list's element type and in a class's type argument.
         let box_class = Symbol::Class(baml_sdkgen_types::Class {
             crossing: baml_sdkgen_types::ClassCrossing::Fields,
             name: user("Box"),
@@ -1168,7 +1037,6 @@ mod tests {
             ),
             "{emitted}"
         );
-        // The field typed by `T` is encoded under the instance's argument.
         assert!(
             emitted
                 .contains("BamlField(\"items\", self.items, as: BamlSlots.list(_bamlArgument0))"),
@@ -1191,7 +1059,6 @@ mod tests {
             name: package(),
             generic_params: Vec::new(),
             docstring: None,
-            // Not representable in Swift, and the runtime's own either way.
             properties: vec![baml_sdkgen_types::ClassProperty {
                 name: "_inner".into(),
                 docstring: None,
@@ -1223,8 +1090,6 @@ mod tests {
                 .starts_with("Equatable, Sendable, BamlTyped, BamlLeafEncodable, BamlDecodable {"),
             "{opaque}"
         );
-        // The handle is the whole value, read-only and internal to the
-        // generated module: no field, no public initializer.
         assert!(
             opaque.contains("\tinternal let _bamlHandle: BamlHandle"),
             "{opaque}"
@@ -1233,8 +1098,6 @@ mod tests {
         assert!(!opaque.contains("public var"), "{opaque}");
         assert!(!opaque.contains("public nonisolated init"), "{opaque}");
         assert!(!opaque.contains("public init"), "{opaque}");
-        // It decodes from the handle of an instance of the class, and encodes
-        // as that handle, also as a method's receiver.
         assert!(
             opaque.contains(
                 "Self(_bamlHandle: try BamlHandle._bamlDecodeOpaque(v, of: \"reflect.Package\"))"
@@ -1261,7 +1124,6 @@ mod tests {
             ),
             "{emitted}"
         );
-        // Typed positions elsewhere use it like any class.
         assert!(
             emitted.contains(
                 "public static func reload(package: Baml.vendor.reflect.Package, baml: Baml.BamlOptions = .init()) async throws -> Baml.vendor.reflect.Package"
@@ -1276,9 +1138,6 @@ mod tests {
         );
     }
 
-    /// A generic opaque class states its type arguments: its slot names the
-    /// class at them, it decodes only an instance at exactly them, and its
-    /// methods bind the class's parameters from the receiver's Swift type.
     #[test]
     fn generic_opaque_classes_state_their_type_arguments() {
         let cache = || user("Cache");
@@ -1338,15 +1197,12 @@ mod tests {
         ]);
         let emitted = emit(&pool);
         let type_args = "typeArgs: [BamlTypeArgument(\"T\", BamlSlot<T>.own.type)]";
-        // A parameter a value's Swift type mentions is inferred by Swift; the
-        // wire still names it.
         assert!(
             emitted.contains(
                 "public static func first_or<T: BamlCodableValue>(xs: [T], baml: Baml.BamlOptions = .init())"
             ),
             "{emitted}"
         );
-        // One no value mentions is named by the caller with a metatype.
         assert!(
             emitted.contains(
                 "public static func parse_as<T: BamlCodableValue>(source: Swift.String, T _: T.Type, baml: Baml.BamlOptions = .init())"
@@ -1381,7 +1237,6 @@ mod tests {
             ),
         )]);
         let emitted = emit(&pool);
-        // `never` returns nothing: the closure can only throw.
         assert!(
             emitted.contains("diverge: @escaping @Sendable () async throws -> Swift.Never"),
             "{emitted}"
@@ -1391,7 +1246,6 @@ mod tests {
             .map(|(_, rest)| rest.lines().next().unwrap_or_default().trim())
             .unwrap_or_default();
         assert_eq!(wrapper, "try await diverge()", "{emitted}");
-        // A covariant return is stated as declared, literals and all.
         assert!(
             emitted.contains(
                 "let _baml_p1_returns = BamlSlot<Swift.String>.oneOf(\
@@ -1408,8 +1262,6 @@ mod tests {
 
     #[test]
     fn callable_parameter_locals_never_collide() {
-        // `f`'s return slot must not be `f_returns`'s wrapper, and no local
-        // may shadow a parameter spelled like a generated one.
         let pool = SymbolPool::from([(
             user("two"),
             function(
@@ -1432,7 +1284,6 @@ mod tests {
             "_baml_p_3",
             "_baml_p_3_returns",
         ] {
-            // Once per sync/async overload.
             assert_eq!(
                 emitted.matches(&format!("let {local} = ")).count(),
                 2,
@@ -1451,9 +1302,6 @@ mod tests {
 
     #[test]
     fn parameters_spelled_like_the_bodys_names_keep_their_label() {
-        // The body names `Baml`, `BamlRuntime` and its `_baml` locals
-        // unqualified; a parameter spelled like one is read by its own name
-        // while callers still write the BAML name.
         let pool = SymbolPool::from([(
             user("shadow"),
             function(
@@ -1486,8 +1334,6 @@ mod tests {
 
     #[test]
     fn a_received_closures_nameless_parameters_are_bound_by_position() {
-        // `hof(cb: ((int) -> int) -> int)`: the closure the callback receives
-        // has a nameless parameter, which the engine binds as `arg0`.
         let received = Ty::Function {
             params: Box::new([baml_sdkgen_types::CallableParam {
                 name: None,
@@ -1517,8 +1363,6 @@ mod tests {
 
     #[test]
     fn a_skip_names_the_parameter_that_fails() {
-        // A supported callback before an unsupported parameter: the skip
-        // blames the unsupported one.
         let pool = SymbolPool::from([(
             user("mixed"),
             function(
@@ -1537,9 +1381,6 @@ mod tests {
 
     #[test]
     fn a_sync_twin_never_collides_with_a_child_namespace() {
-        // `foo`'s blocking twin would be `foo_sync`, which a `foo_sync`
-        // child namespace already occupies in the same Swift scope: the
-        // twin moves to `foo_sync_2` and both declarations survive.
         let pool = SymbolPool::from([
             (user("foo"), function("foo", Vec::new(), int())),
             (
@@ -1557,8 +1398,6 @@ mod tests {
 
     #[test]
     fn method_sync_twins_avoid_sibling_methods_and_fields() {
-        // Methods `foo` and `foo_sync` plus a stored property `bar_sync`
-        // next to method `bar`: every declaration in the struct is unique.
         let Symbol::Function(foo) = function("foo", Vec::new(), int()) else {
             unreachable!("`function` builds a function symbol");
         };
@@ -1603,7 +1442,6 @@ mod tests {
 
     #[test]
     fn closure_struct_names_are_fixed_by_their_site() {
-        // FNV-1a of the site, the same on every toolchain.
         assert_eq!(
             emit::closure_type_name("user.hof(0).0"),
             emit::closure_type_name("user.hof(0).0")
@@ -1613,9 +1451,6 @@ mod tests {
 
     #[test]
     fn runtime_owned_classes_are_decided_by_their_crossing() {
-        // A class the compiler says crosses as the rendered prompt is the
-        // bridge's `BamlPrompt`, whatever it is named, and no generated
-        // struct stands for it.
         let prompt = || Name::new("user".into(), Vec::new(), "Rendered".into());
         let class = Symbol::Class(baml_sdkgen_types::Class {
             crossing: ClassCrossing::Prompt,
@@ -1644,8 +1479,6 @@ mod tests {
         );
     }
 
-    /// A host's own value is the host's handle, `BamlHandle?`, in every
-    /// position a type names it, and its class emits nothing.
     #[test]
     fn host_value_class_is_the_host_handle() {
         let host_value = Name::new("baml".into(), vec!["host".into()], "Value".into());
@@ -1725,7 +1558,6 @@ mod tests {
 
     #[test]
     fn a_parameter_named_args_keeps_its_value() {
-        // The kwargs local must not shadow a parameter named `args`.
         let mut symbol = function("cache", vec![("args", int())], int());
         if let Symbol::Function(function) = &mut symbol {
             function.arguments[0].default = Some(baml_sdkgen_types::FunctionArgumentDefault::Null);
@@ -1740,9 +1572,6 @@ mod tests {
 
     #[test]
     fn unit_return_has_no_result() {
-        // A function returning the unit type (`null`, also spelled `void`) has
-        // no Swift result and calls the envelope-discarding `callSyncVoid`,
-        // rather than decoding a `BamlNull`.
         let unit = null();
         let function = baml_sdkgen_types::Function {
             name: "settle".into(),
@@ -1778,7 +1607,6 @@ mod tests {
             supported_aliases: BTreeSet::new(),
             nullable_aliases: BTreeSet::new(),
             alias_bodies: BTreeMap::new(),
-            // The stream is the bridge's `BamlStream` by its crossing.
             crossings: BTreeMap::from([("ai.stream.Stream".to_string(), ClassCrossing::Stream)]),
             class_names: BTreeMap::new(),
         };
@@ -1791,12 +1619,10 @@ mod tests {
             t(&map(string(), list(int()))).as_deref(),
             Some("[Swift.String: [Swift.Int]]")
         );
-        // string?[] → [String?]
         assert_eq!(
             t(&list(union(vec![string(), null()]))).as_deref(),
             Some("[Swift.String?]")
         );
-        // (int | string)[] — family reference, inline, no registry.
         assert_eq!(
             t(&list(union(vec![int(), string()]))).as_deref(),
             Some("[BamlUnion2<Swift.Int, Swift.String>]")
@@ -1809,14 +1635,11 @@ mod tests {
         );
         let stream = Ty::Class(stream_name, Box::new([string()]));
         assert_eq!(t(&stream).as_deref(), Some("BamlStream<Swift.String>"));
-        // Same shape is the same type everywhere (structural identity).
         assert_eq!(
             t(&union(vec![int(), string(), null()])).as_deref(),
             Some("BamlUnion2<Swift.Int, Swift.String>?")
         );
-        // int | int → dedup + singleton collapse.
         assert_eq!(t(&union(vec![int(), int()])).as_deref(), Some("Swift.Int"));
-        // Literal-only unions collapse to their base type — no raw enums.
         assert_eq!(
             t(&union(vec![
                 literal(baml_base::Literal::String("draft".into())),
@@ -1825,7 +1648,6 @@ mod tests {
             .as_deref(),
             Some("Swift.String")
         );
-        // map with non-string key — not yet
         assert_eq!(t(&map(int(), int())), None);
         let tuple = Ty::Tuple(Box::new([int(), string()]));
         assert_eq!(t(&tuple).as_deref(), Some("(Swift.Int, Swift.String)"));

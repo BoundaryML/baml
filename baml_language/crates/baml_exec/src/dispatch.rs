@@ -1,6 +1,3 @@
-// `dispatch_target_with_context` is the shared entrypoint for both `baml run` and the
-// `baml-pack-host` runtime that packaged binaries ship with.
-
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::{collections::HashMap, sync::Arc};
@@ -15,23 +12,13 @@ use crate::{
     output::{OutputFormat, write_output_with_context},
 };
 
-/// Result of dispatching a target.
 pub enum DispatchResult {
-    /// Target completed successfully.
     Ok,
-    /// Target raised an error (already printed to stderr).
     TargetError,
-    /// Target called `baml.sys.exit(code)`. The caller is responsible for
-    /// terminating the process with this code (clamped to the shell's
-    /// range as appropriate — typically 0..=255 on Unix).
     Exit(i64),
-    /// The host cancelled the call through the context's cancel token (for
-    /// example on a termination signal, see [`crate::Interrupts`]) and the
-    /// target unwound. Nothing was printed.
     Interrupted,
 }
 
-/// Reject targets whose signature declares a parameter named `help`.
 pub fn validate_help_param(engine: &BexEngine, function_name: &str) -> Result<()> {
     let params = engine
         .function_params(function_name)
@@ -39,7 +26,6 @@ pub fn validate_help_param(engine: &BexEngine, function_name: &str) -> Result<()
     validate_help_param_names(function_name, params.iter().map(|(name, _, _)| *name))
 }
 
-/// Check a signature before constructing an engine.
 pub fn validate_help_param_names<'a>(
     function_name: &str,
     param_names: impl IntoIterator<Item = &'a str>,
@@ -54,18 +40,10 @@ pub fn validate_help_param_names<'a>(
     Ok(())
 }
 
-/// Narrow a `baml.sys.exit(code)` value (BAML `int` = `i64`) to the `i32`
-/// that `std::process::exit` and C's `exit(int)` take.
 pub fn clamp_exit_code(code: i64) -> i32 {
     i32::try_from(code).unwrap_or(if code < 0 { i32::MIN } else { i32::MAX })
 }
 
-/// Invoke a target with a caller-provided function context.
-///
-/// The callback runs after the target call completes and again after any output
-/// conversion hook, immediately before its return value is written. CLI callers
-/// use these boundaries to flush captured `log.*` events without changing the
-/// default dispatch behavior used by packaged binaries.
 pub async fn dispatch_target_with_context(
     engine: Arc<BexEngine>,
     target_name: &str,
@@ -79,12 +57,6 @@ pub async fn dispatch_target_with_context(
         .find_user_function(target_name)
         .ok_or_else(|| anyhow!("function `{target_name}` not found"))?;
 
-    // BEP-027 §"Auto-CLI conventions": `help` is reserved at entry-point
-    // resolution under both `baml run` and `baml pack`. Pack catches this
-    // at pack time; checking again here covers the run side and is a
-    // belt-and-suspenders against future host callers. Pass the canonical
-    // post-resolved name so the validator sees the same identifier that
-    // `find_user_function` matched, not the raw user input.
     validate_help_param(&engine, &func_info.qualified_name)?;
 
     let helper_context = HelperCallContext::from_call_context(&call_context);
@@ -107,10 +79,6 @@ pub async fn dispatch_target_with_context(
 
     match result {
         Ok(value) => {
-            // A unit return (`-> void` / `-> null`) carries no information, so
-            // the human format prints nothing for it. JSON output is a document
-            // a consumer parses, so it always prints one — `null` for unit.
-            // Value-carrying types like `int?` print in both, even when null.
             let elide = match output_format {
                 OutputFormat::Text => func_info.return_type.is_unit(),
                 OutputFormat::Json => false,
@@ -131,42 +99,20 @@ pub async fn dispatch_target_with_context(
         Err(e) if host_cancel.is_cancelled() && bex_engine::is_cancelled_engine_error(&e) => {
             Ok(DispatchResult::Interrupted)
         }
-        // Hosts report initial telemetry refusal after shutdown has joined authorization.
         #[cfg(not(target_arch = "wasm32"))]
         Err(error @ EngineError::CloudAuthorization(_)) => Err(error.into()),
         Err(e) => {
-            // Bold-red `error:` matching ariadne / cargo. Same renderer
-            // used by `baml run`'s top-level error path so target-side
-            // runtime failures look the same as anything else.
             crate::print_error(format_args!("{e:#}"));
             Ok(DispatchResult::TargetError)
         }
     }
 }
 
-/// Raw form of a parameter input before engine-side coercion.
-///
-/// `BexExternalValue` is ~344 bytes (it holds an inline `String` /
-/// nested array), so the variant is boxed — without boxing every
-/// `JsonText` slot in the merged map would carry that footprint
-/// regardless of which branch it belongs to (`clippy::large_enum_variant`).
 enum RawArg {
-    /// Already-typed primitive from auto-CLI (string/int/float/bool/null/enum).
     Primitive(Box<BexExternalValue>),
-    /// JSON text from `--json-args` (the only path that delivers
-    /// structured values per BEP-027 §"Open questions" #5). Resolved
-    /// asynchronously via `baml.json.decode<T>`.
     JsonText(String),
 }
 
-/// Build the ordered argument vector for a call by merging `--json-args`
-/// and auto-CLI flags. CLI flags override JSON keys (BEP-027 §"JSON
-/// argument form").
-///
-/// Complex-typed parameters are coerced through `baml.json.decode<T>`
-/// so user `from_json` overrides on classes are honored — same model as
-/// the output side using the stdlib JSON serializer. Primitive parameters
-/// skip the engine and bind directly.
 pub async fn build_args_from_signature(
     engine: &Arc<BexEngine>,
     cli_values: HashMap<String, BexExternalValue>,
@@ -199,24 +145,15 @@ async fn build_args_from_signature_with_context(
     let _ = param_types;
     let mut merged: HashMap<String, RawArg> = HashMap::new();
 
-    // `--json-args` first (lower priority — CLI overrides).
     if let Some(json) = json_args {
         let obj = json
             .as_object()
             .ok_or_else(|| anyhow!("--json-args must be a JSON object, got: {json}"))?;
         for (key, value) in obj {
-            // Re-stringify each field so the engine deserializer takes a
-            // fresh JSON document. Round-tripping via `to_string` is
-            // cheaper than implementing a parallel json-value-to-engine
-            // path; per-arg JSON is typically tiny.
             merged.insert(key.clone(), RawArg::JsonText(value.to_string()));
         }
     }
 
-    // Auto-CLI flags override. By this point the clap parser has already
-    // validated structure (required flags, unknown flags) and converted
-    // each raw string to a typed primitive — structured types arrive via
-    // `--json-args` only.
     for (key, value) in cli_values {
         merged.insert(key, RawArg::Primitive(Box::new(value)));
     }
@@ -235,15 +172,6 @@ async fn build_args_from_signature_with_context(
             }
             None if has_default => ordered.push(BexCallArg::OmittedDefault),
             None => {
-                // Primitive params should have been caught by clap as
-                // required flags — if we get here, either the caller
-                // (test) bypassed clap or the param is non-primitive
-                // (class/list/map/union/etc.), which has no `--name`
-                // flag and is only deliverable via `--json-args`. Point
-                // at `--json-args` for non-primitives so the hint
-                // matches the help-block guidance; keep the legacy
-                // `--name`-after-`--` hint for primitives so test
-                // expectations and bare engine callers stay friendly.
                 if crate::is_auto_cli_primitive(ty) {
                     anyhow::bail!(
                         "missing required argument `--{name}` (type: {ty}).\n\
@@ -270,9 +198,6 @@ async fn build_args_from_signature_with_context(
     Ok(ordered)
 }
 
-/// Hydrate JSON text into a typed BAML value through the stdlib's
-/// `baml.json.decode<T>` (which dispatches user `from_json` overrides), with
-/// declared names.
 async fn deserialize_via_baml_json(
     engine: &Arc<BexEngine>,
     json_text: &str,
@@ -312,8 +237,6 @@ mod tests {
         RuntimeTy::Int
     }
 
-    // ── clamp_exit_code ─────────────────────────────────────────────────
-
     #[test]
     fn clamp_exit_code_in_range_is_lossless() {
         assert_eq!(clamp_exit_code(0), 0);
@@ -322,19 +245,12 @@ mod tests {
         assert_eq!(clamp_exit_code(255), 255);
     }
 
-    /// BAML `int` = `i64`; the C `exit(int)` boundary saturates rather
-    /// than wrapping so a user-supplied `2_000_000_000_000` doesn't roll
-    /// over to a tiny non-zero exit code by accident.
     #[test]
     fn clamp_exit_code_saturates_on_overflow() {
         assert_eq!(clamp_exit_code(i64::MAX), i32::MAX);
         assert_eq!(clamp_exit_code(i64::MIN), i32::MIN);
     }
 
-    // ── validate_help_param ─────────────────────────────────────────────
-
-    /// BEP-027 §"Auto-CLI conventions": *"A typed target whose signature
-    /// declares a parameter named `help` cannot be used as an entry point."*
     #[tokio::test]
     async fn validate_help_param_rejects_help_named_param() {
         let eng = engine(r#"function Entry(help: string) -> string { help }"#);
@@ -356,10 +272,6 @@ mod tests {
         validate_help_param(&eng, "user.main").unwrap();
     }
 
-    /// An unresolvable name must surface as an error rather than silently
-    /// passing validation. The previous `if let Ok(_)` form swallowed the
-    /// lookup failure — defense-in-depth against future host callers that
-    /// pass a name `find_user_function` didn't resolve.
     #[tokio::test]
     async fn validate_help_param_propagates_lookup_failure() {
         let eng = engine("function main() -> int { 1 }");
@@ -367,8 +279,6 @@ mod tests {
         let msg = format!("{err}");
         assert!(msg.contains("DoesNotExist"), "got: {msg}");
     }
-
-    // ── build_args_from_signature: defaults / required / merge ──────────
 
     fn cli_values(pairs: &[(&str, BexExternalValue)]) -> HashMap<String, BexExternalValue> {
         pairs
@@ -408,13 +318,9 @@ mod tests {
         .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("missing required argument"), "got: {msg}");
-        // Hint about `--` separator (added recently).
         assert!(msg.contains("--"), "got: {msg}");
     }
 
-    /// The engine hydrates a JSON object against the function's declared
-    /// parameters: a class from an object, a defaulted parameter may be
-    /// absent, and anything else wrong is reported by name.
     #[tokio::test]
     async fn json_arguments_hydrate_each_parameter_against_its_type() {
         let eng = engine(
@@ -462,8 +368,6 @@ function main(p: Point, tag: string, count: int = 10) -> string { tag }"#,
         assert!(not_object.contains("JSON object"), "got: {not_object}");
     }
 
-    /// BEP-027 §"What `baml pack` changes" — defaulted params allow the
-    /// caller to omit them; the engine runs the default expression.
     #[tokio::test]
     async fn build_args_defaulted_param_yields_omitted() {
         let eng = engine(r#"function main(text: string, count: int = 10) -> string { text }"#);
@@ -486,8 +390,6 @@ function main(p: Point, tag: string, count: int = 10) -> string { tag }"#,
         }
     }
 
-    /// BEP-027 §"JSON argument form": *"auto-CLI flags (after `--`)
-    /// override JSON keys"*.
     #[tokio::test]
     async fn build_args_cli_overrides_json() {
         let eng = engine(r#"function main(text: string) -> string { text }"#);
@@ -511,7 +413,6 @@ function main(p: Point, tag: string, count: int = 10) -> string { tag }"#,
         }
     }
 
-    /// BEP-027 §"JSON argument form": *"top-level must be a JSON object"*.
     #[tokio::test]
     async fn build_args_json_args_must_be_object() {
         let eng = engine(r#"function main(text: string) -> string { text }"#);

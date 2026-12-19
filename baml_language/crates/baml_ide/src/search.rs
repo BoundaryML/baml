@@ -1,24 +1,3 @@
-//! One symbol-search engine, two modes.
-//!
-//! - [`search_symbols`] — case-insensitive *substring* match over
-//!   [`crate::outline::file_outline`], for `workspace/symbol` (editors filter
-//!   and rank client-side, so the server's job is candidate supply).
-//! - [`search_ranked`] — whole-*word* ranked search over names AND
-//!   docstrings, for `baml describe --search`, did-you-mean, and topic
-//!   queries. Substrings are how a search becomes noise (`run` is inside
-//!   `trunc`); prose is where do-what-I-mean knowledge lives (`baml.fs.read`
-//!   is findable by "read a file" because its documentation says so).
-//!
-//! The ranked mode is lexical, not semantic, and the limit is worth stating
-//! plainly: a query only finds a symbol that shares a word with its name or
-//! its prose. Reaching past that needs a semantic index, which this is not.
-//!
-//! Only the ranked mode reads the stdlib's `_` convention
-//! ([`crate::symbols::Internals`]): it SUGGESTS what to look at, so the
-//! stdlib's internal helpers would bury the answer. Substring mode must not
-//! — `describe` resolves an exact name through it, and a lookup that hid
-//! what it was asked for would be broken, not tidy.
-
 use baml_base::{Name, SourceFile, SourceRoot};
 use baml_compiler2_hir::{
     contributions::{Definition, DefinitionKind},
@@ -33,27 +12,15 @@ use crate::{
     symbols::{Internals, Surface, surface_of},
 };
 
-// ── Substring mode (workspace/symbol) ────────────────────────────────────────
-
-/// A symbol result from workspace-wide substring search: everything the LSP
-/// layer needs to build a `WorkspaceSymbol` response.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SymbolInfo {
     pub name: String,
     pub kind: DefinitionKind,
     pub file: SourceFile,
-    /// Byte range of the name token.
     pub name_span: TextRange,
-    /// The enclosing symbol's name, for members (`containerName`).
     pub container_name: Option<String>,
 }
 
-/// Search `files` for symbols whose name contains `query`
-/// (ASCII-case-insensitively). An empty query matches every symbol
-/// (workspace symbol browsing).
-///
-/// Callers choose the visible file set for their feature — typically every
-/// `Workspace` root's files, or `compiler2_all_files` to include the stdlib.
 pub fn search_symbols(
     db: &dyn baml_compiler2_hir::Db,
     files: &[SourceFile],
@@ -90,9 +57,6 @@ fn collect_symbol_matches(
     }
 }
 
-/// Substring containment ignoring ASCII case, without allocating a lowercase
-/// copy of every candidate name per query (BAML identifiers are ASCII; a
-/// non-ASCII needle simply matches exactly).
 fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
@@ -106,11 +70,6 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
         .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
-// ── Ranked word-search mode ──────────────────────────────────────────────────
-
-/// One ranked result: what it is, how to name it, and enough of what it does
-/// to decide whether to look closer. `path` is addressable — pasting it back
-/// into `baml describe` resolves it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SearchHit {
     pub kind: &'static str,
@@ -120,10 +79,6 @@ pub struct SearchHit {
     pub score: u32,
 }
 
-/// Whole-word ranked search over the items, members, and impl methods of
-/// `packages`, with every hit's path spelled as `viewer` addresses it (its
-/// own package as `root`, a dependency by the viewer's edge name). Results
-/// are sorted best-first (ties by path) and truncated to `limit`.
 pub fn search_ranked(
     db: &dyn baml_compiler2_hir::Db,
     viewer: SourceRoot,
@@ -131,8 +86,6 @@ pub fn search_ranked(
     query: &str,
     limit: usize,
 ) -> Vec<SearchHit> {
-    // Read before tokenizing: `haystack` splits on punctuation, so the `_`
-    // that spells the request is gone by the time the query is words.
     let internals = Internals::for_query(query);
     let query = query_tokens(query);
     if query.is_empty() {
@@ -166,22 +119,14 @@ pub fn search_ranked(
     hits
 }
 
-/// Words so common that scoring them is noise rather than signal.
 const STOP_WORDS: &[&str] = &[
     "the", "and", "for", "from", "into", "with", "that", "this", "there", "then", "when", "how",
     "does", "using", "use", "get", "set", "all", "any", "not",
 ];
 
-/// A tokenized query, split by what each half may be matched against.
-///
-/// Two lists rather than one because filtering serves ranking and defeats
-/// lookup. `get` is too common to rank a docstring by and is exactly the
-/// right thing to match a name against, and a single list has to choose.
 #[derive(Debug)]
 struct Query {
-    /// Tokens that discriminate: prose and owner are ranked on these.
     relevance: Vec<String>,
-    /// Tokens that might be a symbol's name, whole-word.
     names: Vec<String>,
 }
 
@@ -191,15 +136,6 @@ impl Query {
     }
 }
 
-/// The words a query is looking for, tokenized through [`haystack`] the same
-/// way the searched text is — so `ZonedDateTime` typed as a query matches
-/// the camelCase-split ` zoned date time ` of the name.
-///
-/// One- and two-character tokens and stop words are dropped from
-/// `relevance` — but not from `names`, because a symbol may simply *be*
-/// called `get`. Single characters stay out of both: camelCase splitting
-/// turns `toA` into ` to a `, so a stray `a` would match nothing but a
-/// tokenizer artefact.
 fn query_tokens(query: &str) -> Query {
     let words: Vec<String> = haystack(query)
         .split_whitespace()
@@ -219,10 +155,6 @@ fn query_tokens(query: &str) -> Query {
     }
 }
 
-/// A name or docstring reduced to whole words, space-delimited at both ends
-/// so `" token "` asks for an exact word and `" token"` for a word starting
-/// with one. Splits on camelCase as well as punctuation, so a query written
-/// in one language's casing finds a name written in the other's.
 fn haystack(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push(' ');
@@ -247,17 +179,8 @@ fn haystack(text: &str) -> String {
     out
 }
 
-/// How well one candidate answers the query.
-///
-/// The symbol's own name counts for most, its docstring next, and the path
-/// it hangs under least — weighting the whole path equally made every member
-/// of a matching type rank with it. A prefix still scores, so `run` finds
-/// "Runs" — English inflection is not worth a stemmer, but ignoring it would
-/// lose the most natural way to ask.
 fn score(leaf: &str, owner: &str, docs: &str, query: &Query) -> u32 {
     let mut total = 0;
-    // A name is matched on every token, including the ones too common to
-    // rank prose by: symbols really are called `get`, `set`, and `id`.
     for token in &query.names {
         if leaf.contains(&format!(" {token} ")) {
             total += 20;
@@ -283,39 +206,19 @@ fn score(leaf: &str, owner: &str, docs: &str, query: &Query) -> u32 {
     total
 }
 
-/// The first line of a docstring, which is where the summary is by
-/// convention.
 fn summarize(docstring: Option<&String>) -> Option<String> {
     let text = docstring?.lines().next()?.trim();
     (!text.is_empty()).then(|| text.to_string())
 }
 
-// ── Candidates ───────────────────────────────────────────────────────────────
-
-/// One thing the ranked search can land on: an item, a member of one, or an
-/// impl-block method.
 struct Candidate {
     kind: &'static str,
-    /// The symbol's own name, which is what a query is usually reaching for.
     leaf: String,
-    /// The full dotted path, shown to the reader and scored weakly.
     path: String,
     docstring: Option<String>,
-    /// The source file declaring it, which is what says whether the `_`
-    /// convention applies.
     declared_in: SourceFile,
 }
 
-/// What describe's ranked search can land on, stated once.
-///
-/// A search SUGGESTS: it answers "what does this?", so anything a reader
-/// cannot write is noise. That is the whole difference from a listing,
-/// which addresses rather than suggests — carriers stay, because `baml.Int`
-/// really is the documentation for `int`.
-/// The stdlib's `_` mark is deliberately NOT decided here: a candidate can
-/// be a MEMBER (`ZonedDateTime._offset_ns`), which has no [`Definition`] to
-/// classify, so `search_ranked` applies [`Internals`] to items and members
-/// alike in one place.
 fn is_searchable(db: &dyn baml_compiler2_hir::Db, name: &Name, def: Definition<'_>) -> bool {
     match surface_of(db, name, def) {
         Surface::LanguageInternal | Surface::Companion => false,
@@ -323,8 +226,6 @@ fn is_searchable(db: &dyn baml_compiler2_hir::Db, name: &Name, def: Definition<'
     }
 }
 
-/// Everything in `packages` the ranked search can land on, addressed from
-/// `viewer`.
 fn ranked_candidates(
     db: &dyn baml_compiler2_hir::Db,
     viewer: SourceRoot,
@@ -350,10 +251,6 @@ fn ranked_candidates(
             }
         }
 
-        // Methods reached through a free `implements` block hang off the
-        // block, not the item: sorting, comparison, iteration, and every
-        // operator arrive this way. The path is spelled as the reader would
-        // write the call (`T[].sort`), not as the impl is declared.
         for &file in package.files(db) {
             db.unwind_if_revision_cancelled();
             for &block in item_data::file_impls(db, file) {
@@ -386,7 +283,6 @@ fn dotted(prefix: &str, ns_path: &[Name], name: &str) -> String {
     segments.join(".")
 }
 
-/// The item itself plus its members, per definition kind.
 fn collect_definition_candidates(
     db: &dyn baml_compiler2_hir::Db,
     def: Definition<'_>,
@@ -449,9 +345,6 @@ fn collect_definition_candidates(
                     .iter()
                     .map(|a| member(a.name.as_str(), "associated type", None)),
             );
-            // `methods` carries default and required methods alike (a
-            // required method is a function with no body) — one uniform
-            // enumeration, no double counting via the bodied-subset view.
             for &method in &iface.methods {
                 let func = item_data::function_data(db, method);
                 out.push(member(
@@ -464,8 +357,6 @@ fn collect_definition_candidates(
         }
         Definition::Function(loc) => item_data::function_data(db, loc).docstring.clone(),
         Definition::TypeAlias(loc) => item_data::type_alias_data(db, loc).docstring.clone(),
-        // Contributions without firewall docstring readers today; still
-        // findable by name.
         Definition::Let(_) => None,
     };
 
@@ -553,8 +444,6 @@ enum Mood {
     fn ranked_search_finds_symbols_through_their_prose() {
         let test = project();
         let packages = [test.package];
-        // "read a file" appears in no symbol name — only in LoadFile's
-        // docstring.
         let hits = search_ranked(&test.db, test.package, &packages, "read a file", 10);
         assert!(
             hits.iter().any(|hit| hit.path == "root.load_file"),
@@ -574,8 +463,6 @@ enum Mood {
     fn ranked_search_splits_camel_case_names() {
         let test = project();
         let packages = [test.package];
-        // Typed as one PascalCase word, found via the camelCase-split
-        // haystack; and the plain word "zoned" reaches it too.
         for query in ["ZonedDateTime", "zoned"] {
             let hits = search_ranked(&test.db, test.package, &packages, query, 10);
             assert!(
@@ -586,8 +473,6 @@ enum Mood {
         }
     }
 
-    /// The stdlib's `_` helpers are hundreds of results a query never
-    /// meant; a search that named one gets it back.
     #[test]
     fn ranked_search_hides_the_stdlibs_internals_until_one_is_named() {
         let test = project();
@@ -626,8 +511,6 @@ enum Mood {
             "variant name match leads, got: {hits:?}"
         );
 
-        // Companions synthesized from LoadFile (`@parse`, etc.) must not
-        // duplicate its docstring hits.
         let hits = search_ranked(&test.db, test.package, &packages, "read a file", 20);
         let load_hits = hits
             .iter()

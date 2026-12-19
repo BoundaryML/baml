@@ -1,13 +1,3 @@
-//! The first index of a recording, built in memory.
-//!
-//! A recording with no indexed facts has nothing to reconcile against. Its
-//! files merge into maps under the same rules the incremental `Applier`
-//! applies with SQL: the first definition wins and a different one is a
-//! conflict with an issue, references without definitions become
-//! placeholders, and announcements and completions merge by identity.
-//! Derived columns (profiler nodes, entry paths) are computed once from the
-//! final evidence instead of being repaired after every batch. Then every
-//! row is written once, in key order.
 use std::{borrow::Cow, collections::BTreeMap};
 
 use btel_core::{
@@ -39,7 +29,6 @@ struct Issue {
 
 #[derive(Default)]
 struct FunctionRow {
-    /// 0 referenced only, 1 lookup-unavailable observed, 2 metadata recorded.
     state: i64,
     conflict: bool,
     metadata: Option<Box<FunctionMetadata>>,
@@ -85,8 +74,6 @@ impl PathDef {
     }
 }
 
-/// Summed aggregate deltas of one node while every sum fits `u64`: half
-/// the size of `Totals`, whose `u128` sums take over when one would not.
 #[derive(Clone, Copy, Default)]
 struct SmallTotals {
     count: u64,
@@ -96,12 +83,10 @@ struct SmallTotals {
     cancelled: u64,
     panicked: u64,
     evidence: u8,
-    /// The node's sums are in `Bulk::large_aggregates` instead.
     large: bool,
 }
 
 impl SmallTotals {
-    /// Add a delta; `false` (and unchanged) when a sum would not fit.
     fn add(&mut self, delta: &Totals) -> bool {
         let sum = |a: u64, b: u128| u64::try_from(b).ok().and_then(|b| a.checked_add(b));
         let (
@@ -153,14 +138,10 @@ impl SmallTotals {
     }
 }
 
-// Flags packing a path row's optional fields. There can be millions of
-// rows, so each is kept to 40 bytes.
 const PATH_DEFINED: u8 = 1;
 const PATH_CONFLICT: u8 = 1 << 1;
 const PATH_HAS_CALLER: u8 = 1 << 2;
 
-/// A call path: its first definition, or a placeholder for a referenced
-/// path.
 #[derive(Default)]
 struct PathRow {
     thread: u64,
@@ -185,7 +166,6 @@ impl PathRow {
         }
     }
 
-    /// `None`: a placeholder.
     fn def(&self) -> Option<PathDef> {
         self.has(PATH_DEFINED).then(|| PathDef {
             thread: self.thread,
@@ -232,8 +212,6 @@ const THREAD_CONFLICT: u16 = 1 << 7;
 const THREAD_PANICKED: u16 = 1 << 8;
 const THREAD_RAN: u16 = 1 << 9;
 
-/// A thread: its first definition and first completion, or a placeholder,
-/// and its derived entry path. Packed like `PathRow`.
 #[derive(Default)]
 struct ThreadRow {
     parent: u64,
@@ -241,10 +219,8 @@ struct ThreadRow {
     epoch: u64,
     completed_ticks: i64,
     outcome: i64,
-    /// When a spawned future began running, with `THREAD_RAN`.
     ran: i64,
     spawn_path: u32,
-    /// Its first top-level synchronous path; 0 when it has none.
     entry_path: u32,
     flags: u16,
 }
@@ -281,7 +257,6 @@ impl ThreadRow {
         self.set(THREAD_DEFINED, true);
     }
 
-    /// The first completion: its ticks and outcome.
     fn completion(&self) -> Option<(Option<i64>, i64)> {
         self.has(THREAD_COMPLETED).then(|| {
             (
@@ -292,7 +267,6 @@ impl ThreadRow {
         })
     }
 
-    /// The first time it began running; a later one is ignored.
     fn ran(&mut self, ticks: Option<i64>) {
         if let Some(ticks) = ticks
             && !self.has(THREAD_RAN)
@@ -348,12 +322,10 @@ struct CallRow {
     conflict: i64,
 }
 
-/// A network span's announcement.
 #[derive(PartialEq, Eq)]
 struct NetworkDef {
     thread: u64,
     parent: u64,
-    /// `None` outside any frame.
     path: Option<u32>,
     started: Option<i64>,
     method: String,
@@ -369,8 +341,6 @@ struct NetworkDone {
     error_cas: Option<[u8; 16]>,
 }
 
-/// A network span: its first announcement and first completion, or a
-/// placeholder for one only its events or completion name so far.
 #[derive(Default)]
 struct NetworkRow {
     def: Option<Box<NetworkDef>>,
@@ -378,7 +348,6 @@ struct NetworkRow {
     conflict: bool,
 }
 
-/// One network event, in recording order by `(sequence, position)`.
 struct EventRow {
     span: u64,
     sequence: u64,
@@ -388,7 +357,6 @@ struct EventRow {
     payload_cas: Option<[u8; 16]>,
 }
 
-/// One recording's facts, merged in memory.
 #[derive(Default)]
 pub(super) struct Bulk {
     contexts: super::context::Contexts,
@@ -396,36 +364,23 @@ pub(super) struct Bulk {
     paths: Table<u32, PathRow>,
     threads: Table<u64, ThreadRow>,
     epochs: FxHashMap<u64, EpochRow>,
-    /// Most severe status and finality per epoch.
     epoch_states: FxHashMap<u64, (i64, bool)>,
     aggregates: Table<u64, SmallTotals>,
-    /// Nodes whose sums outgrew `SmallTotals`, summed exactly.
     large_aggregates: FxHashMap<u64, Totals>,
     calls: Table<u64, CallRow>,
-    /// Futures' names, first one wins; rare next to threads.
     thread_names: FxHashMap<u64, String>,
-    /// The error a thread's first completion carried; rare next to threads.
     thread_errors: FxHashMap<u64, [u8; 16]>,
-    /// Sysop count and ticks per call path.
     sysops: BTreeMap<u32, (u128, u128)>,
-    /// The model usage a call's or thread's first completion carried, stored
-    /// on its row. Kept apart from the rows: almost none have any.
     usage: BTreeMap<u64, Vec<crate::usage::ModelUsage>>,
     network_spans: FxHashMap<u64, NetworkRow>,
     network_events: Vec<EventRow>,
-    /// The first header that names the process, and how it ended.
     process: Option<proto::RecordingHeader>,
     process_end: Option<proto::ProcessEnd>,
     issues: Vec<Issue>,
 }
 
-/// Rows per storage chunk of a `Table`.
 const TABLE_CHUNK: usize = 1 << 16;
 
-/// Rows by key, kept in fixed-size chunks with a small index from key to
-/// slot. A hash map would store the rows themselves in a power-of-two table
-/// with up to twice the slots it needs; these rows are large and there can
-/// be millions of them.
 struct Table<K, V> {
     index: FxHashMap<K, u32>,
     chunks: Vec<Vec<(K, V)>>,
@@ -464,7 +419,6 @@ impl<K: Copy + Eq + std::hash::Hash, V> Table<K, V> {
         Some(&mut self.slot_mut(at).1)
     }
 
-    /// Add a row for a key that has none.
     fn insert(&mut self, key: K, value: V) -> &mut V {
         debug_assert!(!self.index.contains_key(&key));
         if self
@@ -480,7 +434,6 @@ impl<K: Copy + Eq + std::hash::Hash, V> Table<K, V> {
         &mut self.slot_mut(at).1
     }
 
-    /// The key's row, a default one if it has none.
     fn row(&mut self, key: K) -> &mut V
     where
         V: Default,
@@ -510,7 +463,6 @@ impl<K: Copy + Eq + std::hash::Hash, V> std::ops::Index<&K> for Table<K, V> {
     }
 }
 
-/// Record an issue while a map entry is still borrowed.
 fn push_issue(
     issues: &mut Vec<Issue>,
     sequence: u64,
@@ -527,8 +479,6 @@ fn push_issue(
 }
 
 impl Bulk {
-    /// A referenced path, thread, function or epoch: a placeholder row
-    /// unless its definition arrives.
     fn refer_path(&mut self, path: u32) {
         self.paths.row(path);
     }
@@ -546,7 +496,6 @@ impl Bulk {
         push_issue(&mut self.issues, sequence, code, subject, detail);
     }
 
-    /// Fold one file, like `Applier::apply`.
     pub(super) fn apply(&mut self, sequence: u64, file: &proto::RecordingFile) {
         self.contexts.apply(file);
         let mut ticks_out_of_range = false;
@@ -634,7 +583,6 @@ impl Bulk {
             }
         }
         if let Some(spans) = &file.spans {
-            // Each network event's position among the file's.
             let mut network_events = 0_u32;
             for section in &spans.sections {
                 self.refer_thread(section.thread_id);
@@ -737,7 +685,6 @@ impl Bulk {
                             self.completion(sequence, section.thread_id, done, true, &mut tick);
                         }
                         Some(Event::Log(log)) => {
-                            // Preserve file time coverage without inventing a call row.
                             let _ = tick(log.at_ticks);
                         }
                         Some(Event::NetworkAnnouncement(entry)) => {
@@ -837,8 +784,6 @@ impl Bulk {
         let self_await = tick(done.self_await_ticks);
         let value_cas = done.value_cas_id.as_ref().map(cas_id);
         let completed_sequence = Some(saturating_sequence(sequence));
-        // The first usage stored wins, as on the incremental path: a second
-        // completion is a conflict.
         let usage = crate::usage::from_wire(&done.usage);
         if !usage.is_empty() {
             self.usage.entry(done.id).or_insert(usage);
@@ -947,7 +892,6 @@ impl Bulk {
                     map_state,
                 }));
             }
-            // An observation that lookup failed; never erases known metadata.
             _ => {
                 let row = self.functions.entry(function.function_id).or_default();
                 row.state = row.state.max(1);
@@ -1048,10 +992,6 @@ impl Bulk {
         }
     }
 
-    /// Write every row. A `complete` recording (its end applied) gets no
-    /// more facts, so it is written folded, like `profile::fold` leaves it:
-    /// its paths summed by node, and only the paths spans read.
-    /// The nodes whose usage `write` stores, for the totals.
     pub(super) fn charged(&self) -> Vec<([u8; 8], Vec<crate::usage::ModelUsage>)> {
         self.usage
             .iter()
@@ -1114,7 +1054,6 @@ impl Bulk {
         Ok(())
     }
 
-    /// Each conflicted call is reported once, like the incremental path.
     fn report_call_conflicts(&mut self) {
         let mut conflicted: Vec<u64> = self
             .calls
@@ -1136,8 +1075,6 @@ impl Bulk {
         }
     }
 
-    /// Each thread's entry: its lowest defined top-level synchronous path,
-    /// like the incremental path keeps it.
     fn resolve_entries(&mut self) {
         let entries: Vec<(u64, u32)> = self
             .paths
@@ -1155,8 +1092,6 @@ impl Bulk {
         }
     }
 
-    /// The paths spans read: each call's and network span's, and each
-    /// thread's spawn and entry path. Unsorted, with repeats.
     fn span_paths(&self) -> Vec<u32> {
         let calls = self.calls.iter().map(|(_, call)| call.path);
         let threads = self.threads.iter().flat_map(|(_, thread)| {
@@ -1176,9 +1111,7 @@ impl Bulk {
             .collect()
     }
 
-    /// The paths summed by node, as `profile::fold` sums their rows.
     fn fold(&self, nodes: &FxHashMap<u32, i64>) -> FxHashMap<i64, Part> {
-        // Each defined epoch's clock; a thread without one has no conversion.
         let clocks: FxHashMap<u64, _> = self
             .epochs
             .iter()
@@ -1220,9 +1153,6 @@ impl Bulk {
                 .or_insert_with(|| self.part(nodes, *path))
                 .add_path(&facts);
         }
-        // A spawned future's own node, reached by its spawn edge: one
-        // invocation per completed future, timed from when it began running,
-        // as `profile::part_of` adds them.
         for (thread, row) in self.threads.iter() {
             let (Some(def), Some((completed, outcome))) = (row.def(), row.completion()) else {
                 continue;
@@ -1262,7 +1192,6 @@ impl Bulk {
         parts
     }
 
-    /// A node's empty part, described by one of its paths.
     fn part(&self, nodes: &FxHashMap<u32, i64>, path: u32) -> Part {
         let Some(def) = self.paths.get(&path).and_then(PathRow::def) else {
             return Part::new(None, false, None);
@@ -1279,7 +1208,6 @@ impl Bulk {
         Part::new(parent, def.edge == 1, name)
     }
 
-    /// An aggregate node's counts, as its `aggregate` row would store them.
     fn counts(&self, node: u64) -> Option<Counts> {
         let total = self.totals(node)?;
         let [_, errored, cancelled] = total.outcomes.counts(total.count);
@@ -1292,8 +1220,6 @@ impl Bulk {
         })
     }
 
-    /// Each path's profiler node, like `ingest::resolve_nodes`: known once
-    /// the path's function and every ancestor's are, cycles never.
     fn resolve_nodes(&self) -> FxHashMap<u32, i64> {
         let mut nodes: FxHashMap<u32, Option<i64>> = FxHashMap::default();
         let mut chain = Vec::new();
@@ -1301,7 +1227,6 @@ impl Bulk {
         for start in self.paths.keys().copied() {
             let mut current = start;
             on_chain.clear();
-            // Walk up to a resolved ancestor, a top-level path, or a gap.
             let mut parent_node: Option<Option<i64>> = loop {
                 if let Some(known) = nodes.get(&current) {
                     break Some(*known);
@@ -1318,7 +1243,6 @@ impl Bulk {
                 }
                 current = def.parent;
             };
-            // Resolve downward: `None` is the top level, `Some(None)` a gap.
             while let Some((path, def)) = chain.pop() {
                 let node = match parent_node {
                     Some(None) => None,
@@ -1340,7 +1264,6 @@ impl Bulk {
             .collect()
     }
 
-    /// A callee's name in profiler nodes; `None` until anything is known.
     fn node_name(&self, function: u64) -> Option<Cow<'_, str>> {
         let row = self.functions.get(&function)?;
         match (row.state, &row.metadata) {
@@ -1589,7 +1512,6 @@ impl Bulk {
         )
     }
 
-    /// A node's exact summed totals.
     fn totals(&self, node: u64) -> Option<Totals> {
         let small = self.aggregates.get(&node)?;
         Some(if small.large {
@@ -1702,7 +1624,6 @@ impl Bulk {
         )
     }
 
-    /// Events in key order: by span, then recording order.
     fn write_network_events(&self, tx: &Transaction<'_>, rec: i64) -> Result<(), Error> {
         let seqs: Vec<i64> = self
             .network_events
@@ -1728,11 +1649,8 @@ impl Bulk {
     }
 }
 
-/// Rows per multi-row `INSERT`: one statement step per this many rows.
 const ROWS_PER_INSERT: usize = 64;
 
-/// Binds one row's values in order, continuing across rows of a multi-row
-/// statement.
 struct Binder<'s, 't> {
     statement: &'s mut rusqlite::Statement<'t>,
     index: usize,
@@ -1752,8 +1670,6 @@ impl Binder<'_, '_> {
     }
 }
 
-/// Insert one row per key into `target` (`table (columns)`), `width`
-/// values each, `ROWS_PER_INSERT` rows per statement.
 fn insert_rows<K: Copy>(
     tx: &Transaction<'_>,
     target: &str,
@@ -1798,10 +1714,6 @@ fn insert_rows<K: Copy>(
     Ok(())
 }
 
-/// Run `write` without `table`'s secondary indexes when it adds more rows
-/// than the table holds: building an index once from sorted keys beats
-/// updating it per row. The indexes are recreated from their own DDL in the
-/// same transaction.
 fn with_indexes_deferred(
     tx: &Transaction<'_>,
     table: &str,
@@ -1830,7 +1742,6 @@ fn with_indexes_deferred(
     for (_, sql) in &indexes {
         tx.execute_batch(sql)?;
     }
-    // Dropping an index drops its planner statistics.
     crate::store::write_statistics(tx)
 }
 

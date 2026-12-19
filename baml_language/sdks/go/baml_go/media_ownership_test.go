@@ -130,9 +130,6 @@ func TestSuccessfulResultOwnerFinalizerReleasesEveryHandleExactlyOnce(t *testing
 	}
 }
 
-// A thrown error or panic owns the references its value transferred, so a
-// callback can throw it on; collecting the error releases them, each once. An
-// exit panic ends the process and releases its references at once.
 func TestFailureResultArmsOwnTheirValueUntilCollected(t *testing.T) {
 	released := installOutboundReleaseRecorder(t)
 	previousExit := processExit

@@ -1,11 +1,9 @@
 import { type GraphTheme, resolveGraphTheme } from '../theme';
 
-// Arrow marker colors for light and dark modes
-const kBaseMarkerColorDark = '#cbd5e1'; // slate-300
-const kYesMarkerColorDark = '#4ade80'; // green-400
-const kNoMarkerColorDark = '#f87171'; // red-400
+const kBaseMarkerColorDark = '#cbd5e1';
+const kYesMarkerColorDark = '#4ade80';
+const kNoMarkerColorDark = '#f87171';
 
-// Light mode is warm ink on paper — matches the playground panel theme.
 const kBaseMarkerColorLight = '#4A443B';
 const kYesMarkerColorLight = '#047857';
 const kNoMarkerColorLight = '#B42318';
@@ -25,10 +23,6 @@ export const kAllMarkerColors = [
 ];
 
 export const getMarkerColors = (theme?: GraphTheme) => {
-  // Follow the shared graph theme resolver: VS Code's theme kind when present,
-  // otherwise the resolved panel background (the browser playground defaults
-  // to a dark surface), then the OS preference. Callers that already have the
-  // theme (edge render, convert) pass it to avoid a per-edge DOM probe.
   const isDark = (theme ?? resolveGraphTheme()) === 'dark';
   return {
     base: isDark ? kBaseMarkerColorDark : kBaseMarkerColorLight,

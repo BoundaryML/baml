@@ -1,19 +1,3 @@
-//! Stop-The-World Generational Immix (`GenImmix`) + Large Object Space (LOS) +
-//! 512-byte Conditional Card Table collector built on `bex2_heap_types`:
-//!
-//! - **Minor GC (`GcMode::Minor`)**: Age-Mark Semi-Space Nursery Cheney copy +
-//!   512B dirty-card scanning over Old-Gen `scan_blocks` & LOS + promotion of
-//!   aged survivors (`addr < age_mark`) into Immix `scan_blocks`/`noscan_blocks`
-//!   + young-only `droppable_objects` & `cleanup_instances` sweep.
-//! - **Major GC (`GcMode::Major`)**: Promotes Nursery survivors into Immix,
-//!   marks all reachable Old-Gen & LOS objects into side bitmaps (`mark_bitmap`,
-//!   exact `line_mark_table[first..=last]`), runs optional bounded opportunistic
-//!   defragmentation of sparse Swiss-cheese blocks (`< 25%` live, capped at
-//!   4 MiB) using `TombstoneObject::forward`, sweeps `old_droppables` & LOS,
-//!   and releases empty blocks/LOS pages back to the OS via `madvise`.
-//! - **`--features gc_verifier`**: Full-heap Card-Table Verifier before Minor
-//!   GC, Bitmap/Line-Mark Verifier after Major GC, and `0xDE` dead-memory poisoning.
-
 use std::{
     ffi::c_void,
     ptr::{self, NonNull},
@@ -55,29 +39,19 @@ fn gc_stats_enabled() -> bool {
     *ENABLED.get_or_init(|| crate::clock::env_flag("BAML_GC_STATS"))
 }
 
-/// Requested Stop-The-World collection scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GcMode {
-    /// Collect Nursery (and automatically escalate to Major if Old-Gen/LOS
-    /// allocation delta exceeds `major_gc_trigger`).
     Minor,
-    /// Force a full Major GC across Nursery, Old-Gen Immix, and LOS.
     Major,
 }
 
 pub use bex2_heap_types::RootVisitor;
 
-/// Optional callback invoked during Stop-The-World GC to trace additional roots
-/// outside registered [`crate::Mutator`]s (e.g., runtime globals).
 pub type ExtraRootVisitorFn = unsafe fn(context: *const c_void, visitor: &mut dyn RootVisitor);
 
-/// Like [`ExtraRootVisitorFn`], additionally receiving the coordinator's live
-/// [`StackMaps`] table (including dynamically grafted native scion stack maps)
-/// so suspended task stacks can be traced with the exact same table as running workers.
 pub type ExtraStackMapRootVisitorFn =
     unsafe fn(context: *const c_void, stack_maps: &StackMaps, visitor: &mut dyn RootVisitor);
 
-/// Per-[`crate::Mutator`] root slice collected while all mutators are stopped.
 pub struct MutatorRootSet {
     pub anchor_head: *const AnchorSegment,
     pub root_values_ptr: *mut Value,
@@ -89,7 +63,6 @@ pub struct MutatorRootSet {
     pub visit_ext_roots: Option<unsafe fn(*mut c_void, &mut dyn RootVisitor)>,
 }
 
-/// Complete Stop-The-World root set across all registered mutators and extra visitors.
 pub struct StopTheWorldRoots<'a> {
     pub stack_maps: &'a StackMaps,
     pub mutators: &'a [MutatorRootSet],
@@ -97,10 +70,6 @@ pub struct StopTheWorldRoots<'a> {
     pub extra_stack_map_visitors: &'a [(ExtraStackMapRootVisitorFn, *const c_void)],
 }
 
-/// Compile-time verification that every non-droppable GC-managed layout has
-/// `!needs_drop::<T>()`, every droppable GC-managed layout has `needs_drop::<T>()`,
-/// and unsized GC-managed droppable objects have non-droppable tails so extracting
-/// their prefix droppable field extracts 100% of their Rust ownership.
 const _: () = {
     assert!(!std::mem::needs_drop::<TombstoneObject>());
     assert!(!std::mem::needs_drop::<InstanceObject>());
@@ -126,17 +95,9 @@ const _: () = {
     assert!(std::mem::needs_drop::<RustInstanceObject>());
     assert!(std::mem::needs_drop::<HostClosureObject>());
 
-    // Unsized GC-managed droppable objects (`RustInstanceObject`, `HostClosureObject`)
-    // carry `[ThinPtr<TypeObject>]` tails which own nothing.
     assert!(!std::mem::needs_drop::<ThinPtr<TypeObject>>());
 };
 
-/// Owned Rust resource extracted out of a dead GC heap object during Stop-The-World
-/// sweeping without executing any `Drop::drop` inside the STW pause.
-///
-/// Dropped post-STW inside `Mutator::in_native` by [`PendingEntombs::entomb_all`],
-/// allowing the dead object's Nursery slot, Immix block, or LOS extent to be
-/// reclaimed immediately during STW.
 #[allow(dead_code)]
 enum DeferredDrop {
     String(StringObject),
@@ -148,8 +109,6 @@ enum DeferredDrop {
     HostClosureHandle(ThinArc<()>),
 }
 
-// SAFETY: Every variant holds thread-safe owned resources (`SharedStr`/`ThinArc`,
-// `RealizedTy<TypeHead>`, `RustInstanceData`) dropped after STW resumes.
 unsafe impl Send for DeferredDrop {}
 
 impl DeferredDrop {
@@ -162,8 +121,6 @@ impl DeferredDrop {
     }
 }
 
-/// Dead structs of users, whose `Drop` runs between two turns of a task. Then no
-/// function on that thread can hold a lock that it waits for.
 #[derive(Default)]
 pub struct UserDrops {
     waiting: Mutex<Vec<DeferredDrop>>,
@@ -185,15 +142,12 @@ impl UserDrops {
         !self.has_waiting.load(Ordering::Acquire)
     }
 
-    /// Runs them, unless another worker does that already. The caller has to be
-    /// [`in_native`](crate::Mutator::in_native).
     pub fn run(&self) {
         if let Ok(turn) = self.running.try_lock() {
             self.run_all(&turn);
         }
     }
 
-    /// Runs them, and waits for those that another worker runs.
     pub fn finish(&self) {
         self.run_all(&self.running.lock().unwrap_or_else(PoisonError::into_inner));
     }
@@ -210,27 +164,14 @@ impl UserDrops {
     }
 }
 
-/// Overwrites the first 16 bytes of a dead heap object with a freed
-/// [`TombstoneObject`] (`header = Tombstone`, `reserved = [0; 6]`, `forward = None`).
 #[inline]
 unsafe fn write_freed_tombstone(raw: *mut u8) {
-    // SAFETY: every heap object is 16-byte aligned and >= `size_of::<TombstoneObject>()`.
     unsafe {
         ptr::write_bytes(raw, 0, std::mem::size_of::<TombstoneObject>());
         write_header(raw, ObjectLayout::Tombstone);
     }
 }
 
-/// Moves owned Rust resources out of dead heap object `obj` into a [`DeferredDrop`]
-/// and immediately overwrites `obj` with a freed [`TombstoneObject`].
-///
-/// **Invariant**: Executes ZERO `Drop::drop` calls during STW and exhaustively
-/// matches every [`ObjectLayout`] variant (no wildcard arm) so adding a new
-/// droppable layout cannot be silently forgotten.
-///
-/// # Safety
-/// Must be called exclusively under [`StwGuard`] on an unreachable heap object
-/// that has NOT been forwarded and has not already been extracted.
 unsafe fn extract_deferred_drop(obj: ThinPtr<Object>) -> Option<DeferredDrop> {
     let layout = unsafe { obj.as_ref() }.layout();
     let raw = obj.addr().as_ptr().cast::<u8>();
@@ -304,9 +245,6 @@ unsafe fn extract_deferred_drop(obj: ThinPtr<Object>) -> Option<DeferredDrop> {
     }
 }
 
-/// Batch of owned Rust resources extracted from unreachable droppable objects
-/// during STW so their `Drop::drop` runs strictly **after** STW resumes inside
-/// `Mutator::in_native`, without pinning any Nursery slot, Immix block, or LOS extent.
 pub struct PendingEntombs {
     drops: Vec<DeferredDrop>,
 }
@@ -324,8 +262,6 @@ impl PendingEntombs {
         self.drops.is_empty()
     }
 
-    /// Drops every extracted dead resource outside the STW pause, except those
-    /// that have to wait in [`Heap::user_drops`].
     pub fn entomb_all(self, heap: &Heap) {
         let (user, others): (Vec<_>, Vec<_>) = self
             .drops
@@ -336,7 +272,6 @@ impl PendingEntombs {
     }
 }
 
-/// Result of [`collect_stop_the_world`], consumed **after** resuming mutators.
 pub struct CollectOutcome {
     pub pending_entombs: Vec<PendingEntombs>,
     pub revived_cleanup_count: usize,
@@ -348,12 +283,8 @@ pub struct CollectOutcome {
     pub large_object_live_bytes: usize,
     pub dirty_cards_scanned: usize,
     pub defrag_blocks_evacuated: usize,
-    /// `true` when Minor GC kept aged Nursery survivors in `to-space` because
-    /// Old-Gen had no remaining budget before sweeping dead LOS/Old-Gen chunks.
     deferred_promotion: bool,
     pub pause_ns: u64,
-    /// Optional preformatted `BAML_GC_STATS=1` line printed strictly **post-STW**
-    /// (inside `in_native`) so `Stderr::lock()` can never deadlock stopped peers.
     pub stats_line: Option<String>,
 }
 
@@ -368,7 +299,6 @@ impl CollectOutcome {
         }
     }
 
-    /// Prints and consumes the formatted `BAML_GC_STATS=1` summary line outside STW.
     pub fn print_stats_line(&mut self) {
         if let Some(line) = self.stats_line.take() {
             #[allow(clippy::print_stderr)]
@@ -379,7 +309,6 @@ impl CollectOutcome {
     }
 }
 
-/// Computes the exact 16-byte-aligned byte size of any live heap object at `addr`.
 #[inline]
 pub unsafe fn object_byte_size(addr: usize) -> usize {
     let ptr = unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
@@ -412,8 +341,6 @@ unsafe fn resolve_class_ptr(
     class
 }
 
-/// Runs a Stop-The-World full collection (`GcMode::Major`) across all mutators,
-/// registered `PackageArena`s, and extra root visitors.
 pub unsafe fn collect_stop_the_world(
     heap: &Heap,
     roots: &StopTheWorldRoots<'_>,
@@ -423,8 +350,6 @@ pub unsafe fn collect_stop_the_world(
     collect_stop_the_world_with_mode(heap, &mut stw, roots, needed, GcMode::Major)
 }
 
-/// Runs a Stop-The-World `GenImmix` collection (`GcMode::Minor` or `GcMode::Major`)
-/// statically gated by [`StwGuard`].
 pub fn collect_stop_the_world_with_mode(
     heap: &Heap,
     stw: &mut StwGuard<'_>,
@@ -497,12 +422,6 @@ pub fn collect_stop_the_world_with_mode(
     outcome
 }
 
-// ============================================================================
-// Root Walking Helper (Shared by Minor GC, Major GC, and Defrag Fixup)
-// ============================================================================
-
-/// Walks one contiguous chain of compiled BAML frames from `(sp, pc, fp)` up to
-/// `stop_fp`, visiting every GC root slot recorded in `stack_maps` (`NB-119`).
 pub unsafe fn walk_compiled_segment(
     stack_maps: &StackMaps,
     mut sp: usize,
@@ -570,13 +489,11 @@ fn set_gc_root_origin(origin: &'static str) {
 fn set_gc_root_origin(_origin: &'static str) {}
 
 fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn RootVisitor) {
-    // 1. Registered `PackageArena` roots (`PackageObject::global_consts`).
     set_gc_root_origin("package_arena_global_consts");
     {
         let arenas_guard = heap.arenas.lock().unwrap();
         for entry in arenas_guard.iter() {
             let arena_ref = unsafe { entry.arena.as_ref().get() };
-            // The contents are cells, so a pointer into them may be written through.
             let contents = arena_ref.contents.as_ptr().cast::<u8>().cast_mut();
             for &pkg_ptr in &entry.packages {
                 let pkg_ref = unsafe { pkg_ptr.as_ref() };
@@ -591,7 +508,6 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
         }
     }
 
-    // 2. Every registered Mutator's stack anchors, root_values, external_roots, and Ext roots.
     for mutator in roots.mutators {
         set_gc_root_origin("mutator_stack");
         #[cfg(not(stackless))]
@@ -631,7 +547,6 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
         }
     }
 
-    // 3. Optional external root visitors (Runtime globals, Scheduler suspended tasks).
     set_gc_root_origin("extra_visitor");
     for &(visitor_fn, ctx) in roots.extra_visitors {
         unsafe { visitor_fn(ctx, visitor) };
@@ -640,8 +555,6 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
         unsafe { visitor_fn(ctx, roots.stack_maps, visitor) };
     }
 
-    // 4. Queued pending finalizers awaiting execution on `run_finalizer_queue`
-    //    (covers Minor copying, Major marking/promotion, AND Immix DefragFixup).
     set_gc_root_origin("finalizer_queue");
     {
         let mut fq = heap
@@ -656,22 +569,12 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
     set_gc_root_origin("none");
 }
 
-// ============================================================================
-// Object Slot Scanning (Whole Object & Card-Range Clipped)
-// ============================================================================
-
-/// Pointer slot yielded by [`scan_object_slots`].
 #[derive(Clone, Copy)]
 enum SlotRef {
     Word(*mut usize),
     Value(*mut Value),
 }
 
-/// If the live heap object at `addr` is a [`RustInstanceObject`] whose vtable
-/// provides `traced`, invokes `visit_roots` during STW GC to trace any
-/// GC-managed [`Value`]s owned inside the Rust payload (e.g., `baml.sync.Channel<T>`).
-/// When `promote_to_old_gen` is `Some(heap)` with `register_cycles`, marks the
-/// payload as Old-Gen and (for Minor GC promotions) registers it in `heap.dirty_traced_payloads`.
 #[inline]
 unsafe fn visit_rust_instance_payload(
     addr: usize,
@@ -700,11 +603,6 @@ unsafe fn visit_rust_instance_payload(
     }
 }
 
-/// Scans all pointer slots of the live heap object at `addr` that overlap
-/// `[range_start, range_end)` (pass `(0, usize::MAX)` to scan the whole object).
-///
-/// For `ArrayObject`, also clears dead tail slots `storage.data[arr.len..cap]`
-/// to `Value::NULL` safely during STW GC.
 unsafe fn scan_object_slots(
     addr: usize,
     range_start: usize,
@@ -1082,10 +980,6 @@ fn account_live_droppable_counted(
     }
 }
 
-// ============================================================================
-// Minor GC (Age-Mark Semi-Space Nursery + 512B Dirty-Card Scan + Immix Promote)
-// ============================================================================
-
 struct MinorCopier<'a> {
     heap: &'a Heap,
     stw: &'a StwGuard<'a>,
@@ -1111,9 +1005,6 @@ impl MinorCopier<'_> {
         addr >= self.to_start && addr < self.to_end
     }
 
-    /// Copies or promotes one object from `from_space` into `to_space` (if
-    /// `old_addr >= age_mark`) or Old-Gen Immix (if `old_addr < age_mark` or
-    /// if `to_space` cannot fit it).
     unsafe fn scavenge_object(&mut self, old_addr: usize) -> usize {
         if let Some(fwd) = unsafe { read_forwarded(old_addr) } {
             return fwd.addr().as_ptr() as usize;
@@ -1136,9 +1027,6 @@ impl MinorCopier<'_> {
             {
                 true
             } else {
-                // Keep in Nursery `to_space` for this Minor GC and escalate
-                // immediately to Major GC so dead LOS/Old-Gen chunks can be
-                // swept before promoting.
                 self.deferred_promotion = true;
                 false
             }
@@ -1216,9 +1104,6 @@ impl MinorCopier<'_> {
         self.in_to(new_addr)
     }
 
-    /// Drains BOTH `nursery_to` (Cheney BFS) and `promoted_scan_queue` (newly
-    /// promoted Old-Gen objects whose child slots may point back into `nursery_to`,
-    /// dirtying those cards automatically!).
     unsafe fn drain_queues(&mut self, nursery_scan_ptr: &mut usize) {
         loop {
             let mut did_work = false;
@@ -1322,7 +1207,6 @@ fn collect_minor_stw(
         let from_start = spaces.active_nursery_start();
         let from_end = spaces.active_nursery_end();
         let age_mark = spaces.age_mark;
-        // Size `to_slot` to at least current `nursery_size` (and large enough for `needed`).
         let to_size = spaces
             .nursery_size
             .max(needed.next_power_of_two())
@@ -1348,14 +1232,10 @@ fn collect_minor_stw(
         promoted_scan_queue: Vec::new(),
     };
 
-    // 1. Scan all GC roots (PackageArena, Mutators, Runtime globals, dirty Scheduler tasks, FinalizerQueue).
     walk_all_roots(heap, roots, &mut copier);
 
-    // 2. Scan dirty 512B cards in Old-Gen `scan_blocks` and non-`noscan` LOS objects!
     let mut dirty_cards_scanned = 0usize;
     {
-        // Snapshot the current committed block count (new blocks committed during promotion
-        // are scanned via `promoted_scan_queue`, not dirty cards).
         let block_count = unsafe { &*heap.spaces.get() }.immix.blocks.len();
         for blk_idx in 0..block_count {
             let (blk_start, is_noscan, state) = {
@@ -1375,8 +1255,6 @@ fn collect_minor_stw(
                     heap.cards.clean_card(stw, card_start);
                     let mut still_has_young = false;
 
-                    // Collect live object addresses intersecting `[card_start, card_end)`
-                    // using `object_start_bitmap` (0 dead objects touched!).
                     let mut objs_in_card: [usize; 34] = [0; 34];
                     let mut count = 0usize;
                     {
@@ -1435,7 +1313,6 @@ fn collect_minor_stw(
             );
         }
 
-        // Scan dirty cards in live non-`noscan` LOS objects!
         let large_object_ranges: Vec<(usize, usize)> = {
             let los = heap.large_object_space.lock().unwrap();
             los.objects
@@ -1483,8 +1360,6 @@ fn collect_minor_stw(
         }
     }
 
-    // 2b. Scan remembered `TraceRustPayload` instances that may hold Nursery `Value`s
-    //     (works on both scheduled and standalone workers without a scheduler).
     {
         let mut dirty = heap
             .dirty_traced_payloads
@@ -1494,7 +1369,6 @@ fn collect_minor_stw(
             let Some(payload) = weak.upgrade() else {
                 return false;
             };
-            // SAFETY: STW GC holds exclusive world ownership.
             unsafe { payload.visit_roots(&mut copier) };
             let prev = payload.gc_nursery_dirty().load(Ordering::Relaxed);
             let next_count = (prev & bex2_heap_types::TRACE_PAYLOAD_DIRTY_MASK).saturating_sub(1);
@@ -1506,11 +1380,9 @@ fn collect_minor_stw(
         });
     }
 
-    // 3. Drain Cheney BFS & newly promoted Old-Gen objects.
     let mut nursery_scan_ptr = to_start;
     unsafe { copier.drain_queues(&mut nursery_scan_ptr) };
 
-    // 4. Revive unreachable `young_cleanup_instances` (`old_cleanup_instances` untouched!).
     {
         let mut young_cu = heap.young_cleanup_instances.lock().unwrap();
         let mut old_cu = heap.old_cleanup_instances.lock().unwrap();
@@ -1564,9 +1436,6 @@ fn collect_minor_stw(
         unsafe { copier.drain_queues(&mut nursery_scan_ptr) };
     }
 
-    // 5. Sweep ONLY `young_droppables` + `mutator.local_droppables` (`old_droppables` untouched!).
-    // Extract dead Rust ownership directly into `DeferredDrop` during STW (zero `Drop` runs here!)
-    // so `from_slot` can be recycled and poisoned immediately with zero STW blocking.
     let mut deferred_drops = Vec::new();
     let mut surviving_young_ext_bytes = 0usize;
     let mut surviving_young_owned = 0usize;
@@ -1648,9 +1517,6 @@ fn collect_minor_stw(
         *young_drops = surviving_young;
     }
 
-    // All young droppables were just swept: clear young pressure counters,
-    // record surviving young external bytes for external-byte cap enforcement,
-    // and charge droppables promoted into Old-Gen/LOS toward Major escalation.
     let _ = surviving_young_owned;
     heap.owned_since_gc.store(0, Ordering::Relaxed);
     heap.external_bytes_since_gc.store(0, Ordering::Relaxed);
@@ -1671,8 +1537,6 @@ fn collect_minor_stw(
     let new_age_mark = copier.to_alloc;
     drop(copier);
 
-    // 6. Immediately retire & poison `from_slot` and queue extracted drops + STW-deferred
-    // CoW `BytesObject` backing arcs for post-STW `in_native`.
     let _ = from_slot;
     #[cfg(feature = "gc_verifier")]
     heap.poison_nursery_slot(stw, from_slot);
@@ -1688,7 +1552,6 @@ fn collect_minor_stw(
         });
     }
 
-    // 7. Publish flipped Nursery (`to_slot`) & telemetry.
     let (old_live, old_committed, large_object_live) = {
         let spaces = heap.spaces_mut(stw);
         spaces.active_slot = to_slot;
@@ -1713,10 +1576,6 @@ fn collect_minor_stw(
     outcome
 }
 
-// ============================================================================
-// Major GC (Full Mark + Sweep + Bounded Immix Defrag + OS Page Reclaim)
-// ============================================================================
-
 struct MajorMarker<'a> {
     heap: &'a Heap,
     stw: &'a StwGuard<'a>,
@@ -1732,8 +1591,6 @@ impl MajorMarker<'_> {
         addr >= self.from_start && addr < self.from_end
     }
 
-    /// Promotes a Nursery object directly into Old-Gen Immix and marks it, OR
-    /// marks an existing Old-Gen Immix / LOS object in its side bitmap.
     unsafe fn mark_or_promote(&mut self, addr: usize) -> usize {
         if self.in_from(addr) {
             if let Some(fwd) = unsafe { read_forwarded(addr) } {
@@ -1758,7 +1615,6 @@ impl MajorMarker<'_> {
                 let new_obj = ThinPtr::<Object>::from_addr(NonNull::new_unchecked(dst as *mut ()));
                 obj_ptr.as_mut().forward(new_obj);
             }
-            // Also record in `mark_bitmap` (avoiding double-counting `live_bytes`).
             let blk_idx = spaces.immix.block_index(dst);
             let blk = spaces.immix.block_mut(blk_idx);
             let newly_marked = blk.mark_object(dst, size);
@@ -1796,7 +1652,6 @@ impl MajorMarker<'_> {
             return addr;
         }
 
-        // Permanent sentinel or PackageArena object (not collected).
         addr
     }
 
@@ -1869,8 +1724,6 @@ impl RootVisitor for MajorMarker<'_> {
     }
 }
 
-/// Pointer-rewriting visitor used after bounded Immix defragmentation to
-/// update all references pointing into `Evacuating` blocks.
 struct DefragFixup<'a> {
     heap: &'a Heap,
 }
@@ -1957,7 +1810,6 @@ fn collect_major_stw(
         spaces.ensure_nursery_slot_committed(to_slot, to_size, &heap.va, &heap.cards);
         let to_start = spaces.nursery_slots[to_slot].base;
 
-        // 1. Reset Immix marks on ALL non-Free blocks (zero `PendingEntomb` blocks exist!).
         spaces.immix.scan_pool.reset_active();
         spaces.immix.scan_pool.recyclable.clear();
         spaces.immix.noscan_pool.reset_active();
@@ -1971,10 +1823,6 @@ fn collect_major_stw(
     };
     heap.large_object_space.lock().unwrap().clear_marks(stw);
 
-    // 2. Mark all reachable objects (promoting any Nursery survivors straight to Old-Gen Immix!).
-    //    Clear Minor-GC remembered `TraceRustPayload` entries without tracing them directly:
-    //    live payloads are traced via `RustPayloadVTable::traced`, and all surviving Nursery
-    //    objects are promoted to Old-Gen, so unreachable payloads collect cleanly.
     {
         let mut dirty = heap
             .dirty_traced_payloads
@@ -2000,7 +1848,6 @@ fn collect_major_stw(
     walk_all_roots(heap, roots, &mut marker);
     unsafe { marker.drain_mark_stack() };
 
-    // 3. Revive unreachable `young_cleanup_instances` + `old_cleanup_instances`.
     {
         let mut young_cu = heap.young_cleanup_instances.lock().unwrap();
         let mut old_cu = heap.old_cleanup_instances.lock().unwrap();
@@ -2064,9 +1911,6 @@ fn collect_major_stw(
     let promoted_bytes = marker.promoted_bytes;
     drop(marker);
 
-    // 4. Sweep ALL three droppable lists (`young`, `old`, `los`) + `local_droppables`.
-    // Extract dead Rust ownership directly into `DeferredDrop` during STW (zero `Drop` runs here!)
-    // so every Nursery slot, Immix block, and LOS extent can be classified and reclaimed immediately.
     let mut live_ext_bytes = 0usize;
     let mut live_owned = 0usize;
     let mut seen_live_backings = std::collections::HashMap::new();
@@ -2172,8 +2016,6 @@ fn collect_major_stw(
         .store(0, Ordering::Relaxed);
     heap.replace_tracked_external_backings(seen_live_backings);
 
-    // 5. Sync `object_start_bitmap = mark_bitmap` on every live Immix block
-    //    (erases ALL dead objects, even those sharing a 128B line with a live neighbor!).
     let mut evac_candidates: Vec<usize> = Vec::new();
     {
         let spaces = heap.spaces_mut(stw);
@@ -2193,13 +2035,11 @@ fn collect_major_stw(
         }
     }
 
-    // 6. Optional Bounded Opportunistic Defragmentation (only when >= 4 sparse blocks exist).
     let mut defrag_blocks_evacuated = 0usize;
     if evac_candidates.len() >= 4 {
         defrag_blocks_evacuated = evac_candidates.len();
         {
             let spaces = heap.spaces_mut(stw);
-            // Reset active pools so defrag allocates strictly into fresh/free blocks.
             spaces.immix.scan_pool.reset_active();
             spaces.immix.noscan_pool.reset_active();
             for &idx in &evac_candidates {
@@ -2207,7 +2047,6 @@ fn collect_major_stw(
             }
         }
 
-        // Evacuate live objects from each `Evacuating` block into fresh Immix blocks.
         for &src_idx in &evac_candidates {
             let (is_noscan, live_addrs): (bool, Vec<usize>) = {
                 let spaces = unsafe { &*heap.spaces.get() };
@@ -2236,11 +2075,9 @@ fn collect_major_stw(
             }
         }
 
-        // Fixup pass: rewrite every pointer referencing an `Evacuating` block!
         let mut fixup = DefragFixup { heap };
         walk_all_roots(heap, roots, &mut fixup);
 
-        // Fixup `old_droppables` and `old_cleanup_instances`.
         for p in heap.old_droppables.lock().unwrap().iter_mut() {
             unsafe { fixup.fixup_word((&raw mut *p).cast::<usize>()) };
         }
@@ -2248,7 +2085,6 @@ fn collect_major_stw(
             unsafe { fixup.fixup_word((&raw mut *p).cast::<usize>()) };
         }
 
-        // Fixup all marked objects in non-evacuating `scan_blocks` & live non-`noscan` LOS.
         let block_count = unsafe { &*heap.spaces.get() }.immix.blocks.len();
         for blk_idx in 0..block_count {
             let live_addrs: Vec<usize> = {
@@ -2289,7 +2125,6 @@ fn collect_major_stw(
             }
         }
 
-        // Reset all evacuated blocks to `Free`!
         let spaces = heap.spaces_mut(stw);
         for &idx in &evac_candidates {
             spaces.immix.block_mut(idx).reset_to_free();
@@ -2298,7 +2133,6 @@ fn collect_major_stw(
         spaces.immix.total_defrag_blocks += defrag_blocks_evacuated as u64;
     }
 
-    // 7. Classify & sweep ALL Immix blocks immediately, sweep ALL unmarked LOS, clean all cards!
     let (old_live_bytes, old_committed_bytes) = {
         let spaces = heap.spaces_mut(stw);
         spaces.immix.scan_pool.reset_active();
@@ -2332,7 +2166,6 @@ fn collect_major_stw(
         spaces.immix.bytes_promoted_since_major = 0;
         spaces.immix.release_surplus_free_pages(&heap.va);
 
-        // Clean ALL committed Old-Gen cards to `CARD_CLEAN` (zero Nursery pointers exist!).
         let committed = spaces.immix.committed_bytes();
         let ranges = spaces.immix.committed_ranges();
         let _ = spaces;
@@ -2346,7 +2179,6 @@ fn collect_major_stw(
     let (_freed_large_objects, large_object_live_bytes) = {
         let mut los = heap.large_object_space.lock().unwrap();
         let res = los.sweep_unmarked(stw, &heap.va, &heap.cards);
-        // Clean cards of all surviving LOS objects (zero Nursery pointers exist!).
         for entry in los.objects.values() {
             heap.cards
                 .clean_range(stw, entry.start, entry.start + entry.mapped_len);
@@ -2357,10 +2189,6 @@ fn collect_major_stw(
     heap.large_object_bytes_since_major
         .store(0, Ordering::Relaxed);
 
-    // 8. Immediately retire & poison `from_slot` and queue extracted drops + STW-deferred
-    // CoW `BytesObject` backing arcs for post-STW `in_native`.
-    // (`replace_tracked_external_backings` in step 4 already computed exact live counts
-    // excluding retired CoW arcs, so do not untrack them again here.)
     let _ = from_slot;
     #[cfg(feature = "gc_verifier")]
     heap.poison_nursery_slot(stw, from_slot);
@@ -2375,7 +2203,6 @@ fn collect_major_stw(
         });
     }
 
-    // 9. Publish clean empty Nursery (`to_slot`) & update next Major GC trigger!
     {
         let spaces = heap.spaces_mut(stw);
         spaces.active_slot = to_slot;
@@ -2401,12 +2228,6 @@ fn collect_major_stw(
     outcome
 }
 
-// ============================================================================
-// `--features gc_verifier` Full-Heap Verification Passes
-// ============================================================================
-
-/// Walks EVERY live object in Old-Gen `scan_blocks` and LOS before Minor GC and
-/// panics with full diagnostics if ANY Old→Young pointer sits on a clean (`0xFF`) card!
 #[cfg(feature = "gc_verifier")]
 fn verify_card_table_before_minor(heap: &Heap, _stw: &StwGuard<'_>) {
     let spaces = unsafe { &*heap.spaces.get() };
@@ -2474,8 +2295,6 @@ fn verify_large_object_cards(
     }
 }
 
-/// Verifies after every Major GC that `mark_bitmap == object_start_bitmap` and
-/// every byte `[obj, obj + size)` of every live object lies inside marked lines!
 #[cfg(feature = "gc_verifier")]
 fn verify_immix_bitmaps_after_major(heap: &Heap, _stw: &StwGuard<'_>) {
     let spaces = unsafe { &*heap.spaces.get() };

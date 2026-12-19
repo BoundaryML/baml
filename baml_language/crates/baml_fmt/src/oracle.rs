@@ -1,29 +1,3 @@
-//! What every formatted output must satisfy against the input it came from,
-//! whatever the rules did: it parses without errors; it has the same
-//! comments, so none was lost or duplicated; it has the same nodes with the
-//! same tokens, so only whitespace and comment placement changed; and every
-//! container — a file, a block, a body — holds the same comments, so none
-//! left the list of items, statements or members it was written in (within
-//! one, the rules do move comments; see `shape`). The formatter checks it
-//! on every run and refuses to hand out an output that fails it
-//! ([`FormatterError::Violation`](crate::FormatterError::Violation)), and
-//! the tests check it on every case and corpus file.
-//!
-//! "The same" allows exactly what the rules canonicalise: a member's or
-//! statement's optional separator (`,`, `;`, a field's `:`), a list's
-//! separators, `=>` for `->`, `implement` for `implements`, the order of an
-//! LLM body's fields (whose comments are compared as one set, since the
-//! fields move with theirs and a comment closing the body stays at its end
-//! whichever field was written last), a stray `;`, redundant parentheses
-//! around an expression — but not around a call's callee or a generic
-//! application's base, nor around a receiver that ends an optional chain
-//! (`(a?.b).c` reads `.c` on `null` where `a?.b.c` skips it), which the
-//! rules keep — the `;` that closes a diverging tail (`{ throw x }` →
-//! `{ throw x; }`), trailing blanks on a `///`, `//baml:` or `//#` line,
-//! and the layout of a multi-line backtick string (its dedented text is
-//! what is compared; the text inside its `${for}` and `${if}` blocks, which
-//! the rules print as written, is compared exactly).
-
 use std::fmt;
 
 use baml_base::dedent::dedent_backtick;
@@ -41,19 +15,13 @@ use crate::{
     format::{diverges, ends_optional_chain},
 };
 
-/// How a formatted output fails the oracle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Violation {
-    /// The output does not parse.
     ParseErrors(Vec<ParseError>),
-    /// The output's comments differ from the input's: those of the input
-    /// the output lacks, and those of the output the input lacks.
     Comments {
         missing: Vec<String>,
         added: Vec<String>,
     },
-    /// The output's tree differs from the input's, or a container's comments
-    /// do: the first differing entry of each shape.
     Shape { expected: String, found: String },
 }
 
@@ -68,8 +36,6 @@ impl fmt::Display for Violation {
                 a_few(added)
             ),
             Self::Shape { expected, found } => {
-                // A container's entry lists every comment inside it: the
-                // message shows the two entries around where they differ.
                 let at = expected
                     .bytes()
                     .zip(found.bytes())
@@ -88,7 +54,6 @@ impl fmt::Display for Violation {
 
 impl std::error::Error for Violation {}
 
-/// Up to three of `texts`, each cut short, and how many more there are.
 fn a_few(texts: &[String]) -> String {
     const SHOWN: usize = 3;
     const WIDTH: usize = 60;
@@ -106,7 +71,6 @@ fn a_few(texts: &[String]) -> String {
     }
 }
 
-/// `text` around byte offset `at`, quoted, with what is left out marked.
 fn excerpt(text: &str, at: usize) -> String {
     const BEFORE: usize = 60;
     const AFTER: usize = 160;
@@ -123,7 +87,6 @@ fn excerpt(text: &str, at: usize) -> String {
     format!("{head}{:?}{tail}", &text[start..end])
 }
 
-/// Check `output`, the formatted text of `input`.
 pub fn check(input: &FileTree, output: &str) -> Result<(), Violation> {
     let parsed = baml_parser::parse(output);
     if !parsed.errors.is_empty() {
@@ -154,10 +117,6 @@ pub fn check(input: &FileTree, output: &str) -> Result<(), Violation> {
     }
 }
 
-/// The text of every comment token of `tree`, sorted, with the trailing
-/// blanks the printer drops. Comments the rules print as written — inside a
-/// removed item's body, a jinja argument — count the same as the ones the
-/// comment layer places.
 fn comment_texts(tree: &FileTree) -> Vec<String> {
     let tokens = tree.tokens();
     let mut texts: Vec<String> = tokens
@@ -169,8 +128,6 @@ fn comment_texts(tree: &FileTree) -> Vec<String> {
     texts
 }
 
-/// The elements of the sorted multiset `from` not in the sorted multiset
-/// `minus`, each counted as often as it is in `from` beyond `minus`.
 fn multiset_difference(from: &[String], minus: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut minus = minus.iter().peekable();
@@ -183,34 +140,16 @@ fn multiset_difference(from: &[String], minus: &[String]) -> Vec<String> {
     out
 }
 
-/// Every node in source order, each as its kind and, in field order, its
-/// tokens' texts and the kinds of its children — minus what the rules
-/// canonicalise (see the module doc) — and, on each container's entry, the
-/// comments attached anywhere inside it, in source order. A container holds
-/// a list of items, statements or members: a file, a block, a body, an LLM
-/// body (whose comments are one sorted set, as its fields are reordered).
-/// The rules move a comment between the nodes inside one container (a
-/// comment trailing a name tucks after the `(` that follows it, one before
-/// an added `,` dangles after it and so leads the next item on re-reading)
-/// but never across containers, never out of order, and never lose or
-/// duplicate one.
 fn shape(tree: &FileTree) -> Vec<String> {
     struct Parts<'t> {
         tree: &'t FileTree,
-        /// The node whose parts these are.
         parent: AnyNodeId,
         out: String,
         children: Vec<AnyNodeId>,
-        /// Nodes read through (parentheses the rules drop, a stray `;`, a
-        /// member spine's inner accesses): their comments still count.
         skipped: Vec<AnyNodeId>,
     }
     impl Visitor for Parts<'_> {
         fn node(&mut self, field: &'static str, id: AnyNodeId) {
-            // Parentheses around a callee (`(v.f)(3)` calls the field's
-            // value, `v.f(3)` the method) or a generic application's base
-            // are kept by the rules, and so are read as they are; so are
-            // those around a receiver that end an optional chain.
             let kept = match id.typed() {
                 AnyId::ParenExpr(paren) => match self.parent.typed() {
                     AnyId::CallExpr(_) | AnyId::OptionalCallExpr(_) => field == "callee",
@@ -238,20 +177,15 @@ fn shape(tree: &FileTree) -> Vec<String> {
         fn token(&mut self, field: &'static str, token: TokenIdx) {
             let kind = self.tree.tokens().kind(token);
             let text = match (field, self.tree.token_text(token)) {
-                // Optional punctuation the rules add or replace.
                 ("sep" | "semi" | "comma" | "colon", _) => return,
                 ("arrow", "=>") => "->",
                 ("kw", "implement") => "implements",
-                // A template's own chunks are compared dedented, by the
-                // template as a whole; those inside its blocks as written.
                 (_, _)
                     if kind == TokenKind::TemplateChunk
                         && matches!(self.parent.typed(), AnyId::BacktickString(_)) =>
                 {
                     return;
                 }
-                // The rules drop a doc, directive or header line's trailing
-                // blanks.
                 (_, text)
                     if matches!(
                         kind,
@@ -280,14 +214,6 @@ fn shape(tree: &FileTree) -> Vec<String> {
             self.out.push_str(" <missing>");
         }
     }
-    /// Whether `id` is a container: its children's comments and their
-    /// descendants' are compared as one sequence. Exactly the nodes whose
-    /// children end in a terminator: a comment carried past a statement's
-    /// `;` (a type suffix's) is the statement's own on re-reading, or the
-    /// next statement's when it ends up on a line of its own, so neither a
-    /// statement nor a top-level item is a container of its own — their
-    /// insides are compared with their siblings'. An LLM body is one too,
-    /// its comments compared as a set, since its fields are reordered.
     fn holds_scopes(id: AnyNodeId) -> bool {
         matches!(
             id.typed(),
@@ -306,10 +232,6 @@ fn shape(tree: &FileTree) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut line_of: FxHashMap<AnyNodeId, usize> = FxHashMap::default();
     let mut scope_comments: FxHashMap<AnyNodeId, Vec<(TokenIdx, String)>> = FxHashMap::default();
-    // A node's comments count in the container it is in — except those
-    // dangling inside a container, which are that container's: a comment in
-    // an empty block is the block's whether it dangles after the `{` or
-    // after a stray `;` the rules drop.
     let note = |scope: AnyNodeId,
                 id: AnyNodeId,
                 scope_comments: &mut FxHashMap<_, Vec<(TokenIdx, String)>>| {
@@ -323,7 +245,6 @@ fn shape(tree: &FileTree) -> Vec<String> {
         }
     };
     let root = tree.root_id();
-    // Each node with the container it is in: the nearest container above it.
     let mut stack: Vec<(AnyNodeId, AnyNodeId)> = vec![(root, root)];
     while let Some((id, scope)) = stack.pop() {
         line_of.insert(id, lines.len());
@@ -338,11 +259,7 @@ fn shape(tree: &FileTree) -> Vec<String> {
         };
         let child_scope = |_child: AnyNodeId| if holds_scopes(id) { id } else { scope };
         if let Some(spine) = member_spine(tree, id) {
-            // `(xs).join()` reparses as the path `xs.join()`: a member access
-            // on a path or on another member access is one spine, whatever
-            // nodes spell it.
             lines.push(spine.text);
-            // The head was noted above with every popped node.
             for inner in spine.nodes.into_iter().filter(|&inner| inner != id) {
                 note(scope, inner, &mut scope_comments);
             }
@@ -350,21 +267,16 @@ fn shape(tree: &FileTree) -> Vec<String> {
             continue;
         }
         tree.arenas().walk_node(id, &mut parts);
-        // Nodes read through are children of this one: they are in the
-        // container its children are in.
         for skipped in parts.skipped {
             note(child_scope(skipped), skipped, &mut scope_comments);
         }
         let mut children = parts.children;
         match id.typed() {
             AnyId::LlmBody(_) => {
-                // The fields print in a fixed order whatever the source's.
                 children.sort_by_key(|&child| tree.arenas().kind_name(child));
                 kind.clone_into(&mut parts.out);
             }
             AnyId::BacktickString(template) => {
-                // The text with every non-text part held out, dedented: what
-                // the literal means, whatever its layout.
                 let joined: String = tree
                     .list(tree.get(template).parts)
                     .iter()
@@ -390,7 +302,6 @@ fn shape(tree: &FileTree) -> Vec<String> {
         );
     }
     for (scope, mut texts) in scope_comments {
-        // Source order — except in an LLM body, whose fields move.
         if matches!(scope.typed(), AnyId::LlmBody(_)) {
             texts.sort_by(|a, b| a.1.cmp(&b.1));
         } else {
@@ -405,9 +316,6 @@ fn shape(tree: &FileTree) -> Vec<String> {
     lines
 }
 
-/// Whether `field` of `parent` is the receiver of a member access, index,
-/// upcast, `@spec` or tagged template: where parentheses that end an
-/// optional chain stay.
 fn receiver_field(parent: AnyNodeId, field: &str) -> bool {
     match parent.typed() {
         AnyId::FieldAccessExpr(_)
@@ -422,8 +330,6 @@ fn receiver_field(parent: AnyNodeId, field: &str) -> bool {
     }
 }
 
-/// How a child is named in its parent's entry: a path and a member access
-/// are both a `Member` spine (see [`member_spine`]).
 fn kind_label(tree: &FileTree, id: AnyNodeId) -> &'static str {
     match id.typed() {
         AnyId::PathExpr(_) | AnyId::FieldAccessExpr(_) => "Member",
@@ -431,20 +337,12 @@ fn kind_label(tree: &FileTree, id: AnyNodeId) -> &'static str {
     }
 }
 
-/// A member-access spine `base.a.b`, as one entry: the names it accesses,
-/// and the base they are accessed on when that is not a plain name.
 struct Spine {
     text: String,
     base: Option<AnyNodeId>,
-    /// The access nodes merged into the entry, the names included: their
-    /// comments count in the container's.
     nodes: Vec<AnyNodeId>,
 }
 
-/// The spine `id` heads, if it is a `PathExpr` or a `FieldAccessExpr`: the
-/// two spell the same access (`xs.join` is a path, `(xs).join` a member
-/// access on a parenthesised path), so both read as one `Member` entry
-/// over the innermost base that is neither.
 fn member_spine(tree: &FileTree, id: AnyNodeId) -> Option<Spine> {
     let mut names: Vec<String> = Vec::new();
     let mut nodes: Vec<AnyNodeId> = Vec::new();
@@ -478,8 +376,6 @@ fn member_spine(tree: &FileTree, id: AnyNodeId) -> Option<Spine> {
                         .token_text(tree.get(name).token.idx))
                 ));
                 nodes.extend(name.map(AnyNodeId::of));
-                // Parentheses that end an optional chain are kept, and so
-                // are a base of their own.
                 if matches!(node.base, AnyExpr::Paren(_)) && ends_optional_chain(tree, node.base) {
                     break Some(node.base.node_id());
                 }
@@ -500,13 +396,6 @@ fn member_spine(tree: &FileTree, id: AnyNodeId) -> Option<Spine> {
     })
 }
 
-/// The node `id` stands for in the compared shape: none for a stray `;`,
-/// which the rules drop; the inner node for parentheses the rules add
-/// around a loop or `if` condition, a `match` scrutinee or a `for` header,
-/// however many; the expression of a diverging expression statement, which
-/// the rules make of a diverging tail (`{ throw x }` → `{ throw x; }`);
-/// else itself. Every node read through goes on `skipped`: its comments
-/// still count.
 fn seen_through(tree: &FileTree, id: AnyNodeId, skipped: &mut Vec<AnyNodeId>) -> Option<AnyNodeId> {
     let through = match id.typed() {
         AnyId::EmptyStmt(_) => None,

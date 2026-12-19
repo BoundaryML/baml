@@ -1,5 +1,3 @@
-//! `baml cloud org`, `baml cloud project` and `baml cloud env`.
-
 use anyhow::Result;
 use bcs_api::cloud::{
     hosting::{EnvironmentHosting, PlacementChoice},
@@ -20,15 +18,12 @@ use crate::{
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum OrgCommands {
-    /// List the organizations you belong to.
     #[command(after_long_help = "Examples:\n  List your organizations:\n    baml cloud orgs list")]
     List(OrgListArgs),
-    /// Show one organization and its projects.
     #[command(
         after_long_help = "Examples:\n  Show an organization:\n    baml cloud orgs get acme\n\n  Show the only one you belong to:\n    baml cloud orgs get"
     )]
     Get(OrgGetArgs),
-    /// Create an organization.
     #[command(
         after_long_help = "Examples:\n  Create an organization:\n    baml cloud orgs create \"Acme Inc\" --handle acme"
     )]
@@ -50,21 +45,17 @@ pub(crate) struct OrgListArgs {}
 
 #[derive(Args, Debug)]
 pub(crate) struct OrgGetArgs {
-    /// The organization, by handle or ID. Defaults to `--org`, then the only one you belong to.
     #[arg(id = "named_org", value_name = "ORG", conflicts_with = "org")]
     pub org: Option<String>,
 }
 
 #[derive(Args, Debug)]
 pub(crate) struct OrgCreateArgs {
-    /// The organization's display name.
     pub name: String,
 
-    /// The handle that names the organization in `org_handle/project_name`.
     #[arg(long, value_name = "HANDLE")]
     pub handle: String,
 
-    /// Let anyone with an email address at your domain join.
     #[arg(long)]
     pub allow_email_domain_joining: bool,
 }
@@ -139,17 +130,14 @@ impl CloudCommand for OrgCreateArgs {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum ProjectCommands {
-    /// List the organization's projects.
     #[command(
         after_long_help = "Examples:\n  List the projects of the selected organization:\n    baml cloud projects list\n\n  List another organization's:\n    baml cloud projects list --org acme"
     )]
     List(ProjectListArgs),
-    /// Show one project and its environments.
     #[command(
         after_long_help = "Examples:\n  Show a project:\n    baml cloud projects get acme/app\n\n  Show the selected project:\n    baml cloud projects get"
     )]
     Get(ProjectGetArgs),
-    /// Create a project in the organization.
     #[command(
         after_long_help = "Examples:\n  Create a project:\n    baml cloud projects create app --org acme"
     )]
@@ -171,8 +159,6 @@ pub(crate) struct ProjectListArgs {}
 
 #[derive(Args, Debug)]
 pub(crate) struct ProjectGetArgs {
-    /// The project, by name or ID; `org_handle/project_name` also picks the organization.
-    /// Defaults to `--project`, then `BOUNDARY_PROJECT`, then the only one.
     #[arg(
         id = "named_project",
         value_name = "PROJECT",
@@ -183,7 +169,6 @@ pub(crate) struct ProjectGetArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct ProjectCreateArgs {
-    /// The project's name, the second half of `org_handle/project_name`.
     pub name: String,
 }
 
@@ -249,22 +234,18 @@ impl CloudCommand for ProjectCreateArgs {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum EnvCommands {
-    /// List the project's environments.
     #[command(
         after_long_help = "Examples:\n  List the environments of the selected project:\n    baml cloud envs list\n\n  List another project's:\n    baml cloud envs list --project acme/app"
     )]
     List(EnvListArgs),
-    /// Show one environment.
     #[command(
         after_long_help = "Examples:\n  Show an environment:\n    baml cloud envs get staging\n\n  Show another project's:\n    baml cloud envs get production --project acme/app"
     )]
     Get(EnvGetArgs),
-    /// Create an environment in the project.
     #[command(
         after_long_help = "Examples:\n  Create a custom environment:\n    baml cloud envs create preview\n\n  Create the staging environment:\n    baml cloud envs create staging --kind staging"
     )]
     Create(EnvCreateArgs),
-    /// Show where an environment's data is hosted.
     #[command(
         after_long_help = "Examples:\n  Show where production is hosted:\n    baml cloud envs hosting production"
     )]
@@ -287,7 +268,6 @@ pub(crate) struct EnvListArgs {}
 
 #[derive(Args, Debug)]
 pub(crate) struct EnvGetArgs {
-    /// The environment, by name or ID. Defaults to `--env`, then the project's only one.
     #[arg(id = "named_env", value_name = "ENV", conflicts_with = "env")]
     pub env: Option<String>,
 }
@@ -302,17 +282,14 @@ pub(crate) enum EnvKind {
 
 #[derive(Args, Debug)]
 pub(crate) struct EnvCreateArgs {
-    /// The environment's name.
     pub name: String,
 
-    /// What the environment is for.
     #[arg(long, value_enum, default_value_t)]
     pub kind: EnvKind,
 }
 
 #[derive(Args, Debug)]
 pub(crate) struct EnvHostingArgs {
-    /// The environment, by name or ID. Defaults to `--env`, then the project's only one.
     #[arg(id = "named_env", value_name = "ENV", conflicts_with = "env")]
     pub env: Option<String>,
 }

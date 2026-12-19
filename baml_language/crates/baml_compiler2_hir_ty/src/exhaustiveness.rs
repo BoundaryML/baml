@@ -1,30 +1,3 @@
-//! Pattern exhaustiveness, irrefutability, and witness construction.
-//!
-//! Single source of truth for "does this set of patterns cover this type" and
-//! "what value would not match this pattern." Used for match-arm exhaustiveness,
-//! `let` / `for` irrefutability, and unreachable-arm detection.
-//!
-//! Architecture is a reduced port of rustc's `rustc_pattern_analysis`:
-//! - [`Ctor`] is the head of a deconstructed pattern (a value's "shape").
-//! - [`DPat`] is a pattern in deconstructed form: ctor + sub-patterns + type.
-//! - `Matrix` (private) is a 2-D grid of `DPat`s; rows are arms, columns are positions.
-//! - The recursive *usefulness* algorithm specializes the matrix on each ctor of
-//!   the leading column, recursing into sub-pattern columns. A column is
-//!   exhaustive iff its ctor enumeration is fully covered by the matrix.
-//! - Missing cases produce [`WitnessPat`]s — concrete values that no row matches.
-//!
-//! The interface to the type system is the [`PatCtx`] trait. It abstracts:
-//! - enumerating ctors of a type (incl. `NonExhaustive` for infinite alphabets
-//!   like raw `int`/`string` and unconstrained generics, per Rust),
-//! - resolving sub-pattern types given a ctor + parent type (e.g. class fields
-//!   with generic substitution applied, slice element types).
-//!
-//! Compared to rustc's analysis, this port omits: range constructors, deref/ref
-//! patterns, opaque consts, hidden/private-uninhabited bookkeeping, sparse
-//! field indexing, and or-pattern-as-ctor (or-patterns are pre-expanded into
-//! multiple matrix rows at the call site). Everything else is structurally the
-//! same algorithm.
-
 use std::fmt;
 
 use baml_base::Literal;
@@ -33,75 +6,23 @@ use rustc_hash::FxHashSet;
 
 use crate::render::{Spell, Viewpoint};
 
-// ── Constructors ─────────────────────────────────────────────────────────────
-
-/// The "head" of a pattern. Determines arity (number of sub-pattern slots) and
-/// the coverage relation against other ctors at the same column type.
-///
-/// A type test ([`Ctor::Type`]) matches every value of the type it carries.
-/// BAML's "literals are types" property means individual literal values, enum
-/// variants, `null`, and bool literals are just singleton types, so one
-/// variant holds both a literal and a wider test like `int` (as rustc models
-/// a literal as a degenerate range). Structural ctors ([`Ctor::Slice`],
-/// [`Ctor::Class`]) carry only the information that distinguishes them from
-/// other ctors at the same type; sub-pattern positions are computed by the
-/// [`PatCtx`].
 #[derive(Debug, Clone)]
 pub enum Ctor {
-    /// Every value of the carried type. Identity is determined by
-    /// [`ty_ctor_identity`], which strips `Freshness` and canonicalizes float
-    /// literals. Singleton types (Bool, Null, Int, Float, Str literals, flat
-    /// enum variants) are the one-value case; a wider type (`int`, a rigid
-    /// type variable) appears where the column's alphabet cannot be listed.
     Type(Ty),
-    /// Array shape. Sub-patterns' types come from the array's element type.
     Slice(SliceShape),
-    /// Class destructure. Sub-patterns' types come from the class's fields,
-    /// with generic substitution applied.
     Class(DeclName, Box<[Ty]>),
-    /// Interface destructure. Sub-patterns' types come from the interface's
-    /// field view, with generic substitution applied.
     Interface(Ty),
     Tuple(usize),
 
-    /// "Which member of a union" tag, with arity 1. Sub-pattern's type is
-    /// the member type carried by the ctor. Specialising on `UnionMember(M)`
-    /// projects the column from `Union<...>` down to `M`, after which the
-    /// algorithm recurses normally — slice splitting, class destructuring,
-    /// etc. apply at that depth. Mirrors rustc's `Variant` ctor for enum
-    /// variants. Without this, list/class members of a union can't be
-    /// distinguished by the matrix and combined slice patterns aren't
-    /// recognised as exhaustive on the list branch.
     UnionMember(Ty),
 
-    /// Or-pattern: alternatives stored in `DPat::fields`. The arity (=
-    /// number of alternatives) lives on the `DPat`, not on the ctor.
-    /// Specialization on `Or` explodes the row into one row per alternative,
-    /// keeping all alternatives' source `ArmId` so or-pattern usefulness
-    /// aggregates per source arm. `Or` never appears in witnesses.
     Or,
 
-    /// Matches anything of the column type. Used for `_` patterns and for
-    /// elided positions in class/slice patterns.
     Wildcard,
-    /// Column type has an effectively infinite alphabet (raw `int`/`string`/
-    /// `float`, unconstrained generic type variables, opaque types like maps
-    /// or functions). Forces a wildcard arm for exhaustiveness. Produced only
-    /// by [`PatCtx::enumerate_ctors`], never by pattern lowering.
     NonExhaustive,
-    /// Sentinel used during witness construction when no concrete ctor is
-    /// known. Never appears in lowered source patterns.
     Missing,
 }
 
-/// Type-argument identity for [`Ctor::Class`]: generics are invariant, so
-/// `Box<T>` and `Box<int>` are distinct ctors (a rigid-arg row is a
-/// possible-but-not-covering row in a `Box<int>` column, never a cover).
-/// Compared per-arg via [`ty_ctor_identity`] — never raw `Ty` equality, whose
-/// `Freshness` baggage would split identical ctors. Builders
-/// canonicalize the args via the canonical type algebra
-/// (`TypeContext::normalize`), whose guarantee makes identical spellings here
-/// exactly `equivalent` on both the pattern and column sides.
 fn class_args_identity_eq(a: &[Ty], b: &[Ty]) -> bool {
     a.len() == b.len()
         && a.iter()
@@ -154,14 +75,9 @@ impl std::hash::Hash for Ctor {
     }
 }
 
-/// The shape of an array pattern.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SliceShape {
-    /// `[a, b, c]` — exactly N elements. Arity = N.
     Fixed(usize),
-    /// `[a, b, ..rest, y, z]` — at least prefix+suffix elements. Arity =
-    /// prefix + suffix; `rest` is a pattern-side binding, not an algorithm
-    /// slot.
     Variable { prefix: usize, suffix: usize },
 }
 
@@ -175,9 +91,6 @@ impl SliceShape {
 }
 
 impl Ctor {
-    /// Arity for ctor types whose arity is determined by the ctor + ty
-    /// alone. `Or`'s arity comes from the `DPat`'s `fields.len()` and is not
-    /// queried through this method; callers special-case Or.
     pub fn arity(&self, ty: &Ty, cx: &dyn PatCtx) -> usize {
         match self {
             Ctor::Type(_) | Ctor::Wildcard | Ctor::NonExhaustive | Ctor::Missing | Ctor::Or => 0,
@@ -191,19 +104,6 @@ impl Ctor {
         }
     }
 
-    /// Does `self` cover `other` — i.e. is every value matched by `other` also
-    /// matched by `self`? Equality for most ctors; a type test covers the
-    /// tests of its provable subtypes (`int` covers `1`); slice
-    /// variable-length covers fixed slices of compatible length; wildcard
-    /// covers anything. `Or` is not handled here — Or rows are handled by
-    /// matrix-level expansion before any normal cover check runs.
-    ///
-    /// Inclusion rather than equality is rustc's `is_covered_by` rule for
-    /// grouped constructors (its float ranges are the closest analogue: an
-    /// unlistable type whose column ctors are used as-is and joined by
-    /// inclusion). A branch for `Type(T)` therefore stands for the values of
-    /// `T` outside every narrower test in the column; an inclusion the type
-    /// system cannot prove only leaves a dead arm unreported.
     pub fn covers(&self, other: &Ctor, cx: &dyn PatCtx) -> bool {
         use Ctor::{
             Class, Interface, Missing, NonExhaustive, Or, Slice, Tuple, Type, UnionMember, Wildcard,
@@ -213,13 +113,6 @@ impl Ctor {
             (_, Wildcard) => false,
             (Type(a), Type(b)) => ty_ctor_identity(a) == ty_ctor_identity(b) || cx.is_subtype(b, a),
             (Tuple(a), Tuple(b)) => a == b,
-            // Arg-sensitive, but only where decidable: a ctor pair is
-            // non-covering only when the args *provably* differ. An arity
-            // mismatch (a bare `Box` pattern missing its required type args)
-            // or an `Error` recovery arg means the pattern already
-            // failed resolution at its own site — such a ctor covers like the
-            // old qtn-only identity did, so coverage does not stack a
-            // non-exhaustive error on top of the resolution error.
             (Class(a, aa), Class(b, ba)) => a == b && !class_args_definitely_distinct(aa, ba),
             (Interface(a), Interface(b)) => ty_ctor_identity(a) == ty_ctor_identity(b),
             (Slice(a), Slice(b)) => slice_covers(a, b),
@@ -232,11 +125,6 @@ impl Ctor {
     }
 }
 
-/// Whether two `Ctor::Class` arg lists are *provably* distinct instantiations:
-/// same arity, no error-recovery arg on either side, and some position's
-/// identities differ. Anything undecidable (arity mismatch, recovery arg —
-/// both mean the pattern already failed resolution and carries its own
-/// diagnostic) is treated as not-distinct, so `covers` stays lenient there.
 fn class_args_definitely_distinct(a: &[Ty], b: &[Ty]) -> bool {
     a.len() == b.len()
         && !class_args_have_recovery(a)
@@ -246,10 +134,6 @@ fn class_args_definitely_distinct(a: &[Ty], b: &[Ty]) -> bool {
             .any(|(x, y)| ty_ctor_identity(x) != ty_ctor_identity(y))
 }
 
-/// Whether any of a `Ctor::Class`'s type args carries the error sentinel
-/// anywhere in its structure — see the `covers` leniency above. A written
-/// `unknown` argument is an ordinary argument: generics are invariant, so
-/// `Box<unknown>` and `Box<int>` share no value.
 fn class_args_have_recovery(args: &[Ty]) -> bool {
     args.iter().any(contains_error)
 }
@@ -286,23 +170,15 @@ fn slice_covers(a: &SliceShape, b: &SliceShape) -> bool {
     }
 }
 
-/// A canonicalized form of `Ty` used as the identity key for [`Ctor::Type`].
-/// Normalizes `Ty::Literal` `Freshness`,
-/// and canonicalizes float string forms (`1.0` ≡ `1.00` ≡ `1e0`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CtorIdentity(String);
 
-/// Compute the [`CtorIdentity`] for a type. This is what `Ctor::Type` uses
-/// for `Eq`/`Hash`. Two types with the same identity are the same ctor.
 pub fn ty_ctor_identity<N: baml_type::Head + CtorHead>(ty: &Ty<N>) -> CtorIdentity {
     let mut s = String::new();
     write_ty_identity(&mut s, ty);
     CtorIdentity(s)
 }
 
-/// A head's identity for a ctor key. Never shown; the key only has to be
-/// injective within one compile — a compile-time head keys by its root's id
-/// and path, a wire head by its spelling.
 pub trait CtorHead {
     fn ctor_identity(&self) -> String;
 }
@@ -468,9 +344,6 @@ fn write_ty_identity<N: baml_type::Head + CtorHead>(out: &mut String, ty: &Ty<N>
             write_ty_identity(out, error);
             out.push('>');
         }
-        // `Resource`/`PromptAst` are never produced by TIR; the
-        // arms exist only so the match stays exhaustive over the shared
-        // `baml_type::Ty`.
         Ty::Resource => out.push_str("Res"),
         Ty::PromptAst => out.push_str("PAst"),
     }
@@ -492,7 +365,6 @@ fn write_literal_identity(out: &mut String, lit: &Literal) {
             let _ = write!(out, "s{v:?}");
         }
         Literal::Float(s) => {
-            // Canonicalize via parse → bit pattern, normalizing -0 and NaN.
             let canon = match s.parse::<f64>() {
                 Ok(f) if f.is_nan() => "nan".to_string(),
                 Ok(0.0) => "0".to_string(),
@@ -504,10 +376,6 @@ fn write_literal_identity(out: &mut String, lit: &Literal) {
     }
 }
 
-// ── Deconstructed pattern ────────────────────────────────────────────────────
-
-/// A pattern in the form the usefulness algorithm consumes. `fields.len() ==
-/// arity`. Wildcards are filled in for elided positions during lowering.
 #[derive(Debug, Clone)]
 pub struct DPat {
     pub ctor: Ctor,
@@ -574,9 +442,6 @@ impl DPat {
             ty,
         }
     }
-    /// Or-pattern: `pat1 | pat2 | ...`. Alternatives are stored in `fields`
-    /// and must each have type `ty`. At least 2 alternatives required by
-    /// convention (one alt is just that alt directly).
     pub fn or(alts: Vec<DPat>, ty: Ty) -> Self {
         debug_assert!(alts.len() >= 2, "Or pattern needs ≥2 alternatives");
         Self {
@@ -586,9 +451,6 @@ impl DPat {
             ty,
         }
     }
-    /// Union-member tag: marks the pattern as targeting one specific
-    /// member of a union scrutinee. The single sub-pat is the
-    /// pattern as it would have been against the member type directly.
     pub fn union_member(member_ty: Ty, inner: DPat, scrut_ty: Ty) -> Self {
         Self {
             ctor: Ctor::UnionMember(member_ty),
@@ -599,11 +461,6 @@ impl DPat {
     }
 }
 
-// ── Witness pattern ──────────────────────────────────────────────────────────
-
-/// A "missing-case" witness: a concrete pattern shape that proves a match is
-/// non-exhaustive (or an irrefutable context is refutable). Same shape as
-/// [`DPat`] but produced by the algorithm rather than user input.
 #[derive(Debug, Clone)]
 pub struct WitnessPat {
     pub ctor: Ctor,
@@ -624,10 +481,6 @@ impl WitnessPat {
     }
 }
 
-/// Render a missing-case witness for the E0062 message: class witnesses
-/// carry their field NAMES (declaration order via HIR), union members
-/// cascade so nested classes keep labels, everything else takes the
-/// standard `Display`.
 pub fn render_witness_pat(
     db: &dyn baml_compiler2_hir::Db,
     vp: &Viewpoint<'_>,
@@ -644,7 +497,6 @@ pub fn render_witness_pat(
                         .map(|f| f.name.clone())
                         .collect()
                 }
-                // A served package's class: its row's field names.
                 _ => crate::extern_loc::mounted_class_loc(db, qtn)
                     .map(|class| {
                         crate::extern_loc::extern_class_row(db, class)
@@ -660,14 +512,6 @@ pub fn render_witness_pat(
     )
 }
 
-/// The head of a class witness: the class name, plus its type arguments when it
-/// has any.
-///
-/// The arguments are part of the ctor's identity — in a generic or opaque
-/// column each instantiation present is its own alphabet branch, so two of them
-/// can each produce a witness. Omitting the arguments would render those two
-/// identically and tell the reader to add one arm where two distinct ones are
-/// missing. A non-generic class renders as the bare name, exactly as before.
 pub(crate) fn class_witness_head(vp: &Viewpoint<'_>, qtn: &DeclName, args: &[Ty]) -> String {
     let name = qtn.spell(vp);
     if args.is_empty() {
@@ -681,18 +525,13 @@ pub(crate) fn class_witness_head(vp: &Viewpoint<'_>, qtn: &DeclName, args: &[Ty]
     format!("{name}<{args}>")
 }
 
-/// Looks up a class's field names, to label a class witness's fields.
 type FieldNames<'a> = Option<&'a dyn Fn(&DeclName) -> Vec<baml_type::Name>>;
 
 impl WitnessPat {
-    /// The witness as source-like text, with every type spelled from `vp`.
     pub fn render(&self, vp: &Viewpoint<'_>) -> String {
         self.render_with(vp, None)
     }
 
-    /// [`Self::render`], labelling class witnesses' fields through
-    /// `field_names`. The labels reach class, tuple and union-member
-    /// witnesses nested in one another, not those under a slice or interface.
     fn render_with(&self, vp: &Viewpoint<'_>, field_names: FieldNames<'_>) -> String {
         use std::fmt::Write as _;
 
@@ -701,17 +540,7 @@ impl WitnessPat {
         let written: fmt::Result = (|| -> fmt::Result {
             match &self.ctor {
                 Ctor::Wildcard | Ctor::NonExhaustive | Ctor::Missing => write!(f, "_"),
-                // Or never appears in witnesses (apply for Or is a no-op).
-                // Render defensively as `_` if ever produced.
                 Ctor::Or => write!(f, "_"),
-                // UnionMember is a "which branch" tag. When the inner pat
-                // carries a concrete witness (literal, enum variant, class
-                // ctor, etc.), render that — it's the most informative form.
-                // When the inner collapses to a placeholder (`_` from
-                // Wildcard / NonExhaustive / Missing), render the member
-                // type name instead so diagnostics like
-                // `non-exhaustive match; missing: Mixed { value: int }` say
-                // `int` rather than `_`.
                 Ctor::UnionMember(member_ty) => match self.fields.first() {
                     Some(inner)
                         if !matches!(
@@ -773,8 +602,6 @@ impl WitnessPat {
                                 write!(f, "{}", fld.render(vp))?;
                             }
                             if self.fields.len() == *prefix {
-                                // Trailing `..` (suffix is 0). Separate from
-                                // any rendered prefix fields with a comma.
                                 if !self.fields.is_empty() {
                                     write!(f, ", ")?;
                                 }
@@ -791,7 +618,6 @@ impl WitnessPat {
     }
 }
 
-/// `head { a, b }`, or `head {}` with no fields.
 fn write_struct(f: &mut String, head: &str, fields: impl Iterator<Item = String>) -> fmt::Result {
     use std::fmt::Write as _;
 
@@ -820,9 +646,6 @@ fn write_type_witness(f: &mut String, vp: &Viewpoint<'_>, ty: &Ty) -> fmt::Resul
     }
 }
 
-/// Render a `UnionMember` witness's member type when the inner pat is a
-/// placeholder (no concrete value to print). Surfaces the member's runtime
-/// shape — `int`, `string`, `Foo`, etc. — rather than `_`.
 fn write_member_ty_witness(f: &mut String, vp: &Viewpoint<'_>, ty: &Ty) -> fmt::Result {
     use std::fmt::Write as _;
 
@@ -834,9 +657,6 @@ fn write_member_ty_witness(f: &mut String, vp: &Viewpoint<'_>, ty: &Ty) -> fmt::
         Ty::Bool => write!(f, "{}", PrimitiveType::Bool),
         Ty::Null => write!(f, "{}", PrimitiveType::Null),
         Ty::Uint8Array => write!(f, "{}", PrimitiveType::Uint8Array),
-        // Interfaces are open-world, so a union-member witness names the
-        // uncovered interface (`Animal`, `Slot<int>`) rather than collapsing to
-        // a bare `_`. Rendered user-facing (no `user.` package prefix).
         Ty::Interface(_, _, _) => write!(f, "{}", ty.spell(vp)),
         Ty::Class(qtn, _) | Ty::Enum(qtn) => write!(f, "{}", qtn.spell(vp)),
         Ty::EnumVariant(qtn, variant) => write!(f, "{}.{variant}", qtn.spell(vp)),
@@ -845,36 +665,15 @@ fn write_member_ty_witness(f: &mut String, vp: &Viewpoint<'_>, ty: &Ty) -> fmt::
     }
 }
 
-// ── Type-system interface ────────────────────────────────────────────────────
-
-/// Operations the algorithm needs from the type system. The TIR builder
-/// implements this. Keeping the algorithm trait-bound lets it stay in this
-/// module without depending on builder internals.
 pub trait PatCtx {
-    /// Enumerate the ctors that inhabit `ty`. This is the merge point with
-    /// "literals are types": for finite-alphabet types we list every singleton
-    /// (`Type(EnumVariant)` per variant, `Type(Bool(true))` and
-    /// `Type(Bool(false))` for `bool`, etc.). For infinite alphabets (raw
-    /// `int`/`string`/`float`) and opaque types (generics, maps, functions) we
-    /// return `[NonExhaustive]`. For `Never`, the empty list (vacuously
-    /// exhaustive). Type aliases are expanded.
     fn enumerate_ctors(&self, ty: &Ty) -> Vec<Ctor>;
 
-    /// For a class ctor applied at column type `ty` (which may carry generic
-    /// type arguments), return the ordered field types after substitution. The
-    /// `Vec` length is the class's field count.
     fn class_field_types(&self, qtn: &DeclName, ty: &Ty) -> Vec<Ty>;
 
-    /// For an interface ctor, return the ordered field-view types after
-    /// substitution. Test contexts that do not model interfaces can use the
-    /// empty default.
     fn interface_field_types(&self, _ty: &Ty) -> Vec<Ty> {
         Vec::new()
     }
 
-    /// When an interface pattern row is specialized through an implementing
-    /// class ctor, map each interface field slot to the class field slot that
-    /// supplies it. Test contexts that do not model interfaces can decline.
     fn interface_field_projection_for_class(
         &self,
         _iface_ty: &Ty,
@@ -884,46 +683,21 @@ pub trait PatCtx {
         None
     }
 
-    /// Whether an interface-pattern ctor covers every value in an interface
-    /// column. A narrower associated-type binding (for example
-    /// `Iterator<Item = int>` against a plain `Iterator`) must not make an
-    /// open interface column exhaustive.
     fn interface_ctor_covers_column(&self, iface_ty: &Ty, col_ty: &Ty) -> bool {
         ty_ctor_identity(iface_ty) == ty_ctor_identity(col_ty)
     }
 
-    /// For a slice ctor at column type `ty` (an array/list type), return the
-    /// sub-pattern types — which is just the element type repeated `arity`
-    /// times.
     fn slice_field_types(&self, shape: &SliceShape, ty: &Ty) -> Vec<Ty> {
         let elem = self.list_element_type(ty);
         vec![elem; shape.arity()]
     }
 
-    /// Whether every value of `sub` is provably a value of `sup`. Decides
-    /// which type tests cover which ([`Ctor::covers`]); it must answer
-    /// `false` for anything undecidable, error-carrying types included.
-    /// Test contexts that do not model subtyping can decline, which leaves
-    /// type tests related by identity alone.
     fn is_subtype(&self, _sub: &Ty, _sup: &Ty) -> bool {
         false
     }
 
-    /// The element type of an array/list type. Helper for default
-    /// [`PatCtx::slice_field_types`].
     fn list_element_type(&self, ty: &Ty) -> Ty;
 
-    /// Is this type inhabited (does it admit at least one value)?
-    ///
-    /// Default impl: structurally walks the type using `class_field_types`
-    /// for class definitions, with cycle protection (recursive types like
-    /// `class Node { next: Optional<Node> }` are inhabited via the null
-    /// branch; direct cycles default to *inhabited*, since uninhabitedness
-    /// is anti-monotone).
-    ///
-    /// Real implementations should override with a Salsa-cached query — the
-    /// algorithm calls this on every column and every missing-ctor field
-    /// during exhaustiveness, so caching pays off quickly.
     fn is_inhabited(&self, ty: &Ty) -> bool {
         is_inhabited_default(ty, self, &mut FxHashSet::default())
     }
@@ -938,8 +712,6 @@ fn is_inhabited_default<C: PatCtx + ?Sized>(
         Ty::Never => false,
         Ty::Class(qtn, _) => {
             if !seen.insert(qtn.clone()) {
-                // Cycle: assume inhabited. Uninhabitedness is only
-                // *proven* by reaching a Never; we never assume it.
                 return true;
             }
             let r = cx
@@ -951,21 +723,15 @@ fn is_inhabited_default<C: PatCtx + ?Sized>(
         }
         Ty::Union(members) => members.iter().any(|m| is_inhabited_default(m, cx, seen)),
         Ty::Tuple(elements) => elements.iter().all(|e| is_inhabited_default(e, cx, seen)),
-        // `T[]` always inhabits `[]`, so it is inhabited regardless of T.
         Ty::List(_) => true,
         _ => true,
     }
 }
 
-// ── Matrix and rows ──────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone)]
 struct Row<'p> {
     pats: Vec<&'p DPat>,
-    /// Source-arm index (for unreachable-arm reporting). Multiple rows can
-    /// share an arm idx if the arm contains an or-pattern that was expanded.
     arm: ArmId,
-    /// Has any later ctor-witness exposed this row as useful?
     useful: bool,
 }
 
@@ -975,9 +741,6 @@ pub struct ArmId(pub usize);
 #[derive(Debug, Clone)]
 struct Matrix<'p> {
     rows: Vec<Row<'p>>,
-    /// Column types. Length = width of the matrix. As we specialize on a
-    /// column-0 ctor, this shifts — column 0's sub-pattern types take its
-    /// place.
     col_tys: Vec<Ty>,
 }
 
@@ -1005,16 +768,6 @@ impl<'p> Matrix<'p> {
         &self.col_tys[0]
     }
 
-    /// Specialize: keep only rows whose column-0 ctor is covered by `ctor`,
-    /// projecting their sub-patterns into the leading columns. Wildcards in
-    /// column 0 are expanded to wildcards in each new sub-column.
-    ///
-    /// Special case: when `ctor` is `Or`, expand each row whose head is `Or`
-    /// into one row per alternative (sharing source `ArmId`), and pass
-    /// non-Or rows through unchanged. Column count stays the same. This
-    /// matches rustc's approach — Or-pattern alternatives become independent
-    /// rows, but their `useful` flags aggregate at the source-arm level
-    /// because they share an `ArmId`.
     fn specialize<'a>(
         &self,
         cx: &dyn PatCtx,
@@ -1080,24 +833,9 @@ impl<'p> Matrix<'p> {
                         _ => None,
                     };
                     if !head.ctor.covers(ctor, cx) && interface_projection.is_none() {
-                        // Row's pattern doesn't accept any value of shape
-                        // `ctor`. Skip — this row can't contribute to this
-                        // specialization.
                         continue;
                     }
 
-                    // Project the row's fields into the `arity` slots.
-                    // Default to wildcards; then place the head's actual
-                    // fields at their correct positions.
-                    //
-                    // For a `Variable{prefix, suffix}` slice projecting onto
-                    // a wider arity (Fixed(N) with N > prefix+suffix, or
-                    // a wider Variable), prefix fields stay at indices
-                    // 0..prefix; suffix fields shift to the rightmost
-                    // positions: arity-suffix..arity. The middle gets
-                    // wildcards. Without this shift, suffix patterns would
-                    // misalign — e.g., `[..rest, true]` would (wrongly)
-                    // cover `[true, false]`.
                     let mut pats: Vec<&DPat> = (0..arity).map(|i| &wild_pad[i]).collect();
                     let head_arity = head.fields.len();
                     match interface_projection {
@@ -1118,10 +856,6 @@ impl<'p> Matrix<'p> {
                                     let new_idx = if i < *prefix {
                                         i
                                     } else {
-                                        // Suffix slot j (counted from end of
-                                        // head's suffix): j = i - prefix from
-                                        // start; rightmost position is
-                                        // arity - suffix + j.
                                         debug_assert!(i >= *prefix && i < prefix + suffix);
                                         i + arity - head_arity
                                     };
@@ -1155,28 +889,13 @@ impl<'p> Matrix<'p> {
     }
 }
 
-// ── Algorithm ────────────────────────────────────────────────────────────────
-
-/// Top-level result of running usefulness on a match.
 #[derive(Debug, Clone)]
 pub struct UsefulnessReport {
-    /// One witness per missing case at the top level. Empty = exhaustive.
     pub missing: Vec<WitnessPat>,
-    /// Indices of arms that are unreachable (no value matches them that wasn't
-    /// already matched by an earlier arm).
     pub unreachable_arms: Vec<ArmId>,
 }
 
-/// Compute exhaustiveness and per-arm reachability.
-///
-/// `arms` is one `DPat` per source arm. Or-patterns are represented as
-/// `Ctor::Or` nodes and expanded by the algorithm during specialization;
-/// usefulness aggregates back to the original source arm via shared
-/// `ArmId`, so an or-pattern arm is "useful" if any of its alternatives is.
 pub fn compute_match_usefulness(cx: &dyn PatCtx, arms: &[DPat], scrut_ty: Ty) -> UsefulnessReport {
-    // Uninhabited scrutinee: no values to match. The match is vacuously
-    // exhaustive and every arm is unreachable. Mirrors rustc's notion of
-    // "the place being matched is irrelevant" when no inhabitant exists.
     if !cx.is_inhabited(&scrut_ty) {
         return UsefulnessReport {
             missing: vec![],
@@ -1201,18 +920,6 @@ pub fn compute_match_usefulness(cx: &dyn PatCtx, arms: &[DPat], scrut_ty: Ty) ->
     unreachable_arms.sort();
     unreachable_arms.dedup();
 
-    // Witnesses come only from alphabet branches (reachability-only branches
-    // are excluded in `compute_exhaustiveness`), whose ctors are disjoint and
-    // pre-deduplicated by `Ctor` identity — so no rendered-form
-    // de-duplication is needed here, and distinct witnesses are never silently
-    // merged.
-    //
-    // That rests on rendering being faithful to ctor identity. It is not
-    // automatic: an infinite-alphabet column (a generic or opaque scrutinee)
-    // makes *every* present ctor its own branch, so `Box<int>` and
-    // `Box<string>` are two branches that can each emit a witness, and a
-    // renderer that dropped the type arguments would print the same text
-    // twice. `class_witness_head` keeps them, which is what lets this hold.
     let missing: Vec<WitnessPat> = witness_matrix.into_single_column();
 
     UsefulnessReport {
@@ -1221,20 +928,10 @@ pub fn compute_match_usefulness(cx: &dyn PatCtx, arms: &[DPat], scrut_ty: Ty) ->
     }
 }
 
-/// A column-stack of witness patterns, one entry per remaining matrix column.
-/// Built up during recursion as ctors are unspecialized back onto the witness.
 #[derive(Debug, Clone)]
 struct WitnessStack(Vec<WitnessPat>);
 
 impl WitnessStack {
-    /// Wrap the top `arity` patterns under `ctor`, replacing them with the
-    /// resulting wrapped pattern. Reverses one specialize step.
-    ///
-    /// The stack holds patterns in reverse-of-recursion-unwind order: the
-    /// last pushed is the most recently unwound column, which corresponds
-    /// to the *first* sub-position (col 0 of the inner matrix = first
-    /// `sub_ty` of the outer ctor). So we reverse the drain to recover
-    /// declaration order in the wrapped pat.
     fn apply_ctor(mut self, ctor: &Ctor, arity: usize, ty: &Ty) -> Self {
         let len = self.0.len();
         let fields: Vec<WitnessPat> = self.0.drain((len - arity)..).rev().collect();
@@ -1242,14 +939,11 @@ impl WitnessStack {
             .push(WitnessPat::new(ctor.clone(), fields, ty.clone()));
         self
     }
-    /// Push a fresh pattern on top (used to introduce wildcards when applying
-    /// the synthetic `Missing` ctor).
     fn push(&mut self, pat: WitnessPat) {
         self.0.push(pat);
     }
 }
 
-/// A collection of witness stacks, one per missing-case witness.
 #[derive(Debug, Clone)]
 struct WitnessMatrix(Vec<WitnessStack>);
 
@@ -1257,15 +951,12 @@ impl WitnessMatrix {
     fn empty() -> Self {
         WitnessMatrix(Vec::new())
     }
-    /// One witness with no columns. Used at the recursion leaf when the
-    /// matrix has 0 rows: a value reached this point and no row covered it.
     fn unit() -> Self {
         WitnessMatrix(vec![WitnessStack(Vec::new())])
     }
     fn extend(&mut self, other: WitnessMatrix) {
         self.0.extend(other.0);
     }
-    /// Apply `ctor` to every witness, reversing one specialize step.
     fn apply_ctor(&mut self, ctor: &Ctor, arity: usize, ty: &Ty) {
         let stacks = std::mem::take(&mut self.0);
         self.0 = stacks
@@ -1273,20 +964,9 @@ impl WitnessMatrix {
             .map(|s| s.apply_ctor(ctor, arity, ty))
             .collect();
     }
-    /// For each missing ctor, clone the witness matrix and prepend a
-    /// wildcard-filled pat for that ctor at top. Used for the synthetic
-    /// `Missing` ctor case.
-    ///
-    /// Skips ctors whose value-set is empty: if any sub-field type is
-    /// uninhabited (`Ty::Never`), no value can match this ctor, so it is
-    /// not a real "missing case" — e.g., `Array<Never>` cannot inhabit
-    /// length ≥ 1, so the `[Never, ..]` witness must not be reported.
     fn apply_missing(&mut self, missing: &[Ctor], ty: &Ty, cx: &dyn PatCtx) {
         let original = std::mem::take(&mut self.0);
         for ctor in missing {
-            // Sub-pattern types come from the ctor's own slot types, NOT
-            // the parent column type. For `Class(Node)`, fields are typed
-            // by the class's declared field types.
             let field_tys = ctor_sub_tys(cx, ctor, ty);
             if field_tys.iter().any(|t| !cx.is_inhabited(t)) {
                 continue;
@@ -1311,19 +991,11 @@ impl WitnessMatrix {
     }
 }
 
-/// The core recursion. Mutates `matrix` (marking rows useful) and `witnesses`
-/// (collecting missing-case witnesses).
-///
-/// The empty-matrix and all-wildcard shortcuts in `split_ctors` ensure
-/// recursion terminates on recursive types without an explicit depth guard.
 fn compute_exhaustiveness(cx: &dyn PatCtx, matrix: &mut Matrix<'_>, witnesses: &mut WitnessMatrix) {
     if matrix.col_count() == 0 {
         if matrix.rows.is_empty() {
-            // Reachable leaf with no covering row: emit a unit witness that
-            // will be wrapped by the unspecialize chain on the way out.
             witnesses.extend(WitnessMatrix::unit());
         } else {
-            // First row covers this leaf; later rows are unreachable.
             matrix.rows[0].useful = true;
         }
         return;
@@ -1348,7 +1020,6 @@ fn compute_exhaustiveness(cx: &dyn PatCtx, matrix: &mut Matrix<'_>, witnesses: &
         let mut sub_witnesses = WitnessMatrix::empty();
         compute_exhaustiveness(cx, &mut sub_matrix, &mut sub_witnesses);
 
-        // Propagate "useful" flag back from sub-matrix rows to parent rows.
         for sub_row in &sub_matrix.rows {
             if sub_row.useful {
                 for parent_row in &mut matrix.rows {
@@ -1360,13 +1031,6 @@ fn compute_exhaustiveness(cx: &dyn PatCtx, matrix: &mut Matrix<'_>, witnesses: &
         }
 
         if !in_alphabet {
-            // Reachability-only branch: its rows were marked useful above, but
-            // its witnesses are dropped. The branch's value set is a subset of
-            // the alphabet's, so the alphabet branches already report every
-            // true missing case — while this branch excludes covering rows
-            // whose ctor doesn't `covers`-join it (an arg-mismatched class
-            // ctor, a slice row against a rigid `Type` head) and would
-            // report their values as false missing cases.
             debug_assert!(
                 !matches!(ctor, Ctor::Missing | Ctor::Or | Ctor::Wildcard),
                 "synthetic ctors are never reachability-only"
@@ -1374,14 +1038,9 @@ fn compute_exhaustiveness(cx: &dyn PatCtx, matrix: &mut Matrix<'_>, witnesses: &
             continue;
         }
 
-        // Unspecialize: wrap sub-witnesses under this ctor.
         if matches!(ctor, Ctor::Missing) {
             sub_witnesses.apply_missing(&missing_in_matrix, &col_ty, cx);
         } else if matches!(ctor, Ctor::Or) {
-            // Or-specialization didn't change column count; witnesses for
-            // the expanded sub-matrix are already shaped for *this* level.
-            // The original or-pattern doesn't contribute its own ctor to
-            // the witness — alternatives stand on their own.
         } else {
             let arity = ctor.arity(&col_ty, cx);
             sub_witnesses.apply_ctor(ctor, arity, &col_ty);
@@ -1390,32 +1049,13 @@ fn compute_exhaustiveness(cx: &dyn PatCtx, matrix: &mut Matrix<'_>, witnesses: &
     }
 }
 
-/// The outcome of [`split_ctors`]: which ctors to specialize on, partitioned
-/// by how each branch participates in the exhaustiveness verdict.
 struct CtorSplit {
-    /// Alphabet branches: together they cover the column's entire value set.
-    /// Missing-case witnesses propagate only from these. A synthetic
-    /// `Missing` ctor stands in for ctors absent from the matrix (when no
-    /// wildcard arm is present), so the recursion through it produces a
-    /// missing-case witness for each.
     split: Vec<Ctor>,
-    /// The actual list of absent alphabet ctors — used to expand the
-    /// synthetic `Missing` ctor when applying it to a witness.
     missing: Vec<Ctor>,
-    /// Present-but-outside-the-alphabet branches: possible-but-not-covering
-    /// rows, i.e. a rigid `Type` or an arg-mismatched `Class(Box,[T])` in a
-    /// `Box<int>` column, or a non-slice head in a list column. They are
-    /// specialized only so their rows are marked reachable. Their value sets
-    /// are subsets of the alphabet's, so the alphabet branches already
-    /// produce every true witness; a witness from one of these branches is at
-    /// best a duplicate, and — when the actual covering row does not
-    /// `covers`-join the branch, as an arg-mismatched class ctor or a slice
-    /// row never does — a false non-exhaustive.
     reachability_only: Vec<Ctor>,
 }
 
 impl CtorSplit {
-    /// A split whose branches are all alphabet branches.
     fn alphabet(split: Vec<Ctor>, missing: Vec<Ctor>) -> Self {
         Self {
             split,
@@ -1425,12 +1065,7 @@ impl CtorSplit {
     }
 }
 
-/// Decide which ctors to specialize on. See [`CtorSplit`] for how the
-/// returned branches participate in the verdict.
 fn split_ctors(cx: &dyn PatCtx, col_ty: &Ty, matrix: &Matrix<'_>) -> CtorSplit {
-    // If any row has an Or-pattern at column 0, force expansion via the
-    // `Or` ctor before any other split logic. Or-rows can't participate in
-    // a normal `head.ctor.covers(ctor)` check; they need to explode first.
     if matrix
         .rows
         .iter()
@@ -1439,25 +1074,10 @@ fn split_ctors(cx: &dyn PatCtx, col_ty: &Ty, matrix: &Matrix<'_>) -> CtorSplit {
         return CtorSplit::alphabet(vec![Ctor::Or], vec![]);
     }
 
-    // Empty matrix: nothing matched here. Don't enumerate ctors of
-    // `col_ty` — that would recurse forever on recursive types like
-    // `class Node { next: Optional<Node> }`. Instead, emit a single
-    // synthetic `Missing` ctor that drops the column without descending.
-    // The unspecialize step (`apply_missing`) wraps the witness with one
-    // wildcard-filled pat per missing ctor of `col_ty`.
     if matrix.rows.is_empty() {
-        // Empty matrix on an uninhabited column type → vacuously exhaustive.
-        // Catches transitively-uninhabited classes (e.g. `class A { x: Never }`
-        // or `class A { x: B }` where `B` is uninhabited) that
-        // `enumerate_ctors` alone can't detect (it returns `[Class(A)]`).
         if !cx.is_inhabited(col_ty) {
             return CtorSplit::alphabet(vec![], vec![]);
         }
-        // Lists: a single open-ended `[..]` witness covers "any list".
-        // Check this *before* `enumerate_ctors` because List's `enumerate`
-        // returns empty (slice splitting normally handles it). Without
-        // this short-circuit, the empty result would incorrectly mark the
-        // list as vacuously exhaustive.
         if matches!(col_ty, Ty::List(_)) {
             return CtorSplit::alphabet(
                 vec![Ctor::Missing],
@@ -1469,7 +1089,6 @@ fn split_ctors(cx: &dyn PatCtx, col_ty: &Ty, matrix: &Matrix<'_>) -> CtorSplit {
         }
         let all = cx.enumerate_ctors(col_ty);
         if all.is_empty() {
-            // Vacuously exhaustive (e.g. `Ty::Never` directly).
             return CtorSplit::alphabet(vec![], vec![]);
         }
         let missing = if all.iter().any(|c| matches!(c, Ctor::NonExhaustive)) {
@@ -1487,8 +1106,6 @@ fn split_ctors(cx: &dyn PatCtx, col_ty: &Ty, matrix: &Matrix<'_>) -> CtorSplit {
         .filter(|c| !matches!(c, Ctor::Wildcard))
         .collect();
 
-    // Slice types need a special split that treats variable-length patterns
-    // as covering open-ended length classes — set membership isn't enough.
     if matches!(col_ty, Ty::List(_)) {
         return split_slice_ctors(&present_no_wild);
     }
@@ -1501,59 +1118,28 @@ fn split_ctors(cx: &dyn PatCtx, col_ty: &Ty, matrix: &Matrix<'_>) -> CtorSplit {
                 matches!(c, Ctor::Interface(iface_ty) if cx.interface_ctor_covers_column(iface_ty, col_ty))
             })
         {
-            // Present ctors are the branches here; class branches keep their
-            // covering interface rows through `interface_field_projection_for_class`
-            // joins in `specialize`, so they stay verdict-bearing.
             return CtorSplit::alphabet(present_no_wild, vec![]);
         }
-        // Infinite alphabet (raw int/string/float, generics, opaque types).
         let mut split: Vec<Ctor> = dedup_equivalent_type_tests(cx, present_no_wild);
         let missing = vec![Ctor::NonExhaustive];
         if has_wildcard {
-            // Wildcard rows must be specialized through. NonExhaustive as a
-            // pass-through ctor: concrete heads don't cover it (they get
-            // skipped), but wildcard rows pad and take.
             split.push(Ctor::NonExhaustive);
         } else {
             split.push(Ctor::Missing);
         }
         CtorSplit::alphabet(split, missing)
     } else if all.is_empty() {
-        // Vacuously exhaustive (e.g., Never).
         CtorSplit::alphabet(vec![], vec![])
     } else {
-        // Finite alphabet of pairwise-disjoint ctors (singletons, classes).
         if present_no_wild.is_empty() && has_wildcard {
-            // All rows are pure wildcards at this column. Don't iterate
-            // ctors — that would recurse forever on recursive types
-            // (`class Node { next: Optional<Node> }`). Pass through with a
-            // synthetic ctor that drops the column.
             return CtorSplit::alphabet(vec![Ctor::NonExhaustive], vec![]);
         }
-        // Iterate over *all* ctors of the type. Wildcard rows extend to
-        // each; missing ctors recurse into an empty sub-matrix and surface
-        // as witnesses naturally. Dedup `all` first — `enumerate_ctors`
-        // can produce duplicates (e.g. `Optional<Optional<T>>` pushes a
-        // `Type(null)` per Optional layer).
         let all = dedup_ctors(all);
-        // Membership by `covers`, not equality: a present ctor with
-        // error-recovery args (`Box` with unresolved type args) covers its
-        // column ctor without being identity-equal to it, and must not
-        // resurface the ctor as missing.
         let missing: Vec<Ctor> = all
             .iter()
             .filter(|c| !present_no_wild.iter().any(|p| p.covers(c, cx)))
             .cloned()
             .collect();
-        // Possible-but-not-covering rows — a rigid `Type` (`let t: T` in a
-        // `bool` column) or an arg-mismatched `Class` (`Box<T>` in a `Box<int>`
-        // column) — are outside the column's alphabet, so they need their own
-        // split branch: without one they are never specialized and would be
-        // falsely flagged unreachable. The branch is reachability-only — it
-        // cannot manufacture coverage (only its own rows plus wildcards join
-        // it) and must not manufacture witnesses (see
-        // `CtorSplit::reachability_only`); `missing` stays computed against
-        // `all` alone.
         let all_set: FxHashSet<Ctor> = all.iter().cloned().collect();
         let reachability_only: Vec<Ctor> = present_no_wild
             .into_iter()
@@ -1567,11 +1153,6 @@ fn split_ctors(cx: &dyn PatCtx, col_ty: &Ty, matrix: &Matrix<'_>) -> CtorSplit {
     }
 }
 
-/// Slice-specific split. Mirrors rustc's `Slice::split`: given the slice
-/// patterns present in the column, partition the universe of array lengths
-/// into a finite set of `Fixed` lengths plus one open-ended `Variable` that
-/// covers all longer lengths. Each output slice is tagged as seen/unseen by
-/// the column.
 fn split_slice_ctors(present: &[Ctor]) -> CtorSplit {
     let column: Vec<&SliceShape> = present
         .iter()
@@ -1584,7 +1165,6 @@ fn split_slice_ctors(present: &[Ctor]) -> CtorSplit {
         })
         .collect();
 
-    // Stats over the column.
     let mut min_var_arity: Option<usize> = None;
     let mut max_var_prefix: usize = 0;
     let mut max_var_suffix: usize = 0;
@@ -1605,9 +1185,6 @@ fn split_slice_ctors(present: &[Ctor]) -> CtorSplit {
         }
     }
 
-    // Build the "max_slice" — the open-ended Variable covering the tail.
-    // Its arity must exceed every fixed-length seen, so prefix grows to
-    // accommodate.
     let mut max_prefix = max_var_prefix;
     let max_suffix = max_var_suffix;
     if max_prefix + max_suffix < max_fixed_plus_one {
@@ -1615,13 +1192,6 @@ fn split_slice_ctors(present: &[Ctor]) -> CtorSplit {
     }
     let max_arity = max_prefix + max_suffix;
 
-    // Output: only push *seen* lengths into `split` directly; lengths that
-    // aren't seen go into `missing` and are surfaced via the synthetic
-    // `Ctor::Missing` (whose `apply_missing` step wraps each missing ctor
-    // with one witness). Pushing a length into both `split` AND `missing`
-    // would produce duplicate witnesses — once via direct specialization
-    // through the unseen ctor (sub-matrix empty → unit witness wrapped),
-    // and once via `Missing → apply_missing`.
     let mut split: Vec<Ctor> = Vec::new();
     let mut missing: Vec<Ctor> = Vec::new();
 
@@ -1646,14 +1216,6 @@ fn split_slice_ctors(present: &[Ctor]) -> CtorSplit {
         missing.push(tail);
     }
 
-    // Non-slice heads in a list column — a rigid-carrying `Type` type-pattern
-    // row like `let t: T[]` in a `string[]` column — cover no length class, but
-    // still need a split branch of their own: without one they are never
-    // specialized and would be falsely flagged unreachable. The branch is
-    // reachability-only: a slice row never `covers`-joins a `Type` head's
-    // branch, so a witness from it (reachable through refutable sibling
-    // columns) would fabricate a missing case the slice rows actually cover
-    // (see `CtorSplit::reachability_only`).
     let reachability_only: Vec<Ctor> = present
         .iter()
         .filter(|c| !matches!(c, Ctor::Slice(_)))
@@ -1691,10 +1253,6 @@ fn collect_column_ctors(matrix: &Matrix<'_>) -> Vec<Ctor> {
     out
 }
 
-/// Stable de-duplication of a ctor list. Order-preserving: keeps the first
-/// occurrence of each ctor. `enumerate_ctors` for nested types (e.g.
-/// `Optional<Optional<T>>`) can emit the same `Type(null)` multiple times;
-/// without dedup, missing-case witnesses get duplicated.
 fn dedup_ctors(ctors: Vec<Ctor>) -> Vec<Ctor> {
     let mut seen: FxHashSet<Ctor> = FxHashSet::default();
     ctors
@@ -1703,9 +1261,6 @@ fn dedup_ctors(ctors: Vec<Ctor>) -> Vec<Ctor> {
         .collect()
 }
 
-/// Keep one type test per set of mutually covering ones (`int` beside an
-/// alias of `int`). Each would otherwise be its own branch over the same
-/// values and rows, reporting every witness of that branch once per spelling.
 fn dedup_equivalent_type_tests(cx: &dyn PatCtx, ctors: Vec<Ctor>) -> Vec<Ctor> {
     let mut kept: Vec<Ctor> = Vec::with_capacity(ctors.len());
     for ctor in ctors {
@@ -1729,18 +1284,12 @@ fn ctor_sub_tys(cx: &dyn PatCtx, ctor: &Ctor, col_ty: &Ty) -> Vec<Ty> {
         Ctor::Slice(shape) => cx.slice_field_types(shape, col_ty),
         Ctor::Tuple(arity) => match col_ty {
             Ty::Tuple(elements) if elements.len() == *arity => elements.to_vec(),
-            // In an open column this ctor establishes only tuple kind and
-            // arity, never membership in a tuple of `unknown` slots.
             _ => vec![Ty::Unknown; *arity],
         },
-        // UnionMember projects a column from the union type down to the
-        // member type. Specialise recurses with that single sub-column.
         Ctor::UnionMember(member_ty) => vec![member_ty.clone()],
         _ => vec![],
     }
 }
-
-// ── Tests ────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -1762,8 +1311,6 @@ mod tests {
 
     use super::*;
 
-    /// A trivial `PatCtx` for unit tests. No real class/list lookup; tests
-    /// either avoid those types or stub them.
     struct StubCtx;
 
     impl PatCtx for StubCtx {
@@ -1930,8 +1477,6 @@ mod tests {
         assert_eq!(a, c);
     }
 
-    /// `Array<bool>` with `[true, _]` and `[false, true]` should report
-    /// `[false, false]` as missing.
     #[test]
     fn array_pair_missing_diagonal() {
         let array_bool = Ty::List(Box::new(bool_ty()));
@@ -1953,7 +1498,6 @@ mod tests {
             array_bool.clone(),
         );
 
-        // The stub must enumerate Array<bool> ctors. We override below.
         struct ArrayCtx;
         impl PatCtx for ArrayCtx {
             fn enumerate_ctors(&self, ty: &Ty) -> Vec<Ctor> {
@@ -1963,7 +1507,6 @@ mod tests {
                         Ctor::Type(Ty::Literal(Literal::Bool(false), Freshness::Regular)),
                     ],
                     Ty::List(_) => {
-                        // Enumerate length-0..=N for tests; rely on Variable as catchall.
                         let mut out = Vec::new();
                         for n in 0..=3 {
                             out.push(Ctor::Slice(SliceShape::Fixed(n)));
@@ -1990,8 +1533,6 @@ mod tests {
         }
 
         let report = compute_match_usefulness(&ArrayCtx, &[arm1, arm2], array_bool);
-        // Many length-classes are still missing (length 0, 1, 3, variable),
-        // but `[false, false]` must be among them.
         let missing_strings: Vec<String> = report
             .missing
             .iter()
@@ -2004,8 +1545,6 @@ mod tests {
         );
     }
 
-    /// `Array<bool>` with `[]`, `[_]`, `[_, _, ..]` should be exhaustive
-    /// over all lengths.
     #[test]
     fn array_rest_covers_all_lengths() {
         let array_bool = Ty::List(Box::new(bool_ty()));
@@ -2036,8 +1575,6 @@ mod tests {
                         Ctor::Type(Ty::Literal(Literal::Bool(false), Freshness::Regular)),
                     ],
                     Ty::List(_) => {
-                        // Enumerate the length classes appearing in the
-                        // matrix plus a variable catchall.
                         vec![
                             Ctor::Slice(SliceShape::Fixed(0)),
                             Ctor::Slice(SliceShape::Fixed(1)),
@@ -2074,18 +1611,8 @@ mod tests {
         );
     }
 
-    // ── testing-test PatCtx ─────────────────────────────────────────────
-    //
-    // A reusable test ctx that supports a class registry. Every test below
-    // builds on this. Classes are registered by name with their field types
-    // in declaration order. `Optional<T>` is enumerated as inner-ctors + null;
-    // `List<T>` returns NonExhaustive in `enumerate_ctors` because slice
-    // splitting is handled in `split_ctors` (which special-cases List).
-
     struct TestingCtx {
         classes: std::collections::HashMap<DeclName, Vec<Ty>>,
-        /// Type alias map: `Ty::TypeAlias(qtn)` resolves to the target Ty.
-        /// Mirrors the real builder's `expand_alias_chains` behaviour.
         aliases: std::collections::HashMap<DeclName, Ty>,
     }
     impl TestingCtx {
@@ -2101,8 +1628,6 @@ mod tests {
         fn register_alias(&mut self, qtn: DeclName, target: Ty) {
             self.aliases.insert(qtn, target);
         }
-        /// Walk through `Ty::TypeAlias` chains to a non-alias type. Cycles
-        /// fall through to the original (caller treats as opaque).
         fn expand_alias(&self, ty: &Ty) -> Ty {
             let mut current = ty.clone();
             let mut seen: std::collections::HashSet<DeclName> = std::collections::HashSet::new();
@@ -2120,7 +1645,6 @@ mod tests {
     }
     impl PatCtx for TestingCtx {
         fn enumerate_ctors(&self, ty: &Ty) -> Vec<Ctor> {
-            // Peel aliases first, the same way the real builder will.
             let ty = self.expand_alias(ty);
             match &ty {
                 Ty::Bool => {
@@ -2136,9 +1660,6 @@ mod tests {
                     vec![Ctor::Type(ty.clone())]
                 }
                 Ty::Class(qtn, args) => vec![Ctor::Class(qtn.clone(), args.clone())],
-                // For slices, split_ctors handles enumeration via slice splitting;
-                // returning NonExhaustive here is OK because the slice path is taken
-                // before this is consulted.
                 Ty::List(_) => vec![Ctor::NonExhaustive],
                 Ty::Never => vec![],
                 Ty::TypeVar(_) => vec![Ctor::NonExhaustive],
@@ -2178,12 +1699,6 @@ mod tests {
         Ty::Never
     }
 
-    // ── Rustc pattern-analysis ports ───────────────────────────────────
-
-    /// Port of rustc_pattern_analysis `test_nested`.
-    ///
-    /// Rust shape: `enum E { A(bool), B(bool) }` and scrutinee `(E, E)`.
-    /// BAML shape: `type E = A | B`; `class Pair { left E; right E }`.
     #[test]
     fn rustc_port_nested_type_union_pair() {
         let mut cx = TestingCtx::new();
@@ -2255,11 +1770,6 @@ mod tests {
         );
     }
 
-    /// Port of rustc_pattern_analysis `test_witnesses`.
-    ///
-    /// Rust uses `(Option<bool>, Option<bool>)`; BAML optional values flatten
-    /// to the finite set `true | false | null`, so the same coverage shape is
-    /// represented as a two-field class over `Optional<bool>`.
     #[test]
     fn rustc_port_optional_pair_witnesses() {
         let mut cx = TestingCtx::new();
@@ -2343,10 +1853,6 @@ mod tests {
         }
     }
 
-    /// Port of rustc_pattern_analysis `test_empty`.
-    ///
-    /// Rust shape: `Result<bool, !>`. BAML shape: `type Result = Ok | Err`
-    /// where `Err` has a `Never` payload and is therefore uninhabited.
     #[test]
     fn rustc_port_empty_variant_payloads_are_ignored() {
         let mut cx = TestingCtx::new();
@@ -2389,8 +1895,6 @@ mod tests {
         );
     }
 
-    /// Port of the finite bool witness check in rustc_pattern_analysis
-    /// `test_witnesses`.
     #[test]
     fn rustc_port_bool_empty_match_witnesses() {
         let cx = TestingCtx::new();
@@ -2403,9 +1907,6 @@ mod tests {
         assert_eq!(witnesses, vec!["true", "false"]);
     }
 
-    /// Port of the "large enum" complexity shape: a tagged enum with bool
-    /// payloads becomes a type union of classes, and a wildcard after every
-    /// variant is unreachable.
     #[test]
     fn rustc_port_large_enum_type_union_with_trailing_wildcard() {
         let mut cx = TestingCtx::new();
@@ -2435,8 +1936,6 @@ mod tests {
         assert_eq!(report.unreachable_arms, vec![ArmId(20)]);
     }
 
-    /// Regression found while comparing against rustc's slice splitting:
-    /// `[_, ..]` misses `[]`, so a following `_` arm is still useful.
     #[test]
     fn rustc_port_slice_prefix_then_wildcard_keeps_short_length_reachable() {
         let cx = TestingCtx::new();
@@ -2459,10 +1958,6 @@ mod tests {
         );
     }
 
-    // ── 1. Cartesian explosion: 4-bool class ────────────────────────────
-
-    /// `class Quad { a, b, c, d: bool }` — 16 combinations. All present →
-    /// exhaustive. Missing one → exact witness reported.
     #[test]
     fn testing_1_cartesian_quad_all_combos() {
         let mut cx = TestingCtx::new();
@@ -2483,7 +1978,6 @@ mod tests {
             )
         };
 
-        // All 16.
         let mut arms = Vec::new();
         for i in 0..16 {
             arms.push(combo(i & 1 != 0, i & 2 != 0, i & 4 != 0, i & 8 != 0));
@@ -2499,7 +1993,6 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // Drop one (e.g. (true,false,true,false)) → exactly that missing.
         let mut arms = Vec::new();
         for i in 0..16 {
             if i == (1 | 4) {
@@ -2517,8 +2010,6 @@ mod tests {
         );
     }
 
-    /// Wildcard mid-pattern expands coverage. `{ a: true, b: _, c: false, d: true }`
-    /// covers two cases (b ∈ {true, false}).
     #[test]
     fn testing_1b_wildcard_in_class_field() {
         let mut cx = TestingCtx::new();
@@ -2526,7 +2017,6 @@ mod tests {
         cx.register(q.clone(), vec![bool_ty(), bool_ty()]);
         let qty = class_ty(&q);
 
-        // arm covers (true, true) and (true, false).
         let arm1 = DPat::class(
             q.clone(),
             vec![
@@ -2535,7 +2025,6 @@ mod tests {
             ],
             qty.clone(),
         );
-        // arm covers (false, true) and (false, false).
         let arm2 = DPat::class(
             q.clone(),
             vec![
@@ -2557,9 +2046,6 @@ mod tests {
         );
     }
 
-    // ── 2. Variable slice with prefix and suffix ────────────────────────
-
-    /// `[true, ..rest, false]` + `[..rest]` covers everything.
     #[test]
     fn testing_2_variable_prefix_suffix() {
         let cx = TestingCtx::new();
@@ -2602,10 +2088,6 @@ mod tests {
         );
     }
 
-    // ── 3. Mixed fixed + variable with overlap ──────────────────────────
-
-    /// `[]`, `[_]`, `[_, _]`, `[_, _, _, ..]` covers all lengths. Drop one,
-    /// verify witness; add unreachable arm, verify detection.
     #[test]
     fn testing_3_mixed_lengths() {
         let cx = TestingCtx::new();
@@ -2635,7 +2117,6 @@ mod tests {
             arr.clone(),
         );
 
-        // (a) All four — exhaustive.
         let report = compute_match_usefulness(
             &cx,
             &[arm0.clone(), arm1.clone(), arm2.clone(), arm3plus.clone()],
@@ -2651,7 +2132,6 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // (b) Drop arm2 — witness must mention length 2.
         let report = compute_match_usefulness(
             &cx,
             &[arm0.clone(), arm1.clone(), arm3plus.clone()],
@@ -2662,7 +2142,6 @@ mod tests {
             "expected non-exhaustive when [_, _] is missing"
         );
 
-        // (c) Add `[1, 2]` after arm2 — unreachable.
         let arm_lit = DPat::slice(
             SliceShape::Fixed(2),
             vec![
@@ -2679,11 +2158,6 @@ mod tests {
         );
     }
 
-    // ── 4. Array of classes ─────────────────────────────────────────────
-
-    /// `Array<Result>` where Result = { ok: bool, val: bool }. Cover length 0,
-    /// length-1 splits on ok, length 2+ via variable. Drop the false-ok branch
-    /// and expect a nested witness `[{ ok: false, val: _ }]`.
     #[test]
     fn testing_4_array_of_classes() {
         let mut cx = TestingCtx::new();
@@ -2729,7 +2203,6 @@ mod tests {
             arr.clone(),
         );
 
-        // Full coverage — exhaustive.
         let report = compute_match_usefulness(
             &cx,
             &[
@@ -2750,8 +2223,6 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // Drop the false-ok branch — witness must mention `ok: false` inside
-        // a length-1 slice.
         let report = compute_match_usefulness(&cx, &[len0, len1_ok, len2plus], arr);
         assert!(
             !report.missing.is_empty(),
@@ -2769,10 +2240,6 @@ mod tests {
         );
     }
 
-    // ── 5. Class with array field ───────────────────────────────────────
-
-    /// `class Container { tag: bool, items: Array<bool> }`. Test drop of a
-    /// nested fixed-length slice surfaces a nested witness.
     #[test]
     fn testing_5_class_with_array_field() {
         let mut cx = TestingCtx::new();
@@ -2802,7 +2269,6 @@ mod tests {
         );
         let false_any = cont(false, DPat::wildcard(arr.clone()));
 
-        // (a) All three — exhaustive.
         let report = compute_match_usefulness(
             &cx,
             &[true_empty.clone(), true_nonempty.clone(), false_any.clone()],
@@ -2818,8 +2284,6 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // (b) Drop `true_empty` — witness must mention `tag: true` and an
-        // empty list shape.
         let report = compute_match_usefulness(&cx, &[true_nonempty, false_any], cty);
         assert!(
             !report.missing.is_empty(),
@@ -2827,10 +2291,6 @@ mod tests {
         );
     }
 
-    // ── 6. Optional<Optional<bool>> ─────────────────────────────────────
-
-    /// Triple-state: outer null, inner null, true, false. Without flattening,
-    /// these are 4 distinct cases.
     #[test]
     fn testing_6_double_optional() {
         let cx = TestingCtx::new();
@@ -2842,12 +2302,6 @@ mod tests {
         let bool_true = DPat::type_test(bool_lit(true), outer.clone());
         let bool_false = DPat::type_test(bool_lit(false), outer.clone());
 
-        // The current enumerate_ctors for Optional<Optional<bool>> returns
-        // ctors of inner (true, false, null) plus null. The two `null`s
-        // collapse to one because Type(null) has the same identity. So
-        // expected required cases: {true, false, null} — three.
-        // (This documents current behavior; if BAML doesn't flatten, this
-        // is actually a correctness concern to flag.)
         let report = compute_match_usefulness(
             &cx,
             &[null.clone(), bool_true.clone(), bool_false.clone()],
@@ -2862,8 +2316,6 @@ mod tests {
                 .map(|w| w.render(&crate::test_heads::viewpoint()))
                 .collect::<Vec<_>>()
         );
-        // The duplicate-null arm `inner_null` covering the same case as
-        // `null` is reported as unreachable.
         let report =
             compute_match_usefulness(&cx, &[null, inner_null, bool_true, bool_false], outer);
         assert!(
@@ -2873,10 +2325,6 @@ mod tests {
         );
     }
 
-    // ── 7. Or-pattern expansion + unreachable ───────────────────────────
-
-    /// Or-pattern `1 | 2` lowers to two rows for arm 0; arm 1 is `2` and is
-    /// unreachable; arm 2 is `3` and completes coverage.
     #[test]
     fn testing_7_or_pattern_unreachable() {
         let cx = TestingCtx::new();
@@ -2884,14 +2332,9 @@ mod tests {
 
         let arm0_a = DPat::type_test(int_lit(1), scrut.clone());
         let arm0_b = DPat::type_test(int_lit(2), scrut.clone());
-        let arm1 = DPat::type_test(int_lit(2), scrut.clone()); // unreachable
+        let arm1 = DPat::type_test(int_lit(2), scrut.clone());
         let arm2 = DPat::type_test(int_lit(3), scrut.clone());
 
-        // To use ArmId for arms_for_user, we need a way to share arm-id
-        // across or-pattern rows. compute_match_usefulness assigns one ArmId
-        // per row, so we lose source-arm grouping here. Verify behavior at
-        // the row level: rows 0,1 useful (covering 1,2); row 2 unreachable
-        // (matches 2 already covered); row 3 useful (covers 3).
         let report = compute_match_usefulness(&cx, &[arm0_a, arm0_b, arm1, arm2], scrut);
         assert!(
             report.missing.is_empty(),
@@ -2909,10 +2352,6 @@ mod tests {
         );
     }
 
-    // ── 8. Discriminated union with destructuring ───────────────────────
-
-    /// `match r: Ok | Err { Ok{val:true}, Ok{val:false}, Err{code:_} }`.
-    /// Drop one Ok branch → witness `Ok { val: false }`.
     #[test]
     fn testing_8_discriminated_union() {
         let mut cx = TestingCtx::new();
@@ -2933,7 +2372,6 @@ mod tests {
         };
         let any_err = DPat::class(err.clone(), vec![DPat::wildcard(int_ty())], err_ty.clone());
 
-        // (a) Full coverage exhaustive.
         let report = compute_match_usefulness(
             &cx,
             &[mk_ok(true), mk_ok(false), any_err.clone()],
@@ -2949,7 +2387,6 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // (b) Drop `Ok{val:false}` → witness mentions Ok and false.
         let report = compute_match_usefulness(&cx, &[mk_ok(true), any_err], scrut);
         let strs: Vec<String> = report
             .missing
@@ -2963,21 +2400,14 @@ mod tests {
         );
     }
 
-    // ── 9. TypeVar substitution ─────────────────────────────────────────
-
-    /// `class Wrapper<T> { inner: T }`. With T=int, `{ inner: _ }` requires
-    /// wildcard. With T=bool, `{ inner: true }` + `{ inner: false }` exhausts.
     #[test]
     fn testing_9_generic_substitution() {
-        // We can't (yet) substitute T → bool through the test ctx, so we
-        // simulate: register Wrapper twice with different field types.
         let mut cx = TestingCtx::new();
         let w_int = qtn("WrapperInt");
         let w_bool = qtn("WrapperBool");
         cx.register(w_int.clone(), vec![int_ty()]);
         cx.register(w_bool.clone(), vec![bool_ty()]);
 
-        // Int variant — wildcard required.
         let scrut = class_ty(&w_int);
         let arms = vec![DPat::class(
             w_int.clone(),
@@ -2995,7 +2425,6 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // Bool variant — both literals exhausts without wildcard.
         let scrut = class_ty(&w_bool);
         let arms = vec![
             DPat::class(
@@ -3021,9 +2450,6 @@ mod tests {
         );
     }
 
-    // ── 10. Witness rendering equality ──────────────────────────────────
-
-    /// Render a missing witness to a known-good string. Catches Display bugs.
     #[test]
     fn testing_10_witness_exact_rendering() {
         let mut cx = TestingCtx::new();
@@ -3045,8 +2471,6 @@ mod tests {
             .iter()
             .map(|w| w.render(&crate::test_heads::viewpoint()))
             .collect();
-        // Three missing combos: (T,F), (F,T), (F,F). Just check rendering
-        // includes the class name and both bool words.
         assert_eq!(strs.len(), 3, "expected 3 missing combos, got {:?}", strs);
         for s in &strs {
             assert!(
@@ -3057,10 +2481,6 @@ mod tests {
         }
     }
 
-    // ── 11. Pathological depth ──────────────────────────────────────────
-
-    /// `class A { b: B }; class B { c: Array<C> }; class C { v: bool }`.
-    /// Deeply nested missing case unwinding.
     #[test]
     fn testing_11_deep_nesting() {
         let mut cx = TestingCtx::new();
@@ -3074,7 +2494,6 @@ mod tests {
         cx.register(a.clone(), vec![b_ty.clone()]);
         let a_ty = class_ty(&a);
 
-        // arm: A { b: B { c: [] } }
         let arm = DPat::class(
             a.clone(),
             vec![DPat::class(
@@ -3089,16 +2508,12 @@ mod tests {
             a_ty.clone(),
         );
         let report = compute_match_usefulness(&cx, &[arm], a_ty);
-        // Many missing — at least one length-1 nested case should appear.
         assert!(
             !report.missing.is_empty(),
             "expected missing length-≥1 nested cases"
         );
     }
 
-    // ── 12. Zero-arity edge cases ───────────────────────────────────────
-
-    /// Empty array only arm against `Array<int>` → witness mentions `..`.
     #[test]
     fn testing_12a_empty_only_arm_for_list() {
         let cx = TestingCtx::new();
@@ -3111,7 +2526,6 @@ mod tests {
         );
     }
 
-    /// Match on `Never` with zero arms is vacuously exhaustive.
     #[test]
     fn testing_12b_never_zero_arms_exhaustive() {
         let cx = TestingCtx::new();
@@ -3120,10 +2534,6 @@ mod tests {
         assert!(report.missing.is_empty());
     }
 
-    // ── 13. Variable covers fixed → fixed unreachable ───────────────────
-
-    /// `[..rest]` first, then `[true]`. The variable covers length-1 with
-    /// any element, so the fixed arm is dead.
     #[test]
     fn testing_13_var_covers_fixed_unreachable() {
         let cx = TestingCtx::new();
@@ -3151,12 +2561,6 @@ mod tests {
         );
     }
 
-    // ── 14. Two variable slices neither covering the other ──────────────
-
-    /// `[a, ..r]` (Var{1,0}) and `[..r, b]` (Var{0,1}). Both match exactly
-    /// `length ≥ 1` — they differ only in which position they bind. From
-    /// a coverage standpoint the second arm is redundant. Length 0 remains
-    /// missing → witness `[]`.
     #[test]
     fn testing_14_two_vars_redundant_coverage() {
         let cx = TestingCtx::new();
@@ -3189,7 +2593,6 @@ mod tests {
             "expected `[]` missing, got {:?}",
             strs
         );
-        // Second arm covers no new values → reported redundant.
         assert!(
             report.unreachable_arms.contains(&ArmId(1)),
             "second arm covers no new values; should be unreachable, got {:?}",
@@ -3197,9 +2600,6 @@ mod tests {
         );
     }
 
-    // ── 15. Length-0 witness for prefix-only variable ───────────────────
-
-    /// `[_, ..rest]` is Var{1,0}. Length 0 missing → witness `[]`.
     #[test]
     fn testing_15_prefix_only_var_misses_zero() {
         let cx = TestingCtx::new();
@@ -3225,9 +2625,6 @@ mod tests {
         );
     }
 
-    // ── 16. Lengths 0 and 1 missing for arity-2 variable ────────────────
-
-    /// `[a, b, ..rest]` is Var{2,0}. Lengths 0 and 1 missing.
     #[test]
     fn testing_16_arity2_var_misses_short_lengths() {
         let cx = TestingCtx::new();
@@ -3251,9 +2648,7 @@ mod tests {
             "expected `[]` missing, got {:?}",
             strs
         );
-        // length 1 missing too — render varies, look for a length-1-ish witness.
         let has_length_one = strs.iter().any(|s| {
-            // `[_]` or `[true]` or `[false]` — anything single-element.
             s.starts_with('[')
                 && s.ends_with(']')
                 && !s.contains(',')
@@ -3267,10 +2662,6 @@ mod tests {
         );
     }
 
-    // ── 17. Variable's arity already exceeds any fixed ──────────────────
-
-    /// `[a, b]` (Fixed(2)) + `[..r]` (Var{0,0}). Var covers Fixed(2). Fixed
-    /// should be unreachable.
     #[test]
     fn testing_17_var_covers_long_fixed() {
         let cx = TestingCtx::new();
@@ -3297,10 +2688,6 @@ mod tests {
         );
     }
 
-    // ── 18. Asymmetric prefix/suffix variable ───────────────────────────
-
-    /// `[a, b, c, ..r, d]` (Var{3,1}). Lengths 0..=3 missing on this arm
-    /// alone. With `[..r]` added, exhaustive.
     #[test]
     fn testing_18_asymmetric_var() {
         let cx = TestingCtx::new();
@@ -3324,7 +2711,6 @@ mod tests {
             "Var{{3,1}} alone should leave shorter lengths missing"
         );
 
-        // Add a catch-all `[..r]` — exhaustive.
         let any = DPat::slice(
             SliceShape::Variable {
                 prefix: 0,
@@ -3345,11 +2731,6 @@ mod tests {
         );
     }
 
-    // ── 19. Slice of slices ─────────────────────────────────────────────
-
-    /// `Array<Array<bool>>` with `[[true, _]]`, `[[false, true]]`, `[..rest]`.
-    /// Outer length-1 splits on inner length-2 patterns; outer ≥2 catchall.
-    /// Length-1 inner-`[false, false]` should be missing.
     #[test]
     fn testing_19_slice_of_slices() {
         let cx = TestingCtx::new();
@@ -3383,9 +2764,6 @@ mod tests {
         );
 
         let report = compute_match_usefulness(&cx, &[arm1, arm2, arm3], outer_ty);
-        // arm3 (Var{0,0}) covers everything missed; whole match is exhaustive.
-        // But arms 1 & 2 are *not* unreachable — they were covered before
-        // arm3, so they're useful.
         assert!(
             report.missing.is_empty(),
             "expected exhaustive: {:?}",
@@ -3405,11 +2783,6 @@ mod tests {
         );
     }
 
-    // ── 20. Array of class with class field destructure ─────────────────
-
-    /// `Array<Pair>` where Pair = {a, b: bool}. Arms cover length 0,
-    /// length-1 with a=true, and length≥2 catchall. Drop length-1-a=false →
-    /// witness mentions inner class with a=false in length-1 slice.
     #[test]
     fn testing_20_array_of_class_destructure() {
         let mut cx = TestingCtx::new();
@@ -3440,7 +2813,6 @@ mod tests {
             arr.clone(),
         );
 
-        // Full: exhaustive.
         let report = compute_match_usefulness(
             &cx,
             &[
@@ -3461,7 +2833,6 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // Drop length-1-a=false: missing length-1 with a=false.
         let report = compute_match_usefulness(&cx, &[len0, len1_true, len2plus], arr);
         let strs: Vec<String> = report
             .missing
@@ -3475,10 +2846,6 @@ mod tests {
         );
     }
 
-    // ── 21. Class with slice field, variable-only catchall ──────────────
-
-    /// `class Holder { items: Array<bool> }` matched as `{ items: [..rest] }`
-    /// only. The variable covers all lengths → exhaustive.
     #[test]
     fn testing_21_class_with_var_slice_field() {
         let mut cx = TestingCtx::new();
@@ -3511,9 +2878,6 @@ mod tests {
         );
     }
 
-    // ── 22. Empty class destructure ─────────────────────────────────────
-
-    /// `class Empty {}` — zero fields. Match `{}` exhaustive.
     #[test]
     fn testing_22_empty_class() {
         let mut cx = TestingCtx::new();
@@ -3526,10 +2890,6 @@ mod tests {
         assert!(report.missing.is_empty());
     }
 
-    // ── 23. Class with slice-of-class field ─────────────────────────────
-
-    /// `class Outer { rows: Array<Inner> }; class Inner { val: bool }`.
-    /// Drop a deep case → witness reconstructs the full path.
     #[test]
     fn testing_23_class_slice_class_nesting() {
         let mut cx = TestingCtx::new();
@@ -3558,17 +2918,12 @@ mod tests {
             outer_ty.clone(),
         );
         let report = compute_match_usefulness(&cx, &[arm], outer_ty);
-        // Several length-classes missing; at minimum a length-1 inner-false
-        // case should appear.
         assert!(
             !report.missing.is_empty(),
             "expected non-exhaustive; only one deep path covered"
         );
     }
 
-    // ── 24. Wildcard outer makes structural inner unreachable ───────────
-
-    /// `_` first, then `{a: true, b: false}` — second arm dead.
     #[test]
     fn testing_24_wildcard_makes_structural_unreachable() {
         let mut cx = TestingCtx::new();
@@ -3594,10 +2949,6 @@ mod tests {
         );
     }
 
-    // ── 25. Two structural arms, no wildcards, full Cartesian via partial wildcards ─
-
-    /// `class Pair{a,b: bool}` with `{a: true, b: _}` and `{a: false, b: _}`
-    /// — exhaustive without any top-level wildcard (each arm wildcards b).
     #[test]
     fn testing_25_no_top_wildcard_exhaustive() {
         let mut cx = TestingCtx::new();
@@ -3627,11 +2978,6 @@ mod tests {
         );
     }
 
-    // ── 27. 8-bit cartesian (256 combinations) ──────────────────────────
-
-    /// `class Octet { f0..f7: bool }`. All 256 combos cover → exhaustive.
-    /// Drop one arbitrary combo (e.g. `0b10110100`) → exactly one missing.
-    /// Stresses: matrix scale, deep specialization recursion.
     #[test]
     fn testing_27_8bit_cartesian() {
         let mut cx = TestingCtx::new();
@@ -3649,7 +2995,6 @@ mod tests {
             )
         };
 
-        // All 256 → exhaustive.
         let arms: Vec<DPat> = (0u8..=255).map(combo).collect();
         let report = compute_match_usefulness(&cx, &arms, qty.clone());
         assert!(
@@ -3659,7 +3004,6 @@ mod tests {
         );
         assert!(report.unreachable_arms.is_empty());
 
-        // Drop combo 0b10110100 (180) → exactly one missing.
         let arms: Vec<DPat> = (0u8..=255).filter(|b| *b != 180).map(combo).collect();
         let report = compute_match_usefulness(&cx, &arms, qty);
         assert_eq!(
@@ -3670,11 +3014,6 @@ mod tests {
         );
     }
 
-    // ── 28. Recursive linked list ───────────────────────────────────────
-
-    /// `class Node { val: bool, next: Optional<Node> }`. Match null at top,
-    /// leaf node (next: null), and deeper-than-leaf (next: non-null) → exhaustive.
-    /// Stresses: type recursion through Optional.
     #[test]
     fn testing_28_linked_list_recursion() {
         let mut cx = TestingCtx::new();
@@ -3683,11 +3022,9 @@ mod tests {
         let opt_n = opt_of(n_ty.clone());
         cx.register(n.clone(), vec![bool_ty(), opt_n.clone()]);
 
-        // Scrutinee: Optional<Node>.
         let scrut = opt_n.clone();
 
         let null_top = DPat::type_test(null_ty(), scrut.clone());
-        // Some(node) with any val and any next.
         let some_any = DPat::class(
             n.clone(),
             vec![DPat::wildcard(bool_ty()), DPat::wildcard(opt_n.clone())],
@@ -3706,7 +3043,6 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // Drop `some_any` → witness must mention the Node class.
         let report = compute_match_usefulness(&cx, &[null_top], scrut);
         let strs: Vec<String> = report
             .missing
@@ -3720,10 +3056,6 @@ mod tests {
         );
     }
 
-    // ── 29. 5-level deep class nesting ──────────────────────────────────
-
-    /// `A.b: B.c: C.d: D.e: E.v: bool`. Cover only `{b:{c:{d:{e:{v:true}}}}}` →
-    /// missing `v: false` deeply nested. Verify witness preserves the chain.
     #[test]
     fn testing_29_5level_deep_nesting() {
         let mut cx = TestingCtx::new();
@@ -3767,7 +3099,6 @@ mod tests {
             )
         };
 
-        // Both bool inner values → exhaustive.
         let report = compute_match_usefulness(&cx, &[mk(true), mk(false)], a_ty.clone());
         assert!(
             report.missing.is_empty(),
@@ -3779,7 +3110,6 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // Drop false → witness mentions full chain and `false`.
         let report = compute_match_usefulness(&cx, &[mk(true)], a_ty);
         assert_eq!(
             report.missing.len(),
@@ -3803,10 +3133,6 @@ mod tests {
         );
     }
 
-    // ── 30. 3D slice (Array<Array<Array<bool>>>) ────────────────────────
-
-    /// 3-level slice nesting. Outer/middle wildcards, only innermost
-    /// constrained. Catch-all `[..]` at outer makes whole match exhaustive.
     #[test]
     fn testing_30_3d_slice() {
         let cx = TestingCtx::new();
@@ -3814,7 +3140,6 @@ mod tests {
         let lvl2 = list_of(lvl1.clone());
         let lvl3 = list_of(lvl2.clone());
 
-        // Specific deep arm: [[[true]]] (length 1 / 1 / 1).
         let inner_true = DPat::slice(
             SliceShape::Fixed(1),
             vec![DPat::type_test(bool_lit(true), bool_ty())],
@@ -3823,7 +3148,6 @@ mod tests {
         let mid = DPat::slice(SliceShape::Fixed(1), vec![inner_true], lvl2.clone());
         let outer = DPat::slice(SliceShape::Fixed(1), vec![mid], lvl3.clone());
 
-        // Catch-all.
         let any = DPat::slice(
             SliceShape::Variable {
                 prefix: 0,
@@ -3845,7 +3169,6 @@ mod tests {
         );
         assert!(report.unreachable_arms.is_empty());
 
-        // Without the catch-all, MANY missing cases.
         let inner_true2 = DPat::slice(
             SliceShape::Fixed(1),
             vec![DPat::type_test(bool_lit(true), bool_ty())],
@@ -3857,13 +3180,6 @@ mod tests {
         assert!(!report.missing.is_empty());
     }
 
-    // ── 31. Subsumption redundancy ──────────────────────────────────────
-
-    /// `{a: T, b: _}` covers a-true × any-b. `{a: _, b: F}` covers any-a × b-false.
-    /// Together: covers everything except `{a: F, b: T}`. So adding
-    /// `{a: T, b: F}` after both → redundant. Adding `{a: F, b: T}` → useful
-    /// (the only missing case). Then a final `{a: T, b: F}` after that → also
-    /// redundant.
     #[test]
     fn testing_31_subsumption_redundancy() {
         let mut cx = TestingCtx::new();
@@ -3890,14 +3206,12 @@ mod tests {
         let t_f = mk(Some(true), Some(false));
         let f_t = mk(Some(false), Some(true));
 
-        // (a) After two arms, `(F, T)` is missing.
         let report =
             compute_match_usefulness(&cx, &[a_true_any.clone(), any_b_false.clone()], pty.clone());
         assert_eq!(report.missing.len(), 1);
         let s = report.missing[0].render(&crate::test_heads::viewpoint());
         assert!(s.contains("false") && s.contains("true"), "got {}", s);
 
-        // (b) Adding `(T, F)` is subsumed by both prior arms — redundant.
         let report = compute_match_usefulness(
             &cx,
             &[a_true_any.clone(), any_b_false.clone(), t_f.clone()],
@@ -3909,15 +3223,10 @@ mod tests {
             report.unreachable_arms
         );
 
-        // (c) Adding `(F, T)` plugs the missing hole — exhaustive.
         let report = compute_match_usefulness(&cx, &[a_true_any, any_b_false, f_t], pty);
         assert!(report.missing.is_empty());
     }
 
-    // ── 32. 15-class alphabet union ─────────────────────────────────────
-
-    /// Union of 15 classes, each distinct. Cover all 15 → exhaustive.
-    /// Drop one → exact missing.
     #[test]
     fn testing_32_alphabet_union() {
         let mut cx = TestingCtx::new();
@@ -3937,7 +3246,6 @@ mod tests {
         let report = compute_match_usefulness(&cx, &arms_all, scrut.clone());
         assert!(report.missing.is_empty());
 
-        // Drop "G" → exactly G missing.
         let arms: Vec<_> = qtns
             .iter()
             .filter(|q| q.name().as_str() != "G")
@@ -3949,10 +3257,6 @@ mod tests {
         assert!(s.contains("G"), "expected G in missing witness, got {}", s);
     }
 
-    // ── 33. Alternating structural (class > array > class > array > class) ─
-
-    /// `class O { rows: Array<class M { items: Array<class I { v: bool }> }> }`.
-    /// Drop a deep case → witness threads through every level.
     #[test]
     fn testing_33_alternating_structural() {
         let mut cx = TestingCtx::new();
@@ -3968,7 +3272,6 @@ mod tests {
         cx.register(o.clone(), vec![m_arr.clone()]);
         let o_ty = class_ty(&o);
 
-        // Single arm at the deepest specific case: O { rows: [M { items: [I{v:true}] }] }
         let inner = DPat::class(
             i.clone(),
             vec![DPat::type_test(bool_lit(true), bool_ty())],
@@ -3986,10 +3289,6 @@ mod tests {
         );
     }
 
-    // ── 34. Wide variable slice (prefix=5, suffix=3) ────────────────────
-
-    /// Variable slice with arity 8. Lengths 0..8 missing on this arm; with
-    /// `[..]` catch-all, exhaustive.
     #[test]
     fn testing_34_wide_variable_slice() {
         let cx = TestingCtx::new();
@@ -4022,11 +3321,6 @@ mod tests {
         );
     }
 
-    // ── 35. Pathological subset arms, no top wildcard ───────────────────
-
-    /// `class T3 { a, b, c: bool }`. 8 combos. Cover via 4 partial-wildcard
-    /// arms (each covering 2 combos): exhaustive without any top-level
-    /// wildcard.
     #[test]
     fn testing_35_partial_wildcard_cartesian() {
         let mut cx = TestingCtx::new();
@@ -4063,10 +3357,6 @@ mod tests {
         );
     }
 
-    // ── 36. Many-arm scale stress ───────────────────────────────────────
-
-    /// 64 arms over a 6-bool class (64 combos = exhaustive). Verify no
-    /// blow-up.
     #[test]
     fn testing_36_64_arm_scale() {
         let mut cx = TestingCtx::new();
@@ -4089,10 +3379,6 @@ mod tests {
         assert!(report.unreachable_arms.is_empty());
     }
 
-    // ── 37. Witness dedup: only one missing case rendered once ──────────
-
-    /// `class P { a, b: bool }` with 3 of 4 combos. Verify exactly one
-    /// missing witness (no duplicates from algorithmic paths).
     #[test]
     fn testing_37_witness_uniqueness() {
         let mut cx = TestingCtx::new();
@@ -4123,12 +3409,6 @@ mod tests {
         );
     }
 
-    // ── 38. Mixed deep + wide ───────────────────────────────────────────
-
-    /// `class A { x, y, z: B }; class B { p, q: bool }`. 2*2*2*2*2*2 = 64
-    /// combos in three nested 2-bool classes. Cover all 8 outer × inner
-    /// combinations through structural patterns with partial wildcards:
-    /// exhaustive via 8 arms.
     #[test]
     fn testing_38_mixed_deep_wide() {
         let mut cx = TestingCtx::new();
@@ -4149,7 +3429,6 @@ mod tests {
                 b_ty.clone(),
             )
         };
-        // Cover all 64 = 4^3 combos.
         let mut arms = Vec::new();
         for px in 0..4 {
             for py in 0..4 {
@@ -4173,13 +3452,6 @@ mod tests {
         assert!(report.unreachable_arms.is_empty());
     }
 
-    // ── 39. Suffix-slice doesn't cover a wrong fixed tail ───────────────
-
-    /// `[..rest, true]` only matches arrays ending in `true`. The fixed
-    /// pair `[true, false]` ends in `false`, so the suffix arm does NOT
-    /// cover it. The fixed arm must remain reachable. Exposes whether
-    /// `specialize` correctly aligns suffix fields to the rightmost
-    /// positions of a matching `Fixed(N)`.
     #[test]
     fn testing_39_suffix_slice_does_not_cover_wrong_fixed_tail() {
         let cx = TestingCtx::new();
@@ -4209,12 +3481,6 @@ mod tests {
         );
     }
 
-    // ── 40. Or-pattern alts share their source arm id ───────────────────
-
-    /// `match x: 1 | 2 { 1 | 2 => a; 2 => b }`: source arm 0's or-pattern
-    /// covers both values; arm 1 is then dead. Reported unreachable arm
-    /// must be `ArmId(1)` (the *source* arm). Or-pattern is encoded as
-    /// `DPat::or`; expansion happens inside the algorithm.
     #[test]
     fn testing_40_or_pattern_source_arm_ids() {
         let cx = TestingCtx::new();
@@ -4238,13 +3504,6 @@ mod tests {
         );
     }
 
-    // ── 41. Depth limit must not silently mark a missing leaf exhaustive ─
-
-    /// Build a chain of 258 nested classes, each with one field of the
-    /// next class type, the innermost being `bool`. A single arm matches
-    /// the deepest `true` leaf — `false` at the leaf is missing. The
-    /// algorithm must report at least one missing case; the (now-removed)
-    /// depth guard previously masked this by silently returning early.
     #[test]
     fn testing_41_deep_chain_missing_leaf() {
         let mut cx = TestingCtx::new();
@@ -4272,13 +3531,6 @@ mod tests {
         );
     }
 
-    // ── 42. Array<Never> with `[]` arm only is exhaustive ───────────────
-
-    /// `Array<Never>` is uninhabited at length ≥ 1 (Never has no values to
-    /// fill positions). The only reachable value is `[]`. Matching `[]`
-    /// alone must therefore be exhaustive — no length-≥1 witness should be
-    /// reported. Exposes whether `apply_missing` skips ctors with
-    /// uninhabited field types.
     #[test]
     fn testing_42_list_of_never_empty_arm_is_exhaustive() {
         let cx = TestingCtx::new();
@@ -4298,12 +3550,6 @@ mod tests {
         );
     }
 
-    // ── 43. Duplicate ctors deduped in missing witnesses ────────────────
-
-    /// `Optional<Optional<bool>>`: enumerate pushes `null` once per Optional
-    /// layer, so `all` ends up with two `Type(null)` entries — semantically
-    /// the same case. The missing list and the resulting witnesses must be
-    /// deduplicated; otherwise `null` would be reported twice.
     #[test]
     fn testing_43_duplicate_ctors_deduped_in_missing() {
         let cx = TestingCtx::new();
@@ -4331,12 +3577,6 @@ mod tests {
         );
     }
 
-    // ── 46. Transitively-uninhabited class is exhaustive with zero arms ─
-
-    /// `class Inner { f: Never }` cannot be constructed (no `Never` value
-    /// to fill the field). `class Outer { f: Inner }` cannot be constructed
-    /// either. A match on `Outer` with zero arms is vacuously exhaustive.
-    /// Requires `PatCtx::is_inhabited` to walk class fields recursively.
     #[test]
     fn testing_46_nested_uninhabited_class_empty_match_exhaustive() {
         let mut cx = TestingCtx::new();
@@ -4357,9 +3597,6 @@ mod tests {
         );
     }
 
-    /// Wildcard arm over an uninhabited scrutinee is unreachable. No value
-    /// of `Empty` exists (its only field is `Never`), so the wildcard never
-    /// fires. Match is vacuously exhaustive AND the wildcard arm is dead.
     #[test]
     fn testing_46c_wildcard_over_uninhabited_class_unreachable() {
         let mut cx = TestingCtx::new();
@@ -4379,10 +3616,6 @@ mod tests {
         );
     }
 
-    // ── UnionMember ctor: discriminate union branches ───────────────────
-
-    /// Helper: a `testingCtx`-style ctx that enumerates Union members as
-    /// `UnionMember` ctors. Mirrors what the real builder does.
     struct UnionCtx {
         classes: std::collections::HashMap<DeclName, Vec<Ty>>,
     }
@@ -4404,7 +3637,6 @@ mod tests {
                 }
                 Ty::Int | Ty::Float | Ty::String => vec![Ctor::NonExhaustive],
                 Ty::Null => vec![Ctor::Type(ty.clone())],
-                // Key change: each union member becomes a UnionMember ctor.
                 Ty::Union(members) => members
                     .iter()
                     .map(|m| Ctor::UnionMember(m.clone()))
@@ -4430,11 +3662,6 @@ mod tests {
         }
     }
 
-    /// `match val: Class | int[] { Class{} | [..] => ... }` — the slice
-    /// arm covers the entire list branch (Variable{0,0} covers everything).
-    /// With the `UnionMember` ctor, specialising on `UnionMember(int[])`
-    /// recurses into a column of type `int[]`, where slice-splitting fires
-    /// and recognises `[..]` as exhaustive.
     #[test]
     fn testing_47_union_member_slice_wildcard_exhaustive() {
         let mut cx = UnionCtx::new();
@@ -4474,11 +3701,6 @@ mod tests {
         );
     }
 
-    /// `match val: Class | int[] { Class{} | [length-1-only] => ... }` —
-    /// the slice arm covers length-1 only. Lengths 0 and 2+ remain
-    /// missing on the list branch. Algorithm should report
-    /// non-exhaustive (matching rustc behaviour for partial slice
-    /// coverage inside an enum variant).
     #[test]
     fn testing_48_union_member_partial_slice_non_exhaustive() {
         let mut cx = UnionCtx::new();
@@ -4510,11 +3732,6 @@ mod tests {
         );
     }
 
-    /// `match val: Class | int[] { Class{} | [] | [_, ..] => ... }` —
-    /// the combined slice arms `[]` + `[_, ..]` cover all lengths on the
-    /// list branch via slice-splitting at the `UnionMember(int[])`
-    /// recursion depth. This is the test case rustc handles natively
-    /// thanks to specialise-then-recurse; we now do the same.
     #[test]
     fn testing_49_union_member_combined_slices_exhaustive() {
         let mut cx = UnionCtx::new();
@@ -4559,9 +3776,6 @@ mod tests {
         );
     }
 
-    /// Missing one branch entirely: `match val: Class | int[] { Class{} => ... }`.
-    /// The list branch is not covered. Algorithm reports a missing
-    /// `UnionMember(int[])` witness.
     #[test]
     fn testing_50_union_member_missing_branch() {
         let mut cx = UnionCtx::new();
@@ -4581,7 +3795,6 @@ mod tests {
         assert!(!report.missing.is_empty());
     }
 
-    /// Wildcard arm covers any union member: exhaustive.
     #[test]
     fn testing_51_union_member_wildcard_covers_all() {
         let mut cx = UnionCtx::new();
@@ -4595,10 +3808,6 @@ mod tests {
         assert!(report.missing.is_empty());
     }
 
-    /// Recursive class with no escape (`class A { x: A }`) is uninhabited,
-    /// but the cycle-protection in `is_inhabited` defaults to *inhabited*
-    /// — uninhabitedness is anti-monotone. Verify the algorithm doesn't
-    /// loop and treats `A` as inhabited (conservative; same as rustc).
     #[test]
     fn testing_46b_self_recursive_class_treated_as_inhabited() {
         let mut cx = TestingCtx::new();
@@ -4606,9 +3815,6 @@ mod tests {
         let a_ty = class_ty(&a);
         cx.register(a.clone(), vec![a_ty.clone()]);
 
-        // No arms — without the cycle guard would either loop or, with
-        // a strict "uninhabited via cycle" rule, report exhaustive.
-        // Conservative treatment: A is "inhabited," so missing is reported.
         let report = compute_match_usefulness(&cx, &[], a_ty);
         assert!(
             !report.missing.is_empty(),
@@ -4616,17 +3822,6 @@ mod tests {
         );
     }
 
-    // ── 45. Type-alias expanded by ctx is fully checkable ───────────────
-
-    /// A `Ty::TypeAlias("Foo")` where `Foo = bool`. The algorithm itself
-    /// doesn't expand aliases — that's the `PatCtx` impl's job, mirroring
-    /// the real builder's `expand_alias_chains`. Once expanded:
-    ///   - matching with both `true` and `false` is exhaustive.
-    ///   - matching with only `true` is non-exhaustive.
-    ///
-    /// Witness type stays the alias (the original column type), so
-    /// diagnostics can render the alias name; only the *ctor enumeration*
-    /// follows the alias.
     #[test]
     fn testing_45_type_alias_expansion() {
         let mut cx = TestingCtx::new();
@@ -4635,7 +3830,6 @@ mod tests {
 
         let alias_ty = Ty::TypeAlias(foo.clone());
 
-        // Both branches → exhaustive.
         let arms = vec![
             DPat::type_test(bool_lit(true), alias_ty.clone()),
             DPat::type_test(bool_lit(false), alias_ty.clone()),
@@ -4651,7 +3845,6 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // Only `true` → `false` missing.
         let arms = vec![DPat::type_test(bool_lit(true), alias_ty.clone())];
         let report = compute_match_usefulness(&cx, &arms, alias_ty);
         assert_eq!(report.missing.len(), 1);
@@ -4664,8 +3857,6 @@ mod tests {
         );
     }
 
-    /// Aliasing a finite literal-union: `type Tri = 1 | 2 | 3`. Coverage of
-    /// all three through the alias should be exhaustive.
     #[test]
     fn testing_45b_alias_to_literal_union() {
         let mut cx = TestingCtx::new();
@@ -4693,8 +3884,6 @@ mod tests {
         );
     }
 
-    /// Aliasing a recursive type: `type Tree = Optional<Class<Tree>>`.
-    /// Mainly verifying alias cycles don't infinite-loop.
     #[test]
     fn testing_45c_alias_with_recursion_terminates() {
         let mut cx = TestingCtx::new();
@@ -4726,11 +3915,6 @@ mod tests {
         );
     }
 
-    // ── 44. Variable-slice witness with trailing `..` has comma ─────────
-
-    /// `Variable{prefix: 2, suffix: 0}` with two wildcard fields renders as
-    /// `[_, _, ..]`. The trailing `..` must have a `, ` separator from the
-    /// last prefix field. Exposes a Display formatting bug.
     #[test]
     fn testing_44_prefix_only_var_witness_comma_before_rest() {
         let arr = list_of(bool_ty());
@@ -4752,11 +3936,6 @@ mod tests {
         );
     }
 
-    // ── 26. Or-pattern shared arm-id useful tracking ────────────────────
-
-    /// Simulate `[1 | 2, _]`: pre-expand to `[1, _]` and `[2, _]` rows. Both
-    /// rows useful; not unreachable. Subsequent `[3, _]` also useful.
-    /// Verify per-row useful tracking aligns to ArmId.
     #[test]
     fn testing_26_or_pattern_simulated_rows() {
         let cx = TestingCtx::new();
@@ -4771,11 +3950,9 @@ mod tests {
                 arr.clone(),
             )
         };
-        // Two rows simulating `[1 | 2, _]`.
         let arms = vec![arm(1), arm(2), arm(3), DPat::wildcard(arr.clone())];
         let report = compute_match_usefulness(&cx, &arms, arr);
         assert!(report.missing.is_empty());
-        // None unreachable.
         assert!(
             report.unreachable_arms.is_empty(),
             "all rows should be reachable, got {:?}",
@@ -4783,8 +3960,6 @@ mod tests {
         );
     }
 
-    /// `class Pair { a: bool, b: bool }` with `{ a: true, b: _ }` and
-    /// `{ a: false, b: true }` should report missing `{ a: false, b: false }`.
     #[test]
     fn class_pair_missing_one_combo() {
         let qtn = crate::test_heads::new(Name::new("user"), vec![], Name::new("Pair"));
@@ -4848,8 +4023,6 @@ mod tests {
         );
     }
 
-    // ── Rigid (typevar/projection) rows: possible but never covering ─────────
-
     fn type_var_ty(name: &str) -> Ty {
         Ty::type_var(name)
     }
@@ -4868,10 +4041,6 @@ mod tests {
 
     #[test]
     fn ty_ctor_identity_is_stable_for_projections_and_typevars() {
-        // Two independent constructions of the same projection agree; a
-        // different member (or a different var) is a distinct identity. This
-        // stability is what lets a rigid `Type` row round-trip through the
-        // matrix's hash-based ctor sets.
         let a = projection_ty(type_var_ty("Self"), "Iterator", "Item");
         let b = projection_ty(type_var_ty("Self"), "Iterator", "Item");
         let other = projection_ty(type_var_ty("Self"), "Iterator", "Error");
@@ -4889,10 +4058,6 @@ mod tests {
 
     #[test]
     fn rigid_single_row_in_finite_column_is_possible_not_covering() {
-        // `match (x: bool) { let t: T if …, _ }`-shaped matrix: the rigid row
-        // is outside the column's alphabet, so it covers nothing (the wildcard
-        // is required) — but it must still get its own split branch so it is
-        // specialized and not falsely flagged unreachable.
         let cx = TestingCtx::new();
         let rigid = DPat::type_test(type_var_ty("T"), bool_ty());
         let report =
@@ -4904,7 +4069,6 @@ mod tests {
             report.unreachable_arms
         );
 
-        // Without the wildcard the rigid row proves no coverage at all.
         let report = compute_match_usefulness(&cx, &[rigid], bool_ty());
         assert!(
             !report.missing.is_empty(),
@@ -4915,8 +4079,6 @@ mod tests {
 
     #[test]
     fn rigid_single_row_among_full_concrete_cover_is_not_unreachable() {
-        // `let t: T` alongside a complete concrete cover: the concrete arms
-        // decide exhaustiveness; the rigid row stays a live possible row.
         let cx = TestingCtx::new();
         let arms = vec![
             DPat::type_test(type_var_ty("T"), bool_ty()),
@@ -4934,9 +4096,6 @@ mod tests {
 
     #[test]
     fn rigid_single_row_in_list_column_is_possible_not_covering() {
-        // A `let t: T[]` type-pattern row in a `string[]` column: no length
-        // class is covered (the wildcard is required), but the row gets its
-        // own split branch and stays reachable.
         let cx = TestingCtx::new();
         let col = list_of(Ty::String);
         let rigid = DPat::type_test(list_of(type_var_ty("T")), col.clone());
@@ -4959,9 +4118,6 @@ mod tests {
 
     #[test]
     fn class_ctor_args_are_identity_relevant() {
-        // Generics are invariant: `Box<T>` in a `Box<int>` column is a
-        // possible-but-not-covering row (wildcard required, row reachable),
-        // while `Box<T>` in a `Box<T>` column covers reflexively.
         let mut cx = TestingCtx::new();
         let box_q = qtn("Box");
         cx.register(box_q.clone(), vec![int_ty()]);
@@ -4993,7 +4149,6 @@ mod tests {
         );
         assert!(report.unreachable_arms.is_empty());
 
-        // Reflexive: same rigid args on both sides — a definite cover.
         let reflexive_row = DPat::class_inst(
             box_q.clone(),
             Box::new([type_var_ty("T")]),
@@ -5015,11 +4170,6 @@ mod tests {
 
     #[test]
     fn rigid_class_branch_does_not_manufacture_witnesses() {
-        // `match (b: Box<int>) { Box<T> { v: 1 } =>, Box<int> { v: _ } => }`:
-        // the concrete arm covers every value, so the match is exhaustive. The
-        // rigid row's branch excludes the concrete row (`covers` is per-arg
-        // identity), so a witness escaping it would be a false missing case —
-        // the branch must stay reachability-only.
         let mut cx = TestingCtx::new();
         let box_q = qtn("Box");
         cx.register(box_q.clone(), vec![int_ty()]);
@@ -5057,9 +4207,6 @@ mod tests {
             report.unreachable_arms
         );
 
-        // Sole rigid arm: genuinely non-exhaustive, and the missing case is
-        // reported exactly once — the reachability-only branch does not
-        // duplicate the alphabet branch's witness.
         let report = compute_match_usefulness(&cx, &[rigid_refutable], box_int);
         let missing: Vec<String> = report
             .missing
@@ -5072,12 +4219,6 @@ mod tests {
 
     #[test]
     fn rigid_single_head_in_list_column_does_not_manufacture_witnesses() {
-        // `match (h: Holder) { Holder { xs: let t: T[], n: 1 } =>,
-        // Holder { xs: [..], n: _ } => }` with `xs: string[]`: the slice arm
-        // covers every length class, so the match is exhaustive. The rigid
-        // `Type` head's branch excludes the slice row (a slice ctor never
-        // covers a `Type`), and the refutable sibling column `n: 1` makes
-        // that branch non-exhaustive internally — its witness must be dropped.
         let mut cx = TestingCtx::new();
         let holder_q = qtn("Holder");
         let strings = list_of(Ty::String);

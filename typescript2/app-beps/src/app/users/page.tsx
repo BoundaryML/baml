@@ -38,7 +38,6 @@ interface UserRecord {
   createdAt: number;
 }
 
-// Get the equivalent new role for a legacy role (for sorting purposes)
 function getNormalizedRole(role: string): "bdfl" | "team" | "unset" {
   if (role === "bdfl" || role === "admin") return "bdfl";
   if (role === "team" || role === "shepherd") return "team";
@@ -50,7 +49,6 @@ function RoleBadge({ role }: { role: UserRole }) {
     bdfl: { label: "BDFL", variant: "bdfl" as const, icon: Crown },
     team: { label: "Team", variant: "team" as const, icon: Shield },
     unset: { label: "Unset", variant: "unset" as const, icon: UserMinus },
-    // Legacy roles - show original name with "(legacy)" suffix
     admin: { label: "Admin (legacy)", variant: "admin" as const, icon: Crown },
     shepherd: { label: "Shepherd (legacy)", variant: "shepherd" as const, icon: Shield },
     member: { label: "Member (legacy)", variant: "member" as const, icon: UserMinus },
@@ -79,9 +77,7 @@ function UserRow({
   onRoleChange: (userId: Id<"users">, newRole: UserRole) => void;
 }) {
   const isCurrentUser = user._id === currentUserId;
-  // Check if current user has admin-level permissions (bdfl or legacy admin)
   const canEditBdfl = currentUserRole === "bdfl" || currentUserRole === "admin";
-  // Can edit this user if we have admin permissions, or if the target user is not an admin
   const targetIsAdmin = user.role === "bdfl" || user.role === "admin";
   const canEditThisUser = canEditBdfl || !targetIsAdmin;
 
@@ -212,7 +208,6 @@ export default function UsersPage() {
       })
     : [];
 
-  // Group users by normalized role (legacy roles grouped with their modern equivalents)
   const usersByRole = {
     bdfl: sortedUsers.filter((u) => getNormalizedRole(u.role) === "bdfl"),
     team: sortedUsers.filter((u) => getNormalizedRole(u.role) === "team"),

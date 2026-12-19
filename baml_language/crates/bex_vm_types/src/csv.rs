@@ -1,13 +1,7 @@
-//! The state of a `baml.csv.Reader` and `baml.csv.Writer`: the options a
-//! reader or writer was made with, its position, and the errors it has kept.
-//! Plain data with no heap values, held by the `rust class` state class of
-//! each; the tokenizer and encoder that drive it are the VM's.
-
 use std::sync::Arc;
 
 use crate::{CsvHeader, RetainedFootprint};
 
-/// The kind of a `baml.csv.Error`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Options,
@@ -21,7 +15,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The name of the `baml.csv.ErrorKind` variant this kind is.
     pub fn variant_name(self) -> &'static str {
         match self {
             Kind::Options => "Options",
@@ -36,8 +29,6 @@ impl Kind {
     }
 }
 
-/// Plain-Rust mirror of `baml.csv.Error`, safe to retain in a reader's state
-/// (no heap `Value`s). The VM builds the BAML error from it.
 #[derive(Clone, Debug)]
 pub struct ErrInfo {
     pub kind: Kind,
@@ -79,7 +70,6 @@ pub enum Ragged {
     Truncate,
 }
 
-/// The options a reader parses with, from its `baml.csv.ReaderOptions`.
 #[derive(Clone)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -138,7 +128,6 @@ pub enum QuoteStyle {
     Never,
 }
 
-/// The options a writer encodes with, from its `baml.csv.WriterOptions`.
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each flag is an independent `WriterOptions` field"
@@ -173,7 +162,6 @@ impl Default for WriterOpts {
     }
 }
 
-/// A reader's input, position and kept errors.
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent progress flags of the parse"
@@ -189,7 +177,6 @@ pub struct ReaderState {
     pub header_done: bool,
     pub header_error: Option<ErrInfo>,
     pub expected_width: Option<usize>,
-    /// Position of the next unread byte/record.
     pub byte: i64,
     pub line: i64,
     pub record: i64,
@@ -232,8 +219,6 @@ impl ReaderState {
         }
     }
 
-    /// Consume `n` bytes (with `nl` line terminators among them) and drop the
-    /// consumed prefix once it grows large.
     pub fn consume(&mut self, n: usize, nl: i64) {
         self.pos += n;
         self.byte += i64::try_from(n)
@@ -278,7 +263,6 @@ pub struct WriterState {
     pub header_written: bool,
     pub records_written: i64,
     pub bytes_written: i64,
-    /// `Some` for buffer writers; file writers stream through `_emit`.
     pub buffer: Option<String>,
     pub bom_pending: bool,
     pub closed: bool,

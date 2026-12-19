@@ -1,16 +1,3 @@
-//! PyO3 types for BAML media (`baml.media.{Image,Video,Audio,Pdf}`).
-//!
-//! Per 15b: each Python media class is a re-export of a Rust PyO3 type
-//! that wraps a `BamlPyHandle` whose backing `HANDLE_TABLE` row is a
-//! `CffiHandleTableEntry::Adt(bridge_ctypes::TableAdt::Media(arc))`. Static and
-//! instance methods dispatch natively here instead of round-tripping
-//! through the BAML engine.
-//!
-//! Hand-written for the four kinds; an IR-driven generator that produces
-//! these from `baml_builtins2` is tracked separately. The duplication
-//! across four `#[pymethods]` blocks is intentional and gives the
-//! generator a concrete target to lower into.
-
 use bex_project::ConcreteMediaKind;
 use bridge_cffi::handle_cffi::{self, HandleError, HandleParts};
 use bridge_ctypes::baml_bridge::cffi::BamlHandleType;
@@ -33,7 +20,6 @@ fn create_media(
     mime_type: Option<String>,
     context: &str,
 ) -> PyResult<(u64, u64)> {
-    // Keep each language's existing argument error and field name.
     for (field, input) in [
         (context, value.as_str()),
         ("mime_type", mime_type.as_deref().unwrap_or_default()),
@@ -56,12 +42,6 @@ fn media_string<T>(
     accessor(key, handle_type as i32).map_err(|error| status_to_pyerr(context, error.into()))
 }
 
-// `core_schema.is_instance_schema(cls)` produced via PyO3.
-//
-// Pydantic v2 looks for `__get_pydantic_core_schema__` on user-supplied
-// types. Returning `is_instance_schema(cls)` tells Pydantic to validate
-// the field by `isinstance(value, cls)` — exactly what we want for a
-// PyO3 class that's already its own runtime check.
 fn pydantic_is_instance_schema<'py>(
     py: Python<'py>,
     cls: Bound<'py, PyAny>,
@@ -70,21 +50,8 @@ fn pydantic_is_instance_schema<'py>(
     core_schema.call_method1("is_instance_schema", (cls,))
 }
 
-// ---------------------------------------------------------------------------
-// Per-kind PyO3 types. Four hand-written blocks; the duplication is
-// intentional — see module doc.
-// ---------------------------------------------------------------------------
-
 macro_rules! define_media_pyclass {
     ($name:ident, $baml_class:literal, $media_kind:expr, $expected_ht:expr) => {
-        // `module` sets the class's reported `__module__`. PyO3 defaults
-        // it to `"builtins"`, but these types are imported from
-        // `baml_bridge.baml_py` (where the extension `.so` lives), and the
-        // typemap reverse-map seed in `baml_bridge/typemap.py` keys media
-        // identity on `("baml_bridge.baml_py", "Baml{Image,…}")`. Declaring
-        // the honest module makes `type(value).__module__` match that
-        // seed, so `py_type_to_baml_type` resolves media values on the
-        // encode path instead of returning `""` (35b "Bug B").
         #[gen_stub_pyclass]
         #[pyclass(module = "baml_bridge.baml_py")]
         pub struct $name {
@@ -109,10 +76,6 @@ macro_rules! define_media_pyclass {
                 })
             }
 
-            /// Read the file now, through the BAML function `from_file` of
-            /// this media class: the value holds its content and its base
-            /// name, never its path. Raises `BamlError` (`baml.errors.Io`)
-            /// when the file cannot be read.
             #[staticmethod]
             #[pyo3(signature = (file, mime_type=None))]
             fn from_file(
@@ -120,8 +83,6 @@ macro_rules! define_media_pyclass {
                 file: String,
                 mime_type: Option<String>,
             ) -> PyResult<Py<Self>> {
-                // The call goes through the Python layer, which owns the
-                // argument encoding and the decoding of BAML errors.
                 let media = py
                     .import("baml_bridge")?
                     .getattr("_media_from_file")?
@@ -129,9 +90,6 @@ macro_rules! define_media_pyclass {
                 Ok(media.cast_into::<Self>()?.unbind())
             }
 
-            /// Base64 content that was read from `file`: named by its base
-            /// name, with the MIME type it implies unless one is given.
-            /// Reads nothing.
             #[staticmethod]
             #[pyo3(signature = (file, base64, mime_type=None))]
             fn from_file_content(
@@ -180,7 +138,6 @@ macro_rules! define_media_pyclass {
                 self.access_optional_string(py, handle_cffi::media_url, "url")
             }
 
-            /// The base name of the file the content was read from, if any.
             fn name(&self, py: Python<'_>) -> PyResult<Option<String>> {
                 self.access_optional_string(py, handle_cffi::media_name, "name")
             }
@@ -189,9 +146,6 @@ macro_rules! define_media_pyclass {
                 self.access_optional_string(py, handle_cffi::media_mime_type, "mime_type")
             }
 
-            /// Internal: build a `$name` from a `BamlPyHandle`. Used by
-            /// `_decode_handle`. Validates the handle's `handle_type`
-            /// tag matches the expected media kind.
             #[classmethod]
             fn _from_pyhandle(
                 _cls: &Bound<'_, pyo3::types::PyType>,
@@ -212,15 +166,12 @@ macro_rules! define_media_pyclass {
                 })
             }
 
-            /// Internal: expose the inner `BamlPyHandle` for inbound encode.
             fn _to_pyhandle(&self, py: Python<'_>) -> PyResult<Py<BamlPyHandle>> {
                 let pyh = self.handle.borrow(py);
                 let new_key = handle_clone(pyh.handle_key, "_to_pyhandle")?;
                 Py::new(py, BamlPyHandle::new(new_key, pyh.handle_type))
             }
 
-            // Pydantic v2 hook so user models can declare fields like
-            // `my_pdf: Pdf` without `arbitrary_types_allowed=True`.
             #[classmethod]
             fn __get_pydantic_core_schema__<'py>(
                 cls: &Bound<'py, pyo3::types::PyType>,
@@ -232,9 +183,6 @@ macro_rules! define_media_pyclass {
         }
 
         impl $name {
-            /// The media's canonical payload as the inbound wire carries it:
-            /// kind, mime type, and exactly one of url / base64 / named
-            /// content (base64 read from a file, with that file's base name).
             pub(crate) fn wire_payload(
                 &self,
                 py: Python<'_>,

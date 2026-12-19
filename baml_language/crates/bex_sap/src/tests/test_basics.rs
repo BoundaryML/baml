@@ -1,8 +1,6 @@
 use super::*;
 use crate::{baml_db, baml_ty};
 
-// --- Null tests ---
-
 test_deserializer!(test_null, "null", baml_ty!(null), baml_db! {}, null);
 
 test_deserializer!(
@@ -18,7 +16,6 @@ test_deserializer!(
     "Null",
     baml_ty!((string | null)),
     baml_db! {},
-    // This is a string, not null
     "Null"
 );
 
@@ -27,23 +24,17 @@ test_deserializer!(
     "None",
     baml_ty!((string | null)),
     baml_db! {},
-    // This is a string, not null
     "None"
 );
 
-// --- Number tests ---
-
 test_deserializer!(test_number, "12111", baml_ty!(int), baml_db! {}, 12111);
 test_deserializer!(test_number_2, "12,111", baml_ty!(int), baml_db! {}, 12111);
-
-// --- Bigint tests ---
 
 test_deserializer!(
     test_bigint_small_number,
     "42",
     baml_ty!(bigint),
     baml_db! {},
-    // BamlBigint serializes as a decimal string to preserve arbitrary precision.
     "42"
 );
 
@@ -63,14 +54,6 @@ test_deserializer!(
     "99999999999999999999"
 );
 
-// Document and pin SAP's string-to-bigint accepted format. The coercer:
-//   - trims surrounding whitespace and trailing commas,
-//   - accepts an optional leading `+`/`-` followed by ASCII digits,
-//   - falls back to float parsing (with rounding) if decimal parse fails.
-// Hex/octal prefixes and empty strings are rejected. Underscore separators
-// are surprisingly accepted because the float fallback's
-// `float_from_comma_separated` strips them — keeping this looser behaviour
-// to match the rest of the numeric coercers.
 test_deserializer!(
     test_bigint_string_with_plus_sign,
     r#""+42""#,
@@ -110,9 +93,6 @@ test_failing_deserializer!(
     baml_db! {}
 );
 
-// `"1_000"` happens to be accepted via the float-fallback's separator
-// stripping. Documenting the actual behaviour so a future tightening doesn't
-// regress silently.
 test_deserializer!(
     test_bigint_string_with_underscores_accepted,
     r#""1_000""#,
@@ -141,7 +121,6 @@ test_deserializer!(
     "42",
     baml_ty!((int | bigint)),
     baml_db! {},
-    // First match (int) wins for an in-range value with equal score.
     42
 );
 
@@ -150,7 +129,6 @@ test_deserializer!(
     "99999999999999999999",
     baml_ty!((int | bigint)),
     baml_db! {},
-    // int rejects (out of range) — bigint matches with full precision.
     "99999999999999999999"
 );
 
@@ -159,11 +137,8 @@ test_deserializer!(
     "42",
     baml_ty!((bigint | int)),
     baml_db! {},
-    // First match (bigint) wins.
     "42"
 );
-
-// --- String tests ---
 
 test_deserializer!(
     test_complete_json_string,
@@ -172,8 +147,6 @@ test_deserializer!(
     baml_db! {},
     "hello"
 );
-
-// --- Bool tests ---
 
 test_deserializer!(test_bool, "true", baml_ty!(bool), baml_db! {}, true);
 test_deserializer!(test_bool_2, "True", baml_ty!(bool), baml_db! {}, true);
@@ -226,8 +199,6 @@ test_failing_deserializer!(
     baml_db! {}
 );
 
-// --- Float tests ---
-
 test_deserializer!(
     test_float,
     "12111.123",
@@ -253,8 +224,6 @@ test_deserializer!(
 );
 
 test_deserializer!(test_float_1, "1/5", baml_ty!(float), baml_db! {}, 0.2);
-
-// --- Array tests ---
 
 test_deserializer!(
     test_array,
@@ -287,8 +256,6 @@ test_deserializer!(
     baml_db! {},
     1.0
 );
-
-// --- Object / class tests ---
 
 test_deserializer!(
     test_object,
@@ -338,8 +305,6 @@ test_deserializer!(
     {"key": [1, 2, 3]}
 );
 
-// --- Multiple top level objects ---
-
 test_deserializer!(
     test_multiple_top_level_1,
     r#"{"key": "value1"} {"key": "value2"}"#,
@@ -388,8 +353,6 @@ test_deserializer!(
     [{"key": "value1"}, {"key": "value2"}]
 );
 
-// --- Trailing comma ---
-
 test_deserializer!(
     test_trailing_comma_array_2,
     r#"[1, 2, 3,]"#,
@@ -417,8 +380,6 @@ test_deserializer!(
     },
     {"key": "value"}
 );
-
-// --- Invalid JSONish ---
 
 test_deserializer!(
     test_invalid_array,
@@ -468,8 +429,6 @@ test_deserializer!(
     "prefix \"hello"
 );
 
-// --- Large object with nested class ---
-
 test_deserializer!(
     test_large_object,
     r#"{"key": "value", "array": [1, 2, 3], "object": {"key": "value"}}"#,
@@ -486,8 +445,6 @@ test_deserializer!(
     },
     {"key": "value", "array": [1, 2, 3], "object": {"key": "value"}}
 );
-
-// --- Markdown JSON examples ---
 
 test_deserializer!(
     test_json_md_example_1,
@@ -552,7 +509,6 @@ test_deserializer!(
 
 test_deserializer!(
     test_json_md_example_3,
-    // This test uses int list as target, not the class
     r#"
   some text
   ```json
@@ -767,8 +723,6 @@ Then would add a summary of sorts.
     }
 );
 
-// --- Whitespace in keys ---
-
 test_deserializer!(
     test_whitespace_in_keys_preserved,
     r#"{" answer ": {" content ": 78.54}}"#,
@@ -791,8 +745,6 @@ test_deserializer!(
     },
     {"answer": {"content": 78.54}}
 );
-
-// --- Malformed JSON sequence (partial test) ---
 
 #[test]
 fn test_mal_formed_json_sequence() {
@@ -910,7 +862,6 @@ fn test_mal_formed_json_sequence() {
 }
 }"#;
 
-    // Use is_done=false for partial streaming parse
     let target_ty = crate::baml_ty!(Test);
     let target_ty = db.resolve(&target_ty).unwrap();
     let parsed =
@@ -966,8 +917,6 @@ fn test_mal_formed_json_sequence() {
     });
     assert_eq!(json_value, expected);
 }
-
-// --- Localization tests ---
 
 test_deserializer!(
     test_localization,
@@ -1075,8 +1024,6 @@ repleta de monstros e perigos!"""
         }
     ]
 );
-
-// --- SIDD test ---
 
 test_deserializer!(
     test_sidd,

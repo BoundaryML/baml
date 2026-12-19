@@ -1,10 +1,3 @@
-// Who signed in with GitHub, for BEP API tokens. Server only.
-//
-// The GitHub callback is the one place the server knows the viewer's real GitHub account; there it
-// sets this signed cookie for everyone who signs in. Only /api/token reads it: BEP API tokens go
-// to BoundaryML organization members (the BCS cookie, src/lib/bcs-auth.ts) and to the
-// collaborators outside the organization listed in BEPS_TOKEN_GUESTS. This cookie never grants
-// access to BCS proposals: it is signed for a different use, and nothing in BCS reads it.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 
@@ -31,7 +24,6 @@ function mac(payload: string, key: string): string {
   return createHmac("sha256", key).update(payload).digest("base64url");
 }
 
-/** The cookie's value for a GitHub account the callback just verified, or null when not configured. */
 export function signUser(user: BepsUser): string | null {
   const key = secret();
   if (!key) return null;
@@ -60,16 +52,11 @@ export function verifyUser(token: string | undefined): BepsUser | null {
   }
 }
 
-/** The GitHub account signed in on this request, from the callback's cookie. */
 export async function currentUser(): Promise<BepsUser | null> {
   const jar = await cookies();
   return verifyUser(jar.get(USER_COOKIE)?.value);
 }
 
-/**
- * Whether `login` is a collaborator outside the BoundaryML organization who may get a BEP API
- * token: BEPS_TOKEN_GUESTS lists their GitHub logins, comma-separated.
- */
 export function isTokenGuest(login: string): boolean {
   const guests = (process.env.BEPS_TOKEN_GUESTS ?? "")
     .split(",")

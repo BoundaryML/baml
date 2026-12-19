@@ -1,4 +1,3 @@
-"""Execute installer bootstrap functions against local wrapper CLI generations."""
 
 from __future__ import annotations
 
@@ -15,20 +14,17 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SELECTOR = "0.11.0"
-# Include both flags in current help to check that --global takes precedence.
 CASES = (
     ("current", "--global --local", "--global", 0, 0),
     ("transitional", "--local", "--local", 0, 0),
     ("legacy", "Usage: toolchain use VERSION", None, 0, 0),
     ("install failure", "--global", "--global", 0, 17),
-    # Wrappers through 0.2.5 fail `use --help`; ignore its output, use plainly.
     ("help failure", "--global", None, 19, 0),
     ("help and install failure", "--global", None, 19, 17),
 )
 
 
 def installer_function(filename: str, name: str) -> str:
-    # Functions end at an unindented closing brace; nested blocks are indented.
     source = (ROOT / "scripts" / filename).read_text()
     pattern = rf"(?ms)^(?:function )?{re.escape(name)}(?:\(\))? \{{.*?^\}}"
     match = re.search(pattern, source)

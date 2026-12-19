@@ -12,7 +12,6 @@ import { DecisionForm, RemoveButton } from "../tracking-forms";
 export const dynamic = "force-dynamic";
 export const metadata = { title: "BCS proposal decisions" };
 
-/** A proposal's decisions, newest first, and the form to record one (from a thread with ?from=). */
 export default async function BcsDecisions({
   params,
   searchParams,

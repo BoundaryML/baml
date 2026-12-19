@@ -96,7 +96,6 @@ describe.runIf(isWebRuntime)("Web fetch sysops", () => {
   });
 });
 
-// Only the workerd package installs the synchronous bundle filesystem adapter.
 describe.runIf(isTestRuntime("workers"))("Workers fs.readFileSync sysop", () => {
   it("web_sysops_supports_sync_and_async_baml_fs_read_through_node_fs_read_file_sync", async () => {
     expect(read_sync(BUNDLE_FILE)).toContain(BUNDLE_MARKER);
@@ -104,7 +103,6 @@ describe.runIf(isTestRuntime("workers"))("Workers fs.readFileSync sysop", () => 
   });
 });
 
-// Browsers do not expose the workerd bundle filesystem adapter.
 describe.runIf(isTestRuntime("web"))("Browser filesystem capability boundary", () => {
   it("web_sysops_rejects_sync_and_async_baml_fs_read_promptly", async () => {
     expect(() => read_sync(BUNDLE_FILE)).toThrow();

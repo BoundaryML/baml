@@ -1,59 +1,12 @@
-//! Typed MIR heap/runtime operations, partitioned by effect and CFG capability.
-//!
-//! Two disjoint MIR wrappers make invalid placements unrepresentable:
-//! - [`InlineHeapOp`] — ONLY valid inside [`super::Rvalue::Heap`]. Statically
-//!   cannot throw directly and cannot suspend. Sub-partitioned into:
-//!   - [`PureHeapOp`] — read-only, zero GC allocation, infallible.
-//!   - [`AllocHeapOp`] — read-only on inputs, allocates on GC heap, never throws on its own.
-//!   - [`InPlaceMutHeapOp`] — mutates existing state in place, zero GC allocation, infallible.
-//!   - [`InPlaceMutAllocHeapOp`] — mutates existing state in place and may GC-allocate, infallible.
-//! - [`CallHeapOp`] — ONLY valid inside [`super::Terminator::HeapCall`]
-//!   (`do_not_use_heap_call` in MIR text), which always carries `target` and
-//!   `unwind` CFG edges. Sub-partitioned into:
-//!   - [`FallibleHeapOp`] — may throw/panic or invoke BAML callbacks; never suspends.
-//!   - [`SuspendHeapOp`] — may suspend/yield the task on the scheduler (and may throw/cancel).
-//!
-//! This module is 100% pure MIR — zero `bex_vm` strings or legacy builtin keys.
-//! The temporary `bex_vm` bridge lives in [`super::legacy_vm_bridge`].
-
 use std::fmt;
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
-// ============================================================================
-// Single-source-of-truth declarative op table
-// ============================================================================
-//
-// BEFORE ADDING A NEW HEAP OP, CHECK `baml_builtins2/STDLIB_RUBRIC.md`:
-//
-//   1. Can it be pure BAML?                         -> Write pure BAML, not a HeapOp.
-//   2. Is it a pure 1-instruction scalar CPU op?    -> Add a MIR `UnaryOp` / `BinOp` instead.
-//   3. Is it OS/IO, libm/bigint math, a codec/parser, or a `reflect.*`/`trace.*`/`sap.*`
-//      subsystem op?                                -> Use `rust function` (BEP-092 / `//rust:allow_object_writes`).
-//   4. Is it a hot, infallible raw-layout op?       -> `InlineHeapOp` (`pure`/`alloc`/`in_place_mut`/`in_place_mut_alloc`).
-//   5. Does it need capabilities BEP-092 cannot express (generic `<T>`, arbitrary `Value`,
-//      GC write barriers, callback re-entry)?       -> `fallible` (`FallibleHeapOp`, capability boundary — NOT a speed win).
-//   6. Is it a core Tokio-free scheduler yield?     -> `suspend` (`SuspendHeapOp` + `//baml:trust_me_bro(suspend)`).
-
-/// The heap-op table, handed to `$callback` (an X-macro): this module builds
-/// the tier enums from it and `baml_cranelift` builds its lowering from it.
-///
-/// Each wrapper (`InlineHeapOp`, `CallHeapOp`) lists its tiers; each row is
-/// `Variant = mir_name<type_params>(params) [escape EFFECT] => [lowering];`.
-/// Variant order within a tier is the Borsh discriminant. The `[lowering]`
-/// column is interpreted only by `baml_cranelift::heap_ops`: a `baml_rt_*`
-/// helper `field(operands)` (whose `runtime_funcs!` row declares what it
-/// returns), or a special case.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! heap_op_table {
     ($callback:ident) => { $callback! {
-        /// Non-throwing, non-suspending heap operation permitted inside [`super::Rvalue::Heap`].
         InlineHeapOp {
-            /// Read-only, zero-allocation, infallible heap operation.
-            ///
-            /// Statically never allocates, never mutates, and never throws (even when
-            /// the program defines `baml.Cleanup` hooks).
             Pure(PureHeapOp) {
                 StringLen = string_len(s) escape READS => [string_len(V(0))];
                 StringByteLen = string_byte_len(s) escape READS => [string_byte_len(V(0))];
@@ -71,9 +24,6 @@ macro_rules! heap_op_table {
                 ChannelCapacity = channel_capacity(ch) => [channel_capacity(V(0))];
                 TaskIdEq = task_id_eq(lhs, rhs) => [task_id_eq(V(0), V(1))];
             }
-            /// Read-only on inputs, allocates on the GC heap, never throws on its own.
-            ///
-            /// May trigger GC (and thus `baml.Cleanup` hooks if the program defines any).
             Alloc(AllocHeapOp) {
                 StringChars = string_chars(s) escape FRESH => [string_chars(M, V(0))];
                 StringSlice = string_slice(s, start, end) escape FRESH => [string_slice(M, V(0), I(1), I(2))];
@@ -96,10 +46,6 @@ macro_rules! heap_op_table {
                 TaskIdToString = task_id_to_string(id) => [task_id_to_string(M, V(0))];
                 DeepCopy = deep_copy(val) => [deep_copy(M, V(0))];
             }
-            /// In-place mutation, zero GC allocation, infallible.
-            ///
-            /// Has observable side effects (cannot be eliminated or reordered), but never
-            /// allocates or throws.
             InPlaceMut(InPlaceMutHeapOp) {
                 ArrayPop = array_pop(arr) escape ELEMENT => [array_pop(M, V(0))];
                 ArrayClear = array_clear(arr) escape READS => [array_clear(M, V(0))];
@@ -115,20 +61,13 @@ macro_rules! heap_op_table {
                 CleanupBegin = cleanup_begin(obj) => [cleanup_begin(V(0))];
                 PreserveErrorContext = preserve_error_context(err, ctx) => [preserve_error_context(M, V(0), V(1))];
             }
-            /// In-place mutation that may also allocate on the GC heap; never throws on its own.
-            ///
-            /// Has observable side effects and may trigger GC (and thus `baml.Cleanup` hooks).
             InPlaceMutAlloc(InPlaceMutAllocHeapOp) {
                 ArrayPush = array_push(arr, item) escape STORES_ARG1 => [array_push(M, V(0), V(1))];
                 SyncEnter = sync_enter(key) => [sync_enter(M, V(0))];
                 SemaphoreAdmit = semaphore_admit(sem) => [semaphore_admit(M, Class(Permit), V(0))];
             }
         }
-        /// Fallible or suspending heap operation required to live in [`super::Terminator::HeapCall`].
         CallHeapOp {
-            /// Fallible heap/runtime operation that may throw, panic, or invoke user BAML callbacks.
-            ///
-            /// Never suspends on the scheduler. Always lives in [`super::Terminator::HeapCall`].
             Fallible(FallibleHeapOp) {
                 ChannelTryRecv = channel_try_recv(ch) => [channel_try_recv];
                 StringFromUtf8 = string_from_utf8(bytes) => [string_from_utf8(M, V(0))];
@@ -160,9 +99,6 @@ macro_rules! heap_op_table {
                 EqualsEquals = equals_equals(lhs, rhs) => [value_eq(M, V(0), V(1))];
                 DispatchBinaryOp = dispatch_binary_op(op_tag, lhs, rhs) => [dispatch_binary_op(M, BinaryOps, I(0), V(1), V(2))];
             }
-            /// Suspending heap/scheduler operation that may yield the current task.
-            ///
-            /// May also throw or observe cancellation. Always lives in [`super::Terminator::HeapCall`].
             Suspend(SuspendHeapOp) {
                 TaskReport = task_report(fut) => [task_report(M)];
                 TaskStack = task_stack(fut) => [task_stack(M)];
@@ -201,17 +137,14 @@ macro_rules! define_heap_ops {
             }
 
             impl $tenum {
-                /// Every variant of this effect tier, in declaration order.
                 pub const ALL: &'static [Self] = &[$( Self::$variant, )*];
 
-                /// Canonical MIR text identifier (e.g. `"string_len"`).
                 pub const fn name(self) -> &'static str {
                     match self {
                         $( Self::$variant => stringify!($mir_name), )*
                     }
                 }
 
-                /// 1-to-1 inverse of [`Self::name`].
                 pub fn from_name(name: &str) -> Option<Self> {
                     Some(match name {
                         $( stringify!($mir_name) => Self::$variant, )*
@@ -219,23 +152,18 @@ macro_rules! define_heap_ops {
                     })
                 }
 
-                /// Declared type-parameter names (empty when non-generic).
                 pub const fn type_params(self) -> &'static [&'static str] {
                     match self {
                         $( Self::$variant => &[ $($( stringify!($tparam), )+)? ], )*
                     }
                 }
 
-                /// Declared value-parameter names (used for arity checks and diagnostics).
                 pub const fn params(self) -> &'static [&'static str] {
                     match self {
                         $( Self::$variant => &[ $( stringify!($param), )* ], )*
                     }
                 }
 
-                /// Points-to / thread-locality escape effect for MIR optimization passes.
-                ///
-                /// Returns `None` for opaque ops (conservatively treated as escaping).
                 pub const fn escape_effect(self) -> Option<HeapEscapeEffect> {
                     match self {
                         $( Self::$variant => define_heap_ops!(@escape $($effect)?), )*
@@ -251,14 +179,12 @@ macro_rules! define_heap_ops {
         }
 
         impl $wrapper {
-            /// Canonical MIR text identifier (e.g. `"string_len"`).
             pub const fn name(self) -> &'static str {
                 match self {
                     $( Self::$tier(op) => op.name(), )*
                 }
             }
 
-            /// 1-to-1 inverse of [`Self::name`].
             pub fn from_name(name: &str) -> Option<Self> {
                 $( if let Some(op) = $tenum::from_name(name) {
                     return Some(Self::$tier(op));
@@ -266,30 +192,24 @@ macro_rules! define_heap_ops {
                 None
             }
 
-            /// Declared type-parameter names.
             pub const fn type_params(self) -> &'static [&'static str] {
                 match self {
                     $( Self::$tier(op) => op.type_params(), )*
                 }
             }
 
-            /// Declared value-parameter names.
             pub const fn params(self) -> &'static [&'static str] {
                 match self {
                     $( Self::$tier(op) => op.params(), )*
                 }
             }
 
-            /// Points-to / thread-locality escape effect for MIR optimization passes.
-            ///
-            /// Returns `None` for opaque ops (conservatively treated as escaping).
             pub const fn escape_effect(self) -> Option<HeapEscapeEffect> {
                 match self {
                     $( Self::$tier(op) => op.escape_effect(), )*
                 }
             }
 
-            /// Iterate over every variant, tier by tier.
             pub fn all() -> impl Iterator<Item = Self> {
                 let mut all = Vec::new();
                 $( all.extend($tenum::ALL.iter().copied().map(Self::$tier)); )*
@@ -304,12 +224,10 @@ macro_rules! define_heap_ops {
 macro_rules! heap_op_arity_and_display {
     ($($ty:ident)*) => {$(
         impl $ty {
-            /// Required number of `<type_args>`.
             pub const fn type_arity(self) -> usize {
                 self.type_params().len()
             }
 
-            /// Required number of value `(args)`.
             pub const fn value_arity(self) -> usize {
                 self.params().len()
             }
@@ -326,56 +244,37 @@ macro_rules! heap_op_arity_and_display {
 heap_op_table!(define_heap_ops);
 
 impl InlineHeapOp {
-    /// True iff this op can allocate on the GC heap (and thus run `baml.Cleanup` hooks).
     pub const fn may_gc(self) -> bool {
         matches!(self, Self::Alloc(_) | Self::InPlaceMutAlloc(_))
     }
 
-    /// True iff this op mutates existing heap or scheduler state in place.
     pub const fn has_side_effects(self) -> bool {
         matches!(self, Self::InPlaceMut(_) | Self::InPlaceMutAlloc(_))
     }
 
-    /// True iff this op can raise despite being inline: `deep_copy` panics when a
-    /// copied map key cannot be rehashed.
     pub const fn may_throw(self) -> bool {
         matches!(self, Self::Alloc(AllocHeapOp::DeepCopy))
     }
 }
 
 impl CallHeapOp {
-    /// True iff this op may suspend/yield the current task on the scheduler.
     pub const fn may_suspend(self) -> bool {
         matches!(self, Self::Suspend(_))
     }
 }
 
-// ============================================================================
-// Shared Steensgaard escape-analysis effect descriptors
-// ============================================================================
-
-/// What a heap op's return value aliases in Steensgaard thread-locality analysis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeapEscapeReturn {
-    /// Returns a primitive/void value carrying no heap alias.
     Nothing,
-    /// Returns an element/entry from `args[0]`'s contents.
     Element,
-    /// Returns a fresh container holding `args[0]`'s contents plus the contents
-    /// of each extra container argument index listed here.
     Fresh(&'static [usize]),
 }
 
-/// Points-to / thread-locality effect of a modeled heap op (argument 0 is receiver).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeapEscapeEffect {
-    /// Argument indices whose values are stored into `args[0]`'s contents.
     pub keeps: &'static [usize],
-    /// Aliasing relationship of the return value.
     pub returns: HeapEscapeReturn,
-    /// Whether this op may invoke user `Hash`/`Equals` on keys (`args[1]`).
     pub compares_keys: bool,
-    /// Whether this op may invoke user callbacks on `args[0]`'s elements.
     pub leaks_contents: bool,
 }
 
@@ -394,28 +293,17 @@ impl HeapEscapeEffect {
         }
     }
 
-    /// Only reads its arguments.
     pub const READS: Self = Self::new(&[], HeapEscapeReturn::Nothing, false, false);
-    /// Returns a fresh container of the receiver's elements.
     pub const FRESH: Self = Self::new(&[], HeapEscapeReturn::Fresh(&[]), false, false);
-    /// Returns a fresh container of the receiver's and `args[1]`'s elements.
     pub const CONCAT: Self = Self::new(&[], HeapEscapeReturn::Fresh(&[1]), false, false);
-    /// Returns an element of the receiver.
     pub const ELEMENT: Self = Self::new(&[], HeapEscapeReturn::Element, false, false);
-    /// Stores `args[1]` into the receiver.
     pub const STORES_ARG1: Self = Self::new(&[1], HeapEscapeReturn::Nothing, false, false);
-    /// Hands the receiver's elements to user code.
     pub const LEAKS_CONTENTS: Self = Self::new(&[], HeapEscapeReturn::Nothing, false, true);
-    /// Looks a key up.
     pub const KEY_LOOKUP: Self = Self::new(&[], HeapEscapeReturn::Nothing, true, false);
-    /// Returns the entry of a key.
     pub const KEY_ELEMENT: Self = Self::new(&[], HeapEscapeReturn::Element, true, false);
-    /// Stores a key and a value, and returns an entry.
     pub const KEY_STORE: Self = Self::new(&[1, 2], HeapEscapeReturn::Element, true, false);
 }
 
-/// The escape effect of a builtin function, with its value arity (receiver
-/// included).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinEscapeEffect {
     pub arity: usize,
@@ -426,9 +314,6 @@ const fn builtin(arity: usize, effect: HeapEscapeEffect) -> BuiltinEscapeEffect 
     BuiltinEscapeEffect { arity, effect }
 }
 
-/// Builtin escape effects by native key, with argument 0 the receiver, that
-/// every escape analysis models. An unlisted builtin is opaque, which is
-/// sound.
 const BUILTIN_ESCAPE_EFFECTS: &[(&str, BuiltinEscapeEffect)] = &[
     ("baml.String.length", builtin(1, HeapEscapeEffect::READS)),
     ("baml.Array.length", builtin(1, HeapEscapeEffect::READS)),
@@ -477,16 +362,12 @@ const BUILTIN_ESCAPE_EFFECTS: &[(&str, BuiltinEscapeEffect)] = &[
     ),
 ];
 
-/// The rows of the shared table, then `extra`, the rows only one analysis
-/// models.
 pub fn builtin_escape_effects(
     extra: &'static [(&'static str, BuiltinEscapeEffect)],
 ) -> impl Iterator<Item = &'static (&'static str, BuiltinEscapeEffect)> {
     BUILTIN_ESCAPE_EFFECTS.iter().chain(extra)
 }
 
-/// The escape effect of the builtin with `native_key`, in
-/// [`builtin_escape_effects`]`(extra)`.
 pub fn builtin_escape_effect(
     native_key: &str,
     extra: &'static [(&'static str, BuiltinEscapeEffect)],

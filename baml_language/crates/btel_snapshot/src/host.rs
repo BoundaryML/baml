@@ -1,10 +1,7 @@
-//! Bounded, owned host observations supplied by adapters without invoking user
-//! serializers, getters, iterators or display hooks. No live host references.
 use crate::{
     Builder, Limit, OwnedType, Shaper, Snapshot, SnapshotObject, SnapshotValue, TypeIdentity,
 };
 
-/// A host supplies spellings; the engine resolves them to real declarations.
 pub type HostType = baml_type::RecordedTy<String>;
 
 #[derive(Clone, Debug)]
@@ -36,8 +33,6 @@ pub enum HostValue {
     Truncated(Limit),
 }
 
-/// Adapter traversal must obey these bounds before allocating this tree. The
-/// snapshot builder independently enforces its existing transport budgets.
 pub const MAX_DEPTH: usize = 8;
 pub const MAX_VALUES: usize = 512;
 pub const MAX_BYTES: usize = 64 * 1024;
@@ -54,8 +49,6 @@ pub fn capture_with<'a>(
     let mut remaining = MAX_VALUES;
     let mut bytes = MAX_BYTES;
     let value = add(&mut builder, value, 0, &mut remaining, &mut bytes, &resolve);
-    // Host observations are small and arrive from adapter threads, which
-    // hold no shaping scratch of their own.
     builder.finish(value, &mut Shaper::default())
 }
 
@@ -92,8 +85,6 @@ fn add<'a>(
             if values.len() > *remaining {
                 return SnapshotValue::Truncated(Limit::Values);
             }
-            // A container's values are one run, so what it holds is built
-            // before it.
             let mut copied = Vec::with_capacity(values.len());
             for value in values {
                 if *remaining == 0 {
@@ -163,7 +154,6 @@ fn add<'a>(
                     declaration.identity.name(),
                     declaration.identity.tag(),
                     false,
-                    // A host value has no recorded definition at hand: named by tag.
                     None,
                 );
                 let Some(declaration) = builder.leaves().object(declaration) else {
@@ -204,7 +194,6 @@ fn add<'a>(
                 declaration.identity.name(),
                 declaration.identity.tag(),
                 true,
-                // A host value has no recorded definition at hand: named by tag.
                 None,
             );
             let Some(declaration) = builder.leaves().object(declared) else {
@@ -222,8 +211,6 @@ fn add<'a>(
     }
 }
 
-/// Resolve only the host metadata vocabulary, charging every nested type node.
-/// This also bounds observations passed directly to the engine by Rust callers.
 fn resolve_type<'a>(
     ty: &HostType,
     depth: usize,
@@ -231,7 +218,6 @@ fn resolve_type<'a>(
     bytes: &mut usize,
     resolve: &impl Fn(&str) -> Option<&'a HostDeclaration>,
 ) -> Result<OwnedType, Option<Limit>> {
-    // Adapters end a type nested past MAX_DEPTH with one `Unknown`.
     if depth > MAX_DEPTH && (depth > MAX_DEPTH + 1 || !matches!(ty, HostType::Unknown)) {
         return Err(Some(Limit::Depth));
     }
@@ -384,7 +370,6 @@ mod tests {
             SnapshotRoot::Value(SnapshotValue::Truncated(Limit::Depth))
         ));
         drop(snapshot);
-        // Adapters end a type nested past the limit with one Unknown.
         let mut deep = HostType::Unknown;
         for _ in 0..MAX_DEPTH {
             deep = HostType::List(Box::new(deep));

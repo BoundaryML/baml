@@ -13,8 +13,6 @@ export async function GET() {
   const redis = redisOr503();
   if (redis instanceof NextResponse) return redis;
   return NextResponse.json(await readBoard(redis), {
-    // Every open page polls this, so the CDN answers most of them: Redis sees about one read
-    // every two seconds however many people are watching.
     headers: {
       'Cache-Control': 'public, s-maxage=2, stale-while-revalidate=5',
     },

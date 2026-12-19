@@ -1,24 +1,3 @@
-//! Pure, Salsa-free parallel post-link MIR optimization passes.
-//!
-//! Operates directly on a [`LinkedMirProgram`] whose every symbol ID
-//! (`TypeDefId`, `GlobalId`, `FuncId`, `BcuFileId`) is already global:
-//!
-//! 1. **Open-world coherence devirtualization** ([`devirtualize`], O1 & O2):
-//!    traces interface receivers to fully concrete class literals and rewrites
-//!    matching `VirtualCall`s and `VirtualFieldAccess`es using `program.impl_rules`.
-//! 2. **Cross-package parallel inlining** ([`inline`], O2):
-//!    inlines small direct calls, higher-order calls passed closures,
-//!    and direct closure calls in parallel against an immutable pre-inlining
-//!    snapshot of `program.funcs`.
-//! 3. **Intra-function O1/O2 passes** (parallel via `rayon::par_iter_mut()`):
-//!    - Fixpoint cleanup ([`cleanup`]), trivial drop removal ([`effects`]),
-//!      dead store elimination and scalar constant folding ([`values`]),
-//!      scalar replacement of non-escaping local classes ([`scalar_replace`]).
-//!    - Redundancy elimination ([`redundancy`]: CSE, negated branch folding,
-//!      return threading) and loop optimization ([`loops`]: thread-local
-//!      invariant hoisting via [`escape_local`], loop rotation).
-//!    - Infallible operand-prefix materialization and RPO block reordering.
-
 pub(crate) mod cleanup;
 pub(crate) mod devirtualize;
 pub(crate) mod effects;
@@ -48,39 +27,17 @@ use rustc_hash::FxHashMap;
 
 use crate::types::{LinkedMirProgram, PackageIdx};
 
-/// Safety cap on fixpoint iterations per function body so optimization always
-/// terminates cleanly even on adversarial inputs.
 const MAX_FIXPOINT_ITERS: usize = 32;
 
-/// Optimize `program` in place according to `opt`.
-///
-/// - `OptLevel::Zero`: no-op.
-/// - `OptLevel::One`: parallel open-world devirtualization + per-function O1
-///   cleanup fixpoint + operand-prefix materialization + RPO reordering.
-/// - `OptLevel::Two`: parallel open-world devirtualization + cross-package
-///   parallel inlining + second devirtualization pass + per-function O2
-///   fixpoint (constant folding, scalar replacement, effects/dead stores,
-///   copy propagation, cell release, dead locals) + redundancy/loop passes
-///   (CSE, negated branches, return threading, loop invariant hoisting,
-///   loop rotation) + type-change settling + operand-prefix materialization
-///   + RPO reordering.
 pub fn optimize(program: &mut LinkedMirProgram, opt: OptLevel) {
     optimize_with_options(program, opt, false);
 }
 
-/// Optimize `program` in place according to `opt`.
-///
-/// When `hotswap` is `true`, non-stdlib (`PackageKind::Ordinary`) callees are
-/// never inlined into callers so hot-swap redirects installed on user functions
-/// remain observable on every call.
 pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hotswap: bool) {
     if opt == OptLevel::Zero {
         return;
     }
 
-    // Precompute read-only program metadata and `ImplIndex` once before
-    // split-borrowing `program.funcs` mutably across devirt, inlining, and
-    // parallel O1/O2 passes.
     let func_layouts = program
         .funcs
         .iter()
@@ -108,8 +65,6 @@ pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hots
 
     let o2 = (opt >= OptLevel::Two).then(|| {
         let inlined = inline::inline_funcs(packages, &impl_index, funcs, hotswap);
-        // Second devirtualization pass only revisits functions where inlining
-        // actually spliced a callee body and could have exposed concrete receivers.
         if inlined.iter().any(|&changed| changed) {
             devirtualize::devirtualize_funcs(&impl_index, funcs, Some(&inlined));
         }
@@ -139,9 +94,6 @@ pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hots
     }
 }
 
-/// Reconcile pre-link conservative `AggregateKind::Class::finalizable` flags
-/// against the authoritative linked `LocalClassDecl::cleanup` table so dead
-/// non-finalizable cross-package allocations can be discarded accurately.
 fn refine_finalizable_flags(type_defs: &[(PackageIdx, LocalTypeDef)], body: &mut MirFunctionBody) {
     for block in &mut body.blocks {
         for stmt in &mut block.statements {
@@ -178,13 +130,11 @@ fn body_size(body: &MirFunctionBody) -> (usize, usize, usize, usize) {
     )
 }
 
-/// The whole-program facts the O2-only passes read.
 struct O2Env<'a> {
     types: scalar_replace::LinkedTypeEnv<'a>,
     escape: escape_local::EscapeLocalEnv<'a>,
 }
 
-/// Optimize `func` and its lambdas at O1, or at O2 when `o2` is given.
 fn optimize_function(
     type_defs: &[(PackageIdx, LocalTypeDef)],
     o2: Option<&O2Env<'_>>,
@@ -249,18 +199,10 @@ fn optimize_body(o2: Option<&O2Env<'_>>, body: &mut MirFunctionBody, arity: usiz
     cleanup::reorder_blocks_rpo(body);
 }
 
-// ============================================================================
-// Shared pure MIR walkers & rewriters
-// ============================================================================
-
-/// The clobber model of `body`: a read through an index projection in any
-/// operand can trap.
 pub(crate) fn clobber_model(body: &MirFunctionBody) -> ClobberModel {
     ClobberModel::for_body(body).with_index_traps(IndexTraps::AnyOperand)
 }
 
-/// Each block's deduplicated predecessors. A block's `unwind` handler is a
-/// successor of it.
 pub(crate) fn predecessors(body: &MirFunctionBody) -> Vec<Vec<BlockId>> {
     let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); body.blocks.len()];
     for block in &body.blocks {
@@ -278,7 +220,6 @@ pub(crate) fn predecessors(body: &MirFunctionBody) -> Vec<Vec<BlockId>> {
     preds
 }
 
-/// Whether `kind` writes `local` or a projection rooted in `local`.
 pub(crate) fn defines(kind: &StatementKind, local: Local) -> bool {
     match kind {
         StatementKind::Assign { destination, .. } => destination.base_local() == Some(local),
@@ -291,7 +232,6 @@ pub(crate) fn defines(kind: &StatementKind, local: Local) -> bool {
     }
 }
 
-/// Return the explicit unwind target block of `term`, if any.
 pub(crate) const fn terminator_unwind(term: &Terminator) -> Option<BlockId> {
     match term {
         Terminator::Call { unwind, .. }
@@ -311,7 +251,6 @@ pub(crate) const fn terminator_unwind(term: &Terminator) -> Option<BlockId> {
     }
 }
 
-/// The place a call-like terminator writes its result to (`Spawn`'s future).
 pub(crate) const fn call_destination(terminator: &Terminator) -> Option<&Place> {
     match terminator {
         Terminator::Call { destination, .. }
@@ -331,7 +270,6 @@ pub(crate) const fn call_destination(terminator: &Terminator) -> Option<&Place> 
     }
 }
 
-/// The local `terminator` writes, or whose projection it writes.
 pub(crate) fn terminator_defined_local(terminator: &Terminator) -> Option<Local> {
     match terminator {
         Terminator::NarrowBind { destination, .. } => Some(*destination),
@@ -339,14 +277,10 @@ pub(crate) fn terminator_defined_local(terminator: &Terminator) -> Option<Local>
     }
 }
 
-/// Whether `terminator` writes `local` or a projection rooted in `local`.
 pub(crate) fn terminator_defines(terminator: &Terminator, local: Local) -> bool {
     terminator_defined_local(terminator) == Some(local)
 }
 
-/// Count definition sites for each local across all blocks: assignments
-/// (by `base_local`), `FreshCell`, terminator destinations (by `base_local`),
-/// and handler landing slots.
 pub(crate) fn count_local_defs(body: &MirFunctionBody) -> Vec<usize> {
     let mut defs = vec![0usize; body.locals.len()];
     for (_, landing) in body.handlers() {
@@ -376,9 +310,6 @@ pub(crate) fn count_local_defs(body: &MirFunctionBody) -> Vec<usize> {
     defs
 }
 
-/// Reports every local a statement or terminator reads: every [`LocalUse`]
-/// except a bare-local write, a `NarrowBind` binding, and handler landing
-/// slots (which [`count_local_uses`] counts separately).
 struct ReadLocals<F>(F);
 
 impl<F: FnMut(Local)> MirVisitor<'_> for ReadLocals<F> {
@@ -393,29 +324,22 @@ impl<F: FnMut(Local)> MirVisitor<'_> for ReadLocals<F> {
     }
 }
 
-/// Visit every read local in a single statement without allocating.
 pub(crate) fn for_each_read_local_in_statement(stmt: &Statement, f: &mut impl FnMut(Local)) {
     let ControlFlow::Continue(()) = ReadLocals(f).visit_statement_kind(&stmt.kind);
 }
 
-/// Visit every read local in a single terminator without allocating.
 pub(crate) fn for_each_read_local_in_terminator(term: &Terminator, f: &mut impl FnMut(Local)) {
     let ControlFlow::Continue(()) = ReadLocals(f).visit_terminator(term);
 }
 
-/// Count local read uses in a single statement.
 pub(crate) fn count_in_statement(stmt: &Statement, uses: &mut [usize]) {
     for_each_read_local_in_statement(stmt, &mut |local| uses[local.0] += 1);
 }
 
-/// Count local read uses in a single terminator.
 pub(crate) fn count_in_terminator(term: &Terminator, uses: &mut [usize]) {
     for_each_read_local_in_terminator(term, &mut |local| uses[local.0] += 1);
 }
 
-/// Count reads of every local across `body` (a bare `Place::Local` write is not
-/// counted, while reads in projections, derefs, operands, `Drop`, `FreshCell`,
-/// and handler landing slots are).
 pub(crate) fn count_local_uses(body: &MirFunctionBody) -> Vec<usize> {
     let mut uses = vec![0usize; body.locals.len()];
     for block in &body.blocks {
@@ -432,10 +356,6 @@ pub(crate) fn count_local_uses(body: &MirFunctionBody) -> Vec<usize> {
     }
     uses
 }
-
-// ============================================================================
-// Operand substitution helpers (used by copy propagation and constant folding)
-// ============================================================================
 
 fn apply_subst_to_operand(op: &mut Operand, subst: &FxHashMap<Local, Operand>) -> bool {
     match op {
@@ -488,8 +408,6 @@ fn apply_subst_to_place_locals(p: &mut Place, subst: &FxHashMap<Local, Operand>)
     }
 }
 
-/// Substitutes read operands and the locals of read places; destinations and
-/// dropped places are left alone.
 struct ApplySubst<'a> {
     subst: &'a FxHashMap<Local, Operand>,
     changed: bool,
@@ -531,9 +449,6 @@ pub(crate) fn apply_subst_to_terminator(
     visitor.changed
 }
 
-/// Normalize a union of `RuntimeTy` members: flatten nested unions, drop
-/// `Never`, collapse to `Unknown` if any member is `Unknown`, sort canonically,
-/// and deduplicate.
 pub(crate) fn normalize_runtime_union(members: Vec<RuntimeTy>) -> RuntimeTy {
     fn push_flat(ty: RuntimeTy, out: &mut Vec<RuntimeTy>, has_unknown: &mut bool) {
         match ty {
@@ -565,7 +480,6 @@ pub(crate) fn normalize_runtime_union(members: Vec<RuntimeTy>) -> RuntimeTy {
     }
 }
 
-/// Recursively canonicalize every union inside `ty`.
 pub(crate) fn canonicalize_runtime_ty(ty: RuntimeTy) -> RuntimeTy {
     match ty {
         RuntimeTy::List(inner) => RuntimeTy::List(Box::new(canonicalize_runtime_ty(*inner))),
@@ -635,7 +549,6 @@ pub(crate) fn canonicalize_runtime_ty(ty: RuntimeTy) -> RuntimeTy {
     }
 }
 
-/// Reports every whole place (not the places nested in it).
 struct Places<F>(F);
 
 impl<F: FnMut(&mut Place)> MirVisitorMut for Places<F> {
@@ -644,17 +557,14 @@ impl<F: FnMut(&mut Place)> MirVisitorMut for Places<F> {
     }
 }
 
-/// Visit every [`Place`] appearing in `stmt` mutably.
 pub(crate) fn for_each_place_in_statement(stmt: &mut Statement, f: &mut impl FnMut(&mut Place)) {
     Places(f).visit_statement_kind(&mut stmt.kind);
 }
 
-/// Visit every [`Place`] appearing in `term` mutably.
 pub(crate) fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl FnMut(&mut Place)) {
     Places(f).visit_terminator(term);
 }
 
-/// Renames locals through a dense `old -> Some(new)` map.
 struct RewriteLocals<'a>(&'a [Option<Local>]);
 
 impl MirVisitorMut for RewriteLocals<'_> {
@@ -665,17 +575,14 @@ impl MirVisitorMut for RewriteLocals<'_> {
     }
 }
 
-/// Rewrite all [`Local`] references in `stmt` using `map`.
 pub(crate) fn rewrite_locals_in_statement(stmt: &mut Statement, map: &[Option<Local>]) {
     RewriteLocals(map).visit_statement_kind(&mut stmt.kind);
 }
 
-/// Rewrite all [`Local`] references in `term` using `map`.
 pub(crate) fn rewrite_locals_in_terminator(term: &mut Terminator, map: &[Option<Local>]) {
     RewriteLocals(map).visit_terminator(term);
 }
 
-/// Reports every block a terminator can transfer to (successors and unwind).
 struct BlockRefs<F>(F);
 
 impl<F: FnMut(&mut BlockId)> MirVisitorMut for BlockRefs<F> {
@@ -684,7 +591,6 @@ impl<F: FnMut(&mut BlockId)> MirVisitorMut for BlockRefs<F> {
     }
 }
 
-/// Rewrite all [`BlockId`] references in `term` using a dense slice map.
 pub(crate) fn rewrite_block_ids_in_terminator(term: &mut Terminator, map: &[Option<BlockId>]) {
     BlockRefs(|id: &mut BlockId| {
         *id = map[id.0].expect("successor block must be mapped");
@@ -692,7 +598,6 @@ pub(crate) fn rewrite_block_ids_in_terminator(term: &mut Terminator, map: &[Opti
     .visit_terminator(term);
 }
 
-/// Rewrite [`BlockId`] references in `term` using a sparse redirect map.
 pub(crate) fn rewrite_block_ids_in_terminator_with_map(
     term: &mut Terminator,
     map: &FxHashMap<BlockId, BlockId>,
@@ -763,8 +668,6 @@ fn cmp_runtime_interface(a: &RuntimeInterface, b: &RuntimeInterface) -> Ordering
         .then_with(|| cmp_runtime_assoc_slice(&a.associated_types, &b.associated_types))
 }
 
-/// Deterministic structural total ordering over [`RuntimeTy`] in global
-/// `TypeDefId` space.
 pub(crate) fn cmp_runtime_ty(a: &RuntimeTy, b: &RuntimeTy) -> Ordering {
     let ord = runtime_ty_discriminant(a).cmp(&runtime_ty_discriminant(b));
     if ord != Ordering::Equal {

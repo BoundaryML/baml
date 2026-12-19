@@ -1,9 +1,3 @@
-"""Audit authored docs pages, their links, and local images/stylesheets.
-
-Usage: python3 scripts/audit-site.py --base-url http://localhost:3099 --output /tmp/audit.json
-Use --scope all to include historical references from search-index.json.
-Uses one worker by default so a public-site check does not create a load test.
-"""
 
 import argparse
 import concurrent.futures
@@ -66,7 +60,6 @@ def inspect(url):
             return result
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             attempts.append(str(error))
-            # Retrying missing pages cannot repair a routing bug.
             if isinstance(error, urllib.error.HTTPError) and error.code < 500:
                 break
             if attempt < 2:
@@ -127,7 +120,6 @@ def main():
             duplicates = [key for key, count in Counter(page['ids']).items() if count > 1]
             if duplicates:
                 issues.append(f'Duplicate IDs: {duplicates}')
-            # Linked reference pages are destinations, not another recursive audit.
             for href in (page['links'] + page['assets'] if path in pages else []):
                 target = local_target(page, href)
                 if not target:

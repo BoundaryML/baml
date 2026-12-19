@@ -1,4 +1,3 @@
-//! Runtime-only resource probe. Compile artifacts with the same binary before sampling.
 use std::{
     io::Write,
     num::NonZeroUsize,
@@ -59,7 +58,6 @@ struct Run {
     output_dir: Option<PathBuf>,
     #[arg(long)]
     prepare_base_url: Option<String>,
-    /// Defaults to available parallelism, matching `runtime_benchmark`'s `Runtime::new`.
     #[arg(long)]
     workers: Option<NonZeroUsize>,
 }

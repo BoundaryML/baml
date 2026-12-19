@@ -1,5 +1,3 @@
-// test_bridge_path.test.ts — BAML_BRIDGE_PATH validation (no native library needed).
-
 import { describe, expect, it } from 'vitest';
 import { applyBridgePathOverride } from '../dist/bridge_path.js';
 

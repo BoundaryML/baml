@@ -1,24 +1,3 @@
-//! Encode a `baml_type::RealizedTy` into the wire `BamlTy` (`baml_type.proto`).
-//!
-//! The exact inverse of [`crate::ty_decode::proto_ty_to_runtime_ty`]: where the
-//! decoder turns a host-supplied `BamlTy` value into a `RealizedTy`, this turns an
-//! engine `RealizedTy` into a `BamlTy` for the outbound side, total over every
-//! variant. A wire type is realized, so a type variable or a projection has no
-//! encoding.
-//!
-//! Two outbound paths share this:
-//!   - the type *metadata* riding alongside container values (a list's item
-//!     type, a map's key/value types, a union variant's `self_type`, and a
-//!     generic instance's concrete class args) — see `value_encode.rs`;
-//!   - `BamlOutboundValue.ty_value` — a reflected BAML type returned as a value
-//!     (`BexExternalAdt::WireType`).
-//!
-//! Type names are rendered with `render_dotted(false)` (the canonical FQN that
-//! keeps the implicit `user.` package) so they match the host typemap key the
-//! reader resolves against (`get_class`/`get_enum`). This is the single
-//! projection used for every outbound type position, including a tagged
-//! handle's `BamlOutboundHandle.ty`.
-
 use baml_type::{Literal, MediaKind, Name, RealizedTy, TypeName, WireHead, WireTy};
 
 use crate::baml_bridge::cffi::{
@@ -29,14 +8,10 @@ use crate::baml_bridge::cffi::{
     baml_ty_literal::Literal as TyLiteralVariant,
 };
 
-/// How a nominal head is spelled on the wire.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtoHead {
-    /// A compiled declaration, by name.
     Name(String),
-    /// A runtime declaration, by the host's row to it.
     Live(u64),
-    /// A declaration the host cannot name, by its label; display only.
     Label(String),
 }
 
@@ -46,14 +21,10 @@ impl ProtoHead {
     }
 }
 
-/// A name-headed type on the wire: every head a compiled declaration.
 pub fn runtime_ty_to_proto_ty(ty: &RealizedTy) -> BamlTy {
     ty_to_proto(ty, &mut ProtoHead::of_name)
 }
 
-/// A wire type on the wire. `live` says how a runtime declaration's
-/// reference is spelled: the engine mints a row for it, a host sends the row
-/// it holds, an artifact can only label it.
 pub fn wire_ty_to_proto_ty<L: Clone>(
     ty: &WireTy<L>,
     live: &mut impl FnMut(&L) -> ProtoHead,
@@ -75,8 +46,6 @@ fn primitive(kind: BamlTyPrimitiveKind) -> TyVariant {
     TyVariant::Primitive(BamlTyPrimitive { kind: kind as i32 })
 }
 
-/// Encode an interface constraint — its name, generic input arguments, and
-/// associated-type bindings — into the wire `BamlTyInterface`.
 fn interface_to_proto<N: Clone>(
     name: &N,
     type_args: &[RealizedTy<N>],
@@ -117,7 +86,6 @@ fn variant<N: Clone>(ty: &RealizedTy<N>, head: &mut impl FnMut(&N) -> ProtoHead)
         RealizedTy::Class(name, args) => {
             use crate::baml_bridge::cffi::baml_ty_class::Head as H;
             let name = head(name);
-            // A `baml.media` class goes out as the media type a host knows.
             if let ProtoHead::Name(spelled) = &name
                 && let Some(kind) = baml_type::ConcreteMediaKind::from_wrapper_class_name(spelled)
             {
@@ -175,9 +143,6 @@ fn variant<N: Clone>(ty: &RealizedTy<N>, head: &mut impl FnMut(&N) -> ProtoHead)
             value: Some(Box::new(ty_to_proto(value, &mut *head))),
         })),
 
-        // A nullable union mirrors the inbound writer's choice: `T | null`
-        // (exactly one non-null member) keeps the compact `Optional` shape;
-        // anything else encodes as a structural `Union` carrying every member.
         RealizedTy::Union(members) => {
             let has_null = members.iter().any(RealizedTy::is_null);
             let non_null: Vec<&RealizedTy<N>> = members.iter().filter(|m| !m.is_null()).collect();
@@ -202,7 +167,6 @@ fn variant<N: Clone>(ty: &RealizedTy<N>, head: &mut impl FnMut(&N) -> ProtoHead)
         RealizedTy::Literal(lit, _) => TyVariant::Literal(literal_to_proto(lit)),
         RealizedTy::Interface(name, args, bindings) => {
             let proto = interface_to_proto(name, args, bindings, head);
-            // `baml.media.Media` goes out as the generic media type a host knows.
             if let Some(crate::baml_bridge::cffi::baml_ty_interface::Head::Name(spelled)) =
                 &proto.head
                 && spelled == MediaKind::INTERFACE_NAME
@@ -214,18 +178,6 @@ fn variant<N: Clone>(ty: &RealizedTy<N>, head: &mut impl FnMut(&N) -> ProtoHead)
             TyVariant::Interface(proto)
         }
 
-        // A function type: the arrow shape — params, return, throws — as a
-        // callable handle states its specialized type and a host callable's
-        // slot is spelled. The wire's `generic_params` stays empty rather
-        // than reading the runtime variant's
-        // declared-type-parameter fields.
-        //
-        // Deliberate decision: generic param *bounds* are intentionally not
-        // encoded — `BamlTyFunction.generic_param_bounds` was removed from
-        // `baml_type.proto` (its tag is now reserved). No host reader resolves
-        // a function's bounds from the wire, so carrying them was dead weight;
-        // if a reader ever needs them, reintroduce the field rather than
-        // leaving an always-empty one here.
         RealizedTy::Function {
             params,
             ret,
@@ -261,8 +213,6 @@ fn literal_to_proto(lit: &Literal) -> BamlTyLiteral {
         Literal::String(s) => TyLiteralVariant::StringValue(s.clone()),
         Literal::Int(i) => TyLiteralVariant::IntValue(*i),
         Literal::Bool(b) => TyLiteralVariant::BoolValue(*b),
-        // Decimal string — `BamlTy`'s convention for bigint/float literals (the
-        // proto has no fixed-width bigint scalar; a float keeps its source text).
         Literal::Bigint(n) => TyLiteralVariant::BigintValue(n.to_string()),
         Literal::Float(s) => TyLiteralVariant::FloatValue(s.clone()),
     };
@@ -301,8 +251,6 @@ mod tests {
         ty_decode::proto_ty_to_runtime_ty,
     };
 
-    /// Assert the encoder's documented "exact inverse" claim for `rt`:
-    /// `decode(encode(rt)) == rt`.
     #[track_caller]
     fn assert_roundtrip(rt: &RealizedTy) {
         let proto = runtime_ty_to_proto_ty(rt);
@@ -321,8 +269,6 @@ mod tests {
         });
     }
 
-    /// A wire type is realized: a type variable or a projection, at any
-    /// depth, is refused by the parse rather than carried to the engine.
     #[test]
     fn unrealized_wire_types_are_refused() {
         let type_var = BamlTy {
@@ -379,7 +325,6 @@ mod tests {
 
     #[test]
     fn roundtrip_interface() {
-        // Interface existential with generic args + an associated binding.
         assert_roundtrip(&RealizedTy::Interface(
             TypeName::from_dotted_path("user.Iterator"),
             Box::new([RealizedTy::int()]),
@@ -431,10 +376,6 @@ mod tests {
         ));
     }
 
-    /// The decode boundary sorts interface bindings by name (a non-BAML or future
-    /// producer may send them in any order). Bindings arriving as `Z, A` must
-    /// decode sorted to `A, Z`, so the constraint compares/hashes equal regardless
-    /// of wire order.
     #[test]
     fn decode_sorts_interface_bindings() {
         let unsorted = BamlTy {

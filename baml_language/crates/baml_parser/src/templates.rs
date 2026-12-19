@@ -1,15 +1,3 @@
-//! Backtick templates ([`BacktickString`]): text chunks, `${ … }`
-//! interpolations (block bodies), and the structural `${for …}`/`${if …}`
-//! blocks with their bodies nested inside. A block tag that cannot belong
-//! where it is — a stray `${endfor}`, a second `${else}` — is a `Bogus` part
-//! with the diagnostic lowering used to report for it; a wrong end tag closes
-//! the innermost block and is reported as a mismatch, as lowering did.
-//!
-//! The lexer has already settled what is text and where the delimiters are:
-//! the parser sees `BacktickStart`, `TemplateChunk`s, `${` openers whose
-//! bodies are ordinary code up to their `}`, and the `BacktickEnd` (or not,
-//! for an unclosed template).
-
 use baml_syntax::{
     Token,
     nodes::{
@@ -31,8 +19,6 @@ use crate::{
     stmts::{body_lines, for_header},
 };
 
-/// What a `${` opens, by the tokens right after it. `endfor`/`endif` are
-/// contextual: only alone before the `}` are they tags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tag {
     For,
@@ -41,7 +27,6 @@ enum Tag {
     Else,
     Endfor,
     Endif,
-    /// An expression or statements.
     Interp,
 }
 
@@ -58,31 +43,20 @@ fn tag_at(cur: Cursor<'_>) -> Tag {
     }
 }
 
-/// Whose parts are being read: decides which tags end the run and which
-/// are errors there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Body {
-    /// The template itself: every closing tag is stray.
     Template,
-    /// A `${for}` block: an end tag closes it, `${else}` is stray.
     For,
-    /// An `${if}`/`${else if}` branch: `${else}`, `${else if}` and the end
-    /// tags all end it.
     IfThen,
-    /// The `${else}` branch: a further `${else}`/`${else if}` is out of
-    /// order.
     IfElse,
 }
 
-/// The whole template after its opener.
 impl Parse for BacktickString {
     type Head = Token![BacktickStart];
     fn parse(p: &mut Parser<'_, '_>, open: Self::Head) -> Id<Self> {
         let ticks = p.cur.text_of(open.idx).len();
         let parts = parts(p, Body::Template);
         let parts = p.out.alloc_list(parts);
-        // An N-tick opener with no close runs to the end of the file (BEP-049
-        // §8); the usual intent behind a bare ``` `` ``` is an empty string.
         let expected = if ticks >= 2 {
             format!(
                 "Unclosed backtick string (expected {}); use \"\" for an empty string (BEP-049 §8)",
@@ -91,8 +65,6 @@ impl Parse for BacktickString {
         } else {
             "Unclosed backtick string (expected `)".to_string()
         };
-        // Reported at the opener: the close is missing where the template
-        // began, not at the end of the file it ran to.
         let close = match p.cur.eat::<lit::BacktickEnd>() {
             Some(close) => Ok(close),
             None => {
@@ -104,14 +76,10 @@ impl Parse for BacktickString {
     }
 }
 
-/// The parts of `body` up to the tag that ends it, the template's close, or
-/// the end of the input.
 fn parts(p: &mut Parser<'_, '_>, body: Body) -> Vec<AnyTemplatePart> {
     let mut parts = Vec::new();
     while !p.cur.at_end() && !p.cur.at(TokenKind::BacktickEnd) {
         if let Some(token) = p.cur.eat::<lit::TemplateChunk>() {
-            // Escapes are checked chunk by chunk: a chunk is one run of
-            // literal text, and an escape never spans a `${`.
             let issues =
                 baml_base::escape::backtick_string_literal_escape_issues(p.cur.text_of(token.idx));
             let start = p.cur.token_range(token.idx).start();
@@ -120,8 +88,6 @@ fn parts(p: &mut Parser<'_, '_>, body: Body) -> Vec<AnyTemplatePart> {
             continue;
         }
         if !p.cur.at(TokenKind::DollarLBrace) {
-            // Code left over after an interpolation lost its `}` (reported
-            // there): skipped up to the next part.
             p.cur.skip();
             continue;
         }
@@ -154,8 +120,6 @@ fn parts(p: &mut Parser<'_, '_>, body: Body) -> Vec<AnyTemplatePart> {
     parts
 }
 
-/// After the `${` of a tag with no place here: the whole tag through its
-/// `}` as a `Bogus`, reported with `message`.
 fn stray_tag(p: &mut Parser<'_, '_>, open: Token!["${"], message: &str) -> Id<Bogus> {
     let mark = Mark::of(open);
     let close = matching_close(p.cur, p.cur.sig_index(open.idx));
@@ -176,12 +140,8 @@ fn stray_tag(p: &mut Parser<'_, '_>, open: Token!["${"], message: &str) -> Id<Bo
     )
 }
 
-/// After a `${` that is not a `for` or closing tag: an interpolation, or an
-/// `${if c}` block tag — told apart after the condition is parsed: a `}`
-/// closes a tag, a `{` opens an if-expression's then-block.
 fn interpolation(p: &mut Parser<'_, '_>, open: Token!["${"]) -> AnyTemplatePart {
     let mark = Mark::of(open);
-    // `${if let …}` is an if-let expression: there is no such tag.
     let first = if p.cur.at(TokenKind::If)
         && !binding_intro_at(p.cur, 1)
         && let Some(kw) = p.cur.eat::<kw::If>()
@@ -229,14 +189,12 @@ fn interpolation(p: &mut Parser<'_, '_>, open: Token!["${"]) -> AnyTemplatePart 
     ))
 }
 
-/// Which block an end tag is expected to close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Block {
     For,
     If,
 }
 
-/// The block after its `${for`, through its `${endfor}`.
 impl Parse for TemplateFor {
     type Head = <TemplateForOpen as Parse>::Head;
     fn parse(p: &mut Parser<'_, '_>, head: Self::Head) -> Id<Self> {
@@ -250,12 +208,9 @@ impl Parse for TemplateFor {
     }
 }
 
-/// `${for header}`: the tag opening a loop block.
 impl Parse for TemplateForOpen {
     type Head = (Token!["${"], Token!["for"]);
     fn parse(p: &mut Parser<'_, '_>, (open, kw): Self::Head) -> Id<Self> {
-        // Inside the tag a `{` cannot be a body, only the `}` ends it; the
-        // bare iterable keeps a brace literal out of the way all the same.
         let header = Ok(for_header(p, Restrictions::BRACE_IS_BODY));
         let close = p.expect::<punct::RBrace>();
         p.alloc(
@@ -270,7 +225,6 @@ impl Parse for TemplateForOpen {
     }
 }
 
-/// `${else if c}` and the parts it guards.
 impl Parse for TemplateElif {
     type Head = (Token!["${"], Token!["else"], Token!["if"]);
     fn parse(p: &mut Parser<'_, '_>, (open, else_kw, if_kw): Self::Head) -> Id<Self> {
@@ -296,7 +250,6 @@ impl Parse for TemplateElif {
     }
 }
 
-/// `${else}` and the parts it guards.
 impl Parse for TemplateElse {
     type Head = (Token!["${"], Token!["else"]);
     fn parse(p: &mut Parser<'_, '_>, (open, kw): Self::Head) -> Id<Self> {
@@ -315,7 +268,6 @@ impl Parse for TemplateElse {
     }
 }
 
-/// After the `${if c}` tag `open` at `mark`: the branches through `${endif}`.
 fn template_if(p: &mut Parser<'_, '_>, mark: Mark, open: Id<TemplateIfOpen>) -> Id<TemplateIf> {
     let open_range = p.cur.text_range(p.out.node_span(open));
     let then_parts = parts(p, Body::IfThen);
@@ -352,10 +304,6 @@ fn template_if(p: &mut Parser<'_, '_>, mark: Mark, open: Id<TemplateIfOpen>) -> 
     )
 }
 
-/// The end tag closing a block of kind `expected`, whose open tag spans
-/// `open_range`. The other end tag closes the block too, with a mismatch
-/// reported at it; no end tag at all leaves the block unclosed, reported at
-/// its open tag.
 fn end_tag(
     p: &mut Parser<'_, '_>,
     expected: Block,

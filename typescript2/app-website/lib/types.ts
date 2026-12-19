@@ -5,7 +5,6 @@ export interface Author {
 }
 
 export interface OpenGraph {
-  // Basic Metadata (Required)
   title?: string;
   type?: string;
   image?:
@@ -20,7 +19,6 @@ export interface OpenGraph {
       };
   url?: string;
 
-  // Optional Metadata
   audio?:
     | string
     | {
@@ -43,31 +41,27 @@ export interface OpenGraph {
         height?: number;
       };
 
-  // Vertical: Article
-  article_published_time?: string; // datetime
-  article_modified_time?: string; // datetime
-  article_expiration_time?: string; // datetime
+  article_published_time?: string;
+  article_modified_time?: string;
+  article_expiration_time?: string;
   article_author?: string | string[];
   article_section?: string;
   article_tag?: string[];
 
-  // Vertical: Profile
   profile_first_name?: string;
   profile_last_name?: string;
   profile_username?: string;
   profile_gender?: string;
 
-  // Vertical: Video.Movie
-  video_actor?: string[]; // array of profile URLs
+  video_actor?: string[];
   video_actor_role?: string;
-  video_director?: string[]; // array of profile URLs
-  video_writer?: string[]; // array of profile URLs
-  video_duration?: number; // integer >=1
-  video_release_date?: string; // datetime
+  video_director?: string[];
+  video_writer?: string[];
+  video_duration?: number;
+  video_release_date?: string;
   video_tag?: string[];
 
-  // Vertical: Video.Episode
-  video_series?: string; // URL to video.tv_show
+  video_series?: string;
 }
 
 export interface Post {

@@ -1,24 +1,3 @@
-// Roundtrip coverage for a complex nested object graph.
-//
-// Port of python_pydantic2/type_shapes/customizable/test_complex_models.py
-// — same test names, cases, inputs, assertions.
-//
-// java-port note: `Invoice.status` (`"draft" | "sent" | "paid"`) and
-// `AuditEvent.action` (`"created" | "updated" | "approved"`) are literal
-// unions whose arms all share the same underlying primitive (`string`).
-// Unlike a heterogeneous union (e.g. `CardPayment | WirePayment`), there's
-// no ambiguity to discriminate at runtime — every arm decodes to the exact
-// same Java type — so codegen erases a same-base-type literal union directly
-// to that base type (`String`) rather than wrapping it, per the conventions
-// doc's "Same-base literal unions still erase to the base type" rule.
-//
-// `payment` (`CardPayment | WirePayment | null`) -> `Union2<CardPayment,
-// WirePayment>` and `featured` (`Invoice | PostalAddress | string | null`)
-// -> `Union3<Invoice, PostalAddress, String>` are genuinely heterogeneous,
-// so they use the generic-family shape from TestUnions.java (null arm
-// stripped, arms in BAML declaration order). `flags` (`(int | string |
-// bool)[]`) -> `List<Union3<Long, String, Boolean>>`.
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import baml_bridge.Union2;

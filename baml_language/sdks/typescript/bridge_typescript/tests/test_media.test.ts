@@ -1,6 +1,3 @@
-// test_media.test.ts — mirrors bridge_python/tests/test_media.py.
-// Constructors round-trip through the native accessors.
-
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,7 +21,6 @@ type MediaCtor = {
     fromBase64(base64: string, mimeType?: string): Media;
 };
 
-// `fromFile` is BAML's `from_file`: it needs a runtime, with any program.
 beforeAll(() => {
     BamlRuntime.initializeRuntime('.', { 'main.baml': 'function media_test_program() -> int { 1 }' });
 });
@@ -54,7 +50,6 @@ describe.each(KINDS)('%s', (_name, Ctor) => {
         const path = join(directory, 'asset.bin');
         writeFileSync(path, 'hello');
         const m = Ctor.fromFile(path, 'application/octet-stream');
-        // The file can go: the value holds its content.
         rmSync(directory, { recursive: true });
         expect(m.base64()).toBe('aGVsbG8=');
         expect(m.name()).toBe('asset.bin');

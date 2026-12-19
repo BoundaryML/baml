@@ -12,19 +12,6 @@ use crate::{
     errors::{VmBamlError, VmInternalError, VmRustFnError},
 };
 
-// ── Natural-order sort machinery (`baml._rust_sort` fast path) ───────────────
-//
-// `Sortable.sort` routes homogeneous primitive arrays (int/bigint/string/
-// float) here via the `_is_primitive_array` guard; everything else goes
-// through `sort_by` with an `a.cmp(b)` comparator. The float domain orders by
-// `float_order::cmp` — BAML's total float order, which gives NaN a defined
-// position — the same definition `baml.ops.Compare for float` and the
-// comparison opcodes use, so the fast path and the comparator path can never
-// disagree on an ordering.
-// The mixed-domain / null / non-primitive rejections below are defensive:
-// `_rust_sort` is only reached for arrays the type system already proved
-// homogeneous primitive.
-
 #[derive(Clone, Copy)]
 pub(super) enum NaturalDomain {
     Int,
@@ -63,12 +50,6 @@ fn value_type_name(vm: &BexVm, value: Value) -> String {
     "unknown".to_string()
 }
 
-/// A natural-order sort saw a value its domain cannot order.
-///
-/// `baml._rust_sort` declares `throws never`, and `Sortable.sort` only reaches
-/// it behind the `_is_primitive_array` guard on a homogeneous `T[]`, so every
-/// rejection here is a guard/element-type inconsistency rather than anything
-/// user code can provoke.
 fn invalid_sort(context: &str, message: impl Into<String>) -> VmRustFnError {
     VmInternalError::BridgeFailure {
         message: format!("{context}: {}", message.into()),
@@ -99,8 +80,6 @@ fn natural_kind(vm: &BexVm, context: &str, value: Value) -> Result<NaturalKind, 
         ));
     };
     match vm.get_object(ptr) {
-        // NaN is *not* rejected: the float domain orders by BAML's total
-        // float order, which gives NaN a defined position.
         Object::Float(_) => Ok(NaturalKind::Float),
         Object::Bigint(_) => Ok(NaturalKind::Bigint),
         Object::String(_) => Ok(NaturalKind::String),
@@ -218,9 +197,6 @@ pub(super) fn compare_natural_values(
     }
 }
 
-/// Whether the first element's runtime type tag puts `values` in one of the
-/// natural-sort primitive domains. Decides `Sortable.sort`'s dispatch (see
-/// `baml._is_primitive_array` in `comparable.baml`). Empty → `true`.
 pub(super) fn is_primitive_array_values(vm: &BexVm, values: &[Value]) -> bool {
     match values.first() {
         None => true,
@@ -251,20 +227,6 @@ impl BamlClassArray for PackageBamlImpl {
         Ok(array.len() as i64)
     }
 
-    /// Builds a new array of `length` elements, each equal to `value`.
-    ///
-    /// Static constructor for `baml.Array.filled`. A negative `length` clamps to
-    /// an empty array. `Value` is `Copy`, so every slot shares the same `value`
-    /// (for reference types, the same underlying object).
-    ///
-    /// The two non-positive cases are handled explicitly so they are not
-    /// conflated:
-    /// - A negative `length` clamps to an empty array, as documented.
-    /// - A `length` that exceeds `usize::MAX` (only possible on 32-bit targets
-    ///   such as `wasm32-unknown-unknown`) is requesting more elements than the
-    ///   platform can address, so it saturates to `usize::MAX`. The subsequent
-    ///   allocation then fails loudly rather than silently producing an empty
-    ///   array.
     fn filled(length: i64, value: &Value) -> Vec<Value> {
         if length <= 0 {
             return Vec::new();
@@ -298,7 +260,6 @@ impl BamlClassArray for PackageBamlImpl {
 
     fn slice(array: ArrayView<'_>, start: i64, end: i64) -> Vec<Value> {
         let start = resolve_slice_bound(start, array.len());
-        // An `end` resolving before `start` yields an empty slice.
         let end = resolve_slice_bound(end, array.len()).max(start);
         array[start..end].to_vec()
     }
@@ -312,8 +273,6 @@ impl BamlClassArray for PackageBamlImpl {
     fn insert(vm: &mut BexVm, array: &Value, item: &Value, idx: i64) -> Result<i64, VmRustFnError> {
         let mut array = vm.as_array_mut(array)?;
         let len = array.len();
-        // A negative `idx` counts from the end; `[0, len]` is the valid range
-        // (inserting at `len` appends).
         let Some(idx) = resolve_insert_index(idx, len) else {
             return Err(VmBamlError::InvalidArgument {
                 message: format!("array.insert: idx ({idx}) is out of range for length {len}"),
@@ -333,7 +292,6 @@ impl BamlClassArray for PackageBamlImpl {
     ) -> Result<(), VmRustFnError> {
         let mut array = vm.as_array_mut(array)?;
         let len = array.len();
-        // A negative `start` counts from the end; `[0, len]` is the valid range.
         let Some(start) = resolve_insert_index(start, len) else {
             return Err(VmBamlError::InvalidArgument {
                 message: format!("array.splice: start ({start}) is out of range for length {len}"),
@@ -367,10 +325,6 @@ impl BamlClassArray for PackageBamlImpl {
     }
 }
 
-/// `elements` joined by `separator` when every element is a string, the usual
-/// case: a string renders as itself, so there is no `to_string` to dispatch,
-/// and the parts are copied once into a buffer of the final size. `None` when
-/// some element is not a string.
 fn join_string_elements(
     vm: &BexVm,
     elements: &[Value],

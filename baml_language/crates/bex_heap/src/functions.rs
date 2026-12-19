@@ -1,13 +1,9 @@
-//! Function identity lookup owned by the engine's heap. Dynamic entries are
-//! weak: they never participate in tracing and are repaired/pruned by GC.
-
 use bex_vm_types::{HeapPtr, Object, PermitProof};
 use btel_types::{FunctionId, FunctionMetadata, FunctionMetadataTable};
 
 use crate::BexHeap;
 
 impl BexHeap {
-    /// Named manual operations share a definition across all VMs in this heap.
     pub fn named_span_function_id(
         &self,
         name: &str,
@@ -24,20 +20,12 @@ impl BexHeap {
         Ok(id)
     }
 
-    /// Reserve a definition identity without constructing a VM heap object.
     pub fn allocate_host_function_id(&self) -> Result<FunctionId, btel_types::FunctionIdExhausted> {
         self.functions.allocate_id()
     }
 
-    /// Register a function before publishing its first telemetry reference.
-    /// Return its stable ID after registration; unsupported functions return None.
-    ///
-    /// # Safety
-    /// The caller must exclude GC, and the pointer must belong to this heap
-    /// and refer to a fully initialized function. Linking must have finished.
     #[inline]
     pub unsafe fn register_telemetry_function(&self, ptr: HeapPtr) -> Option<FunctionId> {
-        // SAFETY: caller guarantees the live, completed object and excludes GC.
         let Object::Function(function) = (unsafe { ptr.get() }) else {
             return None;
         };
@@ -47,15 +35,12 @@ impl BexHeap {
         Some(id)
     }
 
-    /// Return an owned copy; never expose a weak pointer beyond the permit.
     pub fn function_metadata(
         &self,
         _proof: PermitProof<'_>,
         id: FunctionId,
     ) -> Option<FunctionMetadata> {
         let ptr = self.functions.get(id)?;
-        // SAFETY: the active permit excludes GC; registration publishes only
-        // initialized functions, and collection updates/removes weak entries.
         let Object::Function(function) = (unsafe { ptr.get() }) else {
             unreachable!("function lookup contains a non-function")
         };
@@ -63,17 +48,12 @@ impl BexHeap {
         function.runtime_metadata()
     }
 
-    /// Copy available metadata on demand. Collected IDs leave gaps, so the
-    /// snapshot is sorted by ID rather than treating its offsets as IDs.
     pub fn function_metadata_snapshot(&self, _proof: PermitProof<'_>) -> FunctionMetadataTable {
-        // Release the lookup locks before copying metadata. The permit keeps
-        // all references valid until their owned metadata has been constructed.
         let mut functions: Vec<_> = self
             .functions
             .references()
             .into_iter()
             .map(|ptr| {
-                // SAFETY: same permit/registration/collection invariant as lookup.
                 let Object::Function(function) = (unsafe { ptr.get() }) else {
                     unreachable!("function lookup contains a non-function")
                 };
@@ -86,9 +66,6 @@ impl BexHeap {
         FunctionMetadataTable { functions }
     }
 
-    /// Metadata for compile-time functions only. They are never moved or
-    /// collected after sealing, so no permit is needed. Sorted by ID; dynamic
-    /// functions (runtime-compiled or grafted) are absent.
     pub fn static_function_metadata(&self) -> FunctionMetadataTable {
         let functions = (0..self.compile_time_len())
             .filter_map(|index| match self.compile_time_object(index) {
@@ -100,8 +77,6 @@ impl BexHeap {
         FunctionMetadataTable { functions }
     }
 
-    /// Only called at the GC safepoint, after tracing/finalizer preservation
-    /// and before swapping or destroying from-space. Never marks anything live.
     pub(crate) fn update_function_lookup(&self) {
         self.functions.retain_dynamic(|ptr| {
             let Some(new_ptr) = self.forwarded(*ptr) else {

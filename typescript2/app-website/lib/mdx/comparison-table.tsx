@@ -5,7 +5,6 @@ type Cell = { tone: Tone; text: string };
 type Row = {
   label: string;
   cells: Cell[];
-  /** Tints the row in light purple, for the option the post is arguing for. */
   highlight?: boolean;
 };
 
@@ -18,7 +17,6 @@ const TONES = {
   warn: { className: 'text-amber-300 bg-amber-300/10', Icon: TriangleAlert },
 } as const;
 
-/** A table of options against criteria, each cell an icon (good / warn / bad) and a word or two. */
 export function ComparisonTable({
   columns,
   rows,

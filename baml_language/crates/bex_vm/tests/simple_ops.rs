@@ -1,11 +1,3 @@
-//! The dispatch loop runs scalar instructions (local and constant loads,
-//! stores, int arithmetic and comparisons, truthiness, branches) in a
-//! register-resident fast path that stops before any case it does not handle:
-//! a full operand stack, an int overflow, a heap value whose truthiness needs
-//! inspection, or a branch whose early-yield tick would poll. The full
-//! dispatch then runs that instruction. These tests cross each of those
-//! hand-offs and check the results match what the language defines.
-
 use std::sync::{Arc, atomic::AtomicBool};
 
 use baml_test_support::compile_source;
@@ -64,8 +56,6 @@ fn int_arithmetic_and_comparisons_in_loops() {
 
 #[test]
 fn overflow_in_a_hot_loop_wraps() {
-    // Each loop runs in the fast path until its values leave the inline range
-    // or wrap, which the full dispatch must compute with wrapping arithmetic.
     assert_eq!(
         run(r#"
             function grow_mul(seed: int) -> int {
@@ -96,10 +86,6 @@ fn overflow_in_a_hot_loop_wraps() {
 
 #[test]
 fn deep_operand_stacks_grow_through_the_full_dispatch() {
-    // An array literal's elements all sit on the operand stack until the
-    // array is built, so this one holds 300 at once: the fast path meets a
-    // full stack more than once and hands each growing push to the full
-    // dispatch.
     let len = 300;
     let elements = (0..len)
         .map(|i| format!("x * {i} + 1"))
@@ -122,8 +108,6 @@ fn deep_operand_stacks_grow_through_the_full_dispatch() {
 
 #[test]
 fn truthiness_of_scalars_and_heap_values() {
-    // Scalars take the fast path; strings, arrays and maps need the full
-    // dispatch's object inspection.
     assert_eq!(
         run(r#"
             function score(flag: bool, n: int, s: string, xs: int[]) -> int {

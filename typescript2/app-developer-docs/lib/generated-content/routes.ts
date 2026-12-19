@@ -111,8 +111,6 @@ export function createMemberAnchors(
   return anchors;
 }
 
-// Next can supply encoded catch-all segments to the page while metadata gets
-// decoded segments. Normalize both before looking up the immutable record.
 export function packageDocumentPath(
   segments: readonly string[] | undefined,
 ): string | null {

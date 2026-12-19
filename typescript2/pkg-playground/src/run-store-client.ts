@@ -70,17 +70,11 @@ export interface RunStoreClient {
   ): Promise<RequestCommandOutcome | string>;
   listRuns(filter?: RunListFilter): Promise<RunSummary[]>;
   listHistory(filter?: RunListFilter): Promise<RunSummary[]>;
-  /**
-   * Executions in the project's profile store, newest first. Structure and
-   * timing live there rather than in the run store.
-   */
   listExecutions(project: string): Promise<ExecutionListResult>;
-  /** One execution's threads, calling contexts, retained spans, and errors. */
   openExecution(
     project: string,
     executionId: string,
   ): Promise<ExecutionTelemetry>;
-  /** One captured value's media bytes, by content id. */
   readTelemetryMedia(project: string, cid: string): Promise<TelemetryMedia>;
   openHistory(boundaryId: BoundaryId): Promise<Run>;
   snapshot(boundaryId: BoundaryId): Promise<Run>;
@@ -93,10 +87,6 @@ export interface RunStoreClient {
   dispose(): void;
 }
 
-/** Error raised when the runtime rejects a playground command. Carries the
- *  machine-readable server error code so the UI can special-case categories
- *  like `projectNotReady` without parsing message text. The message keeps the
- *  legacy `code: message` shape for displays that render it verbatim. */
 export class RunCommandError extends Error {
   readonly code: string;
 
@@ -107,8 +97,6 @@ export class RunCommandError extends Error {
   }
 }
 
-/** Server rejection code for runs/previews while a rebuild is pending or the
- *  project has compile errors (fail-closed; see playground_server.rs). */
 export const PROJECT_NOT_READY_ERROR_CODE = 'projectNotReady';
 
 export function isProjectNotReadyError(error: unknown): boolean {
@@ -120,7 +108,6 @@ export function isProjectNotReadyError(error: unknown): boolean {
 
 export interface ExecutionListResult {
   executions: TelemetryExecution[];
-  /** True when nothing has run under this project yet. */
   storeMissing: boolean;
 }
 

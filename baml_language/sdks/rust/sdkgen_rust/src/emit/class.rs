@@ -1,12 +1,3 @@
-//! Class emission: a plain struct with public fields plus the value
-//! conversions — an owned tree, so a Rust host can never build the
-//! self-referencing values the engine's boundary cannot carry — or, for a
-//! class crossing by reference, an opaque wrapper around the engine's
-//! instance.
-//!
-//! The impl shapes are pinned by the hand-written executable spec in
-//! `bridge_rust/tests/conversions.rs`.
-
 use baml_sdkgen_types::{Class, ClassProperty, Name, Ty};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -20,16 +11,6 @@ use crate::{
     unions, wire_ty,
 };
 
-/// Emit the type + conversion impls for a class the analysis marked
-/// emitted, shaped by its [`ClassShape`], plus an `impl` block with its
-/// method bindings. Also returns non-fatal warnings: a method whose
-/// signature is not representable skips individually — it never poisons
-/// the class or its sibling methods (methods play no part in the analysis
-/// fixpoint).
-///
-/// A field-translation failure here means the analysis and the
-/// translator disagree on the supported subset — a generator bug; the
-/// caller escalates rather than skipping.
 pub(crate) fn emit(
     name: &Name,
     class: &Class,
@@ -37,9 +18,6 @@ pub(crate) fn emit(
 ) -> Result<(TokenStream, Vec<SkipWarning>), SkipWarning> {
     let mut warnings = Vec::new();
 
-    // The class's own `<...>` params come into scope for translating its
-    // fields: a `Ty::TypeVar` naming one resolves to that Rust generic
-    // parameter. `boxing_for` is inherited from `ctx` (set to this class).
     let class_params: Vec<String> = class
         .generic_params
         .iter()
@@ -50,11 +28,6 @@ pub(crate) fn emit(
         ..*ctx
     };
 
-    // Field-site boxing does not apply to method signatures: a method
-    // mentioning a same-SCC class (e.g. a static factory returning the
-    // class itself) is not a containment edge, so its types translate
-    // without a boxing owner. Scope (class params for instance methods,
-    // plus each method's own) is threaded through `emit_method` instead.
     let method_ctx = TyCtx {
         analysis: ctx.analysis,
         unions: ctx.unions,
@@ -63,12 +36,6 @@ pub(crate) fn emit(
         generic_params: &[],
     };
     let mut method_tokens: Vec<TokenStream> = Vec::new();
-    // Statics bind only their own `<...>` params — no receiver exists, so
-    // no class TypeVars ride the call ("no phantom class params"); the
-    // Rust caller names the impl's class params (turbofish on the struct),
-    // but those bindings are namespace-only and never sent. Instance
-    // methods bind the class params (from the monomorphized receiver)
-    // ahead of their own.
     for (methods, receiver, method_class_params) in [
         (&class.static_methods, Receiver::None, &[] as &[String]),
         (
@@ -102,12 +69,6 @@ pub(crate) fn emit(
     Ok((tokens, warnings))
 }
 
-/// A class crossing by reference: a private engine handle, no public
-/// constructor and no fields, methods that send the handle as their
-/// receiver, encoding that sends the handle, and equality by key. A generic
-/// class's Rust type names its type arguments, and its methods bind the
-/// class's parameters from them; decoding does not check them, since the
-/// engine judges the live object whenever the handle comes back.
 fn opaque_instance(
     name: &Name,
     class: &Class,
@@ -132,9 +93,6 @@ fn opaque_instance(
         .iter()
         .map(|id| quote! { <#id as ::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty() })
         .collect();
-    // The type parameters name what the instance is, not anything it holds:
-    // a marker that owns no `T` and leaves the wrapper `Send`, `Sync` and
-    // covariant whatever `T` is.
     let (bounded_generics, type_generics, marker, marker_value, wrap) = if param_idents.is_empty() {
         (
             TokenStream::new(),
@@ -227,8 +185,6 @@ fn opaque_instance(
     }
 }
 
-/// A class crossing by its fields: a struct with public fields, structural
-/// equality, and a field-by-field `class_value` codec.
 fn fields_struct(
     name: &Name,
     class: &Class,
@@ -241,9 +197,6 @@ fn fields_struct(
     let ident = idents::ident(field_ctx.analysis.names.type_name(name));
     let docs = doc_attrs(class.docstring.as_deref());
 
-    // A field is stated under the type it declares, the class's own type
-    // variables spelled as the type arguments the instance is stated with
-    // (bound in the emitted `to_baml_in`).
     let type_args_ident = quote::format_ident!("__baml_type_args");
     let instance_type_var = |name: &str| {
         class_params
@@ -253,15 +206,10 @@ fn fields_struct(
                 quote! { #type_args_ident[#index].clone() }
             })
     };
-    // Under the `serde` feature the JSON keys are the fields' `@json.rename`
-    // or BAML names, as in BAML's own JSON. A class that cannot derive says
-    // why on its docs, where a user missing the impl looks first.
     let derives_serde = field_ctx.analysis.derives_serde(name);
     let fallback = properties.iter().find(|prop| prop.json_fallback);
     let flatten = properties.iter().find(|prop| prop.json_flatten);
     let serde_attrs = if derives_serde {
-        // A `@json.flatten` class writes through its own impl, and a
-        // `@json.fallback` class reads and writes through its own.
         match (fallback, flatten) {
             (Some(_), _) => TokenStream::new(),
             (None, Some(_)) => {
@@ -289,8 +237,6 @@ fn fields_struct(
         quote! { #[cfg_attr(feature = "serde", doc = "", doc = #note)] }
     };
 
-    // Field attributes are for serde's derive, which a `@json.fallback` class
-    // does without.
     let derived_fields = derives_serde && fallback.is_none();
     let derives = std_trait_derives(
         properties
@@ -330,8 +276,6 @@ fn fields_struct(
             })?;
         let field_docs = doc_attrs(prop.docstring.as_deref());
         let json_key = analyze::json_key(prop);
-        // An ident reads as `r#type` and its key as `type`, so a key spelled
-        // `r#type` looks like the field's own name.
         let serde_rename = (derived_fields
             && !prop.json_flatten
             && (field_ident != json_key || json_key.starts_with("r#")))
@@ -344,7 +288,6 @@ fn fields_struct(
                 && alias_is_nullable(alias, field_ctx.analysis));
         let omit_null = class.json_omit_nulls && (optional || boxed_optional);
         let type_name = field_ctx.analysis.names.type_name(name);
-        // A boxed `Option` has no `is_none` of its own to name.
         let boxed_check = (boxed_optional && omit_null && derives_serde).then(|| {
             let path = format!("__baml_unset_{}_{type_name}_{field_name}", type_name.len());
             let function = idents::ident(&path);
@@ -363,8 +306,6 @@ fn fields_struct(
         let skip_check = boxed_check
             .as_ref()
             .map_or("::std::option::Option::is_none", |(path, _)| path.as_str());
-        // Named, because a bare `default` makes serde's derive ask `T: Default`
-        // of a class's own parameters.
         let serde_omit = (derived_fields && omit_null).then(|| {
             quote! {
                 #[cfg_attr(
@@ -374,8 +315,6 @@ fn fields_struct(
             }
         });
         literal_checks.extend(boxed_check.map(|(_, check)| check));
-        // Rust has no literal types, so the check a literal field stands for
-        // is written out: without it, every string fits a tag.
         let literal = field_ctx.analysis.literal_of(&prop.ty);
         let optional_literal = match &prop.ty {
             Ty::Union(items) => match unions::strip_null(items) {
@@ -394,7 +333,6 @@ fn fields_struct(
                 literal_check(type_name, field_name, literal, optional_literal.is_some())
             });
         let serde_literal = literal_check.as_ref().map(|(path, _)| {
-            // `@@json.omit_nulls` already names one.
             let default = (optional_literal.is_some() && !omit_null).then(|| quote! { default, });
             quote! { #[cfg_attr(feature = "serde", serde(#default deserialize_with = #path))] }
         });
@@ -450,9 +388,6 @@ fn fields_struct(
             declared_keys.push(quote! { declared.push(#json_key); });
             quote! { map.serialize_entry(#json_key, &self.#field_ident)?; }
         });
-        // BAML reads a missing `json` field as `null` (the type admits it), so
-        // serde must too, through user aliases of `json` as well. `Option`
-        // fields already read a missing key as `None`.
         let serde_default = (derived_fields
             && matches!(&prop.ty, Ty::TypeAlias(name) if field_ctx.analysis.is_json_alias(name)))
         .then(|| quote! { #[cfg_attr(feature = "serde", serde(default))] });
@@ -491,8 +426,6 @@ fn fields_struct(
         &optional_fields,
     );
 
-    // A field-less class still verifies the wire FQN on decode; it just
-    // has nothing to take from the accessor afterwards.
     let decode_body = if properties.is_empty() {
         quote! {
             ::baml_bridge::decode::ClassFields::new(v, #fqn)?;
@@ -507,9 +440,6 @@ fn fields_struct(
         }
     };
 
-    // `<T: BamlValue, …>` on the struct + impl headers, `<T, …>` on the
-    // referenced type, and one `<param>::baml_ty()` per param for the wire
-    // type-arg channel. All empty for a non-generic class.
     let param_idents: Vec<_> = class_params.iter().map(|p| idents::ident(p)).collect();
     let (bounded_generics, type_generics, wire_type_args) = if param_idents.is_empty() {
         (
@@ -531,13 +461,7 @@ fn fields_struct(
         )
     };
 
-    // A generic instance is stated with the type arguments of the slot it
-    // fills, which can be narrower than its Rust type arguments spell (a
-    // `Box<"a">` is a `Box<String>` in Rust); a non-generic class has only
-    // the one instantiation.
     let arity = param_idents.len();
-    // The fields are encoded one container level below the instance; a
-    // field-less instance encodes none.
     let encoder_param = if properties.is_empty() {
         quote! { _encoder }
     } else {
@@ -634,8 +558,6 @@ fn fields_struct(
                 }
             }
         }
-        // `serde(flatten)` would write a key twice when the map holds a key a
-        // declared field writes. The declared field wins, as in BAML's JSON.
         (true, None, Some(_)) => quote! {
             #[cfg(feature = "serde")]
             impl #serialize_generics ::serde::Serialize for #ident #type_generics {
@@ -700,8 +622,6 @@ fn fields_struct(
     })
 }
 
-/// The `serde_json::Value` method that says a tag's value is of `literal`'s
-/// JSON kind. The value itself is whatever the server sent.
 fn tag_kind_check(literal: &baml_base::Literal) -> Option<TokenStream> {
     match literal {
         baml_base::Literal::String(_) => {
@@ -717,8 +637,6 @@ fn tag_kind_check(literal: &baml_base::Literal) -> Option<TokenStream> {
     }
 }
 
-/// The value of a literal field, as its Rust type. `None` for the literals
-/// a class holding them gets no serde impls for.
 fn literal_value(literal: &baml_base::Literal) -> Option<TokenStream> {
     match literal {
         baml_base::Literal::String(value) => {
@@ -735,9 +653,6 @@ fn literal_value(literal: &baml_base::Literal) -> Option<TokenStream> {
     }
 }
 
-/// The `deserialize_with` function that rejects any value but `literal` for
-/// a field, or for an `optional` one any value but `literal` or `null`, and the
-/// path serde names it by. `None` for the literals with no check to write.
 fn literal_check(
     class: &str,
     field: &str,
@@ -755,7 +670,6 @@ fn literal_check(
         }
         baml_base::Literal::Float(_) | baml_base::Literal::Bigint(_) => return None,
     };
-    // The length keeps `A_b` + `c` and `A` + `b_c` apart.
     let path = format!("__baml_literal_{}_{class}_{field}", class.len());
     let function = idents::ident(&path);
     let message = format!("`{class}.{field}` holds another value than its literal");
@@ -785,16 +699,6 @@ fn literal_check(
     Some((path, check))
 }
 
-/// Whether a field of `owner` is optional: its type has a `null` arm
-/// (`T?`, `T | null`), or it names an alias that resolves to one. Such a
-/// field is an `Option<_>` in Rust, so the constructor leaves it `None`.
-///
-/// The `null` arm is stripped and the rest wrapped outside any boxing, so
-/// a nullable union is always `Option<_>`. Alias items are transparent
-/// `pub type`s and never box their body, so an alias field is too, unless
-/// the field itself boxes it (`Box<Alias>`, on a containment cycle). The
-/// `json` alias and its aliases admit `null` but are a
-/// `serde_json::Value`; they stay constructor arguments.
 fn is_optional(ty: &Ty, owner: &Name, analysis: &crate::analyze::Analysis) -> bool {
     match ty {
         Ty::TypeAlias(alias) => {
@@ -808,8 +712,6 @@ fn is_nullable(ty: &Ty) -> bool {
     matches!(ty, Ty::Union(items) if unions::strip_null(items).1)
 }
 
-/// Whether `alias` resolves, through any chain of aliases, to a nullable
-/// union (and so its Rust `pub type` is an `Option<_>`).
 fn alias_is_nullable(alias: &Name, analysis: &crate::analyze::Analysis) -> bool {
     let mut seen = std::collections::HashSet::new();
     let mut current = alias;
@@ -825,10 +727,6 @@ fn alias_is_nullable(alias: &Name, analysis: &crate::analyze::Analysis) -> bool 
     }
 }
 
-/// The field constructor: every required field as an argument, in
-/// declaration order, and every optional field `None`. Generated for every
-/// fields struct, so a caller can build any class through it and keep
-/// compiling when the class later gains an optional field.
 fn constructor(
     fn_ident: &proc_macro2::Ident,
     type_ident: &proc_macro2::Ident,
@@ -866,9 +764,6 @@ fn constructor(
         None => format!(" let value = {call};"),
     });
     docs.push(" ```".to_string());
-    // Clippy asks a `new()` without arguments for a `Default` impl. The
-    // SDK gives none on purpose: `Default` would also fill required fields,
-    // and a forgotten one would be sent as `""` or `0`.
     let new_without_default = required
         .is_empty()
         .then(|| quote! { #[allow(clippy::new_without_default)] });
@@ -889,11 +784,6 @@ fn constructor(
     }
 }
 
-/// The derives of a generated class or union enum: `Debug`, `Clone` and
-/// `PartialEq`, or only `Clone` when `lacking` names the field or arm that
-/// holds a tuple wider than Rust's standard library implements `Debug` and
-/// `PartialEq` for (12 slots), directly or through another such type. A
-/// note on the type's docs says which.
 pub(crate) fn std_trait_derives(lacking: Option<String>) -> TokenStream {
     match lacking {
         None => quote! { #[derive(Debug, Clone, PartialEq)] },

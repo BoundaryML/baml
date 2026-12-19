@@ -23,12 +23,6 @@ impl ShapeCache {
         ((class >> 4) ^ (class >> 10)) as usize % ENTRIES
     }
 
-    /// The instance `ptr` names and its class's shape, or `None` for an
-    /// object or a class too wide to pack.
-    ///
-    /// # Safety
-    ///
-    /// `ptr` names a live cell.
     #[allow(clippy::inline_always)]
     #[inline(always)]
     pub(crate) unsafe fn shape(&self, ptr: HeapPtr) -> Option<(InstanceRef, ClassShape)> {

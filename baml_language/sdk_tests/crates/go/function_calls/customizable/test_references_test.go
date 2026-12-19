@@ -1,10 +1,5 @@
 package sdk_test
 
-// Instances the runtime keeps to itself (`baml.hash.DefaultHasher`) cross as
-// references: one passed back is the same instance, wherever a class can sit.
-// Its state shows which instance a call reached: one hasher fed "a" and then
-// "b" hashes as a fresh one fed "ab".
-
 import (
 	"context"
 	"testing"
@@ -39,7 +34,6 @@ func Test_references_a_returned_instance_passed_back_is_the_same_instance(t *tes
 	if want := hashAfter(t, ctx, makeHasher(t, ctx), "ab"); fedTwice != want {
 		t.Fatalf("hasher fed a then b = %d, fresh hasher fed ab = %d", fedTwice, want)
 	}
-	// Negative control: a fresh hasher fed only "b" differs.
 	if fedTwice == hashAfter(t, ctx, makeHasher(t, ctx), "b") {
 		t.Fatal("the hasher's earlier write was lost")
 	}

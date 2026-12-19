@@ -1,11 +1,4 @@
 // biome-ignore-all lint/style/useFilenamingConvention: Preserve the existing exported component path.
-/**
- * Shared value renderer for Playground output.
- *
- * Recursively walks objects/arrays so nested $baml-typed values (e.g. media
- * inside a class) are rendered with their registered component.
- * The displayMode prop controls rendering context (inline, expanded, auto).
- */
 
 import { ChevronRight } from 'lucide-react';
 import { type FC, type ReactNode, useCallback, useState } from 'react';

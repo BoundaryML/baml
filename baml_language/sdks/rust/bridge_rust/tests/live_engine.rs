@@ -1,7 +1,3 @@
-//! End-to-end tests of the `baml_bridge` call path against a live engine:
-//! inline BAML source → compile → invoke → decode, exercising the same
-//! `bridge_cffi` / `bridge_ctypes` machinery a generated SDK composes.
-
 use std::{collections::HashMap, convert::Infallible, sync::OnceLock};
 
 mod common;
@@ -28,14 +24,11 @@ function make_unknown_pair() -> (int, unknown) { (1, "a") }
 function rt_unknown_pair(x: (int, unknown)) -> (int, unknown) { x }
 "#;
 
-/// Initialize the process-global runtime once for every test in this
-/// binary (they share the singleton by design).
 fn ensure_runtime() {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| {
         common::locate_dev_engine();
         let files = HashMap::from([("main.baml".to_string(), BAML_SRC.to_string())]);
-        // The vfs rejects trailing slashes (macOS's temp_dir ends in one).
         let root = std::env::temp_dir();
         let root = root.to_string_lossy();
         let root = root.trim_end_matches('/');
@@ -43,7 +36,6 @@ fn ensure_runtime() {
     });
 }
 
-/// Call a unary echo function synchronously and decode as the same type.
 fn round_trip<T: BamlValue>(fqn: &str, value: &T) -> T {
     ensure_runtime();
     runtime::invoke_sync::<T, Infallible>(fqn, |args| {
@@ -53,8 +45,6 @@ fn round_trip<T: BamlValue>(fqn: &str, value: &T) -> T {
     .unwrap_or_else(|e| panic!("{fqn} failed: {e}"))
 }
 
-/// The wire `BamlTy` a generated SDK would send for a `TypeVar` bound to
-/// `T` (generated code reaches it via the same private trait).
 fn ty_of<T: BamlValue>() -> baml_bridge::wire::BamlTy {
     <T as baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty()
 }
@@ -127,8 +117,6 @@ fn unset_takes_default_and_null_stays_null() {
 
 #[test]
 fn unknown_function_is_a_panic() {
-    // The engine reports a missing entry point on the panic arm (the same
-    // envelope python surfaces as `BamlPanic`), not as a thrown error.
     ensure_runtime();
     let result = runtime::invoke_sync::<i64, Infallible>("user.does_not_exist", |_| Ok(vec![]));
     match result {
@@ -167,7 +155,6 @@ async fn sync_invoke_inside_async_runtime_is_refused() {
 #[test]
 fn generic_identity_round_trips_with_explicit_type_args() {
     ensure_runtime();
-    // gid<T>(x: T) -> T, bound explicitly (as generated code always does).
     let seven = runtime::invoke_sync::<i64, Infallible>("user.gid", |args| {
         args.value("x", &7i64, &ty_of::<i64>())?;
         Ok(encode::type_args(vec![("T", ty_of::<i64>())]))
@@ -182,8 +169,6 @@ fn generic_identity_round_trips_with_explicit_type_args() {
     .expect("gid<string> succeeds");
     assert_eq!(hi, "hi");
 
-    // A container type argument exercises the nested `BamlTy` construction
-    // (`list<int>`) on the wire, round-tripping the whole value back.
     let xs = vec![1i64, 2, 3];
     let out = runtime::invoke_sync::<Vec<i64>, Infallible>("user.gid", |args| {
         args.value("x", &xs, &ty_of::<Vec<i64>>())?;
@@ -196,10 +181,6 @@ fn generic_identity_round_trips_with_explicit_type_args() {
 #[test]
 fn return_only_type_param_is_bound_from_type_args() {
     ensure_runtime();
-    // gname<T>() has no argument carrying `T`, so the binding can only come
-    // from the explicit type_args — proving they are honored, not merely
-    // recovered from argument inference. `reflect.Type.of<T>()` reflects the
-    // bound type's name back as a string.
     let int_name = runtime::invoke_sync::<String, Infallible>("user.gname", |_| {
         Ok(encode::type_args(vec![("T", ty_of::<i64>())]))
     })

@@ -1,10 +1,3 @@
-//! Shared emitter-internal representation of TypeScript-side symbols.
-//!
-//! These types describe what the emitter will render to TypeScript, as
-//! opposed to `baml_sdkgen_types` which describes BAML-side input
-//! symbols. The fan-out logic (sync + async per callable, companion
-//! suffix rules) is a verbatim port of `sdkgen_python_pydantic2/src/emit/mod.rs`.
-
 pub(crate) mod class;
 pub(crate) mod enum_;
 pub(crate) mod function;
@@ -29,7 +22,6 @@ use crate::{
     routing::{LeafPath, route},
 };
 
-/// Emitter-internal representation of one rendered TypeScript symbol.
 pub(crate) enum EmittedSymbol {
     Class(TypeScriptClass),
     Enum(TypeScriptEnum),
@@ -37,17 +29,9 @@ pub(crate) enum EmittedSymbol {
     Function(TypeScriptFunction),
 }
 
-/// Build-time sort key. Tuple of `(source_file_path, span_start)`
-/// derived from a `Symbol`'s `Origin`.
 pub(crate) type SortKey = (String, u32);
 
-/// Walk every `(Name, Symbol)` in the pool and build the
-/// `(LeafPath, EmittedSymbol, SortKey)` triples that drive emission.
-/// Function symbols fan out into sync + async bindings; all other
-/// variants are 1:1.
 pub(crate) fn build_emitted(pool: &SymbolPool) -> Vec<(LeafPath, EmittedSymbol, SortKey)> {
-    // Determinism: SymbolPool is a HashMap, so iteration order is
-    // nondeterministic. Sort pool entries by Name before the walk.
     let mut entries: Vec<(&Name, &Symbol)> = pool.iter().collect();
     entries.sort_by_key(|e| e.0);
 
@@ -56,12 +40,9 @@ pub(crate) fn build_emitted(pool: &SymbolPool) -> Vec<(LeafPath, EmittedSymbol, 
 
     for (key, symbol) in entries {
         let leaf = route(key);
-        // spec2: preserve the BAML name verbatim.
         let bare = key.name().as_str().to_string();
 
         match symbol {
-            // A host's own value crosses as the runtime's handle type, so it
-            // has no definition of its own.
             Symbol::Class(c) if c.crossing == ClassCrossing::HostValue => {}
             Symbol::Class(c) => {
                 let sort_key = origin_key(&c.origin);
@@ -78,8 +59,6 @@ pub(crate) fn build_emitted(pool: &SymbolPool) -> Vec<(LeafPath, EmittedSymbol, 
                 let class_fqn_root = key.to_string();
                 let static_methods =
                     expand_methods(&c.static_methods, &class_fqn_root, MethodKind::Static, &[]);
-                // Instance methods are class fields, so they share the
-                // property namespace.
                 let property_names: Vec<String> = c
                     .properties
                     .iter()
@@ -157,10 +136,6 @@ pub(crate) fn build_emitted(pool: &SymbolPool) -> Vec<(LeafPath, EmittedSymbol, 
     out
 }
 
-/// Fan out a `Symbol::Function` into its sync and async bindings.
-/// Companions arrive as their own pool entries (keyed on the suffixed
-/// name) and flow through this same path; they share the parent's span
-/// so `group_and_sort` keeps them contiguous within the leaf.
 fn expand_function(
     leaf: &LeafPath,
     key: &Name,
@@ -205,10 +180,6 @@ fn expand_function(
     );
 }
 
-/// Collect the unqualified leaf names of the thrown types in a `throws`
-/// `Ty`, in source order, de-duping exact-equal names. Class/Enum/
-/// `TypeAlias` contribute their unqualified leaf name; a union contributes
-/// each member's; an optional unwraps; anything else contributes nothing.
 fn collect_raises_names(throws: Option<&baml_sdkgen_types::Ty>) -> Vec<String> {
     use baml_sdkgen_types::Ty;
 
@@ -232,9 +203,6 @@ fn collect_raises_names(throws: Option<&baml_sdkgen_types::Ty>) -> Vec<String> {
     out
 }
 
-/// Fan out source-declared methods (parents and companions) into one
-/// `TypeScriptMethodBinding` per emitted line. Methods are sorted by `(file,
-/// span, name)` so a parent and its companions cluster together.
 fn expand_methods(
     methods: &[baml_sdkgen_types::Function],
     class_fqn_root: &str,
@@ -309,8 +277,6 @@ fn split_arguments(arguments: &[FunctionArgument]) -> (Vec<RequiredArg>, Vec<Opt
     )
 }
 
-/// Local bindings a generated leaf can declare besides its symbols: runtime
-/// imports and root wiring. A synthesized callable name must avoid them.
 const LEAF_HELPER_NAMES: &[&str] = &[
     "defineFunction",
     "defineInstanceFunction",
@@ -326,9 +292,6 @@ const LEAF_HELPER_NAMES: &[&str] = &[
     "setTypeMap",
 ];
 
-/// Allocate every free function's `(async name, blocking name)` per leaf
-/// module. The leaf's other exports (classes, enums, aliases) are reserved,
-/// so a generated name never shadows one.
 fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String, (String, String)> {
     let mut functions: HashMap<LeafPath, Vec<&Name>> = HashMap::new();
     let mut exports: HashMap<LeafPath, Vec<String>> = HashMap::new();
@@ -343,7 +306,6 @@ fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String,
                 .push(key.name().as_str().to_string());
         }
     }
-    // Child namespaces can be bound to a local `__ns_<kid>` alias.
     let mut kids: HashMap<Vec<String>, Vec<String>> = HashMap::new();
     for (key, _) in entries {
         let segments = route(key).segments;
@@ -369,12 +331,6 @@ fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String,
     out
 }
 
-/// Allocate one scope's callables in a single pass, keyed by BAML name:
-/// `(async name, blocking name)`. Authored names keep their spelling;
-/// synthesized names (`@spec`/`@stream` companions, then every `_sync`
-/// twin) take trailing underscores when they would collide with an
-/// authored name, another synthesized name, or a `reserved` name. Without
-/// this, sibling `foo` and `foo_sync` would both export `foo_sync`.
 pub(crate) fn allocate_callable_pairs<'a>(
     raw_names: impl IntoIterator<Item = &'a str>,
     reserved: impl IntoIterator<Item = String>,
@@ -407,12 +363,6 @@ pub(crate) fn allocate_callable_pairs<'a>(
         .collect()
 }
 
-/// The TS-side bare identifier for a callable's BAML name, used as the LHS
-/// of the async binding (the blocking sibling appends `_sync`).
-///
-/// A `@stream` companion becomes `$stream` (`$` is a valid TypeScript
-/// identifier character), and every other `@` becomes `_`. Thus `foo` stays
-/// `foo`, `foo@stream` becomes `foo$stream`, and `foo@spec` becomes `foo_spec`.
 fn bare_callable_name(name: &str) -> String {
     if let Some(base) = name.strip_suffix("@stream") {
         format!("{base}$stream")
@@ -421,8 +371,6 @@ fn bare_callable_name(name: &str) -> String {
     }
 }
 
-/// Shared fan-out for free functions. Calls `emit` twice: once for the async
-/// binding (the plain name) and once for the blocking `_sync` binding.
 #[allow(clippy::type_complexity)]
 fn expand_callable<F>(
     name: &str,

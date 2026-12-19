@@ -1,11 +1,6 @@
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 
-/**
- * A page's content: uploaded as a file (.md or .html, which sets the format) or written below in
- * the chosen format. `defaultValue` and `defaultFormat` bring back the current page or a refused
- * draft.
- */
 export function ContentField({
   defaultValue,
   defaultFormat = "markdown",

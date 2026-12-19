@@ -1,5 +1,3 @@
-// A release source is validated once; manifests, cache paths, and channel
-// mappings all use that same source identity.
 const DEFAULT_MANIFEST_BASE = "https://pkg.boundaryml.com/manifest/v1";
 const DOWNLOAD_TIMEOUT_SECONDS = 30;
 const MANIFEST_SCHEMA_VERSION = 1;
@@ -49,7 +47,6 @@ class ReleaseStore {
             },
             `manifest does not match requested ${selector}: ${result.channel}/${result.version}`,
         );
-        // Cache only validated metadata, separated by release source.
         baml.fs.mkdir(`${self.cache}/version`, baml.fs.MkdirOptions { recursive: true });
         write_atomic(cached, text);
         write_atomic(`${self.cache}/version/${result.version}.json`, text);

@@ -33,8 +33,6 @@ impl<T> UnsafeCell<T> {
 pub(crate) fn spin() {
     #[cfg(not(baml_loom))]
     std::hint::spin_loop();
-    // Loom must explore the other participant, not exhaust its branch budget
-    // modeling a hardware spin hint. Production NEVER yields here.
     #[cfg(baml_loom)]
     thread::yield_now();
 }

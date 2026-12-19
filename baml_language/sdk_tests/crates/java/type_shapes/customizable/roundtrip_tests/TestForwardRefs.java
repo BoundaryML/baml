@@ -1,15 +1,3 @@
-// Roundtrip coverage for `baml_sdk.forward_refs` — forward references.
-//
-// Port of python_pydantic2/type_shapes/customizable/roundtrip_tests/
-// test_forward_refs.py — same test names, cases, inputs, assertions.
-//
-// java-port note: `round_trip_node` is intentionally NOT exercised by a
-// `@Test` — `class Node { next Node }` has a *required* (non-optional)
-// self-reference, so no finite value can be constructed from the host side.
-// Python proves the symbol is merely reachable via a module-level
-// `# noqa: F401` import; the closest Java analog is a method-reference
-// field that forces javac to resolve `Fns.round_trip_node`'s signature
-// without ever calling it.
 package roundtrip_tests;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -51,7 +39,6 @@ class TestForwardRefs {
 
     @Test
     void test_forward_refs_round_trip_rec_list_with_other() {
-        // RecListWithOther = int | Other | RecListWithOther[]
         assertEquals(
                 new RecListWithOther.IntValue(1L),
                 Fns.round_trip_rec_list_with_other(new RecListWithOther.IntValue(1L)));
@@ -66,10 +53,6 @@ class TestForwardRefs {
 
     @Test
     void test_forward_refs_round_trip_g_node_int() {
-        // The leaf node carries `children=[]`; this exercises the empty-list
-        // round trip fixed under Bug A (35b). See TestGenerics.java for the
-        // java-port note on the `new GNode<Long>(...)` generic-constructor
-        // shape this port assumes.
         GNode<Long> g = new GNode<>(List.of(new GNode<>(List.of())));
         assertEquals(g, Fns.round_trip_g_node_int(g));
     }

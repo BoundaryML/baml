@@ -1,10 +1,3 @@
-//! A builder-style [`RuntimeIo`] stub for the credential-resolution tests.
-//!
-//! Every method not configured behaves like an empty environment: no env vars,
-//! no readable files, and an HTTP endpoint that 404s. That is deliberately the
-//! shape of "a machine with no AWS/GCP credentials at all", so a test that
-//! forgets to configure a source fails closed.
-
 use std::{
     collections::HashMap,
     future::Future,
@@ -23,8 +16,6 @@ use sys_types::{
     runtime_io::{RuntimeIo, RuntimeIoError},
 };
 
-/// Counts the IO a resolution actually performed, so a test can assert that
-/// explicit credentials short-circuit the chain entirely.
 #[derive(Default)]
 pub(crate) struct Calls {
     env: AtomicUsize,
@@ -131,7 +122,6 @@ fn read_only_body() -> sys_types::VmBamlError {
     }
 }
 
-/// A response body that reads as the stub's configured text.
 struct StubBody(String);
 
 impl HttpBodyResource for StubBody {
@@ -154,7 +144,6 @@ impl HttpBodyResource for StubBody {
     fn measure(&self, _meter: &mut sys_types::Meter) {}
 }
 
-/// An `OAuth2` token endpoint success body.
 pub(crate) fn token_response(access_token: &str) -> String {
     serde_json::json!({
         "access_token": access_token,
@@ -164,9 +153,6 @@ pub(crate) fn token_response(access_token: &str) -> String {
     .to_string()
 }
 
-/// An `authorized_user` (refresh-grant) credential document. `tag` makes the
-/// credential material unique per test, so the fork's process-wide token cache
-/// can never serve one test's token to another.
 pub(crate) fn authorized_user_json(tag: &str) -> String {
     serde_json::json!({
         "type": "authorized_user",

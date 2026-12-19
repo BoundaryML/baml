@@ -1,4 +1,3 @@
-"""Common host values exercised through real generated functions and capture."""
 
 import asyncio
 from datetime import date, datetime, timezone

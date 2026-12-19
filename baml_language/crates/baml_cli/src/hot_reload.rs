@@ -1,5 +1,3 @@
-//! `baml run --hot`: patch the running program whenever its source changes.
-
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -13,25 +11,16 @@ use crate::paint::Painter;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
-/// What `--hot` watches, and the source the running program was compiled
-/// from, keyed as `HotFiles` reads it: the watcher's first snapshot, so a save
-/// made while the program was starting is still applied.
 pub(crate) struct HotWatch {
     pub(crate) files: HotFiles,
     pub(crate) built: BTreeMap<String, String>,
 }
 
 pub(crate) enum HotFiles {
-    /// A project, by its root: the files project discovery finds, ignore files
-    /// and source root included, so a patch compiles what the program was
-    /// built from.
     Project(PathBuf),
-    /// One standalone file (`--file`).
     File(PathBuf),
 }
 
-/// How a standalone file is keyed in the baseline: by its name, the way
-/// `HotFiles::File` reads it.
 pub(crate) fn file_key(path: &Path) -> String {
     path.file_name()
         .expect("a standalone file has a name")
@@ -39,9 +28,6 @@ pub(crate) fn file_key(path: &Path) -> String {
         .into_owned()
 }
 
-/// The sources as they stand on disk, keyed as the baseline keys them:
-/// relative to the project root, or by file name for a standalone file.
-/// `None` when a file cannot be read, such as while an editor replaces it.
 fn read_sources(files: &HotFiles) -> Option<BTreeMap<String, String>> {
     match files {
         HotFiles::Project(root) => {
@@ -60,9 +46,6 @@ fn read_sources(files: &HotFiles) -> Option<BTreeMap<String, String>> {
     }
 }
 
-/// One cargo-style status line on stderr, beside the program's own output:
-/// the verb right-aligned and painted by `paint`, then `message`, then
-/// `details`, each on its own line under the message.
 #[allow(
     clippy::print_stderr,
     reason = "swap reports go to stderr, beside the running program's own output"
@@ -87,8 +70,6 @@ fn duration(elapsed: std::time::Duration) -> String {
     }
 }
 
-/// A rejection's reasons, each one line, without the shared "which needs a
-/// restart" the header already says.
 fn reasons(problems: &[String]) -> Vec<String> {
     problems
         .iter()
@@ -106,9 +87,7 @@ async fn patch(engine: &Arc<BexEngine>, sources: &BTreeMap<String, String>) {
     let painter = Painter::stderr();
     let took = painter.dim(format!("({})", duration(started.elapsed())));
     let failed = |verb| painter.bad(verb);
-    // On any failure the program keeps running the last good code.
     match result {
-        // A save that swaps nothing, such as a comment, says nothing.
         Ok(names) if names.is_empty() => {}
         Ok(names) => report(
             "Swapped",
@@ -132,7 +111,6 @@ async fn patch(engine: &Arc<BexEngine>, sources: &BTreeMap<String, String>) {
     }
 }
 
-/// Watch until aborted.
 pub(crate) fn spawn(
     rt: &tokio::runtime::Runtime,
     engine: Arc<BexEngine>,

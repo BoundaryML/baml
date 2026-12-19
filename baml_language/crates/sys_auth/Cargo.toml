@@ -1,7 +1,3 @@
-# The only provider-specific Rust that survives the sys_llm → native-BAML
-# migration: the two auth seams BAML cannot express (RS256 JWT signing for
-# Google Cloud, SigV4 HMAC-SHA256 for AWS). Everything else about a provider
-# request is built and parsed in `.baml`.
 [package]
 name = "sys_auth"
 version.workspace = true

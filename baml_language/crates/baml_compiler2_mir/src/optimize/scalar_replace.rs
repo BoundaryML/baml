@@ -1,31 +1,3 @@
-//! Scalar replacement of class instances that never leave their function.
-//!
-//! An instance the function builds, reads and writes field by field, and
-//! hands to nothing else, is a bag of slots only this frame can see. Each
-//! slot becomes a local and the allocation disappears: a field read is a
-//! local read, a field write a local write.
-//!
-//! The unit is a *group*: a root local whose every definition builds an
-//! instance of one class, plus the locals that only ever alias it. An alias
-//! is a local with a single definition, a copy of the root or of another
-//! alias, that provably names the root's current instance wherever it is
-//! used. A group is replaced when every mention of its members is one of:
-//!
-//! - a definition of the root by a class aggregate,
-//! - the copy that defines an alias,
-//! - a field projection `member.f`, read or written, alone or as the base of
-//!   a longer place (`member.f.g`, `member.f[i]`),
-//! - a discarding `drop(member)`.
-//!
-//! Any other mention hands the reference to something this pass does not
-//! model (a call, another object, the return slot, a type test, a string
-//! join, a closure cell, the unwinder), and the group is left alone.
-//!
-//! Field locals are written exactly where the instance's slots were, so a
-//! trap between two writes leaves a handler the same values either way. A
-//! rebuilt root assigns every field local at the point the allocation was
-//! stored, after all of its initializers have been evaluated.
-
 use std::collections::VecDeque;
 
 use baml_compiler2_hir_ty::{extern_loc::ClassRef, layout};
@@ -37,11 +9,7 @@ use crate::{
     Operand, Place, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TypeDefId, escape,
 };
 
-/// Replace every non-escaping instance in `body` with one local per field.
 pub(super) fn run(interner: &mut ModuleInterner<'_>, body: &mut MirFunctionBody, arity: usize) {
-    // Replacing an outer instance turns the store of an inner one into a copy
-    // between locals, which makes the inner one a candidate. Each round
-    // removes at least one aggregate, so this ends.
     while replace_once(interner, body, arity) {}
 }
 
@@ -60,31 +28,21 @@ fn replace_once(
     groups.rewrite(interner, body)
 }
 
-/// An instance the body builds into a root local.
 struct Object<'db> {
     class: ClassRef<'db>,
-    /// Slot count of `class`.
     fields: usize,
-    /// The locals that alias the root.
     aliases: Vec<Local>,
-    /// Per slot: whether the body stores to it after construction.
     written: Vec<bool>,
-    /// Whether some mention of a member is not a field access.
     escaped: bool,
 }
 
 struct Groups<'db> {
-    /// Per local: the instance it is a root of.
     objects: Vec<Option<Object<'db>>>,
-    /// Per local: the root of the group it belongs to. A root is its own.
     root: Vec<Option<Local>>,
-    /// Per alias: the local its defining copy reads.
     source: Vec<Option<Local>>,
 }
 
 impl<'db> Groups<'db> {
-    /// The groups of `body`, before any mention is checked. `None` when the
-    /// body builds no instance into a local of its own.
     fn find(
         lookup: &(impl BcuLookup<'db> + ?Sized),
         body: &MirFunctionBody,
@@ -93,7 +51,6 @@ impl<'db> Groups<'db> {
         let db = lookup.db();
         let root_pkg = lookup.root();
         let n = body.locals.len();
-        // Whole-local definitions; a store to a projection is not one.
         let mut defs = vec![0usize; n];
         let mut built = vec![0usize; n];
         let mut class: Vec<Option<TypeDefId>> = vec![None; n];
@@ -124,7 +81,6 @@ impl<'db> Groups<'db> {
                                     .replace(*built_as)
                                     .is_none_or(|c| c == *built_as);
                             }
-                            // A change of type moves the same object.
                             value => {
                                 if let Some(source) = value.moved_local() {
                                     copied[local.0] = Some(source);
@@ -150,8 +106,6 @@ impl<'db> Groups<'db> {
             return None;
         }
 
-        // The return slot and parameters are visible to the caller, and a
-        // captured local's slot holds a cell.
         let eligible = |local: usize| local > arity && !body.locals[local].is_captured;
         let mut objects: Vec<Option<Object<'db>>> = (0..n).map(|_| None).collect();
         for local in 0..n {
@@ -164,7 +118,6 @@ impl<'db> Groups<'db> {
             let Some(class_ref) = lookup.resolve_class(class_id) else {
                 continue;
             };
-            // The collector runs a finalizer on the instance, so it has to exist.
             if escape::may_finalize(db, root_pkg, &class_ref) {
                 continue;
             }
@@ -187,8 +140,6 @@ impl<'db> Groups<'db> {
             if !alias(local) {
                 continue;
             }
-            // Follow the copies to a root. A chain longer than the body has
-            // locals is a cycle, which only dead code can spell.
             let mut at = local;
             let mut steps = 0;
             while alias(at) && steps <= n {
@@ -214,9 +165,6 @@ impl<'db> Groups<'db> {
         self.source[local.0].is_some()
     }
 
-    /// The effect of `statement` on which aliases name their root's current
-    /// instance: rebuilding the root strands them, and an alias is as good as
-    /// the local its copy read.
     fn transfer(&self, statement: &StatementKind, valid: &mut [bool]) {
         let StatementKind::Assign {
             destination: Place::Local(local),
@@ -234,10 +182,6 @@ impl<'db> Groups<'db> {
         }
     }
 
-    /// Per block, the aliases that name their root's current instance on
-    /// entry, on every path there. A forward must-analysis: nothing holds at
-    /// the function's entry, and a handler is entered from every point of the
-    /// blocks it protects.
     fn valid_aliases(&self, body: &MirFunctionBody) -> Vec<Option<Vec<bool>>> {
         fn join(
             target: BlockId,
@@ -294,13 +238,9 @@ impl<'db> Groups<'db> {
         entries
     }
 
-    /// Mark every group with a mention that is not a field access.
     fn find_escapes(&mut self, body: &mut MirFunctionBody) {
         let entries = self.valid_aliases(body);
-        // The visitors take the body mutably to serve the rewrite too; this
-        // walk changes nothing.
         for block in &mut body.blocks {
-            // An unreached block constrains nothing.
             let mut valid = entries[block.id.0]
                 .clone()
                 .unwrap_or_else(|| vec![true; self.root.len()]);
@@ -322,8 +262,6 @@ impl<'db> Groups<'db> {
                             });
                         }
                     }
-                    // The copy that makes an alias. Whether its source still
-                    // names the root is carried into the alias by `transfer`.
                     StatementKind::Assign {
                         destination: Place::Local(local),
                         value: Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_),
@@ -343,8 +281,6 @@ impl<'db> Groups<'db> {
         }
     }
 
-    /// Check one place the body evaluates. `access` is how the whole place is
-    /// used, and `None` for the base of a longer place.
     fn mention(&mut self, place: &Place, access: Option<Access>, valid: &[bool]) {
         match place {
             Place::Local(local) => self.leak(*local),
@@ -379,7 +315,6 @@ impl<'db> Groups<'db> {
         }
     }
 
-    /// A member is used as a whole value.
     fn leak(&mut self, local: Local) {
         if let Some(root) = self.root[local.0]
             && let Some(object) = &mut self.objects[root.0]
@@ -388,13 +323,10 @@ impl<'db> Groups<'db> {
         }
     }
 
-    /// Give every surviving group its field locals and rewrite its mentions.
-    /// Replace the groups that did not escape; returns whether any was.
     fn rewrite(&self, interner: &mut ModuleInterner<'db>, body: &mut MirFunctionBody) -> bool {
         let db = interner.db();
         let root_pkg = interner.root();
         let n = body.locals.len();
-        // Per local: the root of its group, when the group is replaced.
         let mut replaced: Vec<Option<Local>> = self
             .root
             .iter()
@@ -407,7 +339,6 @@ impl<'db> Groups<'db> {
             })
             .collect();
 
-        // What every construction stores in each slot, by static type.
         let mut initial: Vec<Vec<Initial>> = (0..n)
             .map(|local| match (&self.objects[local], replaced[local]) {
                 (Some(object), Some(_)) => vec![Initial::Unseen; object.fields],
@@ -427,10 +358,6 @@ impl<'db> Groups<'db> {
             }
         }
 
-        // Each slot's type: what the constructions store, or what the class
-        // declares at the class arguments of the root's declared type. A
-        // group whose root does not state those arguments, where a slot needs
-        // them, stays an object.
         let mut slot_tys: Vec<Vec<(RuntimeTy, bool)>> = vec![Vec::new(); n];
         for root in 0..n {
             let (Some(object), Some(_)) = (&self.objects[root], replaced[root]) else {
@@ -448,8 +375,6 @@ impl<'db> Groups<'db> {
                 ),
                 _ => None,
             };
-            // A field's declared type at the root's class arguments, when the
-            // root states them.
             let declared_at_arguments = |declared: &baml_type::Ty| {
                 let substituted = baml_type::unify::substitute_ty(declared, bindings.as_ref()?);
                 let aliases = &crate::resolved_aliases_for_package(db, root_pkg).0;
@@ -459,10 +384,6 @@ impl<'db> Groups<'db> {
                 .iter()
                 .enumerate()
                 .map(|(field, initial)| match (initial, declared.get(field)) {
-                    // Only the constructions store here, so the slot holds
-                    // what they hold. An `unknown` is the program's when the
-                    // field is declared `unknown`, as written or at the
-                    // root's class arguments.
                     (Initial::Known(ty), declared) if !object.written[field] => Some((
                         ty.clone(),
                         matches!(ty, RuntimeTy::Unknown)
@@ -474,7 +395,6 @@ impl<'db> Groups<'db> {
                                     )
                             }),
                     )),
-                    // A later store is checked against the declared type.
                     (Initial::Known(ty), Some((_, declared)))
                         if matches!(
                             (declared, ty),
@@ -541,9 +461,6 @@ impl<'db> Groups<'db> {
             block.statements.reserve(statements.len());
             for mut statement in statements {
                 let span = statement.span;
-                // A slot may be declared narrower than its field (what the
-                // constructions store), so a move into or out of one says
-                // how the type changes.
                 let assign = |locals: &[LocalDecl], local: Local, operand: Operand| -> Statement {
                     let declared = crate::Declared { locals, captures };
                     let value = match crate::dispatch::operand_ty(interner, declared, &operand) {
@@ -567,11 +484,6 @@ impl<'db> Groups<'db> {
                         value: Rvalue::Aggregate { fields, .. },
                     } if replaced[local.0] == Some(*local) => {
                         let slots = &slots[local.0];
-                        // The instance came into being with every slot set at
-                        // once, after every initializer was read. An
-                        // initializer that reads a place can trap, or can read
-                        // a slot this construction overwrites, so those are
-                        // all read into temporaries before any slot changes.
                         let mut stores = Vec::with_capacity(slots.len());
                         for (slot, mut field) in slots.iter().zip(std::mem::take(fields)) {
                             visit_operand(&mut field, &mut |place, _| slot_of(place));
@@ -603,8 +515,6 @@ impl<'db> Groups<'db> {
                             slot_of(place);
                             replaced_any |= *place != before;
                         });
-                        // A copy into or out of a slot moves between the
-                        // slot's type and the other side's.
                         if replaced_any
                             && let StatementKind::Assign {
                                 destination,
@@ -633,8 +543,6 @@ impl<'db> Groups<'db> {
     }
 }
 
-/// Rewrite the field projection of a replaced group's member inside `place`
-/// to the slot's local.
 fn replace_field(place: &mut Place, replaced: &[Option<Local>], slots: &[Vec<Local>]) {
     match place {
         Place::Field { base, field } => {
@@ -651,12 +559,10 @@ fn replace_field(place: &mut Place, replaced: &[Option<Local>], slots: &[Vec<Loc
     }
 }
 
-/// The static type every construction gives a slot.
 #[derive(Clone)]
 enum Initial {
     Unseen,
     Known(RuntimeTy),
-    /// The constructions disagree, or one of them has no usable type.
     Mixed,
 }
 
@@ -670,8 +576,6 @@ impl Initial {
     }
 }
 
-/// The type of the value `operand` reads, when its local or constant states
-/// one. A literal type widens to its base, so `1` and an `int` local agree.
 fn operand_ty(locals: &[LocalDecl], operand: &Operand) -> Option<RuntimeTy> {
     let ty = match operand {
         Operand::Constant(Constant::Int(_)) => RuntimeTy::Int,
@@ -688,20 +592,17 @@ fn operand_ty(locals: &[LocalDecl], operand: &Operand) -> Option<RuntimeTy> {
         RuntimeTy::Literal(Literal::Float(_), _) => Some(RuntimeTy::Float),
         RuntimeTy::Literal(Literal::Bool(_), _) => Some(RuntimeTy::Bool),
         RuntimeTy::Literal(Literal::String(_), _) => Some(RuntimeTy::String),
-        // Lowering types some temporaries `null` while they hold an object.
         RuntimeTy::Null => None,
         ty => Some(ty),
     }
 }
 
-/// How a place the body names is used.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
     Read,
     Write,
 }
 
-/// The place a terminator stores its result in, on its normal edge.
 pub(super) fn terminator_destination(terminator: &Terminator) -> Option<&Place> {
     match terminator {
         Terminator::Call { destination, .. }
@@ -728,8 +629,6 @@ fn visit_operand(operand: &mut Operand, f: &mut impl FnMut(&mut Place, Access)) 
     }
 }
 
-/// Every place `value` evaluates. Exhaustive on purpose: a mention this walk
-/// misses is an escape the pass does not see.
 fn visit_rvalue(value: &mut Rvalue, f: &mut impl FnMut(&mut Place, Access)) {
     match value {
         Rvalue::Use(operand)

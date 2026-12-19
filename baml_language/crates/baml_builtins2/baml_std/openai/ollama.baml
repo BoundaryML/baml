@@ -1,17 +1,3 @@
-/// A local Ollama server through its OpenAI-compatible
-/// chat-completions endpoint.
-///
-/// The whole client is four deviations from `openai.GenericClient`:
-///   * the base URL defaults to `http://localhost:11434/v1`. The `/v1` is
-///     load-bearing — Ollama serves the OpenAI-compatible API only under that
-///     prefix, and a bare `:11434` default 404s on every call.
-///   * no credential is required (and none is sent unless one is configured).
-///   * the `system` role is allowed, like every other client here: Ollama passes
-///     it straight through to the model's template.
-///   * image URLs are fetched and inlined as base64. Ollama's OpenAI-compat
-///     docs are explicit — "Base64 encoded image ✓ / Image URL ✗" — so an
-///     `Image.from_url` prompt would otherwise reach a server that cannot read
-///     it (`inline_image_urls`).
 class OllamaClient {
     model: string,
     base_url: ai.Credential?,
@@ -26,19 +12,9 @@ class OllamaClient {
     top_p: float?,
     stop: string[]?,
     seed: int?,
-    // Record request/response bodies (and raw SSE events) on the ModelCall wire
-    // records delivered through on_event. Status, headers, and timing are
-    // always recorded; this flag only gates the bodies.
     capture_wire: bool,
-    // The deadlines of one request attempt: a Duration is the end-to-end
-    // total; ai.LlmTimeoutOptions also sets the connect, first-token and
-    // stream-token limits. Null is the default: 5 minutes total, 10 seconds
-    // to connect. Browser/Wasm does not enforce the transport limits.
     timeout: baml.time.Duration | ai.LlmTimeoutOptions | null,
 
-    /// Creates a client. Construction reads no environment variable, so
-    /// declaring one is always safe; credentials and endpoints resolve when a
-    /// request is built.
     function new(
         model: string,
         base_url: ai.Credential? = null,
@@ -71,20 +47,14 @@ class OllamaClient {
         }
     }
 
-    /// The request-time credential, if one is configured. Ollama requires
-    /// none, so `null` is the ordinary case and no auth header is sent.
     function resolved_api_key(self) -> string? {
         ai.wire.resolve_credential(self.api_key, null)
     }
 
-    /// The request-time base URL, or `http://localhost:11434/v1`. The `/v1`
-    /// is load-bearing: Ollama serves the OpenAI-compatible API only there.
     function resolved_base_url(self) -> string {
         ai.wire.resolve_credential(self.base_url, null) ?? "http://localhost:11434/v1"
     }
 
-    /// The provider record: everything the shared chat core needs to know
-    /// about this endpoint.
     function compat(self) -> root.internal.ChatCompat {
         root.internal.ChatCompat.new(
             provider = self.provider(),
@@ -94,12 +64,6 @@ class OllamaClient {
         )
     }
 
-    /// The per-request parameters handed to the shared chat core.
-    ///
-    /// # Parameters
-    ///
-    /// - `preview`: omit the credential, for rendering a request without
-    ///   sending it.
     function params(self, preview: bool = false) -> root.internal.ChatParams {
         root.internal.ChatParams.new(
             model = self.model,

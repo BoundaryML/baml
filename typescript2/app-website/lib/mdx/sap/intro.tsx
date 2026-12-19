@@ -136,19 +136,6 @@ export const TechniqueTitle: React.FC<{
         </div>
         <div>{takeaways?.notes}</div>
       </div>
-      {/* <table className="min-w-full divide-y divide-gray-200">
-        <tbody className="divide-y divide-gray-200 bg-white">
-          <tr>
-            <td className="whitespace-nowrap px-6 py-4 text-sm text-gray-800">
-              Easy to implement.
-            </td>
-            <td className="whitespace-nowrap px-6 py-4 text-sm text-gray-800">
-              No guarantees. The LLM will likely not listen to your instructions
-              some percentage of the time.
-            </td>
-          </tr>
-        </tbody>
-      </table> */}
     </div>
   );
 };

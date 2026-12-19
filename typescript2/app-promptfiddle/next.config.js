@@ -6,11 +6,6 @@ import { PHASE_DEVELOPMENT_SERVER } from 'next/constants.js';
 const projectDir = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 
-// Worker entry files from @codingame/monaco-vscode-api use ES module syntax
-// (import/export). Webpack copies them as raw assets via the `new URL()`
-// pattern. Next.js's TerserPlugin parses all .js assets as scripts and chokes
-// on import/export. Patch the TerserPlugin's optimize method to mark worker
-// assets as already-minimized so they get skipped.
 try {
   const terserPath = require.resolve(
     'next/dist/build/webpack/plugins/terser-webpack-plugin/src/index.js',
@@ -34,11 +29,8 @@ try {
   console.warn('[next.config] Could not patch TerserPlugin:', e.message);
 }
 
-/** @type {import('next').NextConfig} */
 export default function nextConfig(phase) {
   return {
-    // Keep dev and production builds isolated so a running dev server
-    // can't corrupt the manifests that `next build` needs to finalize.
     distDir: phase === PHASE_DEVELOPMENT_SERVER ? '.next-dev' : '.next-build',
     experimental: {
       typedRoutes: true,
@@ -54,7 +46,6 @@ export default function nextConfig(phase) {
         'pkg-proto': path.resolve(projectDir, '../pkg-proto/src'),
       };
 
-      // Enable WASM support for bridge_wasm
       config.experiments = {
         ...config.experiments,
         asyncWebAssembly: true,
@@ -65,11 +56,6 @@ export default function nextConfig(phase) {
         type: 'asset/source',
       });
 
-      // just-bash/browser bundle still references a few Node.js built-ins
-      // (gzip/gunzip commands — dead code in browser). Webpack 5 treats
-      // "node:X" as an unhandled URI scheme and bails before resolve runs.
-      // Rewrite node:-prefixed imports to bare names so resolve.fallback
-      // can map them to empty modules.
       config.plugins.push(
         new webpack.NormalModuleReplacementPlugin(/^node:/, (resource) => {
           resource.request = resource.request.replace(/^node:/, '');

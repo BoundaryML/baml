@@ -1,25 +1,15 @@
-//! Shared BAML types exposed to every code generator.
-//!
-//! The representation itself belongs to `baml_type`: generators consume the
-//! same compiler-owned qualified names and the same structurally narrowed type
-//! family instead of maintaining a parallel enum with lossy conversions.
-
 pub use baml_type::{
     CodegenFunctionParamTy as CallableParam, CodegenTy as Ty, Freshness,
     FunctionParamMode as CodegenFunctionParamMode, ParamTy, QualifiedTypeName as Name,
     is_synthetic_effect_param,
 };
 
-/// Test each immediate structural child in declaration order, stopping on true.
-/// Alias definitions are not expanded: callers own symbol lookup and cycle policy.
-/// The exhaustive match makes new type variants require a traversal decision.
 pub fn any_type_child(ty: &Ty, mut predicate: impl FnMut(&Ty) -> bool) -> bool {
     let mut found = false;
     ty.visit_children(&mut |child| found = found || predicate(child));
     found
 }
 
-/// Visit every node in pre-order without expanding named aliases.
 pub fn visit_type(ty: &Ty, visitor: &mut impl FnMut(&Ty)) {
     visitor(ty);
     any_type_child(ty, |child| {

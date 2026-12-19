@@ -23,20 +23,7 @@ import {
 } from './compat';
 import { WebviewPanel } from './panels/WebviewPanel';
 
-// ── One client per window ────────────────────────────────────────────────
-//
-// The server multiplexes projects: it receives the window's workspace
-// folders, discovers every BAML project underneath them, and serves ALL
-// `.baml` documents, including read-only stdlib documents, which belong
-// to no project and previously caused the extension to spawn a doomed
-// sibling server per stdlib directory (its `baml.openBamlPanel`
-// registration collided with the first client's and start() rejected).
-// One client also makes the `baml.trace.server` setting work (the client
-// id is the literal `baml`), and Start/Stop/Restart act on the whole
-// window instead of one arbitrary project.
-
 let client: LanguageClient | undefined;
-/** The restart in flight, so a second request queues instead of racing. */
 let restarting: Promise<void> | undefined;
 let stdlibDocuments: StdlibDocuments;
 let stdlibConnection: vscode.Disposable | undefined;
@@ -47,14 +34,6 @@ let currentServerState: 'starting' | 'running' | 'stopped' | 'error' =
 let statusBarItem: vscode.StatusBarItem | undefined;
 let playgroundDir: string | undefined;
 
-// ── The `baml` wrapper ───────────────────────────────────────────────────
-//
-// The extension never runs a toolchain binary directly: it runs the `baml`
-// wrapper, which picks the toolchain (`BAML_TOOLCHAIN`, else the nearest
-// `[toolchain]` pin in a `baml.toml` or the `baml.workspace.toml` at or above
-// its working directory, else the machine default) and execs it.
-
-/** The folder in a package that holds its BAML files. */
 const BAML_SRC_DIR = 'baml_src';
 
 type WrapperSource = 'BAML_CLI_PATH' | 'baml.cliPath' | 'PATH';
@@ -64,8 +43,6 @@ interface Wrapper {
   source: WrapperSource;
 }
 
-/** Where the wrapper comes from, in precedence order. Resolved at every
- * server start, so a changed setting takes effect on restart. */
 function resolveWrapper(): Wrapper {
   const fromEnv = process.env.BAML_CLI_PATH;
   if (fromEnv) {
@@ -82,13 +59,6 @@ function resolveWrapper(): Wrapper {
 
 let wrapper: Wrapper = { path: 'baml', source: 'PATH' };
 
-/**
- * The server's working directory: the window's first workspace folder. One
- * server serves the whole window, and the wrapper reads its toolchain pin by
- * walking up from its cwd, so the first folder (VS Code's primary) is the
- * pin that applies to every folder. Reordering folders takes effect on the
- * next start; `BAML_TOOLCHAIN` overrides any pin outright.
- */
 function serverWorkingDirectory(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }
@@ -100,20 +70,11 @@ function getExtVersion(): string {
   );
 }
 
-/** A project as the server lists it: its root path, and the name it declares
- * in `[package].name` if it declares one. */
 interface ProjectEntry {
   path: string;
   name?: string;
 }
 
-/**
- * How a project reads in the status bar.
- *
- * A package that names itself is shown by that name. Most do not, and the
- * fallback is the directory, kept with its parent so two checkouts of one
- * project stay apart.
- */
 function projectLabel(project: ProjectEntry): string {
   if (project.name) {
     return project.name;
@@ -124,8 +85,6 @@ function projectLabel(project: ProjectEntry): string {
   return parent && parent !== name ? `${parent}/${name}` : name || project.path;
 }
 
-/** Escape text for trusted Markdown, so a path's brackets or asterisks
- * cannot break the link that carries it. */
 function escapeMarkdown(text: string): string {
   return text.replace(/[\\`*_[\]()<>]/g, '\\$&');
 }
@@ -239,7 +198,6 @@ function playgroundArgsForPath(projectPath?: string): {
       };
     }
   } catch {
-    // Fall through to --project-dir. The CLI will surface the real path error.
   }
 
   return { args: ['playground', '--project-dir', projectPath] };
@@ -247,10 +205,6 @@ function playgroundArgsForPath(projectPath?: string): {
 
 function openPlaygroundInBrowserTerminal(projectPath?: string): void {
   const { args, cwd } = playgroundArgsForPath(projectPath);
-  // The CLI IS the terminal's process (no shell): a shell-hosted server gets
-  // killed about a second in when the Python extension reclaims the new
-  // terminal to type its venv activation (it interrupts the foreground
-  // process first). No shell also means no quoting and no shell integration.
   const terminal = vscode.window.createTerminal({
     name: 'BAML Playground',
     shellArgs: args,
@@ -276,12 +230,6 @@ function createClient(context: vscode.ExtensionContext): LanguageClient {
   };
 
   const clientOptions: LanguageClientOptions = {
-    // Every `.baml` document in the window — project files, files outside
-    // any project (the server mints provisional roots for those), and
-    // read-only stdlib documents alike. No `workspaceFolder` pin: the
-    // client library forwards ALL workspace folders in `initialize` and
-    // `workspace/didChangeWorkspaceFolders`, and the server discovers
-    // projects underneath them.
     documentSelector: [
       { language: 'baml', scheme: 'file' },
       { language: 'baml', scheme: STDLIB_SCHEME },
@@ -308,8 +256,6 @@ function createClient(context: vscode.ExtensionContext): LanguageClient {
     synchronize: {
       fileEvents: [
         vscode.workspace.createFileSystemWatcher('**/*.baml'),
-        // Manifests, source folders and ignore files decide what is read. Their
-        // changes reach the server as didChangeWatchedFiles; it rediscovers.
         vscode.workspace.createFileSystemWatcher(
           `**/{baml.toml,baml.workspace.toml,.gitignore,.ignore,${BAML_SRC_DIR}}`,
         ),
@@ -317,9 +263,6 @@ function createClient(context: vscode.ExtensionContext): LanguageClient {
     },
   };
 
-  // The literal id `baml` is what makes the `baml.trace.server` setting
-  // work: vscode-languageclient looks the trace level up under the client
-  // id, and the previous per-root ids (`baml:/path`) never matched.
   const created = new LanguageClient(
     'baml',
     'BAML Language Server',
@@ -379,9 +322,6 @@ function createClient(context: vscode.ExtensionContext): LanguageClient {
   created.onNotification(
     'baml/listProjects',
     (params: { projects: (ProjectEntry | string)[] }) => {
-      // A server older than this extension lists bare paths. That skew is the
-      // designed arrangement, not an edge case: the wrapper exists so a
-      // project can pin an older toolchain than the editor is running.
       knownProjects = (params.projects ?? []).map((project) =>
         typeof project === 'string' ? { path: project } : project,
       );
@@ -410,21 +350,8 @@ async function startClient(): Promise<void> {
   }
 }
 
-/**
- * Stop the running server and start a fresh client: the wrapper path and
- * working directory are re-resolved, so a changed `baml.cliPath` or a
- * reordered workspace takes effect. `LanguageClient.restart()` would reuse
- * the options it was created with.
- *
- * Restarts queue behind one another. Two at once would each stop the client
- * they saw and then each create a replacement, and the one that finished
- * first would be left running with nothing referencing it: a live server that
- * never stops, not even on deactivate, still handling notifications into
- * shared state.
- */
 function restartClient(context: vscode.ExtensionContext): Promise<void> {
   const queued = (restarting ?? Promise.resolve())
-    // A failed restart must not poison the ones behind it.
     .catch(() => undefined)
     .then(async () => {
       const current = client;
@@ -482,8 +409,6 @@ export async function activate(context: vscode.ExtensionContext) {
 
   client = createClient(context);
 
-  // ── Commands ────────────────────────────────────────────────────────
-
   context.subscriptions.push(
     vscode.commands.registerCommand('baml.openLogs', () => {
       client?.outputChannel.show();
@@ -499,8 +424,6 @@ export async function activate(context: vscode.ExtensionContext) {
     }),
   );
 
-  // A changed wrapper setting restarts the server on the new path; an
-  // environment override (`BAML_CLI_PATH`) makes the setting moot.
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(async (event) => {
       if (!event.affectsConfiguration('baml.cliPath')) {
@@ -532,9 +455,6 @@ export async function activate(context: vscode.ExtensionContext) {
     }),
   );
 
-  // "Open Playground" accepts an optional project path (passed from the
-  // status bar tooltip links). Routes through the LSP so
-  // NativePlaygroundSender can decide how to open it (and attach the port).
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'baml.openPlayground',
@@ -566,8 +486,6 @@ export async function activate(context: vscode.ExtensionContext) {
     ),
   );
 
-  // Activation fires on `onLanguage:baml`, so a BAML document exists (or
-  // is about to): start immediately.
   await startClient();
 }
 

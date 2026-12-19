@@ -10,7 +10,6 @@ const globalWithWasm = globalThis as typeof globalThis & {
   BAML_WASM_PANIC_REGISTRY: WasmPanicRegistry;
 };
 
-// Initialize once
 if (!globalWithWasm.BAML_WASM_PANIC_REGISTRY) {
   globalWithWasm.BAML_WASM_PANIC_REGISTRY = new WasmPanicRegistry();
 }

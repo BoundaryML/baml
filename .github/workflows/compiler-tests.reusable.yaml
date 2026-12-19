@@ -1,6 +1,3 @@
-# Shared by Cargo CI and the docs-only path in ci.yaml. Compiler changes build
-# the CLI once for both compiler tests and documentation examples. Docs-only
-# changes build just the CLI and avoid the platform/SDK test matrix.
 name: Compiler and Documentation Tests (Reusable)
 
 on:
@@ -39,15 +36,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -92,7 +83,6 @@ jobs:
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         if: inputs.run-compiler-tests
         run: cargo fetch
@@ -100,10 +90,6 @@ jobs:
 
       - name: "Build tests and CLI binaries with --timings"
         if: inputs.run-compiler-tests
-        # Single unified Cargo build matching the warm Trunk target/ cache
-        # feature set (without `baml_pack_host`). Running both packages under
-        # one feature unification avoids recompiling shared crates across
-        # separate invocations.
         run: cargo build --tests --bin baml-cli -p baml_tests -p baml_cli --all-features --timings
         working-directory: baml_language
 
@@ -112,15 +98,6 @@ jobs:
         run: cargo build -p baml_cli --bin baml-cli --all-features --timings
         working-directory: baml_language
 
-      # This job owns glibc coverage of non-VM `baml_tests` (compiler snapshots
-      # + Cranelift/BCU/compiler integration suites) and non-VM `baml_cli` tests,
-      # executed in parallel in a single nextest invocation with `INSTA_UPDATE=no`.
-      # Skips the ~68 legacy VM integration binaries in `baml_tests`, legacy
-      # VM/pack-host CLI tests (`baml_corpus`, `pack_e2e`, `embedded_telemetry_e2e`,
-      # `boundary_telemetry_e2e`, `telemetry_recording_e2e`, `signal_e2e`,
-      # `signal_forwarding_e2e`, `wrapper_command_context_e2e`), and WASM suites
-      # (`wasm_e2e`, `pack_wasm_e2e`, `wasm_differential_e2e`, which run in
-      # `wasm-backend-e2e`).
       - name: "Run compiler, CLI, and snapshot tests"
         if: inputs.run-compiler-tests
         env:
@@ -162,14 +139,9 @@ jobs:
       - name: Execute documentation behavior and inferred-signature assertions
         env:
           BAML_BINARY: ${{ github.workspace }}/baml_language/target/debug/baml-cli
-          # Content-addressed keys include the compiler fingerprint and project
-          # inputs. Reuse the stdlib across examples without writing into source.
           BAML_HOME: ${{ runner.temp }}/baml-documentation-home
         run: pnpm --filter app-developer-docs docs:book:validate
         working-directory: typescript2
-      # The full baml_cli::baml_corpus test above already executes
-      # root.compiler.mounted_interface_diagnostics. Do not compile the corpus
-      # again just to select those three package-boundary assertions.
 
       - name: "Show sccache stats"
         if: always()

@@ -1,12 +1,3 @@
-"""Tuples as stream items, offline: `baml_sdk.tuple_streams` scripts each
-function's client to replay fixed text deltas, so the generated stream
-companions run the ordinary partial/final parse with no replay server.
-
-  * `stream_tuple_items` -- `(string, int)[]`: partials are lists of native
-    tuples, `[("a", 1)]` first; the final value is `[("a", 1), ("b", 2)]`.
-  * `stream_tuple_final` -- `(int, string)`: every partial is itself a
-    native tuple, and so is the final value `(1, "a")`.
-"""
 import asyncio
 
 from baml_bridge.cffi.v1 import baml_type_pb2
@@ -30,7 +21,6 @@ _STRING = baml_type_pb2.BAML_TY_PRIMITIVE_STRING
 
 
 def _assert_carries(value, slot_kinds):
-    """A native tuple carrying exactly the tuple type `slot_kinds` spells."""
     assert isinstance(value, tuple)
     assert isinstance(value, BamlTuple)
     assert [slot.primitive.kind for slot in value._ty.tuple.items] == slot_kinds
@@ -67,7 +57,6 @@ def _assert_items_partials(partials):
         assert partial == [("a", 1), ("b", 2)][: len(partial)]
 
 
-# SDK_PARITY_LINT(skip): C# streams tuples from its own tuples fixture
 def test_tuples_stream_items():
     stream = stream_tuple_items_stream_sync("x")
     _assert_items_partials(_drain(stream))
@@ -94,7 +83,6 @@ def _assert_final_partials(partials):
     assert partials[-1] == (1, "a")
 
 
-# SDK_PARITY_LINT(skip): C# streams tuples from its own tuples fixture
 def test_tuples_stream_final():
     stream = stream_tuple_final_stream_sync("x")
     _assert_final_partials(_drain(stream))

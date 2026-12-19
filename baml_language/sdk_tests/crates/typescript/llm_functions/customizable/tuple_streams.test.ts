@@ -59,7 +59,6 @@ function expectFinalPartials(partials: ([number, string])[]) {
 }
 
 describe("tuple streams", () => {
-  // SDK_PARITY_LINT(skip): C# streams tuples from its own tuples fixture
   it("tuples_stream_items", async () => {
     if (hasSyncCalls) {
       const stream = tuple_streams.stream_tuple_items$stream_sync("x");
@@ -75,7 +74,6 @@ describe("tuple streams", () => {
     expect(await tuple_streams.stream_tuple_items("x")).toEqual(ITEMS);
   });
 
-  // SDK_PARITY_LINT(skip): C# streams tuples from its own tuples fixture
   it("tuples_stream_final", async () => {
     if (hasSyncCalls) {
       const stream = tuple_streams.stream_tuple_final$stream_sync("x");

@@ -1,7 +1,3 @@
-// Instances the runtime keeps to itself (`baml.hash.DefaultHasher`) cross as
-// references: one passed back is the same instance, wherever a class can sit.
-// Its state shows which instance a call reached: one hasher fed "a" and then
-// "b" hashes as a fresh one fed "ab".
 #include <baml_sdk.h>
 #include <baml_test.h>
 
@@ -19,7 +15,6 @@ BAML_TEST(references_a_returned_instance_passed_back_is_the_same_instance) {
   const int64_t fed_twice = references::hash_after(hasher, "b");
   BAML_ASSERT_EQ(fed_twice,
                  references::hash_after(references::make_hasher(), "ab"));
-  // Negative control: a fresh hasher fed only "b" differs.
   BAML_ASSERT(fed_twice !=
               references::hash_after(references::make_hasher(), "b"));
 }

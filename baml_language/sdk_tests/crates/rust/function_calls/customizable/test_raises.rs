@@ -1,23 +1,7 @@
-//! Throws-contract documentation coverage.
-//!
-//! Pins how the generator renders the inferred throws contract
-//! (`callable_throws`) into generated documentation, using **unqualified**
-//! type names. python renders a Google-style `Raises:` block, split between
-//! the runtime `__doc__` (free functions) and the `.pyi` stub (methods);
-//! ADAPTATION(rust): the Rust rendering is the idiomatic `# Errors` rustdoc
-//! section (the one `clippy::missing_errors_doc` asks for) on the `///`
-//! docs — the single surface for functions and methods alike — so every
-//! case asserts on the generated source text (the test cwd is the
-//! generated crate root).
-
 use baml_sdk::raises_test::{
     DocLoader, InferredThrow_sync, LoadDoc_sync, PureLen_sync, Reparse_sync,
 };
 
-/// The generated `raises_test` module source. PROVISIONAL: the module's
-/// on-disk layout is not pinned (the generator may emit
-/// `src/raises_test/mod.rs`, `src/raises_test.rs`, or an inline module in
-/// `src/lib.rs`), so probe each candidate.
 fn _raises_test_source() -> String {
     for path in ["src/raises_test/mod.rs", "src/raises_test.rs", "src/lib.rs"] {
         if let Ok(src) = std::fs::read_to_string(path)
@@ -29,10 +13,6 @@ fn _raises_test_source() -> String {
     panic!("generated raises_test source not found");
 }
 
-/// The doc-comment text attached to the item introduced at `marker` — the
-/// Rust analogue of python's `inspect.getdoc`: the contiguous `///` block
-/// directly above the line containing `marker` (attribute lines in between
-/// are skipped), with the comment syntax stripped.
 fn _getdoc(src: &str, marker: &str) -> Option<String> {
     let lines: Vec<&str> = src.lines().collect();
     let at = lines.iter().position(|line| line.contains(marker))?;
@@ -42,7 +22,6 @@ fn _getdoc(src: &str, marker: &str) -> Option<String> {
         if let Some(text) = trimmed.strip_prefix("///") {
             doc.push(text.strip_prefix(' ').unwrap_or(text));
         } else if trimmed.starts_with("#[") {
-            // Attributes may sit between the doc block and the item line.
             continue;
         } else {
             break;
@@ -57,9 +36,6 @@ fn _getdoc(src: &str, marker: &str) -> Option<String> {
 
 #[test]
 fn test_raises_imports() {
-    // python asserts the generated symbols import; in Rust the `use` above
-    // resolving at compile time is the assertion. Touch each symbol so the
-    // imports are exercised.
     let _: Option<DocLoader> = None;
     let _ = (InferredThrow_sync, LoadDoc_sync, PureLen_sync, Reparse_sync);
 }
@@ -106,8 +82,6 @@ fn test_raises_summary_precedes_raises_block() {
 
 #[test]
 fn test_raises_inferred_contract_without_clause_still_raises() {
-    // No written `throws` clause, but the body throws ParseError — the
-    // inferred contract (callable_throws) still surfaces an Errors section.
     let src = _raises_test_source();
     let doc =
         _getdoc(&src, "fn InferredThrow_sync(").expect("no doc comment on InferredThrow_sync");
@@ -126,12 +100,6 @@ fn test_raises_non_throwing_function_has_no_raises_block() {
 
 #[test]
 fn test_raises_method_raises_block_in_pyi() {
-    // python carries method `Raises:` blocks in the .pyi (the pyright/IDE
-    // surface) only, with the runtime `.py` __doc__ trailer reserved for
-    // free functions.
-    // DIVERGENCE(rust): there is no stub/runtime split — the `///` docs on
-    // the generated methods are the single surface for both, so the method
-    // cases assert on the generated source like everything else here.
     let src = _raises_test_source();
 
     let load_block = _def_block(&src, "fn load(");
@@ -147,11 +115,6 @@ fn test_raises_method_raises_block_in_pyi() {
     );
 }
 
-/// The generated source's member block for `marker`: the attached `///` doc
-/// comment (which is where Rust carries `# Errors`) plus the marker itself.
-/// (python slices the `.pyi` source from `marker` down to the next
-/// def/decorator line because a docstring sits *inside* a python `def`; Rust
-/// doc comments *precede* the item, so the block is collected upward.)
 fn _def_block(src: &str, marker: &str) -> String {
     assert!(src.contains(marker), "marker {marker:?} not found");
     let doc = _getdoc(src, marker).unwrap_or_default();

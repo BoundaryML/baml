@@ -10,7 +10,6 @@ import (
 	baml_go "github.com/boundaryml/baml-go"
 )
 
-// SDK_PARITY_LINT(skip): Go's hand-written reflect facade; the host_reflect fixture that would cover it does not compile
 func Test_reflect_facade_builds_runtime_declarations_and_decodes_their_instances(t *testing.T) {
 	ctx := context.Background()
 	category, err := bamlreflect.Enum(ctx, "Category", []bamlreflect.EnumValue{
@@ -31,8 +30,6 @@ func Test_reflect_facade_builds_runtime_declarations_and_decodes_their_instances
 		t.Fatalf("runtime class name = %q, %v", name, err)
 	}
 
-	// An instance of a run-time declaration crosses as the engine's own
-	// reference: Go holds it as an OpaqueHandle and can pass it back.
 	parsed, err := baml_sdk.GenericTestsParseAs[any](ctx, `{"label":"ok","category":"RED"}`, baml_go.WithTypeArg("T", record))
 	instance, ok := parsed.(baml_go.OpaqueHandle)
 	if err != nil || !ok {

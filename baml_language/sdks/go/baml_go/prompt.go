@@ -10,14 +10,10 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Prompt is the portable bridge representation of an ai.Prompt value. It owns
-// a copied prompt tree rather than a runtime handle, so it can be persisted or
-// passed into a different BAML runtime without retaining engine identity.
 type Prompt struct {
 	value *cffi.BamlValuePromptAst
 }
 
-// PromptMessage is the structural view returned by Prompt.Messages.
 type PromptMessage struct {
 	Role     string
 	Content  string
@@ -44,8 +40,6 @@ func PromptInput(prompt Prompt) Input {
 	}}}
 }
 
-// MarshalJSON exposes a detached, portable form without leaking protobuf
-// implementation types through the public API.
 func (prompt Prompt) MarshalJSON() ([]byte, error) {
 	if prompt.value == nil || prompt.value.Value == nil {
 		return nil, fmt.Errorf("cannot serialize an uninitialized BAML Prompt")
@@ -71,8 +65,6 @@ func (prompt *Prompt) UnmarshalJSON(payload []byte) error {
 var _ json.Marshaler = Prompt{}
 var _ json.Unmarshaler = (*Prompt)(nil)
 
-// Prompt decodes a canonical prompt payload. The returned value is detached
-// from the result envelope and can be re-entered through PromptInput.
 func (value Value) Prompt() (Prompt, error) {
 	unwrapped, err := value.unwrapUnionVariants()
 	if err != nil {
@@ -88,8 +80,6 @@ func (value Value) Prompt() (Prompt, error) {
 	return Prompt{value: proto.Clone(item.PromptAstValue).(*cffi.BamlValuePromptAst)}, nil
 }
 
-// Text renders this portable prompt through the canonical ai.Prompt method.
-// The prompt remains reusable because every call sends a fresh payload copy.
 func (prompt Prompt) Text(ctx context.Context, options ...CallOption) (string, error) {
 	value, err := Call(ctx, "ai.Prompt.text", map[string]Input{"self": prompt.BAMLInput()}, options...)
 	if err != nil {
@@ -98,7 +88,6 @@ func (prompt Prompt) Text(ctx context.Context, options ...CallOption) (string, e
 	return value.String()
 }
 
-// Messages returns the canonical structural message projection.
 func (prompt Prompt) Messages(ctx context.Context, options ...CallOption) ([]PromptMessage, error) {
 	value, err := Call(ctx, "ai.Prompt.messages", map[string]Input{"self": prompt.BAMLInput()}, options...)
 	if err != nil {

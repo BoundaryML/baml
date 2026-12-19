@@ -1,6 +1,3 @@
-//! BEP-91 effect inference (`baml_compiler2_hir_ty::effects`): the
-//! verification cases of the BEP's page A, plus callback instantiation.
-
 #[cfg(test)]
 mod tests {
     use baml_compiler2_hir_ty::effects::{Hole, function_effects};
@@ -8,8 +5,6 @@ mod tests {
 
     use crate::engine::TestDbExt;
 
-    /// `name`'s effects as sorted strings: tag names, and holes by kind
-    /// (`Param(f)`, `InterfaceMethod(m)`, `Field(f)`, `Indirect`, `Top`).
     fn effects_of(db: &ProjectDatabase, file: baml_base::SourceFile, name: &str) -> Vec<String> {
         let function = *baml_compiler2_hir::item_data::file_functions(db, file)
             .iter()
@@ -399,11 +394,6 @@ function via_package() -> string {
         );
     }
 
-    /// `Package.current()` reads everything its package can run, which
-    /// includes the caller itself: here `probe` reaches `writer` only through
-    /// reflection, and `writer` reaches the only effect through a call back
-    /// into `probe`. The package, `probe`, `writer`, `helper` and `caller`
-    /// are solved as one cycle; `pure`, which reads nothing, stays outside it.
     #[test]
     fn the_package_is_solved_in_a_cycle_with_its_reflective_callers() {
         check(
@@ -433,10 +423,6 @@ function caller() -> string { probe() }
 
     #[test]
     fn an_llm_call_reaches_its_client_through_an_interface() {
-        // The LLM function's body calls its generated companions, so calls in
-        // the prompt are counted; the request itself goes through the client
-        // interface, so its `Net` is behind an `InterfaceMethod` hole that a
-        // whole-program consumer resolves (README, open question 3).
         let mut db = crate::compiler2_tir::support::make_db();
         let file = db.file(
             "test.baml",
@@ -526,11 +512,6 @@ function mapped(ps: Point[]) -> int[] { ps.map((p) -> { p.x }) }
         );
     }
 
-    /// A recursive group whose only leaf effect is at its first member, which
-    /// each other member reaches only back along the ring (`f{i}` calls
-    /// `f{i-1}`). Salsa's fixpoint, entered at `f0`, carried the effect one
-    /// link per iteration and panicked past its 200-iteration cap; solved
-    /// as one cycle in source order, it takes two passes.
     #[test]
     fn a_long_recursive_group_converges() {
         const N: usize = 250;
@@ -554,8 +535,6 @@ function mapped(ps: Point[]) -> int[] { ps.map((p) -> { p.x }) }
             .iter()
             .map(|name| (name.as_str(), &["Console", "RustIo"][..]))
             .collect();
-        // Inferring `throws` recurses down the 250-deep call chain, which
-        // outgrows a test thread's stack in a debug build.
         std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .stack_size(256 * 1024 * 1024)

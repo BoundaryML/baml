@@ -1,8 +1,3 @@
-//! End-to-end native executable tests for the clean-room Cranelift AOT stack:
-//! BAML source -> `ProjectDatabase` -> `.bmeta` + `.bcu` bytes -> **`drop(db)`**
-//! -> `baml_mir_linker::link` + `optimize(Two)` -> `baml_cranelift::compile`
-//! -> link `.o` + `libbex2_runtime.a` via `cc` -> execute native binary.
-
 use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -25,8 +20,6 @@ use baml_tests::engine::TestDbExt;
 #[path = "common/corpus_suites.rs"]
 mod corpus_suites;
 
-/// Compiles a single-package BAML source string through the full drop-Salsa
-/// `.bmeta` + `.bcu` -> `baml_mir_linker::link` + `optimize` pipeline.
 fn link_single_package(source: &str, opt: OptLevel) -> LinkedMirProgram {
     let mut db = ProjectDatabase::new();
     let app = db.workspace(Path::new("/cranelift-e2e-app"));
@@ -34,8 +27,6 @@ fn link_single_package(source: &str, opt: OptLevel) -> LinkedMirProgram {
     decode_and_link(&serialize_world_and_drop_db(db, app), opt)
 }
 
-/// Asserts `db` has no error diagnostics, serializes `app`'s world to raw
-/// `.bmeta` + `.bcu` artifact bytes and drops `db` before returning.
 fn serialize_world_and_drop_db(db: ProjectDatabase, app: SourceRoot) -> SerializedProgram {
     let serialized = {
         let diagnostics = ProjectDiagnostics::collect(&db);
@@ -56,14 +47,12 @@ fn serialize_world_and_drop_db(db: ProjectDatabase, app: SourceRoot) -> Serializ
     serialized
 }
 
-/// 100% Salsa-free decoding, MIR linking, and post-link optimization.
 fn decode_and_link(serialized: &SerializedProgram, opt: OptLevel) -> LinkedMirProgram {
     serialized
         .decode_and_link(opt, false)
         .expect("MIR link succeeds")
 }
 
-/// Finds the `FuncId` of a root-package free function by short name.
 fn find_root_func(program: &LinkedMirProgram, name: &str) -> FuncId {
     let pkg = program.package(program.root_package);
     for raw in pkg.func_range.clone() {
@@ -79,10 +68,7 @@ fn find_root_func(program: &LinkedMirProgram, name: &str) -> FuncId {
     panic!("root function `{name}` not found");
 }
 
-/// Locates archive `filename` (`libbex2_runtime.a`, `libstd_<crate>.a`, `libbaml_native_compiler.a`) built by
-/// `cargo build --profile fasttest -p bex2_runtime -p baml_native_compiler -p std_* --features bex2_runtime/entry,bex2_runtime/checks`.
 fn archive_path(filename: &str) -> PathBuf {
-    // Cargo puts test binaries in a folder somewhere below the one for the profile.
     if let Ok(exe) = std::env::current_exe()
         && let Some(archive) = exe
             .ancestors()
@@ -101,9 +87,6 @@ fn archive_path(filename: &str) -> PathBuf {
     fallback
 }
 
-/// Links `native_obj` against its required `libstd_*.a` archives and
-/// `libbex2_runtime.a` in `dir` with the `baml pack --native` linker driver,
-/// keeping its symbols, and returns the executable path.
 fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf {
     let bin_path = dir.join(name);
     let mut std_libs: Vec<PathBuf> = native_obj
@@ -138,15 +121,10 @@ fn run_binary(bin: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
     cmd.output().expect("execute compiled binary")
 }
 
-/// `O0` with the checked (slow-path allocation) runtime profile.
 const O0_CHECKED: CompileOptions = options(OptLevel::Zero, RuntimeProfile::Checked, false);
-/// `O2` with the release runtime profile.
 const O2: CompileOptions = options(OptLevel::Two, RuntimeProfile::Release, false);
-/// `O2` with the checked (slow-path allocation) runtime profile.
 const O2_CHECKED: CompileOptions = options(OptLevel::Two, RuntimeProfile::Checked, false);
-/// [`O2`] plus CLIF text.
 const O2_CLIF: CompileOptions = options(OptLevel::Two, RuntimeProfile::Release, true);
-/// [`O2_CHECKED`] plus CLIF text.
 const O2_CHECKED_CLIF: CompileOptions = options(OptLevel::Two, RuntimeProfile::Checked, true);
 
 const fn options(opt_level: OptLevel, profile: RuntimeProfile, emit_clif: bool) -> CompileOptions {
@@ -158,7 +136,6 @@ const fn options(opt_level: OptLevel, profile: RuntimeProfile, emit_clif: bool) 
     }
 }
 
-/// Packs root function `entry_fn` alone, as `display_name`.
 fn single(program: &LinkedMirProgram, entry_fn: &str, display_name: &str) -> PackMode {
     PackMode::Single {
         func: find_root_func(program, entry_fn),
@@ -166,7 +143,6 @@ fn single(program: &LinkedMirProgram, entry_fn: &str, display_name: &str) -> Pac
     }
 }
 
-/// Packs root functions `(entry_fn, name)` as subcommands `name`.
 fn subcommands(program: &LinkedMirProgram, commands: &[(&str, &str)]) -> PackMode {
     PackMode::Subcommands(
         commands
@@ -180,7 +156,6 @@ fn subcommands(program: &LinkedMirProgram, commands: &[(&str, &str)]) -> PackMod
     )
 }
 
-/// Compiles the root package of `program` for the host, packed as `pack`.
 fn compile_root(
     program: &LinkedMirProgram,
     pack: Option<&PackMode>,
@@ -191,21 +166,18 @@ fn compile_root(
         .unwrap_or_else(|e| panic!("baml_cranelift::compile failed: {e:?}"))
 }
 
-/// A native executable linked in its own temporary directory.
 struct Exe {
     dir: tempfile::TempDir,
     bin: PathBuf,
 }
 
 impl Exe {
-    /// Links `obj` as executable `name`.
     fn link(name: &str, obj: &NativeObject) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let bin = link_executable(dir.path(), name, obj);
         Self { dir, bin }
     }
 
-    /// The temporary directory holding the executable.
     fn dir(&self) -> &Path {
         self.dir.path()
     }
@@ -214,7 +186,6 @@ impl Exe {
         run_binary(&self.bin, args, envs)
     }
 
-    /// Runs the executable, asserts it exits 0 and returns its trimmed stdout.
     fn run_ok(&self, args: &[&str], envs: &[(&str, &str)]) -> String {
         let out = self.run(args, envs);
         assert!(
@@ -229,8 +200,6 @@ impl Exe {
     }
 }
 
-/// Compiles `source` with `entry_fn` as a single packed executable, runs it,
-/// and returns trimmed stdout (asserting exit status 0).
 fn compile_and_run_single(
     source: &str,
     entry_fn: &str,
@@ -247,7 +216,6 @@ fn compile_and_run_single(
     Exe::link(entry_fn, &obj).run_ok(args, envs)
 }
 
-/// Emits one `#[test]` per entry from [`corpus_suites::for_each_corpus_suite`].
 macro_rules! emit_cranelift_corpus_suites {
     ($(
         $test:ident:
@@ -274,10 +242,6 @@ macro_rules! emit_cranelift_corpus_suites {
         )*
     };
 }
-
-// ============================================================================
-// 1. Multi-package globals + $init order (drop-Salsa .bmeta + .bcu)
-// ============================================================================
 
 #[test]
 fn e2e_multi_package_globals_and_init_order() {
@@ -353,7 +317,6 @@ function main_test() -> int throws never {
         serialize_world_and_drop_db(db, app)
     };
 
-    // 100% Salsa-free from here!
     let program = decode_and_link(&serialized, OptLevel::Two);
     let obj = compile_root(
         &program,
@@ -368,13 +331,8 @@ function main_test() -> int throws never {
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // BASE=10, LIB_VAL=35, APP_TOTAL=52, b.x=40 => 10000 + 3500 + 52 + 40 = 13592
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "13592");
 }
-
-// ============================================================================
-// 2. CLI arg parsing (--flag, --json-args, defaults, Subcommands, custom FromJson)
-// ============================================================================
 
 #[test]
 fn e2e_cli_arg_parsing_subcommands_and_from_json() {
@@ -407,7 +365,6 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
 
     let exe = Exe::link("cli_app", &obj);
 
-    // (a) Default parameters omitted + --flag value.
     let out1 = exe.run(&["greet", "--name", "Ada"], &[]);
     assert!(
         out1.status.success(),
@@ -416,7 +373,6 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
     );
     assert_eq!(String::from_utf8_lossy(&out1.stdout).trim(), "Adax2.");
 
-    // (b) Explicit flags including bare bool flag `--excited`.
     let out2 = exe.run(
         &["greet", "--name", "Bob", "--times", "5", "--excited"],
         &[],
@@ -428,7 +384,6 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
     );
     assert_eq!(String::from_utf8_lossy(&out2.stdout).trim(), "Bobx5!");
 
-    // (c) `--json-args` JSON object payload.
     let out3 = exe.run(
         &[
             "greet",
@@ -444,8 +399,6 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
     );
     assert_eq!(String::from_utf8_lossy(&out3.stdout).trim(), "Linx3!");
 
-    // (d) Custom `implements baml.FromJson` hook invoked during CLI arg parsing!
-    // Input `{"c": 25.0}` -> FromJson adds +100.0 -> celsius = 125.0 -> * 2 = 250.0.
     let out4 = exe.run(&["measure", "--t", r#"{"c": 25.0}"#, "--scale", "2"], &[]);
     assert!(
         out4.status.success(),
@@ -455,10 +408,6 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
     );
     assert_eq!(String::from_utf8_lossy(&out4.stdout).trim(), "250.0");
 }
-
-// ============================================================================
-// 3. BAML_GC_STRESS=1 on allocating class/array/string/closure loop
-// ============================================================================
 
 #[test]
 fn e2e_gc_stress_moving_cheney_preserves_live_locals() {
@@ -510,8 +459,6 @@ function main_test() -> string throws never {
 }
 "#;
 
-    // Checked profile routes EVERY allocation through the runtime slow path,
-    // so `BAML_GC_STRESS=1` runs a full Cheney copying GC on EVERY allocation!
     let out_checked = compile_and_run_single(
         src,
         "main_test",
@@ -520,20 +467,13 @@ function main_test() -> string throws never {
         O2_CHECKED,
     );
 
-    // Also verify Release profile under `BAML_GC_STRESS=1`.
     let out_release = compile_and_run_single(src, "main_test", &[], &[("BAML_GC_STRESS", "1")], O2);
 
-    // kept i = 0, 30, 60, 90, 120 (count = 5)
-    // for each i: kn.id + kn.items[0] + kn.items[3] = i + i + (i + 3) = 3*i + 3
-    // sum = 3*(0+30+60+90+120) + 15 = 3*300 + 15 = 915
-    // acc = sum(0..150) = 149*150/2 = 11175
     let expected = "root_alive|root_alive|777|30|5|915|11175";
     assert_eq!(out_checked, expected);
     assert_eq!(out_release, expected);
 }
 
-/// Indirect calls that skip an optional argument or carry bound type arguments,
-/// with a collection on every allocation.
 #[test]
 fn e2e_gc_stress_indirect_calls_with_omitted_and_type_args() {
     let src = r#"
@@ -585,10 +525,6 @@ function main_test() -> string {
          Hello, a3?|Hey b3!|Hello, c3!|T!other.|T!"
     );
 }
-
-// ============================================================================
-// 4. Byte-for-byte determinism across two parallel compile runs
-// ============================================================================
 
 #[test]
 fn e2e_byte_for_byte_determinism() {
@@ -643,10 +579,6 @@ function f3(m: Mode) -> int throws never {
         "parallel baml_cranelift::compile must produce bit-for-bit identical .o bytes"
     );
 }
-
-// ============================================================================
-// 5. Re-entrant BAML -> Rust -> BAML callback GC stress (AnchorSegment chain)
-// ============================================================================
 
 #[test]
 fn e2e_reentrant_callback_gc_stress_anchor_segments() {
@@ -714,10 +646,6 @@ function outer_caller(rounds: int) -> string throws never {
     }
 }
 
-// ============================================================================
-// 6. Generic `baml.json.decode<T>`, `@@json.omit_nulls`, & custom JSON hooks
-// ============================================================================
-
 #[test]
 fn e2e_json_decode_generic_omit_nulls_and_structural_hooks() {
     let src = r#"
@@ -769,10 +697,6 @@ function main_test() -> string throws baml.json.DecodeError | baml.json.ParseErr
     assert_eq!(out, r#"41|10|{"inner":{"n":41},"extra":10}"#);
 }
 
-// ============================================================================
-// 7. An uncaught panic ends the process and names the panic on stderr
-// ============================================================================
-
 #[test]
 fn e2e_uncaught_panics_fail_the_process_and_name_the_panic() {
     let src = r#"
@@ -805,10 +729,6 @@ function trigger_neg_shift(x: int, s: int) -> int throws never {
         );
     }
 }
-
-// ============================================================================
-// 8. Tail-call optimization (`return_call`) + GC stress soundness
-// ============================================================================
 
 #[test]
 fn e2e_tail_call_optimization_deep_recursion() {
@@ -867,7 +787,6 @@ function main_alloc_gc() -> int throws never {
 }
 "#;
 
-    // 1. Deep tail recursion (200,000 frames) at O2 + verify CLIF emits `return_call`.
     let program = link_single_package(src, OptLevel::Two);
     let obj = compile_root(
         &program,
@@ -888,16 +807,11 @@ function main_alloc_gc() -> int throws never {
         "tail_deep failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // sum(1..=200000) = 200000 * 200001 / 2 = 20000100000
-    // mutual_a(200000, 0): 100000 steps of +1 and 100000 steps of +2 = 300000
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
         "20000100000|300000"
     );
 
-    // 2. Tail-recursive heap allocation under `BAML_GC_STRESS=1` + `RuntimeProfile::Checked`
-    //    proving `return_call` + `AnchorSegment` + moving Cheney GC are 100% sound.
-    //    sum(1..=50) = 1275, plus 50 * len("ab!") = 150 => 1425.
     let gc_out = compile_and_run_single(
         src,
         "main_alloc_gc",
@@ -907,10 +821,6 @@ function main_alloc_gc() -> int throws never {
     );
     assert_eq!(gc_out, "1425");
 }
-
-// ============================================================================
-// 9. Unboxed direct calls, defaulted/union params, re-entrant pinned reg, & can_throw
-// ============================================================================
 
 #[test]
 fn e2e_unboxed_direct_calls_defaults_and_reentrant_pinned_reg() {
@@ -1001,8 +911,6 @@ function main_test() -> string throws never {
 
     let expected = "10.0|-4.5|true|false|15|25|-15|42|5|PC(3.0,16,3)|PC(-10.0,15,2)|105|neg_input";
 
-    // Run under O0 + Checked profile + GC stress so MIR inlining never hides
-    // real cross-function unboxed/boxed direct call boundaries.
     let out_o0_stress = compile_and_run_single(
         src,
         "main_test",
@@ -1012,7 +920,6 @@ function main_test() -> string throws never {
     );
     assert_eq!(out_o0_stress, expected);
 
-    // Run under O2 + Checked profile + GC stress (exercises pinned reg + re-entrant GC + unboxed ABI).
     let out_stress = compile_and_run_single(
         src,
         "main_test",
@@ -1022,7 +929,6 @@ function main_test() -> string throws never {
     );
     assert_eq!(out_stress, expected);
 
-    // Also run under Release profile + inspect CLIF to confirm `tail` call conv and unboxed scalar signatures.
     let program = link_single_package(src, OptLevel::Two);
     let obj = compile_root(
         &program,
@@ -1031,7 +937,6 @@ function main_test() -> string throws never {
     );
 
     let clif = obj.clif.as_deref().expect("CLIF emitted");
-    // Confirm `tail` calling convention and unboxed scalar signatures vs boxed defaulted/union params.
     assert!(
         clif.contains("(i64, f64, i8) -> f64 tail"),
         "expected unboxed `(i64, f64, i8) -> f64 tail` signature for `pure_scale` in CLIF"
@@ -1058,10 +963,6 @@ function main_test() -> string throws never {
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
 }
-
-// ============================================================================
-// 10. Stack-arg `CallConv::Tail` (>6 int slots) + self-recursive stack-arg `return_call`
-// ============================================================================
 
 #[test]
 fn e2e_tail_conv_stack_args_and_self_tail_call_gc_stress() {
@@ -1130,7 +1031,6 @@ function main_test() -> string throws never {
 
     let expected = "alpha:beta|gamma|8|omega|keep_one|keep_two|root|400";
 
-    // Run at O0 (no inlining!) + Checked profile + GC stress.
     let out_o0 = compile_and_run_single(
         src,
         "main_test",
@@ -1140,8 +1040,6 @@ function main_test() -> string throws never {
     );
     assert_eq!(out_o0, expected);
 
-    // Run at O2 + Checked profile + GC stress AND verify CLIF emits `return_call`
-    // for the >6-slot self-recursive function.
     let program = link_single_package(src, OptLevel::Two);
     let obj = compile_root(
         &program,
@@ -1164,10 +1062,6 @@ function main_test() -> string throws never {
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
 }
-
-// ============================================================================
-// 11. `Equals` class hook with unboxed `ret_abi == Bool` + exception path
-// ============================================================================
 
 #[test]
 fn e2e_equals_hook_unboxed_bool_and_exception() {
@@ -1219,7 +1113,6 @@ function main_test() -> string throws never {
     );
 
     let clif = obj.clif.as_deref().expect("CLIF emitted");
-    // `CustomKey.eq` keeps boxed class params (4 x i64) and unboxes `bool` return (`-> i8 tail`).
     assert!(
         clif.contains("(i64, i64, i64, i64) -> i8 tail"),
         "expected `(i64, i64, i64, i64) -> i8 tail` signature for `CustomKey.eq` in CLIF"
@@ -1237,10 +1130,6 @@ function main_test() -> string throws never {
         "true|false|caught_eq_panic"
     );
 }
-
-// ============================================================================
-// 12. Transitive `can_throw` propagation through panic-only leaves
-// ============================================================================
 
 #[test]
 fn e2e_transitive_can_throw_panic_leaves() {
@@ -1289,8 +1178,6 @@ function main_test() -> string throws never {
 
     let expected = "6|30|caught_div|caught_idx";
 
-    // Test at O0 (no inlining — proves transitive `can_throw` across `main -> mid -> leaf`)
-    // and at O2.
     for opt in [OptLevel::Zero, OptLevel::Two] {
         let out = compile_and_run_single(
             src,
@@ -1306,10 +1193,6 @@ function main_test() -> string throws never {
         assert_eq!(out, expected, "failed at opt={opt:?}");
     }
 }
-
-// ============================================================================
-// 13. Concurrency: `baml.sync.atomic` mutual exclusion, reentrancy, and opposite-order locking
-// ============================================================================
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
@@ -1374,10 +1257,6 @@ function main_test() -> string throws never {
     }
 }
 
-// ============================================================================
-// 14. Concurrency: 10,000+ spawn/await GC stress & migration stress
-// ============================================================================
-
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_10k_spawn_await_gc_and_migrate_stress() {
@@ -1427,7 +1306,6 @@ function main_test(waves: int, per_wave: int) -> int throws never {
 
     let exe = Exe::link("stress_10k", &obj);
 
-    // 1. Full 10,000 spawn/await tasks across 8 workers (20 waves x 500 = 10,000 tasks).
     let expected_10k = (20i64 * (500 * 499 / 2)).to_string();
     let out_norm = exe.run(
         &["--waves", "20", "--per_wave", "500"],
@@ -1444,7 +1322,6 @@ function main_test(waves: int, per_wave: int) -> int throws never {
         expected_10k
     );
 
-    // 2. Same 10,000 tasks under `BAML_MIGRATE_STRESS=1` across 4 workers!
     let out_mig = exe.run(
         &["--waves", "20", "--per_wave", "500"],
         &[
@@ -1464,7 +1341,6 @@ function main_test(waves: int, per_wave: int) -> int throws never {
         expected_10k
     );
 
-    // 3. Aggressive `BAML_GC_STRESS=1` + `BAML_MIGRATE_STRESS=1` combined (GC on every alloc!).
     let expected_gc = (4i64 * (40 * 39 / 2)).to_string();
     let out_gc = exe.run(
         &["--waves", "4", "--per_wave", "40"],
@@ -1483,10 +1359,6 @@ function main_test(waves: int, per_wave: int) -> int throws never {
     );
     assert_eq!(String::from_utf8_lossy(&out_gc.stdout).trim(), expected_gc);
 }
-
-// ============================================================================
-// 15. Concurrency: a call-free loop on a single worker still yields
-// ============================================================================
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
@@ -1572,14 +1444,9 @@ function main_test() -> string throws never {
     );
 }
 
-// ============================================================================
-// 16. Async I/O (`std_fs` / `std_process`): `needs_io_runtime` gating, `baml.fs`, `baml.sys.shell`
-// ============================================================================
-
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_async_io_gating_fs_and_shell() {
-    // 1. Pure compute + spawn + sleep MUST NOT require async I/O runtime crates.
     let pure_src = r#"
 function main_test() -> int throws never {
     let f = spawn {
@@ -1596,8 +1463,6 @@ function main_test() -> int throws never {
         "pure compute + spawn + sleep must set needs_io_runtime == false"
     );
 
-    // 2. Program calling `baml.fs` + `baml.sys.shell` + `baml.sys.pid` MUST set
-    //    `needs_io_runtime == true` and execute cleanly (including under GC stress).
     let io_src = r#"
 function main_test(path: string) -> string throws baml.errors.Io | baml.errors.ParseError | baml.errors.Timeout | baml.errors.InvalidArgument {
     let pid = baml.sys.pid();
@@ -1748,11 +1613,6 @@ function main_test() -> string throws baml.errors.InvalidArgument {
         "104|111|Hillo|0|a\u{FFFD}b|oob##parse:true|decode_root:true:true|decode_field:.age:true|parse_only:true|to_err:.age|ser:uint8array:true"
     );
 }
-
-// ============================================================================
-// 17. Native stdlib parity: String, Float, Int, conversions, path, time, regex,
-//     crypto, random, sap (zero Tokio, GC stress)
-// ============================================================================
 
 #[test]
 fn e2e_stdlib_string_math_path_time_regex_crypto_random_sap() {
@@ -2031,10 +1891,6 @@ function main_test() -> string throws never {
     );
 }
 
-// ============================================================================
-// 18. Native stdlib parity: toml, yaml, csv, glob, archive (zero Tokio, GC stress)
-// ============================================================================
-
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc: u32 = 0xFFFF_FFFF;
@@ -2051,7 +1907,6 @@ fn crc32_ieee(data: &[u8]) -> u32 {
     !crc
 }
 
-/// Builds a minimal valid uncompressed (STORE) ZIP archive in memory.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn build_test_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -2063,22 +1918,20 @@ fn build_test_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
         let size = u32::try_from(data.len()).unwrap();
         let nlen = u16::try_from(name_bytes.len()).unwrap();
 
-        // Local file header
         out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        out.extend_from_slice(&0u16.to_le_bytes()); // flags
-        out.extend_from_slice(&0u16.to_le_bytes()); // method = STORE
-        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
-        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&crc.to_le_bytes());
         out.extend_from_slice(&size.to_le_bytes());
         out.extend_from_slice(&size.to_le_bytes());
         out.extend_from_slice(&nlen.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(name_bytes);
         out.extend_from_slice(data);
 
-        // Central directory header
         central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes());
@@ -2090,11 +1943,11 @@ fn build_test_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
         central.extend_from_slice(&size.to_le_bytes());
         central.extend_from_slice(&size.to_le_bytes());
         central.extend_from_slice(&nlen.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes()); // extra
-        central.extend_from_slice(&0u16.to_le_bytes()); // comment
-        central.extend_from_slice(&0u16.to_le_bytes()); // disk start
-        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
-        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
         central.extend_from_slice(&offset.to_le_bytes());
         central.extend_from_slice(name_bytes);
     }
@@ -2103,7 +1956,6 @@ fn build_test_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     let count = u16::try_from(files.len()).unwrap();
     out.extend_from_slice(&central);
 
-    // End of central directory record
     out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
@@ -2115,8 +1967,6 @@ fn build_test_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     out
 }
 
-/// Builds a minimal valid `.tar.gz` (USTAR tar wrapped in a gzip stream with
-/// uncompressed stored DEFLATE blocks).
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn build_test_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut tar = Vec::new();
@@ -2130,7 +1980,7 @@ fn build_test_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
         hdr[124..136].copy_from_slice(size_oct.as_bytes());
         hdr[136..148].copy_from_slice(b"00000000000\0");
         hdr[148..156].fill(b' ');
-        hdr[156] = b'0'; // regular file
+        hdr[156] = b'0';
         hdr[257..263].copy_from_slice(b"ustar\0");
         hdr[263..265].copy_from_slice(b"00");
         let cksum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
@@ -2141,16 +1991,14 @@ fn build_test_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
         let pad = (512 - (data.len() % 512)) % 512;
         tar.resize(tar.len() + pad, 0);
     }
-    // Two 512-byte zero blocks terminate tar.
     tar.resize(tar.len() + 1024, 0);
 
-    // GZIP header + stored DEFLATE block(s) + CRC32 + ISIZE
     let mut gz = vec![0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0x03];
     let mut pos = 0;
     while pos < tar.len() {
         let chunk_len = (tar.len() - pos).min(65535);
         let is_last = pos + chunk_len == tar.len();
-        gz.push(u8::from(is_last)); // BFINAL | BTYPE=00 (stored)
+        gz.push(u8::from(is_last));
         let len16 = u16::try_from(chunk_len).unwrap();
         gz.extend_from_slice(&len16.to_le_bytes());
         gz.extend_from_slice(&(!len16).to_le_bytes());
@@ -2338,8 +2186,6 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
         &O2_CHECKED,
     );
 
-    // `test_glob_archive` reads the sample archive files via `baml.fs.open`,
-    // which links `std_fs`.
     assert!(
         obj.needs_io_runtime,
         "test_glob_archive uses baml.fs.open which requires async I/O (`std_fs`)"
@@ -2382,11 +2228,6 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
     );
 }
 
-// ============================================================================
-// 19. Native stdlib parity: baml.ws (Tokio-backed std_ws WebSocket echo + close)
-// ============================================================================
-
-/// Minimal RFC 6455 SHA-1 + Base64 for the local WebSocket echo test server.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn sha1_digest(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [
@@ -2543,7 +2384,6 @@ fn spawn_local_ws_echo_server() -> (String, std::thread::JoinHandle<()>) {
                     *b ^= mask[i % 4];
                 }
             }
-            // Echo frame unmasked back to client (server -> client).
             let mut frame = vec![0x80 | opcode];
             if payload.len() < 126 {
                 frame.push(u8::try_from(payload.len()).unwrap());
@@ -2679,10 +2519,6 @@ function main_test() -> int throws never {
     let f_my_str_len = find_root_func(&program, "my_str_len");
     let f_main = find_root_func(&program, "main_test");
 
-    // Verify `my_str_len` was inlined directly into `main_test` at O2:
-    // no `Terminator::Call` to `my_str_len` remains, and
-    // `Rvalue::Heap(InlineHeapOp::Pure(PureHeapOp::StringLen))`
-    // now lives directly inside `main_test`.
     let (_, main_lf) = program.func(f_main);
     let MirFunctionKind::Bytecode(main_body) = &main_lf.body.kind else {
         panic!("main_test should be a Bytecode MIR function");
@@ -2758,9 +2594,6 @@ function main_test() -> int throws never {
     let program = link_single_package(src, OptLevel::Two);
     let f_measure = find_root_func(&program, "measure");
 
-    // Verify stdlib `baml.String.length`, `baml.String.byte_length`, and
-    // `baml.Array.at` (`PureHeapOp::ArrayAt`) all inline straight into
-    // `measure` with ZERO remaining `Terminator::Call`!
     let (_, measure_lf) = program.func(f_measure);
     let MirFunctionKind::Bytecode(measure_body) = &measure_lf.body.kind else {
         panic!("measure should be a Bytecode MIR function");
@@ -2806,7 +2639,6 @@ function main_test() -> int throws never {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
-    // "héllo": 5 chars + 6 UTF-8 bytes + xs.at(1) (20) = 31
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "31");
 }
 
@@ -2903,15 +2735,6 @@ function main_test() -> string {
     );
 }
 
-/// Native E2E test covering all 5 remaining non-host `HeapOp`s:
-/// - `ArrayPrimitiveSort` (`int`, `float` with `NaN`/`-inf`, `string`, `bool`, `bigint`)
-/// - `CompareStructuralDefault` (tuples, nested custom `Compare`, `.sort()`, direct structural compare)
-/// - `HashStructuralDefault` + `baml.hash.DefaultHasher` (implicit structural `Hash`, nested custom `Hash`,
-///   custom `Hasher`, order-independent maps)
-/// - `PreserveErrorContext` (`UnknownError.from<T>` and `UnknownError.with_message<T>`)
-/// - `DispatchBinaryOp` (primitives + multi-impl `Vec2` implementing `Add<Vec2>` and `Add<int>`)
-///
-/// Runs under `BAML_GC_STRESS=1` and asserts `!obj.needs_io_runtime` (100% Tokio-free).
 #[test]
 fn e2e_remaining_five_heap_ops() {
     let src = r#"
@@ -3288,10 +3111,6 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
         serialize_world_and_drop_db(db, app)
     };
     let linked = decode_and_link(&serialized, OptLevel::Two);
-    // Deliberately make ONLY `entry_point`, `phantom`, `sig_only_generic`,
-    // `body_reads_first`, `body_reads_second`, `sub_helper`, and `Box.describe_with`
-    // compile roots — leaving `non_root_sig_user`, the lambda, `SigOnlyParam`,
-    // and `SigOnlyRet` as non-root reachables discovered through MIR!
     let root_pkg = linked.package(linked.root_package);
     let root_names = [
         "entry_point",
@@ -3385,7 +3204,6 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
         bex2_runtime::materialize_static_metadata(&obj.static_meta_bytes, &fn_ptrs, &tables)
     };
 
-    // 1. Generic class `Box<T>`: docstring, field docstring, and `ClassField.ty == TypeArgRef(0)`.
     let box_ptr = program
         .classes()
         .iter()
@@ -3404,7 +3222,6 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     );
     assert_eq!(box_cls.fields()[0].ty, TyTemplate::TypeArgRef(0));
 
-    // 2. `TypeHead::head_display_name` elides `user.` and keeps non-`user` package prefixes.
     let box_head = unsafe { TypeHead::new(*box_cls.type_tag(), box_ptr.cast::<Object>()) };
     assert_eq!(box_head.head_display_name(), "Box");
     let eq_ptr = program
@@ -3421,7 +3238,6 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
         Some(StructuralInterface::Equals).into()
     );
 
-    // 3. Recursive type alias `Tree` materialized as `TypeAliasObject`.
     let tree_ptr = program
         .type_aliases()
         .iter()
@@ -3432,7 +3248,6 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     let tree_head = unsafe { TypeHead::new(tree_alias.type_tag, tree_ptr.cast::<Object>()) };
     assert_eq!(tree_head.head_display_name(), "Tree");
 
-    // 4. Exact `body_required_type_args` across phantom, sig-only, body-reading, and method generics.
     let find_fn = |suffix: &str| {
         program
             .functions()
@@ -3475,8 +3290,6 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     let describe_fn = unsafe { find_fn("describe_with").as_ref() };
     assert_eq!(describe_fn.body_required_type_args, 2);
 
-    // 5. Non-root function AND lambda signatures seeded in `reach.rs` & populated in `rodata.rs`
-    //    (must resolve `SigOnlyParam` / `SigOnlyRet`, NOT fall back to `TyTemplate::Unknown`).
     let assert_sig_only_types = |label: &str, f: &bex2_heap_types::RawFunctionObject| {
         let params = unsafe { f.value_args.as_slice_unchecked() };
         assert_eq!(params.len(), 1, "{label}: expected 1 param");
@@ -3507,7 +3320,6 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     let lam_fn = unsafe { find_fn("entry_point#lambda_0").as_ref() };
     assert_sig_only_types("entry_point#lambda_0", &lam_fn);
 
-    // 6. Interface associated type binding on `Container` impl rule AND on `entry_point`'s `Container<Item = int>` param.
     let entry_fn = unsafe { find_fn("entry_point").as_ref() };
     let entry_params = unsafe { entry_fn.value_args.as_slice_unchecked() };
     match &entry_params[4].ty {
@@ -3533,8 +3345,6 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     assert_eq!(assoc.len(), 1);
     assert_eq!(assoc[0].ty, TyTemplate::Int);
 
-    // 7. Root `PackageObject`: exact bare `LocalName`s (no double-namespace bug),
-    //    excluding `$init`/internal functions, plus `global_slots`.
     let root_pkg_obj = unsafe { program.packages()[decoded.root_package_idx as usize].as_ref() };
     let free_fns = unsafe { root_pkg_obj.free_functions.as_slice_unchecked() };
     assert!(
@@ -3568,12 +3378,6 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     unsafe { program.release() };
 }
 
-// ============================================================================
-// Native runs of `baml_src` test files (via `testing.registry()`)
-// ============================================================================
-
-/// Runs a corpus suite from `crates/baml_tests/<root_dir>` under
-/// `BAML_GC_STRESS=1` plus `envs` (which override the inherited environment).
 fn run_baml_test_suite_from_root(
     root_dir: &str,
     suite_name: &str,
@@ -3663,8 +3467,6 @@ function __cranelift_run_tests() -> string {{
 
 corpus_suites::for_each_corpus_suite!(emit_cranelift_corpus_suites);
 
-// Suites that start their own `baml.http.Server`. `wasm_e2e.rs` runs the client
-// and SSE ones against an external server instead.
 emit_cranelift_corpus_suites! {
     e2e_baml_suite_http_server:
         root = "baml_src",
@@ -3684,10 +3486,6 @@ emit_cranelift_corpus_suites! {
         wasm_excludes = [],
         cranelift_envs = [];
 }
-
-// ============================================================================
-// Multi-package `reflect.Package.current()` vs `root()`
-// ============================================================================
 
 #[test]
 fn e2e_reflect_multi_package_current_vs_root() {
@@ -3776,12 +3574,6 @@ function main_test() -> string {
     );
 }
 
-// ============================================================================
-// Concurrent push/pop on one array from several workers
-// ============================================================================
-
-/// Two workers push and pop one array while two others read its last slot. A reader must
-/// never see a torn or out-of-range value. Needs several workers, so it stays out of the corpus.
 #[test]
 fn e2e_concurrent_array_push_pop_and_at_stay_consistent() {
     let src = r#"
@@ -3903,7 +3695,6 @@ function build_dyn() -> int {
 fn e2e_baml_http_fetch_accepts_a_url_value() {
     use std::io::{Read as _, Write as _};
 
-    // A loopback HTTP/1.1 server in Rust, independent of `baml.http.Server`.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local_addr");
     let server_thread = std::thread::spawn(move || {

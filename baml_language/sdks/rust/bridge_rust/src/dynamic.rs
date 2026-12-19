@@ -1,4 +1,3 @@
-//! Owning dynamic values and closed invocation targets for generated SDK roots.
 use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
@@ -8,8 +7,6 @@ use crate::{
     wire,
 };
 
-/// An argument of a dynamic invocation: a value encoded when the call is
-/// sent, under its own type.
 #[derive(Clone)]
 pub struct Input(Arc<crate::encode::EncodeValue>);
 impl Input {
@@ -53,14 +50,10 @@ impl<A, R, E> From<&crate::BamlFunction<A, R, E>> for Target {
     }
 }
 
-/// A value the engine returned, held as it arrived: decoded on demand, sent
-/// back as it arrived, and released when the last clone is dropped.
 #[derive(Clone)]
 pub struct Value(Arc<OwnedValue>);
 struct OwnedValue {
     value: wire::BamlOutboundValue,
-    /// The pins of the host values in `value`, which keep them readable for
-    /// as long as it is held.
     _pins: crate::outbound::Pins,
 }
 impl Drop for OwnedValue {
@@ -74,22 +67,18 @@ impl std::fmt::Debug for Value {
     }
 }
 impl Value {
-    /// Take ownership of a value the engine sent, pins included.
     pub(crate) fn own(value: wire::BamlOutboundValue) -> Self {
         let pins = crate::outbound::Pins::of([&value]);
         Self(Arc::new(OwnedValue { value, _pins: pins }))
     }
 
-    /// Decode the value as a `T`, which owns references of its own.
     pub fn decode<T: BamlValue>(&self) -> Result<T, DecodeError> {
         let mut encoder = Encoder::new();
         let cloned = crate::outbound::clone(&self.0.value, &mut encoder)?;
-        // The decoded value owns the clones now.
         encoder.commit();
         T::from_baml(cloned)
     }
 
-    /// The FQN of the value's class, when it is a class instance.
     pub fn class_name(&self) -> Option<&str> {
         crate::outbound::class_name(&self.0.value)
     }
@@ -114,8 +103,6 @@ impl Value {
     }
 }
 impl __BamlValuePrivate for Value {
-    /// Holds the value with its engine references, and pins of its own: the
-    /// pins it came with are read only, and stay their owner's.
     fn from_baml(mut value: wire::BamlOutboundValue) -> Result<Self, DecodeError> {
         match crate::outbound::Pins::renew(&mut value) {
             Ok(pins) => Ok(Self(Arc::new(OwnedValue { value, _pins: pins }))),
@@ -221,8 +208,6 @@ mod tests {
         }
     }
 
-    /// The class the engine labels rather than names: a runtime declaration
-    /// in an annotation beside a value.
     fn labeled_class_ty() -> wire::BamlTy {
         wire::BamlTy {
             ty: Some(Ty::ClassTy(wire::BamlTyClass {
@@ -242,7 +227,6 @@ mod tests {
         crate::outbound::to_inbound(&out(value), &mut Encoder::new())
     }
 
-    /// A list or map goes back under the type the engine gave it.
     #[test]
     fn containers_state_the_type_they_arrived_with() {
         let list = resent(Out::ListValue(wire::BamlValueList {
@@ -279,9 +263,6 @@ mod tests {
         );
     }
 
-    /// The wire requires a container to state its type: one the engine sent
-    /// without its type cannot go back, and is refused here rather than by
-    /// the engine.
     #[test]
     fn untyped_containers_are_refused() {
         assert_eq!(
@@ -301,8 +282,6 @@ mod tests {
         );
     }
 
-    /// A label is display text for a declaration the engine would not name:
-    /// a container whose type carries one cannot be stated back.
     #[test]
     fn labeled_annotations_are_refused() {
         assert_eq!(
@@ -326,8 +305,6 @@ mod tests {
         );
     }
 
-    /// A host callable has no type of its own: it goes back under the
-    /// function type it was registered with.
     #[test]
     fn host_callables_state_their_registered_type() {
         let function_type = crate::host_value::CallableTy::new(
@@ -360,16 +337,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(back.value_type, Some(stated));
-        // The re-send's reference went back with its encoding; never sent,
-        // dropping the first encoding unregisters the callable.
         assert_eq!(crate::host_value::references(handle.key), Some(1));
         drop(encoder);
         assert_eq!(crate::host_value::references(handle.key), None);
     }
 
-    /// A union envelope says which member a value came out of; the value
-    /// itself implies or states its type, so re-encoding adds nothing to a
-    /// scalar and keeps a container's own statement.
     #[test]
     fn union_envelopes_add_nothing() {
         let scalar = resent(Out::UnionVariantValue(Box::new(

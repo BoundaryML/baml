@@ -1,8 +1,3 @@
-//! Registration of builds with BCS (BEP-088): `POST /v1/builds` with the
-//! build, its package and program, then a PUT of the source to the URL the
-//! answer presigns. Nothing waits on it, and a build that fails to register
-//! loses only its row in BCS: the recording's header still names it.
-
 use std::time::Duration;
 
 use btel_types::BuildRegistration;
@@ -17,11 +12,8 @@ use crate::{
     plan::checked_url,
 };
 
-/// The longest source BCS takes: one blob of its upload envelope.
 const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 
-/// One build as it is sent: the request, and the source its descriptor
-/// names.
 #[derive(Clone, Debug)]
 pub struct Registration {
     request: wire::RegisterBuild,
@@ -29,9 +21,6 @@ pub struct Registration {
 }
 
 impl Registration {
-    /// A source BCS would refuse (a file or the whole past its limits, or a
-    /// path it does not take) is left out, and the build registers without
-    /// it.
     #[must_use]
     pub fn new(registration: &BuildRegistration) -> Self {
         let build = &registration.build;
@@ -80,7 +69,6 @@ impl Registration {
         }
     }
 
-    /// Registers the build, then uploads its source when BCS asks for it.
     pub(crate) async fn send(
         &self,
         client: &Client,
@@ -155,8 +143,6 @@ impl Registration {
         Err(last_failure.map_or(DeliveryError::Http, DeliveryError::Api))
     }
 
-    /// The longest [`Self::send`] takes: every attempt of both requests at
-    /// its full timeout.
     fn window(&self, config: &DeliveryConfig) -> Duration {
         let source = self.source.as_ref().map_or(0, Bytes::len);
         config
@@ -167,8 +153,6 @@ impl Registration {
     }
 }
 
-/// Whether BCS takes `text` at `path`: it refuses a path that is not a plain
-/// relative one, and a path or file longer than one captured leaf.
 fn uploadable(path: &str, text: &str) -> bool {
     let limit = btel_settings::snapshot::MAX_LEAF_BYTES;
     path.len() <= limit
@@ -217,12 +201,6 @@ async fn put(
     Err(DeliveryError::Http)
 }
 
-/// Registers `registration` and uploads its source, on the calling thread:
-/// for a build that runs no program (`baml pack`, `baml generate`).
-///
-/// # Errors
-///
-/// The configuration is invalid, or BCS did not take the build.
 pub fn register_blocking(
     config: &DeliveryConfig,
     registration: &BuildRegistration,
@@ -238,7 +216,6 @@ pub fn register_blocking(
         .await
         .unwrap_or(Err(DeliveryError::ShutdownTimeout))
     });
-    // As the delivery worker: a hung DNS lookup must not hold the caller.
     runtime.shutdown_background();
     sent
 }

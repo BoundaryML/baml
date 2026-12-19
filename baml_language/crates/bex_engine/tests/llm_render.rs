@@ -1,9 +1,3 @@
-//! Integration tests for LLM prompt values crossing the host boundary.
-//!
-//! Prompt rendering through `Fn@spec(...).prompt()` is tested in the BAML
-//! corpus (`baml_tests/baml_src/prompt_tag_runtime`); only a host-built
-//! `ai.Prompt` argument needs Rust.
-
 use bex_engine::FunctionCallContextBuilder;
 use bex_external_types::BexExternalAdt;
 use bex_heap::BexExternalValue;

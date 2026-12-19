@@ -1,18 +1,5 @@
 name: BAML Release - Verify native toolchain
 
-# Pre-publish gate: installs the candidate wrapper and toolchain archives into
-# an empty BAML_HOME with the official installer, then checks, tests, runs and
-# packs the Rust extension examples (`pkg_regex`, `pkg_io` and `app` in `examples/rust_ext`)
-# with `--native` and runs the packed binaries. The checkout is sparse (no
-# `baml_language/`), so the toolchain cannot borrow a development checkout's
-# Rust SDK or prebuilt runtime archives.
-#
-# Covered: macOS arm64/x86_64, Linux GNU arm64/x86_64 (required), Windows
-# x64 and macOS/Linux -> Linux musl cross-packing (best-effort, see
-# baml_language/docs/native-toolchain.md). Not covered: Linux musl hosts and
-# Windows arm64 (no native runner); their archives still pass the layout
-# check in build2-toolchain.
-
 on:
   workflow_call:
     inputs:
@@ -103,11 +90,6 @@ jobs:
           path: ${{ runner.temp }}/native-verify-${{ matrix.target }}.json
           if-no-files-found: ignore
 
-  # Cross-compiling to Linux musl: pack from macOS (the CLI downloads
-  # `lib/<target>-linux-musl/`, including its permissively licensed musl
-  # sysroot, from that target's candidate archive), then run the static
-  # binaries on Linux x86_64 and arm64. Best-effort until it has passed a few
-  # releases.
   cross-pack-linux-musl:
     name: Cross-pack --native (aarch64-apple-darwin -> linux-musl x86_64 & aarch64)
     runs-on: blacksmith-6vcpu-macos-latest
@@ -225,9 +207,6 @@ jobs:
             --version "$VERSION" \
             --run-packed cross-packed
 
-  # Cross-compiling from Linux x86_64 to Linux x86_64 & aarch64 musl:
-  # runs the x86_64 static musl binaries immediately on this host and uploads
-  # the aarch64 musl binaries to execute on `ubuntu-24.04-arm`.
   cross-pack-linux-x64:
     name: Cross-pack --native (x86_64-linux-gnu -> linux-musl x86_64 & aarch64)
     runs-on: ubuntu-latest

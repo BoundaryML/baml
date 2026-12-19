@@ -1,40 +1,3 @@
-//! Code complexity metrics for BAML functions and files.
-//!
-//! Structural metrics are computed on the AST rather than MIR so they reflect
-//! the code as written: MIR lowering adds branches the author never wrote
-//! (`for` desugaring, catch dispatch, narrowing). Line counts read the CST,
-//! where comments are distinct. Call metrics read type inference, which
-//! resolves what each call names.
-//!
-//! Function metrics:
-//!
-//! - Lines: lines holding code, not counting blank or comment-only lines.
-//! - Cyclomatic (`McCabe` 1976, with `&&` / `||` as in Myers 1977): `1 +` one
-//!   per decision point: `if` / `if let` (including each `else if`), `while`,
-//!   `while let`, `for`, each `match` arm past the first, each `match` guard,
-//!   each `catch` arm, `&&`, `||`, `??`, each optional access (`?.`),
-//!   `let ... else`, and template `if` branches and `for` loops.
-//! - Cognitive (Campbell, `SonarSource` 2017): `+1 + nesting` for `if`,
-//!   `if let`, `match`, loops, `catch`, and `let ... else`; `+1` flat for
-//!   `else` and `else if`; `+1` per run of like boolean operators; `+1` when
-//!   the function is in a recursion cycle. A `match` counts once regardless of
-//!   arm count. Lambda bodies are one nesting level deeper but earn no
-//!   increment of their own. `?.` and `??` are free, and so are `break` and
-//!   `continue`, which the spec only counts when they jump to a label.
-//! - Nesting: the most nesting structures open at once, lambdas included.
-//! - `NPath` (Nejmeh 1988): see the `npath` module.
-//! - Exits: each `return` and `throw` outside nested lambdas, plus normal
-//!   completion.
-//! - Fan-in and fan-out: distinct callers among the analyzed functions, and
-//!   distinct callees anywhere; self-calls excluded. A call through an
-//!   interface reaches every implementation.
-//!
-//! File metrics are the code lines outside test blocks, the number of `test`
-//! blocks, and the code lines inside `test` and `testset` blocks.
-//!
-//! LLM functions have no hand-written body; their prompt template is measured
-//! instead, with the same rules as any other template.
-
 use baml_base::{Name, SourceFile, line_index::LineIndex};
 use baml_compiler2_hir::{
     body::{FunctionBody, function_body},
@@ -62,12 +25,10 @@ pub struct ProjectMetrics {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionMetrics {
-    /// `Owner.method` for methods, the bare name for top-level functions.
     pub name: Name,
     pub file: SourceFile,
     pub span: TextRange,
     pub lines: u32,
-    /// Declared parameters, excluding the ones injected into LLM functions.
     pub params: u32,
     pub cyclomatic: u32,
     pub cognitive: u32,
@@ -81,25 +42,15 @@ pub struct FunctionMetrics {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileMetrics {
     pub file: SourceFile,
-    /// Code lines outside test blocks.
     pub lines: u32,
-    /// `test` blocks.
     pub tests: u32,
-    /// Code lines inside `test` and `testset` blocks.
     pub test_lines: u32,
 }
 
-/// Metrics for every function and method in `files`, and for each file.
-///
-/// Compiler-generated functions (`Foo@spec` companions, `$init_test`
-/// registrations), builtins, and bodiless declarations are skipped. Fan-in and
-/// recursion only see calls among the functions of `files`.
 pub fn project_metrics(db: &dyn baml_compiler2_hir::Db, files: &[SourceFile]) -> ProjectMetrics {
     measure(db, files).0
 }
 
-/// [`project_metrics`], plus each measured function's callees, index-aligned
-/// with `ProjectMetrics::functions`.
 pub(crate) fn measure<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     files: &[SourceFile],
@@ -176,8 +127,6 @@ pub(crate) fn measure<'db>(
 
 type Analysis<'db> = (structure::Structure, BigUint, calls::Callees<'db>);
 
-/// The body-derived metrics of one function, or `None` when it has no body to
-/// measure.
 fn analyze<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     file_fns: &[FunctionLoc<'db>],
@@ -207,8 +156,6 @@ fn analyze<'db>(
     ))
 }
 
-/// The `@spec` companion lowering synthesized for LLM function `function`:
-/// the function of the same owner named `<name>@spec`.
 fn spec_companion<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     file_fns: &[FunctionLoc<'db>],

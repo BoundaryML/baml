@@ -1,19 +1,4 @@
 #!/usr/bin/env python3
-"""Live multi-root smoke for `baml lsp`, over real stdio against real files.
-
-The protocol suite in `baml_lsp` covers this logic against an in-memory
-filesystem. This drives the actual binary instead, so it also exercises the
-stdio transport, project discovery on a real disk, and the two ways a root
-reaches the server: the `--workspace` flags the host process is started with,
-and the folders an editor announces in `initialize`.
-
-    scripts/lsp-multi-root-smoke.py                     # all three modes
-    scripts/lsp-multi-root-smoke.py --mode client       # one mode
-    scripts/lsp-multi-root-smoke.py --binary path/to/baml-cli --keep
-
-Exits nonzero on the first failed expectation and leaves the server log and
-fixtures behind when `--keep` is passed.
-"""
 
 from __future__ import annotations
 
@@ -27,8 +12,6 @@ import tempfile
 import time
 from pathlib import Path
 
-# Two projects declaring the same class with different fields: if the roots
-# were one world, `Point` would be declared twice and both would fail.
 PROJECT_A = {
     "point.baml": "class Point {\n    x int\n}\nfunction use_a(p: Point) -> int {\n    p.x\n}\n",
 }
@@ -36,12 +19,8 @@ PROJECT_B = {
     "point.baml": "class Point {\n    y string\n}\nfunction use_b(p: Point) -> string {\n    p.y\n}\n",
     "bad.baml": "class Bad {\n  x Undefined\n}\n",
 }
-# Announced after startup, to check that a folder added later is discovered.
 PROJECT_C = {"c.baml": "class Bad {\n  x Undefined\n}\n"}
 
-# How long to wait for a publication, and how long a "nothing more is coming"
-# window is. Diagnostics are debounced and the first compile pulls in the
-# standard library, so the first wait is the slow one.
 PUBLISH_TIMEOUT = 90.0
 SETTLE_WINDOW = 5.0
 
@@ -49,7 +28,6 @@ MODES = ("host", "client", "both")
 
 
 class Server:
-    """One `baml lsp` process, spoken to over stdio."""
 
     def __init__(self, binary: Path, flag_roots: list[Path], log: Path) -> None:
         argv = [str(binary), "lsp"]
@@ -57,10 +35,6 @@ class Server:
             argv += ["--workspace", str(root)]
         self.log = log
         self._log_file = log.open("wb")
-        # Unbuffered on this side, so `select` on the pipe is the whole truth
-        # about whether a message is waiting. A buffered reader would hold a
-        # decoded message the kernel no longer has, and `settle` would call
-        # that quiet and move on before reading it.
         self.proc = subprocess.Popen(
             argv,
             stdin=subprocess.PIPE,
@@ -68,9 +42,7 @@ class Server:
             stderr=self._log_file,
             bufsize=0,
         )
-        # Every publication seen so far, newest last, keyed by URI.
         self.published: dict[str, list[list[dict]]] = {}
-        # Ids of the requests the server has answered.
         self.answered: set[int] = set()
 
     def send(self, message: dict) -> None:
@@ -83,7 +55,6 @@ class Server:
         self.send({"jsonrpc": "2.0", "method": method, "params": params})
 
     def receive(self) -> dict | None:
-        """The next message, or None once the server's stdout closes."""
         assert self.proc.stdout is not None
         headers: dict[str, str] = {}
         while True:
@@ -103,7 +74,6 @@ class Server:
         return message
 
     def _read_exactly(self, count: int) -> bytes:
-        """Exactly `count` bytes. An unbuffered read returns what is there."""
         assert self.proc.stdout is not None
         chunks: list[bytes] = []
         remaining = count
@@ -116,7 +86,6 @@ class Server:
         return b"".join(chunks)
 
     def pump_until(self, done, timeout: float) -> bool:
-        """Read messages until `done()` holds. False if the timeout wins."""
         deadline = time.monotonic() + timeout
         while not done():
             if time.monotonic() > deadline or self.receive() is None:
@@ -124,7 +93,6 @@ class Server:
         return True
 
     def settle(self, window: float = SETTLE_WINDOW) -> None:
-        """Read until the server has been quiet for `window` seconds."""
         assert self.proc.stdout is not None
         deadline = time.monotonic() + window
         while time.monotonic() < deadline:
@@ -136,7 +104,6 @@ class Server:
             deadline = time.monotonic() + window
 
     def latest(self, path: Path) -> list[dict] | None:
-        """The most recent diagnostics published for `path`, if any."""
         seen = self.published.get(uri_of(path))
         return seen[-1] if seen else None
 
@@ -186,11 +153,6 @@ def expect(condition: bool, message: str) -> None:
 
 
 def run_mode(mode: str, binary: Path, workspace: Path, keep: bool) -> None:
-    """Drive one server through the multi-root lifecycle for `mode`.
-
-    The fixtures and the server's stderr survive a failed run, which is when
-    they are worth reading.
-    """
     succeeded = False
     fixtures = Path(tempfile.mkdtemp(prefix=f"baml-lsp-smoke-{mode}-", dir=workspace))
     a, b, c = fixtures / "a", fixtures / "b", fixtures / "c"
@@ -241,8 +203,6 @@ def run_mode(mode: str, binary: Path, workspace: Path, keep: bool) -> None:
                 },
             )
 
-        # Each project checks against its own `Point`, and the error in `b`
-        # stays in `b`.
         expect(
             server.pump_until(
                 lambda: all(server.latest(p) is not None for p in opened),
@@ -263,7 +223,6 @@ def run_mode(mode: str, binary: Path, workspace: Path, keep: bool) -> None:
             "the bad file in project b should report an error",
         )
 
-        # A folder announced after startup is discovered like the first ones.
         server.notify(
             "workspace/didChangeWorkspaceFolders",
             {"event": {"added": [{"uri": uri_of(c), "name": "c"}], "removed": []}},
@@ -280,9 +239,6 @@ def run_mode(mode: str, binary: Path, workspace: Path, keep: bool) -> None:
             "the folder added later should be checked like any other",
         )
 
-        # Withdraw b's folder with nothing open under it. A folder the host
-        # process announced still covers its project; a folder only the client
-        # announced does not, so the project goes and its markers clear.
         for path in (b / "baml_src/point.baml", b / "baml_src/bad.baml"):
             server.notify("textDocument/didClose", {"textDocument": {"uri": uri_of(path)}})
         server.notify(
@@ -371,6 +327,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    # The wrapper is not on this path: the binary is invoked directly.
     os.environ.setdefault("BAML_CLI_ALLOW_DIRECT", "1")
     sys.exit(main())

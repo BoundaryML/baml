@@ -8,18 +8,12 @@ import {
 } from '@b/pkg-playground';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 
-// Monaco workbench is heavy (monaco-vscode-api) and only needed when the user
-// opens the editor view; lazy-load it so the plain playground (and the VS Code
-// webview, which is already inside an editor) never pull it into the bundle.
 const RemoteEditorView = lazy(() => import('./RemoteEditorView'));
 
 declare global {
   interface Window {
-    /** Injected by the VS Code extension's webview HTML wrapper. */
     __PLAYGROUND_WS_URL?: string;
-    /** Cursor position forwarded by the VS Code extension host. */
     __PLAYGROUND_CURSOR_POSITION?: CursorPositionMessage['position'];
-    /** Open target forwarded by the VS Code extension host. */
     __PLAYGROUND_OPEN_TARGET?: OpenPlaygroundMessage['target'];
     acquireVsCodeApi?: () => { postMessage: (message: unknown) => void };
   }
@@ -65,10 +59,6 @@ const App: React.FC = () => {
   const [activeProject, setActiveProject] = useState<string | null>(null);
   const [showEditor, setShowEditor] = useState(false);
   const [editorHasUnsaved, setEditorHasUnsaved] = useState(false);
-  // Once the Monaco editor has been opened we keep it MOUNTED (just hidden via
-  // CSS when toggled off). monaco-vscode-api can only initialize once per page,
-  // so unmounting + remounting it on toggle would throw "Cannot register two
-  // commands…". Keeping it mounted means init happens exactly once.
   const [editorEverOpened, setEditorEverOpened] = useState(false);
   const portRef = useRef<WebSocketRuntimePort | null>(null);
   const pendingCursorPositionRef = useRef<
@@ -78,8 +68,6 @@ const App: React.FC = () => {
     null,
   );
   const inVsCode = getVsCodeApi() !== null;
-  // The Monaco editor view is offered only when running standalone in a browser;
-  // inside VS Code the user already has a full editor.
   const canShowEditor = !inVsCode;
 
   useEffect(() => {
@@ -121,9 +109,6 @@ const App: React.FC = () => {
   }, [port]);
 
   useEffect(() => {
-    // When loaded directly in a VS Code webview (no iframe), the extension
-    // injects __PLAYGROUND_WS_URL. Fall back to location-based URL for
-    // standalone / iframe / dev scenarios.
     const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const wsUrl =
       window.__PLAYGROUND_WS_URL ??
@@ -133,8 +118,6 @@ const App: React.FC = () => {
     return () => runtimePort.dispose();
   }, []);
 
-  // Track the active project from playground notifications so the editor view
-  // can be rooted at (and load source files for) the real project.
   useEffect(() => {
     if (!port) return;
     const unsubscribe = port.onMessage((msg) => {
@@ -143,17 +126,9 @@ const App: React.FC = () => {
       if (n.type === 'openPlayground') {
         setActiveProject(n.project);
       } else if (n.type === 'listProjects' && n.projects.length > 0) {
-        // Only adopt the first discovered project if we don't have one yet.
-        // A project is identified by its root path everywhere in this
-        // protocol; the entry's name is for display.
         setActiveProject((prev) => prev ?? toProjectEntry(n.projects[0]).path);
       }
     });
-    // The port buffers incoming messages and replays them only to the FIRST
-    // handler that subscribes — which is ExecutionPanel (a child mounts before
-    // this parent effect runs). So the initial listProjects/openPlayground is
-    // already drained by the time we get here. Ask the server to re-broadcast
-    // its state now that our handler is registered.
     port.postMessage({ type: 'requestState' });
     return unsubscribe;
   }, [port]);
@@ -235,8 +210,6 @@ const App: React.FC = () => {
 
   const editorActive = showEditor && canShowEditor && activeProject !== null;
   if (editorActive && !editorEverOpened) {
-    // Mark opened on the render that first activates it; the editor then stays
-    // mounted for the rest of the session (hidden via CSS when toggled off).
     setEditorEverOpened(true);
   }
 
@@ -303,11 +276,6 @@ const App: React.FC = () => {
           )}
         </header>
       )}
-      {/*
-        The Monaco workbench hosts its own "Playground" pane, so it fully
-        replaces the standalone ExecutionPanel while active. Once opened it stays
-        mounted (hidden via CSS) so monaco-vscode-api is never re-initialized.
-      */}
       {editorEverOpened && (
         <div
           className="min-h-0 flex-1"

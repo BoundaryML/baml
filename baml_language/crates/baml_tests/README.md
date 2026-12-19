@@ -1,68 +1,44 @@
-# BAML Compiler Tests
+# BAML Compiler & Runtime Tests
 
-This crate contains all tests for the BAML compiler.
+This crate contains compiler, type-system, formatter, bytecode VM, and native codegen tests and benchmarks for BAML.
 
-## Test corpora
+## Test corpora & suites
 
-There are two corpora, split by whether the BAML code is expected to compile:
-
-- `baml_src/` — one BAML project holding **everything that compiles cleanly**:
-  - `<name>/` namespaces: runtime tests executed by `baml test`
-    (driven by `../baml_cli/tests/baml_corpus.rs`, offline profile from
-    `baml.toml`).
-  - `fixtures/<name>/` namespaces: compile-only compiler-phase fixtures.
-    They are excluded from runtime execution, but all are checked and emitted
-    by the single-compile pass in `src/corpus.rs`. Only the representative
-    examples in `src/corpus_snapshot_policy.rs` get textual phase snapshots.
-    Every corpus file is still formatted and checked for idempotency.
-- `projects/{broken_syntax,diagnostic_errors}/` — projects that must **fail**
-  to compile (parse errors / semantic errors). These cannot join a shared
-  compile, so `build.rs` still generates one isolated test module per project
-  with tier-invariant assertions (see `src/generated_tests.rs`).
-
-`projects/empty/` is a comment-only project used by benches and
-`emit_determinism` as a constant-overhead baseline.
+- `baml_src/` — single BAML project holding **everything expected to compile cleanly**:
+  - `<name>/` namespaces: runtime tests executed by `baml test` (driven by `../baml_cli/tests/baml_corpus.rs` using the default `offline` profile in `baml.toml`).
+  - `fixtures/<name>/` namespaces: compile-only compiler-phase fixtures. They are excluded from runtime execution (`-x root.fixtures.` in `baml.toml`), checked and emitted in a single compile pass by `src/corpus.rs`, and only the curated examples in `src/corpus_snapshot_policy.rs` get textual phase snapshots. Every file in `baml_src/` is formatted and checked for idempotency by `corpus::corpus_formatter`.
+- `native_baml_src/` — BAML test suites compiled and executed through the Cranelift native codegen backend (driven by `tests/cranelift_e2e.rs`).
+- `projects/{broken_syntax,diagnostic_errors}/` — isolated projects that must **fail** to compile. `build.rs` generates one test module per project in `src/generated_tests.rs` with tier-invariant assertions:
+  - `broken_syntax/`: must emit at least one parse error; snapshots CST (`02_cst`) and diagnostics (`05_diagnostics`).
+  - `diagnostic_errors/`: must emit zero parse errors and at least one semantic error; snapshots diagnostics (`05_diagnostics`) and per-file formatting with idempotency checks (`10_formatter__*`), plus HIR recovery (`03_hir`) only for the policy-selected projects in `DIAGNOSTIC_ERROR_HIR_SNAPSHOTS` in `build.rs`.
+  - Projects named `parser_*` additionally generate CST (`02_cst`) and lossless-tree (`test_09_tree_lossless`) tests.
+- `projects/empty/` — comment-only baseline project used by `benches/compiler_benchmark.rs` and `tests/emit_determinism.rs` to measure constant overhead.
+- `projects/parser_stress/` — large/stress `.baml` inputs excluded from `build.rs` test generation and used by `baml_compiler2_ast`'s `syntax_benchmark` and `baml_parser/tests/memory.rs`.
+- `src/type_spec/fixtures/` — caret-annotated type-system fixtures checked by `src/type_spec/fixtures.rs` (including an optional `pending/` subdirectory for `// pending: <slice> <reason>` fixtures).
+- `tests/` — Rust integration tests covering Cranelift/native codegen (`cranelift_e2e.rs`, `native_codegen_e2e.rs`), BCU end-to-end (`bcu_e2e.rs`), package linking and determinism (`package_emit_oracle.rs`, `emit_determinism.rs`, `stdlib_prefix_equivalence.rs`), optimizer passes, runtime semantics, and host ops.
 
 ## Adding tests
 
-Code that compiles and should be *executed*: add a `test`/`testset` block in an
-existing (or new) `baml_src/<name>/` namespace.
+- **Executable runtime test**: add a `test`/`testset` block in an existing or new `baml_src/<name>/` namespace (or under `native_baml_src/<name>/` and wire it into `tests/cranelift_e2e.rs` for Cranelift-specific native runtime suites).
+- **Compile-only compiler fixture**: add files under `baml_src/fixtures/<name>/`. New fixtures produce **no IR or formatter snapshots by default** — prefer an assertion for the specific property being tested. When a textual golden is the right regression test, add a focused example with a rationale to `src/corpus_snapshot_policy.rs` (including exact function names for `MIR` or `BYTECODE`), then run:
 
-Compiler-only fixtures go under `baml_src/fixtures/<name>/`. New fixtures
-produce **no IR or formatter snapshots by default**. Prefer an assertion for
-the specific property being tested. When a textual golden is the appropriate
-regression test, add a small example to `src/corpus_snapshot_policy.rs`, with
-the phase and its rationale (and exact function names for MIR/bytecode), then run
+  ```bash
+  cargo insta test --test-runner=nextest --dnd --accept -p baml_tests -- corpus_
+  ```
 
-```bash
-cargo insta test --test-runner=nextest --dnd --accept -p baml_tests -- corpus_
-```
+- **Must-fail project**: add a project folder under `projects/broken_syntax/` (parse errors) or `projects/diagnostic_errors/` (semantic errors only) — `build.rs` generates its tests automatically. Only add an entry to `DIAGNOSTIC_ERROR_HIR_SNAPSHOTS` in `build.rs` when HIR recovery itself needs a golden snapshot.
+- **Type-system fixture**: add a `.baml` file under `src/type_spec/fixtures/`. Every fixture checks its caret type/error annotations (with a clean-by-default error channel). Only the named `SNAPSHOT_EXAMPLES` in `src/type_spec/fixtures.rs` render full node dumps — do not add a dump just because another fixture was added.
 
-Code that must fail to compile: add a project folder under
-`projects/broken_syntax/` (parse errors) or `projects/diagnostic_errors/`
-(semantic errors only) — tests are generated automatically.
-
-Type-system fixtures in `src/type_spec/fixtures/` always check their caret
-type/error annotations, including the clean-by-default error channel. Only
-the five named `SNAPSHOT_EXAMPLES` in `src/type_spec/fixtures.rs` render full
-node dumps. Do not add a dump just because another fixture was added.
-
-The conforming type fixtures run in a private four-worker Rayon pool, with a
-fresh compiler database per fixture. Results and snapshot assertions are
-processed in fixture order on the test thread. Nextest reserves four slots
-for this test; keep its `threads-required` setting aligned with
-`FIXTURE_WORKERS` in `src/type_spec/fixtures.rs`.
+  `type_spec::fixtures::conforming_fixtures` runs in a private Rayon pool sized by `FIXTURE_WORKERS` (`4`) in `src/type_spec/fixtures.rs`, with a fresh compiler database per fixture and results/snapshots processed in fixture order on the test thread. Keep `threads-required` in `../../.config/nextest.toml` aligned with `FIXTURE_WORKERS`.
 
 ## Running tests
 
-The live provider matrix checks a bare `hello world` through normal and streamed calls, and `${cache()}` on the Anthropic, Bedrock, OpenAI and Azure clients, in the `llm_providers::live` group. See [Live LLM provider tests](baml_src/llm_providers/README.md) for the command using Infisical's `dev-llm-provider-tests` environment. The default offline profile excludes this group.
-
 ```bash
-# Run compiler tests (the runtime corpus is owned by baml_cli)
+# Run compiler and integration tests (the baml_src runtime corpus is owned by baml_cli)
 cargo nextest run -p baml_tests
 
-# Just the corpus snapshot pass
-cargo nextest run -p baml_tests --lib -E 'test(/corpus_/)'
+# Run the corpus snapshots, formatter, and policy/inventory checks
+cargo nextest run -p baml_tests --lib -E 'test(/^corpus::/)'
 
 # Run one failing-tier project's tests
 cargo nextest run -p baml_tests --lib -E 'test(/my_project/)'
@@ -70,51 +46,44 @@ cargo nextest run -p baml_tests --lib -E 'test(/my_project/)'
 # Update snapshots
 cargo insta test --test-runner=nextest --accept -p baml_tests
 
-# Build the matching CLI and execute the runtime corpus the way CI does
+# Build the CLI and execute the runtime corpus the way CI does
 cargo nextest run -p baml_cli --test baml_corpus
 ```
 
-## Snapshot layout
+### Live LLM provider tests
 
-The golden tree still mirrors source paths, but it is deliberately sparse:
+The `llm_providers::live` test group exercises live API calls (`hello world` normal/streamed, `${cache()}`, and OpenAI Structured Outputs) across Anthropic, Bedrock, OpenAI, Azure, Gemini, and Vertex clients. It is excluded by the default `offline` profile in `baml.toml`; see [Live LLM provider tests](baml_src/llm_providers/README.md) for the Infisical command and required credentials.
 
-- 6 HIR examples: selected source files.
-- 8 MIR examples: selected functions, ordered by source position.
-- 9 bytecode examples: exact emitted function names, not growing namespaces.
-- 12 formatter goldens: representative syntax; all other files retain
-  format-success and idempotency checks.
-- Nonempty diagnostics groups remain exhaustive (currently 13 snapshots).
+## Snapshot policy & layout
 
-MIR/bytecode use `mir.snap` / `bytecode.snap` beneath the selected source's
-namespace directory; formatter goldens use `<file stem>.fmt.snap`. Whole-stdlib
-phase dumps are intentionally absent. Runtime tests, prefix byte-equivalence,
-link-oracle and emit-determinism checks remain unchanged.
+Corpus goldens live under `snapshots/baml_src/` mirroring source paths, and are intentionally sparse:
 
-Missing selectors, duplicate destinations, and missing/orphaned goldens fail
-policy/inventory tests. Run them with the corpus using
-`cargo nextest run -p baml_tests --lib -E 'test(/^corpus::/)'`.
+- **Phase & formatter goldens** (`HIR`, `MIR`, `BYTECODE`, `FORMATTER`) are controlled exclusively by `src/corpus_snapshot_policy.rs`.
+  - `hir.snap`, `mir.snap`, and `bytecode.snap` are written beneath the selected source's namespace directory; `MIR` functions are ordered by source position and `BYTECODE` selects exact emitted function names.
+  - Formatter goldens use `<file stem>.fmt.snap`; all other corpus files still undergo format-success and idempotency checks.
+  - Whole-stdlib phase dumps are intentionally absent.
+- **Diagnostics goldens**: nonempty warning groups are snapshotted exhaustively as `diagnostics.snap` (plus `stdlib/diagnostics.snap` and `_unlocated.diagnostics.snap` when applicable). The corpus-wide "zero errors" rule is a hard assertion in `corpus::corpus_snapshots` rather than a snapshot.
+- **Policy & inventory enforcement**:
+  - `corpus::snapshot_policy_is_valid` and `corpus::snapshot_inventory_matches_policy` fail on missing selectors, duplicate destinations, or missing/orphaned goldens.
+  - `type_spec::fixtures::snapshot_examples_are_valid` enforces exact parity between `SNAPSHOT_EXAMPLES` and `src/type_spec/snapshots/`.
+  - `build.rs` validates `DIAGNOSTIC_ERROR_HIR_SNAPSHOTS`.
+- **Cleaning up removed warning snapshots**: a namespace with no diagnostics has no `diagnostics.snap`. After fixing the last warning in a namespace, delete the leftover snapshot with:
 
-Type-spec fixture dumps are reduced separately to five examples; snapshots
-owned by its other tests and the diagnostic-error/CLI suites are unchanged.
-
-A namespace that emits no diagnostics has no `diagnostics.snap`, so fixing the
-last warning in a namespace leaves that file behind — clear it with
-`cargo insta test --test-runner=nextest --accept --unreferenced=delete`. The
-corpus-wide "zero errors" rule is an assertion, not a snapshot: errors fail the
-run outright with the full rendered list.
+  ```bash
+  cargo insta test --test-runner=nextest --accept --unreferenced=delete -p baml_tests
+  ```
 
 ## Benchmarks
 
-The bench targets, what each measures and how to read the results are in
-[BENCHMARKS.md](BENCHMARKS.md).
+Bench targets, what each measures, and how to read the results are documented in [BENCHMARKS.md](BENCHMARKS.md).
 
 ```bash
-# One bench target
+# Run one bench target
 cargo bench -p baml_tests --bench compiler_benchmark
 
 # Filter by name
 cargo bench -p baml_tests --bench runtime_benchmark -- vm_
 
-# The syntax-layer benches live in baml_compiler2_ast
+# Syntax-layer benches live in baml_compiler2_ast
 cargo bench -p baml_compiler2_ast --bench syntax_benchmark
 ```

@@ -1,9 +1,3 @@
-//! Python host-name projection.
-//!
-//! BAML identifiers are wire identities.  This module allocates a separate,
-//! valid Python spelling for every public binding and keeps the mapping in one
-//! table so definitions, references, stubs, and runtime dispatch cannot drift.
-
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -16,9 +10,6 @@ use baml_sdkgen_types::{
 
 use crate::routing::{LeafPath, raw_route_segments, sanitize_python_module_segment};
 
-/// Module-level names every generated leaf may bind besides its own
-/// symbols. Every callable name, authored or derived, is allocated around
-/// them, so a BAML function can never clobber one (or be clobbered).
 pub(crate) const LEAF_HELPER_NAMES: &[&str] = &[
     "_BamlOptions",
     "_BamlPyHandle",
@@ -34,8 +25,6 @@ pub(crate) const LEAF_HELPER_NAMES: &[&str] = &[
     "enum",
 ];
 
-/// One async or sync Python binding for a concrete BAML callable. The plain
-/// name is the async binding; its blocking twin carries a `_sync` suffix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum BindingRole {
     Direct,
@@ -69,7 +58,6 @@ impl BindingRole {
     }
 }
 
-/// Why a public BAML identifier needed a different Python spelling.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum IdentifierRenameReason {
     PythonKeyword,
@@ -91,7 +79,6 @@ impl std::fmt::Display for IdentifierRenameReason {
     }
 }
 
-/// One logical, user-visible host rename.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct IdentifierRename {
     pub kind: String,
@@ -112,7 +99,6 @@ pub(crate) struct PythonNames {
     param_names: HashMap<(String, String), String>,
     generic_names: HashMap<(String, String), String>,
     renames: Vec<IdentifierRename>,
-    /// How each declared class crosses the boundary.
     class_crossings: HashMap<Name, ClassCrossing>,
 }
 
@@ -122,11 +108,7 @@ struct Entry {
     raw: String,
     kind: String,
     fqn: String,
-    /// The casing `naming_convention = "language"` gives this binding;
-    /// `None` keeps the BAML spelling under either convention.
     case: Option<Case>,
-    /// Why a spelling is unavailable to this binding, judged on the spelling
-    /// after casing (a `modelDump` field would shadow pydantic's `model_dump`).
     protected: fn(&str) -> Option<IdentifierRenameReason>,
     report: bool,
 }
@@ -139,9 +121,6 @@ fn framework_protected_member(spelling: &str) -> Option<IdentifierRenameReason> 
     is_pydantic_protected(spelling).then_some(IdentifierRenameReason::FrameworkProtected)
 }
 
-/// The members `baml_bridge.BamlOpaque` defines for itself: its slots and
-/// helpers, and any dunder or name-mangled spelling. A method of an opaque
-/// class named like one would shadow it.
 fn opaque_wrapper_member(spelling: &str) -> Option<IdentifierRenameReason> {
     (spelling.starts_with("__")
         || matches!(
@@ -183,7 +162,6 @@ impl PythonNames {
         names
     }
 
-    /// How the class `name` crosses the boundary, if the program declares it.
     pub(crate) fn crossing(&self, name: &Name) -> Option<ClassCrossing> {
         self.class_crossings.get(name).copied()
     }
@@ -368,8 +346,6 @@ impl PythonNames {
                 .collect();
 
             let mut used = HashSet::new();
-            // Module-level names a generated leaf binds besides its symbols:
-            // imports, the factory alias, and the callable-namespace temps.
             let mut reserved = LEAF_HELPER_NAMES.to_vec();
             if leaf.segments.is_empty() {
                 reserved.extend(["BamlOptions", "trace", "experimental"]);
@@ -394,8 +370,6 @@ impl PythonNames {
                 self.record(entry, generated, reason);
             }
 
-            // All derived host roles are allocated after authored declarations,
-            // so a real BAML spelling always wins a projected-name collision.
             for (name, symbol) in &symbols {
                 let Symbol::Function(function) = symbol else {
                     continue;
@@ -492,8 +466,6 @@ impl PythonNames {
     }
 
     fn allocate_class_members(&mut self, owner: &Name, class: &baml_sdkgen_types::Class) {
-        // A class of fields is a `pydantic.BaseModel`; an opaque class is a
-        // fieldless `BamlOpaque`, whose declared fields are never emitted.
         let (fields, member_protected, reserved): (_, fn(&str) -> _, &[&str]) = match class.crossing
         {
             ClassCrossing::Opaque => (&[][..], opaque_wrapper_member, &[]),
@@ -636,8 +608,6 @@ impl PythonNames {
         }
     }
 
-    /// Report a binding whose spelling differs from the one its naming
-    /// convention asks for. Casing the convention applies is not a rename.
     fn record(&mut self, entry: Entry, generated: String, reason: Option<IdentifierRenameReason>) {
         let conventional = match entry.case {
             Some(case) => self.spell(&entry.raw, case),
@@ -655,12 +625,6 @@ impl PythonNames {
     }
 }
 
-/// Keep returned callable parameters separate from their host controls and
-/// Protocol receiver, using the same allocator as named function signatures.
-///
-/// These names are part of a function *type*, which the runtime's
-/// `_returned_param_aliases` re-derives without knowing the generator's
-/// naming convention, so they keep their BAML spelling under either.
 pub(crate) fn returned_param_names(names: impl Iterator<Item = String>) -> HashMap<String, String> {
     let entries = names
         .map(|raw| Entry {
@@ -711,7 +675,6 @@ fn allocate(
                 reason = Some(protected.clone());
                 candidate.push('_');
             }
-            // Legal authored spellings win over names that only project onto them.
             let authored = protected.is_none() && candidate == entry.raw;
             (candidate, reason, authored)
         })

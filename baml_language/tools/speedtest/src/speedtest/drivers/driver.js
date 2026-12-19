@@ -1,10 +1,3 @@
-// speedtest driver for JavaScript workloads (node and bun):
-//   node driver.js MAIN_JS JOBS WARMUP
-//
-// One call verifies, `warmup - 1` more are untimed, then `jobs` calls are timed
-// with a monotonic clock. An `async function main()` is awaited per call. A
-// workload that defines `setup()` and `run(state)` has `setup()` called once,
-// untimed, and `run(state)` timed instead of `main()`. Prints one JSON report line.
 const fs = require("fs");
 
 const [path, jobs, warmup] = [process.argv[2], Number(process.argv[3]), Number(process.argv[4])];

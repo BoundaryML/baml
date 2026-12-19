@@ -1,4 +1,3 @@
-// Generated invocation controls use the SDK's actual stdlib projections.
 use crate::baml::spawn::CancelToken;
 use crate::vendor::trace::{Options, ReservedSpan, Selection};
 use baml_bridge::baml_value::internal::{Reference, __BamlValuePrivate};

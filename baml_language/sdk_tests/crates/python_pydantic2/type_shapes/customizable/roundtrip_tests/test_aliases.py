@@ -1,4 +1,3 @@
-"""Roundtrip coverage for `baml_sdk.aliases` — type aliases (incl. recursive)."""
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
 from baml_sdk.aliases import (
@@ -14,7 +13,6 @@ def test_aliases_round_trip_string_list():
 
 
 def test_aliases_round_trip_rec_list():
-    # RecList = int | RecList[]
     assert round_trip_rec_list_sync(r=1) == 1
     assert round_trip_rec_list_sync(r=[1, [2, 3]]) == [1, [2, 3]]
 

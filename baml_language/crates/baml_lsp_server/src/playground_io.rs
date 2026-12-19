@@ -1,17 +1,3 @@
-//! Playground `baml.io` host: input resolution and stream output.
-//!
-//! When `baml.io.input(prompt)` is called during a playground function
-//! execution, we send an `InputRequest` to all connected playground
-//! clients and await the first `InputResponse`.
-//!
-//! If no playground client is connected (`receiver_count() == 0`),
-//! we return an IO error immediately.
-//!
-//! `print` / `println` / `eprint` / `eprintln` become `Output` payloads on the
-//! run, streamed to clients over the same channel. Process stdout is never
-//! written: under `baml lsp` it carries the JSON-RPC frames, and under
-//! `baml playground` the user is watching a browser tab, not the terminal.
-
 use std::{
     collections::HashMap,
     sync::{
@@ -34,7 +20,6 @@ const INPUT_REQUEST_TIMEOUT_SECS: u64 = 300;
 const INPUT_REQUEST_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(INPUT_REQUEST_TIMEOUT_SECS);
 
-/// Shared state for resolving IO input requests from the playground UI.
 pub struct PlaygroundIoState {
     pending: Mutex<HashMap<u64, PendingInputRequest>>,
     broadcast_tx: broadcast::Sender<WsOutMessage>,
@@ -60,10 +45,6 @@ impl PlaygroundIoState {
         }
     }
 
-    /// Resolve a pending input request (called by WS handler on inputResponse).
-    ///
-    /// After fulfilling the oneshot, broadcasts `InputResolved` so other
-    /// connected clients can dismiss the input prompt.
     pub fn resolve(&self, id: u64, call_id: u64, value: String) {
         let pending = self.pending.lock().remove(&id);
         let host_call_id = pending
@@ -79,13 +60,11 @@ impl PlaygroundIoState {
         {
             broadcast_run_patch(&self.broadcast_tx, &patch);
         }
-        // Notify all clients that this input was resolved (so others dismiss it).
         let _ = self
             .broadcast_tx
             .send(WsOutMessage::InputResolved { id, call_id });
     }
 
-    /// Resolve a pending input request through the run-scoped command path.
     pub fn resolve_for_run(&self, boundary_id: BoundaryId, id: u64, value: String) -> &'static str {
         let host_call_id = match self.pending.lock().get(&id) {
             Some(pending) => pending.host_call_id.clone(),
@@ -133,16 +112,6 @@ impl PlaygroundIoState {
         RequestCommandOutcome::Accepted.as_wire_str()
     }
 
-    /// Record a `baml.io` stream write and push it to connected clients.
-    ///
-    /// Process stdout is never touched. Under `baml lsp` it carries the
-    /// JSON-RPC frames, so a stray byte desynchronizes the client; under
-    /// `baml playground` the user is looking at a browser tab, not the
-    /// terminal.
-    ///
-    /// A write that cannot be attributed to a live run is dropped rather than
-    /// failed. Panicking a program over an unroutable debug print costs more
-    /// than the lost line.
     pub fn write_output(&self, call_id: CallId, stream: OutputStream, text: String) {
         if text.is_empty() {
             return;
@@ -153,8 +122,6 @@ impl PlaygroundIoState {
         }
     }
 
-    /// Drop pending input waiters for a cancelled host call and notify
-    /// connected clients to dismiss legacy prompt UI.
     pub fn cancel_for_host_call(&self, host_call_id: &HostCallId) {
         let cancelled = {
             let mut pending = self.pending.lock();
@@ -179,8 +146,6 @@ impl PlaygroundIoState {
     }
 }
 
-/// `IoNamespaceIo` implementation that resolves `baml.io.input()` via
-/// WebSocket roundtrip to the playground UI.
 pub struct PlaygroundIo(pub Arc<PlaygroundIoState>);
 
 impl sys_ops::io::IoNamespaceIo for PlaygroundIo {
@@ -191,7 +156,6 @@ impl sys_ops::io::IoNamespaceIo for PlaygroundIo {
         prompt: Option<String>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<String> {
-        // If no playground client is connected, return an IO error.
         if self.0.broadcast_tx.receiver_count() == 0 {
             return SysOpOutput::err(VmBamlError::Io {
                 message: "No playground connection to handle baml.io.input()".into(),
@@ -226,7 +190,6 @@ impl sys_ops::io::IoNamespaceIo for PlaygroundIo {
             match tokio::time::timeout(INPUT_REQUEST_TIMEOUT, rx).await {
                 Ok(Ok(value)) => Ok(value),
                 Ok(Err(_)) => {
-                    // Channel closed (e.g. call cancelled) — clean up.
                     if let Some(pending) = state.pending.lock().remove(&id)
                         && let Some(patch) = state.run_store.ingest_input_resolved(
                             &pending.host_call_id,
@@ -364,8 +327,6 @@ mod tests {
         let state = Arc::new(PlaygroundIoState::new(broadcast_tx, run_store.clone()));
         let (boundary_id, _host) = start_run(&run_store, 7);
 
-        // ANSI escapes must survive untouched, including a sequence split
-        // across two calls the way a `print`-per-token program emits them.
         state.write_output(CallId(7), OutputStream::Stdout, "\u{1b}[3".to_string());
         state.write_output(
             CallId(7),
@@ -391,8 +352,6 @@ mod tests {
         let state = Arc::new(PlaygroundIoState::new(broadcast_tx, run_store.clone()));
         let (boundary_id, _host) = start_run(&run_store, 7);
 
-        // A call id that belongs to no run: the write disappears rather than
-        // taking the program down with it.
         state.write_output(CallId(999), OutputStream::Stdout, "orphan".to_string());
 
         assert!(output_payloads(&run_store, boundary_id).is_empty());

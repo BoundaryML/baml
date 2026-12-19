@@ -9,10 +9,7 @@ pub(super) enum MarkdownResult<'s> {
     String(String),
 }
 
-// Cache compiled regexes for markdown parsing - these are compiled once and reused
 static MD_TAG_START: LazyLock<regex::Regex> = LazyLock::new(|| {
-    // Anchor fences to the start of a line (optionally indented) to avoid
-    // confusing content like ```json that appears inside strings/code.
     regex::Regex::new(r"(?m)^[ \t]*```([a-zA-Z0-9 ]+)(?:\n|$)")
         .expect("Failed to compile md-tag-start regex")
 });
@@ -39,8 +36,6 @@ pub(super) fn parse<'s>(
 
         let after_start = &remaining[cap.end()..];
 
-        // Heuristic: the first "```" after an opening fence might appear inside the fenced content
-        // (e.g. within a JSON string). Prefer the last closing fence that yields a successful parse.
         let mut parsed_value: Option<Value<'s>> = None;
 
         let ends: Vec<_> = md_tag_end.find_iter(after_start).collect();
@@ -48,19 +43,10 @@ pub(super) fn parse<'s>(
             should_loop = false;
             after_start.trim()
         } else {
-            // Prefer the first closing fence that yields a successful parse; this prevents us from
-            // accidentally consuming subsequent fenced code blocks.
             let mut chosen_end = ends[0];
             let mut md_content = after_start[..chosen_end.start()].trim();
 
             for (i, end) in ends.iter().enumerate() {
-                // If there's an opening fence (```tag) between the previous closing
-                // fence and this one, we've crossed into a separate code block —
-                // don't try wider spans past real block boundaries.
-                //
-                // But DO allow wider spans when there's NO opening fence between
-                // consecutive closing fences — that handles ``` appearing inside
-                // JSON string values (e.g. embedded markdown content).
                 if i > 0 {
                     let between = &after_start[ends[i - 1].end()..end.start()];
                     if md_tag_start.is_match(between) {
@@ -95,7 +81,6 @@ pub(super) fn parse<'s>(
 
         match res {
             Ok(v) => {
-                // TODO: Add any more additional strings here.
                 values.push(MarkdownResult::CodeBlock(
                     {
                         let tag = tag.trim_start();
@@ -186,7 +171,6 @@ print("Hello, world!")
             let Value::AnyOf(value, _) = value else {
                 panic!("Expected AnyOf, got {value:#?}");
             };
-            // dbg!(&value);
             assert!(value.contains(&Value::String(
                 Cow::Borrowed("This is a test"),
                 CompletionState::Complete
@@ -195,33 +179,6 @@ print("Hello, world!")
 
         Ok(())
     }
-
-    //     #[test(should_panic)]
-    //     fn untagged_blocks() -> Result<(), JsonishError> {
-    //         let res = parse(
-    //             r#"
-    // lorem ipsum
-
-    // ```
-    // "block1"
-    // ```
-
-    // "here is some text in between"
-
-    // ```
-    // "block2"
-    // ```
-
-    // dolor sit amet
-    //             "#,
-    //             &ParseOptions::default(),
-    //         );
-
-    //         let res = res?;
-    //         assert_eq!(res.len(), 2);
-
-    //         Ok(())
-    //     }
 
     #[test]
     fn utf8_between_blocks() -> Result<(), JsonishError> {
@@ -247,7 +204,6 @@ dolor sit amet
         let res = res?;
         assert_eq!(res.len(), 3);
 
-        // Ensure the types of each.
         assert!(matches!(&res[0], MarkdownResult::CodeBlock(tag, _) if tag == "json"));
         assert!(matches!(&res[1], MarkdownResult::CodeBlock(tag, _) if tag == "json"));
         match &res[2] {
@@ -298,8 +254,6 @@ dolor sit amet
         };
         assert_eq!(tag, "json");
 
-        // If markdown parsing were confused by the inner ```json line, we'd typically end up with
-        // multiple markdown results or a malformed parsed value missing this substring.
         assert!(
             contains_substring(value, "```json\n  not a markdown block"),
             "Expected inner fence-like text preserved, got {value:#?}"

@@ -1,23 +1,14 @@
-//! The exact BAML type of a value, for what its Rust type leaves out.
-//!
-//! Rust sees a `T` or an interface as `Any`, so it cannot stop a function from
-//! returning a string for a `T` that is `int`. Compiled BAML trusts its types,
-//! so such a value is checked when it goes back.
-
 use super::{BamlType, Roots};
 use crate::{
     __glue::{self, RawVal},
     ffi,
 };
 
-/// The BAML type that a value is for, or nothing if that is not known.
 #[derive(Clone, Copy)]
 pub struct Expected {
-    /// Index on the worker's root stack.
     slot: Option<usize>,
 }
 
-/// A part of a type, with the numbers that the runtime has for them.
 #[derive(Clone, Copy)]
 pub(super) enum Part {
     Item = 0,
@@ -31,15 +22,12 @@ pub(super) enum Part {
 impl Expected {
     pub const UNKNOWN: Self = Self { slot: None };
 
-    /// # Safety
-    /// `ty` must be a live type or null.
     pub(super) unsafe fn new(roots: Roots, ty: RawVal) -> Self {
         Self {
             slot: (!ty.is_null()).then(|| unsafe { __glue::push_root_raw(roots.ctx, ty) }),
         }
     }
 
-    /// The type of the object at `slot` of the worker's root stack.
     pub(super) unsafe fn of_object(roots: Roots, slot: usize) -> Self {
         let mut ty = RawVal::NULL;
         unsafe {
@@ -48,7 +36,6 @@ impl Expected {
         }
     }
 
-    /// The type for a `T` inside this one. Nothing if `T` says enough.
     pub(super) unsafe fn part<T: BamlType>(self, roots: Roots, part: Part, index: usize) -> Self {
         let Some(slot) = self.slot.filter(|_| !T::EXACT) else {
             return Self::UNKNOWN;
@@ -60,7 +47,6 @@ impl Expected {
         }
     }
 
-    /// The runtime's object for this type, which is that of a `T`.
     pub(super) unsafe fn type_object<T: BamlType>(self, roots: Roots) -> RawVal {
         match self.slot {
             Some(slot) if !T::EXACT => unsafe { __glue::get_root_raw(roots.ctx, slot) },
@@ -68,7 +54,6 @@ impl Expected {
         }
     }
 
-    /// Panics unless the `T` at `slot` of the worker's root stack fits.
     pub(super) unsafe fn check<T: BamlType>(self, roots: Roots, slot: usize) {
         let Some(ty) = self.slot.filter(|_| !T::EXACT) else {
             return;
@@ -84,7 +69,6 @@ impl Expected {
         }
     }
 
-    /// The type's place on the worker's root stack, as the runtime takes it.
     pub(super) fn slot_or_none(self) -> usize {
         self.slot.unwrap_or(usize::MAX)
     }

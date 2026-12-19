@@ -1,9 +1,3 @@
-//! Typed projection from BAML identities to Go identifiers.
-//!
-//! Name allocation is deliberately separate from rendering. The allocator
-//! consumes typed FQNs, declaration kinds, and visibility, and produces an
-//! opaque [`GoName`]. Raw strings are exposed only when source text is emitted.
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
@@ -79,7 +73,6 @@ pub(crate) enum GoVisibility {
     Exported,
 }
 
-/// The exact BAML identity used by the FFI boundary.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum BamlWireName {
     Symbol(Name),
@@ -88,7 +81,6 @@ pub(crate) enum BamlWireName {
         method: baml_base::Name,
     },
     Key(baml_base::Name),
-    /// Synthesized Go-only declarations have no independent BAML wire name.
     StructuralUnion,
     StructuralTuple,
     StructuralCallback,
@@ -107,7 +99,6 @@ impl fmt::Display for BamlWireName {
     }
 }
 
-/// A validated Go package name.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct GoPackageName(Box<str>);
 
@@ -126,7 +117,6 @@ impl GoPackageName {
     }
 }
 
-/// A validated Go identifier together with the package that owns it.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct GoIdent {
     package: GoPackageName,
@@ -158,7 +148,6 @@ impl GoIdent {
     }
 }
 
-/// A Go identifier rendered from the perspective of one package.
 pub(crate) struct GoIdentifier<'a> {
     identifier: &'a GoIdent,
     current_package: &'a GoPackageName,
@@ -179,8 +168,6 @@ impl fmt::Display for GoIdentifier<'_> {
     }
 }
 
-/// A projected name carries both the canonical Go identifier and the exact
-/// wire identity it represents. Neither side is reconstructed from the other.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct GoName {
     canonical: GoIdent,
@@ -259,8 +246,6 @@ enum NameScope {
 }
 
 impl NameScope {
-    /// `wrapper_method` is set for an instance method of an opaque class,
-    /// which renders on a reference wrapper whose own methods it must not take.
     fn escape_reserved(
         &self,
         mut candidate: GoIdent,
@@ -401,8 +386,6 @@ impl GoUnionArmNames {
 }
 
 impl GoNames {
-    /// Build one name table for every generated package. All declarations
-    /// reserve names even when their codegen feature has not been implemented.
     pub(crate) fn for_pool(
         pool: &SymbolPool,
         packages: &GoPackages,
@@ -598,8 +581,6 @@ impl GoNames {
             .iter()
             .map(|package| package.go_name().as_str().to_string())
             .collect();
-        // The class that crosses as a prompt is the runtime's `Prompt`, so it
-        // keeps its own name even where another declaration's collides.
         let canonical_classes = pool
             .iter()
             .filter_map(|(name, symbol)| match symbol {
@@ -611,8 +592,6 @@ impl GoNames {
                 }
             })
             .collect();
-        // An opaque class renders as a reference wrapper, whose own methods
-        // its instance methods must not take.
         let reference_classes = pool
             .iter()
             .filter_map(|(name, symbol)| match symbol {
@@ -638,7 +617,6 @@ impl GoNames {
         names
     }
 
-    /// The canonical naming operation: `(FQN, kind, visibility) -> GoName`.
     pub(crate) fn project(
         &self,
         fqn: &BamlFqn,
@@ -817,9 +795,6 @@ impl GoNames {
                         {
                             component.clone()
                         } else {
-                            // A theoretical full identity-hash collision is
-                            // still made mathematically unique by structural
-                            // order, which is independent of declaration order.
                             format!("{component}Arm{}", index + 1)
                         }
                     })
@@ -1066,8 +1041,6 @@ fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
         GoTy::Stream { value } => format!("Stream{}", union_type_component(value, names)),
         GoTy::TypeVar(name) => format!("TypeVar{}", name.as_str()),
         GoTy::Literal(literal) => literal_component(literal),
-        // A reference-crossing class keeps the component its declaration
-        // names, so a union's Go name does not depend on how it crosses.
         GoTy::Prompt(name) => names
             .project(
                 &BamlFqn::symbol(name),
@@ -1077,7 +1050,6 @@ fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
             .canonical
             .name
             .to_string(),
-        // An opaque class too, with its arguments as a class has them.
         GoTy::Class(name, arguments) | GoTy::Opaque(name, arguments) => {
             let mut component = names
                 .project(
@@ -1200,8 +1172,6 @@ fn hash_go_ty(hash: &mut StableFnv, ty: &GoTy) {
             hash.byte(7);
             hash.component(&literal_component(literal));
         }
-        // An opaque class is hashed as the class it is, so its identity does
-        // not depend on how it crosses.
         GoTy::Class(name, arguments) | GoTy::Opaque(name, arguments) => {
             hash.byte(8);
             hash.component(&nominal_type_hash(name, GoNameKind::Class));
@@ -1209,8 +1179,6 @@ fn hash_go_ty(hash: &mut StableFnv, ty: &GoTy) {
                 hash_go_ty(hash, argument);
             }
         }
-        // Hashed as the class it is, so its identity does not depend on how
-        // it crosses.
         GoTy::Prompt(name) => {
             hash.byte(8);
             hash.component(&nominal_type_hash(name, GoNameKind::Class));
@@ -1433,9 +1401,6 @@ fn project_base(package: GoPackageName, request: &NameRequest) -> GoIdent {
     } else if value.starts_with(|ch: char| ch.is_ascii_digit()) {
         value.insert_str(0, "Baml");
     }
-    // Parameters are local identifiers, not declarations with package
-    // visibility. Their spelling is controlled by their kind; every generated
-    // declaration currently uses exported visibility.
     if matches!(request.kind, GoNameKind::Parameter) {
         lowercase_first(&mut value);
     }

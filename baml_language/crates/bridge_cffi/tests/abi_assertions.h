@@ -14,8 +14,6 @@
 #else
 #  define BAML_STATIC_ASSERT(condition, message) _Static_assert(condition, message)
 #  define BAML_ALIGNOF(type) _Alignof(type)
-/* Assigning each field to its named function-pointer type makes strict-warning
- * C compilers reject calling-convention, parameter, or return-type drift. */
 #  define BAML_ASSERT_FIELD_TYPE(field, type)                             \
     static inline void baml_assert_##field##_type(const BamlApiV1 *api) { \
       type value = api->field;                                            \
@@ -183,4 +181,4 @@ BAML_ASSERT_FIELD_TYPE(shutdown_runtime, BamlShutdownRuntimeFn)
 BAML_ASSERT_FIELD_TYPE(initialize_runtime_from_blob_with_metadata,
                        BamlInitializeRuntimeFromBlobWithMetadataFn)
 
-#endif /* BAML_CFFI_TEST_ABI_ASSERTIONS_H */
+#endif

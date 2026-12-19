@@ -1,7 +1,6 @@
 use super::*;
 use crate::{baml_db, baml_ty};
 
-// type A = A[]
 test_deserializer!(
     test_simple_recursive_alias_list,
     "[[], [], [[]]]",
@@ -10,7 +9,6 @@ test_deserializer!(
     [[], [], [[]]]
 );
 
-// type A = map<string, A>
 test_deserializer!(
     test_simple_recursive_alias_map,
     r#"{"one": {"two": {}}, "three": {"four": {}}}"#,
@@ -22,7 +20,6 @@ test_deserializer!(
     }
 );
 
-// type A = map<string, A>, target = A | int
 test_deserializer!(
     test_simple_recursive_alias_map_union,
     r#"{"one": {"two": {}}, "three": {"four": {}}}"#,
@@ -34,8 +31,6 @@ test_deserializer!(
     }
 );
 
-// type A = B, type B = C, type C = A[]
-// After inlining the chain: A = A[], B = A[], C = A[]
 test_deserializer!(
     test_recursive_alias_cycle,
     "[[], [], [[]]]",
@@ -44,14 +39,6 @@ test_deserializer!(
     [[], [], [[]]]
 );
 
-/// Helper: build a `TypeRefDb` for the `JsonValue` type.
-/// ```baml
-/// type JsonValue = int | float | bool | string | null | JsonValue[] | map<string, JsonValue>
-/// ```
-///
-/// We introduce helper aliases `JsonValueArr` and `JsonValueMap` because the
-/// `baml_db!` type-alias syntax requires a single token-tree, which `map<…>`
-/// cannot satisfy.
 fn json_value_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
         type JsonValueArr = [JsonValue];
@@ -230,12 +217,6 @@ test_deserializer!(
     [[42.1]]
 );
 
-/// Helper: build a `TypeRefDb` for `JsonValue` defined with cycles.
-/// ```baml
-/// type JsonValue = int | float | bool | string | null | JsonArray | JsonObject
-/// type JsonArray = JsonValue[]
-/// type JsonObject = map<string, JsonValue>
-/// ```
 fn json_value_with_cycles_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
         type JsonArray = [JsonValue];
@@ -330,7 +311,6 @@ test_deserializer!(
     }
 );
 
-// test_alias_with_class: Uses the cyclic JsonValue type with the recipe structure.
 test_deserializer!(
     test_alias_with_class,
     r#"{

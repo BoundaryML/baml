@@ -1,13 +1,3 @@
-//! Tests that the broad `==` driver (`baml.ops.equals_equals`) compares
-//! `Object::Bigint` by numeric value rather than `Arc` identity.
-//!
-//! `==` on two statically-typed bigints lowers to the specialized `CmpBigintOp`
-//! opcode, so the driver's bigint arm is only reached through erased operands
-//! (`unknown`, unions, interfaces) or as an element of a structural comparison.
-//! Driving it from BAML source cannot guarantee the two operands are distinct
-//! allocations — equal literals may share a constant-pool entry — so these
-//! allocate the `Arc<BigInt>`s directly and invoke the native fn.
-
 use std::sync::{Arc, atomic::AtomicBool};
 
 use baml_test_support::compile_source;
@@ -31,8 +21,6 @@ fn alloc_bigint(vm: &mut BexVm, value: BigInt) -> Value {
     Value::object(ptr)
 }
 
-/// Invoke the equality driver on two operands and return its boolean result.
-/// Bigints are leaves, so the driver decides without yielding to bytecode.
 fn equals(vm: &mut BexVm, a: Value, b: Value) -> bool {
     let f = PackageBamlImpl::get_native_fn(EQUALS_EQUALS)
         .unwrap_or_else(|| panic!("native fn {EQUALS_EQUALS:?} missing"));
@@ -52,8 +40,6 @@ fn bigint_distinct_arcs_same_value() {
     let mut vm = make_vm();
     let a = alloc_bigint(&mut vm, BigInt::from(42));
     let b = alloc_bigint(&mut vm, BigInt::from(42));
-    // Distinct heap pointers (so they exercise the by-value comparison path),
-    // same numeric value.
     let Some(pa) = a.as_object_ptr() else {
         unreachable!("alloc_bigint returns an object value")
     };

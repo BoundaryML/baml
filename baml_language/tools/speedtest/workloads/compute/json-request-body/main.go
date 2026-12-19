@@ -81,9 +81,6 @@ type Request struct {
 	Stream            bool              `json:"stream"`
 }
 
-// encoding/json decides from the field tag whether a nil field is written as
-// null or left out, so the `omit_nulls` form of the request is a second set of
-// types for the classes that have optional fields, tagged `omitempty`.
 type inputImageOmitNulls struct {
 	Type     string  `json:"type"`
 	ImageURL *string `json:"image_url,omitempty"`
@@ -115,9 +112,6 @@ type requestOmitNulls struct {
 	Stream            bool                `json:"stream"`
 }
 
-// omitNulls views the request through the `omitempty` types. The image parts
-// and the reasoning are converted in place (the types differ only in tags);
-// the message items that hold them get a new content list.
 func omitNulls(request *Request) *requestOmitNulls {
 	input := make([]InputItem, len(request.Input))
 	for i, item := range request.Input {

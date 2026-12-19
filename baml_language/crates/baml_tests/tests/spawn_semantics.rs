@@ -1,27 +1,10 @@
-//! BEP-034: spawn/await semantic invariants beyond the basic round-trip.
-//!
-//! Spawn/await lifecycle and cancellation invariants.
-
 use std::time::{Duration, Instant};
 
 use baml_tests::engine::{IndexMap, OptLevel, compile_source_with_opt, run_compiled};
 use bex_engine::BexExternalValue;
 
-/// BEP-034: "Parent throws still cascade-cancel children." When the
-/// parent function throws an unhandled error, the parent thread's
-/// cancel token fires; spawned children's tokens (which derive from
-/// the parent's via `child_token()`) fire too, and the children's
-/// next await checkpoint observes Cancelled.
-///
-/// We observe the cascade by spawning a child that does a long sleep,
-/// then having the parent throw. The whole call should terminate in
-/// well under the sleep duration — without the cascade the child would
-/// hold the engine alive for 60s.
 #[tokio::test]
 async fn parent_throw_cancels_running_children() {
-    // Compile OUTSIDE the timed region: compiling the (growing) BAML stdlib
-    // takes seconds and is not what this test measures. Time only the engine
-    // run, which is what the cascade makes prompt.
     let program = compile_source_with_opt(
         r#"
         function main() -> int throws baml.errors.Io {
@@ -37,17 +20,10 @@ async fn parent_throw_cancels_running_children() {
     let output = run_compiled(program, "main", IndexMap::new(), false).await;
     let elapsed = started.elapsed();
 
-    // Main throws → host receives unhandled Io.
     let err = output.result.expect_err("expected Io throw from parent");
     let msg = format!("{err:?}");
     assert!(msg.contains("baml.errors.Io"), "got {msg}");
 
-    // Cascade test: the call must return promptly. Without
-    // cascade-cancel the spawn body's 60s sleep would either keep the
-    // engine alive for the full duration (if we waited for it) or
-    // hang an awaiter. We don't await it here, but its tokio task is
-    // alive in the background and would block clean shutdown if not
-    // cancelled.
     assert!(
         elapsed < Duration::from_secs(5),
         "parent-throw call took {}ms (expected <5s — cascade missing?)",
@@ -55,9 +31,6 @@ async fn parent_throw_cancels_running_children() {
     );
 }
 
-/// B-405: an unobserved child error is not attached to the completing call.
-/// This stays in Rust because the native test runner independently reports the
-/// child as `testing::unhandled_spawn_error`, obscuring the call-result oracle.
 #[tokio::test]
 async fn never_awaited_spawn_error_does_not_replace_call_result() {
     let program = compile_source_with_opt(
@@ -77,8 +50,6 @@ async fn never_awaited_spawn_error_does_not_replace_call_result() {
     assert_eq!(value, BexExternalValue::String("done".into()));
 }
 
-/// B-405: detached errors use global reporting too, not call attribution.
-/// Native tests likewise receive a separate unhandled-spawn failure.
 #[tokio::test]
 async fn never_awaited_detached_spawn_error_does_not_replace_call_result() {
     let program = compile_source_with_opt(
@@ -100,8 +71,6 @@ async fn never_awaited_detached_spawn_error_does_not_replace_call_result() {
     assert_eq!(value, BexExternalValue::String("done".into()));
 }
 
-/// B-405: a racing child does not delay or replace the call result. Native
-/// tests cannot suppress the runner's separate unhandled-spawn report.
 #[tokio::test]
 async fn racing_never_awaited_spawn_error_does_not_replace_call_result() {
     let program = compile_source_with_opt(
@@ -120,14 +89,6 @@ async fn racing_never_awaited_spawn_error_does_not_replace_call_result() {
     assert_eq!(value, BexExternalValue::String("done".into()));
 }
 
-/// B-650 SDK-hang regression: a `Root` spawn that NEVER settles (an
-/// infinite sleep, standing in for the SDK's detached `server.serve(...)`) must
-/// NOT block the root's completion. A detached spawn is decoupled from its
-/// spawner and outlives the run, so root completion does not join it. Before
-/// the fix the wait treated detached spawns like any other outstanding future
-/// and froze the SDK's `replay_serve_detached` server, which
-/// returns immediately and is torn down only by a later, separate bridge call).
-/// Wall-clock timeout-guarded because the pre-fix failure mode is a hang.
 #[tokio::test]
 async fn detached_infinite_spawn_does_not_block_root_completion() {
     let program = compile_source_with_opt(
@@ -157,8 +118,6 @@ async fn detached_infinite_spawn_does_not_block_root_completion() {
     assert_eq!(s.to_string(), "done");
 }
 
-/// B-405: function completion does not join a delayed unobserved child. Native
-/// tests cannot suppress the runner's separate unhandled-spawn report.
 #[tokio::test]
 async fn never_awaited_delayed_throw_does_not_replace_call_result() {
     let program = compile_source_with_opt(
@@ -180,7 +139,6 @@ async fn never_awaited_delayed_throw_does_not_replace_call_result() {
     assert_eq!(value, BexExternalValue::String("done".into()));
 }
 
-/// A delayed detached child does not delay the call either.
 #[tokio::test]
 async fn detached_delayed_throw_is_not_waited_and_root_returns_cleanly() {
     let program = compile_source_with_opt(

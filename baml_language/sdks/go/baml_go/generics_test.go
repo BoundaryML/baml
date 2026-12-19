@@ -283,9 +283,6 @@ func TestDynamicGenericUnionPreservesNominalCandidateTypes(t *testing.T) {
 	}
 }
 
-// genericTestJSONHolder models a generated non-generic class whose declared
-// field types Go's surface erases: `j json` is `any` and `tags "a"[]` is
-// `[]string`.
 type genericTestJSONHolder struct {
 	J    any      `baml:"j"`
 	Tags []string `baml:"tags"`

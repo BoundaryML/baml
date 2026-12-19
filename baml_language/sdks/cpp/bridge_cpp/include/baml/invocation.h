@@ -33,11 +33,6 @@ class value {
  private:
   struct owner {
     detail::pb::BamlOutboundValue wire;
-    // Takes the wire's handles; its type values and pins are only borrowed,
-    // so the value holds a reference of its own per `live` head and per host
-    // key, which keeps each key registered while the value lives. Every
-    // reference is taken before any is stored, so a failure leaves none
-    // behind.
     explicit owner(const detail::pb::BamlOutboundValue& borrowed)
         : wire(borrowed) {
       auto& registry = detail::host_value_registry::instance();
@@ -92,8 +87,6 @@ class target {
   explicit target(std::string name) : name_(std::move(name)) {
     if (name_.empty()) throw error("empty invocation target");
   }
-  // A BAML function's handle; a host callable, which runs directly, has
-  // none and is refused.
   template <typename Signature>
   explicit target(const function<Signature>& function)
       : function_(function.engine_state()) {}
@@ -128,5 +121,5 @@ inline value invoke(const target& target, const arguments& arguments,
                     const invocation_options& controls = {}) {
   return invoke_async(target, arguments, types, controls).get();
 }
-}  // namespace baml
+}
 #endif

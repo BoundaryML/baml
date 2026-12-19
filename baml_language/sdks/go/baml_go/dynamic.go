@@ -11,49 +11,29 @@ import (
 	"github.com/boundaryml/baml-go/internal/cffi"
 )
 
-// InputMarshaler is implemented by generated classes and closed unions, which
-// encode themselves under their declared field and member types: Go's
-// surface erases some of those (a `json` field is `any`, a `"a"[]` field is
-// `[]string`), so reflecting over the value would state the wrong type. BAML
-// remains authoritative for assignability to a function's declared parameter
-// type.
 type InputMarshaler interface {
 	BAMLInput() Input
 }
 
-// DynamicType is implemented by generated closed unions. It lets reflective
-// container encoding preserve a precise element type even for empty values.
 type DynamicType interface {
 	BAMLType() BAMLType
 }
 
-// DynamicDecoder is implemented by generated generic classes. A zero value is
-// used as a type-directed factory when a generic function returns an arbitrary
-// T whose concrete Go shape is known only at instantiation time.
 type DynamicDecoder interface {
 	BAMLDecode(Value) (any, error)
 }
 
-// DynamicFieldDecoder is implemented by generated generic classes whose Go
-// field shape contains an erased union. It restores the concrete candidate
-// decoders that reflection alone cannot recover from an `any` field.
 type DynamicFieldDecoder interface {
 	BAMLDecodeField(string, Value) (decoded any, handled bool, err error)
 }
 
-// DynamicDecodeCandidate pairs one exact selected-arm descriptor with its Go
-// decoder. Generated generic classes use these to decode unions containing a
-// type parameter without reducing nominal classes or enums to raw maps/strings.
 type DynamicDecodeCandidate struct {
 	Type   BAMLType
 	Decode func(Value) (any, error)
 }
 
-// DynamicDecodeAs adapts DecodeAs to the erased candidate decoder signature.
 func DynamicDecodeAs[T any](value Value) (any, error) { return DecodeAs[T](value) }
 
-// DynamicUnionDecoder constructs a decoder for one erased union position.
-// The BAML runtime's selected descriptor remains authoritative.
 func DynamicUnionDecoder(candidates ...DynamicDecodeCandidate) func(Value) (any, error) {
 	return func(value Value) (any, error) {
 		isNull, err := value.IsNull()
@@ -82,30 +62,19 @@ func DynamicUnionDecoder(candidates ...DynamicDecodeCandidate) func(Value) (any,
 	}
 }
 
-// DynamicClass is implemented by generated BAML classes so a class carried in
-// an `any` union preserves its nominal wire identity.
 type DynamicClass interface {
 	BAMLClassName() string
 }
 
-// DynamicEnum is implemented by generated BAML enums so a value carried in an
-// `any` union preserves its nominal wire identity and closed variant set.
 type DynamicEnum interface {
 	BAMLEnumName() string
 	BAMLEnumVariants() []string
 }
 
-// InvalidInput constructs a failed input without panicking. Generated union
-// encoders use it for an uninitialized zero-value union.
 func InvalidInput(message string) Input {
 	return Input{err: fmt.Errorf("%s", message)}
 }
 
-// dynamicElementType is the BAML type a dynamic container states for its
-// elements of Go type typ. An interface position, at any depth, is `unknown`
-// (each element then states its own type), so `[][]any` states
-// `unknown[][]`. It is nil only when typ has no BAML shape at all; encoding
-// a non-empty container of it fails on its first element.
 func dynamicElementType(typ reflect.Type) *BAMLType {
 	if inferred, ok := reflectBAMLType(typ, interfacesAreUnknown); ok {
 		return &inferred
@@ -113,30 +82,14 @@ func dynamicElementType(typ reflect.Type) *BAMLType {
 	return nil
 }
 
-// Any converts an ordinary dynamic Go value into the generic ABI value tree.
-// It intentionally performs no BAML assignability checking; once serialized,
-// the BAML runtime validates the value against the callable's canonical type.
 func Any(value any) Input {
 	return encodeAny(reflect.ValueOf(value), make(map[visit]bool), "value", 0)
 }
 
-// AnyEncoder is the generic-function form of Any. Its type parameter lets Go
-// preserve element types when it is composed with ListEncoder/MapEncoder.
-//
-// Generated code encodes a value filling a type variable's slot with it: the
-// Go type T spells the variable's binding, which the call or class states as
-// TypeOf[T]. A T that Go cannot reify (one containing an interface) is refused
-// where that binding is stated, so beneath it every position has the static
-// type the binding names, and generated classes and unions inside encode
-// themselves under their declared types.
 func AnyEncoder[T any](value T) Input { return Any(value) }
 
-// DynamicEncodeCandidate encodes a dynamic union's value under one member when
-// the value has that member's Go type, and reports whether it did.
 type DynamicEncodeCandidate func(value any) (Input, bool)
 
-// DynamicEncodeAs is the candidate for a member whose Go type is T, encoded
-// by encode.
 func DynamicEncodeAs[T any](encode func(T) Input) DynamicEncodeCandidate {
 	return func(value any) (Input, bool) {
 		typed, ok := value.(T)
@@ -147,13 +100,6 @@ func DynamicEncodeAs[T any](encode func(T) Input) DynamicEncodeCandidate {
 	}
 }
 
-// DynamicUnionEncoder constructs the encoder of one union position whose Go
-// representation is `any` and whose members mention a type variable, so no
-// generated codec can spell it. Generated code lists a candidate for every
-// member whose declared type the value's Go type alone does not state (a
-// class, a container, a type variable), in declaration order; the first that
-// takes the value encodes it. Any other value implies its own type and is
-// encoded by fallback: JSON when a member is `baml.json.json`, else Any.
 func DynamicUnionEncoder(fallback func(any) Input, candidates ...DynamicEncodeCandidate) func(any) Input {
 	return func(value any) Input {
 		for _, candidate := range candidates {
@@ -165,14 +111,6 @@ func DynamicUnionEncoder(fallback func(any) Input, candidates ...DynamicEncodeCa
 	}
 }
 
-// TypeOf returns the canonical BAML descriptor for T. Unsupported host-only
-// Go shapes return an invalid descriptor; CallWithTypeArgs reports that as a
-// normal input error before invoking the native runtime.
-//
-// In particular, Go's `any` erases the nominal identity of BAML's canonical
-// `baml.json.json` alias. JSON remains native `any` in non-generic generated
-// APIs, but a generic API instantiated as `any` cannot reify that type argument
-// and fails normally instead of guessing an unsound descriptor.
 func TypeOf[T any]() BAMLType {
 	typeOf, ok := reflectedBAMLType(reflect.TypeFor[T]())
 	if !ok {
@@ -181,7 +119,6 @@ func TypeOf[T any]() BAMLType {
 	return typeOf
 }
 
-// DecodeAs decodes a BAML value into the concrete Go instantiation T.
 func DecodeAs[T any](value Value) (T, error) {
 	var zero T
 	decoded, err := decodeReflected(value, reflect.TypeFor[T](), "value", 0)
@@ -198,9 +135,6 @@ func DecodeAs[T any](value Value) (T, error) {
 	return result, nil
 }
 
-// DecodeGeneratedClass is the implementation target for generated zero-value
-// class decode hooks. It bypasses the hook at the outer level and recursively
-// applies type-directed decoding to every tagged field.
 func DecodeGeneratedClass[T any](value Value) (T, error) {
 	var zero T
 	decoded, err := decodeGeneratedClass(value, reflect.TypeFor[T](), "value", 0)
@@ -232,21 +166,13 @@ func anyMap(values map[string]Input, valueType *BAMLType) Input {
 	return mapInput(keys, inputs, valueType)
 }
 
-// interfacePolicy is what an interface-typed Go position reflects to.
 type interfacePolicy bool
 
 const (
-	// interfacesAreErased: a type token cannot reify an interface. Go's `any`
-	// also carries `baml.json.json`, whose nominal identity it erases, so
-	// guessing would state a type the value may not inhabit.
 	interfacesAreErased interfacePolicy = false
-	// interfacesAreUnknown: a dynamic value's container states `unknown` for an
-	// interface position; every element beneath it states its own type.
 	interfacesAreUnknown interfacePolicy = true
 )
 
-// reflectedBAMLType is the exact BAML type of Go type typ, or false when Go's
-// surface erases it.
 func reflectedBAMLType(typ reflect.Type) (BAMLType, bool) {
 	return reflectBAMLType(typ, interfacesAreErased)
 }
@@ -266,8 +192,6 @@ func reflectBAMLType(typ reflect.Type, interfaces interfacePolicy) (BAMLType, bo
 		}
 		return OptionalBAMLType(inner), true
 	}
-	// Marker interfaces describe concrete generated/runtime values. Their zero
-	// interface value has no dynamic receiver and must not be invoked.
 	if typ.Kind() == reflect.Interface {
 		if interfaces == interfacesAreUnknown {
 			return UnknownBAMLType(), true
@@ -321,7 +245,6 @@ func reflectBAMLType(typ reflect.Type, interfaces interfacePolicy) (BAMLType, bo
 	}
 }
 
-// maxDynamicNesting bounds how many steps encodeAny follows into one value.
 const maxDynamicNesting = 256
 
 func encodeAny(value reflect.Value, active map[visit]bool, path string, depth int) Input {
@@ -337,9 +260,6 @@ func encodeAny(value reflect.Value, active map[visit]bool, path string, depth in
 		}
 		return encodeAny(value.Elem(), active, path, depth+1)
 	}
-	// A nil pointer is BAML null regardless of the methods its static type
-	// implements. Checking this before InputMarshaler, *big.Int, class, or enum
-	// dispatch prevents calls through nil receivers and the resulting panic.
 	if value.Kind() == reflect.Pointer && value.IsNil() {
 		return NullInput(Null{})
 	}
@@ -348,9 +268,6 @@ func encodeAny(value reflect.Value, active map[visit]bool, path string, depth in
 			return Type(reflectedType)
 		}
 		if marshaler, ok := value.Interface().(InputMarshaler); ok {
-			// A generated class's input is built when the call is encoded, which
-			// bounds a cycle through it (GeneratedClass); every other cycle stays
-			// within this traversal.
 			return marshaler.BAMLInput()
 		}
 		if integer, ok := value.Interface().(*big.Int); ok {

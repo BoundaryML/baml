@@ -1,27 +1,3 @@
-//! Playground engine lifecycle: one runtime per workspace root.
-//!
-//! The salvaged shape of the old `bex_project` runtime state, rebuilt on the
-//! owner/snapshot model. The old source gate is gone; its job — linearizing
-//! revision reads against engine commits — is done by running every commit
-//! and every validated read *on the owner thread* (an [`baml_lsp::OwnerEvent`]
-//! `Call`), where the authoritative [`SourceRevision`] cannot move
-//! underneath. This module therefore never touches the database: callers
-//! hand it the revision they read on the owner, and the compiled program
-//! they emitted on a snapshot.
-//!
-//! Pipeline (wired by the playground host):
-//!
-//! ```text
-//! source change (NotificationHook) ──debounce──▶ owner Call: revision + snapshot
-//!        snapshot job (diagnostics lane): check errors → emit Program
-//!        tokio blocking task: construct candidate (runs `$init`)
-//!        owner Call: [`ProjectRuntime::commit_if_current`] (revision fenced)
-//! ```
-//!
-//! A superseded candidate changes nothing; a panicked build simply never
-//! commits (there is no poisoned/`Broken` state — the 2.2 lock rules apply:
-//! `parking_lot` leaf locks, never held across queries or `.await`s).
-
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
@@ -33,13 +9,9 @@ use baml_lsp::SourceRevision;
 use bex_project::{BexEngine, Handle, RuntimeError};
 use parking_lot::Mutex;
 
-/// The engine a winning commit installed, plus the identity it answers for.
 #[derive(Clone)]
 pub struct InstalledEngine {
-    /// The owner revision the engine's program was emitted at.
     pub source_revision: SourceRevision,
-    /// Monotonic per-root engine identity; only a winning commit consumes
-    /// one. Runs and overlays key on it.
     pub generation: u64,
     pub engine: Arc<BexEngine>,
 }
@@ -55,46 +27,32 @@ impl EngineCandidate {
     }
 }
 
-/// Proof of a winning conditional commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommitReceipt {
     pub source_revision: SourceRevision,
     pub generation: u64,
 }
 
-/// Result of [`ProjectRuntime::commit_if_current`].
 pub enum CommitOutcome {
     Committed {
         receipt: CommitReceipt,
-        /// The engine this commit replaced, handed back for the caller to
-        /// shut down. Commits are owner-thread work and the owner is not a
-        /// tokio worker, so the runtime cannot spawn the drain itself — see
-        /// [`spawn_engine_shutdown`].
         retired: Option<Arc<BexEngine>>,
     },
-    /// The source revision advanced past the candidate; nothing changed and
-    /// the candidate was dropped quietly.
     Superseded { current_revision: SourceRevision },
 }
 
-/// Why a run snapshot could not be produced. There is no `Busy`/`Broken`
-/// axis anymore: reads are owner-linearized and panics never poison state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PrepareRunError {
-    /// No engine yet, or the installed engine predates the current source.
-    /// Runs never silently use a last-known-good engine.
     #[error("engine is not current with the latest sources; wait for the rebuild")]
     NeedsCurrentBuild,
 }
 
-/// Coherent snapshot for launching a function run.
 #[derive(Clone)]
 pub struct RunSnapshot {
     pub generation: u64,
     pub engine: Arc<BexEngine>,
 }
 
-/// Ticket for one test-collection attempt, captured atomically.
 pub struct CollectionTicket {
     pub generation: u64,
     collection_epoch: u64,
@@ -102,62 +60,37 @@ pub struct CollectionTicket {
     pub cancel: sys_types::CancellationToken,
 }
 
-/// Coherent lease for test-registry work (running a test, expanding a set),
-/// captured in one owner-linearized transaction.
 pub struct RegistryLease {
     pub generation: u64,
-    /// Epoch the leased registry was collected under. Emission fencing
-    /// compares this too: a same-generation re-collection replaces the
-    /// registry object, and results computed against the old one are stale.
     collection_epoch: u64,
     pub engine: Arc<BexEngine>,
     pub handle: Handle,
     pub cancel: sys_types::CancellationToken,
-    /// One mutation owner per installed registry: expansions mutate the
-    /// registry heap object in place, so they serialize on this.
     pub expansion_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// Why a registry lease could not be produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RegistryLeaseError {
-    /// The requested generation is not the installed one, or the installed
-    /// engine no longer matches current source.
     #[error("engine is not current with the latest sources; wait for the rebuild")]
     NeedsCurrentBuild,
-    /// Collection has not produced a registry for this generation yet.
     #[error("tests have not been collected for this build yet")]
     NoRegistry,
-    /// Collection completed and the project has no tests.
     #[error("the project has no tests")]
     NoTests,
 }
 
-/// Coherent runtime identity for one workspace root. All fields swap
-/// together under one lock.
 struct RuntimeState {
     installed: Option<InstalledEngine>,
-    /// Allocator for engine generations; only a winning commit consumes one.
     next_generation: u64,
-    /// Cancels project-derived work (test collection, expansion) when source
-    /// moves or a commit supersedes it. Never cancels run-owned tokens.
     derived_cancel: sys_types::CancellationToken,
-    /// Fences test-collection installs so two collections on one engine
-    /// generation cannot complete out of order.
     collection_epoch: u64,
     registry: Option<InstalledRegistry>,
 }
 
-/// The installed test registry plus the identity it was collected under.
 struct InstalledRegistry {
     generation: u64,
     collection_epoch: u64,
-    /// `Some` when the project has tests; `None` when collection completed
-    /// and produced no registry. Distinguished from "not yet
-    /// collected", which is `RuntimeState::registry == None`.
     handle: Option<Handle>,
-    /// Serializes expansion mutations: the registry heap object has exactly
-    /// one mutation owner.
     expansion_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -172,24 +105,14 @@ impl RuntimeState {
         }
     }
 
-    /// Cancel derived work and hand out a fresh token.
     fn supersede_derived(&mut self) {
         self.derived_cancel.cancel();
         self.derived_cancel = sys_types::CancellationToken::new();
     }
 }
 
-/// How many `(generation, function)` overlay graphs one runtime retains.
-///
-/// Graphs are built lazily for the function a run actually executes instead
-/// of eagerly for every function on every compile — fully-inlined graphs
-/// grow with call-site fan-out, so eager per-compile snapshots dominated
-/// LSP memory.
 const RETAINED_RUN_CFGS: usize = 64;
 
-/// Overlay control-flow graphs pinned per engine generation, so a run's
-/// span overlays stay resolvable after later recompiles retire the engine
-/// the run launched on.
 #[derive(Default)]
 struct RunCfgCache {
     order: VecDeque<(u64, String)>,
@@ -216,7 +139,6 @@ impl RunCfgCache {
     }
 }
 
-/// The engine lifecycle for one workspace root.
 pub struct ProjectRuntime {
     state: Mutex<RuntimeState>,
     run_cfgs: Mutex<RunCfgCache>,
@@ -232,14 +154,6 @@ impl Default for ProjectRuntime {
 }
 
 impl ProjectRuntime {
-    /// Atomically install `candidate` iff its revision still matches
-    /// `current_revision` — which the caller read on the owner thread in the
-    /// same continuation that calls this, making commit and mutation
-    /// linearized without any source gate.
-    ///
-    /// The retired engine comes back in the outcome for the caller to drain;
-    /// the runtime's derived work (collection, expansion) is superseded
-    /// atomically with the swap.
     pub fn commit_if_current(
         &self,
         candidate: EngineCandidate,
@@ -263,8 +177,6 @@ impl ProjectRuntime {
                     engine,
                 })
                 .map(|installed| installed.engine);
-            // Derived work bound to the previous engine is superseded, and
-            // its registry is dropped, atomically with the engine swap.
             state.supersede_derived();
             state.collection_epoch += 1;
             state.registry = None;
@@ -279,17 +191,10 @@ impl ProjectRuntime {
         CommitOutcome::Committed { receipt, retired }
     }
 
-    /// A source mutation landed: derived work bound to the previous state is
-    /// stale. (The installed engine stays — runs against it are refused by
-    /// [`ProjectRuntime::prepare_function_run`]'s revision check, but
-    /// in-flight runs keep their pinned engine.)
     pub fn on_source_changed(&self) {
         self.state.lock().supersede_derived();
     }
 
-    /// Coherent snapshot for launching a run. `current_revision` must be
-    /// read on the owner thread in the same continuation (see
-    /// [`ProjectRuntime::commit_if_current`]).
     pub fn prepare_function_run(
         &self,
         current_revision: SourceRevision,
@@ -307,9 +212,6 @@ impl ProjectRuntime {
         })
     }
 
-    /// The installed engine, when it is exactly `generation`. Late results
-    /// from runs pinned to an older generation get `None` and must not touch
-    /// the current engine.
     pub fn engine_for_generation(&self, generation: u64) -> Option<Arc<BexEngine>> {
         let state = self.state.lock();
         state
@@ -319,16 +221,6 @@ impl ProjectRuntime {
             .map(|installed| Arc::clone(&installed.engine))
     }
 
-    // ── Test registry ────────────────────────────────────────────────────
-
-    /// Start one test-collection attempt against the installed engine.
-    ///
-    /// `None` means there is nothing to collect against: no engine yet, or an
-    /// engine that predates `current_revision` (collecting for a dead
-    /// revision is work whose result could never be installed). The ticket
-    /// captures engine, generation, cancel token, and collection epoch in one
-    /// transaction; installation and every emission are fenced by that
-    /// identity, so a superseded collection emits nothing.
     pub fn begin_test_collection(
         &self,
         current_revision: SourceRevision,
@@ -348,9 +240,6 @@ impl ProjectRuntime {
         })
     }
 
-    /// Install a collected registry iff `ticket` still matches the installed
-    /// generation and collection epoch. `false` (emit nothing) is the ABA
-    /// fence for a stale result.
     pub fn install_collected_registry(
         &self,
         ticket: &CollectionTicket,
@@ -369,8 +258,6 @@ impl ProjectRuntime {
         true
     }
 
-    /// Emission fence for collection results: `true` while the ticket's
-    /// engine generation and collection epoch are still installed.
     pub fn collection_ticket_is_current(&self, ticket: &CollectionTicket) -> bool {
         Self::ticket_is_current(&self.state.lock(), ticket)
     }
@@ -383,10 +270,6 @@ impl ProjectRuntime {
             && state.collection_epoch == ticket.collection_epoch
     }
 
-    /// Coherent lease for registry work: validates `generation` against the
-    /// installed engine, requires that engine to match `current_revision`,
-    /// and captures the registry handle plus its expansion gate in one
-    /// transaction.
     pub fn lease_registry(
         &self,
         generation: u64,
@@ -420,10 +303,6 @@ impl ProjectRuntime {
         })
     }
 
-    /// Emission fence for expansion results: `true` while the lease's engine
-    /// generation is still installed *and* the leased registry object is
-    /// still the installed one (a same-generation re-collection replaces the
-    /// registry, making results computed against the old object stale).
     pub fn registry_lease_is_current(&self, lease: &RegistryLease) -> bool {
         let state = self.state.lock();
         state
@@ -436,9 +315,6 @@ impl ProjectRuntime {
             })
     }
 
-    /// Pin `graph` as the overlay graph for `function_name` at `generation`.
-    /// Called at run launch, so the run's later span overlays resolve against
-    /// exactly the code it executed even after a recompile retires the engine.
     pub fn pin_overlay_graph(
         &self,
         generation: u64,
@@ -450,9 +326,6 @@ impl ProjectRuntime {
             .insert(generation, function_name, graph);
     }
 
-    /// The overlay graph pinned for `(generation, function_name)`, if it is
-    /// still retained. `None` means the run outlived the cache — overlays
-    /// degrade to unavailable rather than resolving against newer code.
     pub fn overlay_graph(
         &self,
         generation: u64,
@@ -461,8 +334,6 @@ impl ProjectRuntime {
         self.run_cfgs.lock().graph(generation, function_name)
     }
 
-    /// Source identity of the program this root currently has installed:
-    /// what the playground last built, not necessarily unsaved edits.
     pub fn installed_source_snapshot(&self) -> Option<[u8; 32]> {
         self.state
             .lock()
@@ -471,7 +342,6 @@ impl ProjectRuntime {
             .and_then(|installed| installed.engine.source_snapshot_id())
     }
 
-    /// The installed engine's identity, for status displays.
     pub fn installed(&self) -> Option<CommitReceipt> {
         self.state
             .lock()
@@ -484,26 +354,20 @@ impl ProjectRuntime {
     }
 }
 
-/// Engines per workspace root, owner-mutated (the map is a leaf lock; the
-/// per-root runtimes are shared into run tasks by `Arc`).
 #[derive(Default)]
 pub struct RuntimeRegistry {
     runtimes: Mutex<HashMap<PathBuf, Arc<ProjectRuntime>>>,
 }
 
 impl RuntimeRegistry {
-    /// The runtime for `root`, created on first use.
     pub fn runtime(&self, root: &Path) -> Arc<ProjectRuntime> {
         Arc::clone(self.runtimes.lock().entry(root.to_path_buf()).or_default())
     }
 
-    /// The runtime for `root`, if one exists.
     pub fn existing(&self, root: &Path) -> Option<Arc<ProjectRuntime>> {
         self.runtimes.lock().get(root).cloned()
     }
 
-    /// Apply `f` to every live runtime (source-change supersession, which
-    /// is not per-root business).
     pub fn for_each(&self, f: impl Fn(&ProjectRuntime)) {
         let runtimes: Vec<Arc<ProjectRuntime>> = self.runtimes.lock().values().cloned().collect();
         for runtime in &runtimes {
@@ -511,9 +375,6 @@ impl RuntimeRegistry {
         }
     }
 
-    /// Drop the runtimes of roots that are no longer in the workspace,
-    /// returning their engines for the caller to drain. In-flight runs keep
-    /// their engine alive through their own `Arc`s.
     pub fn retain(&self, keep: &[PathBuf]) -> Vec<Arc<BexEngine>> {
         let mut runtimes = self.runtimes.lock();
         let removed: Vec<Arc<ProjectRuntime>> = runtimes
@@ -533,9 +394,6 @@ impl RuntimeRegistry {
     }
 }
 
-/// `recording_root` is the project root whose `.baml/btel` receives this
-/// engine's telemetry recording (`BAML_TELEMETRY=off` disables it); `None`
-/// records nothing.
 pub fn construct_engine_candidate(
     program: bex_vm_types::Program,
     sys_ops: Arc<sys_ops::SysOps>,
@@ -578,10 +436,6 @@ pub fn construct_engine_candidate(
     })
 }
 
-/// Shut a retired engine down without blocking the caller. Call from a tokio
-/// context: outside one the engine is dropped instead, which skips the
-/// graceful drain (and logs a warning from the engine) though it leaks
-/// nothing.
 pub fn spawn_engine_shutdown(engine: Arc<BexEngine>) {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(async move {
@@ -596,9 +450,6 @@ pub fn spawn_engine_shutdown(engine: Arc<BexEngine>) {
 mod tests {
     use super::*;
 
-    /// A real engine from an empty workspace: cheap to compile, `$init` is
-    /// trivial, and the state machine under test is identical to a full
-    /// project's.
     fn candidate_at(revision: SourceRevision) -> EngineCandidate {
         use sys_native::SysOpsExt as _;
 
@@ -653,21 +504,16 @@ mod tests {
         assert_eq!(first.generation, 1);
         assert!(retired.is_none(), "the first commit retires nothing");
 
-        // Current source: a run snapshot pins the installed generation.
         let snapshot = runtime
             .prepare_function_run(SourceRevision(1))
             .expect("current engine serves runs");
         assert_eq!(snapshot.generation, 1);
 
-        // Source moved on: the installed engine is refused, never silently
-        // served as last-known-good.
         assert!(matches!(
             runtime.prepare_function_run(SourceRevision(2)),
             Err(PrepareRunError::NeedsCurrentBuild)
         ));
 
-        // A rebuild at the new revision retires the old engine and consumes
-        // the next generation.
         let CommitOutcome::Committed {
             receipt: second,
             retired,
@@ -702,7 +548,6 @@ mod tests {
         );
         assert!(registry.existing(&a).is_none());
         assert!(registry.existing(&b).is_some(), "kept roots stay");
-        // The held Arc keeps working for in-flight consumers.
         assert!(runtime_a.installed().is_none());
     }
 }

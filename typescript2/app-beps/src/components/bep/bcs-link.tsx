@@ -4,10 +4,6 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 
-/**
- * The link to the team-only BCS proposals, shown when the server says the viewer may read them.
- * It only hides the link: the pages themselves check the viewer on the server.
- */
 export function BcsLink() {
   const [member, setMember] = useState(false);
   useEffect(() => {

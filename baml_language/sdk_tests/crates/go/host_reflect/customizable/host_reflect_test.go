@@ -23,8 +23,6 @@ func Test_runtime_enum_definition_decodes_alias(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The alias parses; the value is an instance of a run-time declaration,
-	// so it crosses as the engine's own reference.
 	got, err := baml_sdk.HostParse[any](ctx, `"k7"`, baml_go.WithTypeArg("T", category))
 	if _, ok := got.(baml_go.OpaqueHandle); err != nil || !ok {
 		t.Fatalf("runtime enum parse = %#v, %v; want an OpaqueHandle", got, err)
@@ -98,7 +96,6 @@ func Test_wire_occurrences_are_fresh_and_handles_reject_serialization(t *testing
 		baml_go.WithTypeArg("A", runtimeType),
 		baml_go.WithTypeArg("B", runtimeType),
 	)
-	// A runtime declaration crosses by reference, so both arguments name it.
 	if err != nil || !equal {
 		t.Fatalf("one runtime type sent twice equal = %v, %v; want true", equal, err)
 	}

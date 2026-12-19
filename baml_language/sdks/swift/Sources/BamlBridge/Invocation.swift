@@ -1,7 +1,6 @@
 import Foundation
 import CBamlBridge
 
-/// Private lowering used by a generated SDK's BamlOptions.
 public struct BamlInvocationOptions: Sendable {
     let trace: BamlHandle?
     let cancel: (@Sendable () throws -> BamlInboundValue)?
@@ -22,8 +21,6 @@ public final class BamlInvocationCapture: @unchecked Sendable {
     public func run<R>(_ body: () async throws -> R) async rethrows -> R { try await HostInvocationScope.$current.withValue(self, operation: body) }
 }
 
-/// A copy whose engine handles are its own. Its type values and host values'
-/// pins stay borrowed from `value`: Swift keeps none.
 func cloneControlValue(_ value: BamlBridge_Cffi_V1_BamlOutboundValue) throws -> BamlBridge_Cffi_V1_BamlOutboundValue {
     var owned: [UInt64] = []
     func clone(_ value: BamlBridge_Cffi_V1_BamlOutboundValue) throws -> BamlBridge_Cffi_V1_BamlOutboundValue {

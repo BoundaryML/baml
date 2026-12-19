@@ -1,11 +1,5 @@
-//! The one LSP error type and its JSON-RPC code table.
-
 use std::path::PathBuf;
 
-/// Every failure a request or notification handler can report.
-///
-/// Serialized to the wire exclusively through [`LspError::to_response_error`];
-/// the legacy `-32001 UnknownErrorCode` is never emitted.
 #[derive(Debug, thiserror::Error)]
 pub enum LspError {
     #[error("{0}")]
@@ -18,14 +12,10 @@ pub enum LspError {
     RequestNotSupported(String),
     #[error("Failed to serialize request result: {0}")]
     RequestSerializeError(serde_json::Error),
-    /// The client's sink is gone; nothing more can be delivered.
     #[error("Client closed")]
     ClientClosed,
-    /// Bounded transport backpressure (LSP `RequestFailed`, `-32803`).
     #[error("LSP outbound sink is saturated")]
     OutboundSaturated,
-    /// A frame larger than the transport limit (LSP `RequestFailed`,
-    /// `-32803`).
     #[error("LSP outbound frame exceeds the transport limit")]
     OutboundOversized,
     #[error("Invalid command arguments for command: {command}: {message}")]
@@ -34,36 +24,23 @@ pub enum LspError {
     FileNotFound(PathBuf),
     #[error("Path is invalid: {}: {message}", path.display())]
     InvalidPath { path: PathBuf, message: String },
-    /// The document's path is under no known source root.
     #[error("No source root contains {}", .0.display())]
     NoRootForPath(PathBuf),
-    /// Cancellation claimed the response while the request was queued or
-    /// running (LSP `RequestCanceled`, `-32800`).
     #[error("Request canceled: {0}")]
     RequestCanceled(String),
-    /// The request's snapshot became stale under an applied source change
-    /// (LSP `ContentModified`, `-32801`).
     #[error("Content modified: {0}")]
     ContentModified(String),
-    /// A valid request that cannot be served right now (LSP `RequestFailed`,
-    /// `-32803`).
     #[error("{0}")]
     RequestFailed(String),
-    /// Violated invariants, panics, serialization (LSP `InternalError`,
-    /// `-32603`).
     #[error("Internal error: {0}")]
     Internal(String),
-    /// Malformed params, position, or range (LSP `InvalidParams`, `-32602`).
     #[error("Invalid params: {0}")]
     InvalidParams(String),
-    /// A request before `initialize` completed (LSP `ServerNotInitialized`,
-    /// `-32002`).
     #[error("Server not initialized: {0}")]
     ServerNotInitialized(String),
 }
 
 impl LspError {
-    /// The one LSP error-code mapping.
     #[must_use]
     pub fn to_response_error(&self) -> lsp_server::ResponseError {
         use lsp_server::ErrorCode;
@@ -100,7 +77,6 @@ impl LspError {
 mod tests {
     use super::LspError;
 
-    /// The legacy `-32001` must never reach the wire.
     #[test]
     fn no_error_maps_to_the_legacy_unknown_code() {
         const LEGACY_UNKNOWN: i32 = -32001;

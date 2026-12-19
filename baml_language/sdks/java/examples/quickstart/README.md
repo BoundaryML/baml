@@ -1,42 +1,61 @@
-# BAML Java quickstart
+# BAML Java Quickstart
 
-The complete setup is one plugin line — write BAML in `baml_src/`, build, done:
+Minimal Gradle project showing how to define BAML functions in `baml_src/`, generate the typed Java SDK at build time with the `com.boundaryml.baml` Gradle plugin, and call them from Java.
+
+## Project Layout
+
+- `baml.toml` — Declares the BAML package and the `[bridge.java_client]` target (`language = "java"`, `destination = "."`, `naming_convention = "preserve-case"`).
+- `baml_src/main.baml` — Defines `add(a: int, b: int) -> int` and `greet(name: string) -> string`.
+- `src/main/java/quickstart/Main.java` — Calls `baml_sdk.Fns.add(2L, 3L)` and `baml_sdk.Fns.greet("Maven")`.
+- `build.gradle.kts` — Applies `java`, `application`, and `com.boundaryml.baml`, targeting JDK 17.
+- `settings.gradle.kts` — Configures `pluginManagement` with both `mavenCentral()` and `gradlePluginPortal()`.
+
+## Setup
+
+The Gradle setup is a single plugin declaration in `build.gradle.kts`:
 
 ```kotlin
-// build.gradle.kts
 plugins {
     java
     application
-    id("com.boundaryml.baml") version "0.15.1-nightly.20260723.g"
+    id("com.boundaryml.baml") version "<baml-version>"
 }
-repositories { mavenCentral() }
+
+repositories {
+    mavenCentral()
+}
 ```
 
-> The plugin, runtime artifacts, and `baml` CLI publish together at one
-> family version; the version in the `plugins` block must match your
-> installed CLI. This example pins a published, end-to-end-verified
-> version. Stable plugin versions resolve from the Gradle Plugin Portal
-> with zero configuration; for nightlies (published to Maven Central)
-> the example's `settings.gradle.kts` carries the standard
-> `pluginManagement` stanza so resolution rests on documented Gradle
-> behavior rather than the Portal's Central-proxying.
+> The Gradle plugin, `com.boundaryml:baml-bridge` (plus its `natives-<platform>` jars and `baml-bridge-kotlin`), and the `baml` CLI are published together at one version. Set the plugin version in `build.gradle.kts` to match your installed `baml` CLI version (check with `baml --version`). Note that `build.gradle.kts` in this directory currently pins an older nightly (`0.15.1-nightly.20260723.g`) from before the `[bridge.*]` / `baml bridge build` CLI surface — update it to your installed CLI version before running.
+>
+> Stable plugin releases resolve from the Gradle Plugin Portal; nightlies publish to Maven Central, which is why `settings.gradle.kts` includes both repositories in `pluginManagement`.
 
-The plugin resolves from the Gradle Plugin Portal, runs `baml generate`
-before compilation (incrementally — it reruns only when a generation
-input changes: the `.baml` sources, `baml.toml`, or the resolved CLI
-version), registers the generated sources for the compiler and IDE,
-and injects the version-locked `com.boundaryml:baml-bridge` runtime
-plus the correct `natives-<platform>` jar for your machine (Kotlin
-projects also get `baml-bridge-kotlin`). Overrides live on the `baml {}`
-extension (`nativePlatforms`, `manageDependencies`, `bamlExecutable`).
+## What the Plugin Does
 
-Requirements: JDK 17+, the `baml` CLI on PATH at a version matching the
-plugin (install via the standard BAML install flow — the CLI, plugin,
-and runtime artifacts publish together at one version).
+Applying `com.boundaryml.baml` automatically:
 
-Run it:
+1. Applies the `java` plugin and registers the cacheable `generateBaml` task.
+2. Runs `baml bridge build --project-dir <srcDir> --destination build/generated/sources/baml/java/main/baml_sdk` before `compileJava` and `processResources`. Generation is incremental and skipped as `UP-TO-DATE` when `baml_src/`, `baml.toml` (plus workspace manifests/sources if in a `baml.workspace.toml` workspace), `.ignore`/`.gitignore`, and the resolved `baml --version` have not changed.
+3. Registers `build/generated/sources/baml/java/main` as a Java source directory and packages `baml_sdk/**/*.b64` into runtime resources.
+4. Injects version-locked `com.boundaryml:baml-bridge` (`implementation`) and `com.boundaryml:baml-bridge:<version>:natives-<platform>` (`runtimeOnly`) for the host OS/architecture, plus `com.boundaryml:baml-bridge-kotlin` when the `org.jetbrains.kotlin.jvm` plugin is applied.
+
+Defaults can be customized via the `baml {}` extension (`srcDir`, `bamlExecutable`, `nativePlatforms`, `manageDependencies`). See `../../gradle-plugin/README.md` for full configuration details.
+
+## Requirements
+
+- JDK 17+
+- Gradle
+- `baml` CLI on `PATH` matching the plugin version in `build.gradle.kts` (install with `curl -fsSL https://pkg.boundaryml.com/install.sh | sh`)
+
+## Run
 
 ```console
 gradle run
-# add(2, 3) = 5
+```
+
+Expected output:
+
+```text
+add(2, 3) = 5
+Hello, Maven!
 ```

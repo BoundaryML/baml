@@ -1,4 +1,3 @@
-"""Bounded host observations. Builtin adapters read stored data, not serializers."""
 
 from contextvars import ContextVar
 from datetime import date, datetime, timezone
@@ -31,11 +30,6 @@ _handlers = {}
 
 
 def register_capture(value_type, handler):
-    """Register a synchronous fallback projection for a type and its subclasses.
-
-    Native BAML types and builtin scalars/containers take precedence. Projections
-    recursively use the same capture policy; errors and cycles stay opaque.
-    """
     if not isinstance(value_type, type) or not callable(handler):
         raise TypeError("register_capture expects a type and a synchronous callable")
     if (
@@ -57,7 +51,6 @@ def register_capture(value_type, handler):
 
 
 def capture_for(value_type):
-    """Decorator spelling for register_capture(type, function)."""
     return lambda handler: register_capture(value_type, handler)
 
 
@@ -70,7 +63,6 @@ def _mro(cls):
 
 
 def _inherits(mro, cls):
-    # Identity only: `cls in mro` would call an application metaclass's __eq__.
     return any(base is cls for base in mro)
 
 
@@ -89,7 +81,6 @@ def _diagnostic():
 
 
 def capture(value):
-    """Return copied tagged data for the native bridge, never original objects."""
     inherited = _active.get()
     if inherited is not None and inherited[0]:
         return '["unavailable"]'
@@ -102,15 +93,12 @@ def capture(value):
     active = set()
 
     def text(value):
-        """Charge `value`'s UTF-8 size; None when it has no UTF-8 form."""
         nonlocal bytes_left
         if type(value) is not str or len(value) > bytes_left:
             return False
         try:
             size = len(value.encode("utf-8"))
         except UnicodeEncodeError:
-            # A lone surrogate (e.g. a surrogateescape file name) would make the
-            # whole observation undecodable by the native bridge.
             return None
         if size > bytes_left:
             return False
@@ -146,7 +134,6 @@ def capture(value):
                     [native_type(arg, depth + 1) for arg in args],
                 ]
             return ["unknown"]
-        # Only typing's own annotation objects are inspected for compositions.
         if (
             type(annotation) is types.GenericAlias
             or _attributes(type(annotation)).get("__module__") == "typing"
@@ -204,7 +191,6 @@ def capture(value):
 
     def copy(value, depth):
         nonlocal remaining
-        # Markers count too: the native decoder charges every node it reads.
         if remaining <= 0:
             return ["values"]
         remaining -= 1
@@ -259,8 +245,6 @@ def capture(value):
                     return ["bytes"]
                 if is_enum and _inherits(mro, Enum):
                     stored = Enum.__dict__["__dict__"].__get__(value)
-                    # The value is the BAML variant; the member name can be
-                    # renamed, e.g. `None_` for BAML's `None`.
                     variant = dict.get(stored, "_value_")
                     return ["enum", name, variant] if text(variant) else ["unavailable"]
                 if _inherits(mro, BaseModel):

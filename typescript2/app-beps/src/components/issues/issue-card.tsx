@@ -312,7 +312,6 @@ export function IssueCard({ issue, currentVersionNumber, onNavigateToComment }: 
             </p>
           )}
 
-          {/* Related Comments */}
           {issue.relatedComments && issue.relatedComments.length > 0 && (
             <div className="mt-3 pt-3 border-t border-dashed">
               <div className="flex items-center gap-1 text-xs text-muted-foreground mb-2">

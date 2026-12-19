@@ -12,22 +12,17 @@ import (
 	baml_go "github.com/boundaryml/baml-go"
 )
 
-// Parsing is a method on the FunctionSpec returned by the authored function's
-// Spec projection. There is no synthetic `$parse` function binding.
-
 var (
 	_ func(context.Context, string, ...baml_go.CallOption) (baml_go.FunctionSpec[baml_sdk.LoremResume], error)                = baml_sdk.LoremExtractResumeSpec
 	_ func(context.Context, string, ...baml_sdk.LoremExtractResumeStreamOption) (baml_go.Stream[baml_sdk.LoremResume], error) = baml_sdk.LoremExtractResumeStream
 )
 
-// SDK_PARITY_LINT(skip): pins the Go generator's typed option surface for flat stream controls.
 func Test_flat_stream_controls_are_typed_options(t *testing.T) {
 	client := baml_sdk.LoremExtractResumeStreamClient(nil)
 	onEvent := baml_sdk.LoremExtractResumeStreamOnEvent(func(context.Context, baml_go.Value) {})
 	_ = []baml_sdk.LoremExtractResumeStreamOption{client, onEvent}
 }
 
-// SDK_PARITY_LINT(skip): pins the Go generator's emitted wire-binding names.
 func Test_legacy_function_companion_wire_bindings_are_absent(t *testing.T) {
 	source, err := os.ReadFile("baml_sdk/functions.go")
 	if err != nil {
@@ -46,7 +41,6 @@ func Test_legacy_function_companion_wire_bindings_are_absent(t *testing.T) {
 	}
 }
 
-// SDK_PARITY_LINT(skip): pins the Go FunctionSpec prompt facade and reusable context behavior.
 func Test_function_spec_prompt_uses_generated_ai_prompt_type_and_is_reusable(t *testing.T) {
 	withoutProviderCredentials(t)
 
@@ -89,7 +83,6 @@ func Test_function_spec_prompt_uses_generated_ai_prompt_type_and_is_reusable(t *
 	}
 }
 
-// SDK_PARITY_LINT(skip): pins Go's typed FunctionSpec class decoder surface.
 func Test_function_spec_parse_returns_typed_class_and_fills_missing_nullable_field(t *testing.T) {
 	withoutProviderCredentials(t)
 
@@ -107,7 +100,6 @@ func Test_function_spec_parse_returns_typed_class_and_fills_missing_nullable_fie
 	}
 }
 
-// SDK_PARITY_LINT(skip): pins Go's closed-enum FunctionSpec decoder surface.
 func Test_function_spec_parse_returns_closed_enum(t *testing.T) {
 	withoutProviderCredentials(t)
 
@@ -125,7 +117,6 @@ func Test_function_spec_parse_returns_closed_enum(t *testing.T) {
 	}
 }
 
-// SDK_PARITY_LINT(skip): pins Go context cancellation through the Spec projection.
 func Test_spec_projection_honors_cancellation(t *testing.T) {
 	withoutProviderCredentials(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -137,7 +128,6 @@ func Test_spec_projection_honors_cancellation(t *testing.T) {
 	}
 }
 
-// SDK_PARITY_LINT(skip): pins Go's FunctionSpec parse-error translation.
 func Test_function_spec_parse_returns_runtime_error_for_invalid_output(t *testing.T) {
 	withoutProviderCredentials(t)
 
@@ -152,10 +142,6 @@ func Test_function_spec_parse_returns_runtime_error_for_invalid_output(t *testin
 	}
 }
 
-// Parse is an offline operation: it must not accidentally inherit the
-// credential requirements of calling or building a request for the parent LLM
-// function. These tests intentionally remain non-parallel because environment
-// variables are process-global.
 func withoutProviderCredentials(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY"} {

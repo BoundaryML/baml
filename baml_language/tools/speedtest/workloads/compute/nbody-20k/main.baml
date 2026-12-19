@@ -1,5 +1,3 @@
-// Benchmarks Game n-body: five-body Jovian simulation, symplectic integrator.
-// Float arithmetic, sqrt, and mutable fields on a small array of objects.
 class Body {
   x: float
   y: float

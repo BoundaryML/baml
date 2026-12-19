@@ -1,15 +1,3 @@
-//! Rust host-name projection.
-//!
-//! BAML names are wire identities: the generated codec, the call FQNs and
-//! the serde renames keep them verbatim. This module allocates the Rust
-//! spelling of every generated binding in one table, keyed by declaration
-//! identity, so definitions and references cannot drift. Under
-//! `naming_convention = "language"` modules, functions, methods, fields and
-//! parameters are `snake_case` and types and enum variants are `UpperCamelCase`;
-//! a spelling taken twice in one Rust namespace is de-collided with trailing
-//! underscores, the authored spelling keeping its name. At the crate root,
-//! BAML names also yield to the items the SDK declares there itself.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use baml_sdkgen_types::{
@@ -19,7 +7,6 @@ use baml_sdkgen_types::{
 
 use crate::idents;
 
-/// A BAML callable the SDK binds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum CallableId {
     Function(Name),
@@ -29,13 +16,6 @@ pub(crate) enum CallableId {
     },
 }
 
-/// Names in Rust's type namespace (types, modules, crates) that the
-/// generated crate root declares itself: its runtime modules, the
-/// `baml_bridge` re-export, `BamlOptions`, and the modules of the
-/// invocation API. The last four are declared only when the program has the
-/// stdlib's invocation types, as every program outside unit tests does, and
-/// are reserved either way. Root BAML types and namespaces are named around
-/// these.
 pub(crate) const ROOT_TYPE_NAMES: &[&str] = &[
     "_inlinedbaml",
     "_runtime",
@@ -47,22 +27,10 @@ pub(crate) const ROOT_TYPE_NAMES: &[&str] = &[
     "experimental",
 ];
 
-/// Names in Rust's value namespace (functions) that the generated crate root
-/// declares itself. Root BAML functions are named around them.
 pub(crate) const ROOT_VALUE_NAMES: &[&str] = &["init"];
 
-/// Root module names rustc treats specially: `mod lib;` finds both
-/// `src/lib.rs`, the crate root itself, and `src/lib/mod.rs` (E0761), and
-/// `mod main;` trips the `special_module_name` lint. Root BAML namespaces
-/// are named around them.
 pub(crate) const ROOT_SPECIAL_MODULES: &[&str] = &["lib", "main"];
 
-/// The spellings no root BAML type may take: the crate root's own
-/// [`ROOT_TYPE_NAMES`], and the root modules dependencies live in (`baml`,
-/// `ai`, `reflect`, `vendor`). The SDK's paths into those modules are
-/// fixed, so a root type spelled like one is renamed instead. They are
-/// reserved whether or not the program uses the dependency, so a root
-/// type's name never depends on which packages the program uses.
 fn root_reserved_types(convention: NamingConvention) -> Vec<String> {
     ROOT_TYPE_NAMES
         .iter()
@@ -71,21 +39,17 @@ fn root_reserved_types(convention: NamingConvention) -> Vec<String> {
         .collect()
 }
 
-/// One of the Rust functions generated for a BAML callable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Binding {
     Sync,
     Async,
-    /// `@stream` companions only: the sync call taking `CallOptions`.
     StreamWith,
-    /// `@stream` companions only: the async call taking `CallOptions`.
     StreamWithAsync,
     SyncWithOptions,
     AsyncWithOptions,
 }
 
 impl Binding {
-    /// The bindings of a callable, the direct (async) one first.
     fn of(raw: &str) -> &'static [Self] {
         if raw.ends_with("@stream") {
             &[
@@ -106,8 +70,6 @@ impl Binding {
         }
     }
 
-    /// The plain name is the async binding; each blocking twin carries
-    /// `_sync`.
     const fn suffix(self) -> &'static str {
         match self {
             Self::Async => "",
@@ -120,29 +82,20 @@ impl Binding {
     }
 }
 
-/// The Rust spelling of every binding the SDK generates, as on-disk module
-/// segments and identifier text (keywords are made raw by
-/// [`idents::ident`] at emission).
 #[derive(Debug)]
 pub(crate) struct RustNames {
-    /// Package and namespace path ([`namespace_segments`]) → module path.
     modules: HashMap<Vec<String>, Vec<String>>,
     types: HashMap<Name, String>,
     callables: HashMap<(CallableId, Binding), String>,
     fields: HashMap<(Name, baml_base::Name), String>,
     variants: HashMap<(Name, baml_base::Name), String>,
     params: HashMap<(CallableId, baml_base::Name), String>,
-    /// Each class's generated field constructor, named after its methods.
     constructors: HashMap<Name, String>,
 }
 
-/// The spelling a class's generated field constructor asks for.
 const CONSTRUCTOR: &str = "new";
 
 impl RustNames {
-    /// Allocate every name in `pool`. `emitted` are the types the SDK
-    /// declares: only they claim a spelling a module must avoid, and they
-    /// claim theirs before the types that are skipped.
     pub(crate) fn build(
         pool: &SymbolPool,
         emitted: &HashSet<Name>,
@@ -167,8 +120,6 @@ impl RustNames {
                 .or_default()
                 .push((name, symbol));
         }
-        // Rust puts types and modules in one namespace: the types a module
-        // declares are reserved against its child modules.
         let mut emitted_types: HashMap<Vec<String>, HashSet<String>> = HashMap::new();
         let root_types = root_reserved_types(convention);
         for (path, members) in &by_path {
@@ -261,7 +212,6 @@ impl RustNames {
         names
     }
 
-    /// The module the items of `name` are emitted in, as on-disk segments.
     pub(crate) fn module_path(&self, name: &Name) -> &[String] {
         let path = namespace_segments(name);
         self.modules
@@ -269,7 +219,6 @@ impl RustNames {
             .unwrap_or_else(|| unreachable!("every pool namespace has a module: `{name}`"))
     }
 
-    /// The Rust name of the class, enum or type alias `name`.
     pub(crate) fn type_name(&self, name: &Name) -> &str {
         self.types
             .get(name)
@@ -300,17 +249,12 @@ impl RustNames {
             .unwrap_or_else(|| unreachable!("every parameter has a name: {callable:?}.{param}"))
     }
 
-    /// The Rust name of the field constructor generated for class `name`.
     pub(crate) fn constructor(&self, class: &Name) -> &str {
         self.constructors
             .get(class)
             .unwrap_or_else(|| unreachable!("every class has a constructor name: `{class}`"))
     }
 
-    /// Name the field constructor of `class` after its methods are named.
-    /// It shares the class's `impl` namespace with every method binding,
-    /// and a BAML method keeps the name it projects to: the constructor is
-    /// `new`, or `new_` (and so on) when a binding already spells `new`.
     fn allocate_constructor(&mut self, name: &Name, class: &baml_sdkgen_types::Class) {
         let mut used: HashSet<String> = class
             .static_methods
@@ -332,17 +276,12 @@ impl RustNames {
             .insert(name.clone(), allocate_one(CONSTRUCTOR, &mut used));
     }
 
-    /// Name the callables of one Rust namespace (a module's free functions,
-    /// or a class's `impl` block) and their parameters. Every direct binding
-    /// is placed before any derived one (`_sync`, `_with_options`, ...), so
-    /// a BAML function always keeps the name it projects to.
     fn allocate_callables<'a>(
         &mut self,
         callables: impl Iterator<Item = (CallableId, &'a str, &'a Function)>,
         convention: NamingConvention,
         reserved: &[&str],
     ) {
-        // `$` companions are never emitted.
         let callables: Vec<_> = callables.filter(|(_, raw, _)| !raw.contains('$')).collect();
         let direct = allocate(
             callables
@@ -379,13 +318,6 @@ impl RustNames {
         }
     }
 
-    /// Name every module, parents before children. A module avoids its
-    /// siblings and the types its parent declares, and a root module also
-    /// the crate root's own items and the names rustc treats specially.
-    // BUG: spellings are compared case-sensitively, but on a case-insensitive
-    // file system (macOS, Windows) a preserve-case root namespace `_Runtime`
-    // or `Lib` also finds `src/_runtime.rs` or `src/lib.rs` (E0761), and
-    // sibling namespaces `Baml` and `baml` share one directory.
     fn allocate_modules<'a>(
         &mut self,
         leaves: impl Iterator<Item = &'a Vec<String>>,
@@ -403,7 +335,6 @@ impl RustNames {
             children.entry(leaf.clone()).or_default();
         }
         self.modules.insert(Vec::new(), Vec::new());
-        // Sorted, so every parent is named before its children.
         for (parent, child_names) in children {
             let projected_parent = self.modules[&parent].clone();
             let root_items = ROOT_TYPE_NAMES
@@ -435,8 +366,6 @@ impl RustNames {
     }
 }
 
-/// Spell each name in one Rust namespace ([`spell`]), de-collided from the
-/// others and from `reserved`.
 fn allocate<'a, 'r, K: Eq + std::hash::Hash>(
     names: impl Iterator<Item = (K, &'a str, Case)>,
     convention: NamingConvention,
@@ -455,11 +384,7 @@ fn allocate<'a, 'r, K: Eq + std::hash::Hash>(
     allocate_distinct(candidates, reserved)
 }
 
-/// The spelling `raw` asks for as a `case` binding: cased by `convention`,
-/// with the keywords no raw identifier can spell (`self`, `crate`, ...)
-/// renamed.
 fn spell(raw: &str, case: Case, convention: NamingConvention) -> String {
-    // A companion's `@` is no identifier character.
     idents::dir_segment(&convention.spell(raw, case).replace('@', "_"))
 }
 
@@ -546,7 +471,6 @@ mod tests {
         (pool, emitted)
     }
 
-    /// Allocate `symbols`, every class among them emitted.
     fn build(
         symbols: impl IntoIterator<Item = (Name, Symbol)>,
         convention: NamingConvention,
@@ -562,7 +486,6 @@ mod tests {
 
     #[test]
     fn sync_twins_never_displace_authored_methods() {
-        // Methods `bump` and `bump_sync` on one class.
         let counter = name("user", &[], "Counter");
         let Symbol::Class(mut class) = class(&counter, &[]) else {
             unreachable!("`class` builds a class");
@@ -589,9 +512,6 @@ mod tests {
         );
     }
 
-    /// What the generated crate root binds itself, written out here rather
-    /// than read from the tables under test: type-namespace names, the
-    /// dependency modules, and the module names rustc treats specially.
     const ROOT_TYPES: [&str; 8] = [
         "_inlinedbaml",
         "_runtime",
@@ -622,8 +542,6 @@ mod tests {
             names.binding(&id, Binding::Async).to_string()
         };
 
-        // The dependency modules are reserved even when the program has none
-        // of their packages, as here.
         for &leaf in ROOT_TYPES.iter().chain(&DEPENDENCY_ROOTS) {
             let (class, symbol) = class_named(&[], leaf);
             let names = build([(class.clone(), symbol)], convention);
@@ -637,10 +555,6 @@ mod tests {
         let names = build([function_named(&[], "init")], convention);
         assert_eq!(binding(&names, &[], "init"), "init_");
 
-        // Functions live apart from types and modules, in Rust's value
-        // namespace: each keeps a type-namespace name, and a class keeps
-        // `init` and the special module names. The dynamic `invoke` lives
-        // in `experimental`, leaving the root's `invoke` free.
         for &leaf in ROOT_TYPES
             .iter()
             .chain(&DEPENDENCY_ROOTS)
@@ -656,7 +570,6 @@ mod tests {
             assert_eq!(names.type_name(&class), leaf);
         }
 
-        // Only the root is reserved: one namespace down, every name is free.
         for &leaf in ROOT_TYPES.iter().chain(&DEPENDENCY_ROOTS) {
             let (class, symbol) = class_named(&["ns"], leaf);
             let names = build([(class.clone(), symbol)], convention);
@@ -670,7 +583,6 @@ mod tests {
         let names = build([function_named(&["ns"], "init")], convention);
         assert_eq!(binding(&names, &["ns"], "init"), "init");
 
-        // The stdlib's module keeps its path beside a root class named like it.
         let (baml, baml_class) = class_named(&[], "baml");
         let cancel = name("baml", &["spawn"], "CancelToken");
         let cancel_class = class(&cancel, &[]);
@@ -717,8 +629,6 @@ mod tests {
         let callable = CallableId::Function(create_token.clone());
         assert_eq!(names.module_path(&create_token), ["deployment_groups"]);
         assert_eq!(names.binding(&callable, Binding::Async), "create_token");
-        // `createTokenSync` is a direct binding, so it keeps the name
-        // `createToken`'s blocking binding would have derived.
         let sibling = CallableId::Function(name("user", &["deploymentGroups"], "createTokenSync"));
         assert_eq!(names.binding(&sibling, Binding::Async), "create_token_sync");
         assert_eq!(
@@ -729,7 +639,6 @@ mod tests {
             names.binding(&callable, Binding::SyncWithOptions),
             "create_token_sync_with_options"
         );
-        // The authored `group_id` keeps its spelling.
         assert_eq!(
             names.param(&callable, &baml_base::Name::new("group_id")),
             "group_id"
@@ -775,7 +684,6 @@ mod tests {
     fn constructor_takes_the_first_spelling_no_method_binding_has() {
         let mut pool = SymbolPool::new();
         let plain = name("user", &[], "Plain");
-        // A field named `new` lives in the field namespace: no clash.
         pool.insert(plain.clone(), class(&plain, &["new"]));
         let account = name("user", &[], "Account");
         let Symbol::Class(mut decl) = class(&account, &[]) else {
@@ -792,7 +700,6 @@ mod tests {
             class: account.clone(),
             method: baml_base::Name::new(raw),
         };
-        // The BAML methods keep their names; the constructor yields.
         assert_eq!(names.binding(&method("new"), Binding::Async), "new");
         assert_eq!(names.binding(&method("new"), Binding::Sync), "new_sync");
         assert_eq!(names.binding(&method("new_"), Binding::Async), "new_");

@@ -1,8 +1,6 @@
-"""Terminal formatting — timing display, tables, colors."""
 
 
 def fmt_ms(seconds):
-    """Format seconds as a human-readable ms string (µs below 0.1 ms)."""
     ms = seconds * 1000
     if ms >= 100:
         return f"{ms:.0f}ms"
@@ -15,7 +13,6 @@ def fmt_ms(seconds):
 
 
 def fmt_ms_sd(med, sd):
-    """Format median ± relative-stdev percentage."""
     if med is None:
         return "FAIL"
     if sd is None or sd <= 0 or med <= 0:
@@ -28,7 +25,6 @@ def fmt_ms_sd(med, sd):
 
 
 def fmt_ratio(a, b):
-    """Format ratio a/b as string."""
     if b == 0:
         return "—"
     r = a / b
@@ -41,14 +37,11 @@ def fmt_ratio(a, b):
 
 
 def fmt_delta_pct(old, new):
-    """Format percentage change from old to new. Negative = faster."""
     if old is None or new is None or old <= 0:
         return "—"
     pct = ((new - old) / old) * 100
     return f"{pct:+.1f}%"
 
-
-# ── ANSI colors ──────────────────────────────────────────────────────────
 
 GREEN = "\033[32m"
 RED = "\033[31m"
@@ -58,7 +51,6 @@ RESET = "\033[0m"
 
 
 def color_delta(pct_str, significant):
-    """Color a delta string: green if negative (faster), red if positive (slower)."""
     if pct_str == "—":
         return pct_str
     try:
@@ -75,7 +67,6 @@ def color_delta(pct_str, significant):
 
 
 def sig_marker(curr_med, curr_sd, base_med, base_sd):
-    """Return ' *' if difference is outside ±2σ combined noise band."""
     if not (curr_med and base_med and curr_med > 0 and base_med > 0):
         return False
     curr_cov = curr_sd / curr_med if curr_sd else 0.0

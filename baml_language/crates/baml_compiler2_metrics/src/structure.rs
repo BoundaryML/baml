@@ -1,19 +1,14 @@
-//! Single-pass AST counts: cyclomatic, cognitive, nesting, and exits.
-
 use baml_compiler2_ast::{
     BinaryOp, BodyNode, Expr, ExprBody, ExprId, Stmt, StmtId, TemplateSegment, TemplateTag,
 };
 
 use crate::count;
 
-/// What one walk of a body produces.
 #[derive(Debug, Default)]
 pub(crate) struct Structure {
-    /// Decision points; the cyclomatic number is this plus one.
     pub decisions: u32,
     pub cognitive: u32,
     pub max_nesting: u32,
-    /// Explicit `return` / `throw` sites outside nested lambdas.
     pub explicit_exits: u32,
 }
 
@@ -44,8 +39,6 @@ struct Walker<'a> {
 }
 
 impl Walker<'_> {
-    /// A nesting structure: `+1 + nesting` cognitive, and its contents sit one
-    /// level deeper.
     fn structure(&mut self, nesting: u32) -> u32 {
         self.out.cognitive += 1 + nesting;
         self.out.max_nesting = self.out.max_nesting.max(nesting + 1);
@@ -127,9 +120,6 @@ impl Walker<'_> {
                 }
             }
             Expr::Template { tag, segments } => {
-                // `segments` is the template as written; the tag payload is
-                // its desugaring, built from the same `ExprId`s, so walking
-                // both would double-count.
                 if let TemplateTag::Custom { tag, .. } = tag {
                     self.expr(*tag, nesting);
                 }
@@ -139,9 +129,6 @@ impl Walker<'_> {
         }
     }
 
-    /// Walk an `if` / `if let` whose own cognitive increment the caller has
-    /// already counted, then each `else if` (`+1` flat) and the final `else`
-    /// (`+1`).
     fn if_chain(&mut self, mut id: ExprId, nesting: u32, inner: u32) {
         let body = self.body;
         loop {
@@ -240,8 +227,6 @@ impl Walker<'_> {
         }
     }
 
-    /// `let ... else` and `let type ... else`: a refutable binding whose else
-    /// branch must diverge.
     fn diverging_else(&mut self, initializer: Option<ExprId>, else_branch: ExprId, nesting: u32) {
         self.out.decisions += 1;
         if let Some(initializer) = initializer {

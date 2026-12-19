@@ -1,6 +1,3 @@
-// Comments on BCS proposals: threads on a page or on one block of a Markdown page, with replies,
-// resolved by anyone on the team. Like bcs.ts, every public function takes the server secret, so
-// only the app's server, after checking the viewer, can read or write them.
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
@@ -10,10 +7,8 @@ import { AGENT_ID, KNOWN_AGENT_IDS, normalizeAgent } from "./bcsAgents";
 import { commentType } from "./schema";
 import { requireServerSecret } from "./serverSecret";
 
-/** The longest comment, which keeps a thread readable and a Slack reply within its limits. */
 export const MAX_COMMENT_CHARS = 10_000;
 
-/** An agent's id (`normalizeAgent`), or a refusal when it is not one an id can be. */
 function checkAgent(agent: string | undefined): string | undefined {
   if (agent === undefined) return undefined;
   const id = normalizeAgent(agent);
@@ -50,10 +45,6 @@ function shown(comment: Doc<"bcsComments">) {
   };
 }
 
-/**
- * A proposal's comment threads on one page, oldest first, each with its replies; and how many open
- * threads each page has, for the page list.
- */
 export const list = query({
   args: { secret: v.string(), number: v.number(), page: v.string() },
   handler: async (ctx, args) => {
@@ -77,7 +68,6 @@ export const list = query({
   },
 });
 
-/** The threads among `all` (on `page`, or on every page), oldest first, each with its replies. */
 function withReplies(all: Doc<"bcsComments">[], replies: Map<string, Doc<"bcsComments">[]>, page?: string) {
   return all
     .filter((comment) => !comment.parentId && (page === undefined || comment.page === page))
@@ -88,10 +78,6 @@ function withReplies(all: Doc<"bcsComments">[], replies: Map<string, Doc<"bcsCom
     }));
 }
 
-/**
- * Every thread of a proposal on every page, oldest first, each with all its replies: what the
- * agent route (`bep bcs comments`) hands out.
- */
 export const threads = query({
   args: { secret: v.string(), number: v.number() },
   handler: async (ctx, args) => {
@@ -110,10 +96,6 @@ export const threads = query({
   },
 });
 
-/**
- * Where a thread lives: its page, and the version it was started on (which has that page even if a
- * later version removed it), so a bare ?comment= link can open the right page.
- */
 export const locate = query({
   args: { secret: v.string(), number: v.number(), commentId: v.string() },
   handler: async (ctx, args) => {
@@ -127,18 +109,12 @@ export const locate = query({
   },
 });
 
-/**
- * Keeps the proposal's open-thread count and commenters up to date for the board: `opened` threads
- * opened (negative when resolved), and the comment's author. A proposal from before they were kept
- * gets them counted from its comments once, here.
- */
 async function recount(ctx: MutationCtx, docId: Id<"bcsDocs">, opened: number, author?: string) {
   const doc = await ctx.db.get(docId);
   if (!doc) return;
   let open = doc.openComments;
   let commenters = doc.commenters;
   if (open === undefined || commenters === undefined) {
-    // Counted after this mutation's own write, so `opened` is already included.
     const comments = await ctx.db
       .query("bcsComments")
       .withIndex("by_doc", (q) => q.eq("docId", docId))
@@ -162,7 +138,6 @@ async function commentOrFail(ctx: MutationCtx, id: string, docId: Id<"bcsDocs">)
   return comment;
 }
 
-/** Starts a thread on a page of the version the commenter was reading, or on one of its blocks. */
 export const add = mutation({
   args: {
     secret: v.string(),
@@ -174,7 +149,6 @@ export const add = mutation({
     body: v.string(),
     author: v.string(),
     authorGithubId: v.optional(v.string()),
-    /** The coding agent writing it for the author, from the agent routes only. */
     agent: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -208,10 +182,6 @@ export const add = mutation({
   },
 });
 
-/**
- * Replies to a thread, written while reading `version`; a reply to a reply joins the same thread,
- * and a reply to a resolved thread reopens it, since it asks for attention again.
- */
 export const reply = mutation({
   args: {
     secret: v.string(),
@@ -221,7 +191,6 @@ export const reply = mutation({
     body: v.string(),
     author: v.string(),
     authorGithubId: v.optional(v.string()),
-    /** The coding agent writing it for the author, from the agent routes only. */
     agent: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -254,7 +223,6 @@ export const reply = mutation({
   },
 });
 
-/** Resolves a thread, or reopens it. */
 export const setResolved = mutation({
   args: {
     secret: v.string(),
@@ -296,7 +264,6 @@ async function ownComment(ctx: MutationCtx, number: number, commentId: string, a
   return { doc, comment };
 }
 
-/** Rewrites one's own comment. */
 export const edit = mutation({
   args: {
     secret: v.string(),
@@ -313,17 +280,11 @@ export const edit = mutation({
     await ctx.db.patch(comment._id, {
       body,
       editedAt: Date.now(),
-      // A thread's kind belongs to its first comment.
       ...(args.type && !comment.parentId ? { type: args.type } : {}),
     });
   },
 });
 
-/**
- * Deletes one's own comment. A thread's first comment that has replies stays as "deleted", so the
- * replies keep their thread; a reply, or a thread with no replies, goes away. A deleted first
- * comment whose last reply goes away goes with it.
- */
 export const remove = mutation({
   args: { secret: v.string(), number: v.number(), commentId: v.string(), author: v.string() },
   handler: async (ctx, args) => {
@@ -359,7 +320,6 @@ export const remove = mutation({
 
 const REACTIONS = ["thumbsUp", "thumbsDown", "heart", "thinking"] as const;
 
-/** Adds the member's reaction to a comment, or takes it back. */
 export const toggleReaction = mutation({
   args: {
     secret: v.string(),
@@ -383,10 +343,6 @@ export const toggleReaction = mutation({
   },
 });
 
-/**
- * Every thread of a proposal across its pages, the most recently active first, for the
- * all-comments page: what it says, where it is, and how many replies it has.
- */
 export const feed = query({
   args: { secret: v.string(), number: v.number() },
   handler: async (ctx, args) => {

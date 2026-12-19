@@ -68,7 +68,7 @@ void assert_final_partials(const std::vector<Final>& partials) {
   BAML_ASSERT(partials.back() == Final(1, "a"));
 }
 
-}  // namespace
+}
 
 BAML_TEST(tuples_stream_items) {
   const baml::stream<Items> stream = streams::stream_tuple_items_stream("x");

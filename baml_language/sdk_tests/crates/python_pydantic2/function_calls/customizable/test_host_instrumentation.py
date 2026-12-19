@@ -1,4 +1,3 @@
-"""Host tracing acceptance cases from sdk_tests/specs/host_tracing.py."""
 
 import asyncio
 import contextvars
@@ -31,7 +30,6 @@ ALLOWED_SYSTEM_CTX_KEYS = {
 
 
 def assert_metadata(actual, expected):
-    """Require native identity and env metadata while comparing authored context."""
     version = actual.get("baml.ctx.baml_version")
     assert isinstance(version, str) and version
     assert isinstance(actual.get("baml.ctx.os"), str) and actual["baml.ctx.os"]
@@ -46,7 +44,6 @@ def assert_metadata(actual, expected):
     assert authored == expected
 
 
-# SDK_PARITY_LINT(skip): Python instrumentation defaults Python-to-BAML span/capture requests
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
 async def test_host_defaults_baml_span_and_error_capture_python_only(monkeypatch, asynchronous):
     from baml_bridge import BamlError, _invocation
@@ -67,14 +64,13 @@ async def test_host_defaults_baml_span_and_error_capture_python_only(monkeypatch
 
     monkeypatch.setattr(_invocation, "normalize", observe)
 
-    # A context-only inner decorator must preserve the outer capture defaults.
     @trace.instrument(trace.context_sync(metadata={"nested": True}))
     def sync_body():
         assert context_baml.leaf_has_span_sync()
         current = context_baml.current_context_sync()
         assert current.distinct_id == "u1"
         assert_metadata(current.metadata, {"feature": "chat.title", "user_id": "u1", "nested": True})
-        ExtractInt_sync()  # deterministic client returns "not a number"; no network
+        ExtractInt_sync()
 
     @trace.instrument(tags)
     def sync_parent():
@@ -88,8 +84,6 @@ async def test_host_defaults_baml_span_and_error_capture_python_only(monkeypatch
         assert_metadata(current.metadata, {"feature": "chat.title", "user_id": "u1"})
         await ExtractInt()
 
-    # Ignore the options-builder calls above; inspect the real failing call's
-    # controls as well as the span ID observed inside an actual BAML function.
     observed.clear()
     with pytest.raises(BamlError) as caught:
         if asynchronous:
@@ -103,14 +97,12 @@ async def test_host_defaults_baml_span_and_error_capture_python_only(monkeypatch
     assert not observed[-1].trace.options.metadata
     assert not observed[-1].trace.options.HasField("distinct_id")
 
-    # A failure restores both the tags and the Python call defaults.
     context_baml.current_context_sync()
     assert not observed[-1].HasField("trace")
     assert trace.current_context_sync().metadata == {}
     assert trace.current_cancel_token() is None
 
 
-# SDK_PARITY_LINT(skip): explicit Python call controls override instrumentation defaults
 async def test_host_baml_trace_override_and_callback_context_python_only():
     hidden = trace.hidden_sync()
     tags = trace.span_sync(error=True).context_sync(metadata={"phase": "root", "keep": 7, "remove": 9})
@@ -122,7 +114,6 @@ async def test_host_baml_trace_override_and_callback_context_python_only():
         assert not await context_baml.leaf_has_span(_baml={"trace": None})
 
         async def callback(value):
-            # Inherited capture options must not reapply the parent's tag patch.
             current = await context_baml.current_context()
             assert current.distinct_id == "internal-id"
             assert_metadata(current.metadata, {"phase": "internal", "keep": 7})
@@ -136,7 +127,6 @@ async def test_host_baml_trace_override_and_callback_context_python_only():
     assert trace.current_context_sync().metadata == {}
 
 
-# SDK_PARITY_LINT(skip): covers Python decorator forms
 def test_instrument_decorator_forms_python_only():
     @trace.instrument
     def bare():
@@ -158,7 +148,6 @@ def test_instrument_decorator_forms_python_only():
     assert trace.current_cancel_token() is None
 
 
-# SDK_PARITY_LINT(skip): covers Python signatures and positional argument binding
 def test_instrument_preserves_sync_execution_python_only():
     caller = threading.get_ident()
     result = object()
@@ -295,7 +284,6 @@ async def test_host_baml_cancellation_remains_live_after_exit():
     assert trace.current_cancel_token() is None
 
 
-# SDK_PARITY_LINT(skip): covers Python asyncio task and event-loop identity
 async def test_async_host_runs_in_calling_task_python_only():
     task = asyncio.current_task()
     loop = asyncio.get_running_loop()
@@ -311,7 +299,6 @@ async def test_async_host_runs_in_calling_task_python_only():
     assert await work() == 7
 
 
-# SDK_PARITY_LINT(skip): covers Python coroutine creation versus first execution
 async def test_coroutine_entry_uses_execution_context_python_only():
     @trace.instrument
     async def work():
@@ -373,7 +360,6 @@ async def test_host_child_outlives_parent():
     assert_metadata(await task, {"request": 7})
 
 
-# SDK_PARITY_LINT(skip): covers Python ContextVar handoff to a thread pool
 def test_host_thread_context_handoff_python_only():
     @trace.instrument
     def child():
@@ -407,7 +393,6 @@ def test_host_errors_preserve_identity_and_restore_context():
     assert trace.current_cancel_token() is None
 
 
-# SDK_PARITY_LINT(skip): covers Python task cancellation and asynchronous finally cleanup
 async def test_host_cancellation_waits_for_cleanup_python_only():
     entered = asyncio.Event()
     cleaning = asyncio.Event()
@@ -440,7 +425,6 @@ async def test_host_cancellation_waits_for_cleanup_python_only():
     assert trace.current_cancel_token() is None
 
 
-# SDK_PARITY_LINT(skip): covers unsupported Python generator/decorator shapes
 def test_host_rejects_unsupported_configuration_python_only():
     def ordinary():
         return 1
@@ -645,7 +629,6 @@ async def test_callback_third_party_wrapper_is_not_adopted():
         assert_metadata(trace.current_context_sync().metadata, {"stage": "marker"})
         return value
 
-    # SDK identity must not follow __wrapped__ or copied marker attributes.
     import functools
 
     @functools.wraps(marked)
@@ -681,7 +664,6 @@ async def test_unmarked_callback_explicit_context_and_reentry():
     assert trace.current_cancel_token() is None
 
 
-# SDK_PARITY_LINT(skip): covers Python bound method identity via its exact SDK function
 async def test_callback_bound_method_adoption_python_only():
     class Service:
         @trace.instrument(trace.context_sync(metadata={"stage": "marker"}))
@@ -698,7 +680,6 @@ async def test_callback_bound_method_adoption_python_only():
     assert trace.current_cancel_token() is None
 
 
-# SDK_PARITY_LINT(skip): covers Python synchronous BAML entry and inline callback dispatch
 def test_callback_marker_sync_entry_python_only():
     @trace.instrument(trace.context_sync(metadata={"stage": "marker"}))
     def callback(value):
@@ -733,22 +714,18 @@ class MetaCompared(metaclass=CountingMeta):
     pass
 
 
-# SDK_PARITY_LINT(skip): checks the Python capture adapter's wire output directly
 def test_host_capture_wire_stays_decodable_python_only():
-    # A lone surrogate drops only its own string, not the whole observation.
     assert json.loads(_host_capture.capture({"ok": 1, "path": "file\udcff.txt"})) == [
         "map",
         [["ok", ["number", 1]], ["path", ["unavailable"]]],
     ]
 
-    # Depth markers count against the value budget, so the wire stays small.
     nested = [[0] * 255] * 256
     for _ in range(7):
         nested = [nested]
     wire = _host_capture.capture(nested)
     assert len(wire) < 16 * 1024 and '["values"]' in wire
 
-    # Enum captures carry the BAML variant, not a renamed Python member name.
     previous = get_type_map()
     set_type_map(
         BamlTypeMap.from_lazy_entries(
@@ -766,7 +743,6 @@ def test_host_capture_wire_stays_decodable_python_only():
     finally:
         set_type_map(previous)
 
-    # Base-class checks never call an application metaclass's __eq__.
     assert json.loads(_host_capture.capture(MetaCompared())) == ["unavailable"]
     assert CountingMeta.compared == 0
 
@@ -775,8 +751,6 @@ def test_host_instrumented_function_survives_runtime_replacement():
     from baml_bridge import BamlRuntime
     from baml_sdk import _inlinedbaml
 
-    # The options are read once, when the function is instrumented: a call
-    # reads nothing of the runtime that built them.
     @trace.instrument(trace.span_sync(output=True))
     def double(value):
         return value * 2

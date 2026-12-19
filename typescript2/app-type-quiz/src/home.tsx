@@ -1,5 +1,3 @@
-// The save slots, as a game shows them.
-
 import { useState } from 'react';
 import type { Save, Slot } from './saves';
 
@@ -12,7 +10,6 @@ export function Home({
   onReset,
 }: {
   slots: Slot[];
-  /** Whether the formatter has loaded; every case is laid out by it. */
   ready: boolean;
   onNew: (slot: number) => void;
   onResume: (slot: number, save: Save) => void;
@@ -67,8 +64,6 @@ function SlotCard({
   onExport: (save: Save) => void;
   onReset: (slot: number) => void;
 }) {
-  // Resetting takes two clicks: the second button only appears after the
-  // first, so a slot cannot be lost to one stray click.
   const [armed, setArmed] = useState(false);
   const title = `Slot ${slot + 1}`;
   const reset = armed ? (

@@ -1,7 +1,3 @@
-//! Statements inside a block. A block's value is its tail expression; the
-//! diverging forms (`return`, `throw`, `break`, `continue`) are expressions,
-//! so in statement position they are an [`ExprStmt`] like any other.
-
 use super::{AnyExpr, AnyPattern, Block, GenericParamBounds, Name, TestDef};
 use crate::{
     AnyNode, Node, Walk,
@@ -15,29 +11,22 @@ pub enum AnyStmt {
     TypeBinding(Id<TypeBindingStmt>),
     Expr(Id<ExprStmt>),
     Assign(Id<AssignStmt>),
-    /// A stray `;`.
     Empty(Id<EmptyStmt>),
     Defer(Id<DeferStmt>),
     While(Id<WhileStmt>),
     WhileLet(Id<WhileLetStmt>),
     For(Id<ForStmt>),
-    /// A `test`/`testset` nested in a testset.
     Test(Id<TestDef>),
     Header(Id<HeaderStmt>),
     Bogus(Id<Bogus>),
 }
 
-/// An expression in statement position, with its `;` if it has one. (An
-/// `if`/`match` statement usually has none.)
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ExprStmt {
     pub expr: AnyExpr,
     pub semi: Option<Token![";"]>,
 }
 
-/// `target = value;`, or a compound `target += value;`. Assignment is a
-/// statement: it has no value, so it is never an expression and never
-/// chains (`a = b = c` is an error).
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssignStmt {
     pub target: AnyExpr,
@@ -46,14 +35,11 @@ pub struct AssignStmt {
     pub semi: Option<Token![";"]>,
 }
 
-/// A `;` with nothing before it.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EmptyStmt {
     pub semi: Token![";"],
 }
 
-/// `let pattern = init else { … };` — also a top-level global, and the
-/// initialiser of a C-style `for` (which owns the `;` then).
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LetStmt {
     pub introducer: Token![LetIntroducer],
@@ -70,7 +56,6 @@ pub struct LetElse {
     pub block: Result<Id<Block>, Missing>,
 }
 
-/// `let type T extends A & B = expr else { … };`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TypeBindingStmt {
     pub let_kw: Token!["let"],
@@ -113,8 +98,6 @@ pub struct ForStmt {
     pub body: Result<Id<Block>, Missing>,
 }
 
-/// The header of a `for`: the `in` form may be written bare or in
-/// parentheses, the C-style form always in parentheses.
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyForHeader {
     In(Id<ForInHeader>),
@@ -123,7 +106,6 @@ pub enum AnyForHeader {
     Bogus(Id<Bogus>),
 }
 
-/// `let x in xs`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ForInHeader {
     pub introducer: Token![LetIntroducer],
@@ -132,8 +114,6 @@ pub struct ForInHeader {
     pub iter: Result<AnyExpr, Missing>,
 }
 
-/// `(let x in xs)` — an opening parenthesis is always matched by a slot for
-/// the closing one.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParenForInHeader {
     pub l: Token!["("],
@@ -141,8 +121,6 @@ pub struct ParenForInHeader {
     pub r: Result<Token![")"], Missing>,
 }
 
-/// `(init; cond; step)` — every part optional, the parentheses required. A
-/// `let` initialiser's `;` is `semi1`, not the `LetStmt`'s.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CForHeader {
     pub l: Result<Token!["("], Missing>,
@@ -161,8 +139,6 @@ pub enum AnyForInit {
     Bogus(Id<Bogus>),
 }
 
-/// The step of a C-style `for`: a statement position, so usually an
-/// assignment (`i += 1`); its `AssignStmt` has no `;`.
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyForStep {
     Assign(Id<AssignStmt>),
@@ -170,10 +146,6 @@ pub enum AnyForStep {
     Bogus(Id<Bogus>),
 }
 
-/// A `//#` header line inside a block: a section heading in the body, and a
-/// statement. Directly above a function it is the function's title
-/// (`HeaderLine`); anywhere else — between the arms of a `match` included —
-/// it is an error.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HeaderStmt {
     pub token: Token![HeaderComment],

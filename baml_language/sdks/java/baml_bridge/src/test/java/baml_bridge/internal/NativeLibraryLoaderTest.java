@@ -12,17 +12,7 @@ import java.nio.file.Files;
 
 import org.junit.jupiter.api.Test;
 
-/**
- * Offline tests for the self-contained native loader — no {@code System.load},
- * no native library required. They pin the platform-string mapping (the
- * classpath-resource layout of the published {@code natives-*} jars) and the
- * temp-file extraction helper. {@link NativeLibraryLoader} has no native static
- * initializer, so exercising it never attempts a real load; the env-var-based
- * {@code BamlFfiSmokeTest} is unaffected.
- */
 class NativeLibraryLoaderTest {
-
-    // -- os.name → {linux, macos, windows} -----------------------------------
 
     @Test
     void mapOs_normalizes_known_names() {
@@ -32,8 +22,6 @@ class NativeLibraryLoaderTest {
         assertEquals("windows", NativeLibraryLoader.mapOs("Windows 11"));
         assertEquals("windows", NativeLibraryLoader.mapOs("Windows Server 2022"));
     }
-
-    // -- os.arch → {x86_64, aarch64} (amd64→x86_64, arm64/aarch64→aarch64) ----
 
     @Test
     void mapArch_normalizes_known_arches() {
@@ -47,7 +35,6 @@ class NativeLibraryLoaderTest {
     @Test
     void nativeResourcePath_is_wellformed_for_this_host() {
         String path = NativeLibraryLoader.nativeResourcePath();
-        // /native/<os>-<arch>/<mapped-lib-name>
         assertTrue(path.startsWith("/native/"), "expected a /native/ resource path, got " + path);
         assertTrue(
                 path.endsWith("/" + System.mapLibraryName(NativeLibraryLoader.LIB_BASE_NAME)),
@@ -56,8 +43,6 @@ class NativeLibraryLoaderTest {
                 "/native/" + NativeLibraryLoader.platformDir() + "/" + NativeLibraryLoader.libFileName(),
                 path);
     }
-
-    // -- extraction helper ---------------------------------------------------
 
     @Test
     void extractResource_copies_classpath_resource_to_temp_file() throws Exception {

@@ -1,13 +1,3 @@
-//! Telemetry overhead per call.
-//! Run with: cargo bench -p baml_tests --bench telemetry_overhead
-//!
-//! Each scenario's `main` makes `CALLS` calls in a loop; every scenario runs
-//! with telemetry off and on. Off is an engine with no telemetry at all
-//! (recording level `off`), whatever `BAML_TELEMETRY` says: an engine built
-//! without a recording still observes every call at the environment's level.
-//! On records to local files at the `BAML_TELEMETRY` level (`medium` unless
-//! set). Both use the default clock, the one programs run with. The overhead
-//! per call is `(on - off) / CALLS`, from the two medians.
 #![allow(clippy::disallowed_methods)]
 
 use std::{path::Path, sync::Arc};
@@ -26,16 +16,11 @@ fn main() {
         return;
     }
     if std::env::var_os("DIVAN_MAX_TIME").is_none() {
-        // SAFETY: single-threaded here at the very top of main, before divan
-        // reads its args/env. No other thread can observe the environment.
         unsafe { std::env::set_var("DIVAN_MAX_TIME", "3") };
     }
     divan::main();
 }
 
-/// Compile once, then measure calling `main()`. With `recording`, telemetry
-/// records to a fresh local directory for the whole run; without it, the
-/// engine has no telemetry.
 fn bench_main(bencher: Bencher, source: &str, recording: bool) {
     let mut db = ProjectDatabase::new();
     let package = db.workspace(Path::new("."));
@@ -77,7 +62,6 @@ fn bench_main(bencher: Bencher, source: &str, recording: bool) {
     rt.block_on(engine.shutdown());
 }
 
-/// One scenario: a `main` making `CALLS` calls, benched off and on.
 macro_rules! scenario {
     ($name:ident, $source:expr) => {
         mod $name {
@@ -94,8 +78,6 @@ macro_rules! scenario {
     };
 }
 
-/// Calls per `main`: 10,000 for the cheap scenarios, fewer where each call
-/// also builds a class.
 const TYPES: &str = r#"
 enum Country { US, UK, FR }
 enum ContactKind { Email, Phone }
@@ -114,8 +96,6 @@ function Pick<T>(x: T) -> T { x }
 function None<T>() -> int { 1 }
 "#;
 
-// 1. Timing only: no span, no capture. The handoff's 10 ns target. Neither
-// design may change it.
 scenario!(
     timing_only,
     &format!(
@@ -128,13 +108,6 @@ function main() -> int {{
     )
 );
 
-// 1b-1e. Timing only, but the calls do not repeat one key back to back. A
-// one-entry call-path cache would miss on every call here and take the
-// hash-map path; the VM's cache has `CALL_PATH_CACHE_SLOTS` entries so that
-// they hit, unless two of their keys share a slot. Each makes 10,000 timed
-// calls, as `timing_only` does, so their per-call overheads compare directly.
-
-// 1b. Two call sites in one loop: keys alternate Add, Sub, Add, Sub.
 scenario!(
     timing_two_sites,
     &format!(
@@ -148,7 +121,6 @@ function main() -> int {{
     )
 );
 
-// 1c. A call that makes one call: keys alternate Outer, Add (parent and child).
 scenario!(
     timing_nested,
     &format!(
@@ -162,7 +134,6 @@ function main() -> int {{
     )
 );
 
-// 1d. Four call sites in one loop.
 scenario!(
     timing_four_sites,
     &format!(
@@ -178,7 +149,6 @@ function main() -> int {{
     )
 );
 
-// 1e. A three-deep chain: Outer -> Mid -> Add per iteration, three keys in turn.
 scenario!(
     timing_chain3,
     &format!(
@@ -193,8 +163,6 @@ function main() -> int {{
     )
 );
 
-// 2. A generic call that is a span but captures no inputs: no type work
-// (#5145), and no definition work in either design.
 scenario!(
     span_without_capture,
     &format!(
@@ -208,7 +176,6 @@ function main() -> int {{
     )
 );
 
-// 3. Type arguments only, one declared type, captured: the steady state.
 scenario!(type_args_repeated, &format!("{TYPES}
 function main() -> int {{
     let t = 0; let i = 0;
@@ -216,7 +183,6 @@ function main() -> int {{
     t
 }}"));
 
-// 4. A captured instance argument naming a declared class and an enum.
 scenario!(instance_inputs_repeated, &format!("{TYPES}
 function main() -> int {{
     let r = Resume {{ name: \"ann\", age: 3 }};
@@ -225,8 +191,6 @@ function main() -> int {{
     i
 }}"));
 
-// 5. Alternating among several declared types: a cache with more than one
-// entry, every call a hit after the first round.
 scenario!(
     type_args_alternating,
     &format!(
@@ -245,9 +209,6 @@ function main() -> int {{
     )
 );
 
-// 6. A new runtime class on every call: every call is a first sighting, so
-// each makes the class's definition. Building the class costs the same with
-// telemetry off.
 scenario!(
     new_runtime_class_each_call,
     &format!(
@@ -268,7 +229,6 @@ function main() -> int {{
     )
 );
 
-// 7. Runtime classes collected soon after use, under collection pressure.
 scenario!(
     runtime_classes_under_collection,
     &format!(
@@ -292,9 +252,6 @@ function main() -> int {{
     )
 );
 
-// 8. A nested schema named by a captured type argument: one class that
-// reaches other classes and enums (and itself). Work that grows with the
-// schema shows here and not in scenario 3.
 scenario!(
     nested_type_args_repeated,
     &format!(
@@ -307,7 +264,6 @@ function main() -> int {{
     )
 );
 
-// 9. A captured instance of that nested schema, with nested values.
 scenario!(nested_instance_inputs_repeated, &format!("{TYPES}
 function main() -> int {{
     let p = Person {{

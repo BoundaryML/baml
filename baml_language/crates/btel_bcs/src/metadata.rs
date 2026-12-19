@@ -7,8 +7,6 @@ struct Segment {
     bytes: Box<[u8]>,
 }
 
-/// Unacknowledged metadata only. Eviction deliberately permits unresolved
-/// references rather than retaining an unbounded history during an outage.
 pub(crate) struct MetadataJournal {
     segments: VecDeque<Segment>,
     bytes: usize,
@@ -54,9 +52,6 @@ impl MetadataJournal {
             .saturating_add(capacity.saturating_mul(size_of::<Segment>()))
     }
 
-    /// Every later file carries the retained prefix, so even an out-of-order
-    /// success acknowledges all retained segments introduced through its sequence.
-    /// Returns the number of segments whose replay guarantee was lost.
     pub(crate) fn prepare(&mut self, file: &mut SealedFile, body_limit: usize) -> u64 {
         let fresh_len = file.metadata_bytes().len();
         let mut evictions = 0_u64;
@@ -71,8 +66,6 @@ impl MetadataJournal {
         evictions.saturating_add(self.retain(file))
     }
 
-    /// Remember new metadata if it fits without evicting the retained prefix.
-    /// This also permits metadata from a rejected payload to reach a later file.
     pub(crate) fn retain(&mut self, file: &SealedFile) -> u64 {
         let fresh_len = file.metadata_bytes().len();
         if fresh_len == 0 {
@@ -94,7 +87,6 @@ impl MetadataJournal {
                 .min(available);
             self.segments.reserve_exact(capacity - self.segments.len());
         }
-        // Charge actual queue capacity, not just live entries.
         if self.retained_bytes().saturating_add(fresh_len) > self.limit {
             self.segments.shrink_to_fit();
             return 1;

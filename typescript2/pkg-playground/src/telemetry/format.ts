@@ -1,5 +1,3 @@
-/** Formatting and small derivations shared by the Telemetry views. */
-
 import type { SpanNode, TelemetryStatus } from './evidence';
 
 export function formatDuration(ms: number | null): string {
@@ -18,20 +16,16 @@ export function formatCount(value: number | null): string {
   return value == null ? '' : value.toLocaleString();
 }
 
-/** Shown where a number is not recorded, so it never reads as zero or blank. */
 export const UNKNOWN = '—';
 
-/** A count for display: the number, or the unknown marker. */
 export function countText(value: number | null): string {
   return value == null ? UNKNOWN : value.toLocaleString();
 }
 
-/** A duration for display: the duration, or the unknown marker. */
 export function durationText(ms: number | null): string {
   return ms == null ? UNKNOWN : formatDuration(ms);
 }
 
-/** HH:MM:SS.mmm on the execution's own clock. */
 export function formatClock(epochMs: number): string {
   const date = new Date(epochMs);
   const hh = String(date.getHours()).padStart(2, '0');
@@ -45,17 +39,8 @@ export function formatTimeOfDay(epochMs: number): string {
   return new Date(epochMs).toLocaleTimeString([], { hour12: false });
 }
 
-/** Boundary brand purple. Model calls own this colour exclusively. */
 export const LLM_PURPLE = '#8b5cf6';
 
-/**
- * Colour for a function.
- *
- * Ordinary calls get a quiet blue-grey whose lightness varies by name, so
- * neighbouring bars stay tellable apart without competing with the two
- * colours that carry meaning: purple for model calls, and green/red which
- * are reserved for status.
- */
 export function functionColor(name: string, kind: string): string {
   if (kind === 'llm') return LLM_PURPLE;
   let hash = 0;
@@ -78,23 +63,12 @@ export function statusStyles(status: TelemetryStatus): string {
   if (status === 'cancelled') {
     return 'text-vsc-yellow bg-vsc-yellow/10 border-vsc-yellow/25';
   }
-  // No end recorded: neither success nor failure, and not known to run.
   if (status === 'incomplete') {
     return 'text-vsc-text-muted bg-vsc-bg border-vsc-border';
   }
   return 'text-vsc-green bg-vsc-green/10 border-vsc-green/25';
 }
 
-/**
- * What a set of retained spans can say about a call path's durations.
- *
- * The store keeps no duration histogram, so any distribution has to come
- * from the calls that were individually retained. When those are all of
- * them the quantiles describe the population and can be named as such. When
- * they are a policy-chosen subset they describe only the sample, and naming
- * a p90 over two retained calls out of forty-one would be a fabrication --
- * so that case reports a range and says how many calls it covers.
- */
 export type DurationSummary =
   | { kind: 'none' }
   | {
@@ -107,7 +81,6 @@ export type DurationSummary =
   | {
       kind: 'sample';
       retained: number;
-      /** Null when the path's call count is not recorded. */
       total: number | null;
       min: number;
       median: number;
@@ -132,7 +105,6 @@ export function summarizeDurations(
     return durations[index];
   };
 
-  // Without a count, the retained calls cannot be shown to be all of them.
   if (totalCalls != null && durations.length >= totalCalls) {
     return {
       count: durations.length,

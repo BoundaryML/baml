@@ -1,34 +1,3 @@
-//! Writing BAML values as JSON: `baml.json.from`, `baml.json.stringify`, and
-//! the `baml.ToJson` interface default body.
-//!
-//! All three render a value honoring `baml.ToJson` overrides at every depth:
-//! the value's own override (if any) wins, and any *nested* value whose
-//! runtime class overrides `to_json` is rendered by that override rather than
-//! structurally. The json analog of `string.from` / `baml.ToString` in
-//! `root.rs`.
-//!
-//! One walk does the work, keeping the containers it is inside on a stack of
-//! its own, so a deep value never deepens the Rust stack. It writes text
-//! straight from the VM values (`stringify`) or builds the `json` value
-//! directly (`from`). Most values hold no override, so the walk first runs
-//! as one pass that checks each value for an override as it goes. If it meets
-//! one, or an error, it falls back to the three passes overrides have always
-//! had, so overrides run, and errors surface, in the order they always have:
-//!   1. collect — pre-order, every sub-value whose runtime class overrides
-//!      `baml.ToJson`, not descending into it;
-//!   2. one `YieldToCall` per override, dispatching its `to_json`;
-//!   3. the walk again, splicing each override's result in by pre-order
-//!      position.
-//!
-//! `WriteOptions` (`naming`, `omit_nulls`) shape only the structural walk. An
-//! override's result is spliced in as it came back, so the collect pass must
-//! skip exactly the fields the walk skips, or the pre-order positions of the
-//! two drift apart.
-//!
-//! JSON text has no NaN or infinity, so `stringify` refuses a float that is
-//! not finite, wherever it is. A `json` value is in memory and holds one as
-//! it is, so `from` keeps it.
-
 use bex_heap::TlabHolder;
 use bex_vm_types::{
     HeapPtr, MapData, Object, RealizedTy, RootHaver, RootVisitor, TypeHead, Value, ValueKind,
@@ -44,9 +13,6 @@ use crate::{
     package_baml::{Continuation, NativeCallResult, make_to_json_callee},
 };
 
-/// How the structural walk writes a value: the names fields and variants go
-/// by, and whether a class field holding `null` is written. A `baml.ToJson`
-/// override never sees these: it owns its whole subtree.
 #[derive(Clone, Copy)]
 pub(super) struct WriteOptions {
     pub(super) naming: JsonNaming,
@@ -54,31 +20,24 @@ pub(super) struct WriteOptions {
 }
 
 impl WriteOptions {
-    /// What the `baml.ToJson` default body writes: declared names, every field.
     pub(super) const DEFAULT: Self = Self {
         naming: JsonNaming::Declared,
         omit_nulls: false,
     };
 
-    /// Whether the walk writes the class field `field` holding `value`.
     fn writes_field(self, field: &bex_vm_types::ClassField, value: Value) -> bool {
         self.naming.shows(field.skip)
             && !((self.omit_nulls || field.json_omit_null) && value.is_null())
     }
 }
 
-/// What the walk produces.
 pub(super) enum Finish {
-    /// A `json` value.
     Json,
-    /// JSON text. `indent` is written once per nesting level; empty is compact.
     Text { indent: String },
 }
 
-/// The message for a value that contains itself, which no JSON can hold.
 const CYCLIC_VALUE: &str = "value contains itself, so it has no JSON form";
 
-/// Render `value` as `finish` says, honoring overrides.
 pub(super) fn render_json(
     vm: &mut BexVm,
     value: Value,
@@ -98,8 +57,6 @@ pub(super) fn render_json(
     };
     let pending = match (collect(vm, value, options, &mut cache), stopped) {
         (Err(error), _) => return NativeCallResult::Error(error.into()),
-        // Every override runs before a structural error surfaces, so the
-        // error stands only when there is no override at all.
         (Ok(pending), Stopped::Error(error)) if pending.is_empty() => {
             return NativeCallResult::Error(error);
         }
@@ -115,9 +72,6 @@ pub(super) fn render_json(
     .next(vm)
 }
 
-/// Structural JSON text for `value`, ignoring `baml.ToJson` overrides: the
-/// fallback a CSV markdown cell uses for a nested value. A float that is not
-/// finite is written `null`, as a cell always has.
 pub(in crate::package_baml) fn structural_json_text(
     vm: &mut BexVm,
     value: Value,
@@ -136,7 +90,6 @@ pub(in crate::package_baml) fn structural_json_text(
     }
 }
 
-/// One walk, finishing as `finish` says.
 fn write(
     vm: &mut BexVm,
     value: Value,
@@ -158,17 +111,9 @@ fn write(
     }
 }
 
-// ─── Overrides ───────────────────────────────────────────────────────────────
-
-/// What the walk does at a value whose runtime class overrides `to_json`.
 enum Overrides<'a> {
-    /// Nothing: the walk is structural.
     Ignore,
-    /// Stop: the caller runs the passes.
     Probe(&'a mut ToJsonCache),
-    /// Splice the override's result in. `pending` is every override-bearing
-    /// value in pre-order (pass 1), `results` what each `to_json` returned
-    /// (pass 2); `next` is the next one to meet.
     Splice {
         pending: &'a [HeapPtr],
         results: &'a [Value],
@@ -176,9 +121,7 @@ enum Overrides<'a> {
     },
 }
 
-/// Why a walk stopped.
 enum Stopped {
-    /// [`Overrides::Probe`] met an override.
     Override,
     Error(VmRustFnError),
 }
@@ -189,10 +132,6 @@ impl From<VmRustFnError> for Stopped {
     }
 }
 
-/// Whether each runtime type carries a `baml.ToJson` override, as one call
-/// has found it. Resolution depends on the value's type (its class and type
-/// arguments, or a container's element types) and on the calling package,
-/// which is the same for the whole call.
 #[derive(Default)]
 struct ToJsonCache {
     found: FxHashMap<OverrideKey, bool>,
@@ -211,15 +150,11 @@ enum OverrideKey {
 }
 
 impl ToJsonCache {
-    /// Whether `value`'s runtime type carries a `baml.ToJson` override. A
-    /// resolver error PROPAGATES (`shim_rule_method`'s own contract: never a
-    /// silent structural fallback).
     fn has_override(&mut self, vm: &BexVm, value: Value) -> Result<bool, VmInternalError> {
         let Some(ptr) = value.as_object_ptr() else {
             return Ok(false);
         };
         let key = match vm.get_object(ptr) {
-            // Like an inline int, a boxed one cannot carry an override.
             Object::Int(_) => return Ok(false),
             Object::Float(_) => OverrideKey::Float,
             Object::String(_) => OverrideKey::String,
@@ -246,9 +181,6 @@ impl ToJsonCache {
     }
 }
 
-/// Whether `value`'s runtime type carries a `baml.ToJson` override. Shares
-/// `make_to_json_callee`'s rule resolution but allocates nothing on the VM
-/// heap.
 fn has_to_json_override(vm: &BexVm, value: Value) -> Result<bool, VmInternalError> {
     Ok(matches!(
         super::super::shim_rule_method(vm, value, crate::lang_items::BAML_TO_JSON, "to_json")?,
@@ -256,14 +188,6 @@ fn has_to_json_override(vm: &BexVm, value: Value) -> Result<bool, VmInternalErro
     ))
 }
 
-/// Pass 1: every sub-value of `value` whose runtime class overrides
-/// `baml.ToJson`, by heap pointer and in pre-order. An override node is
-/// recorded and *not* descended into — its `to_json` owns its whole subtree.
-/// Matches the walk's order (array elements, then map values, then the
-/// instance fields `options` writes) so the two stay index-aligned. A media
-/// instance is a leaf: the walk writes its tagged form from its payload. A
-/// container met again inside itself is not descended into again: the walk
-/// refuses it.
 fn collect(
     vm: &BexVm,
     value: Value,
@@ -271,7 +195,6 @@ fn collect(
     cache: &mut ToJsonCache,
 ) -> Result<Vec<HeapPtr>, VmInternalError> {
     let mut pending = Vec::new();
-    // Each open container with its children and the next one to visit.
     let mut open: Vec<(HeapPtr, Vec<Value>, usize)> = Vec::new();
     let mut inside = OpenSet::default();
     let mut next = Some(value);
@@ -305,7 +228,6 @@ fn collect(
     }
 }
 
-/// The children of the value at `ptr` the walk descends into, in its order.
 fn children(vm: &BexVm, ptr: HeapPtr, options: WriteOptions) -> Vec<Value> {
     match vm.get_object(ptr) {
         Object::Array(values) => values.to_vec(),
@@ -330,28 +252,15 @@ fn children(vm: &BexVm, ptr: HeapPtr, options: WriteOptions) -> Vec<Value> {
     }
 }
 
-/// Drives passes 2 and 3: accumulates each override's `to_json` result,
-/// dispatches the next, and once all are in, walks the value splicing them
-/// in. The number of results gathered so far IS the index of the next
-/// override to dispatch.
 struct ToJsonWalkContinuation {
-    /// The value being rendered.
     root: Value,
-    /// How the structural walk writes it.
     options: WriteOptions,
-    /// What the walk produces.
     finish: Finish,
-    /// Override-bearing sub-values, in pre-order (pass 1).
     pending: Vec<HeapPtr>,
-    /// What each override returned so far: `json` values, rooted while the
-    /// next override runs.
     results: Vec<Value>,
 }
 
 impl ToJsonWalkContinuation {
-    /// Dispatch the next override, or walk once every result is in. Every
-    /// pending pointer was collected as an override by pass 1, so a pass-2
-    /// miss is a skew between the two passes, not a fallback case.
     fn next(self, vm: &mut BexVm) -> NativeCallResult {
         if let Some(&ptr) = self.pending.get(self.results.len()) {
             return match make_to_json_callee(vm, Value::object(ptr)) {
@@ -405,50 +314,33 @@ impl Continuation for ToJsonWalkContinuation {
     }
 }
 
-// ─── The walk ────────────────────────────────────────────────────────────────
-
-/// What a sink does with a float that is not finite.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NonFinite {
-    /// Holds it as it is: a `json` value can.
     Keep,
-    /// Writes `null` instead.
     Null,
-    /// Refuses it: JSON text has no NaN or infinity.
     Refuse,
 }
 
-/// Where a JSON value goes: text, or a `json` value.
 trait Sink {
-    /// What the sink does with a float that is not finite.
     fn non_finite(&self) -> NonFinite;
     fn null(&mut self, vm: &mut BexVm);
     fn bool(&mut self, vm: &mut BexVm, b: bool);
     fn int(&mut self, vm: &mut BexVm, i: i64);
-    /// A float object: a finite one, or one the sink keeps.
     fn float(&mut self, vm: &mut BexVm, value: Value, f: f64);
-    /// A bigint object.
     fn bigint(&mut self, vm: &mut BexVm, value: Value);
-    /// A string object.
     fn string(&mut self, vm: &mut BexVm, value: Value);
-    /// A string the walk spells itself.
     fn text(&mut self, vm: &mut BexVm, text: &str);
     fn begin_array(&mut self, vm: &mut BexVm);
-    /// Before each element; `first` is whether it is the first.
     fn item(&mut self, vm: &mut BexVm, first: bool);
     fn end_array(&mut self, vm: &mut BexVm, empty: bool);
     fn begin_object(&mut self, vm: &mut BexVm);
-    /// Before each value of an object.
     fn key(&mut self, vm: &mut BexVm, first: bool, key: Key<'_>);
     fn end_object(&mut self, vm: &mut BexVm, empty: bool);
 }
 
-/// An object key.
 #[derive(Clone, Copy)]
 enum Key<'k> {
-    /// A map's key: a string object.
     Value(Value),
-    /// A class field's JSON key: field `index` of `class`.
     Field {
         class: HeapPtr,
         index: usize,
@@ -456,15 +348,11 @@ enum Key<'k> {
     },
 }
 
-/// A container the walk is inside.
 struct Frame {
-    /// The container, for the cycle check; null for a media object, which is
-    /// written whole.
     ptr: HeapPtr,
     kind: FrameKind,
     children: Vec<(Option<Slot>, Value)>,
     next: usize,
-    /// Inside an override's result, written as it came back.
     spliced: bool,
 }
 
@@ -474,23 +362,17 @@ enum FrameKind {
     Object,
 }
 
-/// Where a child sits in its container.
 #[derive(Clone, Copy)]
 enum Slot {
-    /// A map key, a string object.
     Key(Value),
-    /// Field `index` of the frame's class.
     Field(HeapPtr, usize),
 }
 
-/// What the walk knows about a class: each field's JSON key under the
-/// naming, and whether two fields share one.
 struct WritePlan {
     keys: Vec<String>,
     shared_keys: bool,
 }
 
-/// What the walk does with a heap value.
 enum Shape {
     Float(f64),
     Int(i64),
@@ -500,11 +382,9 @@ enum Shape {
     Map,
     Instance(HeapPtr),
     Variant(HeapPtr, usize),
-    /// No JSON form: the message, and the `SerializationError.reason` tag.
     Unserializable(&'static str, &'static str),
 }
 
-/// What the walk does with a heap value inside an override's result.
 enum JsonShape {
     Float(f64),
     Int(i64),
@@ -516,7 +396,6 @@ enum JsonShape {
     Null,
 }
 
-/// The walk's state.
 struct Walker<'o, 'a> {
     options: WriteOptions,
     overrides: &'o mut Overrides<'a>,
@@ -525,7 +404,6 @@ struct Walker<'o, 'a> {
     plans: FxHashMap<HeapPtr, WritePlan>,
 }
 
-/// Write `root` to `sink`.
 fn walk(
     vm: &mut BexVm,
     root: Value,
@@ -575,8 +453,6 @@ fn walk(
 }
 
 impl Walker<'_, '_> {
-    /// The path of the child the innermost container is on, in the notation
-    /// `SerializationError.path` uses.
     fn path(&self, vm: &BexVm) -> String {
         use std::fmt::Write;
         let mut path = String::new();
@@ -610,8 +486,6 @@ impl Walker<'_, '_> {
         Stopped::Error(raise_serialize(vm, message, &path, reason))
     }
 
-    /// Write `value`, or open it to write its children. `spliced` is whether
-    /// it is (inside) an override's result, written as it came back.
     fn visit(
         &mut self,
         vm: &mut BexVm,
@@ -632,8 +506,6 @@ impl Walker<'_, '_> {
                 sink.int(vm, i);
                 return Ok(());
             }
-            // Like an int, an inline float cannot carry an override: `float`
-            // and `baml.ToJson` are both the `baml` package's (E0139).
             ValueKind::Float(f) => return self.float(vm, value, f, sink),
             ValueKind::Object(ptr) => ptr,
         };
@@ -650,7 +522,6 @@ impl Walker<'_, '_> {
                     results,
                     next,
                 } => {
-                    // Override node: splice its `to_json` result in.
                     if pending.get(*next) == Some(&ptr) {
                         let result = results.get(*next).copied().unwrap_or(Value::NULL);
                         *next += 1;
@@ -688,7 +559,6 @@ impl Walker<'_, '_> {
             Object::Future(_) => {
                 Shape::Unserializable("a future has no JSON form (await it first)", "future")
             }
-            // State that lives in the runtime has no form outside it.
             Object::RustInstance(_) => Shape::Unserializable(
                 "a value whose state lives in the runtime has no JSON form",
                 "unserializable",
@@ -742,7 +612,6 @@ impl Walker<'_, '_> {
         Ok(())
     }
 
-    /// Write the float `value`, holding `f`, as the sink takes it.
     fn float(
         &self,
         vm: &mut BexVm,
@@ -768,9 +637,6 @@ impl Walker<'_, '_> {
         Ok(())
     }
 
-    /// Write `value` (at `ptr`), part of an override's result, as a `json`
-    /// value: a value with no JSON form inside it is `null`, and an enum
-    /// variant is its declared name.
     fn visit_json(
         &mut self,
         vm: &mut BexVm,
@@ -806,8 +672,6 @@ impl Walker<'_, '_> {
         Ok(())
     }
 
-    /// Enter the container at `ptr`. A container the walk is already inside
-    /// is a value that contains itself.
     fn push(
         &mut self,
         vm: &mut BexVm,
@@ -890,7 +754,6 @@ impl Walker<'_, '_> {
                             .to_owned()
                     })
                     .collect();
-                // A `@json.flatten` field has no key of its own.
                 let keyed = |field: &bex_vm_types::ClassField| {
                     self.options.naming.shows(field.skip) && !field.json_flatten
                 };
@@ -920,7 +783,6 @@ impl Walker<'_, '_> {
         let values: Vec<Value> = (0..declaration.instance_fields().len())
             .map(|field| vm.load_field_value(instance, field))
             .collect();
-        // A `@json.fallback` class is the object it was read from.
         let fallback = values
             .iter()
             .zip(declaration.instance_fields())
@@ -937,8 +799,6 @@ impl Walker<'_, '_> {
             .collect();
         let plan = &self.plans[&class];
         if plan.shared_keys {
-            // Two fields under one key write one entry, where the first sits,
-            // holding the last value: what a JSON object can say.
             let mut unique: Vec<(Option<Slot>, Value)> = Vec::with_capacity(children.len());
             for (slot, value) in children {
                 let Some(Slot::Field(_, index)) = slot else {
@@ -957,8 +817,6 @@ impl Walker<'_, '_> {
             }
             children = unique;
         }
-        // A `@json.flatten` field writes its entries where it sits, and a key
-        // a declared field writes stays that field's.
         if let Some(flattened) = declaration
             .instance_fields()
             .iter()
@@ -997,10 +855,6 @@ impl Walker<'_, '_> {
     }
 }
 
-// ─── Text ────────────────────────────────────────────────────────────────────
-
-/// Writes JSON text: compact, or each nesting level indented by `indent`,
-/// exactly as `serde_json`'s compact and pretty formatters do.
 struct TextSink<'i> {
     out: Vec<u8>,
     indent: &'i [u8],
@@ -1120,9 +974,6 @@ impl Sink for TextSink<'_> {
     }
 }
 
-/// `text` as a JSON string, escaped as `serde_json` escapes it: `"`, `\`, and
-/// the control characters, with `\b`, `\f`, `\n`, `\r`, `\t` short and the
-/// rest as `\u00XX`.
 fn write_escaped(out: &mut Vec<u8>, text: &str) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     out.push(b'"');
@@ -1154,21 +1005,15 @@ fn write_escaped(out: &mut Vec<u8>, text: &str) {
     out.push(b'"');
 }
 
-// ─── json values ─────────────────────────────────────────────────────────────
-
-/// Builds the `json` value. Leaves that are already JSON — strings, floats,
-/// big bigints — are shared, not copied; every array and map is new.
 struct ValueSink {
     json: RealizedTy,
     building: Vec<Building>,
     root: Option<Value>,
-    /// Each class field's key, as a string object, made once per call.
     field_keys: FxHashMap<(HeapPtr, usize), Value>,
 }
 
 enum Building {
     Array(Vec<Value>),
-    /// The entries so far, and the key of the next one.
     Object(MapData, Option<(u64, Value)>),
 }
 
@@ -1182,7 +1027,6 @@ impl ValueSink {
         }
     }
 
-    /// `value` is the next value of the innermost container, or the root.
     fn emit(&mut self, value: Value) {
         match self.building.last_mut() {
             None => self.root = Some(value),
@@ -1191,7 +1035,6 @@ impl ValueSink {
                 let (hash, key) = key
                     .take()
                     .unwrap_or_else(|| unreachable!("an object value follows its key"));
-                // The walk writes each key once.
                 data.insert_hashed(hash, key, value);
             }
         }
@@ -1220,7 +1063,6 @@ impl Sink for ValueSink {
         self.emit(value);
     }
 
-    /// A bigint that fits `int` is an `int` in `json`, as `parse` reads it.
     fn bigint(&mut self, vm: &mut BexVm, value: Value) {
         let small = match value.as_object_ptr().map(|ptr| vm.get_object(ptr)) {
             Some(Object::Bigint(b)) => i64::try_from(&**b).ok(),
@@ -1299,7 +1141,6 @@ impl Sink for ValueSink {
 mod tests {
     use super::write_escaped;
 
-    /// Strings are written as `serde_json` wrote them, escapes included.
     #[test]
     fn escapes_strings_as_serde_json_does() {
         let mut cases: Vec<String> = (0u32..0x80)
@@ -1327,7 +1168,6 @@ mod tests {
         }
     }
 
-    /// Floats are written as `serde_json` wrote them.
     #[test]
     fn formats_floats_as_serde_json_does() {
         let floats = [

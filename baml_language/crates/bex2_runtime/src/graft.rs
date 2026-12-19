@@ -1,20 +1,3 @@
-//! Unified [`Scion`] grafting for both Native (Cranelift) and WebAssembly.
-//!
-//! Places a compiled [`Scion`] (`ArenaImage` + `ScionCode::{Native, Wasm}`)
-//! into a fresh page-aligned [`PackageArena`]:
-//! 1. Validates `RuntimeAbi` and target code compatibility.
-//! 2. Resolves `ImageDependency::{Direct, Transitive, Language}` chains by
-//!    walking live `PackageObject::dependencies` edges by exact pointer identity.
-//! 3. Allocates monotonic `TypeTag`s (`own_tags`), global slots (`own_globals`),
-//!    and (on WASM) indirect table / safepoint site slots.
-//! 4. Copies `read_only`, `text`, and `data` into the arena, resolves every
-//!    `HostSymbol` and `FixupValue` (registering `ArenaDrop` nodes for every
-//!    `SharedStr`, `TyTemplate`, and `RealizedTy`), and finishes page protection.
-//! 5. Attaches native GC `StackMaps` or instantiates `ScionCode::Wasm` against
-//!    the arena's `(__baml_ro_base, __baml_data_base, __baml_table_base, __baml_site_base)`.
-//! 6. Registers packages, class hooks, and foreign-interface `impl_rules`
-//!    (CAS-appended via `AtomicOptionThinPtr`) on the host `MaterializedProgram`.
-
 use std::{any::Any, collections::HashMap, ptr::NonNull, sync::Arc};
 
 use baml_type::{
@@ -40,7 +23,6 @@ use crate::{
     static_materialize::{MaterializedProgram, parse_decimal_bigint_lean},
 };
 
-/// Why grafting a [`Scion`] failed.
 #[derive(Debug, thiserror::Error)]
 pub enum GraftError {
     #[error("no host program is registered on the runtime")]
@@ -99,20 +81,13 @@ pub enum GraftError {
     WasmInstantiate(String),
 }
 
-/// Host callback supplied on WebAssembly targets to reserve table/site ranges
-/// and instantiate `ScionCode::Wasm` against the grafted arena's bases.
 pub trait WasmScionHost {
-    /// Reserves `table_len` consecutive slots in `__indirect_function_table`
-    /// and registers `site_table` at a fresh `site_base`.
-    /// Returns `(table_base, site_base, guard_resource)`.
     fn reserve_code(
         &mut self,
         table_len: u32,
         site_table: &[u8],
     ) -> Result<(u32, u32, Box<dyn Any + Send + Sync>), String>;
 
-    /// Instantiates `wasm_bytes` with the four immutable base globals
-    /// `(__baml_ro_base, __baml_data_base, __baml_table_base, __baml_site_base)`.
     fn instantiate(
         &mut self,
         wasm_bytes: &[u8],
@@ -123,29 +98,16 @@ pub trait WasmScionHost {
     ) -> Result<(), String>;
 }
 
-/// Result of grafting a [`Scion`] into the live runtime.
 #[derive(Debug)]
 pub struct GraftedScion {
-    /// Runtime package id assigned to the grafted scion's root package.
     pub package_id: u32,
-    /// Backing [`PackageArena`] registered on the heap.
     pub arena: ThinPtr<PackageArena>,
-    /// Packages defined by the scion, in `LaidOutImage::packages` order.
     pub packages: Vec<ThinPtr<PackageObject>>,
-    /// First `TypeTag` assigned to the scion (`OwnTag { offset }` -> `tag_base + offset`).
     pub tag_base: u64,
-    /// First `Runtime::globals` slot assigned to the scion (`OwnGlobal { offset }` -> `global_base + offset`).
     pub global_base: u32,
-    /// Resolved `$init` entry point (native code address or WASM table index), if any.
     pub init_entry: Option<u64>,
 }
 
-/// A [`Scion`] whose [`PackageArena`] has been populated, fixed up, and
-/// page-protected, ready for backend code attachment (native `StackMaps` or
-/// async/sync WASM instantiation) and registration via [`commit_prepared_scion`].
-///
-/// Dropping a [`PreparedScion`] without committing it releases the backing
-/// [`PackageArena`] and any reserved WASM table/site guard cleanly.
 pub struct PreparedScion {
     package_id: u32,
     arena: Option<ThinPtr<PackageArena>>,
@@ -171,19 +133,14 @@ pub struct PreparedScion {
     wasm_resource: Option<Box<dyn Any + Send + Sync>>,
 }
 
-// SAFETY: `PreparedScion` holds sole uncommitted ownership of its `PackageArena`
-// and `wasm_resource` until either committed or dropped.
 unsafe impl Send for PreparedScion {}
 
 impl Drop for PreparedScion {
     fn drop(&mut self) {
         if let Some(arena) = self.arena.take() {
-            // SAFETY: uncommitted arena has no external references registered yet.
             unsafe { PackageArena::release(arena) };
             let _rt = self.runtime.take();
             if !self.host_ptr.is_null() {
-                // Release reservations against the exact host that allocated them,
-                // even if `Runtime::set_static_program` was cleared or replaced.
                 let host: &MaterializedProgram = unsafe { &*self.host_ptr };
                 host.dynamic_packages()
                     .release_uncommitted_scion_reservations(
@@ -231,8 +188,6 @@ impl Drop for UncommittedScionGuard<'_> {
     }
 }
 
-/// Validates that `ro_base` and `data_base` fit in 32-bit wasm32 linear memory
-/// and forwards all four bases to `loader.instantiate`.
 pub fn forward_wasm_instantiate(
     loader: &mut dyn WasmScionHost,
     wasm_bytes: &[u8],
@@ -248,20 +203,9 @@ pub fn forward_wasm_instantiate(
         .map_err(GraftError::WasmInstantiate)
 }
 
-/// Callback invoked by [`prepare_scion`] for `ScionCode::Wasm` to reserve
-/// `(table_base, site_base, resource_guard)`.
 pub type WasmReserveFn<'a> =
     &'a mut dyn FnMut(u32, &[u8]) -> Result<(u32, u32, Box<dyn Any + Send + Sync>), String>;
 
-/// Steps 1–9 of scion grafting: validates `RuntimeAbi` and target compatibility,
-/// resolves `ImageDependency` chains, allocates runtime IDs/globals/WASM slots,
-/// copies & fixes up `ArenaImage` into a fresh page-protected [`PackageArena`].
-///
-/// # Safety
-/// `worker` must be a live [`OSWorker`] attached to its [`Runtime`], every
-/// `ThinPtr<Object>` in `direct_mounts` must point to a valid live object owned
-/// by `worker`'s runtime, and `scion` must describe a valid `ArenaImage` for
-/// the current host ABI.
 #[allow(clippy::too_many_lines)]
 pub unsafe fn prepare_scion(
     worker: &mut OSWorker,
@@ -282,7 +226,6 @@ pub unsafe fn prepare_scion(
         count => return Err(GraftError::MultiplePackages(count)),
     }
 
-    // Validate backend code payload compatibility before mutating runtime state.
     match &scion.code {
         ScionCode::Native { arch, .. } => {
             #[cfg(target_arch = "aarch64")]
@@ -323,12 +266,8 @@ pub unsafe fn prepare_scion(
     }
     let host: &MaterializedProgram = unsafe { &*host_ptr.cast::<MaterializedProgram>() };
 
-    // 1. Resolve all ImageDependency chains by live pointer identity.
     let resolved_deps = resolve_dependencies(host, &scion.image.dependencies, direct_mounts)?;
 
-    // 2. Reserve WASM slots first (fallible), then monotonic type tags, type
-    //    template indices, and global slot indices (without growing
-    //    `Runtime::globals` until `commit_prepared_scion`).
     let contents = &scion.image.contents;
     let extents = contents.extents().ok_or(GraftError::InvalidExtents)?;
     let type_count = u32::try_from(contents.types.len()).map_err(|_| GraftError::InvalidExtents)?;
@@ -376,7 +315,6 @@ pub unsafe fn prepare_scion(
         active: true,
     };
 
-    // 3. Size & map the PackageArena (one drop node per String/Template/Realized fixup).
     let drop_nodes = contents
         .fixups
         .iter()
@@ -397,7 +335,6 @@ pub unsafe fn prepare_scion(
     let arena_ptr = builder.arena_ptr();
     let arena_addr = arena_ptr.addr().as_ptr().addr() as u64;
 
-    // 4. Copy initial section bytes into the arena (remaining `zeroed` tail is already zeroed).
     if !contents.read_only.is_empty() {
         unsafe {
             sections
@@ -441,10 +378,6 @@ pub unsafe fn prepare_scion(
         data_len: extents.data,
     };
 
-    // 5. Pass A: Apply all scalar/address/tag/global fixups (except deferred
-    //    `ImplMethod`/`ImplMethodEntry` targets that match rules by materialized
-    //    `TyTemplate`) so every baked declaration in the arena has its final
-    //    TypeTag and pointer fields before we materialize TypeDesc trees.
     for fixup in &contents.fixups {
         let size = fixup.value.size();
         let slot = section_slot(&sections, &bases, fixup.at, size)?;
@@ -490,7 +423,6 @@ pub unsafe fn prepare_scion(
         }
     }
 
-    // 6. Materialize TypeDesc tables into TyTemplate<TypeHead> and RealizedTy<TypeHead>.
     let mut templates: Vec<TyTemplate<TypeHead>> = Vec::with_capacity(contents.types.len());
     let mut realized: Vec<RealizedTy<TypeHead>> = Vec::with_capacity(contents.types.len());
     for desc in &contents.types {
@@ -510,9 +442,6 @@ pub unsafe fn prepare_scion(
         )?);
     }
 
-    // 7. Pass B: Apply deferred `ImplMethod`/`ImplMethodEntry` fixups (now that
-    //    `templates` are materialized), and write owned String, Template, and
-    //    Realized fixups with their ArenaDrop nodes.
     for fixup in &contents.fixups {
         let size = fixup.value.size();
         let slot = section_slot(&sections, &bases, fixup.at, size)?;
@@ -572,7 +501,6 @@ pub unsafe fn prepare_scion(
         }
     }
 
-    // 7b. Materialize interface associated-type names and `requires` edges.
     let mut interface_assoc_names: HashMap<usize, Box<[Name]>> = HashMap::new();
     let mut interface_requires: HashMap<usize, Box<[TyTemplateInterface<TypeHead>]>> =
         HashMap::new();
@@ -606,7 +534,6 @@ pub unsafe fn prepare_scion(
         }
     }
 
-    // 8. Resolve grafted PackageObject pointers before finishing page protection.
     let mut packages = Vec::with_capacity(contents.packages.len());
     for &pkg_addr in &contents.packages {
         if pkg_addr.section != ImageSection::Data
@@ -627,8 +554,6 @@ pub unsafe fn prepare_scion(
         None => None,
     };
 
-    // Build validated native GC stack maps during preparation so commit installs
-    // the exact maps for this prepared image regardless of any caller descriptor.
     let native_stack_maps = if let ScionCode::Native { stack_maps, .. } = &scion.code
         && !stack_maps.is_empty()
     {
@@ -652,7 +577,6 @@ pub unsafe fn prepare_scion(
         None
     };
 
-    // 9. Protect pages (read_only -> RO, text -> RX + icache flush on native, data -> RW).
     let arena = builder
         .try_finish()
         .map_err(|e| GraftError::ArenaProtection(e.to_string()))?;
@@ -689,21 +613,6 @@ pub unsafe fn prepare_scion(
     })
 }
 
-/// Attaches native `StackMaps` (if `code` is `ScionCode::Native`) and registers
-/// `prepared` in `worker`'s host `DynamicPackages` registry.
-///
-/// # Safety
-/// - `worker` must be a live [`OSWorker`] in `SAFEPOINT_RUNNING` attached to
-///   the same [`Runtime`] that prepared `prepared`.
-/// - Every [`OSWorker`] executing compiled code against `worker.runtime()` must
-///   be registered on `worker.runtime().safepoint` so STW global-buffer growth
-///   updates its cached `(globals_ptr, globals_len)` header fields; peer
-///   workers parked in `IN_NATIVE` or `IDLE` must not concurrently access their
-///   `WorkerRuntimeHeader` fields during STW. Non-`OSWorker` mutators (such as
-///   `Mutator<()>`) attached to the same coordinator are safely skipped when
-///   refreshing cached globals.
-/// - For `ScionCode::Wasm`, the module must have been instantiated against
-///   `prepared`'s four bases before committing.
 pub unsafe fn commit_prepared_scion(
     worker: &mut OSWorker,
     mut prepared: PreparedScion,
@@ -732,11 +641,6 @@ pub unsafe fn commit_prepared_scion(
         let sp = Arc::clone(&worker.runtime().safepoint);
         let rt = Arc::clone(worker.runtime());
         loop {
-            // SAFETY: `with_stop_the_world_mutators` only casts mutators
-            // registered with `WorkerRuntimeHeader` (skipping unrelated
-            // `Mutator<()>` extensions), and peer workers parked in
-            // `IN_NATIVE`/`IDLE` do not concurrently access `WorkerRuntimeHeader`
-            // fields (guaranteed by `commit_prepared_scion`'s safety contract).
             if let Some(()) = unsafe {
                 sp.with_stop_the_world_mutators(&mut worker.0, |_stw, exts| {
                     let (_, cur_len) = rt.globals_raw_parts();
@@ -796,21 +700,6 @@ pub unsafe fn commit_prepared_scion(
     })
 }
 
-/// Synchronously grafts `scion` into `worker`'s live runtime and heap.
-///
-/// When `staged` is `true`, the new package is hidden from `loaded_packages()`
-/// until the caller calls `program.dynamic_packages().publish_package(package_id, pkg)`
-/// (or undoes registration on `$init` failure via `rollback_package(package_id)`).
-///
-/// # Safety
-/// Combines the safety requirements of [`prepare_scion`] and
-/// [`commit_prepared_scion`]: `worker` must be a live [`OSWorker`] in
-/// `SAFEPOINT_RUNNING` attached to its [`Runtime`], every `direct_mounts`
-/// pointer must belong to that runtime, and every [`OSWorker`] sharing
-/// `worker.runtime()` must be registered on `worker.runtime().safepoint`
-/// without concurrently mutating `WorkerRuntimeHeader` while parked in
-/// `IN_NATIVE`/`IDLE` (non-`OSWorker` mutators on the coordinator are safely
-/// skipped during global-buffer refresh).
 pub unsafe fn graft_scion(
     worker: &mut OSWorker,
     scion: &Scion,

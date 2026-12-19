@@ -15,8 +15,6 @@ fn bridge_surfaces_bytecode_skew_without_generated_metadata() {
     )
     .unwrap();
 
-    // Raw artifacts and the embedded encoding generated SDKs carry decode to
-    // the same program, so both surface the same skew.
     let embedded = baml_artifact::encode_embedded(&bytecode);
     for payload in [bytecode.as_slice(), embedded.as_bytes()] {
         let Err(error) = bridge_cffi::initialize_runtime_from_blob(payload, None) else {

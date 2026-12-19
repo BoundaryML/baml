@@ -1,23 +1,4 @@
-//! Internal tables of the derived index. Disposable: a version mismatch
-//! rebuilds everything from the recording files.
-//!
-//! Representation rules:
-//! - Wire identities (thread, call, function, epoch and domain IDs) are u64
-//!   and stored as 8-byte big-endian BLOBs: lossless, ordered like the
-//!   unsigned value, never interpreted as signed integers.
-//! - Quantities (ticks, counts, tick totals) are INTEGER only when they fit
-//!   i64; otherwise NULL, with an issue row or overflow meaning explicit.
-//!   Reduced aggregate totals also keep an exact decimal copy.
-//! - `rec` is a surrogate key local to this database file.
-//! - A reference to a thread, call path, function, clock epoch or network
-//!   span whose definition is not indexed yet gets a placeholder row
-//!   (`defined = 0`, or `function_def.state = 0`). Placeholders keep unresolved identities
-//!   visible; they never make a thread a root or a path a top-level path.
-
-/// Physical layout of these tables. Change on any DDL change.
 pub const SCHEMA_VERSION: i64 = 23;
-/// Interpretation of evidence into rows. Change when reconciliation changes
-/// meaning without a DDL change; either mismatch rebuilds the index.
 pub const NORMALIZATION_VERSION: i64 = 1;
 
 pub const DDL: &str = r"
@@ -445,7 +426,6 @@ CREATE TABLE usage_pending (
 ) STRICT, WITHOUT ROWID;
 ";
 
-/// Every fact table keyed by `rec`, for per-recording rebuilds.
 pub const FACT_TABLES: &[&str] = &[
     "event_context",
     "ledger",

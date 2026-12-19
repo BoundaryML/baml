@@ -1,26 +1,3 @@
-//! Native implementations of the `baml.ops` comparison interfaces
-//! (`Equals` / `Compare`) for primitives and containers, declared in
-//! `baml_std/baml/ops/comparison.baml`.
-//!
-//! These mirror BAML's `==` / `<` / `>` / `<=` / `>=` operators (which the
-//! compiler usually special-cases to direct comparison bytecode). They exist
-//! so primitives and containers satisfy interface bounds (`T extends Compare`)
-//! and so a comparison of *those* reached via dynamic dispatch produces the
-//! *same* result the specialized bytecode would. (The broad `==` driver
-//! [`EqualsDriver`] dispatches a class's or enum's custom `Equals.eq` when it has
-//! one, falling back to structural / variant-identity comparison otherwise.)
-//!
-//! Only `Equals.eq` is native. `Compare.cmp` returns the `baml.ops.Ordering`
-//! enum, which native glue can only build by resolving the enum by name on
-//! every call, so the primitive `cmp` bodies live in `comparison.baml` and are
-//! written on the comparison operators — which lower to the very opcodes these
-//! impls have to agree with, making the agreement structural rather than a
-//! second implementation to keep in sync.
-//!
-//! `float` equality is reflexive and its order is total (`NaN == NaN`, and NaN
-//! sorts above every number) — see [`bex_vm_types::float_order`], the single
-//! definition this and the VM's comparison opcodes share.
-
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -40,22 +17,11 @@ use super::{
 };
 use crate::BexVm;
 
-// ── containers ─────────────────────────────────────────────────────────────
-//
-// `T[]` and `map<K, V>` implement `Equals` via BAML bodies that call
-// `baml.ops.equals_equals` (see `comparison.baml`); there are no native `eq` impls
-// to write here — the `EqualsDriver` below handles arrays/maps structurally.
-
 impl BamlNamespaceOps for PackageBamlImpl {
-    // The broad `==` operator (`baml.ops.equals_equals`, may-yield). See `EqualsDriver`.
     fn equals_equals(vm: &mut BexVm, a: &Value, b: &Value) -> NativeCallResult {
         EqualsDriver::new(*a, *b).drive(vm)
     }
 
-    // Open-world binary-operator dispatch fallback — see [`drive_binary_op`].
-    // Emitted only when the right-hand operand's concrete type is not
-    // statically known as a closed union (closed rhs lowers directly to
-    // `Terminator::VirtualCall` on `baml.ops.<Iface><Rhs>`).
     fn __dispatch_binary(vm: &mut BexVm, op_tag: i64, a: &Value, b: &Value) -> NativeCallResult {
         let (iface, method) = match op_tag {
             0 => (crate::lang_items::BAML_OPS_ADD, "add"),
@@ -78,10 +44,6 @@ impl BamlNamespaceOps for PackageBamlImpl {
     }
 }
 
-/// Binary operator dispatch: `a OP b` selects `<typeof a as iface<typeof b>>`
-/// and tail-calls its `method(self, rhs)` with `[a, b]`. This is the double
-/// dispatch a single-receiver virtual call cannot express — the impl depends on
-/// *both* operand types.
 fn drive_binary_op(
     vm: &mut BexVm,
     iface: baml_base::LangItem,
@@ -89,20 +51,12 @@ fn drive_binary_op(
     a: Value,
     b: Value,
 ) -> NativeCallResult {
-    // Operator operands always have a concrete BAML type (the type checker
-    // proved they implement the interface); a value without one (a raw
-    // function/future) reaching here is an engine invariant break.
     let Some(rhs_ty) = vm.value_concrete_ty(b) else {
         return NativeCallResult::from(unresolved_op(iface, method));
     };
     dispatch_op(vm, iface, method, vec![a, b], &[rhs_ty.into()])
 }
 
-/// Resolve `<typeof args[0] as baml.ops.<iface><iface_args>>::<method>` from the
-/// receiver's runtime concrete type and the (runtime-derived) interface args,
-/// then tail-call it with `args`. The type checker has already proved the
-/// operand types implement the operator, so a missing impl is an engine
-/// invariant break, surfaced as an internal error.
 fn dispatch_op(
     vm: &mut BexVm,
     iface: baml_base::LangItem,
@@ -110,8 +64,6 @@ fn dispatch_op(
     args: Vec<Value>,
     iface_args: &[RealizedTy],
 ) -> NativeCallResult {
-    // The operator interface by identity; `None` only in a program without
-    // the stdlib, where no operator body can be running.
     let Some(op_head) = vm.lang_head(iface) else {
         return NativeCallResult::from(unresolved_op(iface, method));
     };
@@ -132,38 +84,24 @@ fn dispatch_op(
         callee,
         args,
         type_args,
-        // The operator's value *is* the impl method's return value — forward it.
         continuation: Box::new(PassThroughContinuation),
     }
 }
 
-/// The internal error for an operator dispatch the type checker promised could
-/// not miss: no concrete receiver type, or no applicable impl. (Resolving the
-/// method off a found rule reports its own, finer-grained errors.)
 fn unresolved_op(iface: baml_base::LangItem, method: &str) -> VmInternalError {
     VmInternalError::UnresolvedVirtualCall {
         method: format!("{iface}.{method}"),
     }
 }
 
-/// Outcome of comparing one popped pair in the [`EqualsDriver`] worklist.
 enum Cmp {
-    /// Equal so far — either a leaf matched, or structural children were pushed.
     Continue,
-    /// Operands are unequal; short-circuit the whole comparison to `false`.
     NotEqual,
-    /// The pair's class implements a custom `Equals`; suspend the walk and call its
-    /// `eq(self, other)`. The bytecode result (a `bool`) decides this pair, then the
-    /// walk resumes over the remaining stack.
     Yield {
         callee: HeapPtr,
         args: Vec<Value>,
         type_args: Vec<RealizedTy>,
     },
-    /// Resolving a pair's custom `Equals` hit a broken VM invariant (an impl
-    /// default declared but unbound, a frame that does not realize). The
-    /// walk cannot answer the comparison and must not fall back to
-    /// structural equality as if no impl existed.
     Error(VmInternalError),
 }
 
@@ -171,14 +109,6 @@ const fn step(equal: bool) -> Cmp {
     if equal { Cmp::Continue } else { Cmp::NotEqual }
 }
 
-/// Lock two distinct heap containers, acquiring in a fixed heap-address order
-/// and returning the guards mapped back to `(a, b)`.
-///
-/// The container lock is a non-reentrant exclusive spin-lock, so two fibers that
-/// compare the same pair of containers in opposite operand order would deadlock
-/// if each acquired in source order. Acquiring by address makes the order
-/// canonical, so no such cycle can form. Callers must ensure `pa != pb` (the
-/// same-pointer case is handled separately, and would self-deadlock here).
 fn lock_pair_ordered<'g, T>(
     pa: HeapPtr,
     a: &'g LockedContainer<T>,
@@ -197,10 +127,6 @@ fn lock_pair_ordered<'g, T>(
     }
 }
 
-/// Follow a chain of `Cell` indirections to the underlying non-cell value, returning
-/// `None` on a cell cycle. Operands shouldn't reach the driver as raw cells — the
-/// compiler loads them before dispatch — but resolving iteratively (rather than
-/// recursing once per indirection) keeps the driver total against a pathological cycle.
 fn resolve_cells(vm: &BexVm, mut v: Value) -> Option<Value> {
     let mut seen: Option<HashSet<HeapPtr>> = None;
     loop {
@@ -217,24 +143,6 @@ fn resolve_cells(vm: &BexVm, mut v: Value) -> Option<Value> {
     }
 }
 
-/// Worklist driver for the broad `==` operator (`baml.ops.equals_equals`).
-///
-/// Holds an explicit stack of pending pairs instead of recursing in Rust, so that
-/// dispatching to a user class's bytecode `Equals.eq` can suspend and resume the walk
-/// across the VM's `YieldToCall` trampoline (`EqualsDriver` is itself the [`Continuation`]).
-///
-/// Equality is **reflexive** — that is `baml.ops.Equals`'s contract, and every
-/// native leaf honours it (including `float`, whose equality makes `NaN == NaN`;
-/// see [`bex_vm_types::float_order`]). So a value is equal to itself without
-/// inspecting its contents, which is what licenses the identical-operand
-/// short-circuit in [`Self::compare_one`]. The `visited` set handles cycles: a
-/// re-encountered *in-progress* object pair (a back-edge) is assumed equal so
-/// traversal terminates.
-///
-/// Semantics (the broad `==`): operands of different concrete runtime kinds are never
-/// equal; primitives/strings/bigints/uint8arrays compare by value; enums by identity;
-/// two same-class instances dispatch to the class's custom `Equals.eq` if it has one,
-/// else compare structurally (field by field); arrays and maps recurse structurally.
 struct EqualsDriver {
     stack: Vec<(Value, Value)>,
     visited: HashSet<(HeapPtr, HeapPtr)>,
@@ -267,9 +175,6 @@ impl EqualsDriver {
         }
     }
 
-    /// Drain the worklist: `Done(true)` if the stack empties with everything equal,
-    /// `Done(false)` on the first unequal pair, or a `YieldToCall` (with `self` as the
-    /// continuation) when a pair needs a user `Equals.eq` — resumed by [`Continuation::call`].
     fn drive(mut self, vm: &mut BexVm) -> NativeCallResult {
         loop {
             let Some((a, b)) = self.stack.pop() else {
@@ -324,8 +229,6 @@ impl EqualsDriver {
         };
         self.stack.clear();
         self.map_entries = branch.map_entries;
-        // Keep ancestor cycle facts, but never reuse a candidate's tentative
-        // equality facts when trying another key in the same hash bucket.
         while self.visited_log.len() > branch.visited_checkpoint {
             self.visited.remove(&self.visited_log.pop().unwrap());
         }
@@ -338,20 +241,10 @@ impl EqualsDriver {
         true
     }
 
-    /// Compare one popped pair: a leaf decides equality directly; a structural
-    /// value pushes its children onto the stack. Operands of different concrete
-    /// kinds are never equal.
     fn compare_one(&mut self, vm: &BexVm, a: Value, b: Value) -> Cmp {
-        // Resolve any `Cell` indirection up front (bounded against cell cycles) so the
-        // arms below — and `compare_objects` — never see a raw cell. `None` is a cycle.
         let (Some(a), Some(b)) = (resolve_cells(vm, a), resolve_cells(vm, b)) else {
             return Cmp::NotEqual;
         };
-        // Identical operands (`Value` is bit-equality, so the same primitive or
-        // the same heap object) are equal by reflexivity — no need to descend
-        // into a container, nor to call a class's `Equals.eq`. This leans on the
-        // interface's reflexivity contract for user `eq` impls the same way the
-        // `visited` set below leans on its symmetry.
         if a == b {
             return Cmp::Continue;
         }
@@ -361,34 +254,19 @@ impl EqualsDriver {
             }
             (ValueKind::Int(x), ValueKind::Int(y)) => step(x == y),
             (ValueKind::Bool(x), ValueKind::Bool(y)) => step(x == y),
-            // Floats compare by value, reflexively (`NaN == NaN`, `-0.0 == 0.0`).
-            // An inline float against a boxed one is compared by value too,
-            // though the canonical encoding means such a pair is never equal.
             (ValueKind::Float(_), ValueKind::Float(_) | ValueKind::Object(_))
             | (ValueKind::Object(_), ValueKind::Float(_)) => match (a.as_float(), b.as_float()) {
                 (Some(x), Some(y)) => step(bex_vm_types::float_order::eq(x, y)),
                 _ => Cmp::NotEqual,
             },
             (ValueKind::Object(pa), ValueKind::Object(pb)) => {
-                // `pa != pb` here: identical pointers were settled by the
-                // reflexivity short-circuit above.
-                // Order-normalized key: a pair reached as both `(p, q)` and `(q, p)` is
-                // compared once — sound because `==` / `Equals.eq` are symmetric by
-                // contract (a non-symmetric user `eq` would observe only the first result).
                 let key = if pa < pb { (pa, pb) } else { (pb, pa) };
                 if !self.visited.insert(key) {
-                    // Already comparing this exact pair higher on the walk (a
-                    // cyclic back-edge): assume equal so traversal terminates.
-                    // Non-back-edge content was/will be checked on first visit.
                     return Cmp::Continue;
                 }
                 self.visited_log.push(key);
                 self.compare_objects(vm, pa, pb)
             }
-            // Mismatched value kinds are never equal. Every kind is listed explicitly
-            // (no total `_` wildcard), so a new `ValueKind` fails to compile here and must
-            // be classified rather than silently defaulting to `NotEqual` even against
-            // itself.
             (
                 ValueKind::Null
                 | ValueKind::OmittedArg
@@ -401,8 +279,6 @@ impl EqualsDriver {
         }
     }
 
-    /// Two instances: unequal across classes or instantiations, then the
-    /// class's own `Equals.eq` if it has one, else field by field.
     fn compare_instances(&mut self, vm: &BexVm, pa: HeapPtr, pb: HeapPtr) -> Cmp {
         let x = vm.get_instance(pa).expect("an instance pointer");
         let y = vm.get_instance(pb).expect("an instance pointer");
@@ -426,8 +302,6 @@ impl EqualsDriver {
             match (fx, fy) {
                 (Field::Value(fx), Field::Value(fy)) => self.stack.push((fx, fy)),
                 (Field::Float(fx), Field::Float(fy)) if bex_vm_types::float_order::eq(fx, fy) => {}
-                // An int with an inline encoding is a `Field::Value`, so two
-                // equal ints are always the same kind of field.
                 (Field::Int(ix), Field::Int(iy)) if ix == iy => {}
                 (Field::Value(_) | Field::Float(_) | Field::Int(_), _) => return Cmp::NotEqual,
             }
@@ -435,28 +309,17 @@ impl EqualsDriver {
         Cmp::Continue
     }
 
-    /// Compare two *distinct* heap objects (`pa != pb` — [`Self::compare_one`]
-    /// settles identical pointers by reflexivity). Leaves decide directly;
-    /// arrays/maps/instances push their children. Containers are snapshotted
-    /// under their lock before touching the stack (the per-container lock is a
-    /// non-reentrant spin-lock), acquired in address order so two fibers
-    /// comparing the same pair in opposite operand order cannot deadlock.
     fn compare_objects(&mut self, vm: &BexVm, pa: HeapPtr, pb: HeapPtr) -> Cmp {
         debug_assert_ne!(pa, pb, "compare_objects requires distinct objects");
         match (vm.get_object(pa), vm.get_object(pb)) {
-            // Cells are resolved to their underlying value in `compare_one` before any
-            // object pair reaches here, so a cell can't occur; treat it as unequal rather
-            // than recursing (which a cell cycle could otherwise do without bound).
             (Object::Cell(_), _) | (_, Object::Cell(_)) => Cmp::NotEqual,
 
-            // Distinct boxes: compare the values, reflexively (`NaN == NaN`).
             (Object::Float(x), Object::Float(y)) => step(bex_vm_types::float_order::eq(*x, *y)),
             (Object::Float(_), _) => Cmp::NotEqual,
             (Object::Int(x), Object::Int(y)) => step(x == y),
             (Object::Int(_), _) => Cmp::NotEqual,
             (Object::String(x), Object::String(y)) => step(x == y),
             (Object::String(_), _) => Cmp::NotEqual,
-            // Different `Arc`s with the same numeric value compare equal.
             (Object::Bigint(x), Object::Bigint(y)) => step(x == y),
             (Object::Bigint(_), _) => Cmp::NotEqual,
             (Object::Uint8Array(x), Object::Uint8Array(y)) => {
@@ -512,12 +375,9 @@ impl EqualsDriver {
             (Object::Map(_), _) => Cmp::NotEqual,
 
             (Object::Variant(x), Object::Variant(y)) => {
-                // Different enum types ⇒ never equal (`eq` needs the same `Self`).
                 if x.enm != y.enm {
                     return Cmp::NotEqual;
                 }
-                // Dispatch to the enum's custom `Equals.eq` if it has one (`baml.ops.Equals`
-                // applies to enums too), else compare by variant identity.
                 match value_concrete_ty(vm, pa)
                     .map(|ty| resolve_equals_eq(vm, Value::object(pa), &ty))
                 {
@@ -538,10 +398,6 @@ impl EqualsDriver {
             (Object::Instance, _) => Cmp::NotEqual,
 
             (Object::BoundMethod(x), Object::BoundMethod(y)) => {
-                // The same *value*, not an equivalent one: the same method on
-                // the same receiver at the same instantiation. `h.pick<int>`
-                // and `h.pick<string>` are distinct specializations
-                // (`TYPE_SYSTEM.md`, "Generics on Functions").
                 step(
                     x.function == y.function
                         && x.receiver == y.receiver
@@ -551,8 +407,6 @@ impl EqualsDriver {
             }
             (Object::BoundMethod(_), _) => Cmp::NotEqual,
             (Object::GenericFunction(x), Object::GenericFunction(y)) => {
-                // A hot swapped body names a function through its patch's own
-                // slot, which holds the same function as the running one.
                 let same_function = (x.function == y.function
                     && x.runtime_package == y.runtime_package)
                     || (vm.hotswap_enabled()
@@ -577,31 +431,21 @@ impl EqualsDriver {
             (Object::Future(x), Object::Future(y)) => step(x.id() == y.id()),
             (Object::Future(_), _) => Cmp::NotEqual,
 
-            // A `type` value denotes a type and nothing more: two are equal
-            // exactly when they are mutual subtypes, decided against the
-            // program's facts (TYPE_SYSTEM.md, "Equivalence and canonical
-            // forms") — the same relation `==` on `type` uses.
             (Object::Type(x), Object::Type(y)) => step(vm.equivalent(x.ty.as_ty(), y.ty.as_ty())),
             (Object::Type(_), _) => Cmp::NotEqual,
 
-            // `Sentinel` (heap_debug builds only) is an internal freed/uninit
-            // heap marker that should never reach a value comparison; treat it
-            // as unequal rather than panicking.
             #[cfg(feature = "heap_debug")]
             (Object::Sentinel(_), _) => Cmp::NotEqual,
 
             (Object::Tombstone, _) => Object::tombstone_reached(),
 
             (Object::RustInstance(x), Object::RustInstance(y)) => {
-                // The same concrete type, as for `Instance`: `Equals.eq(self,
-                // other: Self)` needs one `Self`.
                 if x.class != y.class
                     || !resolve::ImplResolver::new(vm)
                         .ty_args_equivalent(&x.class_type_args, &y.class_type_args)
                 {
                     return Cmp::NotEqual;
                 }
-                // A custom `Equals.eq` decides; else the payloads compare.
                 match value_concrete_ty(vm, pa)
                     .map(|ty| resolve_equals_eq(vm, Value::object(pa), &ty))
                 {
@@ -616,26 +460,18 @@ impl EqualsDriver {
                     Some(Ok(None)) | None => {}
                 }
                 match (&x.payload, &y.payload) {
-                    // A span ID is the span it names, wherever it was read.
                     (
                         bex_vm_types::RustPayload::SpanId(x),
                         bex_vm_types::RustPayload::SpanId(y),
                     ) => step(x == y),
-                    // A host's value is the host's value it names: every
-                    // arrival of one registration shares one `Arc`.
                     (
                         bex_vm_types::RustPayload::HostValue(x),
                         bex_vm_types::RustPayload::HostValue(y),
                     ) => step(std::sync::Arc::ptr_eq(x, y)),
-                    // A token is the cancellation it controls: every instance
-                    // built from one host body's token shares its state.
                     (
                         bex_vm_types::RustPayload::CancelToken(x),
                         bex_vm_types::RustPayload::CancelToken(y),
                     ) => step(std::sync::Arc::ptr_eq(x, y)),
-                    // Immutable data compares by value: the same rendered
-                    // prompt, the same pattern in the same
-                    // dialect, the same record read at the same place.
                     (
                         bex_vm_types::RustPayload::Prompt(x),
                         bex_vm_types::RustPayload::Prompt(y),
@@ -647,9 +483,6 @@ impl EqualsDriver {
                         bex_vm_types::RustPayload::CsvRecord(x),
                         bex_vm_types::RustPayload::CsvRecord(y),
                     ) => step(x == y),
-                    // Every other kind has no value apart from its identity
-                    // (mutable state, a key, a live resource), and `pa != pb`
-                    // here.
                     (
                         bex_vm_types::RustPayload::Foreign(_)
                         | bex_vm_types::RustPayload::DefaultHasher(_)
@@ -696,7 +529,6 @@ impl EqualsDriver {
             }
             (Object::RustInstance(_), _) => Cmp::NotEqual,
 
-            // By reference:
             (Object::Function(_), Object::Function(_))
             | (Object::Interface(_), Object::Interface(_))
             | (Object::Package(_), Object::Package(_))
@@ -759,9 +591,6 @@ impl RootHaver for EqualsDriver {
         stack.visit_roots(visitor);
         map_entries.visit_roots(visitor);
         key_branches.visit_roots(visitor);
-        // The cycle set is keyed by the pointers themselves: walk the log it is
-        // built from, keep the `(min, max)` ordering the insert side uses so a
-        // re-encountered pair still matches, and rebuild the set from it.
         for pair in visited_log.iter_mut() {
             pair.visit_roots(visitor);
             if pair.0 > pair.1 {
@@ -783,9 +612,6 @@ impl Continuation for EqualsDriver {
                     NativeCallResult::Done(Value::bool(false))
                 }
             }
-            // `eq` is typed `-> bool throws never`, so a non-bool return is a compiler/VM
-            // invariant break, not a possible runtime value — surface it as an internal
-            // engine error rather than silently treating it as "unequal".
             None => NativeCallResult::from(VmInternalError::TypeError {
                 expected: Type::Bool,
                 got: vm.type_of(&value),
@@ -794,9 +620,6 @@ impl Continuation for EqualsDriver {
     }
 }
 
-/// The concrete runtime `RealizedTy` of the class instance or enum value at `ptr` — `Class` with
-/// its `class_type_args` (so a generic instance resolves at the right args), or `Enum`.
-/// `None` for any other object kind (only instances/enums implement `Equals`).
 fn value_concrete_ty(vm: &BexVm, ptr: HeapPtr) -> Option<RealizedTy> {
     match vm.get_object(ptr) {
         Object::RustInstance(inst) => match vm.get_object(inst.class) {
@@ -820,25 +643,12 @@ fn value_concrete_ty(vm: &BexVm, ptr: HeapPtr) -> Option<RealizedTy> {
     }
 }
 
-/// Resolve `<concrete> as Equals>::eq` to its callee plus the impl's bound type args.
-/// `Ok(None)` when the type has no `Equals` impl (→ the structural/identity
-/// fallback); `Err` when resolution hits a broken VM invariant — the found
-/// rule cannot name its `eq` (see `rule_method_impl`), or the frame does not
-/// realize against its bound args — which must surface rather than be read as
-/// "no impl". The concrete
-/// type carries any `class_type_args`, so a generic/blanket impl
-/// (`implement<T> Equals for Box<T>`) resolves at the right `T`.
 fn resolve_equals_eq(
     vm: &BexVm,
     value: Value,
     concrete: &RealizedTy,
 ) -> Result<Option<(HeapPtr, Vec<RealizedTy>)>, VmInternalError> {
-    // `Equals` is non-generic — no interface args to select on; off the resolved
-    // rule, `eq` is the concrete method (the impl's own, or the adopted default),
-    // invoked with its frame realized against the impl's bound type args.
     let Some(equals_head) = vm.lang_head(crate::lang_items::BAML_OPS_EQUALS) else {
-        // The `baml` package is required at load; `Equals` missing from it is
-        // the stdlib and the runtime out of step, never "no custom eq".
         return Err(unresolved_op(crate::lang_items::BAML_OPS_EQUALS, "eq"));
     };
     let resolver = resolve::ImplResolver::for_value(vm, value);
@@ -847,15 +657,10 @@ fn resolve_equals_eq(
         return Ok(None);
     };
     let resolved = resolver.rule_method_impl(&rule, "eq")?;
-    // Keep defaults in this worklist so cyclic graphs share its visited set.
     if resolved.is_default {
         return Ok(None);
     }
     let method = resolved.method;
-    // `fqn` is the resolved callee's heap pointer (the impl method or adopted
-    // default) — invoke it directly. Its frame realizes fully against the bound
-    // args (every projection reduced through the impl registry); a failure is
-    // a broken compiler/VM invariant, surfaced as the error it is.
     let callee = method.fqn;
     let type_args = resolver.realize_frame(&method.frame, &bound_args)?;
     Ok(Some((callee, type_args)))
@@ -865,35 +670,16 @@ pub(super) fn equals_structural_default(vm: &mut BexVm, a: Value, b: Value) -> N
     EqualsDriver::new(a, b).drive(vm)
 }
 
-/// `a == b` for the pairs [`EqualsDriver`] decides without a worklist or
-/// user code: `Some(equal)`, or `None` when the driver has to run. Where it
-/// answers, it answers what the driver would; `OpCode::CallEquals` calls the
-/// driver for the rest.
-///
-/// It decides identical values (reflexivity, as in `compare_one`), every
-/// pair of non-object values, an object against a non-object, two strings,
-/// two floats, and two variants of one enum whose equality is the structural
-/// default (see [`enum_equality_is_structural`]).
-///
-/// Kept out of line: inlined into the dispatch loop it grows that function
-/// and costs unrelated opcodes more than the call saves here.
 #[inline(never)]
 pub(crate) fn equals_without_driver(vm: &mut BexVm, a: Value, b: Value) -> Option<bool> {
-    // `Value` equality is bit equality: the same primitive or the same object.
     if a == b {
         return Some(true);
     }
     match (a.kind(), b.kind()) {
         (ValueKind::Object(pa), ValueKind::Object(pb)) => equals_objects_without_driver(vm, pa, pb),
-        // Floats compare by value, reflexively (`NaN == NaN`, `-0.0 == 0.0`),
-        // so two inline floats with different bits can still be equal.
         (ValueKind::Float(x), ValueKind::Float(y)) => Some(bex_vm_types::float_order::eq(x, y)),
         (ValueKind::Object(ptr), _) => object_against_non_object(vm, ptr, b),
         (_, ValueKind::Object(ptr)) => object_against_non_object(vm, ptr, a),
-        // The remaining non-object encodings are canonical, so two of them
-        // with different bits are different values, of one kind or of two.
-        // Every kind is listed, as in `compare_one`, so a new `ValueKind`
-        // must be classified here.
         (
             ValueKind::Null
             | ValueKind::OmittedArg
@@ -905,10 +691,6 @@ pub(crate) fn equals_without_driver(vm: &mut BexVm, a: Value, b: Value) -> Optio
     }
 }
 
-/// [`equals_without_driver`] for the object at `ptr` against the non-object
-/// `other`. The driver loads a cell before comparing, so a cell goes to it;
-/// a boxed float compares by value against an inline one, as in
-/// `compare_one`; any other object is a different kind, so unequal.
 fn object_against_non_object(vm: &BexVm, ptr: HeapPtr, other: Value) -> Option<bool> {
     match vm.get_object(ptr) {
         Object::Cell(_) => None,
@@ -920,11 +702,9 @@ fn object_against_non_object(vm: &BexVm, ptr: HeapPtr, other: Value) -> Option<b
     }
 }
 
-/// [`equals_without_driver`] for two distinct heap objects.
 fn equals_objects_without_driver(vm: &mut BexVm, pa: HeapPtr, pb: HeapPtr) -> Option<bool> {
     let (enm, index_a, index_b) = match (vm.get_object(pa), vm.get_object(pb)) {
         (Object::Variant(x), Object::Variant(y)) => {
-            // Different enums ⇒ never equal, with or without a custom `eq`.
             if x.enm != y.enm {
                 return Some(false);
             }
@@ -940,19 +720,6 @@ fn equals_objects_without_driver(vm: &mut BexVm, pa: HeapPtr, pb: HeapPtr) -> Op
     enum_equality_is_structural(vm, enm, pa).then_some(index_a == index_b)
 }
 
-/// Whether `==` on the variants of `enm` (of which `variant` is one) is the
-/// structural default, compared by variant, rather than a custom
-/// `Equals.eq`: the question [`EqualsDriver`] asks [`resolve_equals_eq`] on
-/// every comparison, memoized per VM.
-///
-/// An `Equals` impl can arrive after the comparison was compiled (a
-/// registered witness, a published graft), so the memo is keyed on the
-/// engine's resolution generation, which every such change bumps. It is
-/// kept only for a compile-time enum compared from static code: there the
-/// resolver's world holds no runtime package, so the answer depends on the
-/// enum and the rule tables alone; and the enum never moves or dies, so the
-/// memo holds no pointer a collection must visit. Everything else answers
-/// `false`, which sends the pair to the driver.
 fn enum_equality_is_structural(vm: &mut BexVm, enm: HeapPtr, variant: HeapPtr) -> bool {
     if !vm.heap.is_compile_time_ptr(enm) || !vm.current_runtime_package().is_null() {
         return false;
@@ -961,23 +728,16 @@ fn enum_equality_is_structural(vm: &mut BexVm, enm: HeapPtr, variant: HeapPtr) -
     if let Some(structural) = vm.enum_equals_memo.get(generation, enm) {
         return structural;
     }
-    // `Ok(None)` is no custom `eq`. A custom one, or an error the driver
-    // reports, is not structural.
     let structural = matches!(
         value_concrete_ty(vm, variant).map(|ty| resolve_equals_eq(vm, Value::object(variant), &ty)),
         Some(Ok(None))
     );
-    // An answer computed across a generation bump is not stored.
     if vm.dynamic_dispatch.generation() == generation {
         vm.enum_equals_memo.insert(generation, enm, structural);
     }
     structural
 }
 
-/// Per-VM memo for [`enum_equality_is_structural`]: for each compile-time
-/// enum asked about since the resolution generation last moved, whether its
-/// equality is the structural default. A program compares few enums, so a
-/// short list is the whole table.
 #[derive(Debug, Default)]
 pub(crate) struct EnumEqualsMemo {
     generation: u64,
@@ -985,7 +745,6 @@ pub(crate) struct EnumEqualsMemo {
 }
 
 impl EnumEqualsMemo {
-    /// More distinct enums than this empty the memo before the next insert.
     const CAPACITY: usize = 16;
 
     fn get(&mut self, generation: u64, enm: HeapPtr) -> Option<bool> {
@@ -1011,13 +770,6 @@ impl EnumEqualsMemo {
     }
 }
 
-/// Read a `baml.ops.Ordering` value back as a Rust [`std::cmp::Ordering`].
-///
-/// Matches on the variant's declared NAME rather than its index, so reordering
-/// the enum in `comparison.baml` cannot silently invert a sort. `None` for any
-/// value that is not an `Ordering` variant — a `throws never` comparator
-/// returning something else is a compiler/VM invariant break, which callers
-/// surface as an internal error rather than guessing an order.
 fn ordering_from_value(vm: &BexVm, value: Value) -> Option<std::cmp::Ordering> {
     let ptr = value.as_object_ptr()?;
     let Object::Variant(variant) = vm.get_object(ptr) else {
@@ -1034,9 +786,6 @@ fn ordering_from_value(vm: &BexVm, value: Value) -> Option<std::cmp::Ordering> {
     }
 }
 
-// ── Compare (structural tuple default) ─────────────────────────────────────
-
-/// One pending step of a [`CompareDriver`] walk.
 enum CompareStep {
     Pair(Value, Value),
     Decided(std::cmp::Ordering),
@@ -1273,8 +1022,6 @@ mod tests {
         let left_a_again = Value::object(vm.tlab.alloc_variant(left, 0));
         let right_a = Value::object(vm.tlab.alloc_variant(right, 0));
 
-        // Floats compare by value: different bits can be equal, and a
-        // boxed float (NaN) against itself boxed separately is equal too.
         let zero = vm.tlab.float_value(0.0);
         let negative_zero = vm.tlab.float_value(-0.0);
         let one = vm.tlab.float_value(1.0);
@@ -1291,10 +1038,7 @@ mod tests {
         assert_eq!(eq(ab, ac), Some(false));
         assert_eq!(eq(ab, Value::NULL), Some(false));
         assert_eq!(eq(left_a, left_a), Some(true));
-        // Different enums are unequal whatever their `Equals`.
         assert_eq!(eq(left_a, right_a), Some(false));
-        // Without the stdlib there is no `Equals` to resolve, so whether
-        // `Left` has a custom `eq` is unknown: the driver decides.
         assert_eq!(eq(left_a, left_a_again), None);
     }
 

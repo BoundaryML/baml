@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Build an immutable experiment binary with its source and build provenance."""
 import argparse
 import hashlib
 import json

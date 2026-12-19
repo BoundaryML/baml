@@ -1,70 +1,3 @@
-//! BEP-91 effects: what a function can do outside the engine.
-//!
-//! An effect is a set of [`EffectTag`]s plus a set of [`Hole`]s. Users never
-//! write one and a program is never rejected because of one: each consumer
-//! reads the tags it cares about, and decides what a hole means for it.
-//!
-//! # Leaves
-//!
-//! Every `$rust_io_function` declares its tags with `//baml:effects`
-//! (lowering rejects one that does not), and the compiler adds
-//! [`EffectTag::RustIo`] to each, because each yields a sysop to the host.
-//! `$spawn` and `$await_any` suspend. A native function touches nothing
-//! itself. One marked `//baml:may_yield` can call back into BAML code: it
-//! calls the callables it is handed (`list.map`, `reflect.call_any`) and the
-//! interface methods it declares with `//baml:dispatches` (a map hashes its
-//! keys). A native returns values built from its arguments, and a native
-//! method marked `//baml:mut_self` stores its arguments into its receiver
-//! (`list.push`).
-//!
-//! # Running code
-//!
-//! A body's effects are the union, over the code it runs, of:
-//!
-//! * the effects of each function it calls, with the callee's parameter
-//!   variables ([`Hole::Param`]) instantiated by the arguments of that call;
-//! * the effects of each function value it calls (below);
-//! * `Suspend` for each `await`, and for each `spawn` plus its body's effects.
-//!
-//! "The code it runs" follows [`ExprBody::reachable_excluding_lambdas`]:
-//! creating a closure has no effect; calling it does. Panics are not effects
-//! and `catch` removes none. Mutually recursive functions are solved together,
-//! by iterating to a fixpoint in a fixed order in the package's effect graph.
-//!
-//! # Function values
-//!
-//! Every value has a *value effect*: what calling any callable it is or
-//! holds, at any depth, can do. A field, element or index of a value has the
-//! value's own value effect, so a list of callbacks, a class with a function
-//! field and a map of handlers are all tracked by what flowed into them
-//! (BEP-91 page B, with one variable per value rather than per field). A value
-//! whose type can hold no callable has none.
-//!
-//! * A local's value effect is the join of everything that flows into it: its
-//!   initializer, the scrutinee it was bound from, every assignment, and every
-//!   value a mutating call stores into it. Locals that can alias each other
-//!   (`let ys = xs`, `xs.push(ys)`) share one value.
-//! * A parameter's value effect is the variable [`Hole::Param`], which each
-//!   call instantiates with its argument's value effect.
-//! * A call's result has the callee's [`BodyAnalysis::returns`], instantiated.
-//! * A callee that stores into a parameter ([`BodyAnalysis::mutates`]) widens
-//!   the argument's value at each call. A value handed to code of this
-//!   program the analysis does not trace (an interface method, a function
-//!   value) is widened by [`Hole::Indirect`]; one handed to a package served
-//!   from its interface, whose bodies are not loaded, by [`Hole::Top`]. A call
-//!   into a served package is `Top` too. (BEP-91 has the interface carry
-//!   effects; until the wire format does, `Top` is the sound reading.)
-//! * `Package.current()`'s value is everything its package can run
-//!   ([`package_effects`]), so a function reached through reflection costs the
-//!   package's effects; code compiled at run time is [`Hole::Top`].
-//!
-//! # Holes
-//!
-//! A call whose code this per-package inference cannot pick leaves a hole
-//! naming where the rest is decided. A consumer that sees one package reads
-//! any hole as "can do anything"; one that sees the whole program resolves it
-//! against its candidates.
-
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
@@ -91,45 +24,24 @@ use crate::{
     infer::{InferenceResult, MemberResolution, MethodCallee, ParamBinding, Receiver},
 };
 
-/// A place whose code is chosen outside this package's inference.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Hole<'db> {
-    /// A call of `method` on a value of interface type `interface`: decided
-    /// by every `implements` block of the program.
     InterfaceMethod {
         interface: InterfaceRef<'db>,
         method: Name,
     },
-    /// A call of interface method `method` that a construct makes without a
-    /// call expression: a `for` loop's `iter` and `next`, an operator's
-    /// `eq`, `cmp`, `add`, …, a map hashing its keys, and a native function's
-    /// declared dispatch (`//baml:dispatches`). Decided,
-    /// like [`Hole::InterfaceMethod`], by the implementations of `method`.
     Dispatch(Name),
-    /// Whatever the owner's parameter holds: its implicit effect variable
-    /// (`TYPE_SYSTEM.md` rule 4, for effects, in every position). Each call of
-    /// the owner replaces it with the value effect of its argument.
     Param(Name),
-    /// A function value the inference does not trace to its creation: a
-    /// global's, a lambda's own parameter, a value handed to code it cannot
-    /// see. Decided by every function value of the program.
     Indirect,
-    /// Code no analysis of this program can see, so it can do anything: code
-    /// compiled at run time (`reflect.Package.compile`), and calls
-    /// into a package served from its interface, whose bodies are not loaded.
     Top,
 }
 
-/// What running some code can do: tags, plus holes for what is decided
-/// elsewhere.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Effects<'db> {
     pub tags: EffectTags,
     pub holes: HashSet<Hole<'db>>,
 }
 
-// SAFETY: This type owns its data. Its database lifetime only appears
-// in Salsa identities; it contains no references into query storage.
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for Effects<'_> {}
 
@@ -150,7 +62,6 @@ impl<'db> Effects<'db> {
         self.tags.is_empty() && self.holes.is_empty()
     }
 
-    /// [`Self::join`], reporting whether `self` grew.
     fn absorb(&mut self, other: &Effects<'db>) -> bool {
         let tags = self.tags.union(other.tags);
         let mut grew = tags != self.tags;
@@ -164,8 +75,6 @@ impl<'db> Effects<'db> {
         grew
     }
 
-    /// The same effects with every parameter variable replaced by
-    /// [`Hole::Indirect`]: for code whose arguments no call site here spells.
     #[must_use]
     pub fn without_params(mut self) -> Self {
         let before = self.holes.len();
@@ -177,45 +86,19 @@ impl<'db> Effects<'db> {
     }
 }
 
-/// What one body does, and what its values hold.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BodyAnalysis<'db> {
-    /// Running the body.
     pub effects: Effects<'db>,
-    /// The value effect of what the body evaluates to (a function's returns).
     pub returns: Effects<'db>,
-    /// For each parameter the body can store into, the value effect of what
-    /// it stores there.
     pub mutates: HashMap<Name, Effects<'db>>,
-    /// The value effect of each binding of the body (and of its lambdas) whose
-    /// type can hold a callable.
     pub bindings: HashMap<BindingId, Effects<'db>>,
-    /// The value effect of each parameter default a call can omit.
     pub defaults: HashMap<Name, Effects<'db>>,
-    /// Running every piece of code in the body, lambdas included, as if each
-    /// were called: what reflection over the package can reach.
     pub all_code: Effects<'db>,
-    /// What each call in the body does, lambdas included: its callee's
-    /// effects instantiated at that call. Interface methods a construct calls
-    /// without a call expression ([`Hole::Dispatch`]) are recorded at that
-    /// construct (a `for` loop at its collection). Keyed by the call expression, so a
-    /// consumer can attribute each call to the code it sits in (test impact
-    /// gives each `test` block, a lambda of its file's registrar, its own).
     pub call_effects: HashMap<ExprId, Effects<'db>>,
-    /// The same for the calls in the function's parameter defaults, which
-    /// live in their own expression arena.
     pub default_call_effects: HashMap<ExprId, Effects<'db>>,
-    /// The parameters called on the body's unconditional paths, directly or
-    /// through a known callee. Used by the initializer check.
     pub called_params: HashSet<Name>,
-    /// The callback parameters captured in the function's returned callable,
-    /// proven without the may-alias unions used for the full effect summary.
     returned_params: HashSet<Name>,
-    /// Callback invocations whose receiver implementation is selected at the
-    /// call site. Kept separate from unconditional callback invocations.
     virtual_callbacks: HashSet<VirtualCallback>,
-    /// Callback parameters passed to reflective calls, with the argument
-    /// requirements that must be checked at the caller.
     reflective_callbacks: HashSet<ReflectiveCallback>,
 }
 
@@ -243,8 +126,6 @@ impl ReflectiveArguments {
 struct ReflectiveCallback {
     callback: Name,
     arguments: ReflectiveArguments,
-    /// Earlier unchecked validations of this callback in the same block.
-    /// Reaching this call requires each of them to succeed.
     prior_validations: Vec<ReflectiveArguments>,
 }
 
@@ -274,12 +155,9 @@ struct VirtualCallback {
     method: Name,
     slot: VirtualSlot,
     callback: Name,
-    // An absent entry is omitted. A present None is supplied but untraced.
     argument_maps: BTreeMap<VirtualSlot, Option<ReflectiveArguments>>,
 }
 
-/// Required slots pair by position and optional slots by name, as in the
-/// runtime's call-layout mapping. The receiver is outside this numbering.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum VirtualSlot {
     Required(usize),
@@ -310,23 +188,15 @@ impl VirtualSlot {
     }
 }
 
-// SAFETY: as for `Effects`.
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for BodyAnalysis<'_> {}
 
-/// The tags calling `func` incurs by itself when it is a builtin; `None` for
-/// a function with a body, whose effects are its body's.
 pub fn builtin_effect_tags<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     func: FunctionLoc<'db>,
 ) -> Option<EffectTags> {
     let is_stdlib = func.file(db).source_root(db).kind(db) == baml_base::SourceRootKind::Stdlib;
-    // The declared tags of an I/O builtin, plus `RustIo` - except for
-    // `baml.sync._wait`, which parks on a lock another task holds: `$init`
-    // runs with no other task alive, so the wait never runs there.
     let io = |declared: Option<EffectTags>| {
-        // Unreachable for compiled sources (lowering requires the
-        // declaration); assume the worst if it is ever missing.
         let declared = declared.unwrap_or(EffectTags::IO);
         if is_sync_wait(db, func) {
             declared
@@ -345,11 +215,6 @@ pub fn builtin_effect_tags<'db>(
             Some(EffectTags::NONE.with(EffectTag::Suspend))
         }
         FunctionBody::Builtin(BuiltinKind::Vm) if !is_stdlib => {
-            // Non-stdlib `rust function`s execute arbitrary user Rust code, so
-            // even sync / `//rust:allow_object_writes` / `//rust:allow_object_writes + //rust:async` declarations
-            // conservatively report `EffectTags::IO` + `EffectTag::RustIo`
-            // (blocking them from top-level `$init` initializers) unless
-            // explicitly annotated pure (`//baml:effects none`) on a sync fn.
             let data = baml_compiler2_hir::item_data::function_data(db, func);
             let declared = data.effects.unwrap_or(EffectTags::IO);
             let is_async = data
@@ -390,8 +255,6 @@ fn is_sync_wait<'db>(db: &'db dyn baml_compiler2_hir::Db, func: FunctionLoc<'db>
     is_baml_function(db, func, "sync", "_wait")
 }
 
-/// `baml.sys.collect_garbage`, which runs queued `cleanup()` finalizers:
-/// arbitrary code no declaration names.
 fn is_collect_garbage<'db>(db: &'db dyn baml_compiler2_hir::Db, func: FunctionLoc<'db>) -> bool {
     is_baml_function(db, func, "sys", "collect_garbage")
 }
@@ -407,7 +270,6 @@ fn is_reflect_call_any(db: &dyn baml_compiler2_hir::Db, func: FunctionLoc<'_>) -
         && baml_compiler2_hir::item_data::method_owner(db, func).is_none()
 }
 
-/// Whether `func` is `baml.<namespace>.<name>`.
 fn is_baml_function<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     func: FunctionLoc<'db>,
@@ -425,8 +287,6 @@ fn is_baml_function<'db>(
             == name
 }
 
-/// What calling `function` can do, with its parameter variables left as
-/// [`Hole::Param`] for each caller to instantiate.
 pub fn function_effects<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
@@ -434,7 +294,6 @@ pub fn function_effects<'db>(
     &function_analysis(db, function).effects
 }
 
-/// The analysis of `owner`'s body.
 pub fn body_analysis<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
@@ -446,7 +305,6 @@ pub fn body_analysis<'db>(
     }
 }
 
-/// What each call in `owner`'s body does ([`BodyAnalysis::call_effects`]).
 pub fn body_call_effects<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
@@ -465,15 +323,9 @@ fn function_analysis_cycle_initial<'db>(
     _id: salsa::Id,
     _function: FunctionLoc<'db>,
 ) -> Arc<BodyAnalysis<'db>> {
-    // Only reached when `effect_graph` misses an edge the analysis reads,
-    // which it should not: salsa's fixpoint then solves that cycle from this
-    // seed. Every part only grows, over a finite set, so the iteration ends.
     Arc::default()
 }
 
-/// The analysis of `function`'s body. An acyclic function uses its callees'
-/// final analyses. A recursive function uses the result of analyzing its
-/// cycle as a group.
 #[salsa::tracked(returns(ref), cycle_initial = function_analysis_cycle_initial)]
 pub fn function_analysis<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -506,10 +358,6 @@ fn package_effects_cycle_initial(
     Effects::default()
 }
 
-/// `E_P`: everything code of package `root` can run, lambdas and test bodies
-/// included, with parameter variables read as [`Hole::Indirect`]. The value
-/// of `Package.current()` in `root`: whatever reflection finds there costs at
-/// most this.
 #[salsa::tracked(returns(ref), cycle_initial = package_effects_cycle_initial)]
 pub fn package_effects(
     db: &dyn baml_compiler2_hir::Db,
@@ -522,15 +370,12 @@ fn root_of(db: &dyn baml_compiler2_hir::Db, file: baml_base::SourceFile) -> baml
     baml_compiler2_hir::file_package::file_package(db, file).root
 }
 
-/// `node`'s analysis: from its cycle's solution when it is in one, else
-/// evaluated once against the final analyses of what it reads.
 fn node_analysis<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
     node: Node<'db>,
 ) -> Arc<BodyAnalysis<'db>> {
     match effect_graph(db, root).cycle_of.get(&node) {
-        // Missing only while salsa iterates a cycle the graph did not see.
         Some(&head) => cycle_analysis(db, root, head)
             .0
             .get(&node)
@@ -540,47 +385,23 @@ fn node_analysis<'db>(
     }
 }
 
-/// One unknown of a package's effects system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Node<'db> {
     Function(FunctionLoc<'db>),
     Let(LetLoc<'db>),
-    /// [`package_effects`], held as a body analysis's `effects`.
     Package,
 }
 
-/// What each node of a package's effects system reads, folded into its
-/// cycles: the groups of nodes that must be solved together.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct EffectGraph<'db> {
-    /// Every function and top-level `let` of the package, in source order,
-    /// then [`Node::Package`].
     nodes: Vec<Node<'db>>,
-    /// Each node in a cycle (a strongly connected component of several
-    /// nodes, or of one that reads itself), to its cycle's head: the index
-    /// in `nodes` of the cycle's first member.
     cycle_of: HashMap<Node<'db>, u32>,
-    /// Each cycle's members in source order, by head.
     cycles: HashMap<u32, Vec<Node<'db>>>,
 }
 
-// SAFETY: as for `Effects`.
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for EffectGraph<'_> {}
 
-/// The cycles of package `root`'s effects system.
-///
-/// The edges come from inference's resolutions: every function a body names
-/// (called, or used as a value) is one the analysis of that body may read,
-/// and `Package.current()` reads [`Node::Package`], which reads every node.
-/// That over-approximates what the analysis reads, so each real cycle lies
-/// within one of these.
-///
-/// Mutually recursive functions used to be left to salsa's fixpoint. A
-/// compiler written in BAML has a cycle of over a hundred functions, inside
-/// which the number of salsa iterations depended on the order salsa entered
-/// it, which follows hash order, and sometimes passed salsa's limit of 200.
-/// [`cycle_analysis`] solves each cycle in a fixed order instead.
 #[salsa::tracked(returns(ref))]
 fn effect_graph<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -644,9 +465,6 @@ fn effect_graph<'db>(
     graph
 }
 
-/// The nodes of `index` that `owner`'s body names: each function of the
-/// package it resolves a call or a value to, and [`Node::Package`] for
-/// `Package.current()`.
 fn named_nodes<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
@@ -688,11 +506,9 @@ fn named_nodes<'db>(
     }
 }
 
-/// Each member's analysis of one cycle of [`effect_graph`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct CycleAnalysis<'db>(HashMap<Node<'db>, Arc<BodyAnalysis<'db>>>);
 
-// SAFETY: as for `Effects`.
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for CycleAnalysis<'_> {}
 
@@ -705,12 +521,6 @@ fn cycle_analysis_cycle_initial(
     CycleAnalysis::default()
 }
 
-/// The cycle of package `root`'s [`effect_graph`] headed by node `head`,
-/// solved by iterating its members in source order, each again whenever
-/// something it read has grown, from nothing up. What a member reads outside
-/// the cycle is final already ([`function_analysis`]). Every part only
-/// grows, over a finite set, so this ends, at the least fixpoint, in a fixed
-/// number of steps.
 #[salsa::tracked(returns(ref), cycle_initial = cycle_analysis_cycle_initial)]
 fn cycle_analysis(
     db: &dyn baml_compiler2_hir::Db,
@@ -723,7 +533,6 @@ fn cycle_analysis(
         .cloned()
         .unwrap_or_default();
     let mut table = Table::new(root, members.clone());
-    // `dependents[j]`: each member whose evaluation read member `j`.
     let mut dependents: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); members.len()];
     let mut queue: VecDeque<usize> = (0..members.len()).collect();
     let mut queued = vec![true; members.len()];
@@ -745,13 +554,10 @@ fn cycle_analysis(
     CycleAnalysis(members.into_iter().zip(table.values).collect())
 }
 
-/// The current value of each member of a cycle while it is solved; every
-/// other node is read through salsa.
 struct Table<'db> {
     root: baml_base::SourceRoot,
     index: HashMap<Node<'db>, usize>,
     values: Vec<Arc<BodyAnalysis<'db>>>,
-    /// The members the evaluation in progress has read.
     reads: RefCell<Vec<usize>>,
 }
 
@@ -769,8 +575,6 @@ impl<'db> Table<'db> {
         }
     }
 
-    /// `node`'s analysis: its current value when it is a member, otherwise
-    /// its final one.
     fn read(&self, db: &'db dyn baml_compiler2_hir::Db, node: Node<'db>) -> &BodyAnalysis<'db> {
         if let Some(&i) = self.index.get(&node) {
             self.reads.borrow_mut().push(i);
@@ -779,7 +583,6 @@ impl<'db> Table<'db> {
         match node {
             Node::Function(function) => function_analysis(db, function),
             Node::Let(binding) => let_analysis(db, binding),
-            // Read through `package`, and by no other node.
             Node::Package => unreachable!("the package node is read through `Table::package`"),
         }
     }
@@ -792,7 +595,6 @@ impl<'db> Table<'db> {
         self.read(db, Node::Function(function))
     }
 
-    /// [`package_effects`] of `root`.
     fn package(
         &self,
         db: &'db dyn baml_compiler2_hir::Db,
@@ -807,7 +609,6 @@ impl<'db> Table<'db> {
         }
     }
 
-    /// `node`'s value given the current values of the rest.
     fn evaluate(&self, db: &'db dyn baml_compiler2_hir::Db, node: Node<'db>) -> BodyAnalysis<'db> {
         match node {
             Node::Function(function) => {
@@ -816,7 +617,6 @@ impl<'db> Table<'db> {
                 }
                 let mut analysis =
                     analyze(db, self, BodyOwnerId::Function(function), Some(function));
-                // A default runs at each call that omits it; counted for every call.
                 let defaults = analyze(
                     db,
                     self,
@@ -846,9 +646,6 @@ impl<'db> Table<'db> {
     }
 }
 
-/// A native function: its tags, a call of each parameter that can hold a
-/// callable it could invoke, a result built from its arguments, and, for a
-/// method, its arguments stored into its receiver.
 fn builtin_analysis<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
@@ -864,17 +661,12 @@ fn builtin_analysis<'db>(
     let lang = baml_compiler2_hir::package::lang_roots(db);
     let params = &crate::lower::function_signature(db, function).params;
     let data = baml_compiler2_hir::item_data::function_data(db, function);
-    // Only a native that can call back into BAML code (`//rust:allow_object_writes` + `//rust:async`)
-    // runs any of it: the callables it is handed, and the interface methods it
-    // declares (`//baml:dispatches`).
     let may_yield = data
         .directives
         .has(baml_compiler2_ast::RustDirective::ObjectWrites)
         && data
             .directives
             .has(baml_compiler2_ast::RustDirective::Async);
-    // Only a method that accesses the heap (`//rust:allow_object_writes` or `//baml:trust_me_bro`)
-    // can store into its receiver.
     let mut_self = data
         .directives
         .has(baml_compiler2_ast::RustDirective::ObjectWrites)
@@ -925,9 +717,6 @@ fn builtin_analysis<'db>(
     analysis
 }
 
-/// The interface methods an operator dispatches to when an operand is not a
-/// primitive (`baml.ops`): `==` through `Equals`, ordering through `Compare`,
-/// arithmetic and bitwise operators through their interfaces.
 fn operator_methods(op: baml_compiler2_ast::BinaryOp) -> &'static [&'static str] {
     use baml_compiler2_ast::BinaryOp as Op;
     match op {
@@ -947,9 +736,6 @@ fn operator_methods(op: baml_compiler2_ast::BinaryOp) -> &'static [&'static str]
     }
 }
 
-/// Whether a native function given a value of type `ty` could run code it
-/// holds: a function type, `reflect.AnyFunction`, or a `reflect.Package`
-/// (whose tests `Package.tests` registers), anywhere in it.
 fn may_call(ty: &baml_type::Ty, lang: baml_base::LangRoots) -> bool {
     baml_type::contains_ty_where(ty, &|ty| match ty {
         baml_type::Ty::Function { .. } => true,
@@ -963,8 +749,6 @@ fn may_call(ty: &baml_type::Ty, lang: baml_base::LangRoots) -> bool {
     })
 }
 
-/// Whether a value of type `ty` can be or hold a callable at any depth: false
-/// only for scalars, enums and literals, and containers of them.
 pub fn may_hold_callable(ty: &baml_type::Ty) -> bool {
     use baml_type::Ty;
     match ty {
@@ -988,15 +772,6 @@ pub fn may_hold_callable(ty: &baml_type::Ty) -> bool {
     }
 }
 
-/// The effects analysis of one body: a separate pass over inference's
-/// results (`infer_body`), walking the body again.
-// ponytail: a second walk per body. A future performance optimization is to
-// fold this into inference's `throws` analysis (the effect channel in
-// `infer.rs`), computing effects in the same pass, as BEP-91 describes
-// ("one more component of the per-body inference result, next to `throws`").
-// Inference would then also record the calls a construct implies (a `for`
-// loop's `iter`/`next`, an operator's method), which `Walker::dispatch`
-// re-derives here.
 fn analyze<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     table: &Table<'db>,
@@ -1035,7 +810,6 @@ fn analyze<'db>(
     let mut analysis = BodyAnalysis::default();
     match &owner_body {
         OwnerBody::ParameterDefaults(defaults) => {
-            // Each default is its own root.
             let names: Vec<Name> = function
                 .map(|f| {
                     crate::lower::function_signature(db, f)
@@ -1089,8 +863,6 @@ fn analyze<'db>(
             }
         }
     }
-    // Every piece of code, as if called: calls and suspensions anywhere,
-    // lambda bodies included.
     let mut dispatch: Vec<(ExprId, Effects<'db>)> = walker
         .scope_of
         .keys()
@@ -1166,8 +938,6 @@ fn param_holes(effects: Effects<'_>) -> HashSet<Name> {
         .collect()
 }
 
-/// Walk only the children evaluated regardless of branch or loop decisions.
-/// Lambda bodies are entered separately when the lambda is actually called.
 fn unconditional_nodes(body: &ExprBody, root: ExprId) -> Vec<BodyNode> {
     use baml_compiler2_ast::BinaryOp;
 
@@ -1250,8 +1020,6 @@ fn unconditional_nodes(body: &ExprBody, root: ExprId) -> Vec<BodyNode> {
     out
 }
 
-/// Explicit control transfers can make the rest of a block conditional.
-/// Conservatively stop at a possible exit, including one nested in a branch.
 fn may_exit_early(
     body: &ExprBody,
     node: BodyNode,
@@ -1295,64 +1063,39 @@ fn may_exit_early(
 
 struct Walker<'a, 'db> {
     db: &'db dyn baml_compiler2_hir::Db,
-    /// Where the analyses of the functions this body calls are read.
     table: &'a Table<'db>,
     body: &'a ExprBody,
     inference: &'a InferenceResult<'db>,
     index: &'db FileSemanticIndex<'db>,
     package: baml_base::SourceRoot,
-    /// The owner's own callable scope: a parameter bound here is a
-    /// [`Hole::Param`].
     owner_scope: FileScopeId,
-    /// Whether the owner is a parameter-defaults arena, whose expressions are
-    /// keyed under `ExprMetadataScope::ParameterDefault` at the owner scope.
     defaults: bool,
     function: Option<FunctionLoc<'db>>,
-    /// The callable scope (the owner's, or a lambda's) of every expression
-    /// and statement, lambda bodies included.
     scope_of: HashMap<ExprId, FileScopeId>,
     stmt_scope: HashMap<StmtId, FileScopeId>,
-    /// Each binding that can hold a callable, to its alias class.
     class_of: HashMap<BindingId, usize>,
-    /// Union-find over alias classes.
     parent: Vec<usize>,
-    /// Each class's value effect, by root.
     bags: RefCell<Vec<Effects<'db>>>,
-    /// What stores into each class change in place, by root; `None` when
-    /// nothing does.
     written: RefCell<Vec<Option<Effects<'db>>>>,
-    /// While `solve` evaluates a flow, the classes it reads, by root.
     class_reads: RefCell<Option<Vec<usize>>>,
-    /// Each call's effects ([`Self::call`]), once `solve` has fixed every
-    /// class's value: `region` and the per-call loop of `analyze` both ask.
     calls: RefCell<Option<HashMap<(ExprId, FileScopeId), Effects<'db>>>>,
-    /// Computing [`BodyAnalysis::called_params`]: a callable handed to code
-    /// the analysis cannot see is not counted as called, and a callee's
-    /// parameters count only when they are in its `called_params`.
     definite: Cell<bool>,
 }
 
-/// Each flow into an alias class, by class.
 type FlowList<'db> = Vec<(usize, FlowAt<'db>)>;
 
-/// Something that flows into an alias class; `write` when it changes the
-/// class's value in place (visible to whoever else holds it).
 enum FlowAt<'db> {
-    /// A value: an initializer, a scrutinee, an assigned value.
     Value {
         expr: ExprId,
         scope: FileScopeId,
         write: bool,
     },
-    /// What the call's callee `func` stores into the argument for `param`.
     CallStore {
         call: ExprId,
         scope: FileScopeId,
         func: FunctionLoc<'db>,
         param: Name,
     },
-    /// Something the analysis cannot see: code of this program it does not
-    /// trace ([`Hole::Indirect`]), or a served package's (`top`, [`Hole::Top`]).
     Untraced { write: bool, top: bool },
 }
 
@@ -1385,8 +1128,6 @@ impl<'db> Walker<'_, 'db> {
         }
     }
 
-    /// Records the scope of every expression and statement under `root`,
-    /// descending into lambda bodies with their own scope.
     fn visit(&mut self, root: ExprId, scope: FileScopeId) {
         for node in self.body.reachable_excluding_lambdas(root) {
             match node {
@@ -1406,11 +1147,8 @@ impl<'db> Walker<'_, 'db> {
         }
     }
 
-    /// The bindings of the body's scopes (the owner's and everything inside
-    /// it), each that can hold a callable given an alias class.
     fn collect_bindings(&mut self) -> HashMap<PatId, Vec<BindingId>> {
         let mut by_pattern: HashMap<PatId, Vec<BindingId>> = HashMap::new();
-        // The owner, then its descendants: a contiguous range in pre-order.
         let owner = self.owner_scope.index() as usize;
         let descendants = self.index.scopes.get(owner).map_or(0..0, |scope| {
             scope.descendants.start.index() as usize..scope.descendants.end.index() as usize
@@ -1473,7 +1211,6 @@ impl<'db> Walker<'_, 'db> {
             .map(|param| param.ty.clone())
     }
 
-    /// The local binding the single-name path `expr` reads, if any.
     fn path_binding(&self, expr: ExprId, scope: FileScopeId) -> Option<BindingId> {
         match self.index.path_resolution(self.key(scope, expr)) {
             Some(PathResolution::Local(binding)) => Some(binding),
@@ -1489,8 +1226,6 @@ impl<'db> Walker<'_, 'db> {
         }
     }
 
-    /// The classes of the locals `expr` reads (outside lambda bodies): the
-    /// values that can end up wherever `expr`'s value goes.
     fn mentions(&self, expr: ExprId, scope: FileScopeId) -> Vec<usize> {
         let mut out = Vec::new();
         let mut seen: HashSet<BodyNode> = HashSet::new();
@@ -1536,11 +1271,6 @@ impl<'db> Walker<'_, 'db> {
                                 children.push(BodyNode::Expr(peeled));
                             }
                             None => {
-                                // Skip bare single-segment local callable references (`f(x)`)
-                                // so calling a callback parameter (e.g. `out.push(f(items[i]))`
-                                // in pure-BAML `Array.map`) does not union the callback binding
-                                // with its return-value container. Walk computed callees
-                                // (`get(xs)()`) and multi-segment field chains (`box.get()`).
                                 if !matches!(
                                     &self.body.exprs[peeled],
                                     Expr::Path(parts) if parts.len() == 1
@@ -1562,7 +1292,6 @@ impl<'db> Walker<'_, 'db> {
         out
     }
 
-    /// The local an assignment target or a mutated value is rooted at.
     fn root_class(&self, expr: ExprId, scope: FileScopeId) -> Option<usize> {
         let mut expr = self.peel(expr);
         loop {
@@ -1582,7 +1311,6 @@ impl<'db> Walker<'_, 'db> {
         }
     }
 
-    /// Builds the alias classes and solves every class's value effect.
     fn solve(&mut self) {
         let by_pattern = self.collect_bindings();
         let mut flows: FlowList<'db> = Vec::new();
@@ -1719,7 +1447,6 @@ impl<'db> Walker<'_, 'db> {
                         );
                     }
                 }
-                // A thrown value can be anything.
                 Expr::Catch { clause, .. } => {
                     let mut patterns = vec![clause.binding];
                     patterns.extend(clause.stack_trace_binding);
@@ -1761,7 +1488,6 @@ impl<'db> Walker<'_, 'db> {
         let classes = self.parent.len();
         *self.bags.borrow_mut() = vec![Effects::default(); classes];
         *self.written.borrow_mut() = vec![None; classes];
-        // The owner's parameters hold whatever their callers pass.
         for (&binding, &class) in &self.class_of {
             if reassigned.contains(&class) {
                 continue;
@@ -1774,7 +1500,6 @@ impl<'db> Walker<'_, 'db> {
                     .holes
                     .insert(Hole::Param(name));
             } else if let BindingKind::Parameter(_) = binding.kind {
-                // A lambda's parameter: whatever its callers pass, untraced.
                 let class = self.find(class);
                 self.bags.borrow_mut()[class].holes.insert(Hole::Indirect);
             }
@@ -1785,9 +1510,6 @@ impl<'db> Walker<'_, 'db> {
             });
             self.calls.borrow_mut().take();
         }
-        // Each flow again whenever a class it read has grown, from every flow
-        // once, in order. Every part only grows, so this ends at the same
-        // least fixpoint as re-running every flow until none changes.
         let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); classes];
         let mut queue: VecDeque<usize> = (0..flows.len()).collect();
         let mut queued = vec![true; flows.len()];
@@ -1823,7 +1545,6 @@ impl<'db> Walker<'_, 'db> {
                     dependents[read].push(index);
                 }
             }
-            // What `written` holds is output only: no flow reads it.
             if write {
                 self.written.borrow_mut()[class]
                     .get_or_insert_with(Effects::default)
@@ -1837,11 +1558,9 @@ impl<'db> Walker<'_, 'db> {
                 }
             }
         }
-        // Every class's value is final: calls can be memoized.
         *self.calls.borrow_mut() = Some(HashMap::new());
     }
 
-    /// The stores a call makes into the values it is handed.
     fn call_flows(
         &self,
         call: ExprId,
@@ -1851,9 +1570,6 @@ impl<'db> Walker<'_, 'db> {
         flows: &mut FlowList<'db>,
         unions: &mut Vec<(usize, usize)>,
     ) {
-        // A lambda called in place: its parameters hold the arguments, so a
-        // call of one inside reaches what the caller passed (and, in the
-        // definite pass, the caller's own parameters).
         if matches!(self.body.exprs[callee], Expr::Lambda(_))
             && let Some(inner) = self.index.lambda_scope(self.key(scope, callee))
         {
@@ -1881,8 +1597,6 @@ impl<'db> Walker<'_, 'db> {
         }
         let resolution = self.inference.callee_resolution(callee);
         let mut handed: Vec<ExprId> = args.iter().map(|arg| arg.expr).collect();
-        // A method is handed its receiver; a function value read from a field
-        // is not handed the object it was read from.
         if matches!(resolution, Some(MemberResolution::Method { .. })) {
             handed.extend(self.receiver_expr(callee));
         }
@@ -1901,9 +1615,6 @@ impl<'db> Walker<'_, 'db> {
                     ..
                 },
             ) => {
-                // A served package may store anything into what it is handed.
-                // TODO(BEP-91): with effects on the wire, what it stores would
-                // be known.
                 let DeclRef::Source(func) = func else {
                     untraced(flows, true);
                     return;
@@ -1924,7 +1635,6 @@ impl<'db> Walker<'_, 'db> {
                     let Some(class) = self.root_class(arg, scope) else {
                         continue;
                     };
-                    // What it stores can alias anything else it was handed.
                     for &other in &handed {
                         for mention in self.mentions(other, scope) {
                             unions.push((class, mention));
@@ -1942,8 +1652,6 @@ impl<'db> Walker<'_, 'db> {
                 }
             }
             Some(MemberResolution::Variant { .. }) => {}
-            // Code this analysis does not see may store anything into what it
-            // is handed.
             _ => untraced(flows, false),
         }
     }
@@ -2180,8 +1888,6 @@ impl<'db> Walker<'_, 'db> {
                 });
             let mut preceding: HashMap<_, Vec<_>> = HashMap::new();
             for expr in statements.chain(*tail_expr) {
-                // A call caught in its own expression does not guard later
-                // statements. Only consider calls that can exit this block.
                 let Expr::Call { callee, .. } = self.body.exprs[expr] else {
                     continue;
                 };
@@ -2217,8 +1923,6 @@ impl<'db> Walker<'_, 'db> {
         out
     }
 
-    /// An immutable let alias keeps the callable's identity. A wrapper can
-    /// invoke that callable while accepting a different argument map itself.
     fn callback_identity(
         &self,
         expr: ExprId,
@@ -2266,8 +1970,6 @@ impl<'db> Walker<'_, 'db> {
             return Some(ReflectiveArguments::Known(args));
         }
         let binding = self.direct_binding(expr, scope)?;
-        // Other uses can mutate or expose the map. Reusing it as the argument
-        // map to call_any is safe because reflection only reads its entries.
         if self.scope_of.iter().any(|(&other, &scope)| {
             other != expr
                 && self.path_binding(other, scope) == Some(binding)
@@ -2301,8 +2003,6 @@ impl<'db> Walker<'_, 'db> {
         })
     }
 
-    /// The expression a call passes for the callee's parameter `name`: its
-    /// argument, or the receiver for a bound `self`.
     fn argument_for(
         &self,
         call: ExprId,
@@ -2330,8 +2030,6 @@ impl<'db> Walker<'_, 'db> {
         })
     }
 
-    /// `effects` at the call `call` of `func`: each parameter variable
-    /// replaced by the value effect of what the call passes for it.
     fn instantiate_at(
         &self,
         effects: &Effects<'db>,
@@ -2364,20 +2062,16 @@ impl<'db> Walker<'_, 'db> {
                 };
                 out.join(&value);
             } else if plan.is_none() {
-                // An ill-formed call: any argument could be it.
                 for arg in args {
                     out.join(&self.value(arg.expr, scope));
                 }
             } else if let Some(default) = self.table.function(self.db, func).defaults.get(name) {
                 out.join(default);
             }
-            // Otherwise an optional parameter left out: `null`.
         }
         out
     }
 
-    /// The effects of running the code under `root`, evaluated in the
-    /// callable scope `scope` (the owner's, or a lambda's).
     fn region(&self, root: ExprId, scope: FileScopeId, out: &mut Effects<'db>) {
         let nodes = if self.definite.get() {
             unconditional_nodes(self.body, root)
@@ -2390,8 +2084,6 @@ impl<'db> Walker<'_, 'db> {
             }
             let BodyNode::Expr(id) = node else { continue };
             match &self.body.exprs[id] {
-                // A spawn starts running at the spawn: its body's effects, and
-                // the suspension of launching it.
                 Expr::Lambda(lambda) if lambda.kind == baml_compiler2_ast::LambdaKind::Spawn => {
                     out.tags = out.tags.with(EffectTag::Suspend);
                     self.lambda(id, scope, out);
@@ -2404,9 +2096,6 @@ impl<'db> Walker<'_, 'db> {
         }
     }
 
-    /// The interface methods `node` calls without a call expression, keyed by
-    /// the expression it is attributed to (a `for` loop's collection): `None`
-    /// when it calls none.
     fn dispatch(&self, node: BodyNode) -> Option<(ExprId, Effects<'db>)> {
         let non_primitive = |expr: &ExprId| {
             self.inference
@@ -2416,8 +2105,6 @@ impl<'db> Walker<'_, 'db> {
         };
         let (at, methods): (ExprId, &[&str]) = match node {
             BodyNode::Stmt(stmt) => match &self.body.stmts[stmt] {
-                // A list or a map iterates through the standard library's own
-                // `Iterable`, which touches nothing.
                 Stmt::For { collection, .. }
                     if !matches!(
                         self.inference.type_of_expr.get(collection),
@@ -2436,8 +2123,6 @@ impl<'db> Walker<'_, 'db> {
                     op: baml_compiler2_ast::UnaryOp::Neg,
                     expr,
                 } if non_primitive(expr) => (id, &["neg"]),
-                // A list is indexed natively; a map hashes and compares its
-                // key, which for a non-primitive key dispatches.
                 Expr::Index { base, .. } | Expr::OptionalIndex { base, .. }
                     if self.has_non_primitive_key(*base) =>
                 {
@@ -2457,8 +2142,6 @@ impl<'db> Walker<'_, 'db> {
         Some((at, effects))
     }
 
-    /// Whether `expr` is a map whose keys can be non-primitive values, which
-    /// hashing and comparing dispatch on.
     fn has_non_primitive_key(&self, expr: ExprId) -> bool {
         matches!(
             self.inference.type_of_expr.get(&expr),
@@ -2466,8 +2149,6 @@ impl<'db> Walker<'_, 'db> {
         )
     }
 
-    /// The effects of running the body of the lambda expression `lambda`,
-    /// written in `scope`.
     fn lambda(&self, lambda: ExprId, scope: FileScopeId, out: &mut Effects<'db>) {
         let Expr::Lambda(def) = &self.body.exprs[lambda] else {
             return;
@@ -2475,7 +2156,6 @@ impl<'db> Walker<'_, 'db> {
         let Some(body) = def.body else { return };
         match self.index.lambda_scope(self.key(scope, lambda)) {
             Some(inner) => self.region(body, inner, out),
-            // No scope to resolve its paths in: every call is untraced.
             None => {
                 out.holes.insert(Hole::Indirect);
             }
@@ -2483,7 +2163,6 @@ impl<'db> Walker<'_, 'db> {
     }
 
     fn call(&self, call: ExprId, scope: FileScopeId, out: &mut Effects<'db>) {
-        // The cache holds the full effects; the definite pass computes its own.
         if self.definite.get() || self.calls.borrow().is_none() {
             self.call_uncached(call, scope, out);
             return;
@@ -2512,7 +2191,6 @@ impl<'db> Walker<'_, 'db> {
             return;
         };
         let callee = self.peel(*callee);
-        // Called in place: the lambda's body runs now.
         if matches!(self.body.exprs[callee], Expr::Lambda(_)) {
             self.lambda(callee, scope, out);
             return;
@@ -2545,9 +2223,6 @@ impl<'db> Walker<'_, 'db> {
                         out.join(&self.instantiate_at(&analysis.effects, call, *func, scope));
                     }
                 }
-                // A served package: its interface carries no effects.
-                // TODO(BEP-91): carry effects in the interface wire format, so
-                // a call into a served package gets its precise effects.
                 DeclRef::External(_) => {
                     out.holes.insert(Hole::Top);
                     self.handed_as_called(callee, args, scope, out);
@@ -2564,12 +2239,9 @@ impl<'db> Walker<'_, 'db> {
                     interface: *interface,
                     method: method.clone(),
                 });
-                // The implementation may call what it is handed; resolving the
-                // hole cannot instantiate it, so the arguments count here.
                 self.handed_as_called(callee, args, scope, out);
             }
             Some(MemberResolution::Variant { .. }) => {}
-            // A field, or no declaration at all: a function value.
             Some(
                 MemberResolution::Field { .. } | MemberResolution::InterfaceVirtualField { .. },
             )
@@ -2577,8 +2249,6 @@ impl<'db> Walker<'_, 'db> {
         }
     }
 
-    /// Every argument and the receiver, as if the callee called them; in the
-    /// definite pass, nothing, since the callee may only store them.
     fn handed_as_called(
         &self,
         callee: ExprId,
@@ -2601,7 +2271,6 @@ impl<'db> Walker<'_, 'db> {
         }
     }
 
-    /// The value effect of a binding.
     fn binding_value(&self, binding: BindingId) -> Effects<'db> {
         match self.class_of.get(&binding) {
             Some(&class) => {
@@ -2615,11 +2284,8 @@ impl<'db> Walker<'_, 'db> {
         }
     }
 
-    /// The value effect of the root of the path `expr`: the value every
-    /// segment after it is a part of.
     fn path_root_value(&self, expr: ExprId, scope: FileScopeId) -> Effects<'db> {
         if self.inference.global_roots.contains_key(&expr) {
-            // A global can be changed from anywhere.
             return Effects::hole(Hole::Indirect);
         }
         match self.path_binding(expr, scope) {
@@ -2628,8 +2294,6 @@ impl<'db> Walker<'_, 'db> {
         }
     }
 
-    /// The value of each `return` (expression or statement) directly in
-    /// `scope`; `None` for a bare `return`.
     fn returns_in(&self, scope: FileScopeId) -> impl Iterator<Item = Option<ExprId>> + '_ {
         let exprs =
             self.scope_of
@@ -2648,8 +2312,6 @@ impl<'db> Walker<'_, 'db> {
         exprs.chain(stmts)
     }
 
-    /// The value effect of `expr`: what calling any callable its value is or
-    /// holds can do.
     fn value(&self, expr: ExprId, scope: FileScopeId) -> Effects<'db> {
         let expr = self.peel(expr);
         if self
@@ -2682,10 +2344,7 @@ impl<'db> Walker<'_, 'db> {
             Expr::Lambda(_) => self.lambda(expr, scope, &mut out),
             Expr::Path(_) => {
                 match self.inference.callee_resolution(expr) {
-                    // A function named as a value: its effects, whoever calls
-                    // it with whatever.
                     Some(MemberResolution::Free { func }) => out.join(&self.function_value(*func)),
-                    // A bound method: the receiver's value is part of it.
                     Some(MemberResolution::Method {
                         callee: MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. },
                         ..
@@ -2801,8 +2460,6 @@ impl<'db> Walker<'_, 'db> {
         out
     }
 
-    /// What a function used as a value can do when called: no call site here
-    /// spells its arguments.
     fn function_value(&self, func: FunctionRef<'db>) -> Effects<'db> {
         match func {
             DeclRef::Source(func) => self
@@ -2811,12 +2468,10 @@ impl<'db> Walker<'_, 'db> {
                 .effects
                 .clone()
                 .without_params(),
-            // A served package: see `call`. TODO(BEP-91): effects on the wire.
             DeclRef::External(_) => Effects::hole(Hole::Top),
         }
     }
 
-    /// The value effect of the result of the call `call`.
     fn call_result(&self, call: ExprId, callee: ExprId, scope: FileScopeId) -> Effects<'db> {
         match self.inference.callee_resolution(callee) {
             Some(
@@ -2851,8 +2506,6 @@ impl<'db> Walker<'_, 'db> {
                         self.instantiate_at(&analysis.returns, call, *func, scope)
                     }
                 }
-                // A served package: see `call`. TODO(BEP-91): effects on the
-                // wire would give its returns too.
                 DeclRef::External(_) => Effects::hole(Hole::Top),
             },
             Some(MemberResolution::Variant { .. }) => Effects::default(),
@@ -3035,13 +2688,9 @@ fn implementation_calls<'db>(
     false
 }
 
-/// What a call hands a callee for one of its callback variables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Callback {
-    /// The argument expression bound to it.
     Arg(ExprId),
-    /// A callable the call site does not spell: a default, or the bound
-    /// receiver itself.
     Untraced,
 }
 
@@ -3053,8 +2702,6 @@ fn bound_receiver(body: &ExprBody, callee: ExprId) -> Option<ExprId> {
     }
 }
 
-/// Resolve the initializer's callback arguments using the call plan. A virtual
-/// call can contribute callbacks when its concrete implementation is known.
 pub fn callback_arguments<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     body: &ExprBody,
@@ -3178,7 +2825,6 @@ pub fn callback_arguments<'db>(
         return args.iter().map(|arg| Callback::Arg(arg.expr)).collect();
     };
     let params = &crate::lower::function_signature(db, func).params;
-    // The plan's indices skip a bound receiver.
     let offset = usize::from(
         receiver == Receiver::Bound
             && crate::callable::callable_takes_self(db, DeclRef::Source(func)),
@@ -3255,8 +2901,6 @@ pub fn callback_arguments<'db>(
         .collect()
 }
 
-/// Types of entries in a statically known map, with initialization order
-/// preserved so a later member takes precedence over a spread.
 fn literal_reflective_arguments(
     body: &ExprBody,
     inference: &InferenceResult<'_>,
@@ -3308,7 +2952,6 @@ fn literal_default_map<'db>(
     literal_reflective_arguments(&defaults.defaults.exprs, inference, expr)
 }
 
-/// Reflective dispatch validates all arguments before invoking its callback.
 fn accepts_reflective_arguments<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     body: &ExprBody,
@@ -3373,7 +3016,6 @@ fn accepts_named_arguments<'a>(
     remaining == 0
 }
 
-/// Mirror the reflective VM boundary's exact int-to-float conversion.
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -3396,9 +3038,6 @@ fn widens_reflective_integer(actual: &baml_type::Ty, expected: &baml_type::Ty) -
     matches!(actual, Ty::Literal(Literal::Int(n), _) if is_float_slot(expected) && (*n as f64) as i128 == i128::from(*n))
 }
 
-/// The value `expr` evaluates to, through parentheses (a block of no
-/// statements) and the tail of any block, whose statements a walk of the
-/// enclosing code already counts.
 pub fn peel(body: &ExprBody, mut expr: ExprId) -> ExprId {
     while let Expr::Block {
         tail_expr: Some(tail),
@@ -3410,10 +3049,6 @@ pub fn peel(body: &ExprBody, mut expr: ExprId) -> ExprId {
     expr
 }
 
-/// The reflection calls that run code compiled at run time, which no
-/// analysis sees: `Package.compile` and its `_finish` step.
-/// `Package._compile` alone only
-/// compiles and reports diagnostics, so it is not one of them.
 pub fn is_runtime_compile(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bool {
     let name = crate::callable::callable_display_name(db, func);
     let lang = baml_compiler2_hir::package::lang_roots(db);
@@ -3423,7 +3058,6 @@ pub fn is_runtime_compile(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>
     })
 }
 
-/// `reflect.Package.current()`: the package lexically enclosing the call.
 pub fn is_current_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bool {
     crate::callable::callable_display_name(db, func).as_str() == "current"
         && crate::callable::callable_owner_type(db, func).is_some_and(|owner| {
@@ -3435,8 +3069,6 @@ pub fn is_current_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>
         })
 }
 
-/// `reflect.Package.root()`: the host's root package, which is not necessarily
-/// the package containing this call.
 fn is_root_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bool {
     crate::callable::callable_display_name(db, func).as_str() == "root"
         && crate::callable::callable_owner_type(db, func).is_some_and(|owner| {
@@ -3563,13 +3195,11 @@ let good_init = user_pure_sync(1)
 "#;
         let (db, stdlib_file, user_file) = setup_db(stdlib_src, user_src);
 
-        // Stdlib `BuiltinKind::Vm` stays `EffectTags::NONE`.
         assert_eq!(
             builtin_effect_tags(&db, find_fn(&db, stdlib_file, "std_sync")),
             Some(EffectTags::NONE),
         );
 
-        // All unannotated non-stdlib `rust function`s conservatively report IO + RustIo.
         let expected_io = Some(EffectTags::IO.with(EffectTag::RustIo));
         assert_eq!(
             builtin_effect_tags(&db, find_fn(&db, user_file, "user_sync")),
@@ -3588,20 +3218,15 @@ let good_init = user_pure_sync(1)
             expected_io,
         );
 
-        // Explicit `//baml:effects none` on a sync user `rust function` opts into pure.
         assert_eq!(
             builtin_effect_tags(&db, find_fn(&db, user_file, "user_pure_sync")),
             Some(EffectTags::NONE),
         );
-        // Async user `rust function` still carries `RustIo` even with `//baml:effects none`
-        // so `$init` cannot suspend on it.
         assert_eq!(
             builtin_effect_tags(&db, find_fn(&db, user_file, "user_pure_gc_async")),
             Some(EffectTags::NONE.with(EffectTag::RustIo)),
         );
 
-        // Verify `init_io` blocks unannotated user sync `rust function` in `$init`
-        // and allows explicitly pure `//baml:effects none` sync `rust function`.
         let lets = baml_compiler2_hir::item_data::file_lets(&db, user_file);
         let bad_let = *lets
             .iter()

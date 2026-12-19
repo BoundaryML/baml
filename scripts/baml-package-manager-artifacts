@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Generate wrapper-only Homebrew and AUR release files."""
 
 from __future__ import annotations
 

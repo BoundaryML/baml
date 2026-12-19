@@ -1,8 +1,3 @@
-//! BEP-042: the collector finalizes the same instances now that it checks a
-//! list of finalizable instances instead of walking every object in
-//! from-space. Each test needs a program of its own (the corpus is one
-//! program); the expected logs are what the full walk produced.
-
 use baml_tests::baml_test;
 use bex_engine::BexExternalValue;
 
@@ -25,8 +20,6 @@ fn strings(output: Result<BexExternalValue, impl std::fmt::Debug>) -> Vec<String
         .collect()
 }
 
-/// The stdlib's `ai.stream.Stream` defines `cleanup`: a stream abandoned
-/// before EOF is finalized, which closes its tracing span.
 #[tokio::test]
 async fn an_abandoned_stdlib_stream_is_finalized() {
     let output = baml_test!(
@@ -104,8 +97,6 @@ function main() -> bool[] {
     assert_eq!(closed, [false, true]);
 }
 
-/// An instance built through reflection (`reflect.Class.instantiate`) of a
-/// class with a `cleanup` method is finalized like one built by a literal.
 #[tokio::test]
 async fn an_instance_built_through_reflection_is_finalized() {
     let output = baml_test!(
@@ -136,10 +127,6 @@ function main() -> string[] {
     assert_eq!(strings(output.result), ["created", "cleaned"]);
 }
 
-/// Building an instance of a class with `cleanup` is an effect: the
-/// collector runs the finalizer when the instance dies. An instance nothing
-/// reads is still built, at every optimization level, whether the literal
-/// is written in place or reached through a call the optimizer inlines.
 #[tokio::test]
 async fn an_instance_nothing_reads_is_still_finalized() {
     use baml_tests::engine::{OptLevel, run_test};

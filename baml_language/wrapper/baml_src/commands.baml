@@ -1,4 +1,3 @@
-// Preflight only validates prerequisites; acquisition belongs to the requested operation.
 interface ManagementCommand {
     function preflight(self, invocation: WrapperInvocation) -> null throws WrapperFailure;
     function execute(self, invocation: WrapperInvocation) -> null throws WrapperFailure;
@@ -9,7 +8,6 @@ class UseCommand {
     global: bool,
 
     implements ManagementCommand {
-        // Selection validates its write destination before acquiring only the requested target.
         function preflight(self, invocation: WrapperInvocation) -> null {
             null
         }
@@ -108,7 +106,6 @@ class UninstallCommand {
     }
 }
 
-// The command a parsed `baml toolchain <name>` asks for.
 function management_command(name: string, matches: root.clap.ArgMatches) -> ManagementCommand {
     match (name) {
         "use" => {

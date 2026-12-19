@@ -1,13 +1,9 @@
-//! Captured-value edge cases on real recordings: omitted arguments, cycles,
-//! missing and corrupt CAS blobs.
 mod support;
 
 use baml_query_btel::Status;
 use serde_json::json;
 use support::*;
 
-/// The blob for a queried CAS ID, through the reader's own layout, so the
-/// path follows the current blob format version.
 fn blob_path(project: &std::path::Path, hex: &str) -> std::path::PathBuf {
     let bytes: Vec<u8> = (0..hex.len())
         .step_by(2)
@@ -17,8 +13,6 @@ fn blob_path(project: &std::path::Path, hex: &str) -> std::path::PathBuf {
         .blob_path(btel_core::cas::CasId::from_bytes(bytes.try_into().unwrap()))
 }
 
-/// Captured inputs and value CAS ids of a function's calls, oldest first.
-/// The public tables expose values, not their storage.
 fn cas_ids(index: &mut baml_query_btel::Index, fqn: &str) -> Vec<(Option<String>, Option<String>)> {
     index.refresh().unwrap();
     index
@@ -111,7 +105,6 @@ async fn structured_comparisons_use_captured_content_across_blobs_and_queries() 
     );
     assert_eq!(independent.rows, vec![vec![json!(3)]]);
     assert_eq!(independent.outcome.status, Status::Complete);
-    // A rendering cut by its limits says so.
     let cut = sql(
         &mut unrendered,
         "SELECT output_value FROM spans WHERE span_name = 'user.Extract'",
@@ -119,9 +112,6 @@ async fn structured_comparisons_use_captured_content_across_blobs_and_queries() 
     assert_eq!(cut.rows[0][0], json!({"$truncated": "render_depth"}));
     assert_eq!(cut.outcome.status, Status::Incomplete);
     assert_eq!(cut.outcome.diagnostics[0].code, "render_limit");
-    // Results are kept for a query under a byte limit too. The newest stays,
-    // so each kind still finds its rendering; the two equal outputs no longer
-    // share one.
     let select = "SELECT output_value FROM spans WHERE span_name = 'user.Extract'";
     let kept = sql(&mut index, select);
     let mut small = baml_query_btel::IndexOptions::default();
@@ -220,23 +210,17 @@ async fn missing_and_corrupt_blobs_are_reported_not_answered() {
         .collect();
     assert_eq!(codes, vec![("cas_id_mismatch", 1), ("cas_missing", 1)]);
 
-    // Filters over unavailable values do not silently drop to "no match":
-    // the outcome says the answer is incomplete.
     let filtered = sql(
         &mut index,
         "SELECT COUNT(*) FROM spans WHERE input_args['customer']['name'] = 'ann' AND span_name = 'user.Extract'",
     );
     assert_eq!(filtered.rows[0][0], json!(0));
     assert_eq!(filtered.outcome.status, Status::Incomplete);
-    // Metadata queries are unaffected and read no blob.
     let metadata = sql(&mut index, "SELECT COUNT(*) FROM spans");
     assert_eq!(metadata.outcome.status, Status::Complete);
     assert_eq!(metadata.outcome.query.values.cas_loads, 0);
 }
 
-/// The size of every blob in the project's CAS, smallest first.
-/// Every CAS blob of the project: its size, and the names of its members
-/// when it is a group of recorded definitions.
 fn blobs(project: &std::path::Path) -> Vec<(u64, Option<Vec<String>>)> {
     let mut blobs = Vec::new();
     let mut pending = vec![btel_core::reader::layout::SourceLayout::for_project(project).cas];
@@ -267,7 +251,6 @@ fn blobs(project: &std::path::Path) -> Vec<(u64, Option<Vec<String>>)> {
     blobs
 }
 
-/// The sizes of the blobs that hold captured values, not definitions.
 fn blob_sizes(project: &std::path::Path) -> Vec<u64> {
     let mut sizes: Vec<_> = blobs(project)
         .into_iter()
@@ -308,9 +291,6 @@ async fn large_strings_are_stored_once_and_queries_read_through_them() {
             Ok(bex_engine::BexExternalValue::Int(1)),
         ]
     );
-    // Four distinct 32 KiB strings, each stored once, and per call a small
-    // inputs root and a small output root that name them, plus launch context
-    // and the shutdown collection's GC statistics.
     let sizes = blob_sizes(project.path());
     let (small, large): (Vec<u64>, Vec<u64>) = sizes.iter().partition(|size| **size < 1024);
     assert_eq!(small.len(), 6, "{sizes:?}");
@@ -374,15 +354,10 @@ async fn captured_images_store_each_content_once_and_render_as_descriptors() {
             Ok(bex_engine::BexExternalValue::Int(1)),
         ]
     );
-    // Four distinct images, each stored once; per call a small inputs root
-    // that names them, one output both calls share, launch context, and the
-    // shutdown collection's GC statistics.
     let sizes = blob_sizes(project.path());
     let (small, large): (Vec<u64>, Vec<u64>) = sizes.iter().partition(|size| **size < 1024);
     assert_eq!(large.len(), 4, "{sizes:?}");
     assert_eq!(small.len(), 5, "{sizes:?}");
-    // An image is a value of its own type, which names no declaration: no
-    // definition is stored.
     let definitions: Vec<_> = blobs(project.path())
         .into_iter()
         .filter_map(|(_, members)| members)
@@ -463,9 +438,6 @@ async fn dotted_and_bracketed_tuple_slots_read_the_same() {
     assert_eq!(filtered.rows, vec![vec![json!(1)]]);
 }
 
-/// A media value renders as a descriptor without its content; a path that
-/// ends in `base64` on it reads the content, from the value's own blob or
-/// from the child blob a large content lives in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn base64_on_a_media_value_reads_its_content() {
     let project = tempfile::tempdir().unwrap();
@@ -488,7 +460,6 @@ async fn base64_on_a_media_value_reads_its_content() {
     "#;
     let results = record_program(project.path(), source, &["Show"], &[("main", 0)]).await;
     assert_eq!(results, vec![Ok(bex_engine::BexExternalValue::Int(0))]);
-    // The large content is past the leaf size: it is a blob of its own.
     let sizes = blob_sizes(project.path());
     assert_eq!(
         sizes.iter().filter(|size| **size >= 32 << 10).count(),
@@ -518,12 +489,10 @@ async fn base64_on_a_media_value_reads_its_content() {
     let row = &result.rows[0];
     assert_eq!(row[0], json!("iVBORw0KGgo="));
     assert_eq!(row[1], json!("iVBORw0K".repeat(1 << 12) + "a"));
-    // Media that names a URL holds no content, and no other key reads media.
     assert_eq!(
         row[2..5],
         [serde_json::Value::Null, json!("missing"), json!("missing")]
     );
-    // The value itself is still described without its content.
     assert_eq!(
         row[5],
         json!({"$media": "image", "mime": "image/png", "base64_len": 12})
@@ -531,7 +500,6 @@ async fn base64_on_a_media_value_reads_its_content() {
     assert_eq!(row[6]["url"], json!("https://example.com/cat.png"));
     assert_eq!(row[6].get("base64_len"), None);
 
-    // The content is a value like any other text: a predicate reads it.
     let found = sql(
         &mut index,
         "SELECT COUNT(*) FROM spans

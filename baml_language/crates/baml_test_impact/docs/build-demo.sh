@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Install the CLI version that matches the workspace's wasm-bindgen dependency.
-# cargo install --locked wasm-bindgen-cli --version 0.2.122
 docs_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$docs_dir/../../.."
 target_dir="${CARGO_TARGET_DIR:-target}"

@@ -1,10 +1,3 @@
-"""Roundtrip coverage for `baml_sdk.primitives` (35-series goal).
-
-Calls each emitted BAML function for the primitive Ty variants from
-Python and asserts the value survives the encode → FFI → decode round
-trip. `return_*` functions exercise decode-only; `round_trip_*` exercise
-the full encode/decode pair.
-"""
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
 from baml_sdk.primitives import (
@@ -43,8 +36,6 @@ def test_primitives_return_bool():
 
 
 def test_primitives_return_bigint():
-    # 12345678901234567890 > i64 max (9223372036854775807), so it decodes
-    # through the hex bigint wire channel rather than int_value.
     assert return_bigint_sync() == 12345678901234567890
 
 
@@ -61,10 +52,6 @@ def test_primitives_round_trip_float():
 
 
 def test_primitives_round_trip_float_accepts_int():
-    # A Python int into a float param widens at the FFI boundary (the wire
-    # encoder is value-shaped, so `7` arrives Rust-side as an int). The
-    # declared `-> float` must hand back a genuine float, not the int riding
-    # through unconverted.
     result = round_trip_float_sync(x=7)
     assert isinstance(result, float)
     assert result == 7.0
@@ -79,10 +66,6 @@ def test_primitives_round_trip_bool():
 
 
 def test_primitives_round_trip_bigint():
-    # Encode uses the hex bigint channel only for values outside i64 range (an
-    # in-range int rides int_value), so every case here is beyond i64: a large
-    # positive, its negation, and a power-of-two hex boundary (2**64 — the
-    # first magnitude needing a 17th hex digit).
     big = 2**80
     assert round_trip_bigint_sync(x=big) == big
     assert round_trip_bigint_sync(x=-big) == -big
@@ -111,9 +94,6 @@ def test_primitives_round_trip_primitives():
 
 
 def test_primitives_round_trip_primitives_float_field_accepts_int():
-    # An int into a float *field* is coerced by pydantic at construction, so
-    # it reaches the wire as a float already — pin that contract alongside the
-    # param-level widening above.
     p = Primitives(
         int_field=1,
         float_field=2,

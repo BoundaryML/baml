@@ -76,7 +76,6 @@ internal static class MediaProtocol
                 BamlValueMedia.ValueOneofCase.Base64 => MediaPayload.FromBytes(
                     DecodeBase64(wire.Base64, path),
                     RequireMimeType(mimeType, path)),
-                // Content read from a file keeps the file's name.
                 BamlValueMedia.ValueOneofCase.FileContent => MediaPayload.FromBytes(
                     DecodeBase64(wire.FileContent.Base64, path),
                     RequireMimeType(mimeType, path),
@@ -115,12 +114,6 @@ internal static class MediaProtocol
         return BamlGeneratedValue.CreateMedia(CreateManaged(contract, payload), path);
     }
 
-    /// <summary>
-    /// Encode a media value as the portable <c>BamlValueMedia</c> the engine
-    /// reads for every host: its kind, its MIME type and the one source it has
-    /// (a URL, bytes, or bytes with the name of the file they came from). The
-    /// kind implies the type, so the node states none.
-    /// </summary>
     internal static InboundValue Encode(object media)
     {
         if (!TryContract(media, out MediaContract contract, out MediaPayload payload))

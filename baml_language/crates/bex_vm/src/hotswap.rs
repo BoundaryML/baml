@@ -1,13 +1,3 @@
-//! Function hot swapping (BEP-087, stage 1): what a host calls to install a new
-//! version of a running package (`BexEngine::hotswap_patch`), and the checks a
-//! replacement must pass.
-//!
-//! A redirect lives on the target [`Function`]; every call path selects it once
-//! at entry (see `BexVm::hotswap_entry`). This module decides what to redirect:
-//! it compares the new source with the program as built, links it against the
-//! live package, so unchanged declarations keep their identity, and rejects
-//! any edit to the public interface.
-
 use std::{
     collections::BTreeSet,
     sync::atomic::{AtomicBool, Ordering},
@@ -32,9 +22,6 @@ use crate::{
     },
 };
 
-/// The function behind a package cell's value: a named function is a
-/// `GenericFunction` wrapper over it, and an interface implementation a
-/// capture-less closure over its body.
 fn function_behind(vm: &BexVm, ptr: HeapPtr) -> Option<(HeapPtr, &Function)> {
     let ptr = match vm.get_object(ptr) {
         Object::GenericFunction(generic) => vm.generic_function_authored_ptr(generic).ok()?,
@@ -47,15 +34,10 @@ fn function_behind(vm: &BexVm, ptr: HeapPtr) -> Option<(HeapPtr, &Function)> {
     }
 }
 
-/// Whether the source declares type parameters. Unnamed slots are inferred
-/// effects (a callback parameter with no stated `throws`, or an LLM function's
-/// injected `on_event`), which are not generics the source wrote.
 fn is_generic(function: &Function) -> bool {
     !function.type_param_names.is_empty() || !function.display_type_params.is_empty()
 }
 
-/// The function behind the live cell value `target`, or why it cannot be
-/// swapped.
 fn swappable_target(vm: &BexVm, target: HeapPtr) -> Result<HeapPtr, String> {
     let (ptr, function) = function_behind(vm, target).expect("a function cell holds a function");
     let name = function.name();
@@ -75,9 +57,6 @@ fn swappable_target(vm: &BexVm, target: HeapPtr) -> Result<HeapPtr, String> {
     Ok(ptr)
 }
 
-/// Why generic `function` does not declare what generic `target` declares: the
-/// same type parameters and bounds, and the same signature over them. The
-/// comparison is structural, since neither signature is realized here.
 fn generic_signature_problem(target: &Function, function: &Function) -> Option<String> {
     let name = target.name();
     if function.type_param_names != target.type_param_names {
@@ -105,9 +84,6 @@ fn generic_signature_problem(target: &Function, function: &Function) -> Option<S
     None
 }
 
-/// What a call of the target should enter, or why `replacement` cannot stand
-/// in for it. The replacement must declare exactly the signature of the
-/// function as built: a narrower one would still change the public interface.
 fn checked_replacement(
     vm: &BexVm,
     target: HeapPtr,
@@ -118,7 +94,6 @@ fn checked_replacement(
     };
     let (authored, function) =
         function_behind(vm, replacement).expect("a function cell holds a function");
-    // A call enters an implementation's closure, and a named function itself.
     let entered = match vm.get_object(replacement) {
         Object::Closure(_) => replacement,
         _ => authored,
@@ -147,7 +122,6 @@ fn checked_replacement(
             "the replacement's optional parameters differ from those of `{name}`"
         ));
     }
-    // `self` included: an instance method cannot become a static one.
     if function.param_names != target_fn.param_names {
         return Err(format!(
             "the replacement's parameters ({}) are not named like those of `{name}` ({})",
@@ -166,11 +140,8 @@ fn checked_replacement(
     }
 }
 
-/// The companion suffixes an LLM function can carry (`baml_compiler2_ast`'s
-/// `companions.rs`). A function and its companions swap as one unit.
 const COMPANIONS: [&str; 5] = ["spec", "render_prompt", "build_request", "parse", "stream"];
 
-/// `function`'s companion `suffix`, found by name in the package that owns it.
 fn companion_of(vm: &BexVm, function: &Function, suffix: &str) -> Option<HeapPtr> {
     let FunctionIdentity::Declared(FnPath::Free(path)) = &function.identity else {
         return None;
@@ -189,8 +160,6 @@ fn companion_of(vm: &BexVm, function: &Function, suffix: &str) -> Option<HeapPtr
     function_behind(vm, value.as_object_ptr()?).map(|(ptr, _)| ptr)
 }
 
-/// Every (companion, replacement companion) pair the swap must also install,
-/// or why it cannot: the replacement must have each companion the target has.
 fn companion_swaps(
     vm: &BexVm,
     target: HeapPtr,
@@ -224,8 +193,6 @@ fn namespace_prefix(name: &LocalName) -> String {
     prefix
 }
 
-/// The fingerprint key of an implementation's body: the interface, the target
-/// type and the method, each by its last name, as source spells them.
 fn impl_body_key(body: &ImplBodyKey) -> String {
     struct LastName;
     impl baml_type::TyRenderStrategy<baml_type::PathName> for LastName {
@@ -248,8 +215,6 @@ fn impl_body_key(body: &ImplBodyKey) -> String {
     )
 }
 
-/// The fingerprint keys a declaration could sit under, if it has source of its
-/// own. A companion answers for the LLM function it derives from.
 fn decl_keys(path: &DeclPath) -> Vec<String> {
     match path {
         DeclPath::Function(FnPath::Free(name)) => {
@@ -279,14 +244,10 @@ fn decl_keys(path: &DeclPath) -> Vec<String> {
     }
 }
 
-/// What a new version of a package changes.
 #[derive(Default)]
 struct PatchClassification {
-    /// Declarations that get a new body.
     changed: BTreeSet<String>,
-    /// Changed clients, which are built anew, once.
     fresh: BTreeSet<String>,
-    /// Edits that need a restart.
     rejected: Vec<String>,
 }
 
@@ -298,7 +259,6 @@ fn is_function_key(key: &str) -> bool {
     key.starts_with("fn ") || key.starts_with("method ") || key.starts_with("implmethod ")
 }
 
-/// What `new` changes relative to `build`, the program as built.
 fn classify(build: &DeclFingerprints, new: &DeclFingerprints) -> PatchClassification {
     let mut result = PatchClassification::default();
     let mut rejected = Vec::new();
@@ -341,7 +301,6 @@ fn classify(build: &DeclFingerprints, new: &DeclFingerprints) -> PatchClassifica
             }
             continue;
         }
-        // Every declaration is public until private ones exist (BEP-082).
         reject(format!(
             "`{}` is new, and a swap cannot add declarations",
             label(key)
@@ -352,12 +311,6 @@ fn classify(build: &DeclFingerprints, new: &DeclFingerprints) -> PatchClassifica
     result
 }
 
-/// Follow a client change to everything built from or using the client.
-///
-/// A client is a value: a function that names it reaches the new one only
-/// through a new body, and a client or constant built from it, directly or
-/// through a function that returns it, holds the old one until it is built
-/// again. Code that cannot be swapped and names it keeps the old one.
 fn propagate_clients(
     build: &DeclFingerprints,
     new: &DeclFingerprints,
@@ -378,7 +331,6 @@ fn propagate_clients(
             .and_then(|refs| refs.iter().find(|name| names.contains(*name)))
             .cloned()
     };
-    // Clients with a new value, and functions whose result may hold one.
     let mut values: BTreeSet<String> = changed_clients.iter().map(|key| simple(key)).collect();
     let mut reach = BTreeSet::new();
     loop {
@@ -419,7 +371,6 @@ fn propagate_clients(
         } else if !key.starts_with("client ")
             && let Some(name) = refers(key, &values)
         {
-            // Code that cannot be swapped, such as an interface's default body.
             reject(format!(
                 "client `{name}` changed, and `{}`, which cannot be swapped, uses it",
                 label(key)
@@ -428,10 +379,6 @@ fn propagate_clients(
     }
 }
 
-/// The swaps a source change from `before` to `after` causes, named as
-/// `hotswap_prepare_patch` names them: functions whose body changed, or that
-/// use a client that did. A host reports a save with this, since every patch
-/// lists all it swaps relative to the build.
 pub fn hotswap_changes(before: &DeclFingerprints, after: &DeclFingerprints) -> BTreeSet<String> {
     classify(before, after)
         .changed
@@ -448,7 +395,6 @@ impl PatchClassification {
     }
 }
 
-/// `$init` helpers of the clients a patch must initialize, in `$init`'s order.
 fn fresh_commits<'a>(
     emitted: &'a EmittedPackage,
     builds: &dyn Fn(&DeclPath) -> bool,
@@ -474,8 +420,6 @@ fn fresh_commits<'a>(
     commits
 }
 
-/// The live function and the new one, for every declaration a patch replaces.
-/// Companions follow their function, so they are not listed.
 fn patch_swaps(
     vm: &BexVm,
     live: HeapPtr,
@@ -514,9 +458,6 @@ fn patch_swaps(
         };
         swaps.push((name, target, replacement));
     }
-    // Source names a declaration the way it was written, and the program the
-    // way it resolved, such as an implementation for a type alias. An edit
-    // neither can place would otherwise be lost without a word.
     for key in classification.changed.difference(&found) {
         problems.push(format!(
             "`{}` changed, but no running function could be matched to it, which needs a restart",
@@ -530,8 +471,6 @@ fn patch_swaps(
     }
 }
 
-/// Copy the value of each client `reuses` names from `previous`, the patch
-/// holding the current clients, into `patched`.
 fn reuse_clients(
     vm: &BexVm,
     previous: HeapPtr,
@@ -558,9 +497,6 @@ fn reuse_clients(
     }
 }
 
-/// Point the new package's function cells at each function's original identity,
-/// so a call through one still selects whatever is installed and `f == g`
-/// holds across a swap; a replacement has no redirect of its own.
 fn restore_identities(vm: &BexVm, live: HeapPtr, patched: HeapPtr) {
     let (Object::Package(live), Object::Package(patched)) =
         (vm.get_object(live), vm.get_object(patched))
@@ -584,25 +520,15 @@ fn restore_identities(vm: &BexVm, live: HeapPtr, patched: HeapPtr) {
     }
 }
 
-/// A patch linked against the live package and checked: what is left is to run
-/// its new initializers and install it. It lives on the VM that prepared it,
-/// whose roots keep it current across a collection.
 pub(crate) struct PreparedPatch {
     patched: HeapPtr,
-    /// `$init` helpers for changed clients, in `$init`'s order, each with the
-    /// cell it fills. They run before the swaps install, under a preview of
-    /// them, so an initializer sees the patched code it was written against.
     initializers: Vec<(HeapPtr, usize)>,
     swaps: Vec<(HeapPtr, Option<HeapPtr>)>,
-    /// What the patch swaps, as source names them.
     names: Vec<String>,
-    /// Whether the patch holds changed clients, built or reused.
     has_clients: bool,
 }
 
 impl PreparedPatch {
-    /// The replacement a call of `function` enters under this patch, given
-    /// the one `installed` now: the patch's own when it swaps the function.
     pub(crate) fn preview(&self, function: HeapPtr, installed: Option<HeapPtr>) -> Option<HeapPtr> {
         self.swaps
             .iter()
@@ -624,8 +550,6 @@ impl PreparedPatch {
     }
 }
 
-/// Set once any swap is queued in this process. Telemetry call paths then
-/// hold functions weakly, so a replaced implementation can be collected.
 static ANY_QUEUED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn any_queued() -> bool {
@@ -633,12 +557,10 @@ pub(crate) fn any_queued() -> bool {
 }
 
 impl BexVm {
-    /// The package the program was compiled for.
     pub fn hotswap_root(&self) -> HeapPtr {
         self.packages.root()
     }
 
-    /// The name of the package the program was compiled for.
     pub fn hotswap_package_name(&self) -> String {
         let Object::Package(package) = self.get_object(self.hotswap_root()) else {
             unreachable!("the root is a package")
@@ -646,8 +568,6 @@ impl BexVm {
         package.name.to_string()
     }
 
-    /// `package`'s own dependencies by the names it reaches them under; the
-    /// language packages are left out, since every compile reaches them.
     pub fn hotswap_dependencies(&self, package: HeapPtr) -> IndexMap<String, HeapPtr> {
         let Object::Package(package) = self.get_object(package) else {
             unreachable!("the root is a package")
@@ -665,12 +585,6 @@ impl BexVm {
             .collect()
     }
 
-    /// Link `artifact`, the complete new source of `live` whose declarations
-    /// are `fingerprints`, against the running package and check every swap
-    /// it implies relative to `baseline`, the source as built. A function the new source leaves as built goes back to its
-    /// own body. Installs nothing: the patch waits on this VM, previewed, for
-    /// its initializers and [`Self::hotswap_queue`]. Returns how many
-    /// initializers it has.
     #[allow(clippy::too_many_arguments)]
     pub fn hotswap_prepare_patch(
         &mut self,
@@ -711,8 +625,6 @@ impl BexVm {
             build_id: None,
         };
         let patched = vm.alloc(Object::Package(Box::new(patched)));
-        // A client that differs from the build is built only when it changed
-        // since the last patch; otherwise that patch's value is reused.
         let previous = vm.heap.hotswap_clients();
         let changed_since = classify(applied, fingerprints).fresh;
         let builds = |path: &DeclPath| {
@@ -774,14 +686,11 @@ impl BexVm {
         if !problems.is_empty() {
             return Err(problems);
         }
-        // Every swap compares with the build, so a function swapped earlier
-        // that this source leaves as built returns to its own body.
         for target in vm.heap.hotswap_swapped() {
             if swaps.iter().any(|(swapped, _)| *swapped == target) {
                 continue;
             }
             swaps.push((target, None));
-            // Named as source names it; a companion follows its function.
             let path = match vm.get_object(target) {
                 Object::Function(function) => match &function.identity {
                     FunctionIdentity::Declared(FnPath::Free(name))
@@ -802,9 +711,6 @@ impl BexVm {
             }
         }
         names.dedup();
-        // Before any initializer runs: a value it builds from a function, such
-        // as a bound method, must hold the function's original identity, or a
-        // later swap could never reach it. The preview routes its calls.
         restore_identities(vm, live, patched);
         let initializers = loaded.commits.len();
         vm.hotswap_prepared = Some(PreparedPatch {
@@ -817,8 +723,6 @@ impl BexVm {
         Ok(initializers)
     }
 
-    /// The `$init` helper of the prepared patch's initializer `index`, which
-    /// builds a changed client.
     pub fn hotswap_initializer(&self, index: usize) -> HeapPtr {
         self.hotswap_prepared
             .as_ref()
@@ -827,7 +731,6 @@ impl BexVm {
             .0
     }
 
-    /// Store what the prepared patch's initializer `index` returned.
     pub fn hotswap_store_initialized(&self, index: usize, value: Value) {
         let prepared = self.hotswap_prepared.as_ref().expect("a prepared patch");
         let cell = prepared.initializers[index].1;
@@ -840,9 +743,6 @@ impl BexVm {
         cells[cell].store(value);
     }
 
-    /// Queue every swap of the prepared patch on the heap, where the queue
-    /// roots it, for the engine to install under a park. Returns the swapped
-    /// names.
     pub fn hotswap_queue(&mut self) -> Vec<String> {
         let prepared = self.hotswap_prepared.take().expect("a prepared patch");
         for (target, replacement) in &prepared.swaps {
@@ -864,7 +764,6 @@ mod tests {
     use super::classify;
 
     fn fingerprints(decls: &[(&str, &str)]) -> DeclFingerprints {
-        // Every word of a test fingerprint stands for a reference.
         DeclFingerprints {
             decls: decls
                 .iter()
@@ -880,8 +779,6 @@ mod tests {
         }
     }
 
-    /// Code that cannot be swapped and uses a changed client would keep the
-    /// old one, so the change needs a restart.
     #[test]
     fn a_client_used_by_code_that_cannot_swap_is_rejected() {
         let client = ("client Base", "client Base = make ( 1 )");
@@ -892,7 +789,6 @@ mod tests {
             "interface Describe { function d ( ) { Base } }",
         );
 
-        // Only functions use it, so the change swaps them.
         let result = classify(
             &fingerprints(&[client, ask]),
             &fingerprints(&[changed, ask]),

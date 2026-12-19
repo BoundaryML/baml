@@ -1,5 +1,3 @@
-//! Live `FunctionSpec` / typed stream capabilities and portable prompts.
-
 use std::{convert::Infallible, marker::PhantomData, sync::Arc};
 
 use crate::{
@@ -39,8 +37,6 @@ impl CapabilityHandle {
         Self::live_handle(value, expected, expected_name).map(|handle| Self::own(&handle, expected))
     }
 
-    /// The live handle of kind `expected` that `value` carries, not yet
-    /// owned: a caller checks what else it needs before taking ownership.
     fn live_handle(
         value: wire::BamlOutboundValue,
         expected: wire::BamlHandleType,
@@ -63,7 +59,6 @@ impl CapabilityHandle {
         Ok(handle)
     }
 
-    /// Take ownership of a handle [`Self::live_handle`] accepted as `kind`.
     fn own(handle: &wire::BamlOutboundHandle, kind: wire::BamlHandleType) -> Arc<Self> {
         debug_assert_eq!(handle.handle_type, kind as i32);
         Arc::new(Self {
@@ -85,15 +80,6 @@ impl CapabilityHandle {
     }
 }
 
-/// The engine's own instance of a class that crosses by reference
-/// (`reflect.Package`, `regex.Regex`, `sap._ParseCache<T>`, ...): the private
-/// state of the generated wrapper for such a class. It arrives as an
-/// `ADT_RUNTIME_VALUE` handle whose type names the class at its type
-/// arguments, goes back as that handle, and is owned once and shared by
-/// clones. The type arguments are not checked: the engine judges the live
-/// object against its slot whenever the handle comes back. The engine keys
-/// one instance by one handle while any reference to it is held, so two
-/// instances are equal when they hold the same key.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct RuntimeInstance(Arc<CapabilityHandle>);
@@ -101,16 +87,12 @@ pub struct RuntimeInstance(Arc<CapabilityHandle>);
 impl RuntimeInstance {
     const KIND: wire::BamlHandleType = wire::BamlHandleType::AdtRuntimeValue;
 
-    /// Decode the instance of `class` (its FQN) that `value` carries.
     pub fn decode(
         value: wire::BamlOutboundValue,
         class: &'static str,
     ) -> Result<Self, DecodeError> {
         use wire::{baml_ty::Ty, baml_ty_class::Head};
         let handle = CapabilityHandle::live_handle(value, Self::KIND, class)?;
-        // `ADT_RUNTIME_VALUE` also carries run-time-declared class and enum
-        // instances; only the type beside the handle says which class this
-        // one is.
         match handle.ty.as_ref().and_then(|ty| ty.ty.as_ref()) {
             Some(Ty::ClassTy(wire::BamlTyClass {
                 head: Some(Head::Name(name)),
@@ -133,13 +115,10 @@ impl RuntimeInstance {
         Ok(Self(CapabilityHandle::own(&handle, Self::KIND)))
     }
 
-    /// The instance as an inbound value: a fresh clone of its handle.
     pub fn to_baml(&self, encoder: &mut Encoder) -> Result<wire::InboundValue, EncodeError> {
         self.0.to_baml(encoder)
     }
 
-    /// The key of the handle it owns, for a control the runtime reads the
-    /// instance through while the instance is held.
     pub(crate) fn key(&self) -> u64 {
         self.0.key
     }
@@ -168,19 +147,9 @@ impl std::fmt::Debug for RuntimeInstance {
     }
 }
 
-/// Optional controls for a bound spec call or generated flat stream shortcut.
-///
-/// Callers that hold a host-representable client value can override the
-/// function's default without spelling the compiler-private `Fn@stream`
-/// projection:
-///
-/// ```ignore
-/// Fn_stream_with(args, CallOptions::new().client(client))?;
-/// ```
 #[derive(Default)]
 #[must_use]
 pub struct CallOptions {
-    /// What encoding the arguments created, owned until the call is sent.
     encoder: Encoder,
     entries: Vec<(String, Result<wire::InboundValue, EncodeError>)>,
 }
@@ -190,16 +159,10 @@ impl CallOptions {
         Self::default()
     }
 
-    /// Set the selected LLM client for `FunctionSpec.call`,
-    /// `FunctionSpec.build_request`, or a generated flat stream shortcut.
     pub fn client<T: BamlValue>(self, value: T) -> Self {
         self.argument("client", value)
     }
 
-    /// Add a named control understood by the canonical `FunctionSpec` method.
-    /// This is primarily an extension seam for generated controls whose host
-    /// type is representable by the Rust SDK. The value is encoded now; a
-    /// value the bridge cannot send fails the call it is passed to.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "the control is taken like any argument"
@@ -210,7 +173,6 @@ impl CallOptions {
         self
     }
 
-    /// Add the controls to a call's arguments.
     #[doc(hidden)]
     pub fn append_to(self, arguments: &mut crate::encode::Arguments) -> Result<(), ArgumentError> {
         let Self { encoder, entries } = self;
@@ -222,7 +184,6 @@ impl CallOptions {
     }
 }
 
-/// An opaque, bound `ai.FunctionSpec<Output>` recipe.
 pub struct FunctionSpec<Output> {
     handle: Arc<CapabilityHandle>,
     marker: PhantomData<fn() -> Output>,
@@ -237,8 +198,6 @@ impl<Output> Clone for FunctionSpec<Output> {
     }
 }
 
-/// Two specs are equal when they hold the same engine reference: the engine
-/// hands this process one key per engine object it holds.
 impl<Output> PartialEq for FunctionSpec<Output> {
     fn eq(&self, other: &Self) -> bool {
         self.handle.key == other.handle.key
@@ -260,7 +219,6 @@ impl<Output> std::fmt::Debug for FunctionSpec<Output> {
 }
 
 impl<Output: BamlValue> FunctionSpec<Output> {
-    /// Execute the bound recipe using its default client.
     pub fn call_sync(&self) -> Result<Output, Error<Infallible>> {
         self.call_sync_with(CallOptions::new())
     }
@@ -286,7 +244,6 @@ impl<Output: BamlValue> FunctionSpec<Output> {
         .await
     }
 
-    /// Parse an existing model response using this spec's realized output.
     pub fn parse_sync(&self, json: impl Into<String>) -> Result<Output, Error<Infallible>> {
         let json = json.into();
         crate::runtime::invoke_sync("ai.FunctionSpec.parse", |args| {
@@ -306,7 +263,6 @@ impl<Output: BamlValue> FunctionSpec<Output> {
         .await
     }
 
-    /// Render the provider-neutral, portable prompt.
     pub fn prompt_sync(&self) -> Result<Prompt, Error<Infallible>> {
         crate::runtime::invoke_sync("ai.FunctionSpec.prompt", |args| {
             args.receiver(self)?;
@@ -322,8 +278,6 @@ impl<Output: BamlValue> FunctionSpec<Output> {
         .await
     }
 
-    /// Build the provider request without invoking the model. The expected
-    /// request type is inferred from assignment/return context.
     pub fn build_request_sync<Request: BamlValue>(&self) -> Result<Request, Error<Infallible>> {
         self.build_request_sync_with(CallOptions::new())
     }
@@ -392,8 +346,6 @@ impl<Output: BamlValue> __BamlValuePrivate for FunctionSpec<Output> {
     }
 }
 
-/// A live `ai.stream.Stream<T>` capability. A partial and the settled value
-/// share the one type: a partial is `T` parsed from the text received so far.
 pub struct Stream<T> {
     handle: Arc<CapabilityHandle>,
     marker: PhantomData<fn() -> T>,
@@ -408,8 +360,6 @@ impl<T> Clone for Stream<T> {
     }
 }
 
-/// Two streams are equal when they hold the same engine reference: the
-/// engine hands this process one key per engine object it holds.
 impl<T> PartialEq for Stream<T> {
     fn eq(&self, other: &Self) -> bool {
         self.handle.key == other.handle.key
@@ -431,8 +381,6 @@ impl<T> std::fmt::Debug for Stream<T> {
 }
 
 impl<T: BamlValue> Stream<T> {
-    /// Yield one partial, or `None` for the distinct `ai.stream.Done`
-    /// sentinel. A nullable partial is therefore `Some(None)`, not done.
     pub fn next_sync(&self) -> Result<Option<T>, Error<Infallible>> {
         crate::runtime::invoke_sync("ai.stream.Stream.next", |args| {
             args.receiver(self)?;
@@ -450,7 +398,6 @@ impl<T: BamlValue> Stream<T> {
         .map(StreamItem::into_partial)
     }
 
-    /// Drain the stream and return its settled output.
     pub fn final_sync(&self) -> Result<T, Error<Infallible>> {
         crate::runtime::invoke_sync("ai.stream.Stream.final", |args| {
             args.receiver(self)?;
@@ -467,8 +414,6 @@ impl<T: BamlValue> Stream<T> {
     }
 }
 
-/// What `ai.stream.Stream.next` yields: a partial, or `None` for the
-/// distinct `ai.stream.Done` sentinel.
 struct StreamItem<T>(Option<T>);
 
 impl<T> StreamItem<T> {
@@ -520,9 +465,6 @@ impl<T: BamlValue> __BamlValuePrivate for Stream<T> {
     }
 }
 
-/// Owned provider-neutral prompt data. Unlike a spec or stream, this value is
-/// portable and may be cloned, persisted by a protobuf-aware host, and passed
-/// back into any compatible runtime.
 #[derive(Clone, PartialEq)]
 pub struct Prompt {
     value: wire::BamlValuePromptAst,
@@ -550,8 +492,6 @@ impl Prompt {
         .await
     }
 
-    /// Decode the structural message view selected by the caller's expected
-    /// generated type.
     pub async fn messages<Messages: BamlValue>(&self) -> Result<Messages, Error<Infallible>> {
         crate::runtime::invoke("ai.Prompt.messages", |args| {
             args.receiver(self)?;
@@ -560,7 +500,6 @@ impl Prompt {
         .await
     }
 
-    /// Blocking twin of [`Prompt::messages`].
     pub fn messages_sync<Messages: BamlValue>(&self) -> Result<Messages, Error<Infallible>> {
         crate::runtime::invoke_sync("ai.Prompt.messages", |args| {
             args.receiver(self)?;
@@ -887,7 +826,6 @@ mod tests {
         assert_eq!(released.load(Ordering::SeqCst), 91);
     }
 
-    /// An outbound handle of `kind` whose type names the class `head`.
     fn instance_handle(
         key: u64,
         kind: wire::BamlHandleType,
@@ -903,8 +841,6 @@ mod tests {
         }
     }
 
-    /// Decode a `reflect.Package` instance whose release this test observes
-    /// instead of the engine.
     fn decode_package(key: u64) -> Result<RuntimeInstance, DecodeError> {
         let mut instance = RuntimeInstance::decode(
             instance_handle(
@@ -926,8 +862,6 @@ mod tests {
         assert_eq!(package.0.key, 7);
         assert_eq!(package.0.handle_type, wire::BamlHandleType::AdtRuntimeValue);
 
-        // The kind is shared with run-time-declared instances: the type
-        // beside the handle decides the class.
         assert_eq!(
             RuntimeInstance::decode(
                 instance_handle(
@@ -943,8 +877,6 @@ mod tests {
                 got: "reflect.CompileArtifact".to_string(),
             }
         );
-        // Any other handle kind, and the fields of a class value, are not
-        // the instance.
         assert_eq!(
             RuntimeInstance::decode(
                 instance_handle(9, wire::BamlHandleType::UntaggedBexHeap, "reflect.Package"),

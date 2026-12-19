@@ -24,13 +24,10 @@ defaults:
   run:
     shell: bash
 env:
-  # Keep the compiler/build process out of product telemetry.
   DO_NOT_TRACK: '1'
   BAML_WRAPPER_BCS_TELEMETRY: 'off'
 jobs:
   pack:
-    # Packing does not execute target binaries. The bootstrap compiler and each
-    # target host come from this run's toolchain artifacts, never a release URL.
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     steps:
@@ -75,7 +72,6 @@ jobs:
             --version "$WRAPPER_VERSION"
       - uses: actions/upload-artifact@v7
         with:
-          # Publishers download this exact artifact; Rust references stay separate.
           name: wrapper-baml
           path: |
             wrapper-dist/*.tar.gz

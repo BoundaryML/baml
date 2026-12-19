@@ -10,139 +10,59 @@ use crate::{
     },
 };
 
-/// Any data that the Baml program can reference and is allocated on heap.
-///
-/// `Vm` (in `bex_vm` crate) should own objects and give references to them to the running Baml
-/// program. Internally, in the `Vm` code, note that by reference I don't mean
-/// a Rust reference (& or &mut), but rather a [`usize`] that is used to index
-/// into the `Vm::objects` pool.
-///
-/// Read `Vm::objects` for more information.
-/// `repr(u64)` puts the variant tag in the first word, ahead of the payload,
-/// and each tag sets [`OBJECT_BODY`](crate::OBJECT_BODY): the tag is the
-/// header of the object's cell (see `types/cell.rs`).
 #[derive(Clone, Debug)]
 #[repr(u64)]
 pub enum Object {
-    /// Package object.
     Package(Box<Package>) = cell_tag(0),
 
-    /// Function object.
     Function(Box<Function>) = cell_tag(1),
 
-    /// Represents an interface definition. Not a value object.
     Interface(Box<InterfaceDef>) = cell_tag(2),
 
-    /// Represents an implementation rule for an interface.
     ImplRule(Box<RuntimeImplRule>) = cell_tag(3),
 
-    /// Class object.
     Class(Box<Class>) = cell_tag(4),
 
-    /// What [`HeapPtr::get`](crate::HeapPtr::get) shows for a class
-    /// instance. An instance lives in a cell of its own, never in an
-    /// `Object` slot; read it through [`InstanceRef`](crate::InstanceRef).
     Instance = cell_tag(5),
 
-    /// Enum object.
     Enum(Box<Enum>) = cell_tag(6),
 
-    /// Type-alias object. A declaration, not a value — only recursive aliases
-    /// reach the runtime, and they exist so a nominal reference can point at the
-    /// indirection rather than expand it away.
     TypeAlias(Box<TypeAliasDef>) = cell_tag(7),
 
-    /// Enum value object.
     Variant(Variant) = cell_tag(8),
 
-    /// A closure: a function paired with captured variable cells.
     Closure(Closure) = cell_tag(9),
 
-    /// A method bound to a specific receiver instance.
-    /// Created by `MakeBoundMethod`. The receiver is inserted as `self`
-    /// at call time by `CallIndirect`.
     BoundMethod(BoundMethod) = cell_tag(10),
 
-    /// A generic function instantiation carrying concrete type arguments
-    /// (`foo<int>` referenced as a value, not called). Pooled and interned at
-    /// compile time so identical instantiations share one object
-    /// (pointer-stable `foo<int> === foo<int>`). When called, the VM resolves
-    /// `function` via the global table and seeds `frame.type_args` from
-    /// `type_args`, so type-reifying bodies (`reflect.Type.of<T>`, json natives)
-    /// work through the value.
     GenericFunction(GenericFunction) = cell_tag(11),
 
-    /// A host-language callable bound to a BAML function type.
-    ///
-    /// Created at the FFI boundary when a `HostValue` is passed for a
-    /// `RuntimeTy::Function` parameter. Calling it (`CallIndirect`) dispatches
-    /// `SysOp::BamlHostCallHostValue`, which fires the bridge's
-    /// `HostDispatchFn` and awaits the host's response.
     HostClosure(HostClosure) = cell_tag(12),
 
-    /// A mutable cell holding a single captured value.
     Cell(Cell) = cell_tag(13),
 
-    /// Heap allocated string backed by [`bex_str::BexStr`].
-    ///
-    /// `BexStr` avoids allocating for small strings (up to ~22 bytes inline)
-    /// and reference-counts larger ones, making clone cheap.
     String(bex_str::BexStr) = cell_tag(14),
 
-    /// Heap-allocated arbitrary-precision integer.
-    ///
-    /// `Value: Copy` so bigints must live on the heap behind an `Arc`. The
-    /// `Arc` lets multiple values share the same allocation (e.g. after a
-    /// `let y = x` assignment) without deep-copying the underlying digit slice.
     Bigint(std::sync::Arc<num_bigint::BigInt>) = cell_tag(15),
 
-    /// Byte array (uint8array). Wrapped in [`Uint8ArrayContainer`] so the
-    /// underlying `Vec<u8>` is protected by a [`LazyBiasedMutex`](`crate::lazy_biased_mutex::LazyBiasedMutex`) against
-    /// racing mutation under `spawn`.
     Uint8Array(Uint8ArrayContainer) = cell_tag(16),
 
-    /// List of values. Wrapped in [`ArrayContainer`] so the underlying
-    /// `Vec<Value>` is protected by a [`LazyBiasedMutex`](`crate::lazy_biased_mutex::LazyBiasedMutex`) against racing
-    /// mutation under `spawn`.
     Array(Array) = cell_tag(17),
 
-    /// Map of values. Wrapped in [`crate::MapContainer`] so the underlying
-    /// [`crate::MapData`] is protected by a [`LazyBiasedMutex`](`crate::lazy_biased_mutex::LazyBiasedMutex`) against racing
-    /// mutation under `spawn`.
     Map(Map) = cell_tag(18),
 
     Tuple(crate::Tuple),
 
-    /// Boxed 64-bit float. Floats are heap-allocated because `Value`
-    /// itself is a single tagged 64-bit word with no inline encoding
-    /// for full-precision f64. Allocation rate is low in practice —
-    /// BAML programs are integer-and-object-heavy.
     Float(f64) = cell_tag(19),
 
     Future(crate::Future) = cell_tag(20),
 
-    /// Boxed int: an `int` outside the inline range of `Value` (see
-    /// [`Value::INLINE_INT_MIN`]). Built only by the heap's `int_value`, so an
-    /// int with an inline encoding is never boxed.
     Int(i64) = cell_tag(25),
 
-    /// An instance of a `rust class`: its class, its type arguments,
-    /// and its Rust-owned state in place of fields. Unlike a field-backed
-    /// instance, it is an object cell: its state is one Rust value, not a
-    /// run of slots its class lays out.
     RustInstance(RustInstance) = cell_tag(21),
 
-    /// A type descriptor value — wraps a [`crate::types::TypeValue`]. The
-    /// described type is the whole of it: `==` is type equivalence, so a GC
-    /// copy, a `baml.deep_copy`, and a wire round trip all denote the same
-    /// type by construction.
     Type(Box<crate::types::TypeValue>) = cell_tag(22),
 
-    /// What is in a cell reserved and not yet published
-    /// (`bex_heap::Reservation`), or, under `heap_debug`, a cell a collection
-    /// found dead. Nothing live points at a tombstone, except a member of a
-    /// reserved group naming a sibling that is published before anything
-    /// reads it; reaching one any other way is a use-after-free.
     Tombstone = cell_tag(23),
 
     #[cfg(feature = "heap_debug")]
@@ -155,10 +75,6 @@ const _: () = assert!(
 );
 
 impl Object {
-    /// Whether this object is a value a BAML program can hold: a value of
-    /// some BAML type, which a host may hand back as the reference it
-    /// received. A declaration, a closure's capture cell or a runtime payload
-    /// is the runtime's own and never a value by itself.
     #[must_use]
     pub fn is_first_class_value(&self) -> bool {
         match self {
@@ -193,23 +109,12 @@ impl Object {
         }
     }
 
-    /// The class the instance at `ptr` belongs to and the type arguments it
-    /// was built at, for a field-backed or a `rust class` instance alike:
-    /// what every class test (`is`, `match`, a typed `catch`) and every
-    /// class-keyed dispatch asks of a value. A field-backed instance keeps
-    /// both in its cell, so this reads the pointer, not an `Object`.
-    ///
-    /// # Safety
-    ///
-    /// As for [`HeapPtr::get`]: the cell must be live.
     #[must_use]
     pub unsafe fn class_instance_at(
         ptr: HeapPtr,
     ) -> Option<(HeapPtr, &'static [crate::RealizedTy])> {
-        // SAFETY: the caller keeps the cell live.
         match unsafe { ptr.get() } {
             Object::Instance => {
-                // SAFETY: as above; the tag says the cell is an instance.
                 let instance = unsafe { crate::InstanceRef::of(ptr) }
                     .unwrap_or_else(|| unreachable!("an instance tag names an instance cell"));
                 Some((instance.class(), instance.type_args()))
@@ -244,19 +149,12 @@ impl Object {
         }
     }
 
-    /// The failure for code that followed a reference and found an
-    /// [`Object::Tombstone`]. Code that walks slots by position never calls
-    /// this: a tombstone there is expected and simply has no contents.
     #[cold]
     #[track_caller]
     pub fn tombstone_reached() -> ! {
         unreachable!("followed a reference to a tombstone: the object it named is gone")
     }
 
-    /// The qualified name of a nominal declaration, if it has one: its path
-    /// under its package's display name, put together on demand (see
-    /// `declaration_name`). An anonymous (runtime-created) declaration has
-    /// none. Display and boundary spelling only — never an identity.
     #[must_use]
     pub fn declaration_name(&self) -> Option<baml_type::TypeName> {
         match self {
@@ -268,8 +166,6 @@ impl Object {
         }
     }
 
-    /// The tag under which this object can head a nominal type, or `None`
-    /// when it is not a declaration.
     #[must_use]
     pub fn declaration_tag(&self) -> Option<baml_type::typetag::TypeTag> {
         match self {
@@ -304,8 +200,6 @@ impl Object {
         }
     }
 
-    /// Give a declaration the tag it heads types by; `false` when this
-    /// object is not a declaration and nothing was assigned.
     pub fn assign_declaration_tag(&mut self, tag: baml_type::typetag::TypeTag) -> bool {
         match self {
             Object::Class(class) => class.type_tag = tag,
@@ -340,7 +234,6 @@ impl Object {
         true
     }
 
-    /// The inner [`Package`] if this is an [`Object::Package`].
     #[inline]
     pub fn as_package(&self) -> Option<&Package> {
         match self {
@@ -349,7 +242,6 @@ impl Object {
         }
     }
 
-    /// The inner [`InterfaceDef`] if this is an [`Object::Interface`].
     #[inline]
     pub fn as_interface(&self) -> Option<&InterfaceDef> {
         match self {
@@ -358,7 +250,6 @@ impl Object {
         }
     }
 
-    /// The inner [`RuntimeImplRule`] if this is an [`Object::ImplRule`].
     #[inline]
     pub fn as_impl_rule(&self) -> Option<&RuntimeImplRule> {
         match self {
@@ -368,8 +259,6 @@ impl Object {
     }
 }
 
-// Custom borsh for Object: runtime-only trait objects cannot be serialized
-// and should never appear in a compiled Program.
 #[derive(BorshSerialize, BorshDeserialize)]
 enum ObjectWire {
     Function(Box<Function>),
@@ -385,10 +274,6 @@ enum ObjectWire {
     GenericFunction(GenericFunction),
     Cell(Cell),
     String(String),
-    // `Arc<BigInt>` isn't directly Borsh-derivable (and we want the same
-    // wire form `ConstValue::Bigint` uses), so the proxy holds the inner
-    // `BigInt` by value. `num_bigint::BigInt` has no native borsh impl, so
-    // route through `baml_base::core_types::borsh_bigint`.
     Bigint(
         #[borsh(
             serialize_with = "baml_base::core_types::borsh_bigint::serialize",
@@ -398,16 +283,9 @@ enum ObjectWire {
     ),
     Uint8Array(Vec<u8>),
     Array(Box<crate::RealizedTy>, Vec<Value>),
-    // Reserved tag. Runtime maps need VM Hash callbacks to rebuild their index.
     Map,
     Float(f64),
     Future(crate::Future),
-    /// Carries the described type, which is the whole of a `type` value: two
-    /// `type` values are the same type exactly when their payloads are
-    /// equivalent, so a round trip through this form is lossless. No compiled
-    /// `Program` bakes an `Object::Type` into its object pool today
-    /// (`ConstValue::Type` templates materialize through the VM's `LoadType`),
-    /// so this round trip is exercised only by unit/link tooling.
     Type(Box<crate::RealizedTy>),
     Tuple(Vec<crate::RealizedTy>, Vec<Value>),
     Int(i64),
@@ -577,15 +455,11 @@ impl std::fmt::Display for Object {
             Object::Tombstone => write!(f, "<tombstone>"),
             #[cfg(feature = "heap_debug")]
             Object::Sentinel(kind) => write!(f, "<sentinel {kind:?}>"),
-            // Object::BamlType(type_ir) => write!(f, "<baml type: {type_ir}>"),
         }
     }
 }
-/// Object type lattice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum ObjectType {
-    /// Top type of the lattice. It is castable to any of the other
-    /// types.
     Any,
     Instance,
     Uint8Array,
@@ -605,11 +479,9 @@ pub enum ObjectType {
     Variant,
     Future(FutureType),
     Type,
-    /// An instance of a `rust class`.
     RustInstance,
     Float,
     Int,
-    /// Not a value: the slot's object is gone. See [`Object::Tombstone`].
     Tombstone,
     Tuple,
 }
@@ -622,9 +494,9 @@ impl ObjectType {
             Object::Package(_) => Self::Package,
             Object::ImplRule(_) => Self::ImplRule,
             Object::Closure(_) => Self::Closure,
-            Object::BoundMethod(_) => Self::Closure, // Treat as callable like closures
-            Object::GenericFunction(_) => Self::Closure, // Callable like closures
-            Object::HostClosure(_) => Self::Closure, // Callable like closures
+            Object::BoundMethod(_) => Self::Closure,
+            Object::GenericFunction(_) => Self::Closure,
+            Object::HostClosure(_) => Self::Closure,
 
             Object::Cell(_) => Self::Cell,
             Object::Class(_) => Self::Class,
@@ -646,7 +518,6 @@ impl ObjectType {
             Object::Tombstone => Self::Tombstone,
             #[cfg(feature = "heap_debug")]
             Object::Sentinel(_) => Self::Any,
-            // Object::BamlType(_) => Self::Any, // TODO
         }
     }
 }
@@ -762,17 +633,9 @@ mod wire_tests {
     }
 }
 
-/// The instance a BEP-042 `cleanup` finalizer runs on: its class and its
-/// run-once latch. Field-backed and `rust class` instances both qualify, so
-/// the collector and the run-once guard read every instance the same way;
-/// whether the class has a finalizer is the class's to say.
 #[derive(Clone, Copy)]
 pub enum CleanupSubject {
-    /// A field-backed instance, whose latch is its cell header's
-    /// [`CLEANED`](crate::CLEANED) bit.
     Instance(crate::InstanceRef),
-    /// A `rust class` instance, an object cell whose header is its variant
-    /// tag, so its latch is inline.
     Rust {
         class: HeapPtr,
         latch: &'static CleanupLatch,
@@ -780,16 +643,9 @@ pub enum CleanupSubject {
 }
 
 impl CleanupSubject {
-    /// The cleanup subject at `ptr`, if it is an instance.
-    ///
-    /// # Safety
-    ///
-    /// As for [`HeapPtr::get`]: the cell must be live.
     #[must_use]
     pub unsafe fn at(ptr: HeapPtr) -> Option<Self> {
-        // SAFETY: the caller keeps the cell live.
         match unsafe { ptr.get() } {
-            // SAFETY: as above; the tag says the cell is an instance.
             Object::Instance => Some(Self::Instance(
                 unsafe { crate::InstanceRef::of(ptr) }
                     .unwrap_or_else(|| unreachable!("an instance tag names an instance cell")),
@@ -827,7 +683,6 @@ impl CleanupSubject {
         }
     }
 
-    /// The class whose `cleanup` runs.
     #[must_use]
     pub fn class(self) -> HeapPtr {
         match self {
@@ -836,8 +691,6 @@ impl CleanupSubject {
         }
     }
 
-    /// Test-and-set the latch on cleanup entry: `true` iff this call is the
-    /// first, which runs the body.
     #[must_use]
     pub fn begin(self) -> bool {
         match self {
@@ -846,7 +699,6 @@ impl CleanupSubject {
         }
     }
 
-    /// Whether cleanup has started.
     #[must_use]
     pub fn is_cleaned(self) -> bool {
         match self {

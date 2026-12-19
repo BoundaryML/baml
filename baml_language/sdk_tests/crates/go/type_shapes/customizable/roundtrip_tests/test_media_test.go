@@ -108,8 +108,6 @@ func Test_media_return_and_round_trip_all_kinds(t *testing.T) {
 }
 
 func Test_media_round_trip_all_media(t *testing.T) {
-	// Four candidates project as `any`; each media kind still comes back as
-	// its own Go type, carrying its URL.
 	ctx := context.Background()
 	image, err := baml_go.NewImageFromUrl(mediaURL, nil)
 	if err != nil {
@@ -144,8 +142,6 @@ func Test_media_round_trip_all_media(t *testing.T) {
 }
 
 func Test_media_round_trip_media_or_image_class(t *testing.T) {
-	// `image | Image`: the media type and a user class whose name collides
-	// with it stay distinct arms.
 	ctx := context.Background()
 	image, err := baml_go.NewImageFromUrl(mediaURL, nil)
 	if err != nil {
@@ -215,7 +211,6 @@ func Test_media_constructors_and_accessors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The value holds the file's content and base name, read now.
 	if err := os.Remove(file.Name()); err != nil {
 		t.Fatal(err)
 	}
@@ -287,8 +282,6 @@ func Test_media_nested_optional_and_containers(t *testing.T) {
 	if len(gotShapes.Images) != 1 || len(gotShapes.OptionalImages) != 2 || gotShapes.OptionalImages[0] != nil || gotShapes.OptionalList == nil {
 		t.Fatalf("shapes = %#v", gotShapes)
 	}
-	// Media contains handles, so compare the structural container shape and
-	// validate payload identity through accessors instead of reflect.DeepEqual.
 	if reflect.TypeOf(gotShapes) != reflect.TypeOf(shapes) {
 		t.Fatal("generated media shape changed")
 	}

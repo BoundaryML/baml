@@ -1,5 +1,3 @@
-//! Owned BAML closures returned through the native handle table.
-
 use std::{marker::PhantomData, sync::Arc};
 
 use crate::{
@@ -33,10 +31,6 @@ impl Drop for FunctionHandle {
     }
 }
 
-/// One parameter of a BAML closure, as its specialized function type
-/// declares it: the name an argument is passed under (`arg<index>` for a
-/// nameless one, as the engine names it) and the type an argument is stated
-/// as.
 #[doc(hidden)]
 #[derive(Debug, Clone)]
 pub struct Parameter {
@@ -44,9 +38,6 @@ pub struct Parameter {
     ty: wire::BamlTy,
 }
 
-/// A typed BAML closure. Rust cannot implement the `Fn` traits for user
-/// types on stable Rust, so invocation is exposed as the async
-/// [`call`](Self::call) and the blocking [`call_sync`](Self::call_sync).
 pub struct BamlFunction<Args, Ret, Throws> {
     pub(crate) handle: Arc<FunctionHandle>,
     parameters: Arc<[Parameter]>,
@@ -85,8 +76,6 @@ where
     Ret: BamlValue,
     Throws: BamlValue,
 {
-    /// Invoke the closure. Like generated functions, the plain name is
-    /// async; [`call_sync`](Self::call_sync) blocks.
     pub async fn call(&self, args: Args) -> Result<Ret, Error<Throws>> {
         self.call_with_options(args, crate::invocation::InvocationOptions::default())
             .await
@@ -106,7 +95,6 @@ where
         .await
     }
 
-    /// Invoke the closure, blocking until it returns.
     pub fn call_sync(&self, args: Args) -> Result<Ret, Error<Throws>> {
         self.call_sync_with_options(args, crate::invocation::InvocationOptions::default())
     }
@@ -124,8 +112,6 @@ where
         )
     }
 
-    /// The closure's specialized function type takes as many parameters as
-    /// the Rust signature it was decoded under.
     fn check_arity(&self) -> Result<(), Error<Throws>> {
         if self.parameters.len() == Args::ARITY {
             Ok(())
@@ -137,13 +123,9 @@ where
     }
 }
 
-/// Tuple conversion used by generated returned-function types.
 #[doc(hidden)]
 pub trait FunctionArgs: Sized {
-    /// How many parameters the tuple fills.
     const ARITY: usize;
-    /// Encode each argument as the parameter it fills, `parameters` being
-    /// the closure's own, [`ARITY`](Self::ARITY) of them.
     fn encode(
         self,
         parameters: &[Parameter],
@@ -154,14 +136,11 @@ pub trait FunctionArgs: Sized {
 
 #[doc(hidden)]
 pub trait FunctionArgument: Sized {
-    /// Encode a supplied value as the argument `parameter`, stated as the
-    /// parameter's specialized type; an omitted optional sends nothing.
     fn encode(
         &self,
         parameter: &Parameter,
         arguments: &mut crate::encode::Arguments,
     ) -> Result<(), crate::encode::ArgumentError>;
-    /// Return the wire type and required/optional mode for this tuple slot.
     fn parameter() -> (wire::BamlTy, wire::BamlTyFunctionParamMode);
 }
 
@@ -285,11 +264,6 @@ where
                 got: "handle",
             });
         };
-        // The type may leave a parameter nameless (a closure BAML hands to a
-        // callback does); the bridge partitions a call through the handle by
-        // this same type, naming such a parameter `arg<index>`. An argument
-        // is stated as the parameter's specialized type, which can be
-        // narrower than the Rust type spells (`"a"[]` for a `Vec<String>`).
         let parameters = function_type
             .params
             .into_iter()
@@ -403,9 +377,6 @@ mod tests {
         assert_eq!(arguments.into_parts().0.len(), 1);
     }
 
-    /// An argument is stated as the parameter's specialized type, not the
-    /// Rust type it is held as: a `Vec<String>` filling `"a"[]` states
-    /// `"a"[]`.
     #[test]
     fn arguments_are_stated_as_the_specialized_parameter() {
         use crate::baml_value::internal::{list_ty, literal_string_ty};

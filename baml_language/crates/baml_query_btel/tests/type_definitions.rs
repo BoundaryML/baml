@@ -1,18 +1,8 @@
-//! Recorded class and enum definitions, as `baml query` renders them.
-//!
-//! Every class or enum a captured value names carries a definition id, and
-//! each rendered cell includes a definition the first time it names it.
-//! Definition ids are opaque: the assertions rename them `d0`, `d1`, … in
-//! order of first appearance within a cell, and compare raw ids only for
-//! identity.
-
 mod support;
 
 use serde_json::{Map, Value as Json, json};
 use support::*;
 
-/// Renames every `def`/`$def` id in `value` to `d0`, `d1`, … in order of
-/// first appearance (document order), and returns the renamed value.
 fn normalized(value: &Json) -> Json {
     fn walk(value: &Json, ids: &mut Vec<String>) -> Json {
         match value {
@@ -40,7 +30,6 @@ fn normalized(value: &Json) -> Json {
     walk(value, &mut Vec::new())
 }
 
-/// The raw definition ids in `value`, in document order, with repeats.
 fn raw_ids(value: &Json) -> Vec<String> {
     fn walk(value: &Json, out: &mut Vec<String>) {
         match value {
@@ -128,9 +117,6 @@ fn status_definition() -> Json {
     })
 }
 
-/// Declared classes and enums: metadata, generics, nesting, self and mutual
-/// recursion, and instances and enum values in a function's inputs and
-/// output. Each cell names each definition once, at its first reference.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn declared_types_carry_their_definitions() {
     let project = tempfile::tempdir().unwrap();
@@ -147,7 +133,6 @@ async fn declared_types_carry_their_definitions() {
         cells,
         vec![
             json!({"T": ty(resume.clone())}),
-            // The argument's definition comes first: `args` precede `definition`.
             json!({"T": ty(json!({
                 "type": "class",
                 "name": "user.Box",
@@ -163,7 +148,6 @@ async fn declared_types_carry_their_definitions() {
                     ],
                 },
             }))}),
-            // Self recursion: the inner reference is the id alone.
             json!({"T": ty(json!({
                 "type": "class",
                 "name": "user.Employee",
@@ -178,7 +162,6 @@ async fn declared_types_carry_their_definitions() {
                     ],
                 },
             }))}),
-            // Mutual recursion: Right is defined inside Left's definition.
             json!({"T": ty(json!({
                 "type": "class",
                 "name": "user.Left",
@@ -223,8 +206,6 @@ async fn declared_types_carry_their_definitions() {
         normalized(&echo.rows[0][1]),
         json!({"$class": "user.Resume", "$def_id": "d0", "$definition": resume_definition(), "name": "ann", "age": 3})
     );
-    // One class, one id: within a recording, every reference to Resume has
-    // the same id, whichever cell or capture it is in.
     let resume_ids: Vec<String> = [&rows.rows[0][0], &echo.rows[0][0], &echo.rows[0][1]]
         .into_iter()
         .map(|cell| raw_ids(cell)[0].clone())
@@ -258,8 +239,6 @@ function main(n: int) -> int {
 }
 "#;
 
-/// Classes built at run time: bare names, definitions in type arguments and
-/// in instances, and distinct ids for distinct classes with the same name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runtime_classes_carry_their_definitions_and_identity() {
     let project = tempfile::tempdir().unwrap();
@@ -301,7 +280,6 @@ async fn runtime_classes_carry_their_definitions_and_identity() {
         json!({"T": ty(json!({"type": "optional", "inner":
             {"type": "class", "name": "Person", "def_id": "d0", "definition": other}}))})
     );
-    // Same name, different classes: different ids in one cell.
     assert_eq!(
         normalized(&picks.rows[1][0]),
         json!({"T": ty(json!({
@@ -313,7 +291,6 @@ async fn runtime_classes_carry_their_definitions_and_identity() {
             ]},
         }))})
     );
-    // And the same ids across cells of one recording.
     let echo_id = raw_ids(&echo.rows[0][0])[0].clone();
     let other_id = raw_ids(&picks.rows[0][0])[0].clone();
     let both = raw_ids(&picks.rows[1][0]);
@@ -341,8 +318,6 @@ function main(n: int) -> int {
 }
 "#;
 
-/// A runtime class collected right after the call that names it still has
-/// its definition: nothing reads as unavailable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn definitions_survive_collection_of_their_class() {
     let project = tempfile::tempdir().unwrap();
@@ -377,8 +352,6 @@ function main(n: int) -> int {
 }
 "#;
 
-/// A span that does not capture its inputs records neither type arguments
-/// nor definitions (the #5145 rule extends to definitions).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn uncaptured_spans_record_no_definitions() {
     let project = tempfile::tempdir().unwrap();

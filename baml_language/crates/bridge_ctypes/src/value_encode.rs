@@ -1,5 +1,3 @@
-//! `BexExternalValue` -> `BamlOutboundValue` conversion.
-
 use bex_project::{BexExternalAdt, BexExternalValue, WireTy, selected_arm_equal};
 use indexmap::IndexMap;
 
@@ -13,17 +11,6 @@ use crate::{
     handle_table::{CffiHandleTableEntry, CffiHandleTableOptions},
 };
 
-/// Convert `BexExternalValue` to `BamlOutboundValue` for FFI return.
-///
-/// Opaque types (Handle, Resource, Adt) are inserted into `handle_table`
-/// and encoded as `BamlOutboundHandle` messages so the host can round-trip them back.
-/// For `BexExternalAdt::TaggedHeapHandle { ty, .. }` the underlying type is encoded
-/// as a full `BamlTy` on the handle's `ty` field so the host sees the class FQN +
-/// concrete generic args (and an interface keeps its bindings).
-/// A type in an annotation position beside a value: compiled declarations by
-/// name, runtime ones by label. It references nothing, so a host never owns
-/// a row for it; a live head here is an engine invariant break, refused rather
-/// than minted into a row no host would know to release.
 fn annotation(ty: &WireTy) -> Result<BamlTy, CtypesError> {
     let annotated: bex_project::AnnotationTy = ty.try_map_live(&mut |_| {
         Err(CtypesError::InternalError(
@@ -40,8 +27,6 @@ pub fn external_to_outbound(
     value: &BexExternalValue,
     options: &CffiHandleTableOptions,
 ) -> Result<BamlOutboundValue, CtypesError> {
-    // A runtime declaration a type names becomes a row the host holds, one
-    // per occurrence, like any engine reference.
     let mut live = |handle: &bex_project::Handle| {
         crate::ty_encode::ProtoHead::Live(
             options
@@ -54,9 +39,6 @@ pub fn external_to_outbound(
     let variant = match value {
         BexExternalValue::Null => None,
         BexExternalValue::Int(i) => Some(BamlValueVariant::IntValue(*i)),
-        // Hex / base sixteen on the wire (see Phase 10 of the bigint plan).
-        // Power-of-two-base parsing is SIMD-friendly; `num-bigint`'s
-        // `LowerHex` impl handles the leading-minus sign convention.
         BexExternalValue::Bigint(bi) => Some(BamlValueVariant::BigintValue(format!("{bi:x}"))),
         BexExternalValue::Float(f) => Some(BamlValueVariant::FloatValue(*f)),
         BexExternalValue::Bool(b) => Some(BamlValueVariant::BoolValue(*b)),
@@ -121,10 +103,6 @@ pub fn external_to_outbound(
                     value: Some(external_to_outbound(val, options)?),
                 });
             }
-            // Carry a generic instance's concrete class type args (De Bruijn
-            // order) as positional `type_args` so the host can reconstruct the
-            // parameterized type (Python: `cls[args]`; Node: the `$types` field).
-            // Non-generic instances have empty `type_args`.
             Some(BamlValueVariant::ClassValue(BamlValueClass {
                 name: class_name.clone(),
                 fields: baml_fields,
@@ -171,11 +149,6 @@ pub fn external_to_outbound(
             Some(BamlValueVariant::Uint8arrayValue(bytes.clone()))
         }
 
-        // A host value is the engine's reference to a host object: it goes
-        // back to its host by its own key. Its pin keeps the engine's
-        // references to that key until the host has read it; the host
-        // releases the pin with whatever carried the value. A callable goes
-        // back by key alone: the host has its own signature.
         BexExternalValue::HostValue(arc) | BexExternalValue::HostCallable { handle: arc, .. } => {
             use crate::baml_bridge::cffi::BamlHandleType;
             let ht = match arc.kind {
@@ -196,29 +169,14 @@ pub fn external_to_outbound(
             }))
         }
 
-        // A reflected BAML type returned as a value (`reflect.Type.of<T>()`)
-        // crosses the boundary as a first-class `Ty`, sharing the inbound
-        // representation. Must precede the opaque-ADT catch-all, which would
-        // otherwise box it into a handle.
-        // A lane type crossing out: a declared head by name, an anonymous
-        // one by its label, which the host can display but never state back.
         BexExternalValue::Adt(BexExternalAdt::Type(rt)) => {
             Some(BamlValueVariant::TyValue(lane_ty_to_proto(rt)?))
         }
-        // A type value the host may state again: compiled declarations by
-        // name, runtime declarations by a row each.
         BexExternalValue::Adt(BexExternalAdt::WireType(stated)) => {
             Some(BamlValueVariant::TyValue(ty(stated)))
         }
 
-        // All opaque types → insert into handle table, encode as BamlOutboundHandle.
         BexExternalValue::Handle(_) | BexExternalValue::Adt(_) => {
-            // A tagged capability's trusted `handle_type` selects the host
-            // wrapper. Its `ty` rides along only for annotations and
-            // diagnostics; live declaration identity and generic substitution
-            // come from the rooted heap object when it re-enters the engine.
-            // A host body's cancel token states its class the same way, so a
-            // host wraps it as it wraps any reference to a `CancelToken`.
             let ty = match value {
                 BexExternalValue::Adt(
                     BexExternalAdt::TaggedHeapHandle { ty: annotation, .. }
@@ -249,20 +207,11 @@ pub fn external_to_outbound(
     Ok(BamlOutboundValue { value: variant })
 }
 
-/// Serialize a `BexExternalValue` to durable artifact-safe outbound bytes
-/// (`BamlOutboundValue` protobuf) — what playground hosts inline into a
-/// completed run's result so the client can render it (the wire spells it
-/// base64 under the `baml.outbound.base64` renderer-hint family).
 pub fn artifact_safe_outbound_bytes(value: &BexExternalValue) -> Result<Vec<u8>, CtypesError> {
     use prost::Message;
     Ok(artifact_safe_external_to_outbound(value)?.encode_to_vec())
 }
 
-/// Convert `BexExternalValue` to a durable artifact-safe `BamlOutboundValue`.
-///
-/// Unlike [`external_to_outbound`], this entry point never inserts into the CFFI
-/// handle table and never serializes host/process-local handle keys. Opaque or
-/// callable values become renderable omission descriptors.
 pub(crate) fn artifact_safe_external_to_outbound(
     value: &BexExternalValue,
 ) -> Result<BamlOutboundValue, CtypesError> {
@@ -367,8 +316,6 @@ pub(crate) fn artifact_safe_external_to_outbound(
         BexExternalValue::Uint8Array(bytes) => {
             Some(BamlValueVariant::Uint8arrayValue(bytes.clone()))
         }
-        // A lane type crossing out: a declared head by name, an anonymous
-        // one by its label, which the host can display but never state back.
         BexExternalValue::Adt(BexExternalAdt::Type(rt)) => {
             Some(BamlValueVariant::TyValue(lane_ty_to_proto(rt)?))
         }
@@ -418,12 +365,6 @@ fn artifact_safe_omission(reason: &str, message: &str) -> BamlValueVariant {
     })
 }
 
-/// A type on the sys-op lane, on the wire: a declared head by name, an
-/// anonymous one by its label. The lane carries no reference a host could
-/// follow, so a runtime declaration here is display only.
-///
-/// A lane type is read off a realized `type` object, so it is realized; one
-/// that is not is refused like any unrealized wire type.
 fn lane_ty_to_proto(
     ty: &baml_type::RuntimeTy<baml_type::TaggedTypeName>,
 ) -> Result<BamlTy, CtypesError> {
@@ -505,14 +446,12 @@ fn bex_media_to_proto_media(
     }
 }
 
-/// Adapter so we can use `.map(arc_prompt_ast_to_proto)` instead of a closure (PR review).
 fn arc_prompt_ast_to_proto(
     p: &std::sync::Arc<bex_project::PromptAst>,
 ) -> crate::baml_bridge::cffi::BamlValuePromptAst {
     bex_prompt_ast_to_proto_prompt_ast(p.as_ref())
 }
 
-/// Adapter so we can use `.map(arc_prompt_ast_simple_to_proto)` instead of a closure (PR review).
 fn arc_prompt_ast_simple_to_proto(
     s: &std::sync::Arc<bex_project::PromptAstSimple>,
 ) -> crate::baml_bridge::cffi::BamlValuePromptAstSimple {
@@ -565,8 +504,6 @@ fn bex_prompt_ast_simple_to_proto_prompt_ast_simple(
                 bex_media_to_proto_media(media),
             )),
         },
-        // The portable prompt has no cache delimiter: it encodes as nothing,
-        // so a host sees the prompt's text and media unchanged.
         bex_project::PromptAstSimple::CacheDelimiter(_) => BamlValuePromptAstSimple {
             value: Some(BamlValuePromptAstSimpleValue::Multiple(
                 BamlValuePromptAstSimpleMultiple { items: Vec::new() },
@@ -585,15 +522,6 @@ fn bex_prompt_ast_simple_to_proto_prompt_ast_simple(
     }
 }
 
-/// Build the engine→host call for a host-callable invocation. The
-/// engine has already resolved the call against the callee's declared params:
-/// `positional` holds the required (leading) args and `optional` holds the
-/// *supplied* optional args keyed by parameter name (omitted optionals are
-/// absent, so the host's own default applies). The result is a flat,
-/// declared-order list — required args first (`arg_name` empty), then the
-/// supplied optionals (tagged `is_optional_arg`, keyed by name) — each value
-/// encoded type-rich so the bridge can decode it without the callee type on the
-/// wire.
 pub fn build_to_host_call(
     positional: &[BexExternalValue],
     optional: &IndexMap<String, BexExternalValue>,
@@ -603,7 +531,6 @@ pub fn build_to_host_call(
     for v in positional {
         args.push(BamlToHostArg {
             value: Some(external_to_outbound(v, options)?),
-            // Positional (required) args are taken by position — no name.
             arg_name: String::new(),
             is_optional_arg: false,
         });
@@ -762,10 +689,6 @@ mod tests {
         assert_eq!(encoded.selected_option_index, Some(0));
     }
 
-    /// A host value going out carries a pin: a row holding the engine's
-    /// identity for the key, so the engine cannot give the key's references
-    /// back before the host has read it. Releasing the pin gives up that
-    /// hold, and a pin is never a value.
     #[test]
     fn outbound_tuple_carries_its_own_slot_types() {
         let slots = vec![
@@ -836,7 +759,6 @@ mod tests {
         };
         assert_eq!(handle.key, 42);
         assert_eq!(handle.handle_type, BamlHandleType::HostValueCallable as i32);
-        // Must not appear in the handle table.
         assert!(
             options
                 .table
@@ -861,7 +783,6 @@ mod tests {
         };
         assert_eq!(handle.key, 42);
         assert_eq!(handle.handle_type, BamlHandleType::HostValueOpaque as i32);
-        // Like callables, opaque handles bypass the HANDLE_TABLE.
         assert!(
             options
                 .table

@@ -1,11 +1,3 @@
-//! The command contract: commands return values, the dispatcher owns stdout.
-//!
-//! A command never writes stdout itself. It returns a [`Report`], and the
-//! dispatcher renders it with [`Report::text`] or serde, depending on the
-//! global `--output-format`. Status, progress and diagnostics go to stderr
-//! through the reporter. [`RawCommand`] is the only exemption: `lsp` speaks a
-//! protocol on stdio and `run` passes the program's own stdout through.
-
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -16,16 +8,11 @@ use serde::Serialize;
 
 use crate::ExitCode;
 
-/// What goes to stdout. Nothing switches it implicitly: not the preset, not
-/// agent detection, not a tty check.
 #[derive(ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum OutputFormat {
-    /// Human rendering; may change between releases.
     #[default]
     Text,
-    /// One JSON document; its schema only grows.
     Json,
-    /// One JSON item per line; only for commands whose result is a sequence.
     Jsonl,
 }
 
@@ -38,13 +25,9 @@ impl From<baml_exec::OutputFormat> for OutputFormat {
     }
 }
 
-/// How text output is styled. Only color and hyperlinks, so stdout reads the
-/// same for humans and agents.
 pub(crate) type Style = crate::paint::Painter;
 
-/// What a command gets from the dispatcher. Deliberately not the terminal.
 pub(crate) struct CommandContext {
-    /// The global `--project-dir`.
     pub project_dir: Option<PathBuf>,
     pub format: OutputFormat,
 }
@@ -59,7 +42,6 @@ impl CommandContext {
     }
 }
 
-/// A report's plain text rendering.
 #[cfg(test)]
 pub(crate) fn text_of(report: &impl Report) -> String {
     let mut out = Vec::new();
@@ -69,28 +51,20 @@ pub(crate) fn text_of(report: &impl Report) -> String {
     String::from_utf8(out).expect("reports render UTF-8")
 }
 
-/// A command's result. JSON comes from `Serialize`, never by hand; fields that
-/// only shape the text view are `#[serde(skip)]`.
 pub(crate) trait Report: Serialize {
-    /// Whether [`Report::jsonl`] is implemented.
     const JSONL: bool = false;
 
     fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()>;
 
-    /// Whether there is nothing to print. A report that prints nothing as
-    /// text prints nothing in any other format either.
     fn is_silent(&self) -> bool {
         false
     }
 
-    /// The report as a sequence of JSON lines. Only called when
-    /// [`Report::JSONL`] is set.
     fn jsonl(&self) -> Vec<serde_json::Value> {
         unreachable!("jsonl requested from a report without JSONL")
     }
 }
 
-/// Nothing to report, in any format.
 impl Report for () {
     fn is_silent(&self) -> bool {
         true
@@ -101,8 +75,6 @@ impl Report for () {
     }
 }
 
-/// A value plus the exit status it should produce. Failing commands still
-/// return a value, so `test --output-format json` reports what failed.
 #[derive(Debug)]
 pub(crate) struct Outcome<T> {
     pub value: T,
@@ -122,13 +94,11 @@ impl<T> Outcome<T> {
     }
 }
 
-/// A command that produces one result.
 pub(crate) trait Command {
     type Output: Report;
     fn run(&self, cx: &CommandContext) -> anyhow::Result<Outcome<Self::Output>>;
 }
 
-/// A command that owns stdout. Only `lsp` and `run`.
 pub(crate) trait RawCommand {
     fn run(&self, cx: &CommandContext) -> anyhow::Result<ExitCode>;
 }
@@ -152,7 +122,6 @@ pub(crate) fn run_raw<C: RawCommand>(command: &C, cx: &CommandContext) -> anyhow
     command.run(cx)
 }
 
-/// Render one value to stdout in the selected format.
 pub(crate) fn write<T: Report>(format: OutputFormat, value: &T) -> anyhow::Result<()> {
     if value.is_silent() {
         return Ok(());
@@ -188,11 +157,6 @@ fn jsonl_unsupported() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    /// Only the dispatcher writes stdout, and text is styled only through
-    /// the [`super::Style`] it hands to `Report::text` (or a stderr painter).
-    /// This covers the CLI's own output. A running program's stdout (what it
-    /// prints, its value and, under `baml run`, its `log.*` events) is
-    /// written outside this crate.
     #[test]
     fn only_the_output_module_writes_or_styles_stdout() {
         fn visit(dir: &std::path::Path, offenders: &mut Vec<String>) {
@@ -208,14 +172,12 @@ mod tests {
                     .file_name()
                     .and_then(|name| name.to_str())
                     .unwrap_or("");
-                // `paint` and `reporter` are where the painters are defined.
                 if matches!(name, "main.rs" | "paint.rs" | "reporter.rs")
                     || path.extension().is_none_or(|ext| ext != "rs")
                 {
                     continue;
                 }
                 let source = std::fs::read_to_string(&path).unwrap();
-                // Unit tests may print; the command code above them may not.
                 let code = source.split("#[cfg(test)]").next().unwrap_or(&source);
                 for (number, line) in code.lines().enumerate() {
                     let line = line.trim_start();
@@ -225,8 +187,6 @@ mod tests {
                                 && !line.contains("eprint!(")
                                 && !line.contains("println!(")
                             || line.contains("io::stdout()"));
-                    // `console`'s free styling reads a process-wide color
-                    // switch instead of the stream's resolved policy.
                     let styles_globally = !line.starts_with("//")
                         && (line.contains("console::style")
                             || line.contains("console::Style")

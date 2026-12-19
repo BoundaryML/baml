@@ -1,9 +1,3 @@
-//! Spawn bytecode specialization regressions.
-//!
-//! Basic spawn/await execution cases live in `baml_src/spawn_basic` after
-//! the test-speedup refactor. These stay as Rust tests because they assert on
-//! emitted bytecode.
-
 use baml_tests::baml_test;
 use bex_engine::BexExternalValue;
 use num_bigint::BigInt;
@@ -225,9 +219,6 @@ async fn spawn_shared_bigint_mixed_with_int_uses_generic_binop() {
     );
 }
 
-/// The generic `bin_op` the spawn-capture guard falls back to must be total
-/// over bigint (BAMLGH-79): it used to reach the string-concatenation arm and
-/// fail with `expected string, got bigint`. Pins both the opcode and the result.
 #[tokio::test]
 async fn captured_bigint_arithmetic_uses_generic_binop() {
     let output = baml_test!(

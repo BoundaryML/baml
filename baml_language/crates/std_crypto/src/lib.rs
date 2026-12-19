@@ -1,6 +1,5 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -46,14 +45,12 @@ pub mod crypto {
     pub struct Sha256(pub(crate) Mutex<sha2::Sha256>);
 }
 
-/// Per-algorithm display name and RFC length caps shared by `seal` and `open`.
 struct Algorithm {
     name: &'static str,
     max_plaintext: u64,
     max_aad: u64,
 }
 
-/// RFC 8452 §6 caps both plaintext and AAD at 2^36 bytes.
 const AES_128_GCM_SIV: Algorithm = Algorithm {
     name: "AES-128-GCM-SIV",
     max_plaintext: aes_gcm_siv::P_MAX,
@@ -66,7 +63,6 @@ const AES_256_GCM_SIV: Algorithm = Algorithm {
     max_aad: aes_gcm_siv::A_MAX,
 };
 
-/// RFC 8439 caps plaintext at 2^32 blocks of 64 bytes minus 1 byte.
 const CHACHA_MAX_PLAINTEXT: u64 = (1u64 << 38) - 1;
 
 const CHACHA20_POLY1305: Algorithm = Algorithm {

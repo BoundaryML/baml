@@ -1,9 +1,5 @@
 use crate::{baml_db, baml_ty};
 
-// =============================================================================
-// ENUM TESTS WITH ACCENTED ALIASES
-// =============================================================================
-
 test_deserializer!(
     test_accented_alias_french,
     r#"française"#,
@@ -399,8 +395,6 @@ test_failing_deserializer!(
     }
 );
 
-// original values are not allowed in lists
-// so we should return an empty list
 test_deserializer!(
     test_multiple_original_enum_values_fail,
     r#"["HIGH", "MEDIUM", "LOW"]"#,
@@ -414,13 +408,8 @@ test_deserializer!(
             NORMAL @alias("عادي")
         }
     },
-    // since "médium" -> "MEDIUM"
     ["MEDIUM"]
 );
-
-// =============================================================================
-// LITERAL TESTS WITH ACCENTED VALUES
-// =============================================================================
 
 test_deserializer!(
     test_literal_string_french_name,
@@ -541,10 +530,6 @@ test_deserializer!(
     baml_db! {},
     "naïve résumé"
 );
-
-// =============================================================================
-// CLASS TESTS WITH ACCENTED ALIASES
-// =============================================================================
 
 test_deserializer!(
   test_french_field_aliases,
@@ -738,10 +723,6 @@ test_deserializer!(
     "years": [1942, 2001, 2020]
   }
 );
-
-// =============================================================================
-// UNACCENTED INPUT MATCHING ACCENTED ALIASES
-// =============================================================================
 
 test_deserializer!(
     test_unaccented_senor_matches_accented_alias,
@@ -959,8 +940,6 @@ test_deserializer!(
     "GREEN"
 );
 
-// CLASS TESTS WITH UNACCENTED INPUT MATCHING ACCENTED ALIASES
-
 test_deserializer!(
   test_unaccented_class_field_senor,
   r#"{"senor": "Sr. García", "nombre": "Juan", "edad": 30, "direccion": "Calle Mayor 123"}"#,
@@ -1041,8 +1020,6 @@ test_deserializer!(
   }
 );
 
-// LITERAL TESTS WITH UNACCENTED INPUT
-
 test_deserializer!(
     test_unaccented_literal_cafe,
     r#"cafe"#,
@@ -1074,10 +1051,6 @@ test_deserializer!(
     baml_db! {},
     "café"
 );
-
-// =============================================================================
-// CASE-INSENSITIVE UNACCENTED MATCHING TESTS
-// =============================================================================
 
 test_deserializer!(
     test_case_insensitive_unaccented_hola,
@@ -1199,8 +1172,6 @@ test_deserializer!(
     "COFFEE"
 );
 
-// Test case insensitive unaccented matching in class fields
-
 test_deserializer!(
   test_case_insensitive_unaccented_german_fields,
   r#"{"strasse": "Main St", "stadt": "Berlin", "uber": "Above", "grun": "Green"}"#,
@@ -1241,7 +1212,6 @@ test_deserializer!(
   }
 );
 
-// Test case insensitive unaccented literals
 test_deserializer!(
     test_case_insensitive_unaccented_literal_senor_upper,
     r#"SENOR"#,
@@ -1265,8 +1235,6 @@ test_deserializer!(
     baml_db! {},
     "Naïve"
 );
-
-// Test combinations of case variations and accents
 
 test_deserializer!(
     test_complex_case_unaccented_senorita_lower,
@@ -1363,8 +1331,6 @@ test_deserializer!(
     },
     ["WORD1", "WORD2", "WORD3", "WORD4", "WORD5"]
 );
-
-// Test case insensitive unaccented with punctuation
 
 test_deserializer!(
     test_case_insensitive_unaccented_with_punctuation,

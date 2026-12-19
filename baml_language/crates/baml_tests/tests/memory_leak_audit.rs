@@ -1,17 +1,9 @@
-//! Memory-leak audit repro (temporary, for the 50GB LSP RSS investigation).
-//!
-//! Simulates a long editing session: repeatedly mutates a file's text (like
-//! didChange with FULL sync) and runs the diagnostics pipeline, printing RSS.
-//!
-//! Run with:
-//!   cargo test -p baml_tests --test memory_leak_audit -- --nocapture --ignored
 #![allow(clippy::disallowed_methods)]
 
 use baml_tests::engine::TestDbExt;
 
 #[cfg(unix)]
 fn rss_mb() -> f64 {
-    // macOS: ru_maxrss is bytes
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
     unsafe {
         if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
@@ -36,7 +28,6 @@ fn rss_mb() -> f64 {
 
 #[cfg(unix)]
 fn phys_footprint_mb() -> f64 {
-    // Use current phys footprint via task_info would be better; fall back to ps
     let pid = std::process::id();
     let out = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &pid.to_string()])
@@ -98,13 +89,10 @@ fn editing_session_memory_growth() {
     let full_lsp_path = std::env::var("MEM_AUDIT_FULL").is_ok();
 
     for i in 1..=iters {
-        // Simulate a keystroke: full-text update with a tiny change.
         let text = project_source(50, i);
         db.file(&file_path, &text);
         let diags = baml_db::collect_compiler2_diagnostics(&db);
 
-        // Simulate the rest of an editor's didChange path: bytecode
-        // generation on top of the diagnostics sweep.
         if full_lsp_path && diags.is_empty() {
             let package = db
                 .workspace_root()
@@ -125,9 +113,6 @@ fn editing_session_memory_growth() {
 #[test]
 #[ignore = "manual memory audit"]
 fn delete_recreate_churn() {
-    // Simulates branch switches / codegen rewriting files: each iteration
-    // removes the file and re-adds it with slightly different content. The
-    // tombstone-revival path in ProjectDatabase must keep RSS flat.
     let dir = std::env::temp_dir().join(format!("baml_mem_audit_rm_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file_path = dir.join("main.baml");
@@ -162,8 +147,6 @@ fn delete_recreate_churn() {
 #[test]
 #[ignore = "manual memory audit"]
 fn editing_session_rename_churn() {
-    // Simulates typing a new function name char by char (identity churn:
-    // new LocalItemId per keystroke -> new interned FunctionLoc per keystroke).
     let dir = std::env::temp_dir().join(format!("baml_mem_audit_rn_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file_path = dir.join("main.baml");

@@ -1,27 +1,3 @@
-//! The RUNTIME lane's twin of `mounted_package_parity`: a consumer compiled
-//! through `reflect.Package.compile(.., packages = { "app": .. })` — the
-//! `RuntimeCompiler` with a mounted dependency — must produce the SAME
-//! consumer unit as the dependency compiled beside it from source.
-//!
-//! The runtime lane has no other oracle over the consumer unit it emits
-//! (the corpus observes runtime VALUES; `snapshots/baml_src` holds host
-//! diagnostics only), so this is what pins "emit produces the same unit from
-//! the row identities": the wire contract per item kind — every dependency
-//! slot and import key the consumer writes, every export it records — is a
-//! pure function of the dependency's declarations and the consumer's edge
-//! name, whichever lane serves the dependency.
-//!
-//! Two shapes:
-//!
-//! 1. TWIN — a dependency that source can express: the mount-lane consumer
-//!    unit is byte-identical (after the debug `FileId` normalization
-//!    `mounted_package_parity` applies) to the full-source compile's.
-//! 2. GOLDENS — `with_types` mounts, which no source twin can express
-//!    (minted rows, an export name that is not the item name, a witness of
-//!    a stdlib interface): the consumer unit's wire contract is pinned as a
-//!    snapshot, so a lane change that alters what the consumer writes is a
-//!    reviewed diff, never a silent drift.
-
 use std::path::Path;
 
 use baml_base::Name;
@@ -37,14 +13,8 @@ use bex_vm_types::{
     RuntimeReExportKind, types::EdgeKind,
 };
 
-/// The runtime compile's opt level (`bex_project::precompiled_stdlib_config`):
-/// the source twin must emit at the same one for bytes to compare.
 const OPT: OptLevel = OptLevel::One;
 
-/// A dependency exercising every declaration kind a consumer reaches by a
-/// wire key: a class (fields, an inherent static and method), an enum, an
-/// interface with a required and a default method, an in-body impl, a free
-/// function, and a class-typed return.
 const LIB: &str = r##"
 interface Describable {
     function describe(self) -> string throws never;
@@ -83,10 +53,6 @@ function make(name: string) -> Widget throws never {
 }
 "##;
 
-/// Reaches every declaration of [`LIB`] through the `app` edge: construction,
-/// field reads through a chain, an enum variant in a match, a static, an
-/// inherent method, a free function, a required and a default interface
-/// method, and a value reference to a free function.
 const CONSUMER: &str = r#"
 function level_name(level: app.Level) -> string throws never {
     match (level) {
@@ -108,8 +74,6 @@ function summary(name: string) -> string throws never {
 }
 "#;
 
-/// A request over `packages` by identity, the consumer reaching each of
-/// `aliases` under its name.
 fn request(
     files: &[(&str, &str)],
     packages: Vec<(RuntimePackageIdentity, RuntimePackageMount)>,
@@ -135,7 +99,6 @@ fn runtime_compile(request: RuntimeCompileRequest) -> bex_vm::RuntimeCompileArti
         .unwrap_or_else(|diagnostics| panic!("runtime compile failed: {diagnostics:#?}"))
 }
 
-/// A compiled package with no edges of its own.
 fn compiled(interface_blob: Vec<u8>) -> RuntimePackageMount {
     RuntimePackageMount {
         edges: indexmap::IndexMap::new(),
@@ -143,9 +106,6 @@ fn compiled(interface_blob: Vec<u8>) -> RuntimePackageMount {
     }
 }
 
-/// The unit with every database-local debug `FileId` normalized: the two
-/// lanes number `main.baml` differently, and nothing else about the
-/// consumer's bytes may differ.
 fn normalized_unit(mut unit: CompilationUnit) -> CompilationUnit {
     for object in &mut unit.code {
         let bex_vm_types::Object::Function(function) = object else {
@@ -179,11 +139,6 @@ fn assert_bytes_identical(label: &str, left: &[u8], right: &[u8]) {
     );
 }
 
-/// The wire contract a consumer unit writes: the packages it reaches, by
-/// slot, and whether the entry carries the fingerprint of the interface the
-/// compile read (a direct dependency does; the prelude and a transitive root
-/// do not); what it imports, by slot and path; what it exports; its impl
-/// rules. Rendered one fact per line so the golden reads as a table.
 fn wire_contract(unit: &CompilationUnit) -> String {
     let mut lines = Vec::new();
     for (index, locator) in unit.dependencies.iter().enumerate() {
@@ -231,8 +186,6 @@ fn wire_contract(unit: &CompilationUnit) -> String {
 
 #[test]
 fn runtime_mount_consumer_unit_is_byte_identical_to_the_source_dependency_compile() {
-    // The mount lane: the dependency compiled to its interface blob, then the
-    // consumer compiled against it as a mounted package.
     let library = runtime_compile(request(&[("lib.baml", LIB)], Vec::new(), Vec::new()));
     let app = RuntimePackageIdentity::synthetic(1);
     let mounted = runtime_compile(request(
@@ -242,8 +195,6 @@ fn runtime_mount_consumer_unit_is_byte_identical_to_the_source_dependency_compil
     ));
     let mounted_unit = &mounted.emitted.unit;
 
-    // The source lane: the same dependency as a source-bearing `app` root
-    // beside the consumer, everything compiled at once.
     let root = Path::new("<runtime>");
     let mut db = ProjectDatabase::new();
     let workspace = db.workspace(root);
@@ -281,18 +232,6 @@ fn runtime_mount_consumer_unit_is_byte_identical_to_the_source_dependency_compil
     insta::assert_snapshot!("twin_consumer_wire_contract", wire_contract(mounted_unit));
 }
 
-/// The `with_types` shapes: a runtime class mounted under an export name
-/// that is NOT its item name, a runtime enum under its own, and a witness
-/// of a stdlib interface on the class. The consumer constructs the class
-/// through the export name, reads a field, matches the enum, and dispatches
-/// the witnessed method.
-///
-/// The world a `with_types` view presents: the view re-exports its base
-/// (an empty compiled package) wholesale and adds the mounted declarations
-/// by name; each minted declaration belongs to no package and is a mount of
-/// its own — a root of one row — reached from the view under an anonymous
-/// edge. The consumer imports each declaration from where it is DEFINED,
-/// through the view's edge, never from the view.
 #[test]
 fn with_types_consumer_wire_contract_is_pinned() {
     use baml_compiler2_hir_ty::package_interface::{BcuMeta, PackageInterface};

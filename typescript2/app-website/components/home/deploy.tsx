@@ -7,14 +7,6 @@ import { Phase } from './phase';
 import { RED } from './story';
 import { Button } from './ui';
 
-// Section 5, Deploy: where program data goes, as one figure. The app fans out into three streams of
-// program data (AI calls, traces, and errors), each a small card with its own figure. The streams
-// fan back in to Boundary Cloud's data lake, and the terminal reads the lake with SQL. On wide screens
-// it runs left to right; below that it stacks top to bottom.
-
-/** An end of the figure: an icon in a tile, with a name and an optional line under it. A node with a
- *  logo is a Boundary product, so its name is set lowercase in Geist SemiBold, like the Boundary
- *  wordmark, instead of in Geist Pixel, which the brand keeps for captions and BAML. */
 export function Node({
   detail,
   icon,
@@ -28,7 +20,6 @@ export function Node({
   lit?: boolean;
   mark?: ReactNode;
   name: string;
-  // Sets the name like the Boundary wordmark even when the logo is drawn in the tile instead.
   product?: boolean;
 }) {
   return (
@@ -53,8 +44,6 @@ export function Node({
   );
 }
 
-/** A labelled link between two parts of the figure. It runs down on narrow screens; with `across`, it
- *  runs left to right on wide ones. */
 export function Link({ across, label }: { across?: boolean; label?: string }) {
   return (
     <div
@@ -78,13 +67,8 @@ export function Link({ across, label }: { across?: boolean; label?: string }) {
   );
 }
 
-// The gap between the streams, in pixels; the fan's vertical lines reach across it.
 const ROW_GAP = 12;
 
-/** One row of a fan on wide screens: a line across the row's middle, and the share of the vertical
- *  line that joins the three rows. `out` fans from the app to the streams, with the vertical line on the
- *  left and arrows into each stream; `in` fans from the streams to the lake, with the vertical line on
- *  the right and one arrow, from the middle row, into the lake. */
 export function Fan({
   dir,
   inGrid,
@@ -92,7 +76,6 @@ export function Fan({
   row,
 }: {
   dir: 'in' | 'out';
-  // Keeps the fan in the figure's grid at any width.
   inGrid?: boolean;
   joined?: number;
   row: 0 | 1 | 2;
@@ -118,14 +101,12 @@ export function Fan({
   );
 }
 
-/** An arrowhead pointing right, at the right end of a horizontal line. */
 export function Arrowhead() {
   return (
     <span className="absolute -right-px top-1/2 -translate-y-1/2 size-0 border-y-[4px] border-l-[6px] border-y-transparent border-l-clover" />
   );
 }
 
-/** Line icons for the ends of the figure, drawn on a 48-unit grid in the current color. */
 function Icon({ children }: { children: ReactNode }) {
   return (
     <svg
@@ -144,7 +125,6 @@ function Icon({ children }: { children: ReactNode }) {
   );
 }
 
-/** An app window with code in it. */
 export const APP = (
   <Icon>
     <rect height={32} rx={4} width={40} x={4} y={8} />
@@ -153,7 +133,6 @@ export const APP = (
   </Icon>
 );
 
-/** A database. */
 export const LAKE = (
   <Icon>
     <ellipse cx={24} cy={11} rx={15} ry={5} />
@@ -162,7 +141,6 @@ export const LAKE = (
   </Icon>
 );
 
-/** One stream of program data: a name and a line about it beside a small figure of what it records. */
 function Stream({
   body,
   children,
@@ -201,8 +179,6 @@ const CALLS = [
   },
 ];
 
-// One call to route, profiled: [name, depth, start, width], with start and width in shares of the
-// whole call, which took 1.1 seconds. Most of it is the model call inside classify.
 const PROFILE: [string, number, number, number][] = [
   ['route', 0, 0, 1],
   ['load_ticket', 1, 0, 0.2],
@@ -222,11 +198,8 @@ const PROFILE: [string, number, number, number][] = [
 ];
 const PROFILE_MS = 1100;
 const TICKS = [0, 250, 500, 750, 1000];
-// Deeper frames are lighter, so the outline of the call reads first.
 const DEPTH_ALPHA = [0.5, 0.38, 0.3, 0.24, 0.18];
 
-/** Each frame as a sentence, for screen readers: when it started, how long it took, and which frame
- *  called it. */
 const PROFILE_TEXT = PROFILE.map(([name, depth, start, width], i) => {
   const at = Math.round(start * PROFILE_MS);
   const ms = Math.round(width * PROFILE_MS);
@@ -237,7 +210,6 @@ const PROFILE_TEXT = PROFILE.map(([name, depth, start, width], i) => {
   return parent ? `${timing}, called by ${parent[0]}` : timing;
 });
 
-/** A flame chart of one call, drawn for sighted readers with a list of its frames for screen readers. */
 function FlameChart() {
   return (
     <div>
@@ -251,7 +223,6 @@ function FlameChart() {
   );
 }
 
-/** The drawn chart: a time ruler, then each frame as a bar under the frame that called it. */
 function FlameBars() {
   const row = 15;
   return (
@@ -305,7 +276,6 @@ const STACK = [
   ['route', 'triage.baml:31'],
 ];
 
-/** The three streams of program data, as cards. `inGrid` keeps them in the figure's grid at any width. */
 export function Streams({ inGrid }: { inGrid?: boolean }) {
   return (
     <div className={inGrid ? 'contents' : 'flex flex-col gap-3 xl:contents'}>
@@ -375,7 +345,6 @@ export default function Deploy() {
       intro="The BAML runtime records your program as it runs and sends it to Boundary Cloud. There's no SDK to install and no collector to run."
       name="Deploy"
     >
-      {/* The page's main action again, under the intro, since this is where the data lake is introduced. */}
       <div className="-mt-4 md:-mt-6 mb-10 md:mb-14">
         <Button href={SIGNUP}>Get early access</Button>
       </div>
@@ -403,7 +372,6 @@ export default function Deploy() {
           className="xl:relative"
           style={{ gridColumn: 5, gridRow: '1 / -1' }}
         >
-          {/* The tile is centered in the column, so these reach from the column's edges to its sides. */}
           <span
             aria-hidden
             className="hidden xl:block absolute left-0 top-1/2 h-px w-[calc(50%-3rem)] bg-clover/70"
@@ -429,8 +397,6 @@ export default function Deploy() {
           className="xl:relative"
           style={{ gridColumn: 6, gridRow: '1 / -1' }}
         >
-          {/* The link's line is its last pixel, so its bottom sits 1px below the middle: the line then
-              covers the same pixel row as the lines beside the lake, which start at the middle. */}
           <div className="xl:absolute xl:inset-x-0 xl:bottom-[calc(50%-1px)]">
             <Link across label="SQL" />
           </div>

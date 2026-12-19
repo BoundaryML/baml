@@ -1,13 +1,6 @@
 #ifndef BAML_MEDIA_H_
 #define BAML_MEDIA_H_
 
-// Portable BAML media values. The protobuf payload (kind, optional MIME type,
-// a URL or base64 content, and the name of the file the content was read from)
-// is copied across the boundary; media is data, not an engine-owned
-// capability handle. A media value never holds a path to read later: reading
-// a file is the BAML function `from_file` of the media class, which the
-// generated SDK exposes.
-
 #include <baml/buffer.h>
 #include <baml/codec.h>
 
@@ -18,8 +11,6 @@
 
 namespace baml {
 
-// The kind of a media value, or `generic`: the type `media`, which admits a
-// value of every kind. A media value always has one of the other kinds.
 enum class media_kind {
   generic = 0,
   image = 1,
@@ -46,7 +37,6 @@ inline pb::MediaTypeEnum media_wire_kind(media_kind kind) {
   return pb::MEDIA_TYPE_UNSPECIFIED;
 }
 
-// The kind of a media value on the wire; none for a kind no value has.
 inline std::optional<media_kind> media_host_kind(pb::MediaTypeEnum kind) {
   switch (kind) {
     case pb::IMAGE:
@@ -79,7 +69,7 @@ inline pb::BamlTyMediaKind media_ty_kind(media_kind kind) {
   return pb::BAML_TY_MEDIA_KIND_UNSPECIFIED;
 }
 
-}  // namespace detail
+}
 
 template <media_kind Expected>
 class basic_media {
@@ -101,7 +91,6 @@ class basic_media {
     return !(lhs == rhs);
   }
 
-  // Constructors for concrete image/audio/video/pdf types.
   static basic_media from_url(
       std::string url, std::optional<std::string> mime_type = std::nullopt) {
     static_assert(Expected != media_kind::generic,
@@ -116,8 +105,6 @@ class basic_media {
     return from_base64(Expected, std::move(base64), std::move(mime_type));
   }
 
-  // Base64 content that was read from `file`: named by its base name, with the
-  // MIME type it implies unless one is given. Reads nothing.
   static basic_media from_file_content(
       std::string file, std::string base64,
       std::optional<std::string> mime_type = std::nullopt) {
@@ -127,7 +114,6 @@ class basic_media {
                              std::move(mime_type));
   }
 
-  // Constructors for the generic `image | audio | video | pdf` host type.
   static basic_media from_url(
       media_kind kind, std::string url,
       std::optional<std::string> mime_type = std::nullopt) {
@@ -148,8 +134,6 @@ class basic_media {
       media_kind kind, std::string file, std::string base64,
       std::optional<std::string> mime_type = std::nullopt) {
     check_kind(kind);
-    // The runtime names the content and, with no MIME type given, infers
-    // one: build the value there, read both back, and let its handle go.
     const BamlApiV1& table = detail::api();
     uint64_t key = 0;
     int32_t handle_type = 0;
@@ -194,7 +178,6 @@ class basic_media {
     return basic_media(kind, std::move(value));
   }
 
-  // Never `generic`.
   media_kind kind() const noexcept { return kind_; }
 
   std::optional<std::string> mime_type() const {
@@ -209,7 +192,6 @@ class basic_media {
                : std::nullopt;
   }
 
-  // The base name of the file the content was read from, if any.
   std::optional<std::string> name() const {
     return value_.value_case() == detail::pb::BamlValueMedia::kFileContent
                ? std::optional<std::string>(value_.file_content().name())
@@ -217,7 +199,6 @@ class basic_media {
   }
 
  private:
-  // `kind` is the concrete kind `value` states.
   basic_media(media_kind kind, detail::pb::BamlValueMedia value)
       : kind_(kind), value_(std::move(value)) {}
 
@@ -274,7 +255,6 @@ struct codec<basic_media<Expected>> {
     return ty;
   }
 
-  // The media kind implies the type; the node states none.
   static void encode(detail::pb::InboundValue& target,
                      const basic_media<Expected>& value) {
     target.mutable_media_value()->CopyFrom(value.value_);
@@ -298,6 +278,6 @@ struct codec<basic_media<Expected>> {
   }
 };
 
-}  // namespace baml
+}
 
-#endif  // BAML_MEDIA_H_
+#endif

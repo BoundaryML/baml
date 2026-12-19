@@ -1,4 +1,3 @@
-//! Decode bounded observations copied by host adapters, never live host objects.
 use btel_snapshot::{
     Limit,
     host::{HostType, HostValue, MAX_BYTES, MAX_DEPTH, MAX_VALUES},
@@ -115,7 +114,6 @@ fn copy_type(value: &Value, depth: usize, remaining: &mut usize) -> Option<HostT
         return None;
     }
     let (tag, payload) = parts(value)?;
-    // Adapters end a type nested past MAX_DEPTH with one `unknown` marker.
     if depth > MAX_DEPTH && (depth > MAX_DEPTH + 1 || tag != "unknown") {
         return None;
     }
@@ -213,7 +211,6 @@ mod tests {
             expected = HostType::List(Box::new(expected));
         }
         assert_eq!(type_args, vec![expected]);
-        // Only the adapters' terminal marker may sit past the limit.
         assert!(matches!(
             decode(&format!(
                 "[\"class\",\"user.Box\",[],[{}]]",

@@ -316,7 +316,7 @@ internal readonly struct FieldUnion<T0, T1> : IEquatable<FieldUnion<T0, T1>>
         };
 }
 
-#pragma warning disable CS0414 // Inactive arms are intentionally retained for layout measurement.
+#pragma warning disable CS0414
 internal readonly struct FieldUnion<T0, T1, T2, T3, T4, T5, T6, T7>
 {
     private readonly T0? _value0;

@@ -14,9 +14,6 @@ import { call_with_callback } from "./baml_sdk/host_callable_tests/index.js";
 
 const SLEEP_FQN = "user.throws_test.SleepMs";
 const HOST_CALLBACK_FQN = "user.host_callable_tests.call_with_callback";
-// The sleeping cancelled calls below (or the hang on a pending host
-// callback): the operation must dwarf this bound, or a regression that
-// ignored cancellation would still finish inside it and pass.
 const MAX_CANCELLATION_MS = 5000;
 
 function expectAbortError(error: unknown): void {
@@ -70,10 +67,6 @@ describe(
   () => {
     it("cancellation_surfaces_sync_pre_aborted_cancellation_as_abort_error", () => {
       const start = performance.now();
-      // True in-flight sync cancellation cannot be scheduled from JS: the sync
-      // bridge blocks the Node main thread, so setTimeout/setImmediate and
-      // ThreadsafeFunction deliveries cannot run until callFunctionSync returns.
-      // A pre-aborted context still exercises the sync cancellation path.
       const ctx = CancelToken.new_sync();
       ctx.cancel_sync();
 

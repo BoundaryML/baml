@@ -1,5 +1,3 @@
-// jsonl-loader.js
-
 module.exports = function (source) {
   const callback = this.async();
   const lines = source.split('\n').filter((line) => line.trim() !== '');

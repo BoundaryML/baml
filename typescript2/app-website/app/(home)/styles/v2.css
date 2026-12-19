@@ -1,5 +1,3 @@
-/* Version 2 of the homepage: black ground, a pixel headline, and wires that carry signal. Everything is
-   scoped under .v2 so the other pages never pick it up. */
 .v2 {
   --v2-line: rgb(255 255 255 / 0.13);
   --v2-dim: rgb(255 255 255 / 0.6);
@@ -45,7 +43,6 @@
   stroke-dasharray: 60 940;
 }
 
-/* Square packets that hop along a wire, in the same pixels as the headline. */
 .v2-march {
   fill: none;
   stroke: var(--v2-signal);
@@ -53,7 +50,6 @@
   stroke-dasharray: 6 18;
 }
 
-/* A file becoming BAML, filled in pixel steps. */
 .v2-adopt {
   transform: scaleX(0);
   transform-origin: left;
@@ -62,7 +58,6 @@
   transform: scaleX(1);
 }
 
-/* One recorded execution. Stage 2 of the flow fills in once, a pixel at a time. */
 .v2-pix {
   transition:
     fill 240ms ease-out,
@@ -86,11 +81,8 @@
   transition-delay: var(--delay, 0s);
 }
 
-/* The logos move slowly in one row, and sit still and wrap for anyone who prefers no motion. */
 .v2-marquee {
   overflow: hidden;
-  /* Off screen, the browser skips drawing the strip and running its slide. The placeholder height is
-     one row of logos, so nothing below moves when the strip first draws. */
   content-visibility: auto;
   contain-intrinsic-size: auto 37px;
   mask-image: linear-gradient(
@@ -176,7 +168,6 @@
     stroke-dashoffset: 0;
   }
 }
-/* Runs down the program one line at a time. */
 @keyframes v2-exec {
   0% {
     transform: translateY(0px);

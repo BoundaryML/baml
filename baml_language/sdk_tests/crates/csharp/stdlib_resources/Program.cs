@@ -404,7 +404,6 @@ Require(
     "native Reader.headers changed");
 
 using Baml.Csv.Rows<CsvRow> csvRows = csvReader.Rows<CsvRow>();
-// Interface-implementation methods such as iter and next are not emitted on generated C# resource classes.
 Require(
     csvRows.Reader.Headers()!.SequenceEqual(new[] { "name", "count" }),
     "Rows<CsvRow>.Reader did not preserve the public resource field");
@@ -430,8 +429,6 @@ _ = writer.Close();
 
 using (Sap.ParseCache<long> cache = Functions.IntParseCache())
 {
-    // The reference carries its type argument: passed back, it parses at
-    // `int`, and the instance comes back as itself.
     Require(
         Functions.ParseFinalWith(cache, "41") == 41,
         "a generic reference lost its type argument");

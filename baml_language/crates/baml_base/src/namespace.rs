@@ -1,21 +1,13 @@
-//! Which namespace a file belongs to.
-
 use std::path::{Component, Path};
 
 pub use baml_project_root::BAML_SRC_DIR;
 
 use crate::Name;
 
-/// Whether a folder of this name only organizes files: its files belong to
-/// the namespace around it.
 pub fn is_transparent_folder(name: &str) -> bool {
     name.starts_with('_')
 }
 
-/// The namespace of the file at `relative` to its package's folder: the names
-/// of the folders it is in, outermost first, without those that start with
-/// `_`. The file's own name never counts, and neither does the `baml_src/` a
-/// project keeps its files in. Files that are not on disk may leave it out.
 pub fn namespace_path(relative: &Path) -> Vec<Name> {
     folder_names(relative.strip_prefix(BAML_SRC_DIR).unwrap_or(relative))
         .into_iter()
@@ -24,8 +16,6 @@ pub fn namespace_path(relative: &Path) -> Vec<Name> {
         .collect()
 }
 
-/// The folders `relative` is in, outermost first. A name that is not UTF-8
-/// keeps its replacement characters, so it is never mistaken for a valid one.
 pub fn folder_names(relative: &Path) -> Vec<String> {
     relative
         .parent()

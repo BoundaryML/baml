@@ -1,4 +1,3 @@
-//! Native filesystem, path, archive and configuration primitives for BAML applications.
 use std::{
     collections::HashSet,
     io::{Cursor, Read, Write},
@@ -115,9 +114,6 @@ impl io::IoNamespacePath for NativeSysOps {
                         PathBuf::from(home).join(path.strip_prefix("~").unwrap_or(Path::new("")));
                 }
             }
-            // Keep `..` on Unix: resolving it lexically changes the meaning
-            // of symlink paths, including paths to files that do not yet exist.
-            // Also make an explicitly relative base absolute in process mode.
             path_string(std::path::absolute(base.join(path)).map_err(error)?)
         })();
         SysOpOutput::Ready(result)
@@ -158,7 +154,6 @@ struct ArchivePaths {
     directories: HashSet<PathBuf>,
 }
 
-/// Reject duplicate names and file/directory conflicts, including implicit parents.
 fn unique_archive_path(
     path: &Path,
     is_directory: bool,
@@ -391,8 +386,6 @@ pub(crate) fn fs_canonicalize(native: &NativeSysOps, path: &str) -> SysOpOutput<
     let path = native.working_dir.resolve(path);
     blocking(move || path_string(std::fs::canonicalize(path).map_err(error)?))
 }
-/// Durably replace a file, tolerating transient Windows sharing conflicts.
-/// The directory is kept rather than removed on drop: the caller owns it.
 pub(crate) fn fs_make_temp_dir(_: &NativeSysOps, prefix: String) -> SysOpOutput<String> {
     if prefix.contains(std::path::is_separator) {
         return SysOpOutput::err(VmBamlError::InvalidArgument {
@@ -402,8 +395,6 @@ pub(crate) fn fs_make_temp_dir(_: &NativeSysOps, prefix: String) -> SysOpOutput<
     blocking(move || {
         let mut builder = tempfile::Builder::new();
         builder.prefix(&prefix);
-        // tempfile creates directories with the umask's permissions; Windows
-        // temp directories are already per-user.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -439,8 +430,6 @@ pub(crate) fn fs_write_atomic(
                 .map_err(error)?;
         }
         tmp.as_file().sync_all().map_err(error)?;
-        // Close the synchronized file before publication so a following writer
-        // does not inherit a destination held open by this writer.
         let temporary = tmp.into_temp_path();
         #[cfg(windows)]
         {
@@ -462,7 +451,6 @@ pub(crate) fn fs_write_atomic(
         }
         #[cfg(not(windows))]
         temporary.persist(&path).map_err(error)?;
-        // Persist the renamed directory entry as well as the file contents.
         #[cfg(unix)]
         std::fs::File::open(parent)
             .and_then(|directory| directory.sync_all())
@@ -470,13 +458,10 @@ pub(crate) fn fs_write_atomic(
         Ok(())
     })
 }
-/// A held lock: a `baml.fs.Lock`'s payload. Closing it, or dropping it,
-/// releases the lock.
 struct LockHandle(Mutex<Option<std::fs::File>>);
 
 impl sys_types::resource::LockResource for LockHandle {
     fn close(self: Arc<Self>) -> sys_types::OpOutput<()> {
-        // A poisoned lock still holds the file, which this releases.
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -484,7 +469,6 @@ impl sys_types::resource::LockResource for LockHandle {
         sys_types::OpOutput::ok(())
     }
 
-    // The OS handle and Mutex store no owned heap buffers.
     fn measure(&self, _: &mut sys_types::Meter) {}
 }
 pub(crate) fn fs_lock(
@@ -531,7 +515,6 @@ pub(crate) fn fs_lock(
 mod tests {
     use super::*;
 
-    /// Build both supported formats with the same ordered filesystem entries.
     fn fixture(format: &str, entries: &[(&str, bool)]) -> Vec<u8> {
         if format == "zip" {
             let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -564,7 +547,6 @@ mod tests {
         }
     }
 
-    /// Preflight, reads, and extraction reject file ancestors in either entry order.
     #[test]
     fn archive_file_directory_conflicts_are_rejected() {
         for format in ["zip", "tar.gz"] {
@@ -586,7 +568,6 @@ mod tests {
         }
     }
 
-    /// A directory introduced implicitly by a child can also appear explicitly.
     #[test]
     fn explicit_archive_directories_can_follow_their_children() {
         for format in ["zip", "tar.gz"] {

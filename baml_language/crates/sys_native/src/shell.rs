@@ -1,10 +1,3 @@
-//! Cross-platform shell detection and invocation.
-//!
-//! Follows the same approach as Codex:
-//! - macOS: user default → zsh → bash → /bin/sh
-//! - Linux: user default → bash → zsh → /bin/sh
-//! - Windows: pwsh → powershell → cmd.exe
-
 use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -26,7 +19,6 @@ pub struct ResolvedShell {
 }
 
 impl ShellType {
-    /// Detect shell type from a binary path by matching the file stem.
     fn from_path(path: &Path) -> Option<ShellType> {
         let stem = path.file_stem()?.to_str()?;
         match stem {
@@ -41,7 +33,6 @@ impl ShellType {
 }
 
 impl ResolvedShell {
-    /// Configure a `Command` to execute `command_str` through this shell.
     pub fn apply(&self, cmd: &mut tokio::process::Command, command_str: &str) {
         match self.shell_type {
             ShellType::Bash | ShellType::Zsh | ShellType::Sh => {
@@ -57,7 +48,6 @@ impl ResolvedShell {
     }
 }
 
-/// Returns the cached default shell for this platform.
 pub fn default_shell() -> &'static ResolvedShell {
     static SHELL: OnceLock<ResolvedShell> = OnceLock::new();
     SHELL.get_or_init(detect_shell)
@@ -74,18 +64,12 @@ fn detect_shell() -> ResolvedShell {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Unix
-// ---------------------------------------------------------------------------
-
 #[cfg(not(target_os = "windows"))]
 fn detect_unix() -> ResolvedShell {
-    // 1. User's default shell from passwd
     if let Some(shell) = user_default_shell() {
         return shell;
     }
 
-    // 2. Platform-ordered fallback chain
     #[cfg(target_os = "macos")]
     let candidates: &[(&str, ShellType)] =
         &[("/bin/zsh", ShellType::Zsh), ("/bin/bash", ShellType::Bash)];
@@ -103,14 +87,12 @@ fn detect_unix() -> ResolvedShell {
         }
     }
 
-    // 3. Ultimate fallback
     ResolvedShell {
         path: PathBuf::from("/bin/sh"),
         shell_type: ShellType::Sh,
     }
 }
 
-/// Read the user's default shell from the SHELL environment variable.
 #[cfg(not(target_os = "windows"))]
 fn user_default_shell() -> Option<ResolvedShell> {
     let shell_str = baml_env::raw_var("SHELL")?;
@@ -126,10 +108,6 @@ fn user_default_shell() -> Option<ResolvedShell> {
         shell_type,
     })
 }
-
-// ---------------------------------------------------------------------------
-// Windows
-// ---------------------------------------------------------------------------
 
 #[cfg(target_os = "windows")]
 fn detect_windows() -> ResolvedShell {
@@ -153,7 +131,6 @@ fn detect_windows() -> ResolvedShell {
         }
     }
 
-    // Ultimate fallback
     ResolvedShell {
         path: PathBuf::from("cmd.exe"),
         shell_type: ShellType::Cmd,
@@ -178,7 +155,6 @@ mod tests {
             ShellType::from_path(Path::new("/bin/sh")),
             Some(ShellType::Sh)
         );
-        // Windows-style paths only parse correctly on Windows
         #[cfg(target_os = "windows")]
         {
             assert_eq!(
@@ -201,7 +177,6 @@ mod tests {
     #[test]
     fn default_shell_resolves() {
         let shell = default_shell();
-        // Should always resolve to something
         assert!(
             !shell.path.as_os_str().is_empty(),
             "shell path should not be empty"

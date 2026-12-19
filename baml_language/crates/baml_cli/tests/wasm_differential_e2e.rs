@@ -1,7 +1,3 @@
-//! Differential tests for the WebAssembly backend: runs all 12 `wasm_diff`
-//! programs via `baml-cli run --wasm` and compares exact exit status and
-//! byte-for-byte stdout against their golden `.out` snapshots.
-
 #![allow(clippy::print_stderr)]
 
 use std::{
@@ -114,9 +110,6 @@ fn run_diff_case(name: &str) {
         "{name}: exit status mismatch (got {got_status}, expected {exp_status})\nstderr:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // `baml-cli run` always terminates a printed return value with `\n`, whereas
-    // golden `.out` files omit the extra newline before `--- stderr` for single-string
-    // return values that don't already end with `\n`.
     let norm_stdout = normalize_newlines(&out.stdout);
     let got_stdout = if !exp_stdout.ends_with(b"\n") && norm_stdout.ends_with(b"\n") {
         &norm_stdout[..norm_stdout.len() - 1]

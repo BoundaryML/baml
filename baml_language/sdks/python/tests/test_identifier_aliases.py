@@ -1,4 +1,3 @@
-"""Wire-identity tests for Python-safe generated identifier aliases."""
 
 from __future__ import annotations
 
@@ -48,8 +47,6 @@ def test_renamed_enum_member_encodes_raw_value_for_scalar_and_map_key():
         assert scalar.enum_value.name == "user.KeywordChoice"
         assert scalar.enum_value.value == "None"
 
-        # Map keys cross the boundary as strings only; an enum member is not
-        # one, whatever its value, so a dict keyed by one is refused.
         with pytest.raises(TypeError, match="map keys must be string"):
             _encode_inbound({KeywordChoice.None_: 1}, "choices")
     finally:
@@ -135,8 +132,6 @@ def test_stream_companion_calls_its_exact_fqn(monkeypatch):
     monkeypatch.setattr(
         baml_bridge, "_decode_call_result_async", lambda _value: "stream"
     )
-    # A stream companion's result is decoded into a `BamlStream`; this test
-    # pins the call's spelling, not the stream.
     monkeypatch.setattr(
         baml_bridge._stream,
         "_decode_stream_result",

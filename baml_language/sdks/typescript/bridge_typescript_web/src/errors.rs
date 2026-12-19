@@ -1,5 +1,3 @@
-//! JavaScript boundary-error adapters.
-
 use bridge_cffi::handle_cffi::HandleError;
 use wasm_bindgen::{JsError, JsValue};
 
@@ -8,8 +6,6 @@ pub(crate) const NOT_INITIALIZED: &str = "not_initialized";
 pub(crate) const COMPILATION: &str = "compilation";
 pub(crate) const CLIENT: &str = "client";
 
-/// Build an Error-like object whose stable `code` survives the wasm-bindgen
-/// exception boundary without relying on formatted Rust or N-API prefixes.
 pub(crate) fn setup_error(code: &'static str, message: impl AsRef<str>) -> JsValue {
     let error = js_sys::Error::new(message.as_ref());
     error.set_name("BamlBridgeSetupError");

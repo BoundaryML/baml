@@ -1,39 +1,23 @@
-//! Unit tests for the canonical type algebra, driven by a hand-built
-//! [`TypeContext`] stub that records nominal facts directly.
-
 use std::{cell::Cell, collections::HashMap};
 
 use super::*;
 use crate::{DeclName, Freshness, FunctionParamTy, Literal, Name, Ty};
 
-// ── stub context ───────────────────────────────────────────────────────────
-
 #[derive(Default)]
 struct Ctx {
     aliases: HashMap<DeclName, Ty>,
     generic_aliases: HashMap<DeclName, (Vec<ParamTy>, Ty)>,
-    /// `(concrete nominal head, interface head)` membership facts.
     impls: Vec<(DeclName, DeclName)>,
-    /// `(primitive name, interface head)` membership facts (e.g. `int: Compare`).
     prim_impls: Vec<(&'static str, DeclName)>,
-    /// `(interface head, required interface head)` direct requirements.
     requires: Vec<(DeclName, DeclName)>,
-    /// Conjunction (`T: A + B`) bounds per type variable.
     var_bounds: HashMap<ParamTy, Vec<Ty>>,
     enums: HashMap<DeclName, Vec<Name>>,
-    /// Declared `extends` bounds per `(interface head, associated-type name)`.
     assoc_bounds: HashMap<(DeclName, Name), Vec<Ty>>,
-    /// `(base, interface head, member) → reduced type` projection facts, for the
-    /// `project` oracle. A `Vec` (not a map) because `Ty` is not `Hash`.
     projections: Vec<(Ty, DeclName, Name, Ty)>,
-    /// How many times the algebra asked for an alias definition: a refutation
-    /// that skips canonicalization never asks.
     alias_lookups: Cell<usize>,
-    /// Write heads in the reverse of their own order ([`HeadOrder`]).
     writes_heads_reversed: bool,
 }
 
-/// The reverse of the heads' own order, and none of it known.
 impl HeadOrder<DeclName> for Ctx {
     type Arbitrary = ();
 
@@ -68,8 +52,6 @@ impl TypeContext for Ctx {
             .then_some(self as &dyn WrittenOrder<DeclName>)
     }
 
-    /// A name-based context represents a declaration by its own name, so this
-    /// is the identity — no resolution step, and never `None`.
     fn well_known(&self, head: WellKnownHead) -> Option<DeclName> {
         well_known_decl(crate::test_roots::lang(), head)
     }
@@ -140,8 +122,6 @@ impl TypeContext for Ctx {
     }
 }
 
-// ── constructors ─────────────────────────────────────────────────────────--
-
 fn qtn(s: &str) -> DeclName {
     crate::test_roots::local(Name::new(s))
 }
@@ -186,12 +166,8 @@ fn projection(base: Ty, iface_name: &str, member: &str) -> Ty {
     }
 }
 
-// ── projection reduction ─────────────────────────────────────────────────--
-
 #[test]
 fn projection_reduces_to_its_binding() {
-    // `(C as Foo).Assoc` *is* the type the oracle reduces it to — a pure type-level
-    // operator, so its canonical form is the reduced type.
     let ctx = Ctx {
         projections: vec![(class("C"), qtn("Foo"), Name::new("Assoc"), Ty::string())],
         ..Ctx::default()
@@ -203,13 +179,8 @@ fn projection_reduces_to_its_binding() {
     ));
 }
 
-// ── BEP-066 shared runtime-type algebra ──────────────────────────────────
-
 #[test]
 fn reflection_kind_classes_are_ordinary_classes_disjoint_from_the_carrier() {
-    // The nine kind views are wrapper classes holding `_ty: reflect.Type` —
-    // no subtyping edge relates them to the `type` carrier in either
-    // direction, and as nominal classes they are head-disjoint from it.
     let ctx = Ctx::default();
     let carrier = Ty::Type;
 
@@ -245,9 +216,6 @@ fn reflection_kind_classes_are_ordinary_classes_disjoint_from_the_carrier() {
 
 #[test]
 fn cyclic_projection_reduction_terminates_and_stays_opaque() {
-    // `(C as I).A → (C as J).B → (C as I).A → …`: fuel-bounded, so normalization
-    // terminates (this test completing proves it) and the projection stays opaque —
-    // never wrongly equated to a concrete type.
     let ctx = Ctx {
         projections: vec![
             (
@@ -272,24 +240,19 @@ fn cyclic_projection_reduction_terminates_and_stays_opaque() {
     ));
 }
 
-// ── union algebra ────────────────────────────────────────────────────────--
-
 #[test]
 fn union_aci() {
     let ctx = Ctx::default();
-    // Commutativity.
     assert!(equivalent(
         &union(vec![Ty::int(), Ty::string()]),
         &union(vec![Ty::string(), Ty::int()]),
         &ctx,
     ));
-    // Idempotence.
     assert!(equivalent(
         &union(vec![Ty::int(), Ty::int()]),
         &Ty::int(),
         &ctx
     ));
-    // Associativity / flattening.
     assert!(equivalent(
         &union(vec![Ty::int(), union(vec![Ty::string(), Ty::bool()])]),
         &union(vec![union(vec![Ty::int(), Ty::string()]), Ty::bool()]),
@@ -314,11 +277,6 @@ fn never_is_removed_unknown_absorbs() {
 
 #[test]
 fn literal_types_are_subtypes_of_their_base_only() {
-    // A literal type is a member of its base primitive's value set — a free,
-    // representation-preserving widening (TYPE_SYSTEM.md §BAML Subtyping Cases) —
-    // and of any union/optional containing it. It does NOT cross representations:
-    // `42 <: float` would be an int→float coercion, which is not a subtype
-    // relation.
     let ctx = Ctx::default();
     assert!(is_subtype(&lit_int(42), &Ty::int(), &ctx));
     assert!(is_subtype(&lit_float("3.14"), &Ty::float(), &ctx));
@@ -333,7 +291,6 @@ fn literal_types_are_subtypes_of_their_base_only() {
         &ctx
     ));
     assert!(!is_subtype(&lit_int(42), &Ty::float(), &ctx));
-    // Union / optional membership.
     assert!(is_subtype(
         &lit_int(42),
         &union(vec![Ty::string(), Ty::int()]),
@@ -345,10 +302,6 @@ fn literal_types_are_subtypes_of_their_base_only() {
 
 #[test]
 fn numeric_types_do_not_widen_across_representations() {
-    // Concrete types are atomic: `int` (i64) is not a subtype of `float` (f64 —
-    // precision loss past 2^53) nor of `bigint` (heap representation); those
-    // conversions are explicit or FFI-boundary coercions, never subtyping. The
-    // same holds under an (invariant) container.
     let ctx = Ctx::default();
     assert!(!is_subtype(&Ty::int(), &Ty::float(), &ctx));
     assert!(!is_subtype(&Ty::int(), &bigint(), &ctx));
@@ -358,7 +311,6 @@ fn numeric_types_do_not_widen_across_representations() {
 #[test]
 fn literal_into_base_absorption() {
     let ctx = Ctx::default();
-    // `int | 99 == int`.
     assert!(equivalent(
         &union(vec![lit_int(99), Ty::int()]),
         &Ty::int(),
@@ -368,7 +320,6 @@ fn literal_into_base_absorption() {
         normalize(&union(vec![lit_int(99), Ty::int()]), &ctx),
         Ty::int()
     );
-    // A bare literal does not absorb into a different base.
     assert!(!equivalent(
         &union(vec![lit_int(99), Ty::string()]),
         &Ty::int(),
@@ -387,27 +338,22 @@ fn optional_is_union_with_null() {
     ));
 }
 
-// ── enums ──────────────────────────────────────────────────────────────────
-
 #[test]
 fn enum_completeness_collapse() {
     let mut ctx = Ctx::default();
     ctx.enums
         .insert(qtn("Side"), vec![Name::new("Left"), Name::new("Right")]);
 
-    // All variants present → the enum.
     assert!(equivalent(
         &union(vec![variant("Side", "Left"), variant("Side", "Right")]),
         &enum_ty("Side"),
         &ctx,
     ));
-    // An incomplete set does NOT collapse.
     assert!(!equivalent(
         &variant("Side", "Left"),
         &enum_ty("Side"),
         &ctx
     ));
-    // A bare enum absorbs its own variants.
     assert!(equivalent(
         &union(vec![variant("Side", "Left"), enum_ty("Side")]),
         &enum_ty("Side"),
@@ -417,7 +363,6 @@ fn enum_completeness_collapse() {
 
 #[test]
 fn unknown_enum_does_not_collapse() {
-    // No `enum_variants` fact registered → fail-safe: keep the variants.
     let ctx = Ctx::default();
     assert!(!equivalent(
         &union(vec![variant("Side", "Left"), variant("Side", "Right")]),
@@ -426,21 +371,17 @@ fn unknown_enum_does_not_collapse() {
     ));
 }
 
-// ── interface absorption ─────────────────────────────────────────────────--
-
 #[test]
 fn concrete_implements_interface() {
     let mut ctx = Ctx::default();
     ctx.impls.push((qtn("Dog"), qtn("Animal")));
 
     assert!(is_subtype(&class("Dog"), &iface("Animal"), &ctx));
-    // `Dog | Animal == Animal`.
     assert!(equivalent(
         &union(vec![class("Dog"), iface("Animal")]),
         &iface("Animal"),
         &ctx,
     ));
-    // A non-implementor is not absorbed.
     assert!(!is_subtype(&class("Rock"), &iface("Animal"), &ctx));
     assert!(!equivalent(
         &union(vec![class("Rock"), iface("Animal")]),
@@ -455,7 +396,6 @@ fn interface_requires_absorption() {
     ctx.requires.push((qtn("Compare"), qtn("Equals")));
 
     assert!(is_subtype(&iface("Compare"), &iface("Equals"), &ctx));
-    // `Compare | Equals == Equals`.
     assert!(equivalent(
         &union(vec![iface("Compare"), iface("Equals")]),
         &iface("Equals"),
@@ -470,13 +410,11 @@ fn type_var_bound_absorption() {
     ctx.var_bounds.insert(param(0, "T"), vec![iface("Animal")]);
 
     assert!(is_subtype(&typevar(0, "T"), &iface("Animal"), &ctx));
-    // `T | Animal == Animal` when `T: Animal`.
     assert!(equivalent(
         &union(vec![typevar(0, "T"), iface("Animal")]),
         &iface("Animal"),
         &ctx,
     ));
-    // A different type variable is not absorbed and not equivalent.
     assert!(!equivalent(&typevar(0, "T"), &typevar(1, "U"), &ctx));
 }
 
@@ -491,22 +429,16 @@ fn type_var_bounds_use_full_param_identity() {
 
 #[test]
 fn type_var_conjunction_bound() {
-    // `T: Animal + Compare` (a Rust-style `+` conjunction), and `Compare`
-    // transitively requires `Equals`.
     let mut ctx = Ctx::default();
     ctx.var_bounds
         .insert(param(0, "T"), vec![iface("Animal"), iface("Compare")]);
     ctx.requires.push((qtn("Compare"), qtn("Equals")));
 
-    // Each conjunct is provable on its own…
     assert!(is_subtype(&typevar(0, "T"), &iface("Animal"), &ctx));
     assert!(is_subtype(&typevar(0, "T"), &iface("Compare"), &ctx));
-    // …including transitively through a conjunct's `requires`.
     assert!(is_subtype(&typevar(0, "T"), &iface("Equals"), &ctx));
-    // An interface that no conjunct provides is not a supertype.
     assert!(!is_subtype(&typevar(0, "T"), &iface("Serialize"), &ctx));
 
-    // Union absorption follows the same per-conjunct rule.
     assert!(equivalent(
         &union(vec![typevar(0, "T"), iface("Equals")]),
         &iface("Equals"),
@@ -519,8 +451,6 @@ fn type_var_conjunction_bound() {
     ));
 }
 
-// ── invariant generics ───────────────────────────────────────────────────--
-
 #[test]
 fn generics_are_invariant_up_to_equivalence() {
     let ctx = Ctx::default();
@@ -529,7 +459,6 @@ fn generics_are_invariant_up_to_equivalence() {
         &class1("Box", Ty::string()),
         &ctx
     ));
-    // Equivalent argument spellings make the containers equivalent.
     assert!(equivalent(
         &class1("Box", union(vec![lit_int(1), Ty::int()])),
         &class1("Box", Ty::int()),
@@ -541,8 +470,6 @@ fn generics_are_invariant_up_to_equivalence() {
         &ctx
     ));
 }
-
-// ── subtype basics ───────────────────────────────────────────────────────--
 
 #[test]
 fn subtype_basics() {
@@ -556,10 +483,8 @@ fn subtype_basics() {
     assert!(is_subtype(&Ty::int(), &unknown, &ctx));
     assert!(!is_subtype(&unknown, &Ty::int(), &ctx));
 
-    // No numeric coercion across representations.
     assert!(!is_subtype(&Ty::int(), &Ty::Bigint, &ctx));
 
-    // Union decomposition.
     assert!(is_subtype(
         &Ty::int(),
         &union(vec![Ty::int(), Ty::string()]),
@@ -577,17 +502,8 @@ fn subtype_basics() {
     ));
 }
 
-// ── subtyping: variance, holes, unions (flip de-risk) ─────────────────────--
-
 #[test]
 fn invariant_arg_distinguishes_top_from_recovery_sentinel() {
-    // The exact divergence the subtyping migration relies on. Generics are
-    // invariant (TYPE_SYSTEM.md §Variance), so the genuine top type `unknown`
-    // (`Unknown`) is invariant-distinct: `Box<unknown>` is NOT `Box<int>`.
-    // The error-recovery sentinel (`Error`) is different — it stays
-    // bidirectionally compatible, so a recovered `Box<Error>` never cascades a
-    // subtype error. Keeping the two apart is what lets error recovery use the
-    // sentinel while `unknown` keeps its sound invariant identity.
     let ctx = Ctx::default();
     let top = Ty::Unknown;
     let sentinel = Ty::Error;
@@ -617,10 +533,6 @@ fn invariant_arg_distinguishes_top_from_recovery_sentinel() {
 
 #[test]
 fn function_subtyping_is_contravariant_in_params_covariant_in_return() {
-    // TYPE_SYSTEM.md §Variance: `foo: (int | string) -> bool throws never` is a
-    // subtype of `(int) -> bool | float throws never` — the parameter is
-    // contravariant (`int <: int | string`) and the return covariant
-    // (`bool <: bool | float`).
     let ctx = Ctx::default();
     let never = Ty::Never;
     let float = Ty::Float;
@@ -638,16 +550,11 @@ fn function_subtyping_is_contravariant_in_params_covariant_in_return() {
         throws: Box::new(never),
     };
     assert!(is_subtype(&foo, &expected, &ctx));
-    // The reverse fails: `int | string` (foo's param) is not <: `int`, so the
-    // contravariant direction rejects it.
     assert!(!is_subtype(&expected, &foo, &ctx));
 }
 
 #[test]
 fn function_throws_is_covariant() {
-    // Error type is covariant (TYPE_SYSTEM.md, Subtyping Rules → Variance): a
-    // function that throws `never` is a subtype of one that throws `int`, but not
-    // the reverse.
     let ctx = Ctx::default();
     let mk = |throws: Ty| Ty::Function {
         params: Box::new([]),
@@ -661,9 +568,6 @@ fn function_throws_is_covariant() {
 
 #[test]
 fn function_required_param_names_are_insignificant() {
-    // Required params are positional; their names are not part of the type
-    // (TYPE_SYSTEM.md, Subtyping Rules), so two functions differing only in a
-    // required param's name are equivalent (a named vs unnamed one too).
     let ctx = Ctx::default();
     let mk = |name: Option<&str>| Ty::Function {
         params: Box::new([FunctionParamTy::required(name.map(Name::new), Ty::int())]),
@@ -676,9 +580,6 @@ fn function_required_param_names_are_insignificant() {
 
 #[test]
 fn function_optional_params_follow_the_superset_rule() {
-    // Optional params (BEP-033) are matched by name, and the *subtype* declares a
-    // superset of them — a subset function type accepts more optional args
-    // (TYPE_SYSTEM.md, Subtyping Rules). Their order is insignificant.
     let ctx = Ctx::default();
     let func = |params: Vec<FunctionParamTy>| Ty::Function {
         params: params.into(),
@@ -692,11 +593,9 @@ fn function_optional_params_follow_the_superset_rule() {
     let two = func(vec![req.clone(), opt_max.clone(), opt_filter.clone()]);
     let one = func(vec![req.clone(), opt_filter.clone()]);
 
-    // More optionals <: fewer optionals; the reverse fails (missing `max`).
     assert!(is_subtype(&two, &one, &ctx));
     assert!(!is_subtype(&one, &two, &ctx));
 
-    // Optional order does not matter: reordered forms are mutual subtypes.
     let two_reordered = func(vec![req, opt_filter, opt_max]);
     assert!(is_subtype(&two, &two_reordered, &ctx));
     assert!(is_subtype(&two_reordered, &two, &ctx));
@@ -704,8 +603,6 @@ fn function_optional_params_follow_the_superset_rule() {
 
 #[test]
 fn function_optional_and_required_params_are_incomparable() {
-    // A single-required-param function and a single-optional-param function are
-    // unrelated: the required-arity check (equal counts) already fails both ways.
     let ctx = Ctx::default();
     let mk = |optional: bool| Ty::Function {
         params: Box::new([if optional {
@@ -726,19 +623,16 @@ fn interface_membership_through_unions() {
     ctx.impls.push((qtn("Dog"), qtn("Animal")));
     ctx.impls.push((qtn("Cat"), qtn("Animal")));
 
-    // A concrete implementor is a subtype of an interface wrapped in a union.
     assert!(is_subtype(
         &class("Dog"),
         &union(vec![iface("Animal"), Ty::null()]),
         &ctx,
     ));
-    // A union of implementors is a subtype of the interface (left-union rule).
     assert!(is_subtype(
         &union(vec![class("Dog"), class("Cat")]),
         &iface("Animal"),
         &ctx,
     ));
-    // …but `null` is not a member of the bare interface.
     assert!(!is_subtype(
         &Ty::optional(class("Dog")),
         &iface("Animal"),
@@ -748,10 +642,6 @@ fn interface_membership_through_unions() {
 
 #[test]
 fn type_var_is_reflexive_independent_of_its_bound() {
-    // A type variable is a subtype of itself, of a union containing itself, and
-    // of its own optional — by identity, no bound needed. (The legacy oracle
-    // special-cased this before bound expansion; the canonical algebra gets it
-    // from reflexivity + the right-union rule.)
     let ctx = Ctx::default();
     assert!(is_subtype(&typevar(0, "T"), &typevar(0, "T"), &ctx));
     assert!(is_subtype(
@@ -764,17 +654,11 @@ fn type_var_is_reflexive_independent_of_its_bound() {
         &Ty::optional(typevar(0, "T")),
         &ctx
     ));
-    // An unbounded `T` is not a subtype of an unrelated concrete type.
     assert!(!is_subtype(&typevar(0, "T"), &Ty::int(), &ctx));
 }
 
 #[test]
 fn symbolic_associated_type_projection_subtypes_via_its_bound() {
-    // `interface Iter { type Item extends Summarizable }`, with `Summarizable`
-    // transitively requiring `Displayable`. A still-symbolic projection
-    // `(T as Iter).Item` (the base is a type variable, so it can't be resolved
-    // to a concrete type) is a subtype of its declared bound's supertypes — the
-    // projection analogue of a type-var bound.
     let mut ctx = Ctx::default();
     ctx.assoc_bounds.insert(
         (qtn("Iter"), Name::new("Item")),
@@ -794,15 +678,10 @@ fn symbolic_associated_type_projection_subtypes_via_its_bound() {
     );
 
     assert!(is_subtype(&iter_proj, &iface("Summarizable"), &ctx));
-    // …including transitively through the bound's `requires`.
     assert!(is_subtype(&iter_proj, &iface("Displayable"), &ctx));
-    // Not a subtype of an interface the bound doesn't provide.
     assert!(!is_subtype(&iter_proj, &iface("Unrelated"), &ctx));
-    // Reflexivity still holds (the projection is equal to itself).
     assert!(is_subtype(&iter_proj, &iter_proj, &ctx));
 }
-
-// ── aliases & recursion ──────────────────────────────────────────────────--
 
 #[test]
 fn non_recursive_alias_expands() {
@@ -815,14 +694,12 @@ fn non_recursive_alias_expands() {
 fn unresolved_alias_is_opaque() {
     let ctx = Ctx::default();
     let a = Ty::TypeAlias(qtn("Missing"));
-    // Equal only to itself; never equated to a concrete type (fail-safe).
     assert!(equivalent(&a, &a, &ctx));
     assert!(!equivalent(&a, &Ty::int(), &ctx));
 }
 
 #[test]
 fn recursive_alias_terminates() {
-    // `Tree = int | Box<Tree>` — normalization and subtyping must not diverge.
     let mut ctx = Ctx::default();
     let tree = qtn("Tree");
     ctx.aliases.insert(
@@ -833,16 +710,11 @@ fn recursive_alias_terminates() {
 
     assert!(equivalent(&alias, &alias, &ctx));
     assert!(is_subtype(&alias, &alias, &ctx));
-    // The recursive alias is not equivalent to a flat unrelated type.
     assert!(!equivalent(&alias, &Ty::int(), &ctx));
 }
 
-// ── bool completeness ────────────────────────────────────────────────────--
-
 #[test]
 fn complete_bool_literals_collapse_to_bool() {
-    // `(true | false) == bool` (TYPE_SYSTEM.md §Subtyping Cases) — the bool
-    // analogue of enum completeness, context-free.
     let ctx = Ctx::default();
     let both = union(vec![lit_bool(true), lit_bool(false)]);
     assert!(equivalent(&both, &Ty::bool(), &ctx));
@@ -853,15 +725,12 @@ fn complete_bool_literals_collapse_to_bool() {
         &union(vec![Ty::bool(), Ty::int()]),
         &ctx,
     ));
-    // A single literal does not collapse (absorption into a present base still
-    // applies).
     assert!(!equivalent(&lit_bool(true), &Ty::bool(), &ctx));
     assert!(equivalent(
         &union(vec![Ty::bool(), lit_bool(true)]),
         &Ty::bool(),
         &ctx
     ));
-    // Through recursion: the collapse applies inside μ-bodies too.
     let mut ctx = Ctx::default();
     ctx.aliases.insert(
         qtn("A"),
@@ -872,9 +741,6 @@ fn complete_bool_literals_collapse_to_bool() {
     assert!(equivalent(&alias("A"), &alias("B"), &ctx));
 }
 
-// ── equirecursive canonical forms ────────────────────────────────────────--
-
-/// `type A = int | A[]` registered under the given name.
 fn int_list_alias(ctx: &mut Ctx, name: &str) {
     ctx.aliases
         .insert(qtn(name), union(vec![Ty::int(), list(alias(name))]));
@@ -882,8 +748,6 @@ fn int_list_alias(ctx: &mut Ctx, name: &str) {
 
 #[test]
 fn alpha_equivalent_recursive_aliases() {
-    // Recursive aliases are equirecursive: the alias name carries no identity,
-    // so two aliases with the same definition denote the same type.
     let mut ctx = Ctx::default();
     int_list_alias(&mut ctx, "A");
     int_list_alias(&mut ctx, "B");
@@ -898,7 +762,6 @@ fn alpha_equivalent_recursive_aliases() {
 
 #[test]
 fn recursive_alias_spelling_invariance() {
-    // Every finite unfolding of a recursive alias spells the same regular tree.
     let mut ctx = Ctx::default();
     int_list_alias(&mut ctx, "A");
     let body = union(vec![Ty::int(), list(alias("A"))]);
@@ -915,7 +778,6 @@ fn recursive_alias_spelling_invariance() {
 
 #[test]
 fn mutually_recursive_aliases_are_equivalent() {
-    // `type A = int | B[]` and `type B = int | A[]` unfold to one tree.
     let mut ctx = Ctx::default();
     ctx.aliases
         .insert(qtn("A"), union(vec![Ty::int(), list(alias("B"))]));
@@ -931,9 +793,6 @@ fn mutually_recursive_aliases_are_equivalent() {
 
 #[test]
 fn unguarded_members_are_vacuous() {
-    // Productivity: an unguarded recursive union member admits only vacuous
-    // circular derivations, so it contributes nothing — `type A = A | A[]` is
-    // `type B = B[]`, and a fully unguarded `type C = C` is uninhabited.
     let mut ctx = Ctx::default();
     ctx.aliases
         .insert(qtn("A"), union(vec![alias("A"), list(alias("A"))]));
@@ -941,12 +800,8 @@ fn unguarded_members_are_vacuous() {
     ctx.aliases.insert(qtn("C"), alias("C"));
     assert!(equivalent(&alias("A"), &alias("B"), &ctx));
     assert!(equivalent(&alias("C"), &Ty::Never, &ctx));
-    // The soundness regression: before ε-closure, the assumption-set probe
-    // fired on `string ≤ A` through the unguarded member without crossing a
-    // constructor, wrongly answering `true`.
     assert!(!is_subtype(&Ty::string(), &alias("A"), &ctx));
     assert!(!is_subtype(&class("Dog"), &alias("A"), &ctx));
-    // The guarded content is still there.
     assert!(is_subtype(&list(alias("A")), &alias("A"), &ctx));
 }
 
@@ -982,24 +837,19 @@ fn normalize_is_idempotent_on_recursive_aliases() {
 fn normalize_folds_nested_recursion_and_unfolds_the_root() {
     let mut ctx = Ctx::default();
     int_list_alias(&mut ctx, "A");
-    // Root-unfold-once: a recursive alias at the root exposes its head
-    // constructor, with the recursive occurrence folded back to the name.
     assert_eq!(
         ctx.normalize(&alias("A")),
         union(vec![Ty::int(), list(alias("A"))])
     );
-    // Nested recursion stays folded: `A[]` renders as `A[]`, not the unfolding.
     assert_eq!(ctx.normalize(&list(alias("A"))), list(alias("A")));
     assert_eq!(
         ctx.normalize(&class1("Box", alias("A"))),
         class1("Box", alias("A"))
     );
-    // The inline spelling converges to the same rendering as the alias.
     assert_eq!(
         ctx.normalize(&union(vec![Ty::int(), list(alias("A"))])),
         union(vec![Ty::int(), list(alias("A"))])
     );
-    // An unguarded member vanishes from the rendering too.
     ctx.aliases
         .insert(qtn("U"), union(vec![alias("U"), list(alias("U"))]));
     assert_eq!(ctx.normalize(&alias("U")), list(alias("U")));
@@ -1007,8 +857,6 @@ fn normalize_folds_nested_recursion_and_unfolds_the_root() {
 
 #[test]
 fn absorption_completes_across_recursion() {
-    // `type A = I | Box<A>` with `Box implements I`: the recursive member is
-    // absorbed into the interface, and the μ-binder disappears with it.
     let mut ctx = Ctx::default();
     ctx.impls.push((qtn("Box"), qtn("I")));
     ctx.aliases
@@ -1022,23 +870,16 @@ fn recursive_disjointness_is_sound() {
     let mut ctx = Ctx::default();
     int_list_alias(&mut ctx, "A");
     ctx.aliases.insert(qtn("R"), class1("Box", alias("R")));
-    // Two spellings of one recursive type are NOT disjoint invariant arguments
-    // (unsound constant-folding of `==` before canonicalization was complete).
     let spelled = class1("Box", alias("A"));
     let unfolded = class1("Box", union(vec![Ty::int(), list(alias("A"))]));
     assert!(!ctx.definitely_disjoint(&spelled, &unfolded));
     assert_eq!(ctx.constant_equality(&spelled, &unfolded), None);
-    // Genuinely different types keep their provable disjointness through μ.
     assert!(ctx.definitely_disjoint(&alias("R"), &class("Dog")));
     assert!(ctx.definitely_disjoint(&class1("Box", alias("R")), &class("Dog")));
 }
 
-// ── compare-style exact-type use (the motivating case) ───────────────────--
-
 #[test]
 fn catch_result_union_equals_base() {
-    // `(... catch ...) < 0` widens to `int | 99` vs `int`; exact-type ordering
-    // needs these to be equivalent so the comparison is accepted.
     let ctx = Ctx::default();
     assert!(equivalent(
         &union(vec![Ty::int(), lit_int(99)]),
@@ -1047,8 +888,6 @@ fn catch_result_union_equals_base() {
     ));
 }
 
-// ── concrete-type disjointness (`==` always-false fold) ──────────────────--
-
 fn bigint() -> Ty {
     Ty::Bigint
 }
@@ -1056,20 +895,15 @@ fn bigint() -> Ty {
 #[test]
 fn disjoint_distinct_primitives() {
     let ctx = Ctx::default();
-    // `5 == 5n`: an int literal and bigint never share a concrete type.
     assert!(definitely_disjoint(&lit_int(5), &bigint(), &ctx));
     assert!(definitely_disjoint(&Ty::int(), &bigint(), &ctx));
     assert!(definitely_disjoint(&Ty::int(), &Ty::string(), &ctx));
     assert!(definitely_disjoint(&lit_int(1), &Ty::string(), &ctx));
-    // Distinct primitive literals are disjoint (unoverridable built-in equality).
     assert!(definitely_disjoint(&lit_int(1), &lit_int(2), &ctx));
     assert!(definitely_disjoint(&lit_str("a"), &lit_str("b"), &ctx));
-    // Same family (incl. literal inside its base, equal literals) → not disjoint.
     assert!(!definitely_disjoint(&Ty::int(), &Ty::int(), &ctx));
     assert!(!definitely_disjoint(&lit_int(1), &Ty::int(), &ctx));
     assert!(!definitely_disjoint(&lit_int(1), &lit_int(1), &ctx));
-    // Floats are excluded from literal disjointness (NaN / decimal aliasing),
-    // but still disjoint across categories.
     assert!(!definitely_disjoint(
         &lit_float("1.5"),
         &lit_float("2.5"),
@@ -1081,7 +915,6 @@ fn disjoint_distinct_primitives() {
 #[test]
 fn disjoint_invariant_generic_classes() {
     let ctx = Ctx::default();
-    // Invariant: distinct instantiations are distinct runtime types.
     assert!(definitely_disjoint(
         &class1("Box", Ty::int()),
         &class1("Box", Ty::string()),
@@ -1092,15 +925,12 @@ fn disjoint_invariant_generic_classes() {
         &class1("Box", Ty::int()),
         &ctx
     ));
-    // `unknown` is the determined top type, so `Box<unknown>` is a distinct
-    // invariant instantiation from `Box<int>` → disjoint.
     let unknown = Ty::Unknown;
     assert!(definitely_disjoint(
         &class1("Box", unknown),
         &class1("Box", Ty::int()),
         &ctx
     ));
-    // A not-yet-resolved generic argument could realize to match → not provable.
     assert!(!definitely_disjoint(
         &class1("Box", typevar(0, "T")),
         &class1("Box", Ty::int()),
@@ -1117,12 +947,6 @@ fn map_ty(key: Ty, value: Ty) -> Ty {
 
 #[test]
 fn containers_are_invariant_even_when_the_element_is_a_genuine_subtype() {
-    // The memory-corruption example (TYPE_SYSTEM.md §Variance): `Dog <: Animal`
-    // does NOT make `list<Dog> <: list<Animal>`. Element subtyping would let a
-    // caller holding the `list<Animal>` view store a non-`Dog` into a `list<Dog>`,
-    // so the containers are invariant — related only when the elements are mutual
-    // subtypes (equivalent). This is the exact rule value-checking now enforces by
-    // routing through this relation instead of the legacy element-covariant one.
     let mut ctx = Ctx::default();
     ctx.impls.push((qtn("Dog"), qtn("Animal")));
     assert!(is_subtype(&class("Dog"), &iface("Animal"), &ctx));
@@ -1137,13 +961,11 @@ fn containers_are_invariant_even_when_the_element_is_a_genuine_subtype() {
         &map_ty(Ty::string(), iface("Animal")),
         &ctx,
     ));
-    // A generic class is invariant in its argument for the same reason.
     assert!(!is_subtype(
         &class1("Box", class("Dog")),
         &class1("Box", iface("Animal")),
         &ctx,
     ));
-    // Reflexive same-instantiation still holds.
     assert!(is_subtype(
         &Ty::list(class("Dog")),
         &Ty::list(class("Dog")),
@@ -1154,7 +976,6 @@ fn containers_are_invariant_even_when_the_element_is_a_genuine_subtype() {
 #[test]
 fn disjoint_containers_are_invariant() {
     let ctx = Ctx::default();
-    // Different constructors / categories → disjoint.
     assert!(definitely_disjoint(&Ty::list(Ty::int()), &Ty::int(), &ctx));
     assert!(definitely_disjoint(
         &Ty::list(Ty::int()),
@@ -1166,8 +987,6 @@ fn disjoint_containers_are_invariant() {
         &class("Dog"),
         &ctx
     ));
-    // Invariant: distinct element/value instantiations are disjoint (type args
-    // are real instance data — there is no empty-container overlap).
     assert!(definitely_disjoint(
         &Ty::list(Ty::int()),
         &Ty::list(Ty::string()),
@@ -1178,20 +997,17 @@ fn disjoint_containers_are_invariant() {
         &map_ty(Ty::string(), Ty::bool()),
         &ctx
     ));
-    // Same instantiation → not disjoint.
     assert!(!definitely_disjoint(
         &Ty::list(Ty::int()),
         &Ty::list(Ty::int()),
         &ctx
     ));
-    // `unknown` element is determined → `list<unknown>` is disjoint from `list<int>`.
     let list_unknown = Ty::list(Ty::Unknown);
     assert!(definitely_disjoint(
         &list_unknown,
         &Ty::list(Ty::int()),
         &ctx
     ));
-    // A not-yet-resolved generic element → not provably disjoint.
     assert!(!definitely_disjoint(
         &Ty::list(typevar(0, "T")),
         &Ty::list(Ty::int()),
@@ -1211,9 +1027,6 @@ fn disjoint_distinct_classes_and_enums() {
 
 #[test]
 fn same_enum_variants_are_not_disjoint() {
-    // `E.A` vs `E.B` share concrete enum `E`, so the result depends on `E`'s
-    // equality (a custom `Equals` could make them equal) — decided at runtime,
-    // never folded.
     let ctx = Ctx::default();
     assert!(!definitely_disjoint(
         &variant("Foo", "A"),
@@ -1225,7 +1038,6 @@ fn same_enum_variants_are_not_disjoint() {
         &enum_ty("Foo"),
         &ctx
     ));
-    // Variants of *different* enums are disjoint.
     assert!(definitely_disjoint(
         &variant("Foo", "A"),
         &variant("Bar", "X"),
@@ -1240,7 +1052,6 @@ fn non_ground_types_are_never_disjoint() {
     assert!(!definitely_disjoint(&Ty::int(), &unknown, &ctx));
     assert!(!definitely_disjoint(&Ty::int(), &typevar(0, "T"), &ctx));
     assert!(!definitely_disjoint(&Ty::int(), &iface("Animal"), &ctx));
-    // A concrete vs an interface it might implement: not provably disjoint.
     assert!(!definitely_disjoint(&class("Dog"), &iface("Animal"), &ctx));
 }
 
@@ -1270,8 +1081,6 @@ fn disjoint_null() {
     assert!(!definitely_disjoint(&null, &null, &ctx));
 }
 
-// ── always-equal fold (`==` provably true) ───────────────────────────────--
-
 fn lit_str(s: &str) -> Ty {
     Ty::Literal(Literal::String(s.to_string()), Freshness::Regular)
 }
@@ -1290,7 +1099,6 @@ fn equal_same_primitive_literals_and_null() {
     assert!(definitely_equal(&lit_str("a"), &lit_str("a"), &ctx));
     assert!(definitely_equal(&lit_bool(true), &lit_bool(true), &ctx));
     assert!(definitely_equal(&null, &null, &ctx));
-    // Different values of the same primitive are not always-equal.
     assert!(!definitely_equal(&lit_int(1), &lit_int(2), &ctx));
     assert!(!definitely_equal(&lit_bool(true), &lit_bool(false), &ctx));
 }
@@ -1298,28 +1106,20 @@ fn equal_same_primitive_literals_and_null() {
 #[test]
 fn equal_requires_singleton_with_unoverridable_eq() {
     let ctx = Ctx::default();
-    // Base primitives are not singletons — `int == int` is not always true.
     assert!(!definitely_equal(&Ty::int(), &Ty::int(), &ctx));
-    // A literal vs its base is not always-equal (the base value may differ).
     assert!(!definitely_equal(&lit_int(1), &Ty::int(), &ctx));
-    // Float literals are excluded (NaN-safety), even when identical.
     assert!(!definitely_equal(
         &lit_float("1.5"),
         &lit_float("1.5"),
         &ctx
     ));
-    // Enum-variant singletons are excluded: a dynamic package could add an
-    // `Equals` to the enum after compilation.
     assert!(!definitely_equal(
         &variant("Foo", "A"),
         &variant("Foo", "A"),
         &ctx
     ));
-    // Class singletons (and distinct values generally) are not folded.
     assert!(!definitely_equal(&class("Dog"), &class("Dog"), &ctx));
 }
-
-// ── reflect.AnyClass ──────────────────────────────────────────────────────────
 
 fn any_class() -> Ty {
     Ty::Interface(
@@ -1349,8 +1149,6 @@ fn any_class_membership_is_derived_for_classes_only() {
 
 #[test]
 fn any_class_admits_every_reflection_kind_view() {
-    // The kind views are ordinary classes with an ordinary field, so they
-    // inhabit `AnyClass` like any other class — no carve-out.
     let ctx = Ctx::default();
     let target = any_class();
     for kind in crate::type_kind::TypeKind::ALL {
@@ -1365,11 +1163,6 @@ fn any_class_admits_every_reflection_kind_view() {
     }
 }
 
-// ── BEP-062: reflect.AnyFunction ──────────────────────────────────────────────
-
-/// `reflect.AnyFunction<...pins>` with the given associated-type pins. An empty
-/// list models a pre-default-fill existential (lowering normally fills
-/// `Returns`/`Throws` with `unknown`).
 fn any_function(pins: Vec<(&str, Ty)>) -> Ty {
     Ty::Interface(
         crate::test_roots::new(Name::new("reflect"), vec![], Name::new("AnyFunction")),
@@ -1388,9 +1181,6 @@ fn simple_fn(ret: Ty, throws: Ty) -> Ty {
 
 #[test]
 fn every_function_implements_bare_any_function() {
-    // BEP-062: conformance is compiler-derived with no impl in the context.
-    // Both the default-filled existential (`Returns`/`Throws` pinned to
-    // `unknown`) and a pin-free one accept any function shape.
     let ctx = Ctx::default();
     let never = Ty::Never;
     let filled = any_function(vec![("Returns", Ty::unknown()), ("Throws", Ty::unknown())]);
@@ -1409,8 +1199,6 @@ fn every_function_implements_bare_any_function() {
         &any_function(vec![]),
         &ctx
     ));
-    // Non-function values do not conform through the derived rule; they fall
-    // to the ordinary nominal fact, which this context does not claim.
     assert!(!is_subtype(&Ty::int(), &filled, &ctx));
     assert!(!is_subtype(&class("Doc"), &filled, &ctx));
 }
@@ -1423,7 +1211,6 @@ fn any_function_pins_check_the_functions_channels_covariantly() {
         ("Returns", union(vec![Ty::int(), Ty::string()])),
         ("Throws", Ty::unknown()),
     ]);
-    // `int <: int | string` fits the `Returns` pin; `bool` does not.
     assert!(is_subtype(
         &simple_fn(Ty::int(), never.clone()),
         &ret_pin,
@@ -1434,8 +1221,6 @@ fn any_function_pins_check_the_functions_channels_covariantly() {
         &ret_pin,
         &ctx
     ));
-    // A non-throwing function (`throws never`) fits every `Throws` pin; a
-    // mismatched error class does not.
     let throws_pin = any_function(vec![
         ("Returns", Ty::unknown()),
         ("Throws", class("ToolError")),
@@ -1455,10 +1240,6 @@ fn any_function_pins_check_the_functions_channels_covariantly() {
 
 #[test]
 fn any_function_existentials_are_covariant_in_their_pins() {
-    // Unlike every other interface binding (invariant), `AnyFunction`'s pins
-    // only describe outputs of the held function, so the existentials
-    // themselves relate covariantly: `AnyFunction<Returns = int>` fits where
-    // `AnyFunction<Returns = int | string>` is expected.
     let ctx = Ctx::default();
     let narrow = any_function(vec![("Returns", Ty::int()), ("Throws", Ty::Never)]);
     let wide = any_function(vec![
@@ -1471,9 +1252,6 @@ fn any_function_existentials_are_covariant_in_their_pins() {
     assert!(is_subtype(&wide, &bare, &ctx));
     assert!(!is_subtype(&wide, &narrow, &ctx));
     assert!(!is_subtype(&bare, &narrow, &ctx));
-    // The carve-out is AnyFunction-specific: an unrelated same-shape interface
-    // still goes through the invariant `interface_requires` fact, which this
-    // context does not claim.
     let other = Ty::Interface(
         qtn("Callable"),
         Box::new([]),
@@ -1482,11 +1260,6 @@ fn any_function_existentials_are_covariant_in_their_pins() {
     assert!(!is_subtype(&other, &any_function(vec![]), &ctx));
 }
 
-// ── head-category refutation ─────────────────────────────────────────────--
-
-/// `type Json = null | bool | int | float | string | Json[] | map<string, Json>`
-/// registered under the given name: the recursive alias whose canonical form
-/// is expensive to build.
 fn json_alias(ctx: &mut Ctx, name: &str) {
     ctx.aliases.insert(
         qtn(name),
@@ -1502,9 +1275,6 @@ fn json_alias(ctx: &mut Ctx, name: &str) {
     );
 }
 
-/// One type of every `Ty` variant, plus the facts that make the context-driven
-/// rules fire: `Box` and `int` implement `Displayable`, `T: Displayable`,
-/// `(Box as Displayable).Item` reduces to `int`, and `Json` is recursive.
 fn kind_corpus() -> (Ctx, Vec<Ty>) {
     let mut ctx = Ctx::default();
     json_alias(&mut ctx, "Json");
@@ -1562,9 +1332,6 @@ fn kind_corpus() -> (Ctx, Vec<Ty>) {
     (ctx, corpus)
 }
 
-/// The head-category refutation is only a shortcut: over every pair of
-/// variants, `is_subtype` and `equivalent` give the verdict the canonical
-/// relation gives.
 #[test]
 fn subtype_and_equivalence_agree_with_the_canonical_relation_for_every_kind_pair() {
     let (ctx, corpus) = kind_corpus();
@@ -1586,9 +1353,6 @@ fn subtype_and_equivalence_agree_with_the_canonical_relation_for_every_kind_pair
     }
 }
 
-/// Pairs whose top-level kinds no rule relates, the ones a runtime `match` on
-/// a `json` value asks about for every node: none of them may canonicalize
-/// (and so expand) the recursive alias.
 fn cross_category_pairs() -> Vec<(Ty, Ty)> {
     let json_map = map_ty(Ty::string(), alias("Json"));
     let json_list = list(alias("Json"));
@@ -1620,8 +1384,6 @@ fn cross_category_pairs_are_refuted_without_canonicalizing() {
     }
 }
 
-/// Kinds a canonical form can rewrite, or that a context-driven rule relates
-/// across kinds, are never refuted by their head alone.
 #[test]
 fn rewritable_and_context_driven_kinds_are_not_refuted() {
     let (ctx, _) = kind_corpus();
@@ -1638,8 +1400,6 @@ fn rewritable_and_context_driven_kinds_are_not_refuted() {
     assert!(ctx.is_subtype(&lit_str("user"), &Ty::optional(Ty::string())));
 }
 
-// ── interned entry (S4b) ───────────────────────────────────────────────────
-
 mod interned_entry {
     use super::*;
     use crate::interned;
@@ -1649,8 +1409,6 @@ mod interned_entry {
             .expect("plain input carries no variables")
     }
 
-    /// Every verdict must agree between the plain entry and the interned
-    /// entry - `from_interned` is an ingestion path, not a second algebra.
     #[test]
     fn subtype_and_equivalence_verdicts_match_the_plain_entry() {
         let mut ctx = Ctx::default();
@@ -1697,7 +1455,6 @@ mod interned_entry {
                 "equivalence verdict diverged for {sub:?} == {sup:?}"
             );
         }
-        // ACI equivalence through the interned entry.
         assert!(equivalent_interned(
             &it(&union(vec![Ty::int(), Ty::string()])),
             &it(&union(vec![Ty::string(), Ty::int()])),
@@ -1705,7 +1462,6 @@ mod interned_entry {
         ));
     }
 
-    /// The interned entries give the canonical verdict for every kind pair too.
     #[test]
     fn interned_verdicts_agree_with_the_canonical_relation_for_every_kind_pair() {
         let (ctx, corpus) = kind_corpus();
@@ -1780,17 +1536,12 @@ mod interned_entry {
                 enum_ty("Side"),
             ),
             (class("Left"), class("Right")),
-            // Distinct interface heads cannot be rejected: the context makes
-            // this pair a valid subtype through `requires`.
             (iface("Readable"), iface("Displayable")),
             (iface("Displayable"), iface("Readable")),
         ];
         let pairs = pairs.map(|(a, b)| (it(&a), it(&b)));
         let cache = InternedCanonicalCache::default();
 
-        // Run twice: the first pass populates canonical forms and the second
-        // proves that the warm path returns the same relation verdicts. The
-        // oracle deliberately bypasses the interned-entry fast rejection.
         for _ in 0..2 {
             for (a, b) in &pairs {
                 let canonical_a = NormalTy::canonical_interned(a, &ctx);
@@ -1878,9 +1629,6 @@ mod interned_entry {
         }
     }
 
-    /// The plain entry gets the same spec rule (TYPE_SYSTEM.md:
-    /// `(true | false) == bool`); the collapse lives in the shared algebra,
-    /// not in an engine.
     #[test]
     fn complete_bool_literal_set_is_bool_in_the_plain_entry_too() {
         let ctx = Ctx::default();
@@ -1893,16 +1641,12 @@ mod interned_entry {
     fn canonical_union_joins_and_collapses() {
         let ctx = Ctx::default();
         let t = |b: bool| it(&Ty::Literal(Literal::Bool(b), Freshness::Regular));
-        // The bool-join fixture's core: true | false collapses to bool.
         let joined = canonical_union_interned(&[t(true), t(false)], &ctx);
         assert!(joined == it(&Ty::bool()));
-        // Absorption: 1 | int collapses to int.
         let absorbed = canonical_union_interned(&[it(&lit_int(1)), it(&Ty::int())], &ctx);
         assert!(absorbed == it(&Ty::int()));
-        // Join identity: the empty union is never.
         let empty = canonical_union_interned(&[], &ctx);
         assert!(empty == it(&Ty::Never));
-        // Reordered spellings canonicalize identically.
         let ab = canonical_union_interned(&[it(&Ty::int()), it(&Ty::string())], &ctx);
         let ba = canonical_union_interned(&[it(&Ty::string()), it(&Ty::int())], &ctx);
         assert!(ab == ba);
@@ -1918,14 +1662,6 @@ mod interned_entry {
 
 #[test]
 fn self_referential_bound_subtyping_terminates() {
-    // B-1091 regression: `T extends Foo<T | int>` - the bound mentions its
-    // own variable, so the TypeVar subtype arm re-canonicalizes the bound
-    // while proving through it. Before `canonical_with` (assumption
-    // threading), that re-entry restarted the co-inductive set and the
-    // chain `canonical -> absorb_subtypes -> is_subtype(T, int) ->
-    // canonical(bound) -> ...` recursed to a stack overflow. These three
-    // calls TERMINATING is the test; the verdicts pin the co-inductive
-    // semantics.
     let mut ctx = Ctx::default();
     let foo = crate::test_roots::local(Name::new("Foo"));
     let bound = Ty::Interface(
@@ -1936,21 +1672,13 @@ fn self_referential_bound_subtyping_terminates() {
     ctx.var_bounds
         .insert(ParamTy::new(0, Name::new("T")), vec![bound.clone()]);
 
-    // Proves through the carried bound (reflexive at the bound itself).
     assert!(is_subtype(&Ty::type_var("T"), &bound, &ctx));
-    // The bound does not place `T` inside `int`.
     assert!(!is_subtype(&Ty::type_var("T"), &Ty::int(), &ctx));
-    // Canonicalizing the bound itself terminates.
     let _ = normalize(&bound, &ctx);
 }
 
-// ── review regressions: renderer totality, unguarded members, qualifiers ──--
-//
-// Reproducers from the pre-merge adversarial review: each hung, panicked, or
-// over-equated before the corresponding fix.
 #[test]
 fn nested_union_member_recursion_renders_totally() {
-    // type A = string | (A | int)[]
     let mut ctx = Ctx::default();
     ctx.aliases.insert(
         qtn("A"),
@@ -1964,11 +1692,9 @@ fn nested_union_member_recursion_renders_totally() {
 
 #[test]
 fn unguarded_mu_member_is_not_vacuously_absorbing() {
-    // type A = A | A[]  (== mu X. X[])
     let mut ctx = Ctx::default();
     ctx.aliases
         .insert(qtn("A"), union(vec![alias("A"), list(alias("A"))]));
-    // string | A must NOT be equivalent to A.
     assert!(
         !equivalent(&union(vec![Ty::string(), alias("A")]), &alias("A"), &ctx),
         "string was unsoundly absorbed into the non-contractive mu"
@@ -1977,10 +1703,6 @@ fn unguarded_mu_member_is_not_vacuously_absorbing() {
 
 #[test]
 fn projection_qualifier_on_cycle_terminates() {
-    // type A = I<A> | (int as I<A>).M | J
-    // The standalone `I<A>` member state and the projection's qualifier state
-    // are bisimilar, so minimization merges them; materializing the interface
-    // member then places the recursion cut at the qualifier position.
     let mut ctx = Ctx::default();
     let i_of_a = Ty::Interface(qtn("I"), Box::new([alias("A")]), Box::new([]));
     ctx.aliases.insert(
@@ -2005,7 +1727,6 @@ fn projection_qualifier_on_cycle_terminates() {
 
 #[test]
 fn map_value_union_recursion_renders_totally() {
-    // type J = int | map<string, J | null>
     let mut ctx = Ctx::default();
     ctx.aliases.insert(
         qtn("J"),
@@ -2020,14 +1741,8 @@ fn map_value_union_recursion_renders_totally() {
     assert!(!equivalent(&alias("J"), &Ty::int(), &ctx));
 }
 
-// ── review regressions: unguarded members, disjointness, rendering ───────--
-
 #[test]
 fn unguarded_mu_member_does_not_absorb_siblings() {
-    // `type A = A | A[]` is non-contractive until ε-closure; before the fix the
-    // bottom-up absorption's assumption probe proved `string <: A` vacuously
-    // (a self-supporting derivation that never crosses a constructor) and
-    // silently dropped the sibling.
     let mut ctx = Ctx::default();
     ctx.aliases
         .insert(qtn("A"), union(vec![alias("A"), list(alias("A"))]));
@@ -2043,10 +1758,6 @@ fn unguarded_mu_member_does_not_absorb_siblings() {
 
 #[test]
 fn overlapping_recursive_types_are_not_disjoint() {
-    // `A[] ⊆ A` for `type A = int | A[]`: claiming disjointness would let `==`
-    // constant-fold to `false` between operands that can hold the same value.
-    // (The μ-unfold arms of `is_disjoint_from` produce non-canonical spellings,
-    // so structural `!=` on invariant args must not fire across a μ.)
     let mut ctx = Ctx::default();
     int_list_alias(&mut ctx, "A");
     assert!(is_subtype(&list(alias("A")), &alias("A"), &ctx));
@@ -2058,9 +1769,6 @@ fn overlapping_recursive_types_are_not_disjoint() {
 
 #[test]
 fn unguarded_mu_disjointness_terminates_conservatively() {
-    // The read-back bail keeps the pre-automaton spelling, whose μ spine can be
-    // unguarded (`type A = A | A[]`); unfolding it re-injects the μ into its
-    // own union spine forever, so the guard must answer first.
     let unguarded: NormalTy = NormalTy::Mu {
         binder: MuDisplay {
             name: None,
@@ -2077,10 +1785,6 @@ fn unguarded_mu_disjointness_terminates_conservatively() {
 
 #[test]
 fn union_nested_recursion_renders_via_subset_cover() {
-    // `type A = int | (A | null)[]` — the recursion variable sits inside a
-    // nested union under the list, so ε-closure splices the named union through
-    // and the surviving cycle is nameless. The renderer must cut it with the
-    // subset cover (`A | null`), not panic or loop.
     let mut ctx = Ctx::default();
     let null = || Ty::Null;
     ctx.aliases.insert(
@@ -2096,9 +1800,6 @@ fn union_nested_recursion_renders_via_subset_cover() {
 
 #[test]
 fn single_variant_enum_union_is_idempotent() {
-    // Collapsing a one-variant enum would split one value set into two
-    // canonical spellings (the union spelling collapses, the bare variant
-    // cannot); the collapse now requires at least two variants.
     let mut ctx = Ctx::default();
     ctx.enums.insert(qtn("E"), vec![Name::new("A")]);
     let v = variant("E", "A");
@@ -2106,7 +1807,6 @@ fn single_variant_enum_union_is_idempotent() {
     assert!(equivalent(&vv, &v, &ctx));
     assert!(is_subtype(&vv, &v, &ctx));
     assert!(is_subtype(&v, &vv, &ctx));
-    // The two-variant collapse is unaffected.
     ctx.enums
         .insert(qtn("F"), vec![Name::new("X"), Name::new("Y")]);
     assert!(equivalent(
@@ -2116,13 +1816,9 @@ fn single_variant_enum_union_is_idempotent() {
     ));
 }
 
-// ── heads carrying a lifetime ──────────────────────────────────────────────
-
 mod branded_head {
     use super::*;
 
-    /// The shape of the runtime's head once it is branded by the heap epoch it
-    /// was read in: an identity plus a lifetime, nothing `'static` about it.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
     struct Branded<'p>(u32, std::marker::PhantomData<&'p u8>);
 
@@ -2130,9 +1826,6 @@ mod branded_head {
         Branded(id, std::marker::PhantomData)
     }
 
-    /// One recursive alias, `Tree = int | Box<Tree>`, so canonicalization has
-    /// to run the μ-automaton: the one place the algebra used to ask for a
-    /// `'static` head.
     struct TreeCtx<'p> {
         tree: Branded<'p>,
         boxed: Branded<'p>,
@@ -2197,7 +1890,6 @@ mod branded_head {
 
     #[test]
     fn recursive_alias_canonicalizes_over_a_head_carrying_a_lifetime() {
-        // A real, non-`'static` lifetime: every head borrows `epoch`.
         let epoch = 0u8;
         let ctx = TreeCtx {
             tree: brand(&epoch, 1),
@@ -2208,7 +1900,6 @@ mod branded_head {
         assert!(equivalent(&alias, &alias, &ctx));
         assert!(is_subtype(&Ty::Int, &alias, &ctx));
         assert!(!equivalent(&alias, &Ty::Int, &ctx));
-        // The alias and its one-step unfolding denote the same type.
         let unfolded = Ty::Union(Box::new([
             Ty::Int,
             Ty::Class(ctx.boxed, Box::new([alias.clone()])),
@@ -2305,11 +1996,6 @@ fn products_of_unions_and_unions_of_products_are_unrelated() {
 
 #[test]
 fn opaque_generic_alias_carrying_rec_var_normalizes_and_renders_without_panicking() {
-    // `type Id<T> = T; type A = int | Id^257<A>[]` — the 257th nested `Id`
-    // exhausts `PROJECTION_REDUCTION_FUEL` (256) and stays as
-    // `NormalTy::OpaqueGenericAlias(Id, [RecVar(0)])`. Keeping its args as
-    // graph children in `mu.rs` preserves the binder edge so read-back and
-    // rendering fold `RecVar(0)` back to `A` instead of panicking in `into_ty`.
     let mut ctx = Ctx::default();
     let t = param(0, "T");
     ctx.generic_aliases
@@ -2333,8 +2019,6 @@ fn opaque_generic_alias_carrying_rec_var_normalizes_and_renders_without_panickin
         ])
     );
 
-    // Also cover an unresolved (unknown) generic alias directly holding a
-    // recursive alias: `type B = int | UnknownGeneric<B>[]`.
     ctx.aliases.insert(
         qtn("B"),
         union(vec![
@@ -2360,8 +2044,6 @@ fn opaque_generic_alias_carrying_rec_var_normalizes_and_renders_without_panickin
     );
 }
 
-// ── the order a context writes heads in ─────────────────────────────────────
-
 #[test]
 fn a_context_s_head_order_is_the_order_normalize_writes_unions_in() {
     let own = Ctx::default();
@@ -2371,8 +2053,6 @@ fn a_context_s_head_order_is_the_order_normalize_writes_unions_in() {
     };
     let written = union(vec![class("B"), Ty::String, class("A"), list(class("C"))]);
 
-    // A member without a head keeps its place among the shapes; heads follow
-    // the context.
     assert_eq!(
         own.normalize(&written),
         union(vec![Ty::String, class("A"), class("B"), list(class("C"))])
@@ -2382,7 +2062,6 @@ fn a_context_s_head_order_is_the_order_normalize_writes_unions_in() {
         union(vec![Ty::String, class("B"), class("A"), list(class("C"))])
     );
 
-    // Inside another type too, and a head's arguments are compared in it.
     let nested = list(union(vec![
         class1("Box", class("A")),
         class1("Box", class("B")),
@@ -2395,7 +2074,6 @@ fn a_context_s_head_order_is_the_order_normalize_writes_unions_in() {
         ]))
     );
 
-    // The order changes what is written and no judgment.
     assert!(reversed.equivalent(&written, &own.normalize(&written)));
     assert!(reversed.is_subtype(&class("A"), &written));
 }
@@ -2407,7 +2085,6 @@ fn an_unresolved_generic_alias_is_written_in_the_context_s_head_order() {
         ..Ctx::default()
     };
     let unknown = |name: &str, arg: Ty| Ty::GenericTypeAlias(qtn(name), Box::new([arg]));
-    // By its head, then its arguments, and inside its arguments too.
     let a_or_b = || union(vec![class("A"), class("B")]);
     let b_or_a = || union(vec![class("B"), class("A")]);
     assert_eq!(
@@ -2450,8 +2127,6 @@ fn a_recursive_alias_is_rendered_in_the_context_s_head_order() {
     assert!(reversed.equivalent(&alias("Tree"), &own.normalize(&alias("Tree"))));
 }
 
-/// Packages by the reverse of their roots' own order, every answer known:
-/// the shape of an order that cannot say [`Relation::Arbitrary`].
 struct PackagesReversed;
 
 impl PackageOrder<baml_base::SourceRoot> for PackagesReversed {
@@ -2478,19 +2153,15 @@ fn a_package_order_orders_packages_and_names_order_one_package_s_heads() {
     let order = ByPackage(PackagesReversed);
     let known = |a: &DeclName, b: &DeclName| match order.relation(a, b) {
         Relation::Known(ordering) => ordering,
-        // `Infallible`: an order that never gives an arbitrary answer has
-        // none to match.
         Relation::Arbitrary(_, never) => match never {},
     };
 
-    // One package: namespace, then name, whatever the package order says.
     let (a, b) = (head("p", &[], "Apple"), head("p", &[], "Berry"));
     assert_eq!(known(&a, &b), std::cmp::Ordering::Less);
     let (outer, inner) = (head("p", &[], "Zed"), head("p", &["inner"], "Apple"));
     assert_eq!(known(&outer, &inner), std::cmp::Ordering::Less);
     assert_eq!(known(&a, &a), std::cmp::Ordering::Equal);
 
-    // Two packages: the package order alone, names notwithstanding.
     let (p, q) = (head("p", &[], "Apple"), head("q", &[], "Apple"));
     assert_eq!(
         known(&p, &q),
@@ -2499,14 +2170,8 @@ fn a_package_order_orders_packages_and_names_order_one_package_s_heads() {
     assert_eq!(known(&p, &q), known(&q, &p).reverse());
 }
 
-// ── written order is independent of the heads' own order ───────────────────
-
-/// A context that writes heads by an explicit rank, whatever the heads' own
-/// order is: two of these with the same rank over differently spelled heads
-/// have the same written order and different algebra orders.
 struct Ranked {
     inner: Ctx,
-    /// Heads in written order. Every head a test normalizes must be here.
     rank: Vec<DeclName>,
 }
 
@@ -2560,9 +2225,6 @@ impl TypeContext for Ranked {
     }
 }
 
-/// One spelling of a set of logical head names. The plain world spells each
-/// as itself; the flipped world spells them so the heads' own order is the
-/// reverse of the plain world's.
 struct World {
     spelled: Vec<(&'static str, DeclName)>,
 }
@@ -2594,7 +2256,6 @@ impl World {
             .unwrap_or_else(|| panic!("unknown logical head {logical}"))
     }
 
-    /// `ty` spelled with logical names.
     fn back(&self, ty: &Ty) -> Ty {
         ty.map_heads(&mut |h: &DeclName| {
             self.spelled
@@ -2605,10 +2266,6 @@ impl World {
     }
 }
 
-/// The normal form of `build`'s type, under a context that writes heads in
-/// `written` (logical names), spelled back with logical names, in the plain
-/// and the flipped world. `build` gets the world's speller and returns the
-/// aliases and the type.
 fn in_both_worlds(
     logical: &[&'static str],
     written: &[&'static str],
@@ -2638,8 +2295,6 @@ fn c1(n: &dyn Fn(&str) -> DeclName, s: &str, arg: Ty) -> Ty {
 
 #[test]
 fn written_order_control_non_recursive_nested_unions_ignore_the_heads_own_order() {
-    // Control: the non-recursive path (`order_unions`) is independent of the
-    // heads' own order.
     let logical = ["A", "B", "Y", "Z", "Pair"];
     let written = ["Z", "Y", "B", "A", "Pair"];
     let (plain, flipped) = in_both_worlds(&logical, &written, |n| {
@@ -2656,11 +2311,6 @@ fn written_order_control_non_recursive_nested_unions_ignore_the_heads_own_order(
 
 #[test]
 fn recursive_alias_with_nested_unions_ignores_the_heads_own_order() {
-    // `type T = Pair<A | Z> | Pair<B | Y> | T[]`. The renderer sorts the
-    // members of `T` by `cmp_written` over terms whose inner unions are still
-    // in the heads' own order (mu.rs `convert`, the `rendered.sort_by`), and
-    // `cmp_written` reads each union in written order whatever order it is
-    // kept in.
     let logical = ["A", "B", "Y", "Z", "Pair", "T"];
     let written = ["Z", "Y", "B", "A", "Pair", "T"];
     let (plain, flipped) = in_both_worlds(&logical, &written, |n| {
@@ -2676,8 +2326,6 @@ fn recursive_alias_with_nested_unions_ignores_the_heads_own_order() {
 
 #[test]
 fn recursive_alias_agrees_with_the_non_recursive_order() {
-    // The same two members, written by the non-recursive path and by the
-    // μ renderer, come out in one order under one context.
     let mut ctx = Ctx {
         writes_heads_reversed: true,
         ..Ctx::default()
@@ -2709,8 +2357,6 @@ fn recursive_alias_agrees_with_the_non_recursive_order() {
 
 #[test]
 fn two_recursive_aliases_in_one_union_ignore_the_heads_own_order() {
-    // `cmp_written` on two `Mu` members compares their bodies, which are
-    // kept in the heads' own order and read in written order.
     let logical = ["A", "B", "Y", "Z", "T1", "T2"];
     let written = ["Z", "Y", "B", "A", "T1", "T2"];
     let (plain, flipped) = in_both_worlds(&logical, &written, |n| {
@@ -2726,7 +2372,6 @@ fn two_recursive_aliases_in_one_union_ignore_the_heads_own_order() {
 
 #[test]
 fn two_recursive_aliases_under_a_list_ignore_the_heads_own_order() {
-    // The same, one level down and without the root unfold.
     let logical = ["A", "B", "Y", "Z", "T1", "T2"];
     let written = ["Z", "Y", "B", "A", "T1", "T2"];
     let (plain, flipped) = in_both_worlds(&logical, &written, |n| {
@@ -2740,8 +2385,6 @@ fn two_recursive_aliases_under_a_list_ignore_the_heads_own_order() {
     assert_eq!(plain, flipped);
 }
 
-/// `type A = <first> | <second> | true | (A | <inner>)[]` under a context
-/// that writes `Z` before `Q`.
 fn bail_probe(first: &str, second: &str, inner: Ty) -> Ty {
     let mut inner_ctx = Ctx::default();
     inner_ctx.aliases.insert(
@@ -2773,9 +2416,6 @@ fn first_class_member(ty: &Ty) -> Ty {
 
 #[test]
 fn control_recursive_alias_without_a_bool_collapse_is_in_written_order() {
-    // Control for the bail test below: with `null` in place of `false` the
-    // inner union collapses nothing, the renderer does not bail, and the
-    // output is in written order whatever the spelling.
     let spelled_qz = bail_probe("Q", "Z", Ty::Null);
     let spelled_zq = bail_probe("Z", "Q", Ty::Null);
     assert_eq!(spelled_qz, spelled_zq);
@@ -2784,16 +2424,9 @@ fn control_recursive_alias_without_a_bool_collapse_is_in_written_order() {
 
 #[test]
 fn mu_bail_fallback_is_in_written_order() {
-    // `type A = Q | Z | true | (A | false)[]`: the bool collapse turns the
-    // unnamed inner union into `bool | A[]`, which `A`'s union no longer
-    // covers, so the renderer bails (mu.rs `canonicalize_mu_with_render`)
-    // and renders the pre-automaton term, normalized with its aliases left
-    // as names.
     let spelled_qz = bail_probe("Q", "Z", lit_bool(false));
     let spelled_zq = bail_probe("Z", "Q", lit_bool(false));
-    // The output does not follow the source spelling...
     assert_eq!(spelled_qz, spelled_zq);
-    // ...and is in written order.
     assert_eq!(
         first_class_member(&spelled_qz),
         class("Z"),
@@ -2803,8 +2436,6 @@ fn mu_bail_fallback_is_in_written_order() {
 
 #[test]
 fn in_written_order_ignores_the_heads_own_order_in_nested_unions() {
-    // `in_written_order` sorts by `canonical_bottom_up` forms, whose nested
-    // unions are kept in the heads' own order and read in written order.
     let logical = ["A", "B", "Y", "Z"];
     let written = ["Z", "Y", "B", "A"];
     let run = |flipped: bool| {
@@ -2828,8 +2459,6 @@ fn in_written_order_ignores_the_heads_own_order_in_nested_unions() {
 
 #[test]
 fn in_written_order_ignores_input_order_for_equal_canonical_forms() {
-    // An alias and its target have one canonical form, so their spellings
-    // decide, not which came first.
     let mut ctx = Ctx {
         writes_heads_reversed: true,
         ..Ctx::default()

@@ -1,24 +1,4 @@
-//! `Telemetry`: the singleton that owns the persistent config file
-//! (`<baml_home>/telemetry.toml`), the first-run notice, the opt-out gate,
-//! and the handle to the on-disk event queue (see [`super::queue`]).
-//! Direct rewrite of Next.js's `packages/next/src/telemetry/storage.ts`
-//! in Rust, with delivery upgraded from in-process HTTP to a
-//! crash-safe disk queue drained by a detached child process.
-//!
-//! The persistent state — mirroring Next.js's four `conf` keys:
-//!
-//! | Next.js key                 | Field in [`Config`]      | Purpose                                  |
-//! |-----------------------------|--------------------------|------------------------------------------|
-//! | `telemetry.enabled`         | `enabled: bool`          | Persistent opt-in flag                   |
-//! | `telemetry.notifiedAt`      | `notified_at: u64`       | Unix ms of first-run notice (0 = never)  |
-//! | `telemetry.anonymousId`     | `anonymous_id: String`   | 32-byte hex; sent with every event       |
-//! | `telemetry.salt`            | `salt: String`           | 16-byte hex; NEVER SENT (see `one_way_hash`) |
-//!
-//! Env-var overrides:
-//!
-//! - `DO_NOT_TRACK=1` → one-shot disable (cross-tool convention)
-
-#![allow(clippy::print_stderr)] // The first-run notice is a deliberate stderr write.
+#![allow(clippy::print_stderr)]
 
 use std::{
     io::IsTerminal,
@@ -32,42 +12,25 @@ use sha2::{Digest, Sha256};
 
 use super::{TELEMETRY_URL, events::TelemetryEvent, post, queue};
 
-/// Config schema version. Bumped on any breaking change to [`Config`].
 const SCHEMA_VERSION: u32 = 1;
 
-/// File name of the persistent config file under `<baml_home>`.
 const CONFIG_FILE_NAME: &str = "telemetry.toml";
 
-/// Legacy plain-text UUID file. Adopted as `anonymous_id` on first load,
-/// then removed. See [`load_or_init_config`].
 const LEGACY_ID_FILE_NAME: &str = "telemetry_id";
 
-/// Persistent per-user telemetry state. Written as TOML to
-/// `<baml_home>/telemetry.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Config {
-    /// Schema version. Older CLIs writing the same file must not silently
-    /// misinterpret newer fields; bumping this is the migration signal.
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
 
-    /// User's persistent preference. `true` by default; set to `false` by
-    /// `baml telemetry disable`.
     #[serde(default = "default_enabled")]
     pub enabled: bool,
 
-    /// Unix ms when we last showed the first-run notice. `0` means the
-    /// notice has never been shown; the next invocation will print it.
     #[serde(default)]
     pub notified_at: u64,
 
-    /// Random 32-byte hex string identifying this machine's CLI installs.
-    /// Generated on first run; stable across invocations. Sent with every
-    /// event. Not tied to identity in any way.
     pub anonymous_id: String,
 
-    /// Random 16-byte hex string. **Never leaves the machine.** Used only
-    /// as a prefix to any value we one-way hash (see [`Telemetry::one_way_hash`]).
     pub salt: String,
 }
 
@@ -78,8 +41,6 @@ const fn default_enabled() -> bool {
     true
 }
 
-/// The `Telemetry` singleton. Cheap to `load()`; internally reference-counted
-/// so cloning is essentially free.
 #[derive(Clone)]
 pub(crate) struct Telemetry {
     inner: Arc<Inner>,
@@ -89,24 +50,11 @@ struct Inner {
     config: Mutex<Config>,
     config_path: PathBuf,
     session_id: String,
-    /// Whether an env-var overrides the persistent config to `disabled`.
-    /// Snapshotted at construction so a race between `record` and env
-    /// mutation can't leak an event.
     disabled_by_env: bool,
-    /// Path of this process's current live queue file. Recorded events
-    /// append here; the rotation timer swaps it out every
-    /// [`queue::ROTATE_INTERVAL`] so long-running processes ship events
-    /// without waiting for exit.
     live_path: Mutex<PathBuf>,
 }
 
 impl Telemetry {
-    /// The process-wide singleton. First call loads the config and starts
-    /// the rotation timer (relevant only for long-running commands like
-    /// `baml lsp`; short commands exit long before the first tick).
-    ///
-    /// This is what makes `crate::telemetry::record(...)` a one-liner
-    /// anywhere in the crate: no loading, no guard-passing.
     pub(crate) fn global() -> &'static Telemetry {
         static GLOBAL: OnceLock<Telemetry> = OnceLock::new();
         GLOBAL.get_or_init(|| {
@@ -116,14 +64,6 @@ impl Telemetry {
         })
     }
 
-    /// Load (and lazily create) the persistent config, migrating from the
-    /// legacy `telemetry_id` file if present. Never panics; on any I/O
-    /// failure we fall back to an in-memory config so downstream code
-    /// still has a working `anonymous_id` / `salt` for the duration of
-    /// this process.
-    ///
-    /// Prefer [`Telemetry::global`] outside of tests and the flush child —
-    /// `load()` neither starts the rotation timer nor dedupes instances.
     pub(crate) fn load() -> Self {
         let config_path = config_path();
         let config = load_or_init_config(&config_path, &legacy_id_path());
@@ -142,8 +82,6 @@ impl Telemetry {
         }
     }
 
-    /// Effective enabled state: persistent `enabled` AND no env-var override
-    /// AND a real API key was compiled in.
     pub(crate) fn is_enabled(&self) -> bool {
         if self.inner.disabled_by_env {
             return false;
@@ -154,15 +92,10 @@ impl Telemetry {
         self.inner.config.lock().map(|c| c.enabled).unwrap_or(false)
     }
 
-    /// The path we persist to. Shown by `baml telemetry status` so users
-    /// can inspect / delete the file themselves.
     pub(crate) fn config_path(&self) -> &Path {
         &self.inner.config_path
     }
 
-    /// Persistently enable or disable telemetry. Returns the config path on
-    /// success so the caller can echo it (matches Next.js's
-    /// `telemetry.setEnabled` return value).
     pub(crate) fn set_enabled(&self, enabled: bool) -> Option<PathBuf> {
         let mut cfg = self.inner.config.lock().ok()?;
         cfg.enabled = enabled;
@@ -182,10 +115,6 @@ impl Telemetry {
         &self.inner.session_id
     }
 
-    /// SHA-256(salt || payload). The salt never leaves this machine, so
-    /// the digest is stable per-machine but not reversible off it. Used
-    /// for anything remotely identifying (e.g. project root path) — see
-    /// [`super::project_id`].
     pub(crate) fn one_way_hash(&self, payload: &[u8]) -> String {
         let mut hasher = Sha256::new();
         if let Ok(cfg) = self.inner.config.lock() {
@@ -195,12 +124,6 @@ impl Telemetry {
         hex::encode(hasher.finalize())
     }
 
-    /// Print the one-time "Attention: BAML collects anonymous telemetry"
-    /// notice if we haven't already, then stamp `notified_at`. Suppressed
-    /// on non-TTY stderr and in CI so scripts and log-parsers never see it.
-    ///
-    /// Also suppressed when the user is already opted out — we don't
-    /// announce a thing we're not doing.
     pub(crate) fn notify_once(&self) {
         if !self.is_enabled() {
             return;
@@ -230,11 +153,6 @@ impl Telemetry {
         }
     }
 
-    /// Record an event. Serializes the complete request body and appends
-    /// it to this process's live queue file — one atomic write syscall,
-    /// ~10µs. No HTTP happens on the caller's thread, ever; delivery is
-    /// the detached flush child's job (see [`queue`]). Because the event
-    /// hits disk immediately, it survives panics, Ctrl-C, and SIGKILL.
     pub(crate) fn record(&self, event: TelemetryEvent) {
         if !self.is_enabled() {
             return;
@@ -250,12 +168,6 @@ impl Telemetry {
         }
     }
 
-    /// Seal this process's live file and hand delivery to a detached
-    /// child. Non-blocking: total cost is one rename + one process spawn
-    /// (~1–2ms), after which the parent is free to exit. Also spawns a
-    /// child when older sealed files are waiting, so any backlog from
-    /// previous failed sends drains without this invocation having
-    /// recorded anything itself.
     pub(crate) fn flush(&self) {
         let sealed = self
             .inner
@@ -269,15 +181,6 @@ impl Telemetry {
         }
     }
 
-    /// Rotate + ship on a timer so long-running processes (LSP,
-    /// playground) deliver events within [`queue::ROTATE_INTERVAL`]
-    /// instead of hoarding them until exit. Short commands exit before
-    /// the first tick; the extra sleeping thread costs nothing.
-    ///
-    /// Each tick first refreshes the config from disk, so a long-running
-    /// process notices a `baml telemetry disable` issued in another
-    /// terminal within one interval and stops recording (its already-queued
-    /// events are then purged by the flush child — see [`queue::drain`]).
     fn spawn_rotation_timer(&self) {
         let this = self.clone();
         let _ = std::thread::Builder::new()
@@ -291,11 +194,6 @@ impl Telemetry {
             });
     }
 
-    /// Re-read `telemetry.toml` and adopt its current `enabled` state.
-    /// Lets a long-lived process pick up an opt-out (or opt-in) made after
-    /// it started, rather than holding the snapshot taken at [`load`].
-    /// Best-effort: an unreadable/corrupt file leaves the current state
-    /// untouched.
     fn refresh_config(&self) {
         let Ok(contents) = std::fs::read_to_string(&self.inner.config_path) else {
             return;
@@ -308,8 +206,6 @@ impl Telemetry {
         }
     }
 
-    /// Seal the current live file (if it has events), point new records
-    /// at a fresh one, and spawn a child to ship what was sealed.
     fn rotate(&self) {
         let Ok(mut path) = self.inner.live_path.lock() else {
             return;
@@ -321,9 +217,6 @@ impl Telemetry {
     }
 }
 
-/// RAII guard: on drop, seals the live queue file and spawns the detached
-/// flush child (see [`Telemetry::flush`] — non-blocking, ~1–2ms). Keep the
-/// guard alive for the duration of the command.
 pub(crate) struct InvocationGuard {
     telemetry: Option<Telemetry>,
 }
@@ -335,8 +228,6 @@ impl InvocationGuard {
         }
     }
 
-    /// A guard that owns no telemetry state. Used when we short-circuit
-    /// on opt-out before ever loading the config.
     #[allow(dead_code)]
     pub(crate) const fn noop() -> Self {
         Self { telemetry: None }
@@ -351,17 +242,6 @@ impl Drop for InvocationGuard {
     }
 }
 
-// ── First-run notice ─────────────────────────────────────────────────────────
-
-/// The one-time "we collect anonymous telemetry" notice.
-///
-/// Directly modeled on Next.js's four-line notice: magenta bold "Attention:"
-/// header, plain factual body, cyan URL. We deliberately keep the notice
-/// short — the pitch for *why* to leave telemetry on lives on the docs
-/// page, not in a first-run terminal block. Only word we change from
-/// Vercel's template is "roadmap and prioritize features" → "a small
-/// team like ours decides what to build next," which is more honest for
-/// a team our size.
 fn print_first_run_notice() {
     let painter = crate::paint::Painter::stderr();
     let attention = painter.accent("Attention:");
@@ -372,8 +252,6 @@ fn print_first_run_notice() {
     eprintln!("{url}\n");
 }
 
-// ── Config file I/O ──────────────────────────────────────────────────────────
-
 fn config_path() -> PathBuf {
     baml_release::baml_home().join(CONFIG_FILE_NAME)
 }
@@ -382,13 +260,6 @@ fn legacy_id_path() -> PathBuf {
     baml_release::baml_home().join(LEGACY_ID_FILE_NAME)
 }
 
-/// Load `telemetry.toml`, migrating from the legacy `telemetry_id` file if
-/// present. On any parse or I/O failure we synthesize a fresh in-memory
-/// config so the CLI never crashes on a corrupted telemetry file.
-///
-/// Both file paths are parameters so tests can point them into a tempdir
-/// without touching `BAML_HOME`. Production callers pass
-/// `config_path()` / `legacy_id_path()`.
 fn load_or_init_config(path: &Path, legacy_path: &Path) -> Config {
     if let Ok(contents) = std::fs::read_to_string(path) {
         if let Ok(cfg) = toml::from_str::<Config>(&contents) {
@@ -396,8 +267,6 @@ fn load_or_init_config(path: &Path, legacy_path: &Path) -> Config {
         }
     }
 
-    // Fresh install (or unreadable/corrupt file). Try to migrate a legacy
-    // UUID; otherwise mint a new anonymous id.
     let legacy = std::fs::read_to_string(legacy_path).ok();
     let anonymous_id = legacy
         .as_ref()
@@ -408,9 +277,6 @@ fn load_or_init_config(path: &Path, legacy_path: &Path) -> Config {
     let cfg = Config {
         schema_version: SCHEMA_VERSION,
         enabled: true,
-        // Deliberately 0: existing installs migrating from `telemetry_id`
-        // should still see the notice on their next invocation. This is
-        // exactly the transparency gap #4018 flagged.
         notified_at: 0,
         anonymous_id,
         salt: random_hex_16(),
@@ -434,11 +300,6 @@ fn write_config(path: &Path, config: &Config) -> std::io::Result<()> {
     std::fs::write(path, serialized)
 }
 
-// ── Env-var / helpers ────────────────────────────────────────────────────────
-
-/// Whether `DO_NOT_TRACK` opts telemetry out for this invocation. Snapshotted
-/// once at [`Telemetry::load`] so opt-out is deterministic across the run. An
-/// unparseable value opts out: we never track on a value we cannot read.
 fn env_disables() -> bool {
     baml_env::bool_var("DO_NOT_TRACK")
         .unwrap_or(Some(true))
@@ -463,8 +324,6 @@ fn now_ms() -> u64 {
 }
 
 fn random_hex_32() -> String {
-    // Two v4 UUIDs concatenated = 32 hex bytes. Avoids adding a `rand`
-    // dep just for this; `uuid` is already in the workspace.
     let a = uuid::Uuid::new_v4().simple().to_string();
     let b = uuid::Uuid::new_v4().simple().to_string();
     format!("{a}{b}")
@@ -480,29 +339,13 @@ mod tests {
 
     use super::*;
 
-    /// Serializes access to env vars across tests in this file. Rust's
-    /// default test runner uses a thread pool, so any test that mutates
-    /// `BAML_HOME` (or any other process-wide env var) races the others.
-    /// Every test in this module that touches env vars acquires this
-    /// mutex first, so they run one at a time.
     fn env_lock() -> MutexGuard<'static, ()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        // A poisoned mutex just means a previous test panicked while
-        // holding it — recover and keep going; the panic was already
-        // reported by that test's own failure.
         LOCK.get_or_init(|| Mutex::new(()))
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// A fresh install should mint an `anonymous_id` (32 bytes = 64 hex
-    /// chars) and `salt` (16 bytes = 32 hex chars), default to
-    /// `enabled = true`, and leave `notified_at = 0` so the next
-    /// invocation prints the notice.
-    ///
-    /// Passes an explicit (nonexistent) `legacy_path` so a real
-    /// `~/.baml/telemetry_id` on the developer's machine can't leak into
-    /// the assertion.
     #[test]
     fn fresh_config_defaults() {
         let dir = tempfile::tempdir().unwrap();
@@ -518,8 +361,6 @@ mod tests {
         assert!(path.exists(), "config should be persisted on first load");
     }
 
-    /// A subsequent load returns the same `anonymous_id` and `salt` — the
-    /// whole point of persisting is dedupe across invocations.
     #[test]
     fn config_persists_across_loads() {
         let dir = tempfile::tempdir().unwrap();
@@ -531,10 +372,6 @@ mod tests {
         assert_eq!(first.salt, second.salt);
     }
 
-    /// A legacy plain-UUID `telemetry_id` file must be adopted as
-    /// `anonymous_id`, the new TOML must be written, and the legacy file
-    /// removed. `notified_at` must stay 0 so existing installs see the
-    /// notice — that's the whole point of the migration for #4018.
     #[test]
     fn legacy_id_migrates_and_shows_notice() {
         let dir = tempfile::tempdir().unwrap();
@@ -555,8 +392,6 @@ mod tests {
         assert!(path.exists(), "new telemetry.toml should exist");
     }
 
-    /// `set_enabled(false)` persists to disk. A subsequent `Telemetry::load`
-    /// must see the disabled state.
     #[test]
     fn set_enabled_persists() {
         let _lock = env_lock();
@@ -572,8 +407,6 @@ mod tests {
         assert!(!cfg.enabled);
     }
 
-    /// `one_way_hash(salt, payload)` is deterministic per-Telemetry and
-    /// changes if the payload changes. The output is 64 hex chars (SHA-256).
     #[test]
     fn one_way_hash_stable_per_salt() {
         let _lock = env_lock();
@@ -591,8 +424,6 @@ mod tests {
         assert_ne!(h1, h3);
     }
 
-    /// `DO_NOT_TRACK=1` (the cross-tool convention) shuts things off
-    /// regardless of what the config file says.
     #[test]
     fn do_not_track_disables() {
         let _lock = env_lock();
@@ -604,15 +435,11 @@ mod tests {
         assert!(!t.is_enabled());
     }
 
-    /// `record()` writes the full request body to the live queue file
-    /// immediately — this is the crash-safety property: an event is on
-    /// disk the moment it's recorded, not at process exit.
     #[test]
     fn record_appends_to_live_file_immediately() {
         let _lock = env_lock();
         let dir = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set("BAML_HOME", dir.path().to_str().unwrap());
-        // This repo's `.envrc` exports `DO_NOT_TRACK=1`.
         let _track = EnvGuard::unset("DO_NOT_TRACK");
 
         let t = Telemetry::load();
@@ -626,15 +453,11 @@ mod tests {
         assert_eq!(body["properties"]["command"], "fmt");
     }
 
-    /// `flush()` seals the live file (rename to `sealed_*`) so a flush
-    /// child can claim it. The parent-side cost is just that rename —
-    /// no joins, no network.
     #[test]
     fn flush_seals_live_file() {
         let _lock = env_lock();
         let dir = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set("BAML_HOME", dir.path().to_str().unwrap());
-        // This repo's `.envrc` exports `DO_NOT_TRACK=1`.
         let _track = EnvGuard::unset("DO_NOT_TRACK");
 
         let t = Telemetry::load();
@@ -642,10 +465,6 @@ mod tests {
         let live = t.inner.live_path.lock().unwrap().clone();
         assert!(live.exists());
 
-        // Note: flush() also spawns the detached child, which will try to
-        // claim + send the sealed file. In tests the child is the test
-        // binary, which has no `__flush-telemetry` command, so it exits
-        // immediately without touching the queue.
         t.flush();
         assert!(!live.exists(), "live file renamed away");
 
@@ -657,8 +476,6 @@ mod tests {
         assert!(sealed_exists, "sealed file waiting for the flush child");
     }
 
-    /// When opted out via env, `record()` writes nothing at all — the
-    /// event never touches disk.
     #[test]
     fn record_writes_nothing_when_disabled() {
         let _lock = env_lock();
@@ -673,20 +490,15 @@ mod tests {
         assert!(!live.exists(), "no queue file when opted out");
     }
 
-    /// Scoped set/restore of a process env var. Callers must hold
-    /// `env_lock()` first — the guard mutates process-global state and
-    /// is unsafe to overlap with any other reader on another thread.
     struct EnvGuard {
         name: &'static str,
         prior: Option<String>,
     }
 
     impl EnvGuard {
-        #[allow(unsafe_code)] // `env::set_var` is `unsafe` on 2024 edition; scoped to test guard.
+        #[allow(unsafe_code)]
         fn set(name: &'static str, value: &str) -> Self {
             let prior = baml_env::raw_var(name);
-            // SAFETY: callers hold `env_lock()`; no other test thread is
-            // reading env vars during this guard's lifetime.
             unsafe {
                 std::env::set_var(name, value);
             }
@@ -695,10 +507,9 @@ mod tests {
     }
 
     impl EnvGuard {
-        #[allow(unsafe_code)] // See `set`.
+        #[allow(unsafe_code)]
         fn unset(name: &'static str) -> Self {
             let prior = baml_env::raw_var(name);
-            // SAFETY: callers hold `env_lock()`; see `EnvGuard::set`.
             unsafe {
                 std::env::remove_var(name);
             }
@@ -707,9 +518,8 @@ mod tests {
     }
 
     impl Drop for EnvGuard {
-        #[allow(unsafe_code)] // Symmetric with `set` above.
+        #[allow(unsafe_code)]
         fn drop(&mut self) {
-            // SAFETY: see `EnvGuard::set`.
             unsafe {
                 match self.prior.take() {
                     Some(v) => std::env::set_var(self.name, v),

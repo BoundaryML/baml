@@ -30,7 +30,6 @@ describe('rowActivation', () => {
       const event = keyEvent(key);
       rowActivation(onActivate).onKeyDown(event);
       expect(onActivate).toHaveBeenCalledTimes(1);
-      // Space would otherwise scroll the pane and lose the reader's place.
       expect(event.preventDefault).toHaveBeenCalled();
     }
   });
@@ -56,8 +55,6 @@ describe('tableRowActivation', () => {
     const props = tableRowActivation(onActivate);
     props.onClick();
     expect(onActivate).toHaveBeenCalledTimes(1);
-    // A `tr` announced as a button loses the column context that makes a
-    // table readable non-visually; the in-row control stays the a11y path.
     expect('role' in props).toBe(false);
     expect('tabIndex' in props).toBe(false);
   });

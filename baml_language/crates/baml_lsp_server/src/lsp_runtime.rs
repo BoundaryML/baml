@@ -1,27 +1,3 @@
-//! Process-owned, transport-neutral LSP ingress runtime and the owner loop.
-//!
-//! One [`IngressScheduler`] behind one process-owned mutex serves every LSP
-//! transport: each connection submits the same [`lsp_server::Message`]
-//! representation and shares admission, lifecycle state, cancellation, and
-//! outbound-response accounting. Dispatch runs on one dedicated thread — the
-//! **owner** (`baml-lsp-owner`), which also owns the
-//! [`GlobalState`] outright: it is moved into the thread and never shared, so
-//! every mutation and every handler entry happens there, in FIFO order, with
-//! no lock around the database. `$/cancelRequest` is processed on the
-//! *submitting transport thread* so it can claim a response while the owner
-//! is inside a handler.
-//!
-//! The owner blocks in one `select!` over three sources and nothing else:
-//! the ingress wake channel (drain the scheduler), the owner's event queue
-//! ([`OwnerEvent`]s from pool jobs and hosts), and an armed-only timer for
-//! debounce tails and saturated-sink retries. There is no idle polling.
-//!
-//! Cancellation tokens handed out by the scheduler are operation-owned flags
-//! for response ownership. Salsa's own per-snapshot cancellation lives inside
-//! the protocol layer: the cancel is additionally forwarded to the owner as a
-//! `$/cancelRequest` notification, and the protocol layer cancels the running
-//! read's snapshot token there.
-
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -42,14 +18,8 @@ use crate::lsp_ingress::{
     ResponseToken, SchedulerEvent, SessionId, SessionTermination, TerminationReason, TransportKind,
 };
 
-/// How soon the owner retries a response parked behind a saturated sink.
-/// Only armed while something is parked, so an idle server never ticks.
 const PENDING_RESPONSE_RETRY: Duration = Duration::from_millis(5);
 
-/// Result of a non-blocking transport enqueue attempt.
-///
-/// Saturation is deliberately distinct from closure: a full bounded queue is
-/// a transient backpressure signal and must not tombstone the session sink.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SinkDelivery {
     Sent,
@@ -60,24 +30,15 @@ pub enum SinkDelivery {
 
 pub type Sink = Arc<dyn Fn(lsp_server::Message) -> SinkDelivery + Send + Sync>;
 pub type Close = Arc<dyn Fn() + Send + Sync>;
-/// Runs on the owner thread after a notification was applied, with the
-/// state in hand — the hook for host-side follow-ups such as CLI workspace
-/// roots after `initialized`.
 pub type NotificationHook =
     Arc<dyn Fn(&mut GlobalState, SessionKey, &lsp_server::Notification) + Send + Sync>;
 
-/// Responder for one server-initiated request's client response (see
-/// [`LspRuntime::register_server_request`]).
 pub type ServerRequestResponder = Box<dyn FnOnce(lsp_server::Response) + Send>;
 
-/// The protocol layer's key for a transport session.
 fn session_key(session_id: SessionId) -> SessionKey {
     SessionKey(session_id.get())
 }
 
-/// Connection-owned LSP output. The sink lives behind a tombstone so an
-/// asynchronous tail retaining an old session handle cannot write after
-/// browser takeover or transport close.
 pub struct RevocableSessionSender {
     sink: Mutex<Option<Sink>>,
 }
@@ -149,35 +110,19 @@ pub struct OpenedSession {
     pub session_id: SessionId,
 }
 
-/// One scheduler and one owner thread for every LSP transport in the
-/// process. Endpoints are bounded sinks owned by the transport adapters.
-///
-/// Every field is transport bookkeeping behind short `parking_lot` locks; the
-/// database state is *not* here — it lives on the owner thread and is only
-/// reachable through [`OwnerEvent::Call`] (posted via `owner`) or as the
-/// `&mut GlobalState` the owner passes into [`LspRuntime::drain`].
 pub struct LspRuntime {
     scheduler: Mutex<IngressScheduler>,
     endpoints: Mutex<HashMap<SessionId, Endpoint>>,
     document_overlays: Mutex<HashMap<(SessionId, PathBuf), lsp_types::TextDocumentItem>>,
     pending_responses: Mutex<VecDeque<PendingResponse>>,
-    /// Correlation seam for server-initiated requests (workspace/
-    /// configuration and friends). This server currently never issues such
-    /// requests, so no dispatch path populates the map today; it exists so
-    /// client→server responses have a real route instead of being admitted
-    /// and then silently lost. Uncorrelated responses are logged and dropped.
     server_requests: Mutex<HashMap<(SessionId, lsp_server::RequestId), ServerRequestResponder>>,
     delivery_gate: Mutex<()>,
     wake_tx: Sender<()>,
     owner: OwnerHandle,
-    /// For continuations that must reach back into the runtime from the
-    /// owner thread (termination replays); never upgraded while a runtime
-    /// lock is held.
     weak_self: Weak<LspRuntime>,
 }
 
 impl LspRuntime {
-    /// Build the runtime and start the owner thread, which takes `state`.
     pub fn new(state: GlobalState) -> anyhow::Result<Arc<Self>> {
         let (runtime, wake_rx) = Self::with_limits(Self::default_limits(), state.handle())?;
         let weak = Arc::downgrade(&runtime);
@@ -195,8 +140,6 @@ impl LspRuntime {
         }
     }
 
-    /// The runtime without an owner thread: the caller drives
-    /// [`LspRuntime::drain`] itself (tests, embedding).
     fn with_limits(
         limits: IngressLimits,
         owner: OwnerHandle,
@@ -217,7 +160,6 @@ impl LspRuntime {
         Ok((runtime, wake_rx))
     }
 
-    /// The handle for posting owner-thread continuations.
     pub fn owner(&self) -> &OwnerHandle {
         &self.owner
     }
@@ -232,9 +174,6 @@ impl LspRuntime {
         let _delivery = self.delivery_gate.lock();
         let opened = self.scheduler.lock().open_session(transport);
         if let Some(takeover) = &opened.takeover {
-            // Revoke the old sink and reconcile its overlays before exposing
-            // the replacement endpoint. A surviving stdio owner is
-            // restored instead of being erased by the synthetic didClose.
             self.finish_termination(takeover);
         }
         let outbound = Arc::new(RevocableSessionSender::new(sink.clone()));
@@ -272,13 +211,6 @@ impl LspRuntime {
             );
             return match result {
                 ControlAdmission::Admitted => {
-                    // Cancellation is a true control path: process it on the
-                    // submitting transport thread so it can claim a response
-                    // while the owner is busy. The forwarded copy makes the
-                    // protocol layer cancel the running read's Salsa token,
-                    // so the pool job unwinds at its next query entry; its
-                    // late `RequestCanceled` report finds the response
-                    // already claimed here and is dropped.
                     self.drain_controls();
                     self.forward_cancel_to_owner(session_id, request_id);
                     self.wake();
@@ -341,11 +273,6 @@ impl LspRuntime {
         }
     }
 
-    /// Registers interest in the client's response to a server-initiated
-    /// request. Call this *before* writing the request to the session sink;
-    /// the responder runs on the owner thread when the response arrives.
-    /// (Correlation seam for a server that starts issuing
-    /// `workspace/configuration`-style requests — currently unused.)
     pub fn register_server_request(
         &self,
         session_id: SessionId,
@@ -368,13 +295,6 @@ impl LspRuntime {
         }
     }
 
-    /// Transport-side teardown of a terminated session, then the owner-side
-    /// teardown as one posted continuation: documents the session owned are
-    /// first handed to a surviving overlay of the same physical file (browser
-    /// takeover of a file the editor still has open), then the protocol
-    /// session is dropped, which closes every document it still holds —
-    /// including one whose `didOpen` applied after the scheduler had already
-    /// forgotten the session.
     fn finish_termination(&self, termination: &SessionTermination) {
         self.pending_responses
             .lock()
@@ -419,9 +339,6 @@ impl LspRuntime {
         })));
     }
 
-    /// Replay the newest surviving overlay for `identity` (a physical path)
-    /// through the protocol layer, so ownership of a file two sessions had
-    /// open moves to the survivor instead of the file being closed.
     fn restore_surviving_overlay(&self, state: &mut GlobalState, identity: &Path) -> bool {
         let survivor = {
             let overlays = self.document_overlays.lock();
@@ -459,8 +376,6 @@ impl LspRuntime {
             if state.session(key).is_err() {
                 return;
             }
-            // `RequestId` serializes as the wire id (number or string), which
-            // is exactly `CancelParams { id }`.
             let cancel = lsp_server::Notification::new(
                 "$/cancelRequest".to_string(),
                 serde_json::json!({ "id": request_id }),
@@ -472,8 +387,6 @@ impl LspRuntime {
     }
 
     fn wake(&self) {
-        // Bounded(1): a token already in the slot means the owner will drain
-        // after this admission anyway, so a full slot is not a lost wakeup.
         let _ = self.wake_tx.try_send(());
     }
 
@@ -496,9 +409,6 @@ impl LspRuntime {
         self.endpoints.lock().get(&session_id).cloned()
     }
 
-    /// Owner-thread entry: flush parked responses, then dispatch every
-    /// scheduled control and message in FIFO order until the scheduler is
-    /// empty.
     pub fn drain(self: &Arc<Self>, state: &mut GlobalState) {
         self.drain_pending_responses();
         loop {
@@ -548,9 +458,6 @@ impl LspRuntime {
                 match applied {
                     Ok(()) => {}
                     Err(LspError::NotificationNotSupported(method)) => {
-                        // Unknown notifications are a client-capability
-                        // mismatch, not an error condition; nothing goes to
-                        // the client.
                         tracing::warn!(session = session.0, %method, "ignoring unsupported notification");
                         return;
                     }
@@ -573,18 +480,10 @@ impl LspRuntime {
                         self.restore_surviving_overlay(state, &identity);
                     }
                 } else {
-                    // Browser takeover/transport close won while this
-                    // mutation was applying. Hand the just-applied document
-                    // to a surviving overlay now; the termination's posted
-                    // continuation closes whatever the dead session still
-                    // holds.
                     self.restore_orphaned_document(state, &tracking);
                 }
             }
             lsp_server::Message::Response(response) => {
-                // Client response to a server-initiated request: route
-                // through the correlation seam; without a registration it is
-                // logged, never silently lost.
                 let responder = self
                     .server_requests
                     .lock()
@@ -616,8 +515,6 @@ impl LspRuntime {
             return;
         }
         if let Ok(value) = &result {
-            // One lock scope: read the lifecycle and record the negotiated
-            // initialize result under the same guard.
             let mut scheduler = self.scheduler.lock();
             if scheduler.lifecycle(token.session_id()) == Some(LifecycleState::InitializeResponding)
             {
@@ -633,7 +530,6 @@ impl LspRuntime {
             Err(error) => lsp_server::Response {
                 id: token.request_id().clone(),
                 result: None,
-                // The one request error-code mapping boundary.
                 error: Some(error.to_response_error()),
             },
         };
@@ -661,10 +557,6 @@ impl LspRuntime {
             Ok(()) => {}
             Err(ResponseSizeError::UnknownOrSuperseded) => return,
             Err(ResponseSizeError::ExceedsReservation) => {
-                // An oversized payload fails only its own request: the
-                // replacement error is a few hundred bytes and always fits
-                // the reservation, so the session survives instead of being
-                // deterministically closed.
                 tracing::warn!(
                     session = token.session_id().get(),
                     request_id = %token.request_id(),
@@ -707,9 +599,6 @@ impl LspRuntime {
                     token: token.clone(),
                     message,
                 });
-                // A parked response may have been produced off the owner
-                // thread (admission rejection, cancellation); the owner arms
-                // the retry timer once it wakes.
                 self.wake();
             }
             SinkDelivery::Oversized | SinkDelivery::Closed => {
@@ -722,16 +611,11 @@ impl LspRuntime {
         !self.pending_responses.lock().is_empty()
     }
 
-    /// The instant the owner should retry parked responses, or `None` when
-    /// nothing is parked (no timer is armed).
     fn pending_response_retry_at(&self) -> Option<Instant> {
         self.has_pending_responses()
             .then(|| Instant::now() + PENDING_RESPONSE_RETRY)
     }
 
-    /// Retry each session's oldest response once without allowing one slow
-    /// transport to head-of-line block unrelated sessions. A response keeps
-    /// its scheduler reservation until it is actually accepted by the sink.
     fn drain_pending_responses(&self) {
         let _delivery = self.delivery_gate.lock();
         let pending = std::mem::take(&mut *self.pending_responses.lock());
@@ -797,9 +681,6 @@ impl LspRuntime {
                     notification.params.clone(),
                 ) && let Some(identity) = canonical_document_identity(&params.text_document.uri)
                 {
-                    // The change events may be incremental deltas; the
-                    // protocol layer just applied them, so its overlay is
-                    // the authoritative post-change text for replay.
                     if let Some(document) = self
                         .document_overlays
                         .lock()
@@ -833,11 +714,6 @@ impl LspRuntime {
         true
     }
 
-    /// A `didOpen`/`didChange` applied for a session the scheduler has
-    /// already terminated: give the physical file back to a surviving
-    /// overlay if one exists. If none does, nothing happens here — the
-    /// termination continuation closes the document when it drops the
-    /// protocol session.
     fn restore_orphaned_document(
         &self,
         state: &mut GlobalState,
@@ -861,19 +737,6 @@ impl LspRuntime {
     }
 }
 
-/// Owns a request's response until the handler answers.
-///
-/// The protocol layer promises to call its responder exactly once, but a
-/// panicking handler unwinds past that promise, and a discarded owner
-/// continuation drops it unrun. Either way the responder is dropped without
-/// being called — and a request that never answers leaks its outbound
-/// response reservation ([`IngressLimits::response_reservation_bytes`])
-/// until the session ends; enough leaks exhaust the outbound budget and
-/// backpressure every later request. The drop path converts that leak into
-/// an `InternalError` response, which releases the reservation through the
-/// normal claim/order path. `send_handler_result` claims through the
-/// scheduler, so a response that already went out (or was claimed by
-/// cancellation) makes the drop a no-op — double-responding is impossible.
 struct GuardedResponder {
     runtime: Weak<LspRuntime>,
     token: Option<ResponseToken>,
@@ -905,12 +768,6 @@ impl Drop for GuardedResponder {
     }
 }
 
-/// The protocol session for a transport session, opened on first use.
-///
-/// Opening lazily on the owner thread, immediately before the first dispatch
-/// for the session, means the protocol session exists exactly when the first
-/// message can reach it — with no ordering assumption between the wake
-/// channel and the owner's event queue.
 fn ensure_state_session(
     state: &mut GlobalState,
     session_id: SessionId,
@@ -924,8 +781,6 @@ fn ensure_state_session(
     key
 }
 
-/// The owner thread's body: block until there is something to do, do it,
-/// repeat. Returns when the runtime is gone (its wake sender dropped).
 fn owner_loop(runtime: &Weak<LspRuntime>, mut state: GlobalState, wake_rx: &Receiver<()>) {
     enum Wake {
         Ingress,
@@ -933,12 +788,8 @@ fn owner_loop(runtime: &Weak<LspRuntime>, mut state: GlobalState, wake_rx: &Rece
         Tick,
         Stop,
     }
-    // A clone of the owner's event receiver so `select!` does not borrow the
-    // state while an arm needs it mutably.
     let events = state.events().clone();
     loop {
-        // The strong reference is dropped before blocking: an owner parked
-        // on `select!` must not keep the runtime alive.
         let deadline = {
             let Some(runtime) = runtime.upgrade() else {
                 return;
@@ -976,13 +827,6 @@ fn owner_loop(runtime: &Weak<LspRuntime>, mut state: GlobalState, wake_rx: &Rece
     }
 }
 
-/// Run one owner-thread step under `catch_unwind`: a panic in a handler or
-/// event is logged and the loop continues. Every database `set_*` is atomic,
-/// so the state is never structurally corrupt after an unwind; a request
-/// whose [`GuardedResponder`] is dropped by the unwind answers
-/// `InternalError` from the drop, so its response reservation is released.
-/// (The process panic hook has already logged the payload, location, and
-/// backtrace; the message here ties them to the LSP method.)
 fn guarded<R>(what: &str, step: impl FnOnce() -> R) -> Option<R> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)) {
         Ok(result) => Some(result),
@@ -998,11 +842,6 @@ fn guarded<R>(what: &str, step: impl FnOnce() -> R) -> Option<R> {
     }
 }
 
-/// The physical identity of a document URI, for overlay ownership across
-/// sessions: the same rule the protocol layer keys the database by, so two
-/// sessions spelling one file differently (`/tmp` vs `/private/tmp`, a
-/// symlinked directory) share one overlay slot. The client's exact URI is
-/// kept in the `TextDocumentItem` for replay.
 fn canonical_document_identity(uri: &lsp_types::Url) -> Option<PathBuf> {
     let path = uri.to_file_path().ok()?;
     Some(baml_lsp::paths::canonical_physical_path(&path))
@@ -1042,8 +881,6 @@ mod tests {
         GlobalState::new(Executors::inline(), None)
     }
 
-    /// The runtime without its owner thread: tests drive `drain` and the
-    /// owner's event queue by hand against `state`.
     fn runtime_without_worker() -> (Arc<LspRuntime>, GlobalState) {
         runtime_without_worker_with_limits(LspRuntime::default_limits())
     }
@@ -1054,7 +891,6 @@ mod tests {
         (runtime, state)
     }
 
-    /// Apply every queued owner event (posted continuations, pool results).
     fn pump_owner_events(state: &mut GlobalState) {
         let events = state.events().clone();
         while let Ok(event) = events.try_recv() {
@@ -1149,7 +985,6 @@ mod tests {
             close.clone(),
             None,
         );
-        // A drive-less file URI fails `Url::to_file_path` on Windows.
         let shared_uri = if cfg!(windows) {
             "file:///C:/tmp/shared-overlay.baml".to_string()
         } else {
@@ -1186,12 +1021,9 @@ mod tests {
             close,
             None,
         );
-        // The takeover's owner-side teardown runs as a posted continuation.
         pump_owner_events(&mut state);
         let stdio_messages_after_restore = stdio_messages.lock().len();
 
-        // The retained old sender models a late diagnostic/tail clone: it is
-        // tombstoned, while the live sessions still deliver.
         assert!(matches!(
             stale_sender.send_notification("window/logMessage", log_message("late-old-browser")),
             Err(LspError::ClientClosed)
@@ -1360,9 +1192,6 @@ mod tests {
         assert_eq!(messages.lock().len(), 2);
     }
 
-    /// Defect containment: a response payload exceeding the per-response
-    /// reservation is replaced by a `RequestFailed` error for that request
-    /// only — the session stays open and the reservation is released.
     #[test]
     fn oversized_response_payload_fails_only_its_own_request() {
         let limits = IngressLimits {
@@ -1403,14 +1232,10 @@ mod tests {
         assert_eq!(response.id, RequestId::from(2));
         let error = response.error.as_ref().expect("must be an error response");
         assert_eq!(error.code, ProtocolErrorKind::RequestFailed.json_rpc_code());
-        // Session alive, reservation released (request no longer outstanding).
         assert!(runtime.endpoint(opened.session_id).is_some());
         assert_eq!(runtime.scheduler.lock().outstanding_state(&token), None);
     }
 
-    /// Defect containment: client responses to server-initiated requests
-    /// route through the correlation seam instead of being admitted and then
-    /// silently dropped.
     #[test]
     fn client_response_routes_through_the_server_request_seam() {
         let (runtime, mut state) = runtime_without_worker();
@@ -1433,7 +1258,6 @@ mod tests {
             }),
         );
 
-        // An uncorrelated response is logged and dropped, not fatal.
         assert!(matches!(
             runtime.submit(
                 opened.session_id,
@@ -1445,7 +1269,6 @@ mod tests {
             ),
             SubmitResult::Accepted
         ));
-        // The registered response reaches its responder via dispatch.
         assert!(matches!(
             runtime.submit(
                 opened.session_id,
@@ -1519,9 +1342,6 @@ mod tests {
         );
     }
 
-    /// The protocol session is opened on the owner thread at the first
-    /// dispatch for its transport session and dropped by the termination
-    /// continuation — no cross-channel ordering is involved.
     #[test]
     fn protocol_session_opens_on_first_dispatch_and_closes_on_termination() {
         let (runtime, mut state) = runtime_without_worker();
@@ -1554,9 +1374,6 @@ mod tests {
         assert!(runtime.endpoint(opened.session_id).is_none());
     }
 
-    /// A responder dropped without being called (the handler panicked and
-    /// unwound past it) answers `InternalError` from its drop, releasing the
-    /// request's outbound response reservation.
     #[test]
     fn dropped_responder_answers_internal_error_and_releases_the_reservation() {
         let (runtime, _state) = runtime_without_worker();
@@ -1587,14 +1404,9 @@ mod tests {
         assert_eq!(response.id, RequestId::from(2));
         let error = response.error.as_ref().expect("must be an error response");
         assert_eq!(error.code, ProtocolErrorKind::InternalError.json_rpc_code());
-        // The reservation is released: the request is no longer outstanding.
         assert_eq!(runtime.scheduler.lock().outstanding_state(&token), None);
     }
 
-    /// The livelock H3 described: with a 4 MiB reservation and a 64 MiB
-    /// outbound budget, sixteen leaked requests exhausted the budget and
-    /// every later request backpressured forever. With the drop answering,
-    /// far more than sixteen panicked handlers stay harmless.
     #[test]
     fn leaked_responders_do_not_exhaust_the_outbound_budget() {
         let (runtime, _state) = runtime_without_worker();
@@ -1624,8 +1436,6 @@ mod tests {
         }
     }
 
-    /// The owner thread is bounded by the runtime: dropping the last runtime
-    /// handle ends the loop instead of leaking a parked thread.
     #[test]
     fn owner_thread_exits_when_the_runtime_is_dropped() {
         let state = test_state();

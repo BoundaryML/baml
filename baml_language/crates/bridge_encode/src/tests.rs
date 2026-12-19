@@ -1,7 +1,3 @@
-//! Tests of the walk over a mock host with Python's rules and a host that
-//! records every effect: what ships, what is stated, what is refused and
-//! why, and that nothing is created for a value that does not ship.
-
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
@@ -23,9 +19,6 @@ use bridge_ctypes::{
 
 use super::*;
 
-/// A host value with Python's rules: `bool` is not `int`, an `int` fits a
-/// `float` by exact conversion and a `bigint` by widening, a string names a
-/// variant, a dict stands in for a class.
 #[derive(Debug, Clone)]
 enum Mock {
     Null,
@@ -47,10 +40,7 @@ enum Mock {
     Callable,
     Handle,
     Media(ConcreteMediaKind),
-    /// A value whose `shape` raises.
     Raising,
-    /// A list whose items never end: a host whose iteration lies about its
-    /// length, or does not end at all.
     Endless,
 }
 
@@ -66,7 +56,6 @@ fn tn(name: &str) -> TypeName {
     TypeName::new(Name::new("user"), Vec::new(), Name::new(name))
 }
 
-/// A compiled declaration's head in a stated type.
 fn sh(name: &str) -> baml_type::WireHead<bridge_ctypes::Handle> {
     baml_type::WireHead::Static(tn(name))
 }
@@ -208,13 +197,11 @@ fn table_key(key: u64) -> TableKey {
     TableKey::new(key).expect("test keys are nonzero")
 }
 
-/// A host that records every effect and can fail a registration on demand.
 #[derive(Default)]
 struct Recording {
     registered: RefCell<Vec<(HostKey, StatedTy)>>,
     leaves: Cell<usize>,
     released: RefCell<Vec<Owner>>,
-    /// Fail the n-th registration (1-based).
     fail_register_at: Cell<Option<usize>>,
     next_key: Cell<u64>,
 }
@@ -282,9 +269,6 @@ impl Host<Mock> for Recording {
     }
 }
 
-// ── The program the tests encode against ────────────────────────────────────
-
-/// Media of the kind `kind`, as a program's symbols spell it.
 fn media(kind: ConcreteMediaKind) -> Ty {
     Ty::Media(kind.into())
 }
@@ -491,7 +475,6 @@ fn descriptor() -> ProgramDescriptor {
                 resolves_to: union(vec![Ty::Int, Ty::List(Box::new(Ty::TypeAlias(tn("Tree"))))]),
                 recursive: true,
             },
-            // Legal (the productivity rule): the unguarded member is vacuous.
             TypeAliasDescriptor {
                 name: tn("Loop"),
                 resolves_to: union(vec![
@@ -546,13 +529,10 @@ impl Fixture {
             .clone()
     }
 
-    /// Encode `value` under parameter `name`, keeping what ships.
     fn encode(&self, value: Mock, name: &str) -> Result<InboundValue, Error<String>> {
         self.encode_in(value, self.slot(name))
     }
 
-    /// Encode `value` under `slot`: a realized type, or a slot that mentions
-    /// a variable the call left open.
     fn encode_in(
         &self,
         value: Mock,
@@ -608,7 +588,6 @@ fn refusal(result: Result<InboundValue, Error<String>>) -> String {
     }
 }
 
-/// The type a node states, if it states one.
 fn stated(value: &InboundValue) -> Option<StatedTy> {
     value
         .value_type
@@ -620,7 +599,6 @@ fn list_ty(inner: StatedTy) -> StatedTy {
     StatedTy::List(Box::new(inner))
 }
 
-/// `() -> ret throws never`.
 fn fn_ty(ret: StatedTy) -> StatedTy {
     StatedTy::Function {
         params: Box::new([]),
@@ -637,8 +615,6 @@ fn inst(class: &'static str, fields: Vec<(&'static str, Mock)>) -> Mock {
     }
 }
 
-// ── Scalars, enums, literals ────────────────────────────────────────────────
-
 #[test]
 fn scalars_follow_the_slot_and_the_hosts_rules() {
     let f = Fixture::new();
@@ -646,7 +622,6 @@ fn scalars_follow_the_slot_and_the_hosts_rules() {
         f.ok(Mock::Int(7), "a").value,
         Some(Value::IntValue(7))
     ));
-    // Python's int fits a float by exact conversion.
     assert!(
         matches!(f.ok(Mock::Int(1), "b").value, Some(Value::FloatValue(v)) if v.to_bits() == 1.0f64.to_bits())
     );
@@ -658,12 +633,10 @@ fn scalars_follow_the_slot_and_the_hosts_rules() {
         f.refusal(Mock::Bool(true), "a"),
         "argument `x`: expected int, found Bool(true)"
     );
-    // An int converts exactly into a bigint slot.
     assert!(matches!(
         f.encode_in(Mock::Int(1 << 62), &StatedTy::Bigint).unwrap().value,
         Some(Value::BigintValue(hex)) if hex == "4000000000000000"
     ));
-    // Every `i64` is a VM integer, the extremes included.
     assert_eq!(
         stated(&f.ok(
             Mock::List(vec![Mock::Int(1 << 62), Mock::Int(i64::MIN)]),
@@ -693,7 +666,6 @@ fn enums_take_members_as_is_and_strings_by_conversion() {
         f.refusal(Mock::Member("Other", "Happy"), "c"),
         "argument `x`: expected Mood, found Member(\"Other\", \"Happy\")"
     );
-    // A string is a string before it is a variant: identity beats conversion.
     assert!(matches!(
         f.ok(Mock::Str("Happy"), "o").value,
         Some(Value::StringValue(_))
@@ -723,13 +695,9 @@ fn literals_are_matched_exactly() {
     );
 }
 
-// ── Unions and the tie-break ────────────────────────────────────────────────
-
 #[test]
 fn an_open_member_takes_the_value_as_it_is_before_a_conversion() {
     let f = Fixture::new();
-    // `T | float` with `1`: the int goes as an int and binds `T`, as the
-    // compiler types the literal; it is not converted to `float`.
     assert!(matches!(
         f.ok(Mock::Int(1), "tf").value,
         Some(Value::IntValue(1))
@@ -738,12 +706,10 @@ fn an_open_member_takes_the_value_as_it_is_before_a_conversion() {
         f.ok(Mock::Float(1.5), "tf").value,
         Some(Value::FloatValue(_))
     ));
-    // The same under `unknown | float`.
     assert!(matches!(
         f.ok(Mock::Int(1), "uf").value,
         Some(Value::IntValue(1))
     ));
-    // A dict under `A | unknown` is the map it is, not the class it could be.
     let slot = StatedTy::Union(Box::new([
         StatedTy::Class(sh("A"), Box::new([])),
         StatedTy::Unknown,
@@ -763,7 +729,6 @@ fn an_open_member_takes_the_value_as_it_is_before_a_conversion() {
 #[test]
 fn unions_rank_identity_over_natural_shape_over_conversion() {
     let f = Fixture::new();
-    // `int | float` takes an int as an int: identity beats conversion.
     assert!(matches!(
         f.ok(Mock::Int(1), "n").value,
         Some(Value::IntValue(1))
@@ -772,7 +737,6 @@ fn unions_rank_identity_over_natural_shape_over_conversion() {
         f.ok(Mock::Float(1.5), "n").value,
         Some(Value::FloatValue(_))
     ));
-    // A dict is a map before it is a class.
     let slot = StatedTy::Union(Box::new([
         StatedTy::Class(sh("A"), Box::new([])),
         StatedTy::Map {
@@ -784,7 +748,6 @@ fn unions_rank_identity_over_natural_shape_over_conversion() {
         .encode_in(Mock::Map(vec![(Mock::Str("x"), Mock::Int(1))]), &slot)
         .unwrap();
     assert!(matches!(stated(&encoded), Some(StatedTy::Map { .. })));
-    // An instance is its class, whatever else the union offers.
     let encoded = f
         .encode_in(inst("A", vec![("x", Mock::Int(1))]), &slot)
         .unwrap();
@@ -797,19 +760,15 @@ fn unions_rank_identity_over_natural_shape_over_conversion() {
 #[test]
 fn several_fits_collapse_when_identical_and_are_ambiguous_otherwise() {
     let f = Fixture::new();
-    // A list of ints is an `int[]` by its natural type.
     assert_eq!(
         stated(&f.ok(Mock::List(vec![Mock::Int(1)]), "k")),
         Some(list_ty(StatedTy::Int))
     );
-    // An empty list fits both members as distinct types: ambiguous, as the
-    // compiler says of `[]` with no annotation.
     assert_eq!(
         f.refusal(Mock::List(vec![]), "k"),
         "argument `x`: List([]) fits more than one of int[] | string[] and the host cannot yet \
          say which member is meant"
     );
-    // The natural type breaks a tie among distinct fits, whatever the order.
     for members in [
         [
             list_ty(StatedTy::Int),
@@ -824,16 +783,11 @@ fn several_fits_collapse_when_identical_and_are_ambiguous_otherwise() {
         let encoded = f.encode_in(Mock::List(vec![Mock::Int(1)]), &slot).unwrap();
         assert_eq!(stated(&encoded), Some(list_ty(StatedTy::Int)));
     }
-    // `null` under `int? | string?` is one value either way.
     let slot = StatedTy::Union(Box::new([
         StatedTy::Union(Box::new([StatedTy::Int, StatedTy::Null])),
         StatedTy::Union(Box::new([StatedTy::String, StatedTy::Null])),
     ]));
     assert!(f.encode_in(Mock::Null, &slot).is_ok());
-    // Two classes a dict converts into: `B` would read its omitted nullable
-    // `y` as null, a transformation `A` needs none of, so `A` wins; an
-    // instance that names `B` is an identity fit and keeps `B`, omission or
-    // not. Two members that both need the read stay ambiguous.
     assert_eq!(
         stated(&f.ok(Mock::Map(vec![(Mock::Str("x"), Mock::Int(1))]), "l")),
         Some(StatedTy::Class(sh("A"), Box::new([])))
@@ -879,7 +833,6 @@ fn a_callable_binds_to_one_function_member_and_is_ambiguous_among_several() {
         f.refusal(Mock::Callable, "v")
             .contains("fits more than one of")
     );
-    // Nested too: a list of callables under two list-of-function members.
     let slot = StatedTy::Union(Box::new([
         list_ty(fn_ty(StatedTy::Int)),
         list_ty(fn_ty(StatedTy::String)),
@@ -893,13 +846,11 @@ fn a_callable_binds_to_one_function_member_and_is_ambiguous_among_several() {
         1,
         "no registration for an ambiguous value"
     );
-    // A callable has no type of its own under a slot that fixes none.
     assert_eq!(
         f.refusal(Mock::Callable, "g"),
         "argument `x`: cannot encode Callable: a callable has no type of its own; declare the \
          slot as a function type"
     );
-    // A callable under a function type that leaves `T` open binds nothing.
     assert!(f.encode(Mock::Null, "z").is_ok());
     assert!(
         f.refusal(Mock::Callable, "z")
@@ -907,8 +858,6 @@ fn a_callable_binds_to_one_function_member_and_is_ambiguous_among_several() {
     );
     assert_eq!(f.host.registered.borrow().len(), 1);
 }
-
-// ── Open slots and holes ────────────────────────────────────────────────────
 
 #[test]
 fn open_slots_take_the_values_own_type_and_fill_holes_with_unknown() {
@@ -925,8 +874,6 @@ fn open_slots_take_the_values_own_type_and_fill_holes_with_unknown() {
             StatedTy::String
         ]))))
     );
-    // An empty container's element is a hole: `unknown` here, as the compiler
-    // types `[]`; filled by its siblings in `[[], [1]]`.
     assert_eq!(
         stated(&f.ok(Mock::List(vec![]), "g")),
         Some(list_ty(StatedTy::Unknown))
@@ -946,7 +893,6 @@ fn open_slots_take_the_values_own_type_and_fill_holes_with_unknown() {
             value: Box::new(StatedTy::Int),
         })
     );
-    // Under a bare type variable the hole is the variable left unbound.
     assert_eq!(
         stated(&f.ok(Mock::List(vec![Mock::Int(1)]), "p")),
         Some(list_ty(StatedTy::Int))
@@ -956,8 +902,6 @@ fn open_slots_take_the_values_own_type_and_fill_holes_with_unknown() {
         "argument `x`: BAML could not infer a type for `T` from the value; pass the call's type \
          arguments"
     );
-    // A handle's type is the engine's to know: as evidence it is opaque,
-    // which no sibling fills: `unknown` here, unbound under a type variable.
     assert_eq!(
         stated(&f.ok(Mock::List(vec![Mock::Handle]), "g")),
         Some(list_ty(StatedTy::Unknown))
@@ -992,9 +936,6 @@ fn open_slots_take_the_values_own_type_and_fill_holes_with_unknown() {
         f.refusal(Mock::List(vec![Mock::Handle]), "p")
             .contains("could not infer a type for `T`")
     );
-    // A bare handle binds the slot's variables in the engine, from the live
-    // value (`self: Stream<T>`), whatever the slot; inside a container it is
-    // a hole like any other.
     assert!(f.encode(Mock::Handle, "d").is_ok());
     assert!(f.encode(Mock::Handle, "p").is_ok());
 }
@@ -1002,8 +943,6 @@ fn open_slots_take_the_values_own_type_and_fill_holes_with_unknown() {
 #[test]
 fn an_empty_container_beside_other_types_states_its_own_type_under_unknown() {
     let f = Fixture::new();
-    // The map's value type is a union the empty list is one member of; the
-    // list states that member, not the union, and never panics.
     let encoded = f.ok(
         Mock::Map(vec![
             (Mock::Str("kind"), Mock::Str("ok")),
@@ -1030,8 +969,6 @@ fn an_empty_container_beside_other_types_states_its_own_type_under_unknown() {
             ]))),
         })
     );
-    // Beside a handle the value type collapses to `unknown`; the empty list
-    // still states `unknown[]`.
     let encoded = f.ok(
         Mock::Map(vec![
             (Mock::Str("a"), Mock::List(vec![])),
@@ -1053,7 +990,6 @@ fn an_empty_container_beside_other_types_states_its_own_type_under_unknown() {
             value: Box::new(StatedTy::Unknown),
         })
     );
-    // And a list of such: `[[], 1]` is `(unknown[] | int)[]` with `[]` as `unknown[]`.
     let encoded = f.ok(Mock::List(vec![Mock::List(vec![]), Mock::Int(1)]), "g");
     let Some(Value::ListValue(list)) = &encoded.value else {
         panic!()
@@ -1070,7 +1006,6 @@ fn leaves_fit_their_kind_any_open_slot_and_open_union_members() {
         "argument `x`: expected one of pdf | null, found Media(Image)"
     );
     assert!(f.encode(Mock::Media(ConcreteMediaKind::Pdf), "r").is_ok());
-    // Nested under `unknown`, and under `T?`.
     assert_eq!(
         stated(&f.ok(Mock::List(vec![Mock::Media(ConcreteMediaKind::Image)]), "g")),
         Some(list_ty(StatedTy::Class(
@@ -1086,12 +1021,9 @@ fn leaves_fit_their_kind_any_open_slot_and_open_union_members() {
         f.encode_in(Mock::Media(ConcreteMediaKind::Image), optional_var)
             .is_ok()
     );
-    // A handle fits any realized slot; the engine judges it live.
     assert!(f.encode(Mock::Handle, "a").is_ok());
     assert_eq!(f.host.leaves.get(), 5);
 }
-
-// ── Classes and generic solving ─────────────────────────────────────────────
 
 #[test]
 fn classes_take_instances_as_is_and_mappings_strictly() {
@@ -1104,7 +1036,6 @@ fn classes_take_instances_as_is_and_mappings_strictly() {
         )
         .is_ok()
     );
-    // A missing nullable field is null; a missing required one is refused.
     assert!(
         f.encode_in(Mock::Map(vec![(Mock::Str("x"), Mock::Int(1))]), &slot)
             .is_ok()
@@ -1133,7 +1064,6 @@ fn classes_take_instances_as_is_and_mappings_strictly() {
 #[test]
 fn generic_class_arguments_come_from_the_slot_the_value_or_the_fields() {
     let f = Fixture::new();
-    // The slot `Box<T>` with `T` bound by the call.
     let encoded = f.encode_in(
         inst("Box", vec![("item", Mock::Int(1))]),
         StatedTy::Class(sh("Box"), Box::new([StatedTy::Int])),
@@ -1142,8 +1072,6 @@ fn generic_class_arguments_come_from_the_slot_the_value_or_the_fields() {
         stated(&encoded.unwrap()),
         Some(StatedTy::Class(sh("Box"), Box::new([StatedTy::Int])))
     );
-    // Under an open slot the fields decide, and the field is restated as the
-    // class gives it: `(int | null)[]` for `T?[]`, not `int[]`.
     let encoded = f.ok(
         inst("OptList", vec![("xs", Mock::List(vec![Mock::Int(1)]))]),
         "g",
@@ -1162,7 +1090,6 @@ fn generic_class_arguments_come_from_the_slot_the_value_or_the_fields() {
             StatedTy::Null
         ]))))
     );
-    // An empty container is a hole, filled by a sibling.
     let encoded = f.ok(
         inst("P2", vec![("a", Mock::List(vec![])), ("b", Mock::Int(1))]),
         "g",
@@ -1178,13 +1105,11 @@ fn generic_class_arguments_come_from_the_slot_the_value_or_the_fields() {
         stated(class.fields[0].value.as_ref().unwrap()),
         Some(list_ty(StatedTy::Int))
     );
-    // Nothing fills it: the arguments are missing, as the compiler says.
     assert_eq!(
         f.refusal(inst("OptList", vec![("xs", Mock::List(vec![]))]), "g"),
         "argument `x`: the fields of this user.OptList do not determine its type arguments; give \
          them explicitly"
     );
-    // A partially realized slot keeps its realized argument: `b` is a float.
     let encoded = f
         .encode_in(
             inst("Pair", vec![("a", Mock::Str("x")), ("b", Mock::Int(1))]),
@@ -1204,7 +1129,6 @@ fn generic_class_arguments_come_from_the_slot_the_value_or_the_fields() {
             Box::new([StatedTy::String, StatedTy::Float])
         ))
     );
-    // The value's own arguments decide when it knows them, and must be the slot's.
     let typed = Mock::Instance {
         class: "Box",
         args: Some(vec![StatedTy::String]),
@@ -1214,7 +1138,6 @@ fn generic_class_arguments_come_from_the_slot_the_value_or_the_fields() {
         refusal(f.encode_in(typed, StatedTy::Class(sh("Box"), Box::new([StatedTy::Int]))))
             .contains("expected Box<int>")
     );
-    // Instances of one head under a union: the fields decide between the members.
     let slot = StatedTy::Union(Box::new([
         StatedTy::Class(sh("Box"), Box::new([StatedTy::Int])),
         StatedTy::Class(sh("Box"), Box::new([StatedTy::String])),
@@ -1243,8 +1166,6 @@ fn generic_class_arguments_come_from_the_slot_the_value_or_the_fields() {
 #[test]
 fn a_known_sibling_taking_the_value_leaves_the_variable_never() {
     let f = Fixture::new();
-    // `OptList<T>{ xs: T?[] }` with `[None]`: `null` is a known member of
-    // `T | null`, nothing pins `T`, so `T = never` and the class states it.
     let encoded = f.ok(
         inst("OptList", vec![("xs", Mock::List(vec![Mock::Null]))]),
         "g",
@@ -1253,7 +1174,6 @@ fn a_known_sibling_taking_the_value_leaves_the_variable_never() {
         stated(&encoded),
         Some(StatedTy::Class(sh("OptList"), Box::new([StatedTy::Never])))
     );
-    // A value that does pin it wins over the absorbed one.
     let encoded = f.ok(
         inst(
             "OptList",
@@ -1265,7 +1185,6 @@ fn a_known_sibling_taking_the_value_leaves_the_variable_never() {
         stated(&encoded),
         Some(StatedTy::Class(sh("OptList"), Box::new([StatedTy::Int])))
     );
-    // The same under a function slot: `(T | null)[]` with `[None]`.
     assert_eq!(
         stated(&f.ok(Mock::List(vec![Mock::Null]), "y")),
         Some(list_ty(StatedTy::Union(Box::new([
@@ -1273,7 +1192,6 @@ fn a_known_sibling_taking_the_value_leaves_the_variable_never() {
             StatedTy::Null
         ]))))
     );
-    // The solver learns through the one open member of a union, bare or not.
     let slot = SlotTy::List(Box::new(SlotTy::Union(Box::new([
         SlotTy::Class(
             sh("Box"),
@@ -1314,7 +1232,6 @@ fn union_choice_does_not_depend_on_element_order() {
 #[test]
 fn host_type_arguments_are_in_stated_form() {
     let f = Fixture::new();
-    // A type argument spelled with a non-recursive alias means its body.
     let aliased = Mock::Instance {
         class: "Box",
         args: Some(vec![StatedTy::TypeAlias(sh("IntOrStr"))]),
@@ -1332,8 +1249,6 @@ fn host_type_arguments_are_in_stated_form() {
 #[test]
 fn a_function_slot_with_an_open_element_type_is_solved_and_restated() {
     let f = Fixture::new();
-    // Elements of several types bind the variable to their union, as the
-    // compiler types the literal; a class's fields that disagree do not.
     assert_eq!(
         stated(&f.ok(Mock::List(vec![Mock::Int(1), Mock::Str("a")]), "p")),
         Some(list_ty(StatedTy::Union(Box::new([
@@ -1365,8 +1280,6 @@ fn a_function_slot_with_an_open_element_type_is_solved_and_restated() {
     }
 }
 
-// ── Aliases ─────────────────────────────────────────────────────────────────
-
 #[test]
 fn recursive_aliases_are_judged_by_their_bodies_and_terminate() {
     let f = Fixture::new();
@@ -1379,13 +1292,11 @@ fn recursive_aliases_are_judged_by_their_bodies_and_terminate() {
         stated(&encoded),
         Some(list_ty(StatedTy::TypeAlias(sh("Tree"))))
     );
-    // `type Loop = Loop | Loop[]` is the type of `Loop[]`; the unguarded member is vacuous.
     assert_eq!(
         stated(&f.ok(Mock::List(vec![]), "w")),
         Some(list_ty(StatedTy::TypeAlias(sh("Loop"))))
     );
     assert!(f.refusal(Mock::Str("s"), "w").contains("expected one of"));
-    // `Node | map<string, Tree2>` nested deep: each level is planned once.
     let mut value = Mock::Map(vec![]);
     for _ in 0..30 {
         value = Mock::Map(vec![(Mock::Str("c"), value)]);
@@ -1397,8 +1308,6 @@ fn recursive_aliases_are_judged_by_their_bodies_and_terminate() {
         "planning is not exponential in depth"
     );
 }
-
-// ── Maps and keys ───────────────────────────────────────────────────────────
 
 #[test]
 fn map_keys_are_strings_and_errors_carry_the_entry() {
@@ -1420,8 +1329,6 @@ fn map_keys_are_strings_and_errors_carry_the_entry() {
     );
 }
 
-// ── Effects: only what ships is created ─────────────────────────────────────
-
 #[test]
 fn a_losing_member_creates_nothing_and_a_refusal_creates_nothing() {
     let f = Fixture::new();
@@ -1442,7 +1349,6 @@ fn a_losing_member_creates_nothing_and_a_refusal_creates_nothing() {
         "the shipped callable only"
     );
     assert!(f.host.released.borrow().is_empty());
-    // A refused value: a list with a callable and an int fits neither member.
     let slot = StatedTy::Union(Box::new([
         list_ty(fn_ty(StatedTy::Int)),
         list_ty(StatedTy::Int),
@@ -1467,7 +1373,6 @@ fn a_failed_commit_releases_what_it_created_and_a_dropped_guard_releases_all() {
         Root::Argument("x".into()),
         &mut owners,
     );
-    // A failure while committing is the bridge's, not the callable's.
     assert!(matches!(result, Err(Error::Commit(ref message)) if message == "registration failed"));
     assert_eq!(owners.created(), 1);
     drop(owners);
@@ -1475,8 +1380,6 @@ fn a_failed_commit_releases_what_it_created_and_a_dropped_guard_releases_all() {
         *f.host.released.borrow(),
         vec![Owner::Callable(host_key(100))]
     );
-    // A guard dropped without `keep` releases a shipped encode too: the
-    // handle is judged by the engine, so it fits the function slot here.
     f.host.fail_register_at.set(None);
     let mut owners = Owners::new(&f.host);
     encode(
@@ -1509,8 +1412,6 @@ fn discarded_trials_describe_nothing() {
     assert_eq!(describes(), 1);
 }
 
-// ── Depth, size, host errors ────────────────────────────────────────────────
-
 #[test]
 fn a_value_the_wire_cannot_carry_is_refused_before_anything_is_created() {
     let f = Fixture::new();
@@ -1524,14 +1425,11 @@ fn a_value_the_wire_cannot_carry_is_refused_before_anything_is_created() {
         value = Mock::List(vec![value]);
     }
     assert!(f.encode(value, "g").is_ok());
-    // A shallow value whose stated type is deep is measured too.
     let mut slot = StatedTy::Int;
     for _ in 0..55 {
         slot = list_ty(slot);
     }
     assert!(refusal(f.encode_in(Mock::List(vec![]), &slot)).contains("nested too deeply"));
-    // The plan is measured before anything is created: a callable whose
-    // function type nests too deeply is never registered.
     let mut signature = StatedTy::Int;
     for _ in 0..50 {
         signature = list_ty(signature);
@@ -1556,7 +1454,6 @@ fn a_hosts_own_exception_is_raised_as_it_is() {
         f.encode(Mock::List(vec![Mock::Raising]), "g"),
         Err(Error::Host(_))
     ));
-    // A thrown host error, a contract violation and a bridge failure are told apart.
     assert!(matches!(
         Completion::from(f.encode(Mock::Raising, "a")),
         Completion::HostError(_)
@@ -1578,9 +1475,6 @@ fn a_hosts_own_exception_is_raised_as_it_is() {
 #[test]
 fn a_value_the_bridge_cannot_state_is_the_bridges_failure_not_the_callables() {
     let f = Fixture::new();
-    // `[]` under `string[] | int[]` inhabits the type; only which member is
-    // meant cannot be said. That is the bridge's limit, never the callable's
-    // breach of contract.
     let either = SlotTy::Union(Box::new([
         SlotTy::List(Box::new(SlotTy::String)),
         SlotTy::List(Box::new(SlotTy::Int)),
@@ -1589,13 +1483,11 @@ fn a_value_the_bridge_cannot_state_is_the_bridges_failure_not_the_callables() {
         Completion::from(f.encode_in(Mock::List(vec![]), either)),
         Completion::BridgeFailure(BridgeFault::Value(_))
     ));
-    // A value the type variable cannot be inferred from, likewise.
     let open = SlotTy::List(Box::new(SlotTy::TypeVar(ParamTy::new(0, Name::new("T")))));
     assert!(matches!(
         Completion::from(f.encode_in(Mock::List(vec![]), open)),
         Completion::BridgeFailure(BridgeFault::Value(_))
     ));
-    // A value that is not a member stays the callable's contract violation.
     assert!(matches!(
         Completion::from(f.encode_in(Mock::Str("s"), SlotTy::Int)),
         Completion::ContractViolation(_)
@@ -1608,9 +1500,6 @@ fn a_handle_nested_under_an_open_variable_is_not_typed_by_a_sibling() {
     let nested = SlotTy::List(Box::new(SlotTy::List(Box::new(SlotTy::TypeVar(
         ParamTy::new(0, Name::new("T")),
     )))));
-    // `[[handle], [1]]` under `T[][]`: the handle's type is the engine's, so
-    // the inner list binds `T` to nothing a sibling may fill. `int[][]` would
-    // state the handle as an `int`.
     assert_eq!(
         refusal(f.encode_in(
             Mock::List(vec![
@@ -1622,7 +1511,6 @@ fn a_handle_nested_under_an_open_variable_is_not_typed_by_a_sibling() {
         "argument `x`: BAML could not infer a type for `T` from the value; pass the call's type \
          arguments"
     );
-    // Siblings that both carry evidence agree as before.
     assert_eq!(
         stated(
             &f.encode_in(
@@ -1637,8 +1525,6 @@ fn a_handle_nested_under_an_open_variable_is_not_typed_by_a_sibling() {
         Some(list_ty(list_ty(StatedTy::Int)))
     );
 }
-
-// ── Arguments and the wire ──────────────────────────────────────────────────
 
 #[test]
 fn arguments_are_keyed_by_declared_name_and_type_args_substitute() {
@@ -1664,7 +1550,6 @@ fn arguments_are_keyed_by_declared_name_and_type_args_substitute() {
         stated(entries[1].value.as_ref().unwrap()),
         Some(list_ty(StatedTy::String))
     );
-    // Bound `T = string`, an int element is refused with its path.
     let mut owners = Owners::new(&f.host);
     let error = encode_arguments(
         &f.facts,
@@ -1697,8 +1582,6 @@ fn stated_types_are_the_wire_types_the_engine_reads() {
 
 #[test]
 fn host_callable_fixture_descriptor_is_current() {
-    // The program declares no `throws` on its callbacks, so each carries an
-    // implicit effect parameter, which a host states as `unknown`.
     let callback = |params: Vec<Ty>, ret: Ty| {
         function(
             params,
@@ -1706,7 +1589,6 @@ fn host_callable_fixture_descriptor_is_current() {
             Ty::TypeVar(ParamTy::new(0, Name::new("__effect_param_0"))),
         )
     };
-    // A nested function type declares its `throws` explicitly.
     let never_callback = |params: Vec<Ty>, ret: Ty| function(params, ret, Ty::Never);
     let function_desc = |fqn: &str, params: Vec<ParamDescriptor>, ret: Ty| FunctionDescriptor {
         fqn: fqn.into(),
@@ -1795,10 +1677,6 @@ fn host_callable_fixture_descriptor_is_current() {
     );
 }
 
-// ── Runtime declarations ─────────────────────────────────────────────────────
-
-/// A heap the tests never reach: a runtime declaration's handle is only a
-/// reference here, never dereferenced.
 struct NoHeap;
 
 impl bridge_ctypes::WeakHeapRef for NoHeap {
@@ -1809,7 +1687,6 @@ impl bridge_ctypes::WeakHeapRef for NoHeap {
     }
 }
 
-/// A class the engine created at run time, as a host holds it.
 fn runtime_class(slab_key: usize) -> StatedTy {
     StatedTy::Class(
         baml_type::WireHead::Live(bridge_ctypes::Handle::new(
@@ -1833,8 +1710,6 @@ fn a_runtime_declaration_is_stated_with_a_fresh_reference_per_occurrence() {
             &slot,
         )
         .unwrap();
-    // The map and the list each state the class: two occurrences, two
-    // references of the host's, each a row of its own.
     let live = |ty: &BamlTy| -> Vec<u64> {
         let mut keys = Vec::new();
         let mut pending = vec![ty.clone()];
@@ -1865,9 +1740,7 @@ fn a_runtime_declaration_is_stated_with_a_fresh_reference_per_occurrence() {
 #[test]
 fn a_runtime_declarations_value_is_passed_as_received() {
     let f = Fixture::new();
-    // A handle the engine handed out takes the slot; the engine judges it.
     assert!(f.encode_in(Mock::Handle, runtime_class(7)).is_ok());
-    // Fields cannot build one: the facts know nothing of it.
     assert!(
         refusal(f.encode_in(
             Mock::Map(vec![(Mock::Str("x"), Mock::Int(1))]),
@@ -1877,8 +1750,6 @@ fn a_runtime_declarations_value_is_passed_as_received() {
     );
 }
 
-/// An opaque class is the engine's: a host passes back the reference it
-/// received and never builds one, by instance or by mapping.
 #[test]
 fn a_by_reference_class_takes_only_a_handle() {
     let f = Fixture::new();
@@ -1895,8 +1766,6 @@ fn a_by_reference_class_takes_only_a_handle() {
     }
 }
 
-/// Children are read one at a time under the call's node budget, so a host
-/// whose iteration never ends is refused at the budget, never materialized.
 #[test]
 fn an_endless_container_is_refused_at_the_node_budget() {
     let f = Fixture::new();

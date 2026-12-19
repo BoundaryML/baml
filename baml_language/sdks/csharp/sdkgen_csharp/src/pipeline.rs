@@ -1,5 +1,3 @@
-//! Enforced allocation → routing → rendering → transaction preparation.
-
 use std::{collections::BTreeSet, fmt};
 
 use baml_sdkgen_types::Symbol;
@@ -274,9 +272,6 @@ fn render_program_carrier(
         ));
     }
 
-    // Millions of individual byte literals dominate Roslyn's parsing and
-    // binding time. A UTF-8 literal embeds the compact payload in static data,
-    // avoiding both those syntax nodes and the CLR's user-string heap limit.
     let bytecode = format!(
         "DecodeBytecode(\"{}\"u8, {})",
         BASE64.encode(program_bytes),

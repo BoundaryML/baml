@@ -1,9 +1,5 @@
 name: BAML SDK Release - Publish C# NuGet
 
-# Publish only the exact package produced by
-# build2-csharp-sdk.reusable.yaml. The trusted-publishing policy on
-# nuget.org must name this reusable workflow, publish2-csharp-sdk.yaml, and the
-# boundary-tools-prod environment.
 on:
   workflow_call:
     inputs:

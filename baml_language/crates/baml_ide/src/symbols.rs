@@ -1,8 +1,3 @@
-//! Symbol listing and lookup for BAML projects.
-//!
-//! This module provides APIs for listing symbols (functions, classes, enums, etc.)
-//! in a BAML project.
-
 use baml_compiler2_hir::{
     contributions::Definition,
     item_data::{function_data, function_llm_meta, function_source_map, let_data},
@@ -16,53 +11,20 @@ use crate::{
     param_schema::{ParamSchema, TypeSchema},
 };
 
-/// What a declaration is, as far as any enumeration of the language surface
-/// is concerned.
-///
-/// TOTAL: every declaration is exactly one of these, so a view states its
-/// policy as an exhaustive `match` rather than a stack of predicates. That
-/// is the point. Four views enumerate this surface — describe's listings,
-/// describe's search, completion's qualifier arm, completion's bare-name
-/// arms — and they disagreed about three of these categories with nothing
-/// in the code saying so. A new category now breaks all four until each one
-/// decides what to do with it.
-///
-/// Variants are ordered by how far off-surface they are, strongest claim
-/// first, because a declaration can satisfy several and the strongest wins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Surface {
-    /// Outside the language entirely: the registrar (`$init_test_<file>`)
-    /// and the test global (`$tests_<file>`) that test lowering mints. No
-    /// source position can name one, and `is_language_internal` documents
-    /// that no language-surface view lists them.
     LanguageInternal,
-    /// Genuinely compiler-generated: the `@` companions (`summarize@spec`),
-    /// which carry `FunctionOrigin::Companion`, so this one IS provenance.
-    /// Real source references them — the test corpus writes `OaiEcho@spec`
-    /// and friends by the dozen.
     Companion,
-    /// A companion carrier an ALIAS already reaches: `baml.Int` is written
-    /// `int`, so its own path teaches a spelling nobody uses. Carriers with
-    /// no alias (`baml.Array`, `baml.Map`, `reflect.Type`) are
-    /// [`Surface::Public`] — they are the only handle on their own members.
     AliasedCarrier,
-    /// Marked internal by the stdlib's `_` convention. Whether a view shows
-    /// one is [`Internals`]' business, not this classification's.
     StdlibInternal,
-    /// An ordinary declaration: every view offers it.
     Public,
 }
 
-/// Classify `def` for every surface at once.
-///
-/// The checks run in [`Surface`]'s own order, so a declaration that is
-/// several things is reported as the strongest.
 pub(crate) fn surface_of(
     db: &dyn baml_compiler2_hir::Db,
     name: &Name,
     def: Definition<'_>,
 ) -> Surface {
-    // Read function metadata through the item-data firewall.
     let metadata = match def {
         Definition::Function(func) => Some(function_data(db, func).metadata),
         Definition::Class(_)
@@ -86,9 +48,6 @@ pub(crate) fn surface_of(
         use baml_compiler2_ast::ast::FunctionOrigin;
         match metadata.origin {
             FunctionOrigin::UserDefined => {}
-            // Companions and auto-derives carry the docstring of the
-            // declaration they shadow, so listing them turns every original
-            // into several near-duplicate rows.
             FunctionOrigin::Companion
             | FunctionOrigin::Internal
             | FunctionOrigin::AutoDerive
@@ -108,8 +67,6 @@ pub(crate) fn surface_of(
     Surface::Public
 }
 
-/// Whether `class` is a builtin's companion carrier that an alias already
-/// reaches, so its own path is a spelling nobody writes.
 fn is_aliased_carrier(
     db: &dyn baml_compiler2_hir::Db,
     class: baml_compiler2_hir::loc::ClassLoc<'_>,
@@ -124,18 +81,6 @@ fn is_aliased_carrier(
     .is_some_and(|companion| companion.members_reachable_without_carrier)
 }
 
-/// What completion offers, stated once for all three of its arms.
-///
-/// A completion list is a MENU of what to write, so it drops everything a
-/// reader cannot write — and, unlike describe, everything a better spelling
-/// already reaches: `baml.Int` is real documentation but `int` is how one
-/// writes it, so the menu offers the alias and the reference lists the
-/// carrier.
-///
-/// [`Surface::StdlibInternal`] is deliberately NOT decided here. Completion
-/// also offers dot members, which have no [`Definition`] to classify, so its
-/// accumulator applies [`Internals`] to declarations and members alike in
-/// one place.
 pub(crate) fn offered_in_completion(
     db: &dyn baml_compiler2_hir::Db,
     name: &Name,
@@ -147,24 +92,8 @@ pub(crate) fn offered_in_completion(
     }
 }
 
-/// The mark the stdlib uses for a helper that is its own business: until
-/// BAML has `public`/`private`, a leading `_` is the whole convention.
 const INTERNAL_PREFIX: &str = "_";
 
-/// Whether an enumeration of the language surface includes the stdlib's
-/// `_`-marked internal helpers.
-///
-/// The stdlib prefixes hundreds of helpers with `_`, and every surface that
-/// SUGGESTS what to reach for — completion, `baml describe`'s search, its
-/// listings, its did-you-mean — would otherwise bury the answer in them. So
-/// the policy is a parameter those enumerations take rather than a rule each
-/// caller remembers to apply: a new consumer has to say which it wants.
-///
-/// Narrow by design. It is the STDLIB's convention, so [`Internals::hides`]
-/// reads stdlib roots and nothing else; a name in the reader's own source is
-/// theirs, however it is spelled. And it only ever hides a SUGGESTION —
-/// never a resolution, and never an answer to a question that named the
-/// symbol, which is what [`Internals::for_query`] is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Internals {
     Hide,
@@ -172,12 +101,6 @@ pub enum Internals {
 }
 
 impl Internals {
-    /// What the reader wrote decides: a leading `_` on any word of it asks
-    /// for the internals.
-    ///
-    /// Words split on whitespace and `.`, because a dotted path is how BAML
-    /// addresses a symbol — `baml.time._tz_offset_at` names one as plainly
-    /// as `_tz_offset_at` does.
     pub fn for_query(query: &str) -> Self {
         if query
             .split(|c: char| c.is_whitespace() || c == '.')
@@ -189,12 +112,6 @@ impl Internals {
         }
     }
 
-    /// Whether this policy keeps `name`, declared in `declared_in`, out.
-    ///
-    /// For a declaration prefer `surface_of`, which answers this as
-    /// `Surface::StdlibInternal` along with everything else; this is for
-    /// the member path, where there is no [`Definition`] to classify.
-    /// (Both are crate-private, so they are named rather than linked.)
     pub fn hides(
         self,
         db: &dyn baml_compiler2_hir::Db,
@@ -205,9 +122,6 @@ impl Internals {
     }
 }
 
-/// The stdlib's `_` convention, in one place: both [`surface_of`] and
-/// [`Internals::hides`] read it, so a declaration and a member can never
-/// disagree about what the mark means.
 fn is_stdlib_internal(
     db: &dyn baml_compiler2_hir::Db,
     name: &str,
@@ -217,28 +131,15 @@ fn is_stdlib_internal(
         && declared_in.source_root(db).kind(db) == baml_base::SourceRootKind::Stdlib
 }
 
-/// Extended function metadata for the playground.
 #[derive(Debug, Clone)]
 pub struct FunctionSymbol {
     pub name: String,
-    /// Source-like declaration including name, generic parameters, parameters,
-    /// return type, and throws clause.
     pub signature: String,
-    /// One-based source location of the function name.
     pub source_position: FunctionSourcePosition,
-    /// Whether the function came directly from user source, a companion, or compiler lowering.
     pub origin: FunctionOrigin,
-    /// Whether this is an LLM function (has `client`/`prompt` declarative body).
     pub is_llm: bool,
-    /// The LLM client name (if LLM function).
     pub client_name: Option<String>,
-    /// Whether this function is compiler-generated (`render_prompt`, `build_request`, `resolve`).
     pub is_sub_function: bool,
-    /// Parameter schemas for the playground args form. Named types inside are
-    /// [`crate::FieldSchema::Ref`]s into [`FunctionListing::types`]. `None`
-    /// means no schema was extracted (function missing from the package
-    /// interface mid-edit, or extraction skipped for companions/internal
-    /// functions); `Some(vec![])` means the function takes no arguments.
     pub params: Option<Vec<ParamSchema>>,
 }
 
@@ -249,13 +150,9 @@ pub struct FunctionSourcePosition {
     pub column: u32,
 }
 
-/// Playground function metadata plus the shared type table their param
-/// schemas reference into.
 #[derive(Debug, Clone)]
 pub struct FunctionListing {
     pub functions: Vec<FunctionSymbol>,
-    /// Every named type referenced from any function's params, defined exactly
-    /// once and keyed by canonical dotted FQN (`user.shapes.Foo`).
     pub types: std::collections::BTreeMap<String, TypeSchema>,
 }
 
@@ -279,12 +176,6 @@ impl From<baml_compiler2_ast::ast::FunctionOrigin> for FunctionOrigin {
     }
 }
 
-/// List the user-facing functions of `package` with metadata for the
-/// playground, along with the shared type table their param schemas
-/// reference.
-///
-/// Extracts LLM metadata (client name, `is_llm`) from `declarative_meta` on the
-/// compiler2 [`Function`](baml_compiler2_hir::item_tree::Function) item tree entry.
 pub fn list_functions_with_metadata(
     db: &ProjectDatabase,
     package: baml_base::SourceRoot,
@@ -303,14 +194,10 @@ pub fn list_functions_with_metadata(
                     .and_then(|meta| meta.client_name.as_ref())
                     .map(std::string::ToString::to_string);
 
-                // Callable companions have names with `@` (e.g. `MyFunc@render_prompt`).
                 let is_sub_function = name.as_str().contains('@');
 
                 let function = function_data(db, *func_loc);
                 let origin: FunctionOrigin = function.metadata.origin.into();
-                // Companions clone parent params verbatim and non-userDefined
-                // functions are hidden by default — extracting schemas for
-                // them only duplicates payload. The UI degrades to raw mode.
                 let params = if is_sub_function || origin != FunctionOrigin::UserDefined {
                     None
                 } else {
@@ -425,9 +312,6 @@ fn function_source_position(
     }
 }
 
-/// [`playground_function_name`] with the namespace read from the file's
-/// package info — the spelling every playground surface (CFG, cursor
-/// context, run targets) uses for a function declared in `source_file`.
 pub(crate) fn playground_function_name_for_file(
     db: &dyn baml_compiler2_hir::Db,
     source_file: baml_base::SourceFile,
@@ -437,8 +321,6 @@ pub(crate) fn playground_function_name_for_file(
     playground_function_name(&package_info.namespace_path, name)
 }
 
-/// Whether a declared function name answers to `target_name` in playground
-/// addressing: the bare name, or the namespace-qualified playground name.
 pub(crate) fn function_name_matches_source_name(
     db: &dyn baml_compiler2_hir::Db,
     source_file: baml_base::SourceFile,
@@ -449,8 +331,6 @@ pub(crate) fn function_name_matches_source_name(
         || playground_function_name_for_file(db, source_file, name) == target_name
 }
 
-/// Function names exposed to the playground preserve source namespaces so the
-/// UI can group them. Root-level functions keep their historical bare names.
 pub(crate) fn playground_function_name(namespace_path: &[Name], name: &Name) -> String {
     if namespace_path.is_empty() {
         return name.to_string();

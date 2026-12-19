@@ -1,6 +1,3 @@
-// Wrapper-owned PostHog pipeline. Event/config/queue schemas are shared only
-// between the Rust and BAML wrapper implementations, independently of baml-cli.
-// Telemetry boundaries discard every error so instrumentation cannot fail a command.
 class WrapperTelemetryConfig {
     anonymous_id: string,
     salt: string,
@@ -142,7 +139,6 @@ class WrapperTelemetry {
                 0
             },
         };
-        // Gap: maps do not yet provide a merge operation.
         for (let key in fields.keys()) {
             properties[key] = fields[key];
         }

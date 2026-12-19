@@ -261,11 +261,6 @@ internal static class Program
         VerifyReferenceCounts(hostValues, callable);
     }
 
-    /// <summary>
-    /// A key's references balance: the engine's releases give back what the
-    /// host handed over, a rolled-back send gives back its own, and no release
-    /// drops an entry another reference or a pending send still holds.
-    /// </summary>
     private static void VerifyReferenceCounts(
         HostValueRegistry hostValues,
         BamlGeneratedHostCallable callable)
@@ -275,8 +270,6 @@ internal static class Program
             callable,
             parentFunctionCallId: 94))
         {
-            // The engine may give a reference back before the send that
-            // carried it returns: the entry stays until the send settles.
             hostValues.Release(early.Key, 1);
             Require(
                 hostValues.EntryCount == 1,
@@ -307,7 +300,6 @@ internal static class Program
                 "a release of a dropped key was not stale");
         }
 
-        // A rolled-back send gives back only its own reference.
         HostValueRegistration kept = hostValues.RegisterCallable(callable, parentFunctionCallId: 94);
         kept.Commit();
         HostValueRegistration rolledBack = hostValues.RegisterCallable(callable, parentFunctionCallId: 94);
@@ -322,12 +314,6 @@ internal static class Program
         Require(hostValues.EntryCount == 0, "the committed registration was not given back");
     }
 
-    /// <summary>
-    /// Every host value the engine sends carries a pin, which the host
-    /// releases exactly once with whatever carried it: a result it decodes or
-    /// refuses, a late result, a callback's arguments. A host value with no
-    /// pin owns nothing.
-    /// </summary>
     private static void VerifyOutboundPinsAreReleased(NativeApi api)
     {
         static BamlOutboundValue HostValue(ulong key, ulong pin) => new()
@@ -698,8 +684,6 @@ internal static class Program
                     StringComparison.Ordinal) == true,
             "HostCallable round-trip did not rethrow the exact managed exception via EDI");
 
-        // The exception is claimed once: the same error decoded again is the
-        // engine's description of it, not the managed object.
         Expect<BamlHostCallbackException>(() =>
             PrimitiveProtocol.DecodeCallResult(
                 ToOutboundError(raised, pin: 0x5150_0002).ToByteArray(),
@@ -726,10 +710,6 @@ internal static class Program
         HostValueRegistry.Shared.CompleteFunctionCall(functionCallId);
     }
 
-    /// <summary>
-    /// Every fault a callback can end in completes its call with the one
-    /// outcome that names whose fault it is.
-    /// </summary>
     private static async Task VerifyCompletionContract(NativeApi api)
     {
         (
@@ -742,8 +722,6 @@ internal static class Program
         BamlGeneratedHostThrows never = context.Throws(
             new BamlTy { Never = new BamlTyNever() }.ToByteArray());
 
-        // The callable's declared BAML error is thrown, stated as the declared
-        // type; one the declared type does not hold is its broken contract.
         HostCallCompletion declared = await CompleteOne(
             api,
             context,
@@ -772,7 +750,6 @@ internal static class Program
             neverThrows.OutcomeCase == HostCallCompletion.OutcomeOneofCase.ContractViolation,
             "a BAML error under `throws never` was not the callable's contract violation");
 
-        // A BAML error a nested call threw, let through, is thrown again.
         BamlErrorException nested = CaptureNested<BamlErrorException>(new BamlOutboundResult
         {
             Error = new BamlOutboundError { Value = new BamlOutboundValue { StringValue = "nested" } },
@@ -787,8 +764,6 @@ internal static class Program
             forwardedError.Thrown?.StringValue == "nested",
             "a nested BAML error let through was not thrown");
 
-        // A nested panic, the engine's cancellation included, stays a panic
-        // whatever the callable declares: never held to `throws never`.
         BamlPanicException panic = CaptureNested<BamlPanicException>(PanicResult("baml.panics.DivisionByZero"));
         HostCallCompletion forwardedPanic = await CompleteOne(
             api,
@@ -812,8 +787,6 @@ internal static class Program
             forwardedCancel.Thrown?.ValueType?.ClassTy?.Name == "baml.panics.Cancelled",
             "the engine's cancellation let through was not thrown as its panic");
 
-        // A value the declared return type does not hold is the callable's
-        // broken contract.
         HostCallCompletion nullString = await CompleteOne(
             api,
             context,
@@ -840,8 +813,6 @@ internal static class Program
                 && outOfRange.OutcomeCase == HostCallCompletion.OutcomeOneofCase.ContractViolation,
             "a NaN float or an out-of-range int result was not the callable's contract violation");
 
-        // A value the type holds that the wire cannot carry is the bridge's:
-        // a typed list nests 2n+2 messages under its one enclosing message.
         HostCallCompletion fits = await CompleteOne(
             api,
             context,
@@ -886,7 +857,6 @@ internal static class Program
             thrownTooDeep.OutcomeCase == HostCallCompletion.OutcomeOneofCase.BridgeFailure,
             "a thrown value deeper than the wire was not the bridge's failure");
 
-        // A handle the bridge cannot clone is the bridge's failure.
         HostCallCompletion uncloneable = await CompleteOne(
             api,
             context,
@@ -897,7 +867,6 @@ internal static class Program
             uncloneable.OutcomeCase == HostCallCompletion.OutcomeOneofCase.BridgeFailure,
             "a handle clone failure was not the bridge's failure");
 
-        // Arguments the callable's adapter cannot bind are the bridge's.
         HostCallCompletion unbound = await CompleteOne(
             api,
             context,
@@ -909,7 +878,6 @@ internal static class Program
             unbound.OutcomeCase == HostCallCompletion.OutcomeOneofCase.BridgeFailure,
             "an argument the adapter could not bind was not the bridge's failure");
 
-        // A callback started after its call was canceled never runs.
         int lateRuns = 0;
         using (var caller = new CancellationTokenSource())
         {
@@ -930,7 +898,6 @@ internal static class Program
                 "a callback invoked after cancellation ran or was not the bridge's failure");
         }
 
-        // A dispatch naming no callable is the bridge's failure.
         ResetCompletions();
         Dispatch(hostKey: 0xdead_0000, hostCallId: 190, new BamlToHostCall().ToByteArray());
         HostCompletion stale = await NextCompletion();
@@ -942,10 +909,6 @@ internal static class Program
 
     private static uint nextContractCallId = 150;
 
-    /// <summary>
-    /// Runs one zero-argument callback through native dispatch and returns how
-    /// its call completed. A raised exception's registration is released.
-    /// </summary>
     private static async Task<HostCallCompletion> CompleteOne(
         NativeApi api,
         BamlGeneratedCodecContext context,
@@ -986,7 +949,6 @@ internal static class Program
         return outcome;
     }
 
-    /// <summary>The exception a nested BAML call ending in <paramref name="result"/> throws.</summary>
     private static TException CaptureNested<TException>(BamlOutboundResult result)
         where TException : Exception
     {
@@ -1051,10 +1013,6 @@ internal static class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static BamlCffiStatus AcceptRelease(ulong key) => BamlCffiStatus.Ok;
 
-    /// <summary>
-    /// A registry whose types state themselves on the wire, as generated ones
-    /// do: <c>string</c>, and <c>unknown</c> as a dynamic value.
-    /// </summary>
     private static (
         BamlGeneratedRegistry Registry,
         BamlGeneratedType<string> String,
@@ -1095,10 +1053,6 @@ internal static class Program
         return (builder.Build(), integer, text);
     }
 
-    /// <summary>
-    /// The <c>baml.errors.HostCallable</c> the engine builds from a raised
-    /// exception, as it reaches the host when the throw escapes the call.
-    /// </summary>
     private static BamlOutboundResult ToOutboundError(HostException raised, ulong pin)
     {
         var value = new BamlValueClass { Name = "baml.errors.HostCallable" };
@@ -1152,10 +1106,6 @@ internal static class Program
     private static void ThrowOriginalException(CancellationToken cancellationToken) =>
         throw new OperationCanceledException("host sentinel", cancellationToken);
 
-    /// <summary>
-    /// The call's arguments as the dispatcher receives them. These payloads
-    /// carry scalars only, so the ownership scope has nothing to release.
-    /// </summary>
     private static HostCallArguments Arguments(BamlToHostCall call, NativeApi api) =>
         HostCallArguments.Parse(call.ToByteArray(), api);
 
@@ -1302,7 +1252,6 @@ internal static class Program
     private static readonly ConcurrentQueue<ulong> Released = new();
     private static long nextClonedHandle = 0x7c10_0000;
 
-    /// <summary>How often the fixture's <c>handle_release</c> received <paramref name="key"/>.</summary>
     private static int ReleasedHandles(ulong key) => Released.Count(released => released == key);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

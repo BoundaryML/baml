@@ -1,18 +1,8 @@
-//! DELETE THIS ENTIRE FILE WHEN `bex_vm` IS REMOVED.
-//!
-//! Isolated legacy `bex_vm` bridge for [`InlineHeapOp`] and [`CallHeapOp`].
-//!
-//! Kept in its own file so deleting `bex_vm` later is simply deleting this module.
-//! Every match is exhaustive, so adding a new op to [`super::heap_op`] causes a
-//! compile error here until wired.
-
 use super::{
     AllocHeapOp, BuiltinKind, CallHeapOp, FallibleHeapOp, InPlaceMutAllocHeapOp, InPlaceMutHeapOp,
     InlineHeapOp, PureHeapOp, SuspendHeapOp,
 };
 
-/// Map an [`InlineHeapOp`] to its legacy `bex_vm` `(BuiltinKind, native_key)`,
-/// or `None` for native-`bex2`-only ops that have no legacy VM implementation.
 pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKind, &'static str)> {
     Some(match op {
         InlineHeapOp::Pure(sub) => match sub {
@@ -89,8 +79,6 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKin
     })
 }
 
-/// Map a [`CallHeapOp`] to its legacy `bex_vm` `(BuiltinKind, native_key)`,
-/// or `None` for native-`bex2`-only ops that have no legacy VM implementation.
 pub const fn call_op_legacy_vm_builtin(op: CallHeapOp) -> Option<(BuiltinKind, &'static str)> {
     Some(match op {
         CallHeapOp::Fallible(sub) => match sub {

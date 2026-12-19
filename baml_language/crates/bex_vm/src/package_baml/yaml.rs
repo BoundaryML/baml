@@ -1,8 +1,3 @@
-//! Native handler for `baml.yaml.parse`.
-//!
-//! YAML is parsed into the existing `baml.json.json` value algebra. Values that
-//! cannot be represented there are rejected rather than converted lossily.
-
 use bex_heap::TlabHolder;
 use bex_vm_types::Value;
 use indexmap::IndexMap;
@@ -47,7 +42,6 @@ fn convert_yaml_value(vm: &mut BexVm, value: serde_yaml::Value) -> Result<Value,
                 .into_iter()
                 .map(|v| convert_yaml_value(vm, v))
                 .collect::<Result<Vec<Value>, VmRustFnError>>()?;
-            // YAML is parsed into the `baml.json.json` value algebra.
             Ok(Value::object(
                 vm.alloc_array(super::json::json_alias_ty(vm), values),
             ))
@@ -64,7 +58,6 @@ fn convert_yaml_value(vm: &mut BexVm, value: serde_yaml::Value) -> Result<Value,
                 let value = convert_yaml_value(vm, value)?;
                 entries.insert(bex_str::BexStr::from(key), value);
             }
-            // `baml.json.json` maps: string keys, `json` values.
             Ok(Value::object(vm.alloc_map(
                 bex_vm_types::RealizedTy::string(),
                 super::json::json_alias_ty(vm),

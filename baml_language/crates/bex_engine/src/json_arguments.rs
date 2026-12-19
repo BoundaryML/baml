@@ -1,25 +1,9 @@
-//! Arguments given as JSON text, hydrated by the stdlib.
-//!
-//! A host that holds a call's arguments as JSON (the playground's arguments
-//! form, the CLI's `--json-args`) hands the text to the engine together with
-//! the declared parameter type, and `baml.json.decode<T>` builds the
-//! value. The host converts nothing, and a user's `from_json` override applies
-//! exactly as it would inside BAML.
-//!
-//! The value comes back as the engine describes a value it hands out, and
-//! goes in again as a host value: a union-typed position is described with
-//! the engine's union envelope, which no host value carries, so the envelopes
-//! are opened before the value is handed back.
-
 use std::{collections::HashMap, sync::Arc};
 
 use indexmap::IndexMap;
 
 use crate::{BexCallArg, BexEngine, BexExternalValue, EngineError, FunctionCallContext, RuntimeTy};
 
-/// Why a JSON object could not become a call's arguments. Boxed by the
-/// functions that return it: an engine error inside is large, and the happy
-/// path should not pay for it.
 #[derive(Debug, thiserror::Error)]
 pub enum JsonArgumentsError {
     #[error("arguments are not valid JSON: {0}")]
@@ -28,13 +12,8 @@ pub enum JsonArgumentsError {
     NotAnObject,
     #[error("missing required argument `{name}` (type: {ty})")]
     Missing { name: String, ty: RuntimeTy },
-    /// A JSON document is deserialized against a type, and a parameter whose
-    /// type mentions the function's type parameters has none until a call
-    /// binds them.
     #[error("argument `{name}` has the generic type {ty}; JSON arguments need a concrete type")]
     Generic { name: String, ty: RuntimeTy },
-    /// The first few unknown keys, each cut to message length, and how many
-    /// more there were: the keys are the caller's text.
     #[error("unknown argument(s): {}{}", shown.iter().map(bex_external_types::Bounded::as_str).collect::<Vec<_>>().join(", "), if *more == 0 { String::new() } else { format!(" (and {more} more)") })]
     Unknown {
         shown: Vec<bex_external_types::Bounded>,
@@ -51,10 +30,6 @@ pub enum JsonArgumentsError {
 }
 
 impl BexEngine {
-    /// Hydrate one JSON document into a value of `ty` through
-    /// `baml.json.decode<T>`, with declared names. `call_ctx` builds the
-    /// helper call's context from the type binding this supplies, so the
-    /// caller keeps its logger and cancellation.
     pub async fn deserialize_json(
         self: &Arc<Self>,
         json_text: &str,
@@ -65,10 +40,8 @@ impl BexEngine {
             "baml.json.decode",
             vec![
                 BexCallArg::Provided(Box::new(BexExternalValue::String(json_text.into()))),
-                // `naming`, left at its default.
                 BexCallArg::OmittedDefault,
             ],
-            // A JSON caller names the program's own declarations: every head is static.
             call_ctx(IndexMap::from([("T".to_string(), ty.clone().into_wire())])),
             true,
         )
@@ -76,10 +49,6 @@ impl BexEngine {
         .map(BexExternalValue::into_host_value)
     }
 
-    /// The arguments of a call to `function_name`, hydrated from one JSON
-    /// object keyed by parameter name. Every field is deserialized against its
-    /// parameter's declared type; a parameter with a default may be absent;
-    /// anything else missing, and any field no parameter claims, is an error.
     pub async fn json_arguments(
         self: &Arc<Self>,
         function_name: &str,

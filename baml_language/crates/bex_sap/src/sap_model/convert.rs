@@ -1,5 +1,3 @@
-//! Converting from [`baml_type`] types to SAP model types.
-
 use std::{borrow::Cow, fmt};
 
 use ::std::collections::{HashMap, HashSet};
@@ -19,49 +17,21 @@ use crate::sap_model::{
     UnionTy,
 };
 
-/// A type as the parse model takes it: realized, so it names no type parameter
-/// or associated-type projection, with each nominal head the declaration
-/// identity the model's tables are keyed by.
 pub type ParseTy = RealizedTy<DefKey>;
 
-/// A named type of the parse model: a class, enum, type alias, or interface,
-/// at the type arguments it is instantiated with.
-///
-/// It stands for exactly the type it names ([`NamedTy::to_ty`]): a value the
-/// parser builds, and every container around one, is typed from it.
-///
-/// A generic class is a type constructor, not a type: `Box<int>` and
-/// `Box<string>` are different types whose fields align different values, so
-/// each instantiation a target reaches is its own name.
-///
-/// The arguments are kept in one spelling: each union flat and without repeated
-/// members ([`RealizedTy::flatten_union`]), so `Box<(int | null) | null>` and
-/// `Box<int | null>` are one name. Member order is not normalized away, as
-/// SAP reads it: `Box<int | float>` and `Box<float | int>` are two names.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NamedTy(NamedTyKind);
 
-/// What a [`NamedTy`] names. Built only through [`NamedTy`]'s constructors, so
-/// its arguments are always in the flat spelling.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NamedTyKind {
     Class(DefKey, Box<[ParseTy]>),
     Enum(DefKey),
     TypeAlias(DefKey),
-    /// An interface existential, with its arguments and associated-type
-    /// bindings. A parse has no implementor to build, so nothing parses as
-    /// one; it is named so that a container of it is typed exactly.
     Interface(DefKey, Box<[ParseTy]>, Box<[(Name, ParseTy)]>),
-    /// A type none of whose values a parse can build: one with no JSON form,
-    /// such as `uint8array`, or with no values, such as `never`. Nothing
-    /// parses as one; like an interface, it is named so that a container of
-    /// it is typed exactly. `uint8array | string` parses as `string`, and its
-    /// list stays a `(uint8array | string)[]`.
     Unparsable(ParseTy),
 }
 
 impl NamedTy {
-    /// `decl` instantiated at `args`.
     #[must_use]
     pub fn class(decl: DefKey, args: impl IntoIterator<Item = ParseTy>) -> Self {
         Self(NamedTyKind::Class(decl, flat_args(args)))
@@ -93,13 +63,11 @@ impl NamedTy {
         ))
     }
 
-    /// `ty`, a type none of whose values a parse can build.
     #[must_use]
     pub fn unparsable(ty: ParseTy) -> Self {
         Self(NamedTyKind::Unparsable(ty))
     }
 
-    /// The named type of `ty`, if it is one: the inverse of [`Self::to_ty`].
     #[must_use]
     pub fn of(ty: &ParseTy) -> Option<Self> {
         match ty {
@@ -120,8 +88,6 @@ impl NamedTy {
         &self.0
     }
 
-    /// The declaration named, or `None` for an unparsable type, which names
-    /// no declaration.
     #[must_use]
     pub fn decl(&self) -> Option<&DefKey> {
         match &self.0 {
@@ -133,7 +99,6 @@ impl NamedTy {
         }
     }
 
-    /// Exactly the type this names.
     #[must_use]
     pub fn to_ty(&self) -> ParseTy {
         match &self.0 {
@@ -152,7 +117,6 @@ fn flat_args(args: impl IntoIterator<Item = ParseTy>) -> Box<[ParseTy]> {
     args.into_iter().map(ParseTy::flatten_union).collect()
 }
 
-/// The declaration's name, then its arguments, as error messages show it.
 impl fmt::Display for NamedTy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (decl, args): (&DefKey, &[ParseTy]) = match &self.0 {
@@ -174,45 +138,27 @@ impl fmt::Display for NamedTy {
 
 impl crate::sap_model::TypeIdent for NamedTy {}
 
-/// The schema of one class instantiation ([`NamedTyKind::Class`]).
 #[derive(Clone, Debug)]
 pub enum ParseClass {
-    /// A class a parse builds from its fields.
     Fields(ParseClassFields),
-    /// A class only the runtime builds (a `rust class`, a capability
-    /// such as `reflect.Package`): no value has a JSON form, so no parse
-    /// builds one.
     RuntimeOwned,
 }
 
-/// The fields the parser reads of a [`ParseClass::Fields`] (`@skip` fields are
-/// not among them), each typed at the instantiation's type arguments.
 #[derive(Clone, Debug)]
 pub struct ParseClassFields {
     pub fields: Vec<ParseField>,
-    /// `@@stream.done`: no partial parse until the whole object is complete.
     pub stream_done: bool,
-    /// The first `@skip` field whose type has no empty value for a parsed
-    /// instance to hold. A parse cannot build such a class.
     pub unfillable: Option<String>,
-    /// Set when the class implements `baml.media.Media`: a parse never builds
-    /// media, so such a class is a media target, not its fields.
     pub media: Option<baml_type::MediaKind>,
 }
 
-/// A field the parser reads.
 #[derive(Clone, Debug)]
 pub struct ParseField {
     pub name: String,
     pub ty: ParseTy,
-    /// The name the output format shows, which the parser also reads.
     pub alias: Option<String>,
-    /// `@json.rename`: the field's JSON key, which the parser also reads.
     pub json_rename: Option<String>,
-    /// `@stream.done`: the field holds its default until its value is complete.
     pub stream_done: bool,
-    /// `@stream.must_exist`: the field has no default, so its class has no
-    /// partial parse until the field is present.
     pub must_exist: bool,
 }
 
@@ -244,12 +190,8 @@ pub enum ConvertError {
     RecursionDepthExceeded(&'static str),
     #[error("Unions must be flattened")]
     UnflattenedUnion,
-    /// Something like `type A = B; type B = A;` is invalid.
     #[error("Recursive type alias without indirection: {0}")]
     DirectRecursiveTypeAlias(DefKey),
-    /// A `baml.FromLlmOutput` shape that reaches its own type with no class
-    /// in between, such as `type Shape = Self | string`: reading it would
-    /// read it again, forever. The output format refuses it the same way.
     #[error("The baml.FromLlmOutput shape of '{0}' holds '{0}' itself")]
     ShapeHoldsItself(Box<ParseTy>),
     #[error("Internal error (please report): {0}")]
@@ -258,58 +200,17 @@ pub enum ConvertError {
 
 const MAX_RECURSION_DEPTH: usize = 16;
 
-/// The class instantiations, enums, and type aliases one parse target reaches, which the
-/// converter needs to build the sap model. The caller reads them off the target's heap
-/// declarations, so a parse pays only for the types its target uses, not for the whole
-/// program's.
-///
-/// A class appears once per instantiation the target reaches, as its [`ParseClass`]: the
-/// converter never sees a type parameter. Each interface the target reaches is named too,
-/// as a type nothing parses as. A class instantiation or enum that implements
-/// `baml.FromLlmOutput` appears as its shape instead ([`ShapedTy`]), and its fields or
-/// variants are not needed.
-///
-/// ## Representation
-/// - Unions should be flattened:
-///   - Union members cannot be unions
-///   - Union members cannot be optional
-///   - Union members cannot be type aliases which themselves resolve to unions (or optionals)
-///   - Same rules for the inner type of an optional type
-/// - Type aliases should be flattened:
-///   - Type aliases cannot directly contain the name of another type alias (or itself)
-///   - example: `type A = int; type B = A;` is invalid (`B` should be updated to directly reference `int`)
-///   - Type aliases that contain a class or enum name *are* permitted.
-///
-/// The `new` method calls [`baml_type::simplify_sap::simplify`], which does all this.
 #[allow(clippy::struct_field_names)]
 pub struct TypeCtx {
     class_definitions: IndexMap<NamedTy, ParseClass>,
     enum_definitions: IndexMap<DefKey, EnumDefinition>,
     type_alias_definitions: HashMap<DefKey, ParseTy>,
     interfaces: IndexSet<NamedTy>,
-    /// Each class instantiation or enum a model writes as another type, its
-    /// `baml.FromLlmOutput` shape, keyed by [`NamedTy::class`] or
-    /// [`NamedTy::enumeration`].
     shapes: IndexMap<NamedTy, ParseTy>,
-    /// Which of the types the definitions and the target name a parse can
-    /// build ([`Self::analyzed`]). `None` until then, when every type is
-    /// taken to be one.
     json: Option<JsonInhabitance<DefKey>>,
-    /// The types [`Self::convert_ty`] models as [`NamedTyKind::Unparsable`],
-    /// each of which the database holds as `never`.
     unparsable: IndexSet<NamedTy>,
 }
 impl TypeCtx {
-    /// Builds the context from definitions that are closed under reference:
-    /// every named type a class field, an alias body, or the target refers to
-    /// is present too (the named types a type reaches on the heap are such a
-    /// set). A missing one fails [`crate::CompiledSapModel::from_type_ctx`].
-    ///
-    /// `class_definitions` are keyed by [`NamedTy::class`], and `interfaces`
-    /// are each a [`NamedTy::interface`]. `shapes` holds the shape of each
-    /// class instantiation or enum a model writes as another type, keyed by
-    /// [`NamedTy::class`] or [`NamedTy::enumeration`]; such a type needs no
-    /// definition.
     pub fn new(
         class_definitions: impl IntoIterator<Item = (NamedTy, ParseClass)>,
         enum_definitions: IndexMap<DefKey, EnumDefinition>,
@@ -318,7 +219,6 @@ impl TypeCtx {
         shapes: impl IntoIterator<Item = (NamedTy, ParseTy)>,
     ) -> Self {
         let interfaces: IndexSet<NamedTy> = interfaces.into_iter().collect();
-        // todo: we can hold more of this by reference probably
         let recursive_aliases = type_alias_definitions.keys().cloned().collect();
         let type_alias_definitions = type_alias_definitions
             .iter()
@@ -383,20 +283,6 @@ impl TypeCtx {
         }
     }
 
-    /// The context, readied to parse `target`: which of the types it and the
-    /// definitions name a parse can build. A union member it cannot build is
-    /// dropped, so `uint8array | string` parses as `string`, and an optional
-    /// field of such a type is only `null`.
-    ///
-    /// The analysis is the one `baml.json.schema` makes, under the names a
-    /// model is shown: a type with no JSON form or no values is one a parse
-    /// cannot build. Nothing parses as an interface either, and media matches
-    /// no parsed value, though it keeps its place.
-    ///
-    /// # Errors
-    ///
-    /// A type the parser cannot take at all (`unknown`), or a definition the
-    /// context does not hold.
     pub(crate) fn analyzed(mut self, target: &ParseTy) -> Result<Self, ConvertError> {
         let mut roots: Vec<RuntimeTy<DefKey>> = vec![target.into()];
         for name in self.class_definitions.keys() {
@@ -431,11 +317,6 @@ impl TypeCtx {
         Ok(self)
     }
 
-    /// Refuse a shape that reaches its own type with no class in between,
-    /// as the output format and `baml.json.schema` do. A union, list, map,
-    /// type alias, or another shaped type does not stop the walk, so
-    /// `type Shape = Self | string` and `type Shape = Self[]` are refused. A
-    /// class does: it is read by its fields, one level of the answer deeper.
     pub(crate) fn reject_self_holding_shapes(&self) -> Result<(), ConvertError> {
         for (name, shape) in &self.shapes {
             let mut seen = HashSet::new();
@@ -446,8 +327,6 @@ impl TypeCtx {
         Ok(())
     }
 
-    /// Whether `ty` reaches the shaped type `target` with no class in between.
-    /// `seen` holds the shaped types and aliases already walked.
     fn shape_reaches(&self, ty: &ParseTy, target: &NamedTy, seen: &mut HashSet<NamedTy>) -> bool {
         match ty {
             ParseTy::Class(..) | ParseTy::Enum(_) => {
@@ -482,14 +361,12 @@ impl TypeCtx {
         }
     }
 
-    /// Whether a parse can build a value of `ty`, a type the context names.
     pub(crate) fn status(&self, ty: &ParseTy) -> JsonStatus {
         self.json
             .as_ref()
             .map_or(JsonStatus::Json, |json| json.status(ty.as_runtime_ty()))
     }
 
-    /// Why no value of `target` can be parsed, if none can.
     pub(crate) fn reject_target(&self, target: &ParseTy) -> Result<(), ConvertError> {
         let Some(json) = &self.json else {
             return Ok(());
@@ -505,10 +382,6 @@ impl TypeCtx {
         }
     }
 
-    /// Normalize a runtime-materialized parse target before converting it to
-    /// the SAP model. [`TypeCtx::new`] simplifies the class fields and alias
-    /// bodies it is given, but not the target, which a generic caller can
-    /// realize with a fresh nested union such as `(string | int) | ToolCalls`.
     pub(crate) fn normalize_parse_target(&self, ty: ParseTy) -> ParseTy {
         let recursive_aliases = self.type_alias_definitions.keys().cloned().collect();
         ::baml_type::simplify_sap::simplify_parse_target(
@@ -518,7 +391,6 @@ impl TypeCtx {
         )
     }
 
-    /// Constructs a full [`TypeRefDb`] from the given context with all types converted.
     pub fn build_db(&self) -> Result<TypeRefDb<'_, NamedTy>, ConvertError> {
         fn add<'a>(
             types: &mut IndexMap<NamedTy, TyResolved<'a, NamedTy>>,
@@ -538,8 +410,6 @@ impl TypeCtx {
 
         let mut types = IndexMap::new();
         for (name, shape) in &self.shapes {
-            // As for a class: a type that holds one a parse cannot build is
-            // modeled as unparsable.
             if self.status(&name.to_ty()) != JsonStatus::Json {
                 continue;
             }
@@ -550,8 +420,6 @@ impl TypeCtx {
             )?;
         }
         for (name, cls) in &self.class_definitions {
-            // A class a parse cannot build is never named: a type that holds
-            // one is modeled as unparsable.
             if self.status(&name.to_ty()) != JsonStatus::Json || self.shapes.contains_key(name) {
                 continue;
             }
@@ -589,8 +457,6 @@ impl TypeCtx {
         name: &NamedTy,
         class_def: &'a ParseClass,
     ) -> Result<ClassTy<'a, NamedTy>, ConvertError> {
-        // Only a class whose status is `Json` is converted, and a
-        // runtime-owned class has no JSON form.
         let ParseClass::Fields(class_def) = class_def else {
             return Err(ConvertError::InternalError(
                 "a runtime-owned class has no parse type",
@@ -608,8 +474,6 @@ impl TypeCtx {
                     stream_done,
                     must_exist,
                 } = field;
-                // A field with aliases is not matched by its name, so a key
-                // read beside the name has to bring the name along.
                 let mut aliases: Vec<Cow<'_, str>> = alias.iter().map(Into::into).collect();
                 if let Some(json_rename) = json_rename {
                     if aliases.is_empty() {
@@ -651,8 +515,6 @@ impl TypeCtx {
         let variants = enum_def
             .variants()
             .map(|variant| {
-                // As for a field: an alias stops the name matching, so a JSON
-                // string read beside the name brings the name along.
                 let mut aliases: Vec<Cow<'_, str>> =
                     variant.alias.iter().map(|a| a.as_str().into()).collect();
                 if let Some(json_rename) = &variant.json_rename {
@@ -675,12 +537,6 @@ impl TypeCtx {
         }
     }
 
-    /// Converts a type alias declaration into a sap model type for inclusion in a [`TypeRefDb`].
-    ///
-    /// ## Arguments
-    /// - `name`: The name of the type alias. Not used in the output, only for error checking and reporting.
-    /// - `alias_ty`: The type alias declaration.
-    /// - `recursion_depth`: The current recursion depth. Used to prevent infinite recursion.
     fn convert_type_alias<'a>(
         &'a self,
         name: &DefKey,
@@ -702,7 +558,6 @@ impl TypeCtx {
                 )));
             }
             sap_model::Ty::Unresolved(inner_name) => {
-                // I think this should usually already be resolved, but we can do our best here.
                 if inner_name.decl() == Some(name) {
                     return Err(ConvertError::RecursionDepthExceeded(
                         "type alias due to self-reference without indirection",
@@ -740,10 +595,6 @@ impl TypeCtx {
         Ok(resolved)
     }
 
-    /// What the class `name` resolves to: the parser's media target for a
-    /// class that implements `baml.media.Media`, which no parse builds, or the
-    /// class by its fields. Either way the class is named, so a type that
-    /// holds it converts back to the class itself.
     fn resolve_class<'a>(
         &'a self,
         name: &NamedTy,
@@ -757,8 +608,6 @@ impl TypeCtx {
         self.convert_class(name, class).map(TyResolved::Class)
     }
 
-    /// The media kind of the class `head`, if it implements `baml.media.Media`.
-    /// A media class is never generic.
     fn class_media(&self, head: &DefKey) -> Option<baml_type::MediaKind> {
         match self
             .class_definitions
@@ -769,9 +618,6 @@ impl TypeCtx {
         }
     }
 
-    /// Converts a BAML type into a sap model type. A type a parse cannot
-    /// build is modeled as [`NamedTyKind::Unparsable`], which parses as
-    /// nothing.
     pub fn convert_ty<'a>(&'a self, ty: &'a ParseTy) -> Result<Ty<'a, NamedTy>, ConvertError> {
         if self.status(ty) != JsonStatus::Json {
             return Ok(Ty::Unresolved(NamedTy::unparsable(ty.clone())));
@@ -851,9 +697,6 @@ impl TypeCtx {
                 Ty::Resolved(TyResolved::Union(UnionTy { variants }))
             }
             ParseTy::TypeAlias(type_name) => {
-                // if it hasn't already, we flatten type aliases:
-                // with `type A = B; type B = C; class C { ... }`,
-                // a type reference `name:A` becomes `name:C`
                 let mut innermost_name = type_name;
                 let innermost = loop {
                     let Some(inner_ty) = self.type_alias_definitions.get(innermost_name) else {
@@ -872,8 +715,6 @@ impl TypeCtx {
                             break NamedTy::class(name.clone(), args.iter().cloned());
                         }
                         ParseTy::Enum(name) => break NamedTy::enumeration(name.clone()),
-                        // Any other body, interfaces included, keeps the alias
-                        // named: its entry resolves to the body.
                         _ => break NamedTy::type_alias(innermost_name.clone()),
                     }
                 };
@@ -905,15 +746,10 @@ impl TypeCtx {
     }
 }
 
-/// The model of a type nothing parses as: `never`, the empty union. An
-/// interface is one to the parser (see [`NamedTyKind::Interface`]).
 fn never<'a>() -> TyResolved<'a, NamedTy> {
     TyResolved::Union(UnionTy { variants: vec![] })
 }
 
-/// Records in `out` each type [`TypeCtx::convert_ty`] models as unparsable
-/// while converting `ty`: the types a parse cannot build, wherever the
-/// conversion reaches one.
 fn collect_unparsable(json: &JsonInhabitance<DefKey>, ty: &ParseTy, out: &mut IndexSet<NamedTy>) {
     if json.status(ty.as_runtime_ty()) != JsonStatus::Json {
         out.insert(NamedTy::unparsable(ty.clone()));
@@ -930,17 +766,10 @@ fn collect_unparsable(json: &JsonInhabitance<DefKey>, ty: &ParseTy, out: &mut In
                 collect_unparsable(json, member, out);
             }
         }
-        // A named type converts by name, and every other type has no part
-        // that converts on its own.
         _ => {}
     }
 }
 
-/// The context's definitions, as the JSON analysis reads them: the fields a
-/// parse reads, the variants a model is shown, and the alias bodies after
-/// simplification.
-/// The parser's media target for `kind`. A class outside `baml.media` that
-/// implements `baml.media.Media` names no kind the parser refuses by name.
 fn media_ty(kind: baml_type::MediaKind) -> Result<MediaTy, ConvertError> {
     Ok(match kind {
         baml_type::MediaKind::Image => MediaTy::Image,
@@ -989,9 +818,6 @@ impl JsonDefs<DefKey> for TypeCtx {
                 ty: (&field.ty).into(),
             })
             .collect();
-        // The `@skip` fields are not part of a parse class, only the first
-        // one with no empty value. A `never` field, which has none either,
-        // stands in for it.
         if let Some(field) = &class.unfillable {
             fields.push(JsonField {
                 name: field.clone(),
@@ -1040,11 +866,7 @@ impl JsonDefs<DefKey> for TypeCtx {
             {
                 Err(ConvertError::UnknownMediaKind)
             }
-            // A media class: as `RuntimeTy::Media` below.
             RuntimeTy::Class(..) => Ok(JsonStatus::Json),
-            // A parsed value is never media, but the type keeps its place:
-            // `image?` parses as `null` and `image[]` as `[]`.
-            // A parse has no implementor to build.
             RuntimeTy::Interface(..) => Ok(JsonStatus::Empty),
             _ => Err(match ParseTy::try_from(ty) {
                 Ok(ty) => ConvertError::NonParsableType(Box::new(ty)),

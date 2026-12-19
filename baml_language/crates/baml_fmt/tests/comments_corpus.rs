@@ -1,11 +1,3 @@
-//! Every `.baml` file the repo owns, the formatter's own cases included, has
-//! each of its plain comments attached exactly once, to a node directly
-//! beside it: a leading comment's next owned token is the node's, a trailing
-//! comment's previous owned token is the node's (at most a list separator
-//! between), and a dangling comment follows the very token it names. The
-//! attachment rule checked on real inputs rather than only on unit cases,
-//! parse errors included.
-
 use std::{collections::BTreeSet, path::Path};
 
 use baml_fmt::comments::{CommentKind, Comments, Placement, Position};
@@ -24,7 +16,6 @@ const ROOTS: [&str; 5] = [
     "tests/cases",
 ];
 
-/// The nearest token before `token` that a node owns.
 fn owned_before(index: &TreeIndex, token: TokenIdx) -> Option<TokenIdx> {
     (0..token.0)
         .rev()
@@ -32,7 +23,6 @@ fn owned_before(index: &TreeIndex, token: TokenIdx) -> Option<TokenIdx> {
         .find(|&t| index.token_owner(t).is_some())
 }
 
-/// The nearest token after `token` that a node owns.
 fn owned_after(tree: &FileTree, index: &TreeIndex, token: TokenIdx) -> Option<TokenIdx> {
     let len = u32::try_from(tree.tokens().len()).unwrap_or_else(|_| unreachable!("bounded"));
     (token.0 + 1..len)
@@ -107,10 +97,6 @@ fn every_corpus_comment_is_attached_once_to_a_node_beside_it() {
                                 ) && within(owned_before(&index, separator))
                             })
                     }
-                    // Directly after the token, or on a line that ends before
-                    // the node's terminator or before an item's `,`/`;` (a
-                    // line comment ending the item's line, or a comment on a
-                    // line of its own), which the comment is moved past.
                     Position::Dangling { after: Some(token) } => {
                         index.token_owner(token) == Some(comment.node)
                             && (prev == Some(token)

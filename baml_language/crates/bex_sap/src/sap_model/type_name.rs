@@ -1,5 +1,3 @@
-//! Contains [`TypeName`] trait and implementations.
-
 use std::{borrow::Cow, fmt};
 
 use crate::sap_model::{
@@ -9,8 +7,6 @@ use crate::sap_model::{
     UnionTy,
 };
 
-/// A trait that provides a type name for a given type.
-/// The name may be static (`"int"`) or dynamic (`"literal[42]"` and `"array[int | string]"`).
 pub trait TypeName {
     fn type_name(&self) -> Cow<'static, str>;
 }
@@ -188,8 +184,6 @@ impl<N: TypeIdent> TypeName for TyResolved<'_, N> {
     }
 }
 
-/// The declared type's name: a model writes its shape, but the value is the
-/// declared type.
 impl<N: TypeIdent> TypeName for ShapedTy<'_, N> {
     fn type_name(&self) -> Cow<'static, str> {
         Cow::Owned(self.name.to_string())
@@ -229,7 +223,6 @@ impl<N: TypeIdent> TypeName for TyResolvedRef<'_, N> {
     }
 }
 
-// Manual Display and Debug for TyResolvedRef since N: TypeIdent doesn't require Debug.
 impl<N: TypeIdent> fmt::Display for TyResolvedRef<'_, N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.type_name())

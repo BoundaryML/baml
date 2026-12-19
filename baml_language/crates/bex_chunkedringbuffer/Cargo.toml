@@ -15,8 +15,6 @@ description = "Reusable telemetry chunks in lanes of a soft size"
 loom = { workspace = true }
 
 [features]
-# Pool-wide counts of producer cold paths (exhaustion, overage). Measurement
-# only; nothing reads them in production.
 diagnostics = [  ]
 
 [lints]

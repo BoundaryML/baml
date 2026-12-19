@@ -1,12 +1,3 @@
-"""Keyless replay harness shared by the streaming tests.
-
-`@replay_server(recording_path=...)` is a decorator that runs the wrapped test
-(sync or async) against an in-process BAML server replaying a checked-in SSE
-recording, with the env-driven `StreamStub` client pointed at it — so the test
-exercises the full streaming path with **no `OPENAI_API_KEY`**. Inside a
-decorated test the server address is available as
-`os.environ["BAML_REPLAY_BASE_URL"]`.
-"""
 import contextlib
 import functools
 import inspect
@@ -18,7 +9,6 @@ from pathlib import Path
 
 
 def recording_path(name: str) -> Path:
-    """Absolute path to a checked-in SSE recording under sdk_tests/fixtures."""
     for parent in Path(__file__).resolve().parents:
         if parent.name == "sdk_tests":
             rec = parent / "fixtures" / "llm_functions" / "recordings" / f"{name}.snap.sse"
@@ -29,8 +19,6 @@ def recording_path(name: str) -> Path:
 
 @contextlib.contextmanager
 def _running_server(recording: str):
-    """Serve `recording` on a background thread, set the replay client env, and
-    tear it down on exit. Yields the bound `host:port`."""
     from baml_sdk import replay
 
     rec = recording_path(recording)
@@ -46,7 +34,7 @@ def _running_server(recording: str):
     def _serve():
         try:
             result.append(replay.replay_serve_until_shutdown_sync(str(rec), str(addr_file)))
-        except Exception as e:  # surface bridge/engine failures to the poller
+        except Exception as e:
             error.append(e)
 
     thread = threading.Thread(target=_serve, daemon=True)
@@ -81,9 +69,6 @@ def _running_server(recording: str):
 
 
 def replay_server(*, recording_path: str):
-    """Decorator: run the wrapped test against the keyless replay server for the
-    `recording_path` recording (a name under `recordings/`, resolved by
-    `recording_path()`). Keyword-only. Works on both sync and `async` tests."""
 
     def decorator(fn):
         if inspect.iscoroutinefunction(fn):

@@ -7,8 +7,6 @@ describe('App', () => {
     it('renders loading state or ExecutionPanel', async () => {
       render(<App />);
 
-      // App either shows "Connecting to playground server..." (port null) or
-      // ExecutionPanel (port set). After effect runs we get ExecutionPanel.
       await screen.findByText(/Select a function to run|Connecting to playground server/);
     });
 

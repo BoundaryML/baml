@@ -1,8 +1,3 @@
-//! Runtime host for binaries produced by `baml pack`.
-
-// `process::exit` is intentional — the BAML target may call
-// `baml.sys.exit(code)` to short-circuit the engine with a specific
-// exit code, which we honour by terminating the process directly.
 #![allow(clippy::print_stdout, clippy::print_stderr, clippy::exit)]
 
 use std::{collections::HashMap, process::ExitCode, sync::Arc};
@@ -28,8 +23,6 @@ fn extract_artifact() -> Result<&'static [u8], String> {
         })
 }
 
-/// Build `baml.argv` per BEP-027 §"baml.argv in packaged binaries":
-/// `argv[1]` is the target identifier, followed by the user's tokens.
 fn build_argv(exe: &str, target_identifier: &str, tokens: &[String]) -> Vec<String> {
     let mut argv = Vec::with_capacity(2 + tokens.len());
     argv.push(exe.to_string());
@@ -38,7 +31,6 @@ fn build_argv(exe: &str, target_identifier: &str, tokens: &[String]) -> Vec<Stri
     argv
 }
 
-/// The OS argv split into the executable name and the user's tokens.
 fn os_args() -> (String, Vec<String>) {
     let mut os_args = std::env::args();
     let exe = os_args
@@ -47,9 +39,6 @@ fn os_args() -> (String, Vec<String>) {
     (exe, os_args.collect())
 }
 
-/// Whether the target is typed — i.e. has one or more parameters whose
-/// types drive the auto-CLI. Parameterless targets own their full argv
-/// and bypass the clap layer entirely.
 fn target_is_typed(info: &UserFunctionInfo) -> bool {
     !info.param_names.is_empty()
 }
@@ -100,9 +89,6 @@ fn function_catalog(program: &bex_vm_types::Program) -> Option<UserFunctionCatal
         .ok()
 }
 
-/// Map a clap parse error to the process exit: help and version requests
-/// succeed; everything else (including clap auto-showing help because the
-/// invocation was invalid) fails so scripted callers can detect it.
 fn clap_exit(err: &baml_exec::clap_reexport::Error) -> ExitCode {
     use baml_exec::clap_reexport::ErrorKind;
     let _ = err.print();
@@ -112,8 +98,6 @@ fn clap_exit(err: &baml_exec::clap_reexport::Error) -> ExitCode {
     }
 }
 
-/// Single-target dispatch: the binary acts like a one-shot CLI; flags on
-/// the binary bind directly to the target's parameters.
 fn run_single(envelope: PackEnvelope) -> ExitCode {
     debug_assert_eq!(
         envelope.targets.len(),
@@ -148,15 +132,12 @@ fn run_single(envelope: PackEnvelope) -> ExitCode {
     launch(envelope, argv, &target_name, parsed)
 }
 
-/// Multi-subcommand dispatch: the binary acts like a multi-tool, with
-/// one subcommand per packed function.
 fn run_subcommand(envelope: PackEnvelope) -> ExitCode {
     let (exe, trailing) = os_args();
 
     let Some(catalog) = function_catalog(&envelope.program) else {
         return ExitCode::FAILURE;
     };
-    // Per-target lookups for the clap subcommand builder.
     let mut lookups: HashMap<String, UserFunctionInfo> = HashMap::new();
     for entry in &envelope.targets {
         match catalog.find_user_function(&entry.qualified_name) {
@@ -179,9 +160,6 @@ fn run_subcommand(envelope: PackEnvelope) -> ExitCode {
             Err(err) => return clap_exit(&err),
         };
 
-    // `argv[1]` is the resolved subcommand identifier so `baml.sys.argv()`
-    // matches what the user typed (BEP-027 §"`baml.argv` in packaged
-    // binaries"); the subcommand token itself stays in the tail.
     let chosen_entry = envelope
         .targets
         .iter()
@@ -191,18 +169,12 @@ fn run_subcommand(envelope: PackEnvelope) -> ExitCode {
     launch(envelope, argv, &chosen, parsed)
 }
 
-/// Load the call's inputs, then initialize the engine and dispatch. Inputs
-/// load in the same order as `baml run`: stdin conflicts are rejected before
-/// either source is read, and `--json-args` is read before the context.
 fn launch(
     envelope: PackEnvelope,
     argv: Vec<String>,
     target_name: &str,
     parsed: baml_exec::ParsedTargetArgs,
 ) -> ExitCode {
-    // A packed program's stdio is its own, so its `log.*` events stay off it
-    // unless the log variable asks; telemetry records them either way. On
-    // stderr: stdout stays the program's.
     let log_env_var = match envelope.log.env_var() {
         Ok(name) => name,
         Err(e) => {

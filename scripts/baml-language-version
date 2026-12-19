@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Manage the BAML language release version surfaces."""
 
 from __future__ import annotations
 
@@ -83,15 +82,8 @@ CANONICAL_RE = re.compile(
 )
 SHA_RE = re.compile(r"^[a-z]$")
 
-# Release-plan schema. Version 3 carries every shipping registry version in
-# `registry_versions` and binds release metadata to a deterministic
-# `released_at` timestamp. The loader fails closed on any other schema.
 PLAN_SCHEMA = 3
 
-# Registries whose package version this plan carries. npm, crates.io, NuGet,
-# Maven Central, the Gradle Plugin Portal, and SwiftPM git tags accept the
-# canonical SemVer verbatim (identity translation); PyPI needs the `.devN`
-# encoding (see `to_pypi_version`).
 PLAN_REGISTRIES = (
     "pypi",
     "npm",
@@ -146,8 +138,6 @@ class ReleasePlan:
     def to_json(self) -> str:
         return json.dumps(self.__dict__, indent=2, sort_keys=True) + "\n"
 
-    # Per-registry accessors. The registry version is only an encoding of the
-    # canonical version; host APIs and manifest identity use canonical_version.
     @property
     def pypi_version(self) -> str:
         return self.registry_versions["pypi"]
@@ -281,9 +271,6 @@ def git_output(*args: str, timeout: float | None = None) -> str | None:
 
 
 def remote_default_branch() -> str | None:
-    # A normal `git fetch` does not update local `refs/remotes/origin/HEAD`,
-    # so query the remote's live HEAD symref (non-mutating, short timeout)
-    # before trusting the cached symref.
     symref = git_output("ls-remote", "--symref", "origin", "HEAD", timeout=3.0)
     if symref:
         for line in symref.splitlines():
@@ -333,27 +320,13 @@ def previous_release_toml() -> str | None:
 
 SEATTLE = "America/Los_Angeles"
 
-# Determinism knobs for fixture builds. No release path sets either one.
 NIGHTLY_DATE_ENV = "BAML_LANGUAGE_VERSION_DATE"
 NIGHTLY_LETTER_ENV = "BAML_LANGUAGE_VERSION_NIGHTLY_LETTER"
 
 
 def night_for(moment: dt.datetime) -> str:
-    """The Seattle day a nightly cut made at `moment` is named for.
-
-    A nightly closes out a day, and .github/workflows/nightly-release.yml cuts it
-    in the midnight hour that follows, so the cut is named for the day that just
-    ended. Deriving that from the local *date* rather than the local time keeps
-    the answer stable however late the cut runs: a release that is dispatched at
-    00:05 and only reaches its plan step at 02:30 still names the same night.
-
-    Cuts are ordered by this date and then by letter, so the pair rises
-    monotonically as long as cuts happen in time order.
-    """
     if moment.tzinfo is None:
         fail("night_for requires a timezone-aware moment")
-    # ZoneInfo is built lazily: only version computation needs the tz database,
-    # while `stamp` runs on every build runner, including Windows.
     local_date = moment.astimezone(zoneinfo.ZoneInfo(SEATTLE)).date()
     return (local_date - dt.timedelta(days=1)).strftime("%Y%m%d")
 
@@ -361,9 +334,6 @@ def night_for(moment: dt.datetime) -> str:
 def nightly_date() -> str:
     override = os.environ.get(NIGHTLY_DATE_ENV)
     if override:
-        # `\d` would accept non-ASCII digits, and an 8-digit string is not
-        # necessarily a date; this value ends up in irreversible registry
-        # publishes, so require a real one.
         if not re.fullmatch(r"[0-9]{8}", override):
             fail(f"{NIGHTLY_DATE_ENV} must be YYYYMMDD")
         try:
@@ -388,15 +358,6 @@ def command_output(command: list[str]) -> str | None:
 
 
 def release_tags() -> list[str]:
-    """Every release tag, or a hard failure -- never a silent empty list.
-
-    The nightly letter is allocated by looking for the tags a night already has,
-    so "the lookup failed" and "this night has no tags yet" must not collapse
-    into the same answer: doing so restarts lettering at `a` and re-mints an
-    already-published version, whose release assets the toolchain publisher then
-    overwrites. `command_output` returns None on failure and "" on success with
-    no output, which is exactly the distinction needed here.
-    """
     output = command_output(
         [
             "gh",
@@ -428,10 +389,6 @@ def release_tags() -> list[str]:
             if (ref := line.rsplit("/", 1)[-1].removesuffix("^{}"))
         ]
         if not tags:
-            # Reached only because `gh` already failed. An empty answer from the
-            # fallback is far likelier to be a second symptom than a repository
-            # with no tags, and reading it as "no tags yet" is precisely the
-            # collapse this function exists to prevent.
             fail(
                 "`git ls-remote --tags` returned no tags; refusing to compute a "
                 "version that could collide with a published release"
@@ -442,11 +399,6 @@ def release_tags() -> list[str]:
 
 
 def newest_nightly_stamp(base: Version, tags: list[str]) -> tuple[str, str] | None:
-    """The (night, letter) of the newest nightly already published for `base`.
-
-    Nightlies sort by night and then by letter, so this pair is exactly what a
-    newly planned cut has to beat.
-    """
     prefix = f"baml-language-{base}-nightly."
     stamps = []
     for tag in tags:
@@ -489,17 +441,10 @@ def compute_version(channel: str) -> str:
     if channel == "nightly":
         base = canary.next_patch()
         date = nightly_date()
-        # The two overrides exist to pin fixture builds to a fixed version.
-        # Those never publish, and a pinned past date is *expected* to sort under
-        # what is live, so they opt out of the ordering check below.
         if os.environ.get(NIGHTLY_DATE_ENV) or os.environ.get(NIGHTLY_LETTER_ENV):
             return f"{base}-nightly.{date}.{next_nightly_letter(base, date)}"
         tags = release_tags()
         letter = next_nightly_letter(base, date, tags)
-        # The registries mostly resolve by highest version, but the nightly npm
-        # dist-tag and the channel manifest are last-writer-wins: publishing a
-        # version below the live one walks every consumer backwards. Nothing
-        # downstream re-checks this, so refuse here rather than ship it.
         published = newest_nightly_stamp(base, tags)
         if published is not None and (date, letter) <= published:
             fail(
@@ -533,7 +478,6 @@ def registry_versions_for(canonical: str) -> dict[str, str]:
         "swiftpm": canonical,
         "go": f"v{canonical}",
     }
-    # Keep the map and the declared registry set in lockstep.
     assert set(translations) == set(PLAN_REGISTRIES)
     return translations
 
@@ -543,9 +487,6 @@ def released_at_for_plan() -> str:
     if not value:
         value = git_output("show", "-s", "--format=%cI", "HEAD")
     try:
-        # Python 3.10 (still present on Ubuntu 22 release runners) does not
-        # accept the ISO-8601 `Z` UTC suffix. Git 2.54 emits `%cI` in that form,
-        # so normalize it just as load_plan() does below.
         timestamp = (
             dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
             if value
@@ -575,8 +516,6 @@ def make_plan(channel: str) -> ReleasePlan:
         canonical_version=canonical,
         registry_versions=registry_versions_for(canonical),
         git_tag=f"baml-language-{canonical}",
-        # The source commit timestamp is deterministic for repair workflows,
-        # unlike generating a fresh manifest timestamp in a rerun attempt.
         released_at=released_at_for_plan(),
     )
 
@@ -702,9 +641,6 @@ def stamp(plan: ReleasePlan) -> None:
         encoding="utf-8",
     )
     replace_regex(PYPROJECT, r'^version = ".*"$', f'version = "{plan.pypi_version}"')
-    # The Rust bridge cannot depend on the internal baml_version crate when
-    # published; it carries its own stamped constant (and its loader's
-    # version handshake compares the loaded engine against it).
     replace_regex(
         RUST_BRIDGE_VERSION_RS,
         r'^pub\(crate\) const TOOLCHAIN_VERSION: &str = ".*";$',
@@ -715,9 +651,6 @@ def stamp(plan: ReleasePlan) -> None:
         r'^pub\(crate\) const BRIDGE_RUNTIME_VERSION: &str = ".*";$',
         f'pub(crate) const BRIDGE_RUNTIME_VERSION: &str = "{plan.crates_io_version}";',
     )
-    # The bridge crate publishes to crates.io, so its Cargo.toml version is a
-    # literal (not the workspace `0.0.0-beta`) stamped from the plan's
-    # crates.io registry version (identity of the canonical version).
     replace_regex(
         RUST_BRIDGE_CARGO_TOML,
         r'^version = ".*"$',
@@ -885,9 +818,6 @@ def check_release() -> None:
             r'^__version__ = "([^"]+)"$',
             expected.canonical_version,
         ),
-        # Load-bearing beyond drift hygiene: the Rust bridge's loader
-        # handshakes the loaded engine's version() against this constant,
-        # in development builds too.
         "rust bridge toolchain version": exact_regex_field(
             RUST_BRIDGE_VERSION_RS,
             r'^pub\(crate\) const TOOLCHAIN_VERSION: &str = "([^"]+)";$',
@@ -899,9 +829,6 @@ def check_release() -> None:
             expected.crates_io_version,
         ),
         "rust bridge Cargo.toml version": exact_regex_field(
-            # stamp() writes this from crates_io_version; check the same
-            # property (identity of canonical today, but the encodings may
-            # diverge as PyPI's already does).
             RUST_BRIDGE_CARGO_TOML,
             r'^version = "([^"]+)"$',
             expected.crates_io_version,
@@ -974,8 +901,6 @@ def check_release() -> None:
             r'^inline constexpr const char\* kBridgeRuntimeVersion = "([^"]+)";$',
             expected.canonical_version,
         ),
-        # Java/Kotlin packages intentionally receive their identity-valued
-        # Maven version from the frozen plan through -PbamlVersion.
         "Java bridge Maven version input": exact_regex_field(
             JAVA_BRIDGE_BUILD,
             r"^version = (bamlVersion)$",

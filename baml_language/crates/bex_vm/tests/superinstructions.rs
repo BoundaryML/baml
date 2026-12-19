@@ -1,9 +1,3 @@
-//! Local-operand superinstructions: the emitter fuses `i += k`
-//! (`AddLocalSmall`), a field load from a local (`LoadVarField`), and an int
-//! comparison of locals or of a local and a constant followed by a branch
-//! (`JumpIfLocalsCmp` / `JumpIfLocalConstCmp`). Each must behave exactly like
-//! the sequence it replaces, including the error it raises.
-
 use std::sync::{Arc, atomic::AtomicBool};
 
 use baml_test_support::compile_source;
@@ -33,7 +27,6 @@ fn ops(function: &Function) -> Vec<OpCode> {
     result
 }
 
-/// Run `main` with the fast path on and off; both must agree.
 fn run(source: &str) -> i64 {
     let results = [true, false].map(|fast_path| {
         let program = compile_source(source);
@@ -102,9 +95,6 @@ fn fused_increment_wraps_like_the_addition() {
 
 #[test]
 fn fused_branches_keep_every_comparison_and_polarity() {
-    // Each comparison runs as an `if` (the branch jumps on the negated
-    // comparison) and as an `if`/`else` on locals and on a constant, over a
-    // range that crosses equality.
     assert_eq!(
         run(r#"
             function score(a: int, b: int) -> int {
@@ -178,11 +168,6 @@ fn fused_branches_keep_every_comparison_and_polarity() {
 
 #[test]
 fn fused_operations_accept_boxed_ints() {
-    // Ints of magnitude 2^62 and above are heap-boxed. The loop counter starts
-    // inline and crosses into boxed values, so the fused increment, the fused
-    // comparison against a boxed constant and the plain int opcodes all see
-    // both forms; the fast path must leave for full dispatch, not misread a
-    // pointer as an int.
     assert_eq!(
         run(r#"
             function main() -> int {

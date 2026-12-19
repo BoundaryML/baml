@@ -1,18 +1,3 @@
-//! What the browser playground is told, and the callback it is told through.
-//!
-//! These types are a wire contract *and* a TypeScript one: `tsify` generates
-//! them into `bridge_wasm.d.ts`, which the worker imports directly
-//! (`app-promptfiddle/src/playground/baml-lsp-worker.ts`), so the shapes are
-//! the pre-rework ones verbatim. They mirror `baml_ide`'s listing types rather
-//! than reusing them because the derive needs local types to emit; the
-//! projection that fills them — and the test that holds the mirror to its
-//! source, serialization for serialization — lands with the playground
-//! surface.
-//!
-//! Unlike the native host, which has a WebSocket for run frames and keeps
-//! playground notifications for project state, the browser has exactly one
-//! callback: run frames ride this enum too.
-
 use js_sys::Function;
 use serde::Serialize;
 use tsify::Tsify;
@@ -31,9 +16,6 @@ pub struct FunctionInfo {
     pub source_position: FunctionSourcePosition,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<LlmCapabilities>,
-    /// `None` = no schema available (UI degrades to raw JSON); `Some(vec![])`
-    /// = nullary function. The wire shape must match
-    /// `baml_ide`'s function listing exactly.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub params: Option<Vec<ParamSchema>>,
 }
@@ -66,10 +48,6 @@ pub struct FieldSchemaField {
     pub schema: FieldSchema,
 }
 
-/// Twin of `baml_ide::FieldSchema`; both serialize
-/// with `tag = "type"` + camelCase so the JSON matches the WebSocket
-/// transport, which serializes the source struct directly. Named types are
-/// `Ref`s into the `ProjectUpdate.types` table.
 #[derive(Tsify, Serialize)]
 #[tsify(into_wasm_abi)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -114,8 +92,6 @@ pub enum FieldSchema {
     },
 }
 
-/// Twin of `baml_project::TypeSchema` — one entry per named type in the
-/// per-project table, keyed by canonical dotted FQN.
 #[derive(Tsify, Serialize)]
 #[tsify(into_wasm_abi)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -168,14 +144,10 @@ pub struct ProjectUpdate {
     pub is_bex_current: bool,
     pub generation: u64,
     pub functions: Vec<FunctionInfo>,
-    /// Shared type table for `FunctionInfo.params` refs; `None` = binary
-    /// predates the args form. Must match the native host's `ProjectUpdate`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub types: Option<std::collections::BTreeMap<String, TypeSchema>>,
     pub diagnostics: Vec<ProjectDiagnostic>,
 }
-
-// ── Projection from the analysis layer ──────────────────────────────────────
 
 impl From<baml_ide::ParamSchema> for ParamSchema {
     fn from(p: baml_ide::ParamSchema) -> Self {
@@ -247,8 +219,6 @@ impl From<baml_ide::TypeSchema> for TypeSchema {
     }
 }
 
-/// Why a lazy testset could not be expanded, reported alongside the tree the
-/// UI already has so it unblocks instead of spinning.
 #[derive(Tsify, Serialize)]
 #[tsify(into_wasm_abi)]
 #[serde(rename_all = "camelCase")]
@@ -351,8 +321,6 @@ pub enum PlaygroundNotification {
     },
 }
 
-/// The host's playground callback, `Send + Sync` for the same
-/// single-threaded reason [`crate::lsp_wire::WasmClientSender`] is.
 #[derive(Clone)]
 pub(crate) struct WasmPlaygroundSender {
     callback: SendWrapper<Function>,
@@ -374,10 +342,6 @@ pub(crate) fn send_wasm_playground_notification(
     callback: &Function,
     notification: &PlaygroundNotification,
 ) {
-    // Serialize through JSON text rather than serde-wasm-bindgen/Tsify. With
-    // serde_json's `arbitrary_precision` feature, direct conversion renders
-    // Value numbers as `{ "$serde_json::private::Number": "…" }`, which broke
-    // graph node ids, parent ids, edges, and RunStore cursors on the JS side.
     let js_notif: JsValue =
         match crate::lsp_wire::to_json_jsvalue(notification, "playground notification") {
             Ok(value) => value,
@@ -393,11 +357,6 @@ pub(crate) fn send_wasm_playground_notification(
 mod tests {
     use super::*;
 
-    /// The tsify twins must serialize byte-identically to the
-    /// `bex_project` source types: the WebSocket transport sends the source
-    /// structs directly, so any serde divergence here would present as a
-    /// worker-transport-only wire difference. Exercises every `FieldSchema`
-    /// and `TypeSchema` variant through the `From` mappings.
     #[test]
     fn schema_twins_serialize_identically_to_source_types() {
         use std::collections::BTreeMap;

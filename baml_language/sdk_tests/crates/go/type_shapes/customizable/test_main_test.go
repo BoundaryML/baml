@@ -19,7 +19,6 @@ func Test_supported_namespaces_reachable(t *testing.T) {
 	_ = baml_sdk.ForwardRefsOther{}
 	_ = baml_sdk.GenericsWrapper[int64]{}
 	_ = baml_sdk.ComplexModelsComplexProfile{}
-	// Recursive aliases and host-created opaque handles remain deferred.
 }
 
 func Test_root_foo_reachable(t *testing.T)             { _ = baml_sdk.Foo{} }

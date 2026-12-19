@@ -23,7 +23,6 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Runtime::new().unwrap().block_on(future)
 }
 
-// SDK_PARITY_LINT(skip): C# streams tuples from its own tuples fixture
 #[test]
 fn test_tuples_stream_items() {
     let stream = stream_tuple_items_stream_sync(s("x")).unwrap();
@@ -48,7 +47,6 @@ fn test_tuples_stream_items() {
     assert_eq!(stream_tuple_items_sync(s("x")).unwrap(), final_items());
 }
 
-// SDK_PARITY_LINT(skip): C# streams tuples from its own tuples fixture
 #[test]
 fn test_tuples_stream_final() {
     let stream = stream_tuple_final_stream_sync(s("x")).unwrap();

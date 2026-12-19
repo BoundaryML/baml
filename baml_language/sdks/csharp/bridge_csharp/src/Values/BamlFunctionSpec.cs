@@ -3,9 +3,6 @@ using System.Collections.ObjectModel;
 
 namespace Baml;
 
-/// <summary>
-/// An opaque, bound <c>ai.FunctionSpec&lt;TFinal&gt;</c> capability.
-/// </summary>
 public sealed class BamlFunctionSpec<TFinal> : IDisposable
 {
     private readonly BamlGeneratedRegistry registry;
@@ -22,11 +19,9 @@ public sealed class BamlFunctionSpec<TFinal> : IDisposable
         this.finalType = finalType ?? throw new ArgumentNullException(nameof(finalType));
     }
 
-    /// <summary>Execute this bound spec using its default client.</summary>
     public TFinal Call(global::Baml.Generated.V1.IBamlInvocationOptions? baml = null) =>
         CallAsync(baml).GetAwaiter().GetResult();
 
-    /// <summary>Execute this bound spec asynchronously using its default client.</summary>
     public async Task<TFinal> CallAsync(
         global::Baml.Generated.V1.IBamlInvocationOptions? baml = null)
     {
@@ -38,13 +33,11 @@ public sealed class BamlFunctionSpec<TFinal> : IDisposable
         return registry.Decode(finalType, result);
     }
 
-    /// <summary>Parse an existing model reply using this spec's output type.</summary>
     public TFinal Parse(
         string json,
         global::Baml.Generated.V1.IBamlInvocationOptions? baml = null) =>
         ParseAsync(json, baml).GetAwaiter().GetResult();
 
-    /// <summary>Parse an existing model reply asynchronously.</summary>
     public async Task<TFinal> ParseAsync(
         string json,
         global::Baml.Generated.V1.IBamlInvocationOptions? baml = null)
@@ -58,11 +51,9 @@ public sealed class BamlFunctionSpec<TFinal> : IDisposable
         return registry.Decode(finalType, result);
     }
 
-    /// <summary>Render the portable provider-neutral prompt for this spec.</summary>
     public BamlPrompt Prompt(global::Baml.Generated.V1.IBamlInvocationOptions? baml = null) =>
         PromptAsync(baml).GetAwaiter().GetResult();
 
-    /// <summary>Render the portable prompt asynchronously.</summary>
     public async Task<BamlPrompt> PromptAsync(
         global::Baml.Generated.V1.IBamlInvocationOptions? baml = null)
     {
@@ -74,11 +65,9 @@ public sealed class BamlFunctionSpec<TFinal> : IDisposable
         return new BamlPrompt(result.ReadPromptAst(), registry);
     }
 
-    /// <summary>Build the provider HTTP request without invoking the model.</summary>
     public BamlValue BuildRequest(global::Baml.Generated.V1.IBamlInvocationOptions? baml = null) =>
         BuildRequestAsync(baml).GetAwaiter().GetResult();
 
-    /// <summary>Build the provider HTTP request asynchronously.</summary>
     public async Task<BamlValue> BuildRequestAsync(
         global::Baml.Generated.V1.IBamlInvocationOptions? baml = null) =>
         new(await InvokeAsync(
@@ -128,10 +117,6 @@ public sealed class BamlFunctionSpec<TFinal> : IDisposable
                 baml)
             .ConfigureAwait(false)).ReadType();
 
-    /// <summary>
-    /// Return the spec's toolbox as a type-erased BAML value. Tool schemas and
-    /// callbacks remain represented by their canonical BAML values.
-    /// </summary>
     public BamlValue Tools(global::Baml.Generated.V1.IBamlInvocationOptions? baml = null) =>
         ToolsAsync(baml).GetAwaiter().GetResult();
 

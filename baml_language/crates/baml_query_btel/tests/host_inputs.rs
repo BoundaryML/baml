@@ -1,4 +1,3 @@
-//! Actual host and BAML producers persist different input snapshot roots.
 use std::sync::Arc;
 
 use baml_query_btel::{Index, IndexOptions, QueryRequest, Status};

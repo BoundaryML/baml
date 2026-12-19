@@ -1,6 +1,3 @@
-//! MIR lowers from the body's and parameter defaults' checked `hir_ty`
-//! inference results, one per arena.
-
 use baml_compiler2_hir::{
     body::BodyOwnerId,
     loc::{FunctionLoc, LetLoc},
@@ -12,25 +9,18 @@ pub(crate) use baml_compiler2_hir_ty::infer::{
 
 use crate::ir::{DeclRuntimeTy, MirInternalError};
 
-/// A checked inference result: lowering reads no other kind.
 pub(crate) type InferenceResult<'db> = infer::CheckedInferenceResult<'db>;
 pub(crate) type MemberResolution<'db> = infer::MemberResolution<'db, DeclRuntimeTy>;
 pub(crate) type MethodCallee<'db> = infer::MethodCallee<'db, DeclRuntimeTy>;
 pub(crate) type ResolvedPath<'db> = infer::ResolvedPath<'db, DeclRuntimeTy>;
 pub(crate) type CallPlan = infer::CallPlan<DeclRuntimeTy>;
 
-/// The inference results behind the `tir_*` accessors, one per arena.
 pub(crate) struct InferenceTables<'db> {
     body: &'db InferenceResult<'db>,
-    /// A function's parameter defaults; a `let` has no parameters.
     defaults: Option<&'db InferenceResult<'db>>,
 }
 
 impl<'db> InferenceTables<'db> {
-    /// The checked results of a function's body and parameter defaults.
-    /// Lowering runs only for a world that checked clean
-    /// (`baml_db::CheckedWorld`), so an owner with none is an internal
-    /// inconsistency.
     pub(crate) fn for_function(
         db: &'db dyn crate::Db,
         function: FunctionLoc<'db>,
@@ -54,7 +44,6 @@ impl<'db> InferenceTables<'db> {
         })
     }
 
-    /// The checked result of a `let` initializer; see [`Self::for_function`].
     pub(crate) fn for_let(
         db: &'db dyn crate::Db,
         let_binding: LetLoc<'db>,
@@ -72,12 +61,10 @@ impl<'db> InferenceTables<'db> {
         })
     }
 
-    /// The body's results.
     pub(crate) fn body(&self) -> &'db InferenceResult<'db> {
         self.body
     }
 
-    /// The parameter defaults' results; `None` for a `let`.
     pub(crate) fn parameter_defaults(&self) -> Option<&'db InferenceResult<'db>> {
         self.defaults
     }
@@ -94,16 +81,12 @@ fn checked<'db>(
     })
 }
 
-/// The debug probe of a function's typed signature: like its body, it
-/// carries no error sentinel in a world that checked clean.
 #[cfg(debug_assertions)]
 fn assert_signature_checked(
     db: &dyn crate::Db,
     function: FunctionLoc<'_>,
     owner: &dyn Fn() -> String,
 ) {
-    // The throws checked is the one emit consumes (`callable_throws`, which
-    // for a closed clause IS the signature's).
     let signature = baml_compiler2_hir_ty::lower::function_signature(db, function);
     let throws = baml_compiler2_hir_ty::callable::callable_throws(db, function).0;
     let erroneous = signature

@@ -1,4 +1,3 @@
-//! Real loopback HTTP responses remain queryable when their bodies are abandoned.
 use std::{sync::Arc, time::Duration};
 
 use baml_query_btel::{Index, IndexOptions, QueryRequest, Status};
@@ -79,8 +78,6 @@ async fn network_responses_discarded_or_host_retained_complete_in_both_query_vie
                 } else {
                     200
                 };
-                // The unread path never ends its body: finalization must not
-                // wait for a socket, consume bytes, or rely on wire EOF.
                 if request.contains("/pending ") {
                     socket
                         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000000\r\n\r\n")
@@ -125,7 +122,6 @@ async fn network_responses_discarded_or_host_retained_complete_in_both_query_vie
         )
         .unwrap(),
     );
-    // A returned RustData carrier is retained outside the VM, even across GC.
     let retained = call(&engine, "unread", format!("{base}/pending")).await;
     for path in ["200", "500", "504"] {
         assert_eq!(
@@ -202,7 +198,6 @@ async fn network_responses_discarded_or_host_retained_complete_in_both_query_vie
             }
         );
     }
-    // Late host release and repeated shutdown must add no second completion.
     drop(retained);
     drop(partial);
     engine.shutdown().await;

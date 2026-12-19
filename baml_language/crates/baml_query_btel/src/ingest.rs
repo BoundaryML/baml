@@ -1,16 +1,3 @@
-//! Incremental reconciliation of completed recording files into the index.
-//!
-//! Each refresh takes one finite discovery snapshot. For every recording it
-//! checks the already-applied prefix against the ledger by file metadata,
-//! then applies the contiguous run of new files from the watermark. A
-//! recording with no indexed facts (new, or rebuilt) has nothing to
-//! reconcile against: its files merge in memory (`bulk`) and every row is
-//! written once, in one transaction. Later files apply in bounded groups,
-//! reconciled row by row against what is indexed. Either way, one group is
-//! one transaction: facts, reduced totals, issues, ledger rows and the
-//! watermark commit together, so a crash before commit retries the files
-//! and a crash after commit skips them. A changed or vanished applied file
-//! rebuilds that recording from its remaining valid prefix.
 use std::{
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
@@ -39,17 +26,11 @@ mod totals;
 
 #[derive(Clone, Debug)]
 pub struct RefreshOptions {
-    /// Longest wait for another process's reconciliation to finish.
     pub lock_timeout: Duration,
     pub max_file_bytes: u64,
-    /// Bound on one transaction's files and bytes.
     pub batch_files: usize,
     pub batch_bytes: u64,
-    /// Hash every applied file instead of trusting unchanged metadata.
     pub verify_contents: bool,
-    /// A recording with no indexed facts is first merged in memory, up to
-    /// this many bytes of files; the rest applies in bounded groups. Zero
-    /// applies every file in bounded groups.
     pub fresh_bytes: u64,
 }
 impl Default for RefreshOptions {
@@ -65,19 +46,14 @@ impl Default for RefreshOptions {
     }
 }
 
-/// Work counters for one refresh. Zero `files_decoded` over unchanged
-/// recordings is the work-avoidance guarantee.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct RefreshMetrics {
     pub lock_wait_ms: f64,
     pub discovery_ms: f64,
     pub recordings: usize,
     pub files_seen: usize,
-    /// Applied files whose metadata matched the ledger: not read.
     pub files_unchanged: usize,
-    /// Applied files whose metadata changed, hashed to compare contents.
     pub files_rehashed: usize,
-    /// Files decoded as protobuf (new, changed or rebuilt).
     pub files_decoded: usize,
     pub bytes_read: u64,
     pub files_applied: usize,
@@ -86,9 +62,7 @@ pub struct RefreshMetrics {
     pub recordings_removed: usize,
     pub schema_rebuilt: bool,
     pub transactions: usize,
-    /// Reading and validating files (outside transactions).
     pub read_ms: f64,
-    /// Applying facts inside transactions, before commit.
     pub apply_ms: f64,
     pub commit_ms: f64,
     pub total_ms: f64,
@@ -113,13 +87,10 @@ fn quantity(value: u64) -> Option<i64> {
     i64::try_from(value).ok()
 }
 
-/// Stored counts, sizes and sequences are non-negative by construction.
 fn stored(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
-/// File sizes and counts far below `i64::MAX` in practice; saturate rather
-/// than wrap if one is not.
 fn saturating(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
@@ -128,17 +99,12 @@ fn sequence_i64(sequence: u64) -> Result<i64, Error> {
     i64::try_from(sequence).map_err(|_| Error::Unsupported("recording sequence exceeds i64".into()))
 }
 
-/// A network event's place in recording order: its file's sequence, then
-/// its position among the file's network events.
 fn event_seq(sequence: u64, position: u32) -> Result<i64, Error> {
     i64::try_from((u128::from(sequence) << 32) | u128::from(position)).map_err(|_| {
         Error::Unsupported("recording sequence exceeds the network event order".into())
     })
 }
 
-/// Network evidence the file reader does not check: an announcement,
-/// event or completion that names no span or parent, or a completion with
-/// an impossible outcome. Both index paths skip it with an issue.
 fn network_invalid(event: &Event) -> Option<u64> {
     let (span, valid) = match event {
         Event::NetworkAnnouncement(entry) => (entry.id, entry.id != 0 && entry.parent_id != 0),
@@ -166,7 +132,6 @@ struct Known {
     indexed_sequence: u64,
     terminal_sequence: Option<u64>,
     source_snapshot_id: Option<Vec<u8>>,
-    /// Frontier state recorded by the previous refresh.
     frontier: Frontier,
 }
 
@@ -195,7 +160,6 @@ fn stamp_matches(row: &LedgerRow, stamp: &FileStamp) -> bool {
         && row.inode == id(stamp.inode)
 }
 
-/// Run a refresh with the writer lock held for its duration.
 pub fn refresh(
     conn: &mut Connection,
     layout: &SourceLayout,
@@ -209,7 +173,6 @@ pub fn refresh(
     metrics.lock_wait_ms = ms(waited);
     conn.pragma_update(None, "cache_size", store::REFRESH_CACHE_KIB)?;
     let result = refresh_locked(conn, layout, options, cas, &mut metrics);
-    // Shrinking the cache releases the pages the refresh held.
     conn.pragma_update(None, "cache_size", store::QUERY_CACHE_KIB)?;
     result?;
     metrics.total_ms = ms(started.elapsed());
@@ -235,7 +198,6 @@ fn refresh_locked(
     let present: HashSet<[u8; 16]> = found.recordings.iter().map(|r| *r.id.as_bytes()).collect();
     for (recording_id, known) in &known {
         if !present.contains(recording_id) {
-            // The whole directory is gone: its remaining valid prefix is empty.
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             mark_profile_pending(&tx, known.rec)?;
             delete_facts(&tx, known.rec)?;
@@ -266,9 +228,6 @@ fn refresh_locked(
     Ok(())
 }
 
-/// Queue the profiler of the process `rec` belongs to (the one its header
-/// names, or the recording itself) for a rebuild, inside the transaction
-/// that changes the recording.
 fn mark_profile_pending(tx: &Transaction<'_>, rec: i64) -> Result<(), Error> {
     tx.prepare_cached(
         "INSERT OR IGNORE INTO profile_pending (process_id)
@@ -333,8 +292,6 @@ fn load_ledger(conn: &Connection, rec: i64) -> Result<Vec<LedgerRow>, Error> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// A file's process fields (the first header that names them wins) and,
-/// in the end marker, how the process ended.
 pub(super) fn record_process(
     tx: &Transaction<'_>,
     rec: i64,
@@ -402,7 +359,6 @@ fn reconcile(
         recording.files.iter().map(|f| (f.sequence, f)).collect();
     let observed = recording.files.last().map_or(0, |f| f.sequence);
 
-    // 1. Is the applied prefix still the evidence it was?
     let mut rebuild = false;
     let mut restamped = Vec::new();
     let mut indexed = known.map_or(0, |k| k.indexed_sequence);
@@ -443,7 +399,6 @@ fn reconcile(
         metrics.recordings_rebuilt += 1;
     }
 
-    // 2. The contiguous run of files to apply, stopping at a terminal marker.
     let mut next = indexed + 1;
     let mut pending: Vec<&DiscoveredFile> = Vec::new();
     if terminal.is_none() {
@@ -476,14 +431,12 @@ fn reconcile(
         Some(known) if !rebuild => load_rejected(conn, known.rec)?,
         _ => HashMap::new(),
     };
-    // The frontier file is already known to be invalid and is unchanged.
     let still_rejected = pending.first().and_then(|found| {
         rejected
             .get(&found.sequence)
             .filter(|(stamp, _)| *stamp == found.stamp)
             .map(|(_, reason)| (found.sequence, reason.clone()))
     });
-    // Nothing new and nothing changed: no transaction, no write.
     if let Some(known) = known
         && !rebuild
         && restamped.is_empty()
@@ -503,7 +456,6 @@ fn reconcile(
         if fresh.stop || fresh.consumed >= pending.len() {
             return Ok(());
         }
-        // Beyond the in-memory budget: the rest applies incrementally.
         rec = Some(fresh.rec);
         rebuild = false;
         first_transaction = false;
@@ -512,7 +464,6 @@ fn reconcile(
         source_snapshot = fresh.source_snapshot;
     }
     loop {
-        // Read and validate one bounded group outside the transaction.
         let read_started = Instant::now();
         let mut group = Vec::new();
         let mut group_bytes = 0;
@@ -525,7 +476,6 @@ fn reconcile(
             if let Some((stamp, reason)) = rejected.get(&found.sequence)
                 && *stamp == found.stamp
             {
-                // Known-invalid and unchanged: do not decode it again.
                 group.push(Candidate::Invalid(found, reason.clone()));
                 break;
             }
@@ -600,7 +550,6 @@ fn reconcile(
         };
         rec = Some(rec_key);
         if first_transaction && rebuild {
-            // The reset can change the process the recording names.
             mark_profile_pending(&tx, rec_key)?;
             delete_facts(&tx, rec_key)?;
             tx.execute(
@@ -705,7 +654,6 @@ fn reconcile(
         {
             mark_profile_pending(&tx, rec_key)?;
         }
-        // Frontier state from this discovery snapshot.
         let state = frontier(&blocked_invalid, terminal);
         tx.execute(
             "UPDATE recording SET observed_sequence = ?2, blocked_sequence = ?3,
@@ -735,21 +683,16 @@ fn reconcile(
     Ok(())
 }
 
-/// The frontier after applying, given the blocking invalid file and the
-/// terminal sequence.
 type FrontierOf<'a> = dyn Fn(&Option<(u64, String)>, Option<u64>) -> Frontier + 'a;
 
-/// What the fresh path applied, for continuing incrementally.
 struct Fresh {
     rec: i64,
     consumed: usize,
-    /// An invalid file or the end stopped the recording's prefix.
     stop: bool,
     terminal: Option<u64>,
     source_snapshot: Option<Vec<u8>>,
 }
 
-/// One applied file's ledger evidence.
 struct Applied<'a> {
     found: &'a DiscoveredFile,
     len: u64,
@@ -759,10 +702,6 @@ struct Applied<'a> {
     end: bool,
 }
 
-/// First index of a recording, new or rebuilt: no facts to reconcile
-/// against, so files merge in memory (`bulk`) and every row is written
-/// once, in one transaction with the ledger and watermark. Stops at an
-/// invalid file, the end, or `fresh_bytes`.
 #[allow(
     clippy::too_many_arguments,
     reason = "the reconcile state it continues"
@@ -951,7 +890,6 @@ fn apply_fresh<'p>(
     })
 }
 
-/// The source fingerprint of the first readable file in `group`, if any.
 fn group_first_snapshot<'g>(group: &'g [Candidate<'_>]) -> Option<&'g FileRead> {
     group.iter().find_map(|candidate| match candidate {
         Candidate::Read(_, read) => Some(read.as_ref()),
@@ -985,8 +923,6 @@ fn load_rejected(conn: &Connection, rec: i64) -> Result<HashMap<u64, (FileStamp,
     Ok(rejected)
 }
 
-/// Exact sums of applied aggregate deltas. u128 cannot overflow from u64
-/// deltas within any realistic recording; saturation is only a backstop.
 #[derive(Clone, Copy, Default)]
 struct Totals {
     count: u128,
@@ -1006,34 +942,24 @@ impl Totals {
     }
 }
 
-/// References seen in one transaction whose definitions may be missing.
 #[derive(Default)]
 struct References {
     threads: HashSet<u64>,
     paths: HashSet<u32>,
     functions: HashSet<u64>,
     epochs: HashSet<u64>,
-    /// Network spans named by events.
     network_spans: HashSet<u64>,
 }
 
-/// Applies files to one recording inside a transaction.
 struct Applier<'t> {
     tx: &'t Transaction<'t>,
     rec: i64,
     aggregates: HashMap<u64, Totals>,
-    /// Epoch definitions already reconciled in this transaction.
     epochs_seen: HashMap<u64, Vec<u8>>,
     references: References,
-    /// Top-level synchronous paths defined in this transaction, by thread:
-    /// candidates for the thread's entry path.
     entries: Vec<(u64, u32)>,
-    /// Sysop count and ticks per call path in this transaction.
     sysops: HashMap<u32, (u128, u128)>,
-    /// Functions whose metadata replaced an "unavailable" observation: the
-    /// profiler nodes named after them change.
     renamed_functions: HashSet<u64>,
-    /// Calls and threads whose usage this transaction stored, for the totals.
     charged: Vec<([u8; 8], Vec<crate::usage::ModelUsage>)>,
 }
 
@@ -1137,7 +1063,6 @@ impl<'t> Applier<'t> {
             }
         }
         if let Some(spans) = &file.spans {
-            // Each network event's position among the file's.
             let mut network_events = 0_u32;
             for section in &spans.sections {
                 self.references.threads.insert(section.thread_id);
@@ -1162,7 +1087,6 @@ impl<'t> Applier<'t> {
                                 .execute(params![self.rec, id(section.thread_id)])?;
                         }
                         Some(Event::ThreadRunning(running)) => {
-                            // The first time it began running wins.
                             self.tx
                                 .prepare_cached(
                                     "INSERT INTO thread (rec, thread_id, defined, ran_ticks)
@@ -1178,7 +1102,6 @@ impl<'t> Applier<'t> {
                         }
                         Some(Event::ThreadCompletion(done)) => {
                             let completed = tick(done.completed_at_ticks);
-                            // Keep a completion even before its definition.
                             self.tx
                                 .prepare_cached(
                                     "INSERT OR IGNORE INTO thread (rec, thread_id, defined)
@@ -1276,7 +1199,6 @@ impl<'t> Applier<'t> {
                             self.completion(sequence, section.thread_id, done, true, &mut tick)?;
                         }
                         Some(Event::Log(log)) => {
-                            // Log query projections are separate from call indexing.
                             let _ = tick(log.at_ticks);
                         }
                         Some(Event::NetworkAnnouncement(entry)) => {
@@ -1337,7 +1259,6 @@ impl<'t> Applier<'t> {
         let (path, reentry) = evidence::split_node(done.node);
         self.references.paths.insert(path);
         let usage = crate::usage::from_wire(&done.usage);
-        // The first usage stored wins: a second completion is a conflict.
         let charges = !usage.is_empty()
             && self
                 .tx
@@ -1398,9 +1319,6 @@ impl<'t> Applier<'t> {
         Ok(())
     }
 
-    /// The first announcement of a network span wins, filling in a
-    /// placeholder its events or completion left; a different one is a
-    /// conflict.
     fn network_announcement(
         &mut self,
         sequence: u64,
@@ -1467,8 +1385,6 @@ impl<'t> Applier<'t> {
         Ok(())
     }
 
-    /// The first completion of a network span wins, even before its
-    /// announcement; a different one is a conflict.
     fn network_completion(
         &mut self,
         sequence: u64,
@@ -1657,7 +1573,6 @@ impl<'t> Applier<'t> {
                     }
                 }
             }
-            // An observation that lookup failed; never erases known metadata.
             _ => {
                 self.tx
                     .prepare_cached(
@@ -1705,7 +1620,6 @@ impl<'t> Applier<'t> {
             }
             return Ok(());
         }
-        // A placeholder from an earlier reference: fill it in.
         let upgraded = self
             .tx
             .prepare_cached(
@@ -1755,7 +1669,6 @@ impl<'t> Applier<'t> {
             self.references.paths.insert(thread.spawn_call_path_id);
         }
         if let Some(name) = &thread.name {
-            // First name wins; a thread is named once, before it starts.
             self.tx
                 .prepare_cached(
                     "INSERT INTO thread (rec, thread_id, defined, name) VALUES (?1, ?2, 0, ?3)
@@ -1781,8 +1694,6 @@ impl<'t> Applier<'t> {
         if inserted > 0 {
             return Ok(());
         }
-        // A placeholder (a reference, announcement or completion seen
-        // first): fill in the definition, keeping its completion evidence.
         let upgraded = self
             .tx
             .prepare_cached(
@@ -1817,8 +1728,6 @@ impl<'t> Applier<'t> {
     }
 
     fn epoch(&mut self, sequence: u64, epoch: &proto::ClockEpochDefinition) -> Result<(), Error> {
-        // Every thread definition repeats its epoch: reconcile each distinct
-        // definition once per transaction.
         let encoded = epoch.encode_to_vec();
         if self.epochs_seen.get(&epoch.epoch_id) == Some(&encoded) {
             return Ok(());
@@ -1880,8 +1789,6 @@ impl<'t> Applier<'t> {
         Ok(())
     }
 
-    /// Flush reduced totals, add placeholders for undefined references,
-    /// report new call conflicts, record entry paths and resolve nodes.
     fn finish(self) -> Result<(), Error> {
         for (node, delta) in &self.aggregates {
             let node = i64::try_from(*node).expect("validated 33-bit node");
@@ -1911,7 +1818,6 @@ impl<'t> Applier<'t> {
                 .optional()?;
             let total = existing.map_or(*delta, |existing| existing.add(*delta));
             let [ok_calls, errored_calls, cancelled_calls] = total.outcomes.counts(total.count);
-            // NULL once a total no longer fits: the exact decimal remains.
             let fits = |v: u128| i64::try_from(v).ok();
             self.tx
                 .prepare_cached(
@@ -2011,7 +1917,6 @@ impl<'t> Applier<'t> {
         for span in &self.references.network_spans {
             placeholder.execute(params![self.rec, id(*span)])?;
         }
-        // The lowest defined top-level path wins, whatever order files arrive in.
         let mut entry = self.tx.prepare_cached(
             "UPDATE thread SET entry_call_path_id = MIN(COALESCE(entry_call_path_id, ?3), ?3)
              WHERE rec = ?1 AND thread_id = ?2",
@@ -2049,13 +1954,7 @@ impl<'t> Applier<'t> {
     }
 }
 
-/// Give each defined path its profiler node once its function and every
-/// ancestor's are known. A function known only as unavailable is named by
-/// its ID until its metadata arrives (`forget_nodes`). The waiting paths
-/// are resolved in memory, like `bulk::Bulk::resolve_nodes`: SQL would need
-/// a pass per level of the call tree, each rescanning every waiting path.
 pub(super) fn resolve_nodes(tx: &Transaction<'_>, rec: i64) -> Result<(), Error> {
-    // Defined paths without a node: parent path, callee and edge.
     let mut waiting: HashMap<i64, (i64, Vec<u8>, i64)> = HashMap::new();
     let mut rows = tx.prepare_cached(
         "SELECT call_path_id, parent_call_path_id, callee_function_id, edge
@@ -2071,7 +1970,6 @@ pub(super) fn resolve_nodes(tx: &Transaction<'_>, rec: i64) -> Result<(), Error>
     if waiting.is_empty() {
         return Ok(());
     }
-    // Profiler names of the functions known so far.
     let names: HashMap<Vec<u8>, String> = tx
         .prepare_cached(
             "SELECT function_id, IIF(state = 2, fqn, '#' || hex(function_id))
@@ -2093,15 +1991,11 @@ pub(super) fn resolve_nodes(tx: &Transaction<'_>, rec: i64) -> Result<(), Error>
     for start in starts {
         let mut current = start;
         on_chain.clear();
-        // Walk up to a known node, a top-level path, or a gap: `None` is
-        // the top level, `Some(None)` a gap.
         let mut parent_node: Option<Option<i64>> = loop {
             if let Some(known) = nodes.get(&current) {
                 break Some(*known);
             }
             let Some(&(parent, _, _)) = waiting.get(&current) else {
-                // Already noded, a placeholder, or never referenced: read
-                // once, however many waiting children share it.
                 let node: Option<Option<i64>> = stored
                     .query_row(params![rec, current], |r| r.get(0))
                     .optional()?;
@@ -2117,7 +2011,6 @@ pub(super) fn resolve_nodes(tx: &Transaction<'_>, rec: i64) -> Result<(), Error>
             }
             current = parent;
         };
-        // Resolve downward.
         while let Some(path) = chain.pop() {
             let (_, callee, edge) = &waiting[&path];
             let node = match parent_node {
@@ -2142,9 +2035,6 @@ pub(super) fn resolve_nodes(tx: &Transaction<'_>, rec: i64) -> Result<(), Error>
     Ok(())
 }
 
-/// Functions whose metadata replaced an ID placeholder: the nodes of their
-/// paths and everything below them are named anew. Rare, so this scans the
-/// recording's paths instead of keeping an index by callee.
 fn forget_nodes(tx: &Transaction<'_>, rec: i64, functions: &HashSet<u64>) -> Result<(), Error> {
     if functions.is_empty() {
         return Ok(());
@@ -2185,9 +2075,6 @@ fn forget_nodes(tx: &Transaction<'_>, rec: i64, functions: &HashSet<u64>) -> Res
     }
 }
 
-/// Crash injection for recovery tests: `DEV_BAML_QUERY_FAULT=<point>[:<n>]`
-/// aborts the process at the n-th (default first) arrival at `point`.
-/// Compiled only with the `fault-injection` feature.
 mod fault {
     #[cfg(feature = "fault-injection")]
     pub(super) fn point(name: &str) {

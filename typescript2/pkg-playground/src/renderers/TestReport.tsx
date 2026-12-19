@@ -1,6 +1,3 @@
-/**
- * Renders a testing.TestReport as a readable test result summary.
- */
 // biome-ignore-all lint/style/useFilenamingConvention: predates the convention; renaming would churn the renderer registry layout shared with canary
 
 import { AlertCircle, CheckCircle2, Clock, XCircle } from 'lucide-react';
@@ -67,7 +64,6 @@ export const TestReportRenderer: FC<ResultRendererProps> = ({
 
   return (
     <div className="space-y-2 p-3 rounded bg-vsc-bg border border-vsc-border">
-      {/* Overall outcome */}
       <div className="flex items-center gap-2">
         <Icon className={info.color} size={20} />
         <span className={cn('text-sm font-semibold', info.color)}>
@@ -81,7 +77,6 @@ export const TestReportRenderer: FC<ResultRendererProps> = ({
         )}
       </div>
 
-      {/* Individual runs */}
       {runs.length > 0 && (
         <div className="space-y-1">
           {runs.map((run, i) => {

@@ -1,4 +1,3 @@
-/** Experimental host APIs; these may change independently of the stable SDK. */
 import { _invoke, _invokeSync, type BamlType, type BamlTypeToken } from "__RUNTIME__";
 import type { BamlOptions } from "./_invocation.js";
 

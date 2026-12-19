@@ -1,5 +1,3 @@
-//! Focused tests for `baml_compiler2_hir_ty` declaration lowering (S4).
-
 #[cfg(test)]
 mod tests {
     use baml_compiler2_hir_ty::lower::{
@@ -69,7 +67,6 @@ function f(
                 "user.Status.Active",
                 "int | null",
                 "map<string, bool>",
-                // Arity recovery: bare generic head pads with the sentinel.
                 "user.Box<!error>",
             ]
         );
@@ -101,13 +98,8 @@ function f(
         assert_eq!(
             param_renders(&db, &signature),
             [
-                // An existential denotes one complete instantiation: the
-                // unpinned, defaultless `Out` is diagnosed (E0191-analog)
-                // and its slot recovers as the error sentinel.
                 "user.Show<int, Out = !error>",
                 "user.Show<int, Out = string>",
-                // Ruling 4: `_` never infers in declaration signatures - the
-                // hole node is rejected by the signature-side policy fold.
                 "!error",
             ]
         );
@@ -135,9 +127,6 @@ function pair<T>(x: T, y: T[]) -> T throws never {
         assert_eq!(param_renders(&db, &pair), ["T", "T[]"]);
         assert_eq!(render(&db, &pair.ret), "T");
 
-        // Method frames prepend the class generics: T = 0, U = 1. The
-        // `self` receiver is the owner class applied to its own params
-        // (S11 `class_self_ty`).
         let method = signature_of(&db, file, "m");
         assert_eq!(param_renders(&db, &method), ["user.Holder<T>", "T", "U"]);
         assert_eq!(render(&db, &method.ret), "T");
@@ -172,7 +161,6 @@ function f(
             ["user.util.Helper", "baml.future.Future<int, never>"]
         );
 
-        // Inside the namespace, the bare name resolves namespace-relative.
         let util_file = db.file(
             "util/use.baml",
             "function g(h: Helper) -> int throws never { 1 }",
@@ -216,8 +204,6 @@ type Loop = Loop[]
             ]
         );
 
-        // A recursive alias stays nominal in its own value - no expansion at
-        // lowering time.
         let alias = baml_compiler2_hir::item_data::file_type_aliases(&db, file)
             .iter()
             .copied()

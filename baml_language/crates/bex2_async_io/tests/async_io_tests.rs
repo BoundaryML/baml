@@ -1,13 +1,3 @@
-//! Gate 3 Torture & End-to-End Integration Suite for `bex2_async_io` (ZERO Tokio!):
-//! 1. **Full-duplex TCP backpressure test**: simultaneous reader + writer tasks hammering
-//!    the same `AsyncTcpStream` bidirectionally with shrunk `SO_SNDBUF`/`SO_RCVBUF`
-//!    proving true full-duplex throughput with zero deadlock and byte-for-byte integrity.
-//! 2. **End-to-end `hyper` 1.x HTTP/1.1 + HTTP/2 client/server test** running ENTIRELY on
-//!    `BexScheduler` (`NativeFutureTask` + `BexNetPoller` + `BexHyperExecutor` + `BexHyperTimer`).
-//! 3. **Sans-IO `TlsStream` (`rustls`) handshake + bidirectional transfer + HTTPS/H2 test**
-//!    proving zero `tokio-rustls`.
-//! 4. **UDP loopback + zero-Tokio `BexHyperTimer` `sleep` / `timeout` test**.
-
 #![cfg(unix)]
 #![allow(
     unsafe_code,
@@ -43,7 +33,6 @@ use hyper::{body::Incoming, service::service_fn};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use rustls_pki_types::ServerName;
 
-/// 2020-2120 test Root CA (`CA:TRUE`).
 const TEST_CA_CERT_PEM: &str = "\
 -----BEGIN CERTIFICATE-----\n\
 MIIBczCCARqgAwIBAgIUJAdJRAqrXGAa3I7HDs5+ocwAbbgwCgYIKoZIzj0EAwIw\n\
@@ -56,7 +45,6 @@ AQYwCgYIKoZIzj0EAwIDRwAwRAIgGISEluzQTIDCtGaCNBOcdzuPIgXFuq5WfcF2\n\
 HPwoGz4CIGNltnXdvgNg5iEV8hKCxwRxYOYpmq0TBqkDJ7TQaHkR\n\
 -----END CERTIFICATE-----\n";
 
-/// 2020-2120 end-entity ECDSA P-256 test certificate (`CA:FALSE`, `DNS:localhost, IP:127.0.0.1`).
 const TEST_LEAF_CERT_PEM: &str = "\
 -----BEGIN CERTIFICATE-----\n\
 MIIBgDCCASagAwIBAgIUUD8G5pQq26RarFcZTiEWQNm4N4AwCgYIKoZIzj0EAwIw\n\
@@ -77,8 +65,6 @@ JT/fPR6CiYaD7c9JszOrQ9SQ7OShRANCAARY+fP8OXYnuHxdJKHzpyjIMVO+z0n0\n\
 XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
 -----END PRIVATE KEY-----\n";
 
-/// Runs an arbitrary Rust `Future<Output = T> + Send + 'static` directly as a
-/// `NativeFutureTask` on a real multi-worker `BexScheduler` + `BexNetPoller` (ZERO Tokio!).
 fn block_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
 where
     F: Future<Output = T> + Send + 'static,
@@ -89,14 +75,12 @@ where
     let stop_root = Arc::new(AtomicBool::new(false));
     let stop_root_bg = Arc::clone(&stop_root);
 
-    // Ensure global `BexNetPoller` is registered on `BexScheduler` before workers start.
     let _ = bex2_netpoll::BexNetPoller::global();
 
     let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
     let sched = BexScheduler::with_worker_count(Arc::clone(&rt), workers);
     let mut main_worker = OSWorker::new(Arc::clone(&rt));
 
-    // Spawn the future as a `NativeFutureTask` on `sched`!
     let _handle = sched.spawn_native_future(async move {
         let val = fut.await;
         {
@@ -107,7 +91,6 @@ where
         stop_root_bg.store(true, Ordering::Release);
     });
 
-    // Keep the scheduler alive via a lightweight root `BexTask` until `fut` finishes.
     static STOP_FLAG_PTR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     STOP_FLAG_PTR.store(Arc::as_ptr(&stop_root) as usize, Ordering::Release);
 
@@ -136,7 +119,6 @@ where
         .expect("future completed before root exited")
 }
 
-/// Serialize tests that use the static `STOP_FLAG_PTR` helper above cleanly.
 static TEST_HARNESS_LOCK: Mutex<()> = Mutex::new(());
 
 fn run_on_scheduler<F, T>(workers: usize, fut: F) -> T
@@ -185,13 +167,10 @@ fn load_test_tls_configs(alpn: &[&[u8]]) -> (Arc<ServerConfig>, Arc<ClientConfig
     (Arc::new(server_cfg), Arc::new(client_cfg))
 }
 
-/// Gate 3 Torture Test: Full-duplex bidirectional TCP backpressure with tiny kernel
-/// buffers (`SO_SNDBUF`/`SO_RCVBUF = 16 KiB`), hammering 1 MiB simultaneously in BOTH
-/// directions on the exact same `AsyncTcpStream` (zero `Mutex`, zero deadlock!).
 #[test]
 fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
     run_on_scheduler(4, async {
-        const TOTAL_BYTES: usize = 1024 * 1024; // 1 MiB each direction = 2 MiB bidirectional!
+        const TOTAL_BYTES: usize = 1024 * 1024;
 
         let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -206,7 +185,6 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
             let (r, w) = stream.split();
             let (rd_tx, rd_rx) = oneshot();
 
-            // Concurrent server writer: streams 1 MiB of pattern `0xA5 ^ (idx as u8)`.
             let _sw = spawn_native(async move {
                 let mut chunk = [0u8; 4096];
                 let mut sent = 0usize;
@@ -221,7 +199,6 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
                 let _ = w.shutdown();
             });
 
-            // Concurrent server reader: verifies 1 MiB of client pattern `0x5A ^ (idx as u8)`.
             let _sr = spawn_native(async move {
                 let mut buf = [0u8; 3001];
                 let mut recvd = 0usize;
@@ -248,7 +225,6 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
         let (crd_tx, crd_rx) = oneshot();
         let (cwr_tx, cwr_rx) = oneshot();
 
-        // Concurrent client writer (while client reader is simultaneously active!).
         let _cw = spawn_native(async move {
             let mut chunk = [0u8; 4096];
             let mut sent = 0usize;
@@ -264,7 +240,6 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
             cwr_tx.send(sent);
         });
 
-        // Concurrent client reader.
         let _cr = spawn_native(async move {
             let mut buf = [0u8; 2999];
             let mut recvd = 0usize;
@@ -285,13 +260,9 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
     });
 }
 
-/// End-to-end `hyper` 1.x HTTP/1.1 + HTTP/2 client & server running ENTIRELY on
-/// `BexScheduler` (`NativeFutureTask` + `BexNetPoller` + `BexHyperExecutor` + `BexHyperTimer`,
-/// zero Tokio!).
 #[test]
 fn end_to_end_hyper_http1_and_http2_on_bex2_scheduler() {
     run_on_scheduler(4, async {
-        // ── Part A: HTTP/1.1 server & client with BexHyperTimer keepalive ──
         let h1_listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
         let h1_addr = h1_listener.local_addr().unwrap();
 
@@ -331,7 +302,6 @@ fn end_to_end_hyper_http1_and_http2_on_bex2_scheduler() {
         }
         drop(h1_sender);
 
-        // ── Part B: HTTP/2 multiplexed server & client using BexHyperExecutor + BexHyperTimer ──
         let h2_listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
         let h2_addr = h2_listener.local_addr().unwrap();
 
@@ -360,7 +330,6 @@ fn end_to_end_hyper_http1_and_http2_on_bex2_scheduler() {
             let _ = h2_conn.await;
         });
 
-        // Fire 16 concurrent multiplexed HTTP/2 streams across one TCP connection!
         let mut receivers = Vec::new();
         for i in 0..16usize {
             let mut sender = h2_sender.clone();
@@ -386,12 +355,9 @@ fn end_to_end_hyper_http1_and_http2_on_bex2_scheduler() {
     });
 }
 
-/// Sans-IO `TlsStream` (`rustls` + `aws_lc_rs`, zero `tokio-rustls`!) loopback handshake,
-/// ALPN negotiation, bidirectional transfer, clean `close_notify`, AND HTTPS over HTTP/2!
 #[test]
 fn tls_stream_sans_io_handshake_transfer_and_https_h2() {
     run_on_scheduler(4, async {
-        // ── Part A: Raw TLS bidirectional 256 KiB transfer ──
         let (server_cfg, client_cfg) = load_test_tls_configs(&[b"h2"]);
         let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -408,7 +374,6 @@ fn tls_stream_sans_io_handshake_transfer_and_https_h2() {
             while total < 256 * 1024 {
                 let n = tls.read(&mut buf).await.unwrap();
                 assert!(n > 0, "unexpected TLS EOF at {total}");
-                // Echo back inverted bytes!
                 for b in &mut buf[..n] {
                     *b = !*b;
                 }
@@ -445,12 +410,10 @@ fn tls_stream_sans_io_handshake_transfer_and_https_h2() {
             }
             sent += chunk.len();
         }
-        // Expect clean TLS `close_notify` EOF!
         let eof = tls.read(&mut recv).await.unwrap();
         assert_eq!(eof, 0);
         assert_eq!(srv_done_rx.await, 256 * 1024);
 
-        // ── Part B: Full HTTPS HTTP/2 request/response over `TlsStream<AsyncTcpStream>` ──
         let https_listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
         let https_addr = https_listener.local_addr().unwrap();
         let _https_srv = spawn_native(async move {
@@ -494,12 +457,9 @@ fn tls_stream_sans_io_handshake_transfer_and_https_h2() {
     });
 }
 
-/// Tests `AsyncUdpSocket` loopback send/recv AND zero-Tokio `sleep`/`timeout` backed by
-/// `BexHyperTimer` (`baml_rt_arm_native_timer`) on `BexScheduler`.
 #[test]
 fn udp_loopback_and_native_timer_sleep_timeout() {
     run_on_scheduler(2, async {
-        // 1. Zero-Tokio `sleep` backed by `baml_rt_arm_native_timer`.
         let t0 = Instant::now();
         sleep(Duration::from_millis(20)).await;
         assert!(
@@ -508,11 +468,9 @@ fn udp_loopback_and_native_timer_sleep_timeout() {
             t0.elapsed()
         );
 
-        // 2. Zero-Tokio `timeout` fires `Err(Elapsed)` on pending future.
         let res = timeout(Duration::from_millis(15), std::future::pending::<()>()).await;
         assert!(res.is_err());
 
-        // 3. `AsyncUdpSocket` loopback send/recv.
         let recv_sock = AsyncUdpSocket::bind("127.0.0.1:0").await.unwrap();
         let send_sock = AsyncUdpSocket::bind("127.0.0.1:0").await.unwrap();
         let target: SocketAddr = recv_sock.local_addr().unwrap();
@@ -529,10 +487,6 @@ fn udp_loopback_and_native_timer_sleep_timeout() {
         assert_eq!(from, send_sock.local_addr().unwrap());
     });
 }
-
-// ============================================================================
-// Tiny Zero-Tokio Oneshot Channel for Test Coordination
-// ============================================================================
 
 struct OneshotState<T> {
     val: Mutex<(Option<T>, Option<std::task::Waker>)>,
@@ -577,8 +531,6 @@ fn oneshot<T>() -> (OneshotSender<T>, OneshotReceiver<T>) {
     (OneshotSender(Arc::clone(&st)), OneshotReceiver(st))
 }
 
-/// `NB-81`: Verifies `TlsStream::poll_handshake` returns `Poll::Pending` immediately
-/// when BOTH read and write on the underlying transport return `Poll::Pending` (no busy-spin!).
 #[test]
 fn nb81_tls_handshake_pending_both_directions_does_not_busy_spin() {
     use std::{
@@ -655,8 +607,6 @@ fn nb81_tls_handshake_pending_both_directions_does_not_busy_spin() {
     );
 }
 
-/// `NB-60`: Verifies dropping a pending `BexSleep` cancels its timer entry on `BexScheduler`
-/// in `O(log_4 N)` without leaking or delaying scheduler shutdown.
 #[test]
 fn nb60_bex_sleep_drop_cancels_timer_on_scheduler() {
     use std::task::{Context, Waker};
@@ -667,7 +617,6 @@ fn nb60_bex_sleep_drop_cancels_timer_on_scheduler() {
         for _ in 0..128 {
             let mut s = Box::pin(sleep(Duration::from_secs(60)));
             assert!(s.as_mut().poll(&mut cx).is_pending());
-            // Drop immediately -> must cancel timer in O(log4 N) and release SleepState!
             drop(s);
         }
     });
@@ -677,9 +626,6 @@ fn nb60_bex_sleep_drop_cancels_timer_on_scheduler() {
     );
 }
 
-/// `NB-75` + `NB-66` + `NB-76`: Verifies a panicking `bex2_blocking::spawn_blocking` closure
-/// awaited inside `bex2_async_io::spawn_native` is caught cleanly (never aborts `extern "C"` or
-/// kills the `OSWorker`), and subsequent blocking + native tasks succeed on the same scheduler.
 #[test]
 fn nb75_spawn_native_blocking_panic_caught_cleanly_without_abort() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -705,7 +651,6 @@ fn nb75_spawn_native_blocking_panic_caught_cleanly_without_abort() {
             .await;
         });
 
-        // Deterministically wait until the panicking native future unwinds and drops.
         let panic_deadline = Instant::now() + Duration::from_secs(3);
         while !panic_dropped.load(Ordering::SeqCst) {
             assert!(
@@ -732,9 +677,6 @@ fn nb75_spawn_native_blocking_panic_caught_cleanly_without_abort() {
     });
 }
 
-/// An address that never answers, as behind a broken IPv6 route, holds the
-/// connect up for the fallback delay only, and one within a family for its
-/// share of the limit only.
 #[test]
 fn an_address_that_never_answers_does_not_use_up_the_connect_limit() {
     let connect = |addrs: &[&str], limit: Duration| {

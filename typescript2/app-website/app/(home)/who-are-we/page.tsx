@@ -14,8 +14,6 @@ export const metadata = createMetadata({
   title: 'Who are we',
 });
 
-// The team page, in the homepage's BAML lane. The nav's Platform menu links it, as Company.
-
 type TeamMember = {
   bio: string;
   image?: string;
@@ -25,10 +23,6 @@ type TeamMember = {
   twitter?: string;
 };
 
-// Bios follow one shape on purpose: a single line of background, i.e. where
-// each person came from, not what they "own" here. Uniform titles plus
-// pedigree-only copy reads as one team of high-caliber people, not a set of
-// silos.
 const teamMembers: TeamMember[] = [
   {
     bio: 'Vaibhav previously built the on-device depth and face-unlock systems for Google’s Pixel 4, and worked on Microsoft’s HoloLens.',
@@ -91,7 +85,6 @@ const teamMembers: TeamMember[] = [
   },
 ];
 
-/** The team page: an intro with the team photo, a card for each member, and the open roles. */
 export default function WhoAreWePage() {
   return (
     <PageShell>
@@ -228,7 +221,6 @@ export default function WhoAreWePage() {
   );
 }
 
-/** The X logo, sized for a team member's social links. */
 function XMark() {
   return (
     <svg
@@ -244,7 +236,6 @@ function XMark() {
   );
 }
 
-/** The LinkedIn logo, sized for a team member's social links. */
 function LinkedInMark() {
   return (
     <svg

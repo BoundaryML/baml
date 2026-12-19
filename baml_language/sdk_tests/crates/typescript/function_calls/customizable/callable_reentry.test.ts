@@ -1,4 +1,3 @@
-/** Shared callback re-entry contracts, independent of a language's call mode. */
 import "./baml_sdk/index.js";
 import { describe, expect, it } from "vitest";
 import * as baml from "./baml_sdk/host_callable_tests/index.js";

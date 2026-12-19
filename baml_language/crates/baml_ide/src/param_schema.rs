@@ -1,21 +1,3 @@
-//! Function-parameter schemas for the playground's dynamic args form.
-//!
-//! Converts a function's resolved parameter types ([`Ty`]) into a serializable
-//! [`FieldSchema`] tree plus a shared per-project type table: named types
-//! (classes, enums, aliases) are emitted once into the table and referenced by
-//! [`FieldSchema::Ref`], so the wire payload is proportional to the number of
-//! distinct types, not the number of paths through the type graph — aliases
-//! included, since inlining them would re-expand the target per reference
-//! site and blow up on alias DAGs exactly like the class-graph case. Nullable
-//! unions fold into `Optional`, and every non-data variant (functions,
-//! interfaces, type variables, TIR sentinels, …) degrades to `Unsupported`
-//! rather than erroring: users hold invalid intermediate states constantly
-//! while editing.
-//!
-//! Table keys and type `name`s are the canonical dotted FQN the engine
-//! registers and emits (`user.shapes.Foo`), so a `$baml: { type: name }`
-//! marker built from a schema round-trips through the args wire protocol unchanged.
-
 use std::collections::BTreeMap;
 
 use baml_base::Literal as LiteralValue;
@@ -25,33 +7,18 @@ use baml_db::{Name, ProjectDatabase};
 use baml_type::{FunctionParamMode, Ty};
 use serde::Serialize;
 
-/// Bounds recursion through deeply-nested anonymous types
-/// (`map<string, map<string, …>>`) **and** long acyclic named-type chains:
-/// class/alias bodies expand nested within the referencing frame, so without
-/// a shared bound a generated chain of thousands of classes would overflow
-/// the stack (the WASM worker's is ~1 MB). Memoization still makes each named
-/// type expand at most once — a body first reached past the bound just bakes
-/// `Unsupported` tails into its table entry. Same bound as TIR's
-/// `CycleDetector`.
 const MAX_DEPTH: usize = 64;
 
-/// Schema for one function parameter.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParamSchema {
     pub name: String,
-    /// Whether the parameter has a default value and can be omitted entirely
-    /// ([`FunctionParamMode::Optional`]). Distinct from a nullable type, which
-    /// shows up as [`FieldSchema::Optional`] in `schema`.
     pub has_default: bool,
-    /// The exact, unevaluated source text of the parameter's default expression.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_expression: Option<String>,
     pub schema: FieldSchema,
 }
 
-/// One class field; optionality is folded into `schema` as
-/// [`FieldSchema::Optional`], not a flag here.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldSchemaField {
@@ -59,8 +26,6 @@ pub struct FieldSchemaField {
     pub schema: FieldSchema,
 }
 
-/// A named type's definition in the per-project table
-/// (`ProjectUpdate.types`), keyed by canonical dotted FQN.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TypeSchema {
@@ -69,8 +34,6 @@ pub enum TypeSchema {
     Alias { schema: FieldSchema },
 }
 
-/// A type schema for form rendering. Named types are [`FieldSchema::Ref`]s
-/// into the type table; the entry's kind discriminates class/enum/alias.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum FieldSchema {
@@ -80,22 +43,15 @@ pub enum FieldSchema {
     Bool,
     Null,
     Bigint,
-    /// `kind` is the BEP-038 tag (`image` / `audio` / `video` / `pdf` /
-    /// `media`); rendered as a raw-JSON field for now.
     Media {
         kind: String,
     },
-    /// A literal type — the parameter admits exactly this value.
     Literal {
         value: serde_json::Value,
     },
-    /// A reference to a named type in the table. A dangling name (mid-edit
-    /// inconsistency) degrades to raw JSON in the UI.
     Ref {
         name: String,
     },
-    /// A specific-variant type (`s: Status.Active`) — self-contained (no table
-    /// entry needed) so the form can emit the enum wire marker directly.
     EnumVariant {
         name: String,
         value: String,
@@ -110,26 +66,17 @@ pub enum FieldSchema {
     Tuple {
         elements: Vec<FieldSchema>,
     },
-    /// A nullable union (`T?` / `T | null`), folded to its non-null payload.
     Optional {
         inner: Box<FieldSchema>,
     },
     Union {
         variants: Vec<FieldSchema>,
     },
-    /// Anything the form cannot render as a typed widget; `display` is the
-    /// user-facing type string for labeling the raw-JSON fallback field.
     Unsupported {
         display: String,
     },
 }
 
-/// Extract parameter schemas for the function `name` in `namespace_path` of
-/// the user package, inserting every named type it references into `table`
-/// (shared across all functions of a project update). `None` means the
-/// function is missing from the package interface (mid-edit inconsistency) —
-/// the UI treats it as "no schema available", which is distinct from
-/// `Some(vec![])` ("takes no arguments").
 pub(crate) fn function_param_schemas(
     db: &ProjectDatabase,
     function: FunctionLoc<'_>,
@@ -141,10 +88,6 @@ pub(crate) fn function_param_schemas(
 ) -> Option<Vec<ParamSchema>> {
     let func = iface.lookup_function(namespace_path, name)?;
     let mut params = func.params.as_slice();
-    // The compiler appends synthetic trailing `client` and `on_event`
-    // parameters to every LLM function. Both names are reserved on LLM
-    // functions (`reject_reserved_llm_params`), so trailing params with these
-    // names can only be the injected ones. The form must render neither.
     if is_llm {
         while let Some((last, rest)) = params.split_last() {
             let is_injected = last
@@ -191,15 +134,10 @@ pub(crate) fn function_param_schemas(
 struct SchemaCx<'db, 't> {
     db: &'db ProjectDatabase,
     user_root: baml_base::SourceRoot,
-    /// Named types encountered so far, shared across every function of the
-    /// project update. Doubles as the occurs-check for recursive types: a
-    /// placeholder entry goes in before a body expands, so self-references
-    /// resolve to a `Ref` instead of recursing.
     table: &'t mut BTreeMap<String, TypeSchema>,
 }
 
 impl SchemaCx<'_, '_> {
-    /// The canonical path a named type is tabled under.
     fn key(&self, qtn: &baml_type::DeclName) -> String {
         crate::render::canonical_path(self.db, qtn)
     }
@@ -213,9 +151,6 @@ impl SchemaCx<'_, '_> {
         }
     }
 
-    /// `depth` counts every recursion step — structural nesting and named-type
-    /// body expansion alike — so native stack use is bounded by `MAX_DEPTH`
-    /// regardless of how the type graph is shaped.
     fn field_schema(&mut self, ty: &Ty, depth: usize) -> FieldSchema {
         if depth >= MAX_DEPTH {
             return self.unsupported(ty);
@@ -231,9 +166,6 @@ impl SchemaCx<'_, '_> {
                 Some(value) => FieldSchema::Literal { value },
                 None => self.unsupported(ty),
             },
-            // Named types resolve by identity, whichever lane declares them
-            // (`layout::*_ref_of`); a miss is expected mid-edit and for
-            // undeclared packages — it degrades to `Unsupported`.
             Ty::Enum(qtn) => match layout::enum_ref_of(self.db, qtn) {
                 Some(enum_ref) => {
                     let name = self.key(qtn);
@@ -266,8 +198,6 @@ impl SchemaCx<'_, '_> {
                 }
             }
             Ty::Class(qtn, args) => {
-                // Generic instantiations are out of scope: the `$baml` marker
-                // encodes `typeArgs: []`, which the engine treats as unbound.
                 if !args.is_empty() {
                     return self.unsupported(ty);
                 }
@@ -277,9 +207,6 @@ impl SchemaCx<'_, '_> {
                 }
                 match layout::class_ref_of(self.db, qtn) {
                     Some(class) if layout::class_generic_params(self.db, class).is_empty() => {
-                        // Placeholder before expanding the body: recursive
-                        // references hit the contains_key check above and
-                        // resolve to a Ref, so each class expands exactly once.
                         self.table
                             .insert(name.clone(), TypeSchema::Class { fields: Vec::new() });
                         let fields = layout::class_fields(self.db, class)
@@ -296,12 +223,6 @@ impl SchemaCx<'_, '_> {
                     _ => self.unsupported(ty),
                 }
             }
-            // Aliases are never pre-expanded by TIR lowering
-            // (`lower_type_expr_in_ns` emits `Ty::TypeAlias` for every alias
-            // reference), so this is the common path. Aliases are memoized
-            // into the table exactly like classes — inlining would re-expand
-            // the target per reference site, which blows up on alias DAGs
-            // just like the class-graph case.
             Ty::TypeAlias(qtn) => {
                 let name = self.key(qtn);
                 if self.table.contains_key(&name) {
@@ -309,9 +230,6 @@ impl SchemaCx<'_, '_> {
                 }
                 match layout::alias_ref_of(self.db, qtn) {
                     Some(alias) => {
-                        // Placeholder before expanding the target: recursive
-                        // references hit the contains_key check above, so each
-                        // alias expands exactly once.
                         self.table.insert(
                             name.clone(),
                             TypeSchema::Alias {
@@ -343,8 +261,6 @@ impl SchemaCx<'_, '_> {
             Ty::Union(members) => {
                 if ty.is_nullable_union() {
                     let stripped = ty.strip_null();
-                    // `strip_null` returns the union unchanged when every
-                    // member is null; the type is then just `null`.
                     if stripped.is_nullable_union() {
                         FieldSchema::Null
                     } else {
@@ -361,10 +277,6 @@ impl SchemaCx<'_, '_> {
                     }
                 }
             }
-            // Everything without a data schema: functions, interfaces, type
-            // variables, opaque runtime types, the top type `unknown`, and the
-            // compiler's `Error` sentinel that appears while the user is
-            // mid-edit.
             _ => self.unsupported(ty),
         }
     }
@@ -380,9 +292,6 @@ fn literal_value(lit: &LiteralValue) -> Option<serde_json::Value> {
             .map(serde_json::Value::Number),
         LiteralValue::String(s) => Some(serde_json::Value::String(s.clone())),
         LiteralValue::Bool(b) => Some(serde_json::Value::Bool(*b)),
-        // A bigint literal can't be expressed in plain JSON args (JSON.parse
-        // yields a lossy number, and the encoder's bigint path needs a JS
-        // BigInt) — fall back to raw JSON.
         LiteralValue::Bigint(_) => None,
     }
 }
@@ -407,8 +316,6 @@ mod tests {
         (db, package)
     }
 
-    /// The serialized `params` for `fn_name`, exactly as the playground
-    /// notification will carry them.
     fn params_json(listing: &FunctionListing, fn_name: &str) -> Value {
         let function = listing
             .functions
@@ -529,9 +436,6 @@ mod tests {
 
     #[test]
     fn diamond_dag_payload_is_linear_in_types() {
-        // The P0.1 reproducer: 13 classes, each with 3 fields of the next —
-        // inline expansion serialized this to 88 MB of params JSON. With the
-        // table it must stay a few KB, ∝ distinct types.
         use std::fmt::Write;
         let mut src = String::new();
         for i in 0..12 {
@@ -633,8 +537,6 @@ mod tests {
 
     #[test]
     fn non_recursive_alias_gets_a_table_entry_too() {
-        // Aliases are memoized like classes — inlining would re-expand the
-        // target per reference site (exponential on alias DAGs).
         let (db, package) = db_with(&[(
             "main.baml",
             "type Age = int\nfunction h(a: Age) -> int { 1 }",
@@ -652,9 +554,6 @@ mod tests {
 
     #[test]
     fn alias_dag_payload_is_linear_in_types() {
-        // Alias twin of the diamond-DAG reproducer: each alias references the
-        // previous one twice. Inline expansion made this ∝ 2^15 paths
-        // (measured 1.9 MB / 4 s); memoized it must stay a few KB.
         use std::fmt::Write;
         let mut src = String::from("type A0 = int\n");
         for i in 1..=14 {
@@ -677,11 +576,6 @@ mod tests {
 
     #[test]
     fn long_acyclic_class_chain_is_depth_bounded() {
-        // Class/alias bodies expand nested within the referencing frame, so
-        // MAX_DEPTH must count named-type hops too: a generated chain of
-        // thousands of classes would otherwise recurse one native frame per
-        // hop and overflow the stack (the WASM worker's is ~1 MB). Past the
-        // bound the tail degrades to Unsupported instead.
         use std::fmt::Write;
         let mut src = String::new();
         for i in 0..100 {
@@ -709,8 +603,6 @@ mod tests {
 
     #[test]
     fn pure_alias_cycle_degrades_to_mutual_refs() {
-        // `type A = B; type B = A` compiles clean; the table ties the cycle
-        // with mutual refs, which the UI resolves to the raw-JSON fallback.
         let (db, package) = db_with(&[(
             "main.baml",
             "type A = B\ntype B = A\nfunction c(x: A) -> int { 1 }",
@@ -877,15 +769,12 @@ function plain(x: int) -> int { x }
     fn injected_client_param_is_dropped_from_llm_functions() {
         let (db, package) = db_with(&[("main.baml", LLM_FIXTURE)]);
         let listing = list_functions_with_metadata(&db, package);
-        // Only the user-declared param survives; the compiler-injected
-        // trailing `client: ai.Client?` must not reach the form.
         assert_eq!(
             params_json(&listing, "extract"),
             json!([
                 { "name": "text", "hasDefault": false, "schema": { "type": "string" } },
             ])
         );
-        // Expr functions are unaffected.
         assert_eq!(
             params_json(&listing, "plain"),
             json!([
@@ -894,11 +783,6 @@ function plain(x: int) -> int { x }
         );
     }
 
-    /// Pins the exact wire shape of `params` + `types` against the golden
-    /// fixture that the TS side (`param-schema-golden.test.ts` in
-    /// pkg-playground) validates against its `worker-protocol.ts` mirror —
-    /// the FQN and shape contracts are otherwise enforced only by convention.
-    /// On drift, update the fixture and both mirrors together.
     #[test]
     fn wire_shape_matches_the_ts_golden_fixture() {
         let (db, package) = db_with(&[(

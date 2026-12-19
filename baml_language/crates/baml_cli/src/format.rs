@@ -22,11 +22,6 @@ use crate::{
     rust::Rustfmt,
 };
 
-/// Format BAML source files, and the Rust files beside them.
-///
-/// With explicit paths, formats those files or directories. With no paths,
-/// formats the package you are in, or every package from anywhere else in a
-/// workspace. If no project is found, the command succeeds without changing anything.
 #[derive(Args, Debug)]
 #[command(after_long_help = "\
 Examples:
@@ -71,7 +66,6 @@ pub struct FormatArgs {
     pub check: bool,
 }
 
-/// What `baml fmt` did to each file.
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct FormatReport {
     pub files: Vec<FormattedFile>,
@@ -83,7 +77,6 @@ pub(crate) struct FormatReport {
 pub(crate) struct FormattedFile {
     pub path: PathBuf,
     pub status: FileStatus,
-    /// The formatted source, for `--dry-run`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formatted: Option<String>,
 }
@@ -91,13 +84,9 @@ pub(crate) struct FormattedFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FileStatus {
-    /// Already formatted.
     Unchanged,
-    /// Rewritten on disk.
     Formatted,
-    /// Formatting would change it (`--check`, `--dry-run`).
     Unformatted,
-    /// Could not be read, parsed or written.
     Failed,
 }
 
@@ -110,7 +99,6 @@ enum Mode {
 }
 
 impl Report for FormatReport {
-    /// Writing files in place has no result beyond the files.
     fn is_silent(&self) -> bool {
         self.mode == Mode::Write
     }
@@ -149,18 +137,10 @@ impl Command for FormatArgs {
             files: Vec::new(),
             mode,
         };
-        // Cargo-style default: with no positional paths, discover every
-        // source file of the project and format the lot. The
-        // project-marker rule keeps `baml fmt` from silently rewriting
-        // every `.baml` under cwd from an unrelated directory; with no
-        // marker there's simply nothing to format (a no-op success).
         let paths = if self.paths.is_empty() {
             match discover_project_files(cx.project_dir.as_deref(), &self.packages)? {
                 Some(files) => files,
                 None => {
-                    // A no-op success beats a hard error for a command agents
-                    // run reflexively; pass explicit file paths to format
-                    // loose `.baml` files.
                     Reporter::new().finish("Finished", "no BAML project found; nothing to format");
                     return Ok(Outcome::ok(report));
                 }
@@ -190,7 +170,6 @@ impl Command for FormatArgs {
         }
 
         let reporter = Reporter::new();
-        // BAML files can be formatted without Rust being installed.
         let rustfmt = paths
             .iter()
             .any(|path| is_rust_file(path))
@@ -312,8 +291,6 @@ fn expand_explicit_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
     expanded
 }
 
-/// Whether a file is in the source folder of a BAML package. Other Rust code
-/// in the repository isn't ours to format.
 fn is_in_package_source(file: &Path) -> bool {
     let Ok(file) = std::path::absolute(file) else {
         return false;
@@ -325,12 +302,6 @@ fn is_in_package_source(file: &Path) -> bool {
     package.is_some_and(|dir| file.starts_with(project_source_root(dir)))
 }
 
-/// The source files of the packages that `chosen` and `from` (or cwd when
-/// omitted) stand for.
-///
-/// Returns `Ok(None)` when there is no project and none was chosen, so
-/// `baml fmt` doesn't rewrite every `.baml` below an unrelated cwd. The caller
-/// turns `None` into a no-op success rather than a hard error.
 fn discover_project_files(
     from: Option<&Path>,
     chosen: &PackagesArgs,
@@ -462,7 +433,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(files, vec![outer.clone()]);
-        // A path on the command line means everything below it.
         assert_eq!(
             expand_explicit_paths(&[root.join("baml_src")]),
             vec![inner, outer]

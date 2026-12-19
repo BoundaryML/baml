@@ -1,7 +1,3 @@
-//! Selected system fields and explicit `AI_AGENT` harness-name metadata for BCS.
-//! No environment enumeration or named-marker contents are captured. `AI_AGENT`
-//! is caller-provided metadata, subject to size/control bounds, not redaction.
-
 use std::{ffi::OsString, sync::OnceLock};
 
 use btel_types::context::{Context, ContextPatch, ContextValue};
@@ -12,16 +8,11 @@ struct System {
     distro: Option<String>,
 }
 
-/// Enrich the engine's launch/process context with selected system fields,
-/// truthy CI status and detected AI agent harness without changing the caller's
-/// identity or unrelated metadata. System probes run at most once per process.
 pub(crate) fn context(launch: &Context) -> Context {
     static SYSTEM: OnceLock<System> = OnceLock::new();
     launch.with_patch(&collect(SYSTEM.get_or_init(system), baml_env::os_var))
 }
 
-/// Probe native OS information, retaining only the version and distribution
-/// alongside Rust's unmodified target OS value; unknown details stay absent.
 fn system() -> System {
     let info = os_info::get();
     System {
@@ -37,17 +28,11 @@ fn system() -> System {
     }
 }
 
-/// Build the fixed scalar schema from selected system fields, truthy CI status
-/// and the shared detector. Optional omissions also remove caller spoofing.
 fn collect(system: &System, mut read: impl FnMut(&str) -> Option<OsString>) -> ContextPatch {
     let text = |value: &str| {
-        // Missing or implausible probe results are omitted, never fatal. Bound
-        // strings by rejecting oversized values rather than truncating UTF-8.
         (!value.trim().is_empty() && value.len() <= 128 && !value.chars().any(char::is_control))
             .then(|| ContextValue::String(value.to_owned()))
     };
-    // Match wrapper telemetry: trim and ignore case, treating empty and
-    // explicit false words as false. Only the boolean reaches the recording.
     let is_ci = read("CI")
         .and_then(|value| value.into_string().ok())
         .is_some_and(|value| {
@@ -56,8 +41,6 @@ fn collect(system: &System, mut read: impl FnMut(&str) -> Option<OsString>) -> C
                 "" | "0" | "false" | "no" | "off"
             )
         });
-    // Invalid dev-only overrides must never fail SDK startup. CLI output policy
-    // still surfaces the detector's strict validation error to its own caller.
     let agent = baml_env::agent::detect_with(&mut read).ok().flatten();
     ContextPatch {
         metadata: [
@@ -88,8 +71,6 @@ mod tests {
     }
 
     #[test]
-    /// The complete allowlist preserves scalar types and never copies named-marker
-    /// values or reads unrelated environment variables.
     fn schema_is_explicit_and_values_keep_their_types() {
         let context = Context::default().with_patch(&collect(&platform(), |name| match name {
             "CI" => Some("true".into()),
@@ -115,8 +96,6 @@ mod tests {
     }
 
     #[test]
-    /// CI follows wrapper telemetry's truthy convention, including trimming
-    /// and case folding; missing or non-Unicode values remain false.
     fn ci_uses_truthy_values_and_never_contains_the_raw_value() {
         for (value, expected) in [
             (None, false),
@@ -162,8 +141,6 @@ mod tests {
     }
 
     #[test]
-    /// Unknown, oversized and invalid optional values are omitted without
-    /// turning metadata collection into an SDK startup failure.
     fn missing_platform_values_and_malformed_override_are_best_effort() {
         let mut system = platform();
         system.version = Some(String::new());
@@ -184,7 +161,6 @@ mod tests {
     }
 
     #[test]
-    /// Telemetry consumes the shared detector's explicit name and escape hatch.
     fn shared_detector_override_and_generic_marker_reach_metadata() {
         for (disabled, expected) in [("true", None), ("false", Some("custom-harness"))] {
             let patch = collect(&platform(), |name| match name {
@@ -201,8 +177,6 @@ mod tests {
     }
 
     #[test]
-    /// Explicit harness names remain bounded metadata; malformed names are
-    /// omitted without disrupting collection of the other environment fields.
     fn malformed_explicit_harness_names_are_omitted() {
         for value in ["x".repeat(129), "bad\nname".to_owned()] {
             let patch = collect(&platform(), |name| {
@@ -217,8 +191,6 @@ mod tests {
     }
 
     #[test]
-    /// Reserved environment fields are authoritative only in the recorded copy;
-    /// explicit identity and unrelated caller metadata survive unchanged.
     fn automatic_fields_preserve_unrelated_metadata_and_identity() {
         let launch = Context::default().with_patch(&ContextPatch {
             metadata: [

@@ -1,7 +1,5 @@
 name: BAML Language Release - Verify artifacts
 
-# Called after publishing/channel promotion (or dry-run completion). All jobs
-# consume artifacts from the caller's run and use its frozen release plan.
 on:
   workflow_call:
     inputs:
@@ -34,10 +32,6 @@ env:
 jobs:
   verify-swift-sdk:
     name: Verify Swift SDK (release artifact links + runs)
-    # Consumes the RELEASE-form artifact build-swift-sdk produced (5 slices,
-    # release profile, panic = "unwind") from a clean SwiftPM project — catches
-    # release-only breakage the debug sdk-test gate can't (e.g. strict
-    # concurrency under the release toolchain). macos-15 for Swift 6.1.
     runs-on: macos-15
     steps:
       - uses: actions/download-artifact@v8
@@ -93,8 +87,6 @@ jobs:
           codesign --force --sign - "$bin"
           BAML_EXPECTED_VERSION="$EXPECTED_VERSION" "$bin"
 
-  # Verify-only: the C++ SDK ships no artifact (headers are vendored at
-  # generate time); it consumes the shared bridge_cffi artifacts.
   verify-cpp-sdk:
     name: Verify C++ SDK
     uses: ./.github/workflows/verify-cpp-sdk.reusable.yaml

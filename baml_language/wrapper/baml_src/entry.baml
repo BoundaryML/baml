@@ -2,8 +2,6 @@ function fail(message: string) -> never throws baml.errors.InvalidArgument {
     throw baml.errors.InvalidArgument { message: message }
 }
 
-/// Parameterless packed entry point owns its complete argv. The pack host adds
-/// the entry identifier at argv[1]; forward every subsequent token unchanged.
 function error_message(error: unknown) -> string {
     match (error) {
         baml.errors.InvalidArgument { message }
@@ -20,7 +18,6 @@ function error_message(error: unknown) -> string {
     }
 }
 
-// Exit statuses, as the toolchain's CLI uses them.
 const EXIT_FAILURE = 1;
 
 const EXIT_USAGE = 2;
@@ -38,12 +35,8 @@ function main() -> void throws never {
         telemetry = WrapperTelemetry.begin(args, directory);
     }
     defer {
-        // A rejected drain must retain its queue for a later invocation, without
-        // scheduling another helper that immediately retries the same rejection.
         if (!internal_helper) { WrapperTelemetry.finish(telemetry, executable = flush_executable); }
     }
-    // Keep canonical command context and outcomes without value snapshots.
-    // Helpers must not inherit a foreground command label.
     flush_executable
         = dispatch(
             telemetry,
@@ -58,8 +51,6 @@ function main() -> void throws never {
             ),
         ) catch (error) {
             _ => {
-                // Dispatch context has unwound; restore only its bounded command
-                // label while preserving any parent version/caller context.
                 record_wrapper_error(
                     "dispatch",
                     wrapper_error_category(error, $trace = trace.hidden()),
@@ -88,7 +79,6 @@ function main() -> void throws never {
     baml.sys.exit(0);
 }
 
-// Self-update returns a copy safe for deferred telemetry delivery.
 function dispatch(telemetry: WrapperTelemetry?) -> string? {
     let argv = baml.sys.argv();
     let forwarded = argv.slice(2, argv.length());
@@ -129,7 +119,6 @@ function dispatch(telemetry: WrapperTelemetry?) -> string? {
                 baml.io.println(ROOT_HELP);
                 return null;
             }
-            // Forward the spelling the user typed: the CLI answers to both.
             invocation.print_version(
                 forwarded.find((arg) -> bool {
                     arg == "-V"
@@ -141,7 +130,6 @@ function dispatch(telemetry: WrapperTelemetry?) -> string? {
         let sub: root.clap.SubCommand => {
             if (sub.matches.is_external()) {
                 let names = sub.matches.external_args();
-                // Help for a command of the CLI's is the CLI's to print.
                 if (sub.name != "help" || (names && !WRAPPER_COMMANDS.includes(names[0]))) {
                     return invocation.launch(forwarded);
                 }
@@ -156,13 +144,11 @@ function dispatch(telemetry: WrapperTelemetry?) -> string? {
                 );
             }
             match (sub.matches.sub) {
-                // `baml toolchain` or `baml self` alone: say what it can do.
                 null => {
                     baml.io.println(WrapperCli.help_for([sub.name]));
                     null
                 },
                 let action: root.clap.SubCommand => {
-                    // Reject a format the wrapper does not have before acting.
                     WrapperCli.output_format(action.matches);
                     match (sub.name) {
                         "toolchain" => {
@@ -196,10 +182,7 @@ function dispatch(telemetry: WrapperTelemetry?) -> string? {
     }
 }
 
-// Keep the child result before sys.exit unwinds dispatch as cancellation. Standard
-// streams still inherit; expose only status to the recording boundary.
 function run_toolchain(binary: string, args: string[]) -> baml.sys.ProcessExit {
-    // Let the selected CLI handle termination and finish its own cleanup.
     let result = baml.sys.run(
         binary,
         args = args,

@@ -1,6 +1,3 @@
-//! `std_common_bindings`: the types of the standard library, and the errors and
-//! panics of its functions.
-
 use std::collections::BTreeSet;
 
 use proc_macro2::{Ident, TokenStream};
@@ -43,7 +40,6 @@ const RUNTIME_REEXPORTS: &[&str] = &[
     "ValueKind",
 ];
 
-/// The names of `baml_native_rt` that no type of the standard library has.
 pub(super) fn runtime_reexports(plan: &Plan) -> impl Iterator<Item = Ident> {
     let taken: BTreeSet<&str> = plan
         .types
@@ -248,7 +244,6 @@ fn throw_enums() -> TokenStream {
     }
 }
 
-/// `From<E>` for each thing that can be thrown, so that `?` works on it.
 fn throw_conversions(plan: &Plan) -> TokenStream {
     let owned = |error: TokenStream| {
         quote! {
@@ -437,8 +432,6 @@ fn owned_struct(symbol: &Ident, fields: &[(String, StdTy)]) -> TokenStream {
     }
 }
 
-/// Makes an object from its fields. Each field is a root until all are done,
-/// because making the next one can move it.
 fn new_object(
     symbol: &Ident,
     ctx: &TokenStream,
@@ -518,7 +511,6 @@ fn alloc_fn(symbol: &Ident, fields: &[(String, StdTy)]) -> TokenStream {
     }
 }
 
-/// `instance`, which makes a BAML object of a `rust class`.
 fn instance_fn(symbol: &Ident) -> TokenStream {
     quote! {
         #[inline]
@@ -691,7 +683,6 @@ fn into_thrown_impl(ty: &Ident) -> TokenStream {
     }
 }
 
-/// For the enums, which are also used as they are in async functions.
 fn async_impls(ident: &Ident) -> TokenStream {
     quote! {
         unsafe impl ::baml_native_rt::__glue::__AsyncToRawVal for #ident {

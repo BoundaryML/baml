@@ -1,13 +1,6 @@
 #ifndef BAML_SPEC_H_
 #define BAML_SPEC_H_
 
-// Typed host proxies for the two live capabilities used by authored LLM
-// functions: ai.FunctionSpec<Out> and ai.stream.Stream<T>.
-// A FunctionSpec is obtained by calling an authored function with the SPEC
-// operation. Generated flat stream shortcuts call the compiler-private
-// `Fn@stream` projection through the STREAM boundary operation; the spec does
-// has no streaming method.
-
 #include <baml/codec.h>
 #include <baml/detail/call.h>
 #include <baml/future.h>
@@ -28,7 +21,6 @@ class stream;
 
 class prompt;
 
-// No value of this type can cross the boundary.
 struct never {};
 
 namespace detail {
@@ -62,11 +54,6 @@ inline std::shared_ptr<capability_state> decode_capability(
                                             expected);
 }
 
-// An instance of a standard-library class whose fields are the runtime's own
-// (`reflect.Package`, `reflect.CompileArtifact`): the
-// engine's instance, held by reference. The engine sends the handle with a
-// `ty` naming the class, which keeps union alternatives of distinct such
-// classes apart; one that names no class, or another, is not this one.
 inline std::shared_ptr<capability_state> decode_runtime_value(
     const pb::BamlOutboundValue& raw, const char* fqn) {
   const pb::BamlOutboundValue& value = unwrap(raw);
@@ -182,11 +169,8 @@ pb::BamlTy generic_nominal_ty(const char* fqn) {
   return ty;
 }
 
-}  // namespace detail
+}
 
-// The result of one typed stream pull. `done()` is distinct from a partial
-// whose own value is null (stream_item<std::optional<T>> with
-// value()==nullopt).
 template <typename T>
 class stream_item {
  public:
@@ -214,7 +198,6 @@ class stream_item {
   std::optional<T> value_;
 };
 
-// An opaque, engine-owned bound ai.FunctionSpec<Out>.
 template <typename Out>
 class function_spec {
  public:
@@ -315,8 +298,6 @@ class function_spec {
   friend struct codec<function_spec<Out>>;
 };
 
-// A live, engine-owned ai.stream.Stream<T>. A partial and the settled value
-// share the one type: a partial is T parsed from the text received so far.
 template <typename T>
 class stream {
  public:
@@ -374,9 +355,6 @@ class stream {
   friend struct codec<stream<T>>;
 };
 
-// Owned, provider-neutral prompt data. Unlike FunctionSpec and Stream this is
-// a portable value, so encoding copies the structural protobuf payload rather
-// than cloning an engine handle.
 class prompt {
  public:
   friend bool operator==(const prompt& lhs, const prompt& rhs) {
@@ -410,8 +388,6 @@ class prompt {
   explicit prompt(detail::pb::BamlValuePromptAst value)
       : value_(std::move(value)) {}
 
-  // A prompt_ast_value implies its own type, so it states none: the engine
-  // refuses a prompt node that carries a value_type.
   void encode_into(detail::pb::InboundValue& target) const {
     target.mutable_prompt_ast_value()->CopyFrom(value_);
   }
@@ -531,6 +507,6 @@ struct codec<prompt> {
   }
 };
 
-}  // namespace baml
+}
 
-#endif  // BAML_SPEC_H_
+#endif

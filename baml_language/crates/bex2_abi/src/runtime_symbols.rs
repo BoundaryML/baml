@@ -1,23 +1,11 @@
-//! What a scion's code may refer to outside itself: one of the runtime's
-//! own `baml_rt_*` functions, or a C library routine the code generator calls
-//! on the code's behalf.
-//!
-//! Each is identified by a number, not by a name. A number only means the
-//! same thing to the compiler that wrote it and the runtime that reads it
-//! if both were built from the same declarations, which is what
-//! [`RuntimeAbi`] is for: a scion records the one it was compiled against,
-//! and only a runtime with the same one can graft it.
-
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::runtime_imports::{
     AbiType, Availability, RUNTIME_IMPORTS, RtImport, RtKind, RtRet, RuntimeImport,
 };
 
-/// Stable identifier for a `baml_rt_*` runtime function in a scion's fixup table.
 pub type RuntimeFunctionId = RtImport;
 
-/// Something outside a scion that its code refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum RuntimeSymbol {
     Function(RuntimeFunctionId),
@@ -25,8 +13,6 @@ pub enum RuntimeSymbol {
 }
 
 impl RtImport {
-    /// The runtime function compiled code imports as `name`, or `None` if the
-    /// runtime has none by that name.
     pub fn from_name(name: &str) -> Option<Self> {
         RUNTIME_IMPORTS
             .iter()
@@ -34,13 +20,11 @@ impl RtImport {
             .map(|imp| imp.id)
     }
 
-    /// Descriptor for this runtime function.
     pub const fn function(self) -> &'static RuntimeImport {
         self.entry()
     }
 }
 
-// Not derived: a derived enum tag is one byte, which >255 functions would outgrow.
 impl BorshSerialize for RtImport {
     fn serialize<W: borsh::io::Write>(&self, writer: &mut W) -> borsh::io::Result<()> {
         let index = u16::try_from(*self as usize).map_err(|_| {
@@ -68,9 +52,6 @@ impl BorshDeserialize for RtImport {
     }
 }
 
-/// A C library routine the code generator may call on the code's behalf: to
-/// copy or compare memory, or for arithmetic the processor has no
-/// instruction for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum CRoutine {
     Memcmp,
@@ -90,7 +71,6 @@ pub enum CRoutine {
 }
 
 impl CRoutine {
-    /// Every routine, in the order of their numbers.
     pub const ALL: &'static [Self] = &[
         Self::Memcmp,
         Self::Memcpy,
@@ -108,7 +88,6 @@ impl CRoutine {
         Self::Truncf,
     ];
 
-    /// What the C library calls it.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Memcmp => "memcmp",
@@ -129,17 +108,10 @@ impl CRoutine {
     }
 }
 
-/// A digest of what every [`RuntimeSymbol`] number stands for: each runtime
-/// function's name, its parameter/result ABI types, return shape, calling
-/// convention kind, effects, and availability; then each C routine.
-///
-/// Two builds with the same digest agree on the runtime symbol numbering and
-/// calling conventions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub struct RuntimeAbi(u64);
 
 impl RuntimeAbi {
-    /// The digest of this build's runtime symbol table.
     pub const CURRENT: Self = Self::of(RUNTIME_IMPORTS, CRoutine::ALL);
 
     const fn of(functions: &[RuntimeImport], routines: &[CRoutine]) -> Self {
@@ -189,7 +161,6 @@ impl RuntimeAbi {
     }
 }
 
-/// The 64-bit FNV-1a hash: fixed, so a digest means the same in every build.
 struct Fnv1a(u64);
 
 impl Fnv1a {
@@ -210,13 +181,10 @@ impl Fnv1a {
         self
     }
 
-    /// A number, as 8 bytes whatever the build's word size.
     const fn number(self, number: usize) -> Self {
         self.bytes(&(number as u64).to_le_bytes())
     }
 
-    /// A string and where it ends, so that two strings in a row are not
-    /// read as one.
     const fn text(self, text: &str) -> Self {
         self.number(text.len()).bytes(text.as_bytes())
     }

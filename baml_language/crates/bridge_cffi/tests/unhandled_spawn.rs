@@ -10,7 +10,6 @@ extern "C" fn capture(content: *const i8, length: usize, _cancelled: i32) {
     let bytes = if content.is_null() || length == 0 {
         Vec::new()
     } else {
-        // SAFETY: bridge_cffi keeps the callback bytes valid until return.
         unsafe { std::slice::from_raw_parts(content.cast::<u8>(), length) }.to_vec()
     };
     REPORTED.lock().unwrap().push(bytes);

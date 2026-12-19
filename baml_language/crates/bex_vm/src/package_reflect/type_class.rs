@@ -4,22 +4,6 @@ use super::{BamlClassType, PackageReflectImpl, resolve};
 use crate::{BexVm, errors::VmRustFnError, vec_ext::VecExt};
 
 impl BamlClassType for PackageReflectImpl {
-    /// BEP-066 K-13: `reflect.Type.of_value(v)` — the runtime `type` value describing
-    /// `v`'s concrete type, reconstructed by `BexVm::value_concrete_ty`.
-    ///
-    /// K-12 holds by construction: `value_concrete_ty` reports value types
-    /// (`int` for `5`), never literal types. A runtime-created declaration needs
-    /// no special handling: the reconstructed type is headed at the value's own
-    /// `Instance::class` / `Variant::enm` pointer, which is the declaration
-    /// whether or not the program image contains it.
-    ///
-    /// A value with no reconstructable type is an engine leak, not a user
-    /// error: the set is exactly the objects BAML has no expression for — a
-    /// bare declaration, an unscheduled future, an opaque native handle. They
-    /// live on the heap but nothing in the language denotes one, so reaching
-    /// here means the engine handed a non-value to a value position. Reporting
-    /// `unknown` instead would be a false answer rather than a missing one:
-    /// `unknown` is the top type, and every value is already a member of it.
     fn of_value(vm: &mut BexVm, v: &Value) -> Result<Value, VmRustFnError> {
         let Some(ty) = vm.value_concrete_ty(*v) else {
             return Err(VmRustFnError::InternalError(
@@ -85,9 +69,6 @@ impl BamlClassType for PackageReflectImpl {
             }
             _ => "output".to_string(),
         };
-        // Run the bounded specialization analysis first: the subsequent structural
-        // interface walk keys every realization and would otherwise follow a
-        // non-regular generic transform forever.
         reject_first_render_schema_error(vm, &type_value.ty)?;
         let mut visited = std::collections::HashSet::new();
         if let Some((field, open_ty)) =
@@ -100,9 +81,6 @@ impl BamlClassType for PackageReflectImpl {
             ));
         }
 
-        // An output of the unit type carries no information, so there is
-        // nothing for a model to produce. `null` is data only as part of a
-        // larger type (`string?`, a field).
         if type_value.ty.as_runtime_ty().is_unit() {
             let diagnostic = baml_compiler_diagnostics::runtime_type::non_data_type_at_render(
                 &type_value.ty.to_string(),
@@ -121,14 +99,6 @@ impl BamlClassType for PackageReflectImpl {
         Ok(())
     }
 
-    /// Returns the `RealizedTy`'s display name.  Includes namespaces and (for
-    /// non-`user` packages) the package prefix, so two distinct types never
-    /// collide on this string — package names are unique within a workspace,
-    /// so eliding the implicit `user.` prefix is unambiguous.
-    ///
-    /// This identity guarantee makes the result usable as a stable key in
-    /// `map<string, V>` until generic-K interfaces enable a real
-    /// `map<reflect.Type, V>`.
     fn _to_string_impl(
         vm: &mut BexVm,
         self_value: &Value,
@@ -142,27 +112,6 @@ impl BamlClassType for PackageReflectImpl {
         })
     }
 
-    /// BEP-044: `t.implements(iface_t)`, for any concrete type `t` (a class,
-    /// an enum, a primitive, a list, ...).
-    ///
-    /// Selects over the program-wide impl-rule index: an impl applies when its
-    /// `for_ty_pattern` matches `t` (with bounds satisfied) and its
-    /// implemented-interface args / associated bindings match the requested
-    /// instantiation. Candidates are every impl of the interface in the program —
-    /// the orphan rule does *not* localize them to `t`'s or the interface's
-    /// package (see [`crate::package_load::PackageIndex`]); bound obligations
-    /// recurse the same way. Because the compiler (E0125) forces an implementor
-    /// to implement every interface in its `requires` closure, "direct impl"
-    /// already covers transitive satisfaction.
-    ///
-    /// `iface_t` is an interface-existential type value, which carries every
-    /// associated binding (the compiler fills the defaults), so the selected
-    /// impl must bind exactly those: unlike a generic bound, the request cannot
-    /// leave an associated type open.
-    ///
-    /// Both sides are `type` values: `implements` and `implemented_by` call
-    /// `as_type()` on their `reflect.TypeView` argument in BAML, and
-    /// `implemented_by` swaps the two before it gets here.
     fn _implements(
         vm: &mut BexVm,
         self_value: &Value,
@@ -192,9 +141,6 @@ enum RenderDefinition {
     TypeAlias(bex_vm_types::HeapPtr),
 }
 
-/// One realization of a generic class — the declaration's identity plus the
-/// exact arguments — so `Foo<int>` and `Foo<string>` are two entries while two
-/// mentions of `Foo<int>` are one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct RealizedClassIdentity {
     head: bex_vm_types::TypeHead,
@@ -224,8 +170,6 @@ struct RenderDefinitionValidator<'a> {
     rendered_classes: Vec<RenderedClass>,
 }
 
-/// The origins lane used by the render walk: symbolic realizations headed by
-/// the same declaration identities the walk itself keys on.
 type RenderOrigins = baml_type::template::TyTemplateOrigins<bex_vm_types::TypeHead>;
 
 impl RenderDefinitionValidator<'_> {
@@ -236,9 +180,6 @@ impl RenderDefinitionValidator<'_> {
                 if let Some(conflict) = self.check_name(&definition) {
                     return Some(conflict);
                 }
-                // One spelling per instantiation, as SAP keys it: with each
-                // argument's union flat, `Opt<T?>` at `int?` is `Opt<int?>`
-                // again, so a recursion through unions alone closes.
                 let args: &[bex_vm_types::RealizedTy] = &args
                     .iter()
                     .cloned()
@@ -315,7 +256,6 @@ impl RenderDefinitionValidator<'_> {
                         }
                     }
                 }
-                // SAFETY: this visit pushed its frame; child visits remove only theirs.
                 #[allow(unsafe_code)]
                 unsafe {
                     self.class_ancestry.no_return_pop();
@@ -416,10 +356,6 @@ impl RenderDefinitionValidator<'_> {
     }
 }
 
-/// The first reason `ty` cannot be rendered as an LLM output schema: a display
-/// name shared by non-equivalent declarations, a non-regular recursive generic
-/// (whose specializations would grow forever), or two distinct recursive
-/// classes hoisted under one rendered name.
 fn first_render_schema_error_with_definitions(
     vm: &BexVm,
     ty: &bex_vm_types::RealizedTy,
@@ -501,8 +437,6 @@ fn render_definition_display_name(vm: &BexVm, definition: &RenderDefinition) -> 
     }
 }
 
-/// The instantiation's display label: `Foo` bare, `Foo<int, string>` applied.
-/// A label, never a key — the walk keys on [`RealizedClassIdentity`].
 fn realized_class_name(head: bex_vm_types::TypeHead, args: &[bex_vm_types::RealizedTy]) -> String {
     let base = baml_type::HeadDisplay::head_display_name(&head);
     if args.is_empty() {
@@ -518,8 +452,6 @@ fn realized_class_name(head: bex_vm_types::TypeHead, args: &[bex_vm_types::Reali
     }
 }
 
-/// [`realized_class_name`] as the schema renders it: the class alias wins over
-/// the declared name when one is set.
 fn rendered_realized_class_name(
     class: &bex_vm_types::Class,
     args: &[bex_vm_types::RealizedTy],
@@ -559,18 +491,12 @@ fn render_definitions_equivalent(
     .definitions_equivalent(left, right)
 }
 
-/// A head's declaration name, for the render walk's *name* comparisons — this
-/// check is about what two declarations would print as, which is exactly the
-/// one question a name still answers better than an identity.
 fn head_name(head: &bex_vm_types::TypeHead) -> String {
     baml_type::HeadDisplay::head_display_name(head)
 }
 
 struct RenderDefinitionEquivalence<'a> {
     vm: &'a BexVm,
-    // A bidirectional definition mapping makes recursive equivalence
-    // alpha-invariant while preserving graph sharing: A -> A is not equivalent
-    // to a same-shaped B -> A when the candidate counterpart is B -> B.
     left_to_right: std::collections::HashMap<RenderDefinition, RenderDefinition>,
     right_to_left: std::collections::HashMap<RenderDefinition, RenderDefinition>,
 }
@@ -603,9 +529,6 @@ impl RenderDefinitionEquivalence<'_> {
                     return false;
                 };
                 let (left, right) = ((**left).clone(), (**right).clone());
-                // `other` is intentionally absent (I-6), and docstring emission
-                // remains undecided. Everything currently prompt/parse-visible is
-                // compared, including order, aliases, and descriptions.
                 if left.description != right.description
                     || left.alias != right.alias
                     || left.generic_param_count != right.generic_param_count
@@ -832,12 +755,6 @@ fn first_open_interface(
     match ty {
         bex_vm_types::RealizedTy::Interface(..) => Some((path.to_string(), ty.to_string())),
         bex_vm_types::RealizedTy::Class(head, args) => {
-            // Deduplicate by *instantiation*, never by declaration: the walk
-            // substitutes class arguments into field templates, so `Box<int>`
-            // and `Box<OpenIface>` reach different field types — a declaration
-            // key would let whichever arrives first swallow the other's walk.
-            // Each argument's union is spelled flat, so a recursion through
-            // unions alone (`Opt<T?>`) meets its instantiation again and stops.
             let args: &[bex_vm_types::RealizedTy] = &args
                 .iter()
                 .cloned()
@@ -907,15 +824,6 @@ fn first_open_interface(
     }
 }
 
-/// The diagnostic for an output type a model's JSON answer cannot fill, read
-/// under the names a model is shown: one with no JSON form or no values, or
-/// one where the answer would have to fill `unknown`, an interface, or an
-/// enum variant type. A union member or an optional field with no JSON form
-/// is dropped instead (`uint8array | string` asks for a `string`), and a list
-/// of a type with no values is only the empty list.
-///
-/// `root` names the output in the path of a field the diagnostic is about.
-/// An enum with no variants is left to the empty-enum check (E0159).
 fn unanswerable_output(
     vm: &BexVm,
     ty: &bex_vm_types::RealizedTy,
@@ -1089,13 +997,6 @@ fn render_named_ty_source(ty: &baml_type::RealizedTy<baml_type::TaggedTypeName>)
     }
 }
 
-/// Render a runtime class's `implements` blocks from the impl rules dispatch
-/// actually consults.
-///
-/// The rules are the witness — there is no parallel description of one to read
-/// instead, so what this prints and what a virtual call resolves cannot
-/// disagree. A rule's `field_links` are physical field slots, so the interface's
-/// declared field order supplies the left-hand names and `class` the right.
 fn render_witness_sources(
     vm: &BexVm,
     source: &mut String,
@@ -1162,10 +1063,6 @@ fn expanded_type_value_nominals(
     vm: &BexVm,
     type_value: &TypeValue,
 ) -> (Vec<bex_vm_types::HeapPtr>, Vec<bex_vm_types::HeapPtr>) {
-    // The type's heads reach every declaration it depends on, and each runtime
-    // declaration's `owner` reaches the package that declared it — so the set
-    // to render is a walk, not a table. A package contributes its whole surface
-    // (a `Package.compile` result renders as the source it was compiled from).
     let (mut class_ptrs, mut enum_ptrs) = crate::reachable::all_nominals(vm, &type_value.ty);
     let owners = class_ptrs
         .iter()
@@ -1193,8 +1090,6 @@ fn expanded_type_value_nominals(
         }
     }
 
-    // Package expansion can add declarations whose fields reach static
-    // classes. Close that graph too so every rendered reference has a block.
     let mut class_index = 0;
     while class_index < class_ptrs.len() {
         let ptr = class_ptrs[class_index];
@@ -1345,8 +1240,6 @@ fn render_type_value_source(vm: &BexVm, type_value: &TypeValue) -> String {
     declarations.join("\n\n")
 }
 
-/// The concrete `RealizedTy` wrapped by a `type` value (class, enum, interface,
-/// primitive, container, …), or `None` if `value` isn't a `type`.
 pub(super) fn type_value_ty(vm: &BexVm, value: Value) -> Option<bex_vm_types::RealizedTy> {
     match vm.get_object(value.as_object_ptr()?) {
         Object::Type(type_value) => Some(type_value.ty.clone()),
@@ -1354,21 +1247,12 @@ pub(super) fn type_value_ty(vm: &BexVm, value: Value) -> Option<bex_vm_types::Re
     }
 }
 
-/// A realized interface instantiation as reflected off a `type` value: which
-/// interface, its realized generic arguments, and its associated bindings.
 type RealizedInterfaceInstantiation = (
     bex_vm_types::TypeHead,
     Box<[bex_vm_types::RealizedTy]>,
     Box<[(baml_type::Name, bex_vm_types::RealizedTy)]>,
 );
 
-/// The interface a `type` value denotes, or `None` when it denotes anything
-/// else.
-///
-/// Narrow on purpose: the one caller asks "does X implement this", and only an
-/// interface can answer. A class or primitive in that position used to be
-/// carried along as a bare name and then matched no rule — the same answer,
-/// arrived at by pretending the name might have been an interface.
 fn reflected_interface(vm: &BexVm, value: Value) -> Option<RealizedInterfaceInstantiation> {
     let ptr = value.as_object_ptr()?;
     let Object::Type(type_value) = vm.get_object(ptr) else {
@@ -1441,7 +1325,6 @@ mod renderability_tests {
         let (second_shared, _) =
             alloc_test_class(&mut vm, "Shared", Some("second definition"), second_package);
 
-        // SAFETY: a single-threaded test VM; nothing else reaches the package.
         #[expect(unsafe_code, reason = "single-threaded test VM")]
         let mut metered = unsafe { vm.get_object_mut(first_package) };
 
@@ -1451,7 +1334,6 @@ mod renderability_tests {
         package
             .classes
             .insert(package_member_name("Shared"), first_shared);
-        // SAFETY: a single-threaded test VM; nothing else reaches the package.
         #[expect(unsafe_code, reason = "single-threaded test VM")]
         let mut metered = unsafe { vm.get_object_mut(second_package) };
         let Object::Package(package) = &mut *metered else {

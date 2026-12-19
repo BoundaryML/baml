@@ -8,16 +8,13 @@ use crate::{
     measure::ArtifactMeasurement,
 };
 
-/// A single row of the output report.
 pub(crate) struct ReportRow {
     pub artifact: String,
     pub platform: String,
     pub current: ArtifactMeasurement,
     pub baseline: Option<ArtifactMeasurement>,
     pub violations: Vec<Violation>,
-    /// True if the platform baseline file exists on disk (even if this artifact isn't in it).
     pub platform_file_exists: bool,
-    /// The metric this artifact is gated on (file vs gzip).
     pub gate: GateMetric,
 }
 
@@ -26,7 +23,6 @@ impl ReportRow {
         !self.violations.is_empty() || self.baseline.is_none()
     }
 
-    /// Current value of the gated metric.
     fn gated_bytes(&self) -> u64 {
         match self.gate {
             GateMetric::File => self.current.file_bytes,
@@ -34,7 +30,6 @@ impl ReportRow {
         }
     }
 
-    /// Baseline value of the gated metric, if a baseline exists.
     fn gated_baseline_bytes(&self) -> Option<u64> {
         self.baseline.as_ref().map(|b| match self.gate {
             GateMetric::File => b.file_bytes,
@@ -43,20 +38,14 @@ impl ReportRow {
     }
 }
 
-/// One-line legend explaining the 🔒 / "gated on" marker, shown beneath
-/// every table so the file-vs-gzip distinction is never ambiguous.
 const GATE_LEGEND: &str = "🔒 = the size this artifact is GATED on (ceiling + delta). Binaries gate on \
      **file** size (installed binary); WASM gates on **gzip** (download size). \
      The other size is shown for information only.";
 
-/// Plain-text legend for the terminal table.
 const GATE_LEGEND_PLAIN: &str = "[*] = GATED metric (ceiling + delta). Binaries gate on file size; WASM gates \
      on gzip. Delta column is measured on the gated metric.";
 
-/// Render a report as a terminal table. The gated metric's value is
-/// marked with `[*]`; the Delta column is measured on that metric.
 pub(crate) fn render_table(rows: &[ReportRow]) {
-    // Header
     println!(
         "{:<20} {:>13} {:>10} {:>13} {:>6} {:>12} {:>10} {:>8}",
         "Artifact", "File", "Stripped", "Gzip", "Gated", "Delta", "Delta%", "Status"
@@ -64,7 +53,6 @@ pub(crate) fn render_table(rows: &[ReportRow]) {
     println!("{}", "-".repeat(96));
 
     for row in rows {
-        // Mark the gated metric's cell with a trailing [*].
         let mark = |is_gated: bool, s: String| if is_gated { format!("{s} [*]") } else { s };
         let file_str = mark(
             row.gate == GateMetric::File,
@@ -101,8 +89,6 @@ pub(crate) fn render_table(rows: &[ReportRow]) {
     print_fix_hint(rows);
 }
 
-/// Render a report as GitHub-flavored markdown. The 🔒 marks the gated
-/// metric's value; Baseline/Delta are measured on that metric.
 pub(crate) fn render_markdown(rows: &[ReportRow]) {
     println!("## Size Gate Results\n");
     println!("| Artifact | File | Gzip | Gated on | Delta | Delta% | Status |");
@@ -131,7 +117,6 @@ pub(crate) fn render_markdown(rows: &[ReportRow]) {
 
     let has_any_failure = rows.iter().any(ReportRow::has_failure);
     if has_any_failure {
-        // Print violations
         let has_violations = rows.iter().any(|r| !r.violations.is_empty());
         if has_violations {
             println!("\n### Violations\n");
@@ -145,7 +130,6 @@ pub(crate) fn render_markdown(rows: &[ReportRow]) {
             }
         }
 
-        // Print missing baselines
         let missing: Vec<_> = rows.iter().filter(|r| r.baseline.is_none()).collect();
         if !missing.is_empty() {
             println!("\n### Missing baselines\n");
@@ -168,12 +152,6 @@ pub(crate) fn render_markdown(rows: &[ReportRow]) {
     }
 }
 
-/// Render a markdown fragment: table rows only (no header/title) for CI composition.
-///
-/// Output structure (to stdout):
-/// 1. Table rows (one per artifact, no `|---|` header — caller adds that)
-/// 2. If there are failures, a `<!-- VIOLATIONS -->` marker followed by violation details
-/// 3. If there are fix hints, a `<!-- FIX_HINTS -->` marker followed by fix hint details
 pub(crate) fn render_markdown_fragment(rows: &[ReportRow]) {
     for row in rows {
         let file_str = gated_cell(row, GateMetric::File, format_bytes(row.current.file_bytes));
@@ -197,7 +175,6 @@ pub(crate) fn render_markdown_fragment(rows: &[ReportRow]) {
 
     let has_failure = rows.iter().any(ReportRow::has_failure);
     if has_failure {
-        // Violations
         let has_violations = rows.iter().any(|r| !r.violations.is_empty());
         if has_violations {
             println!("\n<!-- VIOLATIONS -->");
@@ -211,7 +188,6 @@ pub(crate) fn render_markdown_fragment(rows: &[ReportRow]) {
             }
         }
 
-        // Missing baselines
         let missing: Vec<_> = rows.iter().filter(|r| r.baseline.is_none()).collect();
         if !missing.is_empty() {
             println!("\n<!-- MISSING -->");
@@ -230,13 +206,11 @@ pub(crate) fn render_markdown_fragment(rows: &[ReportRow]) {
             }
         }
 
-        // Fix hints
         println!("\n<!-- FIX_HINTS -->");
         print_fix_hint_md(rows);
     }
 }
 
-/// JSON output for CI composition via jq.
 pub(crate) fn render_json(rows: &[ReportRow]) {
     let artifacts: Vec<JsonArtifact> = rows
         .iter()
@@ -302,8 +276,6 @@ pub(crate) struct JsonArtifact {
     pub artifact: String,
     pub platform: String,
     pub status: String,
-    /// The metric this artifact is gated on: `file` or `gzip`. Defaulted
-    /// for forward-compat when aggregating an older report.
     #[serde(default)]
     pub gate: String,
     pub file_bytes: u64,
@@ -319,7 +291,6 @@ pub(crate) struct JsonArtifact {
     pub violations: Vec<JsonViolation>,
     pub baseline_missing: bool,
     pub baseline_file_missing: bool,
-    /// TOML snippet to add/update this artifact's baseline.
     pub baseline_snippet: String,
 }
 
@@ -332,12 +303,10 @@ pub(crate) struct JsonViolation {
     pub exceeded_by: String,
 }
 
-/// Returns true if any row has a failure (violation or missing baseline).
 pub(crate) fn has_any_failure(rows: &[ReportRow]) -> bool {
     rows.iter().any(ReportRow::has_failure)
 }
 
-/// Returns true if any row is missing a baseline.
 pub(crate) fn has_missing_baseline(rows: &[ReportRow]) -> bool {
     rows.iter().any(|r| r.baseline.is_none())
 }
@@ -362,8 +331,6 @@ fn row_status_md(row: &ReportRow) -> &'static str {
     }
 }
 
-/// Format a metric cell, prefixing 🔒 when `metric` is the artifact's
-/// gated metric so the reader can't miss which size is being enforced.
 fn gated_cell(row: &ReportRow, metric: GateMetric, value: String) -> String {
     if row.gate == metric {
         format!("🔒 {value}")
@@ -372,8 +339,6 @@ fn gated_cell(row: &ReportRow, metric: GateMetric, value: String) -> String {
     }
 }
 
-/// Delta strings are computed on the gated metric (file size for
-/// binaries, gzip for WASM) — never a mix.
 fn delta_strings(row: &ReportRow) -> (String, String) {
     match (row.gated_baseline_bytes(), row.gated_bytes()) {
         (Some(base), cur) => {
@@ -401,19 +366,11 @@ fn format_delta_bytes(bytes: i64) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Fix hints
-// ---------------------------------------------------------------------------
-
-/// Categorise the violations across all rows.
 struct HintContext<'a> {
     has_delta_violations: bool,
     has_absolute_violations: bool,
-    /// Rows with missing baselines.
     missing_rows: Vec<&'a ReportRow>,
-    /// Rows with delta violations (need baseline update).
     delta_rows: Vec<&'a ReportRow>,
-    /// Rows with absolute violations (need policy bump or binary diet).
     absolute_rows: Vec<&'a ReportRow>,
 }
 
@@ -451,7 +408,6 @@ fn analyse_rows(rows: &[ReportRow]) -> HintContext<'_> {
     ctx
 }
 
-/// Generate a TOML snippet showing the new baseline values for an artifact.
 fn baseline_toml_snippet(row: &ReportRow) -> String {
     let mut lines = vec![format!("[artifacts.{}]", row.artifact)];
     lines.push(format!("file_bytes = {}", row.current.file_bytes));
@@ -462,7 +418,6 @@ fn baseline_toml_snippet(row: &ReportRow) -> String {
     lines.join("\n")
 }
 
-/// Group rows by platform, returning (platform, toml snippets) in sorted order.
 fn group_by_platform<'a>(rows: &[&'a ReportRow]) -> Vec<(&'a str, Vec<String>)> {
     let mut map: BTreeMap<&'a str, Vec<String>> = BTreeMap::new();
     for row in rows {
@@ -473,7 +428,6 @@ fn group_by_platform<'a>(rows: &[&'a ReportRow]) -> Vec<(&'a str, Vec<String>)> 
     map.into_iter().collect()
 }
 
-/// Print fix hints (terminal table format).
 fn print_fix_hint(rows: &[ReportRow]) {
     let ctx = analyse_rows(rows);
 
@@ -492,7 +446,6 @@ fn print_fix_hint(rows: &[ReportRow]) {
             .map(|r| r.artifact.as_str())
             .collect();
         eprintln!("error: no baseline found for: {}", artifacts.join(", "));
-        // Distinguish missing platform files from missing artifact entries
         let missing_files: BTreeSet<_> = ctx
             .missing_rows
             .iter()
@@ -556,7 +509,6 @@ fn print_fix_hint(rows: &[ReportRow]) {
     }
 }
 
-/// Print fix hints (markdown format).
 fn print_fix_hint_md(rows: &[ReportRow]) {
     let ctx = analyse_rows(rows);
 
@@ -607,11 +559,6 @@ fn print_fix_hint_md(rows: &[ReportRow]) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Aggregate report (reads multiple JSON files, renders unified markdown)
-// ---------------------------------------------------------------------------
-
-/// Shorten a platform triple to a human-friendly label.
 fn short_platform(platform: &str) -> &str {
     match platform {
         s if s.contains("apple-darwin") => "macOS",
@@ -622,11 +569,7 @@ fn short_platform(platform: &str) -> &str {
     }
 }
 
-/// Render a unified markdown report from multiple JSON reports.
-///
-/// The `run_url` is optional and used for the footer link to the workflow run.
 pub(crate) fn render_aggregate_markdown(reports: &[JsonReport], run_url: Option<&str>) {
-    // Merge all artifacts from all reports
     let all_artifacts: Vec<&JsonArtifact> = reports.iter().flat_map(|r| &r.artifacts).collect();
 
     let fail_count = all_artifacts
@@ -636,7 +579,6 @@ pub(crate) fn render_aggregate_markdown(reports: &[JsonReport], run_url: Option<
     let ok_count = all_artifacts.iter().filter(|a| a.status == "OK").count();
     let all_ok = fail_count == 0;
 
-    // Header
     if all_ok {
         println!("# Binary size checks passed");
     } else {
@@ -644,7 +586,6 @@ pub(crate) fn render_aggregate_markdown(reports: &[JsonReport], run_url: Option<
     }
     println!();
 
-    // Summary line
     let mut summary_parts = Vec::new();
     if fail_count > 0 {
         summary_parts.push(format!("❌ **{fail_count}** violations"));
@@ -655,17 +596,12 @@ pub(crate) fn render_aggregate_markdown(reports: &[JsonReport], run_url: Option<
     println!("{}", summary_parts.join("  ·  "));
     println!();
 
-    // Warning callout
     if !all_ok {
         println!(
             "> ⚠️ Please fix the size gate issues or acknowledge them by updating baselines.\n"
         );
     }
 
-    // Unified table. Each artifact is gated on ONE metric — file size for
-    // binaries, gzip for WASM. 🔒 marks that metric's value, and the
-    // Baseline/Delta columns are measured on it. The other size is shown
-    // for information only.
     println!("| | Artifact | Platform | File | Gzip | Gated on | Baseline | Delta | Status |");
     println!("|---|----------|----------|------|------|----------|----------|-------|--------|");
 
@@ -676,7 +612,6 @@ pub(crate) fn render_aggregate_markdown(reports: &[JsonReport], run_url: Option<
             _ => ":warning:",
         };
         let gates_gzip = a.gate == "gzip";
-        // 🔒 marks the gated metric's value.
         let file_cell = if gates_gzip {
             a.file_display.clone()
         } else {
@@ -704,13 +639,11 @@ pub(crate) fn render_aggregate_markdown(reports: &[JsonReport], run_url: Option<
     println!("> {GATE_LEGEND}");
     println!();
 
-    // Details section (only if failures)
     if !all_ok {
         println!("<details>");
         println!("<summary>Details & how to fix</summary>");
         println!();
 
-        // Violations
         let violations: Vec<_> = all_artifacts
             .iter()
             .filter(|a| !a.violations.is_empty())
@@ -734,7 +667,6 @@ pub(crate) fn render_aggregate_markdown(reports: &[JsonReport], run_url: Option<
             println!();
         }
 
-        // Missing baselines
         let missing: Vec<_> = all_artifacts
             .iter()
             .filter(|a| a.baseline_missing)
@@ -757,14 +689,12 @@ pub(crate) fn render_aggregate_markdown(reports: &[JsonReport], run_url: Option<
             println!();
         }
 
-        // TOML snippets grouped by platform
         let needs_fix: Vec<_> = all_artifacts
             .iter()
             .filter(|a| a.baseline_missing || !a.violations.is_empty())
             .collect();
         if !needs_fix.is_empty() {
             println!("**Add/update baselines:**\n");
-            // Group by platform
             let mut by_platform: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
             for a in &needs_fix {
                 by_platform
@@ -786,7 +716,6 @@ pub(crate) fn render_aggregate_markdown(reports: &[JsonReport], run_url: Option<
         println!();
     }
 
-    // Footer
     println!("---");
     if let Some(url) = run_url {
         println!("*Generated by `cargo size-gate` · [workflow run]({url})*");

@@ -1,12 +1,9 @@
-//! `json` values.
-
 use super::{
     Array, BamlStr, BigInt, Decode, Depth, Expected, IntoBaml, Map, ReadOwned, Ref, Roots, Str,
     refs::map_get, values::is_string,
 };
 use crate::__glue::{self, ObjectLayout, RawVal};
 
-/// A `json` value to return. A `json` argument arrives as a [`Ref`] instead.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Json {
     #[default]
@@ -17,11 +14,9 @@ pub enum Json {
     BigInt(BigInt),
     String(BamlStr),
     List(Vec<Json>),
-    /// In the order the keys were added. The last of two equal keys wins.
     Map(Vec<(BamlStr, Json)>),
 }
 
-/// What a `json` value is, read in place.
 #[derive(Debug, Clone)]
 pub enum JsonRef<'a> {
     Null,
@@ -49,7 +44,6 @@ impl<'a> Ref<'a, Json> {
         if let Some(value) = raw.as_float() {
             return JsonRef::Float(value);
         }
-        // SAFETY: The value is live until `'a` ends, and its layout is checked.
         unsafe {
             match __glue::value_layout(raw) {
                 _ if is_string(raw) => JsonRef::String(Ref::new(raw)),
@@ -61,16 +55,13 @@ impl<'a> Ref<'a, Json> {
         }
     }
 
-    /// The value of `key`, or `None` if this is not a map or does not have it.
     pub fn get(self, key: &str) -> Option<Self> {
         let JsonRef::Map(map) = self.kind() else {
             return None;
         };
-        // SAFETY: The map and what is in it are live until `'a` ends.
         unsafe { map_get(map.raw, key).map(|value| Ref::new(value)) }
     }
 
-    /// The number of items in a list or entries in a map, and 0 for others.
     pub fn len(self) -> usize {
         match self.kind() {
             JsonRef::List(list) => list.len(),
@@ -130,8 +121,6 @@ mod serialize {
 
     use super::{BamlStr, Json};
 
-    /// The key of the map that `serde_json` gives instead of a number when its
-    /// feature `arbitrary_precision` is on.
     const SERDE_JSON_NUMBER: &str = "$serde_json::private::Number";
 
     fn parse_number<E: serde::de::Error>(text: &str) -> Result<Json, E> {
@@ -240,7 +229,6 @@ mod serialize {
                 entries.push(entry);
             }
             match &*entries {
-                // `serde_json` also takes any object like this for a number.
                 [(key, Json::String(number))]
                     if key == SERDE_JSON_NUMBER
                         && number

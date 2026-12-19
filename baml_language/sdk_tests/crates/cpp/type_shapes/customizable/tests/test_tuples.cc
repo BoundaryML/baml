@@ -34,21 +34,18 @@ struct codec<OpenCallback> {
         out, callback.fn, {{"v"}}, detail::unknown_baml_ty());
   }
 };
-}  // namespace baml
+}
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_round_trip_pair) {
   const Pair pair{1, "a"};
   BAML_ASSERT(tuples::round_trip_pair(pair) == pair);
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_round_trip_pair_async) {
   const Pair pair{2, "b"};
   BAML_ASSERT(tuples::round_trip_pair_async(pair).get() == pair);
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_make_swap_and_index) {
   BAML_ASSERT(tuples::make_pair(3, "c") == Pair(3, "c"));
   BAML_ASSERT(tuples::swap_pair(Pair(4, "d")) ==
@@ -56,7 +53,6 @@ BAML_TEST(tuples_make_swap_and_index) {
   BAML_ASSERT_EQ(tuples::pair_first(Pair(5, "e")), int64_t{5});
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_round_trip_single_and_repeated) {
   const std::tuple<std::string> single{"x"};
   BAML_ASSERT(tuples::round_trip_single(single) == single);
@@ -64,13 +60,11 @@ BAML_TEST(tuples_round_trip_single_and_repeated) {
   BAML_ASSERT(tuples::round_trip_repeated(repeated) == repeated);
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_round_trip_nested) {
   const std::tuple<Pair, bool> nested{Pair(1, "inner"), true};
   BAML_ASSERT(tuples::round_trip_nested(nested) == nested);
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_round_trip_optional_slot_and_optional_tuple) {
   using OptSlot = std::tuple<int64_t, std::optional<std::string>>;
   BAML_ASSERT(tuples::round_trip_optional_slot(OptSlot(1, "s")) ==
@@ -82,7 +76,6 @@ BAML_TEST(tuples_round_trip_optional_slot_and_optional_tuple) {
   BAML_ASSERT(!tuples::round_trip_optional_tuple(std::nullopt).has_value());
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_round_trip_containers) {
   const std::vector<std::tuple<std::string, int64_t>> xs{{"a", 1}, {"b", 2}};
   BAML_ASSERT(tuples::round_trip_tuple_list(xs) == xs);
@@ -92,7 +85,6 @@ BAML_TEST(tuples_round_trip_containers) {
   BAML_ASSERT(tuples::round_trip_tuple_map(m) == m);
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_round_trip_union_arms) {
   using TupleOrString = baml::variant<Pair, std::string>;
   const TupleOrString tuple{Pair(1, "a")};
@@ -106,7 +98,6 @@ BAML_TEST(tuples_round_trip_union_arms) {
   BAML_ASSERT(tuples::round_trip_tuple_arms(second) == second);
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_round_trip_class_fields) {
   tuples::TupleHolder holder;
   holder.pair = Pair(1, "a");
@@ -116,7 +107,6 @@ BAML_TEST(tuples_round_trip_class_fields) {
   BAML_ASSERT(tuples::round_trip_holder(holder) == holder);
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_host_callback_args_and_results) {
   const auto result = tuples::call_tuple_callback(
       [](const Pair& t) {
@@ -126,7 +116,6 @@ BAML_TEST(tuples_host_callback_args_and_results) {
   BAML_ASSERT(result == std::make_tuple(std::string("four"), int64_t{40}));
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_thrown_value) {
   bool caught = false;
   try {
@@ -138,7 +127,6 @@ BAML_TEST(tuples_thrown_value) {
   BAML_ASSERT(caught);
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_round_trip_wide) {
   const auto wide = std::make_tuple(
       int64_t{0}, std::string("s1"), int64_t{2}, std::string("s3"), int64_t{4},
@@ -147,7 +135,6 @@ BAML_TEST(tuples_round_trip_wide) {
   BAML_ASSERT(tuples::round_trip_wide(wide) == wide);
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_dynamic_value_decodes_as_a_tuple) {
   const baml::value result = baml::invoke(
       baml::target("user.tuples.make_pair"),
@@ -163,7 +150,6 @@ BAML_TEST(tuples_dynamic_value_decodes_as_a_tuple) {
   BAML_ASSERT(rejected);
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_dynamic_value_keeps_carried_type) {
   const baml::value pair = baml::invoke(
       baml::target("user.tuples.make_pair"),
@@ -209,7 +195,6 @@ BAML_TEST(tuples_dynamic_value_keeps_carried_type) {
                   .as<bool>());
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_reflected_type_token) {
   const auto has_type = [](baml::input v, const baml::detail::pb::BamlTy& t) {
     return baml::invoke(baml::target("user.tuples.value_has_type"),
@@ -249,7 +234,6 @@ BAML_TEST(tuples_reflected_type_token) {
   BAML_ASSERT(rejected);
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_callback_forwards_a_thrown_tuple_under_its_carried_type) {
   bool caught = false;
   try {
@@ -266,7 +250,6 @@ BAML_TEST(tuples_callback_forwards_a_thrown_tuple_under_its_carried_type) {
   BAML_ASSERT(caught);
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_wrong_arity_and_slots_rejected) {
   bool rejected = false;
   try {
@@ -305,7 +288,6 @@ BAML_TEST(tuples_wrong_arity_and_slots_rejected) {
       [&] { (void)pair.as<std::tuple<int64_t, std::string, int64_t>>(); }));
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_method_round_trip) {
   tuples::TuplePairBox box;
   box.a = 1;
@@ -324,7 +306,6 @@ BAML_TEST(tuples_method_round_trip) {
                  std::string("e"));
 }
 
-// SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
 BAML_TEST(tuples_function_handle_round_trip) {
   const auto swap = tuples::make_tuple_swapper();
   BAML_ASSERT(swap(Pair(1, "a")) ==

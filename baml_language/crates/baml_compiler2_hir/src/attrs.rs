@@ -1,14 +1,3 @@
-//! Attribute lowering: the one pass that reads a declaration's attributes.
-//!
-//! Attributes are a fixed vocabulary — [`baml_base::SCHEMA_ATTRIBUTE_SPECS`],
-//! each entry with an argument shape and the declaration positions it has
-//! meaning at. Lowering reads a declaration's raw `@`/`@@` list ONCE and
-//! produces two things together: the position's typed carrier (a field's
-//! [`ClassFieldAttrs`], a class's [`ClassAttrs`], …) and every attribute
-//! diagnostic. Nothing downstream sees a raw attribute, so what was checked
-//! and what was stored cannot disagree, and a carrier cannot hold an
-//! attribute its position rejects — it has no field for one.
-
 use baml_base::{AttributePosition, Name, SchemaAttributeArguments, SchemaAttributeSpec};
 use baml_compiler_diagnostics::{diagnostic::DiagnosticId, runtime_type::SerializedKeyContainer};
 use baml_compiler2_ast::{ast, parse_string_attr_value};
@@ -20,29 +9,18 @@ use crate::{
     item_tree::{ClassAttrs, ClassFieldAttrs, EnumAttrs, EnumVariantAttrs, SchemaAttrs},
 };
 
-/// One attribute's argument, in the shape its spec declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AttributeValue {
-    /// A flag attribute (`@skip`): present or not.
     Flag,
-    /// A string attribute (`@alias("k")`): the decoded literal.
     Text(String),
 }
 
-/// A declaration position's typed attribute carrier.
 pub(crate) trait AttributeCarrier: Default {
     const POSITION: AttributePosition;
 
-    /// Store one attribute. Called only for a spec the table allows at
-    /// [`Self::POSITION`], with a value of the spec's declared shape — so a
-    /// name this cannot store is a drift between the table and the carrier,
-    /// which `tests::every_carrier_stores_what_the_table_allows` rules out.
     fn record(&mut self, spec: &SchemaAttributeSpec, value: AttributeValue);
 }
 
-/// Lower a declaration's attributes into its position's carrier, reporting
-/// unknown names, names without meaning at the position, malformed
-/// arguments, and repeats of a single-valued attribute.
 pub(crate) fn lower_attributes<C: AttributeCarrier>(
     raw: &[ast::RawAttribute],
     diagnostics: &mut Vec<Hir2Diagnostic>,
@@ -54,8 +32,6 @@ pub(crate) fn lower_attributes<C: AttributeCarrier>(
     carrier
 }
 
-/// Lower the attributes of a declaration whose position admits none: every
-/// attribute written there is diagnosed and nothing is stored.
 pub(crate) fn reject_attributes(
     raw: &[ast::RawAttribute],
     position: AttributePosition,
@@ -76,8 +52,6 @@ fn lower_into(
     diagnostics: &mut Vec<Hir2Diagnostic>,
     record: &mut dyn FnMut(&SchemaAttributeSpec, AttributeValue),
 ) {
-    // Sites of each single-valued attribute, in first-seen order, so the
-    // E0014 diagnostics are deterministic.
     let mut sites: Vec<(&'static str, Vec<TextRange>)> = Vec::new();
     for attr in raw {
         let Some(spec) = baml_base::schema_attribute_spec(attr.name.as_str()) else {
@@ -103,7 +77,6 @@ fn lower_into(
                 None => sites.push((spec.name, vec![attr.span])),
             }
         }
-        // A repeat still records: the last write wins, as E0014 says.
         if let Some(value) = parse_argument(spec, attr, position, diagnostics) {
             record(spec, value);
         }
@@ -118,8 +91,6 @@ fn lower_into(
     }
 }
 
-/// The attribute's argument in its spec's shape, or `None` after reporting a
-/// malformed one — a malformed attribute stores nothing rather than a guess.
 fn parse_argument(
     spec: &SchemaAttributeSpec,
     attr: &ast::RawAttribute,
@@ -166,8 +137,6 @@ fn parse_argument(
     }
 }
 
-/// Store a schema-wide attribute on `schema`, handing back a value that is
-/// not one so the carrier can store it itself.
 fn record_schema(
     schema: &mut SchemaAttrs,
     spec: &SchemaAttributeSpec,
@@ -255,22 +224,15 @@ impl AttributeCarrier for EnumAttrs {
     }
 }
 
-/// A class field or enum variant as the serialized-key checks see it.
 pub(crate) struct SerializedMember<'a> {
     pub(crate) name: &'a Name,
     pub(crate) name_span: TextRange,
     pub(crate) alias: Option<&'a str>,
     pub(crate) skip: bool,
     pub(crate) json_rename: Option<&'a str>,
-    /// Whether the member has a JSON key of its own: a field holding the
-    /// object's keys (`@json.flatten`, `@json.fallback`) has none.
     pub(crate) has_json_key: bool,
 }
 
-/// Reject a class's or enum's colliding keys: the schema's, and, when any
-/// member renames its JSON key, JSON's under declared names and under
-/// aliased ones. A member's JSON key where it isn't its declared name is its
-/// `@json.rename`, else, under aliased names, its `@alias`.
 pub(crate) fn check_member_keys(
     members: &[SerializedMember<'_>],
     container: SerializedKeyContainer,
@@ -291,21 +253,6 @@ pub(crate) fn check_member_keys(
     }
 }
 
-/// Reject a class or enum whose members don't all serialize to distinct
-/// JSON keys.
-///
-/// A member's *effective serialized key* is its `@alias` value if it carries
-/// one, otherwise its declared name. When an `@alias` is present the real
-/// member name is never used for matching (see `bex_sap`'s
-/// `AnnotatedField::key_matches`), so two members with the same effective key
-/// are indistinguishable in the serialized schema: `ctx.output_format()`
-/// renders duplicate keys and only the first can ever be satisfied. This
-/// catches both `a @alias("x")` + `b @alias("x")` and a plain member `x`
-/// colliding with another member's `@alias("x")`.
-///
-/// Repeated identical names are already reported by the duplicate-definition
-/// checks, so this fires only when at least two *distinct* member names share
-/// a key. A `@skip`ped member has no key.
 fn check_serialized_keys<'a>(
     members: impl Iterator<Item = (&'a Name, TextRange, Option<&'a str>, bool)>,
     container: SerializedKeyContainer,
@@ -354,9 +301,6 @@ mod tests {
         }
     }
 
-    /// The table and the carriers are two spellings of one vocabulary: every
-    /// attribute the table allows at a position has a field on that
-    /// position's carrier, so `record` never reaches its drift arm.
     #[test]
     fn every_carrier_stores_what_the_table_allows() {
         exercise::<ClassFieldAttrs>();
@@ -365,8 +309,6 @@ mod tests {
         exercise::<EnumAttrs>();
     }
 
-    /// The positions lowered with [`reject_attributes`] have no carrier, so
-    /// the table must allow nothing there.
     #[test]
     fn carrier_less_positions_admit_nothing() {
         for position in [

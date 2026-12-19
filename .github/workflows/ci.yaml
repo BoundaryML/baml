@@ -30,47 +30,27 @@ jobs:
     name: "Determine changes"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=small..memory=low
     outputs:
-      # Flag that is raised when any code in baml_language is changed
       code: ${{ steps.check_code.outputs.changed }}
-      # Wrapper source, harness, installer, or build inputs require conformance.
       wrapper: ${{ steps.check_wrapper.outputs.changed }}
-      # Flag for lexer changes
       lexer: ${{ steps.check_lexer.outputs.changed }}
-      # Flag for parser changes
       parser: ${{ steps.check_parser.outputs.changed }}
-      # Flag for HIR changes
       hir: ${{ steps.check_hir.outputs.changed }}
-      # Flag for THIR changes
       thir: ${{ steps.check_thir.outputs.changed }}
-      # Flag for codegen changes
       codegen: ${{ steps.check_codegen.outputs.changed }}
-      # Docs example changes need the CLI, but not the full platform/SDK matrix.
       documentation_snippets: ${{ steps.check_documentation_snippets.outputs.changed }}
-      # Flag for typescript2/webview changes
       webview: ${{ steps.check_webview.outputs.changed }}
-      # Flag for typescript2 grammar changes
       grammar: ${{ steps.check_grammar.outputs.changed }}
-      # Flag for unsafe code changes (bex_heap) - triggers Miri tests
       unsafe: ${{ steps.check_unsafe.outputs.changed }}
-      # Flag for proto codegen changes - triggers generated file sync check
       proto: ${{ steps.check_proto.outputs.changed }}
-      # Flag for inputs that can change the shipping bridge_cffi binaries
       bridge_cffi_release: ${{ steps.check_bridge_cffi_release.outputs.changed }}
-      # Flag for SDK test changes - triggers the SDK parity analysis pipeline
       sdk_tests: ${{ steps.check_sdk_tests.outputs.changed }}
     steps:
       - uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           fetch-depth: 0
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -441,7 +421,6 @@ jobs:
     uses: ./.github/workflows/wrapper-tests.reusable.yaml
     secrets: inherit
 
-  # Lint checks
   prek:
     name: "Pre-commit Checks"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=large..memory=low
@@ -452,15 +431,9 @@ jobs:
       - name: "Checkout Branch"
         uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -485,24 +458,16 @@ jobs:
             echo "no warm template; build.rs reads HEAD, which matches a cold tree"
           fi
 
-      # Install Rust toolchain BEFORE rust-cache so cache key uses correct Rust version
       - name: "Install Rust toolchain"
         run: |
           rustup toolchain install
           rustup toolchain install 1.97.1 --profile minimal --component rustc-dev
         working-directory: baml_language
 
-      # prek hooks invoke cargo (from rustup), mise tasks that shell out
-      # to cargo, and python scripts that begin with `#!/usr/bin/env -S
-      # uv run --script` (e.g. validate-markdown). We don't
-      # need go/ruby/etc here, just the prek binary, a python/uv pair
-      # for hook scripts, node for the grammar check, and clang-format.
       - name: "Install mise"
         uses: ./.github/actions/setup-mise
         with:
           cache: "false"
-          # Temporarily omit Hawk while its CI check is disabled.
-          # install_args: "cargo:prek cargo:https://github.com/astral-sh/hawk python uv node clang-format"
           install_args: "sccache cargo:prek python uv node clang-format"
 
       - name: "Cache prek"
@@ -511,7 +476,6 @@ jobs:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch
         working-directory: baml_language
@@ -537,16 +501,10 @@ jobs:
       - name: "Checkout"
         uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           fetch-depth: 0
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -652,14 +610,10 @@ jobs:
           done
           test "$go_runtime" != "v$canary"
 
-  # Call reusable workflows
   bridge-cffi-release:
     name: "Release bridge_cffi artifacts"
     needs: determine_changes
-    # Temporarily disabled in PR/canary CI: the Cranelift/bex2 runtime does not
-    # use the legacy VM or bridge_cffi cdylibs. Restore the condition below
-    # (and re-add to ci-failure-alert / dispatch-release needs) to re-enable.
-    if: false # ${{ needs.determine_changes.outputs.bridge_cffi_release == 'true' || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main')) }}
+    if: false
     permissions:
       contents: read
     uses: ./.github/workflows/build2-bridge-cffi.reusable.yaml
@@ -671,7 +625,6 @@ jobs:
     needs: determine_changes
     if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
     uses: ./.github/workflows/cargo-tests.reusable.yaml
-    # Map repository Actions secrets into the reusable-workflow contract.
     secrets:
       BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}
       BAML_SCCACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.BAML_SCCACHE_R2_SECRET_ACCESS_KEY }}
@@ -679,8 +632,6 @@ jobs:
   documentation-snippets:
     name: "Documentation examples"
     needs: determine_changes
-    # Cargo CI already runs this reusable job when code changes or on main/canary.
-    # The two paths are mutually exclusive: never build a second CLI for docs.
     if: >-
       needs.determine_changes.outputs.documentation_snippets == 'true' &&
       needs.determine_changes.outputs.code != 'true' &&
@@ -695,12 +646,8 @@ jobs:
   size-gate:
     name: "Size Gate"
     needs: determine_changes
-    # Disabled: two fat-LTO release builds per push for an advisory comment.
-    # To re-enable, restore the condition below and the schedule in
-    # size-gate-baseline-refresh.yml.
-    if: false # needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
+    if: false
     uses: ./.github/workflows/size-gate.reusable.yaml
-    # Structural mapping only; see cargo-tests above.
     secrets:
       BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}
       BAML_SCCACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.BAML_SCCACHE_R2_SECRET_ACCESS_KEY }}
@@ -711,10 +658,7 @@ jobs:
   wasm-pack-tests:
     name: "WASM Pack Tests"
     needs: determine_changes
-    # Temporarily disabled: `bridge_wasm` embeds the legacy VM (`bex_project` /
-    # `bex_heap`). The new WASM backend is tested in `cargo-tests` via
-    # `wasm-backend-libs` and `wasm-backend-e2e`.
-    if: false # needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
+    if: false
     uses: ./.github/workflows/wasm-pack-tests.reusable.yaml
     secrets: inherit
 
@@ -734,15 +678,9 @@ jobs:
       - name: "Checkout Branch"
         uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -775,9 +713,6 @@ jobs:
         working-directory: typescript2
 
       - name: "Committed artifacts must match src/"
-        # build regenerates baml.tmLanguage.json (+ the app-vscode-ext copies
-        # via sync.mjs); any diff means someone edited src/ without committing
-        # the regenerated artifacts, or edited an artifact by hand.
         run: git diff --exit-code -- typescript2/pkg-grammar typescript2/app-vscode-ext
 
       - name: "Run grammar tests"
@@ -785,13 +720,10 @@ jobs:
         working-directory: typescript2
 
       - name: "Run highlight.js grammar tests"
-        # The hljs port validates against pkg-grammar's fixtures, so a grammar
-        # change that the port doesn't handle fails here (conformance gate).
         run: pnpm --filter @b/pkg-grammar-hljs test
         working-directory: typescript2
 
       - name: "Run tree-sitter grammar tests"
-        # Generates the parser and runs the corpus + fixture parse gate.
         run: pnpm --filter @b/pkg-grammar-treesitter test
         working-directory: typescript2
 
@@ -815,11 +747,6 @@ jobs:
 
       - name: "Checkout github-linguist/linguist"
         env:
-          # GitHub's release process compiles every vendored grammar with this
-          # tool; running the same compile here means a grammar that passes CI
-          # cannot break .baml highlighting on github.com when Linguist next
-          # pulls the BoundaryML/textMate-baml mirror. Bump the ref alongside
-          # Linguist releases.
           LINGUIST_REF: v9.6.0
         run: |
           git clone --depth 1 --branch "$LINGUIST_REF" \
@@ -858,9 +785,7 @@ jobs:
     name: "Miri (unsafe code verification)"
     runs-on: blacksmith-4vcpu-ubuntu-2404
     needs: determine_changes
-    # TEMPORARILY DISABLED: miri tests timing out at 25 minutes, blocking CI/CD
-    # TODO: Re-enable once miri test performance is addressed
-    if: false # needs.determine_changes.outputs.unsafe == 'true'
+    if: false
     timeout-minutes: 25
     env:
       MIRI_TOOLCHAIN: nightly-2026-10-29
@@ -876,7 +801,6 @@ jobs:
           rustup override set "$MIRI_TOOLCHAIN"
         working-directory: baml_language
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo "+$MIRI_TOOLCHAIN" fetch
         working-directory: baml_language
@@ -895,15 +819,9 @@ jobs:
       - name: "Checkout"
         uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -928,71 +846,38 @@ jobs:
             echo "no warm template; build.rs reads HEAD, which matches a cold tree"
           fi
 
-      # Install Rust toolchain BEFORE rust-cache so cache key uses correct Rust version.
       - name: "Install Rust toolchain"
         run: rustup toolchain install
         working-directory: baml_language
 
-      # bridge_ctypes/build.rs needs `protoc`; baml_go's generate.sh needs
-      # `protoc` + `protoc-gen-go`; bridge_typescript needs node + pnpm.
-      # The `cargo build -p bridge_ctypes` step uses cargo from rustup
-      # (not mise), so we don't need `go` itself here either.
       - name: "Install mise"
         uses: ./.github/actions/setup-mise
         with:
           cache: "false"
           install_args: "node npm:pnpm protoc protoc-gen-go"
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch
         working-directory: baml_language
 
-      # Rust (prost) + Python (protoc) — both driven by bridge_ctypes/build.rs.
-      # Writes Python pb2/pyi into baml_language/sdks/python/src/baml_bridge/cffi/v1/.
       - name: "Generate Rust + Python proto bindings (bridge_ctypes)"
-        # bridge_ctypes/build.rs writes the bindings into the source tree but
-        # does not track them, so cargo skips it on a warm target/ tree when its
-        # inputs are unchanged, and a hand edit to a generated file would pass
-        # the check below. Touch build.rs (it is a rerun-if-changed input) so
-        # the script always runs and writes the bindings again.
         run: |
           touch crates/bridge_ctypes/build.rs
           cargo build -p bridge_ctypes
         working-directory: baml_language
 
-      # Go (protoc-gen-go) — writes into sdks/go/baml_go/internal/cffi/.
       - name: "Generate Go proto bindings (sdks/go/baml_go)"
         run: ./generate.sh
         working-directory: baml_language/sdks/go/baml_go/internal/cffi
 
-      # --ignore-workspace: install from bridge_typescript's own pnpm-lock.yaml
-      # rather than the root workspace lockfile. The two resolve different
-      # protobufjs-cli versions, and pbjs codegen output (committed under
-      # typescript_src/proto/) must come from the version this package pins.
-      # --ignore-scripts: skip dependency build scripts (esbuild's binary
-      # fetch, protobufjs postinstall) — none are needed for pbjs/tsc/napi
-      # codegen, and pnpm errors on unapproved build scripts otherwise.
-      # Same flags as sdk_tests/crates/typescript/setup.sh.
       - name: "Install Node SDK dependencies"
         run: pnpm install --frozen-lockfile --ignore-workspace --ignore-scripts
         working-directory: baml_language/sdks/typescript/bridge_typescript
 
-      # Node / TypeScript (protobufjs) — writes into sdks/typescript/bridge_typescript/typescript_src/proto/.
-      # build:debug also regenerates typescript2/pkg-proto/src/generated/ (ts-proto / buf).
       - name: "Generate Node/TypeScript proto bindings (sdks/typescript/bridge_typescript)"
         run: pnpm build:debug
         working-directory: baml_language/sdks/typescript/bridge_typescript
 
-      # Swift (protoc-gen-swift) — the plugin needs a Swift toolchain,
-      # which this Linux job doesn't have. The generated .pb.swift files
-      # are instead checked via the input-hash manifest that
-      # sdks/swift/scripts/generate-protos.sh writes alongside them:
-      # recompute the source protos' hashes here; if they differ from
-      # the committed manifest, the Swift bindings were not regenerated.
-      # The bundled ABI header is a verbatim copy of the canonical one
-      # (itself byte-enforced by bridge_cffi's header_generation test),
-      # so re-copy it and let the dirty-tree check below catch drift.
       - name: "Sync-check Swift proto bindings + ABI header (sdks/swift)"
         run: |
           (cd baml_language/crates/bridge_ctypes/types \
@@ -1042,16 +927,10 @@ jobs:
       - name: "Checkout Branch"
         uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           fetch-depth: 0
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -1087,7 +966,6 @@ jobs:
         run: rustup show
 
       - name: "Build local BAML CLI"
-        # Here, rustup picks the version in baml_language/rust-toolchain.toml.
         working-directory: baml_language
         run: cargo build -p baml_cli --bin baml-cli
 
@@ -1103,37 +981,20 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # CI Failure Alert - Required status check using "skipped = success" pattern
-  # See: https://devopsdirective.com/posts/2025/08/github-actions-required-checks-for-conditional-jobs/
-  #
-  # This job exploits GitHub's behavior where skipped jobs report as "Success".
-  # - When all tests pass (or are intentionally skipped): this job SKIPS → reports SUCCESS
-  # - When any test fails or is cancelled: this job RUNS and FAILS → blocks merge
-  #
-  # Configure "CI - BAML Language / CI Failure Alert" as a required status check.
   ci-failure-alert:
     name: "CI-v2 Failure Alert"
     runs-on: blacksmith-4vcpu-ubuntu-2404
     needs:
       - prek
       - release-metadata
-      # - bridge-cffi-release  # Disabled: legacy VM/bridge_cffi not used by Cranelift/bex2 runtime
       - cargo-tests
       - wrapper-tests
       - documentation-snippets
-      # - wasm-pack-tests  # Disabled: bridge_wasm uses legacy VM; new WASM backend runs in cargo-tests
       - webview-tests
       - grammar-tests
       - linguist-compile-gate
-      # - miri-tests  # TEMPORARILY DISABLED: miri tests timing out
       - proto-sync
       - sdk_parity_check
-      # NOTE: size-gate is intentionally NOT a required gate. It is an
-      # informational signal (PR comment + daily baseline auto-refresh), not
-      # a merge blocker: a size bump must never block the merge queue or force
-      # a full CI re-run. Drift is caught by the daily refresh PR and by
-      # reviewers eyeballing the size-gate comment, not by failing CI here.
-    # Only run if something failed or was cancelled (otherwise skip → success)
     if: ${{ failure() || cancelled() }}
     steps:
       - name: Report failure
@@ -1161,53 +1022,25 @@ jobs:
           echo "::error::One or more CI jobs failed!"
           exit 1
 
-  # Release entry point for pushes to canary. Two things happen here:
-  #
-  #   1. Every green canary commit gets its immutable `baml-language-source-<sha>`
-  #      tag. That tag is the ref every production release run is dispatched at,
-  #      and the release re-checks it before publishing, so it must exist for any
-  #      commit a release could later be cut from -- including commits the
-  #      scheduled nightly picks up hours or days later.
-  #   2. A CANARY release is dispatched, but only when this push bumps
-  #      [release].canary_version in baml_language/release.toml. Everything else
-  #      ships through nightly-release.yml, which cuts one nightly a night at
-  #      midnight Seattle time instead of one per merge.
-  #
-  # The release deliberately has no `workflow_run` trigger -- crates.io refuses
-  # to mint a Trusted Publishing token for `workflow_run` (and
-  # `pull_request_target`) runs, so a `workflow_run` release can never publish
-  # baml_bridge.
-  #
-  # Same required-gate set as ci-failure-alert above; keep the two lists in sync.
   dispatch-release:
     name: "Tag Release Source & Dispatch Canary Cut"
     runs-on: ubuntu-latest
     needs:
       - prek
       - release-metadata
-      # - bridge-cffi-release  # Disabled: legacy VM/bridge_cffi not used by Cranelift/bex2 runtime
       - cargo-tests
       - wrapper-tests
       - documentation-snippets
-      # - wasm-pack-tests  # Disabled: bridge_wasm uses legacy VM; new WASM backend runs in cargo-tests
       - webview-tests
       - grammar-tests
       - linguist-compile-gate
-      # - miri-tests  # TEMPORARILY DISABLED: miri tests timing out
       - proto-sync
       - sdk_parity_check
-    # `!failure() && !cancelled()` rather than `success()`, because that is what
-    # the old `workflow_run.conclusion == 'success'` gate meant: a skipped gate
-    # is not a failure. proto-sync is change-detected with
-    # no `|| ref == canary` escape hatch, so it is skipped on most canary
-    # pushes and `success()` would keep the release from ever firing.
     if: ${{ !failure() && !cancelled() && github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main') }}
     permissions:
       actions: write
       contents: write
     steps:
-      # Tagging comes first, and needs no checkout: it is what makes a commit
-      # releasable days later, so a clone flake must not be able to stop it.
       - name: Create immutable release workflow ref
         id: release-workflow-ref
         env:
@@ -1243,9 +1076,6 @@ jobs:
 
       - uses: useblacksmith/checkout@v1
         with:
-          # HEAD^ is all the canary-cut check below needs. canary is
-          # squash-merge-only with linear history required, so every push is a
-          # single commit and HEAD^ is the whole push.
           fetch-depth: 2
           persist-credentials: false
 

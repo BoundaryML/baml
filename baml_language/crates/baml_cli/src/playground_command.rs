@@ -15,11 +15,6 @@ use crate::{
     },
 };
 
-/// Open the BAML playground in a browser.
-///
-/// Serves either a discovered BAML project or one standalone source file. By
-/// default, the server selects the first available port starting at 4265 and
-/// opens a browser unless the session is headless.
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = "\
 Examples:
@@ -35,22 +30,16 @@ pub struct PlaygroundArgs {
     #[command(flatten)]
     pub compiler: crate::commands::CompilerArgs,
 
-    /// Standalone single-file source. Loads only this file (no project discovery).
     #[arg(long, value_name = "PATH", help_heading = "Project options")]
     pub file: Option<PathBuf>,
 
-    /// Listen on exactly this port (errors if unavailable).
-    /// Default: the first free port from 4265.
     #[arg(long, value_name = "PORT", help_heading = "Server options")]
     pub port: Option<u16>,
 
-    /// Do not open a browser. Opening is also skipped automatically in
-    /// headless sessions (SSH, or no display on Linux).
     #[arg(long, help_heading = "Server options")]
     pub no_open: bool,
 }
 
-/// Serves until interrupted, so there is no result: the banner is status.
 impl Command for PlaygroundArgs {
     type Output = ();
 
@@ -59,9 +48,6 @@ impl Command for PlaygroundArgs {
         let playground_dir = resolve_playground_assets()?;
 
         let roots = workspace_roots(cx.project_dir.as_deref(), self.file.as_deref())?;
-        // The server owns no terminal output (in editor mode its stdout is
-        // the LSP channel), so the banner is printed from here once the port
-        // is bound.
         let banner_roots = roots.clone();
         let options = baml_lsp_server::PlaygroundServerOptions {
             port: self.port,
@@ -89,10 +75,6 @@ fn playground_banner(port: u16, roots: &[PathBuf]) -> String {
     )
 }
 
-/// A browser can't usefully open here: an SSH session, or a Linux/BSD session
-/// with no display server. `webbrowser` would fall back to text-mode browsers
-/// (lynx/w3m) that hijack the terminal. macOS/Windows sessions are never
-/// display-less in practice, so only the SSH signal applies there.
 fn is_headless_session(has_env: impl Fn(&str) -> bool) -> bool {
     if has_env("SSH_CONNECTION") || has_env("SSH_TTY") {
         return true;
@@ -103,16 +85,12 @@ fn is_headless_session(has_env: impl Fn(&str) -> bool) -> bool {
     false
 }
 
-/// What the playground opens: one file, one package, or a whole workspace. Its
-/// language server finds the packages itself.
 fn workspace_roots(from: Option<&Path>, file: Option<&Path>) -> Result<Vec<PathBuf>> {
     validate_file_project_flags(file, from)?;
     if let Some(file) = file {
         return Ok(vec![resolve_standalone_file(file)?]);
     }
     find_project_root_from(from)?;
-    // The playground's LSP discovers projects itself. Check the one it will
-    // find.
     let location = workspace::locate(&NativeFiles, &resolve_search_start(from)?);
     let Some(root) = location.workspace.or(location.package) else {
         return Err(not_in_a_project(from)?);
@@ -244,7 +222,6 @@ mod tests {
         assert_eq!(roots, vec![std::fs::canonicalize(tmp.path()).unwrap()]);
     }
 
-    /// In a workspace the playground opens every package.
     #[test]
     fn project_mode_opens_the_whole_workspace() {
         let tmp = TempDir::new().unwrap();

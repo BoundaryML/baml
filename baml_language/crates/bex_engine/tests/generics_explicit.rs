@@ -1,6 +1,3 @@
-//! Host-call reified generics: named type bindings and inbound value shapes.
-//! Source-call behavior lives in `baml_tests/baml_src/engine_generics`.
-
 mod common;
 
 use std::sync::Arc;
@@ -9,9 +6,6 @@ use bex_engine::{BexEngine, BexExternalValue, EngineError, FunctionCallContextBu
 use common::compile_for_engine;
 use sys_native::SysOpsExt;
 
-/// Call a named function with explicit *named* `TypeVar` bindings (the host SDK
-/// `_types=` channel) and the given argument values. The inbound surface that
-/// 01pt3 makes generics-aware.
 async fn call_named(
     source: &str,
     function: &str,
@@ -35,13 +29,6 @@ async fn call_named(
         .await
 }
 
-// ===========================================================================
-// 01pt3: inbound (host-call) generics — named `_types=` channel
-// ===========================================================================
-
-/// A body-only `TypeVar` (`T` appears only via `reflect.Type.of<T>()`, never in
-/// the signature) is bound through the named channel and threads into the
-/// frame. Proves the path doesn't rely on argument inference.
 #[tokio::test]
 async fn inbound_named_binding_threads_to_reflect() {
     let source = r#"
@@ -59,8 +46,6 @@ async fn inbound_named_binding_threads_to_reflect() {
     assert_eq!(out, BexExternalValue::String("int".into()));
 }
 
-/// A generic function called without binding all its type params is a hard
-/// caller error at the inbound boundary (the wire must be fully bound).
 #[tokio::test]
 async fn inbound_missing_binding_rejected() {
     let source = r#"
@@ -76,13 +61,6 @@ async fn inbound_missing_binding_rejected() {
     );
 }
 
-/// A generic instance argument's wire-supplied class type args are landed into
-/// the VM `Object::Instance::class_type_args` (the `alloc_instance` fix). The
-/// callee tests `b is Box<T>`: this matches only if the instance's resolved
-/// class type args (`[int]`, from the wire) equal the frame's `T` binding
-/// (`int`, from the named channel) — i.e. the wire args flowed into the VM
-/// instance. (Were the args dropped, `class_type_args` would be `[]` and the
-/// length-mismatch would make the test false.)
 #[tokio::test]
 async fn inbound_instance_arg_lands_class_type_args() {
     let source = r#"
@@ -108,8 +86,6 @@ async fn inbound_instance_arg_lands_class_type_args() {
     assert_eq!(out, BexExternalValue::Int(1));
 }
 
-/// A generic instance whose wire class args disagree with the (substituted)
-/// declared param type is a hard type error (`Box<string>` vs `Box<int>`).
 #[tokio::test]
 async fn inbound_instance_arg_wrong_type_args_rejected() {
     let source = r#"
@@ -126,7 +102,6 @@ async fn inbound_instance_arg_wrong_type_args_rejected() {
         source,
         "takes_box",
         vec![arg],
-        // bind T = int, but the instance carries Box<string>
         vec![("T".to_string(), bex_external_types::WireTy::int())],
     )
     .await
@@ -137,8 +112,6 @@ async fn inbound_instance_arg_wrong_type_args_rejected() {
     );
 }
 
-/// A generic instance states its type arguments; the slot supplies none. An
-/// instance that omits them is refused even where the slot is concrete.
 #[tokio::test]
 async fn inbound_instance_arg_missing_type_args_is_refused() {
     let source = r#"
@@ -146,7 +119,6 @@ async fn inbound_instance_arg_missing_type_args_is_refused() {
         function takes_box<T>(b: Box<T>) -> int { 1 }
         function main() -> int { 0 }
     "#;
-    // `instance` == `instance_generic` with empty type_args.
     let arg = BexExternalValue::instance(
         "Box",
         indexmap::IndexMap::from_iter([("v", BexExternalValue::Int(5))]),
@@ -165,9 +137,6 @@ async fn inbound_instance_arg_missing_type_args_is_refused() {
     );
 }
 
-/// A generic instance whose wire arity disagrees with the declared class is
-/// rejected (the tightened `class_type_args_compatible` arity check). A
-/// two-arg `Box` value can't inhabit the single-param `Box<int>` slot.
 #[tokio::test]
 async fn inbound_instance_arg_wrong_arity_rejected() {
     let source = r#"
@@ -197,8 +166,6 @@ async fn inbound_instance_arg_wrong_arity_rejected() {
     );
 }
 
-/// A bare map names no class, and the engine makes it none: a `map<string,
-/// int>` is not a `Box<int>` however its entries line up with the fields.
 #[tokio::test]
 async fn inbound_map_is_not_an_instance_of_a_class() {
     let source = r#"

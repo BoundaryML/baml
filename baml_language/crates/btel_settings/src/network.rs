@@ -1,15 +1,9 @@
-//! What a traced HTTP request records. A header or query value outside these
-//! allowlists is stored as a hash, never as itself: requests carry API keys.
-
 use std::{fmt::Write as _, ops::Range};
 
 use sha2::{Digest, Sha256};
 
-/// **Observability semantics.** A body over this size is recorded as truncated
-/// instead of its content. Identical bodies share one CAS blob.
 pub const BODY_CAPTURE_MAX_BYTES: usize = 8 * 1024 * 1024;
 
-/// **Privacy boundary.** Request headers recorded as they are, by lowercase name.
 pub const REQUEST_HEADERS: &[&str] = &[
     "content-type",
     "content-length",
@@ -22,7 +16,6 @@ pub const REQUEST_HEADERS: &[&str] = &[
     "idempotency-key",
 ];
 
-/// **Privacy boundary.** Response headers recorded as they are, by lowercase name.
 pub const RESPONSE_HEADERS: &[&str] = &[
     "content-type",
     "content-length",
@@ -37,40 +30,22 @@ pub const RESPONSE_HEADERS: &[&str] = &[
     "openai-processing-ms",
 ];
 
-/// **Privacy boundary.** Response headers recorded as they are, by lowercase prefix.
 pub const RESPONSE_HEADER_PREFIXES: &[&str] = &["x-ratelimit-", "anthropic-ratelimit-"];
 
-/// **Privacy boundary.** URL query parameters whose values are recorded as they are.
 pub const QUERY_PARAMETERS: &[&str] = &[];
 
-/// A hashed value reads `sha256:` and the first hex digits of its SHA-256.
 pub const HASH_PREFIX: &str = "sha256:";
 pub const HASH_HEX_DIGITS: usize = 16;
 
-/// Who reads scrubbed text, which decides both what is scrubbed and how.
-///
-/// - **Telemetry** is a privacy boundary: a query or header value is kept only
-///   when its name is allowlisted ([`QUERY_PARAMETERS`], [`REQUEST_HEADERS`]),
-///   and is hashed otherwise, so equal values can still be recognized across
-///   its records.
-/// - **Log** text (errors, captured requests) keeps what debugging needs: a
-///   value is scrubbed only when its name is a credential's
-///   ([`is_credential_name`]), and is written as [`REDACTED`], since a plain
-///   hash of a guessable value can be reversed by guessing and links equal
-///   values wherever the logs travel.
-///
-/// Both always scrub URL userinfo and fragments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scrub {
     Telemetry,
     Log,
 }
 
-/// What [`Scrub::Log`] writes in place of a value.
 pub const REDACTED: &str = "REDACTED";
 
 impl Scrub {
-    /// `value` written as this audience records a scrubbed value.
     pub fn mask(self, value: &str) -> String {
         match self {
             Scrub::Telemetry => hash(value),
@@ -78,7 +53,6 @@ impl Scrub {
         }
     }
 
-    /// Whether this audience scrubs the value of query parameter `name`.
     fn scrubs_query_parameter(self, name: &str) -> bool {
         match self {
             Scrub::Telemetry => !QUERY_PARAMETERS.contains(&name),
@@ -86,7 +60,6 @@ impl Scrub {
         }
     }
 
-    /// Whether this audience scrubs the value of request header `name`.
     fn scrubs_request_header(self, name: &str) -> bool {
         match self {
             Scrub::Telemetry => !REQUEST_HEADERS.contains(&name.to_ascii_lowercase().as_str()),
@@ -95,10 +68,6 @@ impl Scrub {
     }
 }
 
-/// The words a credential's name has (`x-api-key`, `X-Amz-Security-Token`,
-/// `client_secret`, `Helicone-Auth`, `AWSAccessKeyId`, `session_id`, …),
-/// matched case-insensitively against each word of a name (see
-/// [`name_words`]).
 const CREDENTIAL_WORDS: &[&str] = &[
     "auth",
     "authentication",
@@ -125,9 +94,6 @@ const CREDENTIAL_WORDS: &[&str] = &[
     "otp",
 ];
 
-/// The endings a credential's name has when its words are run together
-/// (`apikey`, `subscriptionkey`, `accesstoken`, …), matched
-/// case-insensitively.
 const CREDENTIAL_NAME_ENDINGS: &[&str] = &[
     "key",
     "keyid",
@@ -143,15 +109,8 @@ const CREDENTIAL_NAME_ENDINGS: &[&str] = &[
     "cookie",
 ];
 
-/// Credential names that are one only as a whole: an OAuth `code=`, where
-/// `error_code` and `status_code` are not.
 const CREDENTIAL_NAMES: &[&str] = &["code"];
 
-/// Whether `name` (a query parameter, header, or `name=value` in text) names
-/// a credential: one of its words is a credential's, it ends as one does, or
-/// it is one only as a whole (an OAuth `code`). A denylist: a credential under
-/// a name it does not know is not caught, which is why telemetry uses an
-/// allowlist instead.
 pub fn is_credential_name(name: &str) -> bool {
     CREDENTIAL_NAMES
         .iter()
@@ -159,9 +118,6 @@ pub fn is_credential_name(name: &str) -> bool {
         || is_credential_label(name)
 }
 
-/// Whether `name` reads as a credential's wherever it appears: one of its
-/// words is a credential's, or it ends as one does. A `name: value` label is
-/// matched by this alone, so prose such as `error code: 401` is kept.
 fn is_credential_label(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     CREDENTIAL_NAME_ENDINGS
@@ -174,15 +130,11 @@ fn is_credential_label(name: &str) -> bool {
         })
 }
 
-/// The words of `name`: its runs of ASCII letters and digits, each split again
-/// where a lowercase letter meets an uppercase one (`AWSAccessKeyId` is
-/// `AWSAccess`, `Key`, `Id`).
 fn name_words(name: &str) -> impl Iterator<Item = &str> {
     name.split(|c: char| !c.is_ascii_alphanumeric())
         .flat_map(|run| {
             let mut rest = run;
             std::iter::from_fn(move || {
-                // `run` is ASCII, so every byte index is a char boundary.
                 let bytes = rest.as_bytes();
                 let end = (1..bytes.len())
                     .find(|&i| bytes[i - 1].is_ascii_lowercase() && bytes[i].is_ascii_uppercase())
@@ -194,20 +146,12 @@ fn name_words(name: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-/// Query names stay; each nonempty value `scrub` scrubs is masked, and every
-/// other value is scrubbed as text ([`sanitize_text`]), since it can hold a
-/// URL or `name=value` of its own (`?redirect=https://h/?key=…`,
-/// `?a=b;key=…`). Credentials before the host and a fragment are masked whole.
 pub fn sanitize_url(url: &str, scrub: Scrub) -> String {
     sanitize_url_at(url, scrub, 0)
 }
 
-/// How many URLs deep, each in the query of the one around it, a value is
-/// scrubbed as text. A value nested deeper is masked whole: the scrubber
-/// recurses once per level, and its input can be untrusted (a response body).
 const MAX_URL_NESTING: usize = 8;
 
-/// [`sanitize_url`] for a URL `depth` URLs deep in another's query.
 fn sanitize_url_at(url: &str, scrub: Scrub, depth: usize) -> String {
     let (url, fragment) = match url.split_once('#') {
         Some((url, fragment)) => (url, Some(fragment)),
@@ -264,8 +208,6 @@ fn sanitize_url_at(url: &str, scrub: Scrub, depth: usize) -> String {
     sanitized
 }
 
-/// A request header's value as `scrub` records it: masked when `scrub`
-/// scrubs the name, else as itself.
 pub fn sanitize_request_header(name: &str, value: &str, scrub: Scrub) -> String {
     if scrub.scrubs_request_header(name) {
         scrub.mask(value)
@@ -274,18 +216,10 @@ pub fn sanitize_request_header(name: &str, value: &str, scrub: Scrub) -> String 
     }
 }
 
-/// `text` with the credentials it may quote masked, for an error: every URL in
-/// it is sanitized by [`sanitize_url`], and outside a URL the value of every
-/// credential-named assignment is masked (`api_key=…`, `api_key="…"`,
-/// `"api_key": "…"`, `Authorization: Bearer …`).
-///
-/// A URL runs from its scheme to the first whitespace, quote, or closing
-/// bracket, which is how prose and `reqwest`'s `for url (…)` delimit one.
 pub fn sanitize_text(text: &str, scrub: Scrub) -> String {
     sanitize_text_at(text, scrub, 0)
 }
 
-/// [`sanitize_text`] for a query value `depth` URLs deep.
 fn sanitize_text_at(text: &str, scrub: Scrub, depth: usize) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -294,7 +228,6 @@ fn sanitize_text_at(text: &str, scrub: Scrub, depth: usize) -> String {
             .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
             .len();
         if start == separator {
-            // No scheme before `://`: not a URL; keep it and look further on.
             out.push_str(&sanitize_assignments(&rest[..separator + 3], scrub));
             rest = &rest[separator + 3..];
             continue;
@@ -310,16 +243,6 @@ fn sanitize_text_at(text: &str, scrub: Scrub, depth: usize) -> String {
     out
 }
 
-/// `text` (with no URL in it) with the value of every credential-named
-/// assignment masked: `name=value` when [`is_credential_name`] matches, and
-/// `name: value` (a header line, YAML, or JSON's `"name": value`) when its
-/// name reads as a credential's wherever it appears. A value may be quoted, in
-/// which case what the quotes hold is masked, or open with an HTTP auth scheme
-/// (`Bearer`, `Basic`, …), which is kept. Any other value is scanned on, so
-/// one it holds (`a=key=…`) is found too.
-///
-/// Not caught: a secret without such a name (a bare `Bearer` token in
-/// prose), and a name spaced from its separator (`key = …`).
 fn sanitize_assignments(text: &str, scrub: Scrub) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -332,8 +255,6 @@ fn sanitize_assignments(text: &str, scrub: Scrub) -> String {
         };
         out.push_str(&rest[..=at]);
         rest = &rest[at + 1..];
-        // Only a credential's value is read to its end, so a run of other
-        // assignments (`a=a=a=…`) is read once.
         if credential {
             let value = credential_value(rest);
             out.push_str(&rest[..value.start]);
@@ -347,8 +268,6 @@ fn sanitize_assignments(text: &str, scrub: Scrub) -> String {
     out
 }
 
-/// The name an assignment's separator follows: the run of name characters
-/// before it, inside quotes when it is quoted (`"api_key":`).
 fn assignment_name(before: &str) -> &str {
     let unquoted = before.strip_suffix(['"', '\'']).unwrap_or(before);
     let start = unquoted
@@ -357,21 +276,9 @@ fn assignment_name(before: &str) -> &str {
     &unquoted[start..]
 }
 
-/// The HTTP auth schemes a credential's value can open with, kept in front
-/// of the masked part (`Authorization: Bearer …`).
 const AUTH_SCHEMES: &[&str] = &["basic", "bearer", "digest", "negotiate", "token"];
 
-/// Where the secret part of the credential value at the start of `rest` lies
-/// (empty when there is none); it ends where the value does.
-///
-/// Spaces may follow the separator. A quoted value's secret is what the
-/// quotes hold, through the closing quote's escapes; without a closing quote
-/// it runs to the end of the line, so an unclosed quote hides more, not less.
-/// Otherwise an auth scheme and its spaces are skipped, and the secret runs to
-/// the first [`is_value_end`].
 fn credential_value(rest: &str) -> Range<usize> {
-    // Every slice below is a suffix of `rest`, so `rest.len() - suffix.len()`
-    // is where it starts.
     let value = rest.trim_start_matches([' ', '\t']);
     let mut chars = value.chars();
     let closing = match chars.next() {
@@ -409,7 +316,6 @@ fn credential_value(rest: &str) -> Range<usize> {
     start..start + end
 }
 
-/// Whether `c` ends a URL or a `name=value` value inside prose.
 fn is_value_end(c: char) -> bool {
     c.is_whitespace()
         || matches!(
@@ -418,7 +324,6 @@ fn is_value_end(c: char) -> bool {
         )
 }
 
-/// `sha256:` and the first hex digits of the value's plain SHA-256.
 pub fn hash(value: &str) -> String {
     let digest = Sha256::digest(value.as_bytes());
     let mut hashed = String::with_capacity(HASH_PREFIX.len() + HASH_HEX_DIGITS);
@@ -435,7 +340,6 @@ mod tests {
 
     #[test]
     fn hashes_are_the_first_hex_digits_of_plain_sha256() {
-        // SHA-256("abc") = ba7816bf8f01cfea414140de5dae2223...
         assert_eq!(hash("abc"), "sha256:ba7816bf8f01cfea");
         assert_eq!(hash("abc").len(), "sha256:".len() + 16);
     }
@@ -492,7 +396,6 @@ mod tests {
                 hash("s")
             )
         );
-        // Outside a URL, only credential-named values are hashed.
         assert_eq!(
             sanitize_text(
                 "?api_key=abc&Access_Token=def&x=1 max_tokens=5 X-Amz-Signature=q",
@@ -512,7 +415,6 @@ mod tests {
         assert_eq!(sanitize_text("key=", Scrub::Telemetry), "key=");
     }
 
-    /// The same values are scrubbed whichever way they are written.
     #[test]
     fn redact_masks_what_hash_masks() {
         let text = "url (https://u:p@x/v1?key=SEKRIT#frag) and api_key=abc";
@@ -530,8 +432,6 @@ mod tests {
         );
     }
 
-    /// Log text keeps what debugging needs: only credential-named values go,
-    /// while telemetry keeps only allowlisted ones.
     #[test]
     fn log_scrubs_credential_names_and_keeps_the_rest() {
         let url = "https://x/v1/deployments/d?api-version=2024-02-01&alt=sse&key=SEKRIT&X-Amz-Signature=s";
@@ -600,8 +500,6 @@ mod tests {
         }
     }
 
-    /// Text is scanned by character, so a multi-byte character next to a
-    /// name or a scheme is kept as it is.
     #[test]
     fn non_ascii_text_is_scrubbed_in_place() {
         for (text, scrubbed) in [
@@ -617,8 +515,6 @@ mod tests {
         }
     }
 
-    /// Quoted values, `name: value` labels and auth schemes: what a quote
-    /// holds is masked, quotes and the scheme are kept.
     #[test]
     fn credential_assignments_in_every_form_are_masked() {
         for (text, scrubbed) in [
@@ -651,8 +547,6 @@ mod tests {
         }
     }
 
-    /// A label is a credential's only by its words or ending: whole-name
-    /// matches such as `code` are for `code=`, so prose keeps its codes.
     #[test]
     fn labels_that_are_not_credentials_are_kept() {
         for text in [
@@ -667,9 +561,6 @@ mod tests {
         assert_eq!(sanitize_text("code=abc", Scrub::Log), "code=REDACTED");
     }
 
-    /// URLs nested past the limit are masked whole rather than recursed into,
-    /// and a run of assignments is scanned once: untrusted text bounds neither
-    /// the stack nor the time.
     #[test]
     fn pathological_text_is_bounded() {
         let nested = "https://h/?a=".repeat(100_000) + "x";
@@ -683,8 +574,6 @@ mod tests {
         );
     }
 
-    /// A value can hold a credential of its own, past a separator the query
-    /// does not split on or inside a URL it carries.
     #[test]
     fn credentials_inside_other_values_are_scrubbed() {
         for (text, scrubbed) in [

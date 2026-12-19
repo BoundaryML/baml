@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# If in a jj repo, point GIT_DIR at jj's backing git store so gh works
 if [ -d .jj ]; then
   if [ -d .jj/repo ]; then
     jj_repo=".jj/repo"

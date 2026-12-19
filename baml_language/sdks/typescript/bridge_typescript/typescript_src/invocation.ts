@@ -1,4 +1,3 @@
-// Private implementation. Generated SDK facades provide concrete stdlib types.
 import { cancelFunctionCall } from './native.js';
 import { invokeTarget } from './proto.js';
 import type { BamlType, BamlTypeToken } from './wire_ty.js';
@@ -21,7 +20,6 @@ export function invokeSync(target: string | ((...args: any[]) => unknown), args:
     return invokeTarget(target, args, options, false);
 }
 
-/** Link a native source to one call; retiring the waiter removes the listener. */
 export function attachSignal(signal: AbortSignal | null | undefined, callId: bigint): () => void {
     if (!signal) return () => {};
     const abort = () => { cancelFunctionCall(callId.toString()); };

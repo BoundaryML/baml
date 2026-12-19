@@ -1,7 +1,5 @@
 use baml_type::{Name, RealizedTy};
 
-/// Exact semantic identity for realized types, the types values carry,
-/// ignoring source-only attributes and union member ordering.
 pub fn runtime_ty_structurally_equal<N: Clone + PartialEq>(
     left: &RealizedTy<N>,
     right: &RealizedTy<N>,
@@ -139,8 +137,6 @@ fn structurally_equal_named_types<N: Clone + PartialEq>(
     })
 }
 
-/// Compare a selected union arm while tolerating the legacy root-level
-/// representation where a non-null arm may be wrapped in `T | null`.
 pub fn selected_arm_equal<N: Clone + PartialEq>(
     left: &RealizedTy<N>,
     right: &RealizedTy<N>,

@@ -1,9 +1,3 @@
-//! The JSON-RPC shapes crossing the WASM boundary.
-//!
-//! The browser client is `vscode-languageclient/browser` talking over a
-//! `MessageChannel`, so messages arrive as plain objects rather than framed
-//! bytes; these types are the `tsify` mirror of `lsp_server`'s.
-
 use baml_lsp::LspError;
 use js_sys::Function;
 use serde::{Deserialize, Serialize};
@@ -11,10 +5,6 @@ use sys_wasm::SendWrapper;
 use tsify::Tsify;
 use wasm_bindgen::JsValue;
 
-/// Serialize through `serde_json` (NOT `serde-wasm-bindgen`) so
-/// `arbitrary_precision` numbers come out as plain JSON numbers instead of the
-/// `{ "$serde_json::private::Number": "8" }` struct — which would otherwise
-/// leak into every `params` and make every position read as 0 on the JS side.
 pub(crate) fn to_json_jsvalue<T: Serialize>(
     value: &T,
     payload_name: &str,
@@ -97,10 +87,6 @@ impl From<lsp_server::ResponseError> for LspResponseError {
     }
 }
 
-/// The host's outbound half: one JS callback for notifications, one for
-/// responses. There is no request callback — this server never issues
-/// client-bound requests (the native host's equivalent plumbing was dead
-/// too), so a `lsp_make_request` the host supplies is simply unused.
 pub(crate) struct WasmClientSender {
     send_notification: SendWrapper<Function>,
     send_response: SendWrapper<Function>,
@@ -114,8 +100,6 @@ impl WasmClientSender {
         }
     }
 
-    /// Answer one request. `Err` from the handler becomes the response's
-    /// `error` member, exactly as a framed transport would encode it.
     pub(crate) fn respond(
         &self,
         id: lsp_server::RequestId,

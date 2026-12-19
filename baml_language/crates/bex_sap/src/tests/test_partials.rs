@@ -1,7 +1,6 @@
 use super::*;
 use crate::{baml_db, baml_ty};
 
-/// Helper: build all the types for the `BookAnalysis` schema.
 fn book_analysis_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
         class Score {
@@ -29,7 +28,6 @@ fn book_analysis_db() -> TypeRefDb<'static, &'static str> {
     }
 }
 
-/// Helper: build all the types for the choppy (`GraphJson` / Error) schema.
 fn choppy_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
         class Error {
@@ -70,9 +68,6 @@ const TRIMMED_CHOPPY_RESULT: &str = r#"
       "id":
   "#;
 
-// ---------------------------------------------------------------------------
-// Test 1: Full BookAnalysis with all fields complete
-// ---------------------------------------------------------------------------
 test_partial_deserializer!(
     test_partial_analysis_1,
     r#"
@@ -223,9 +218,6 @@ test_partial_deserializer!(
     }
 );
 
-// ---------------------------------------------------------------------------
-// Test 2: Partial BookAnalysis with data cut off mid-stream
-// ---------------------------------------------------------------------------
 test_partial_deserializer!(
     test_partial_analysis_2,
     r#"
@@ -265,9 +257,6 @@ test_partial_deserializer!(
     }
 );
 
-// ---------------------------------------------------------------------------
-// Test 3: Partial GraphJson with incomplete vertex
-// ---------------------------------------------------------------------------
 test_partial_deserializer!(
     test_partial_choppy,
     TRIMMED_CHOPPY_RESULT,
@@ -293,9 +282,6 @@ test_partial_deserializer!(
     }
 );
 
-// ---------------------------------------------------------------------------
-// Test 4: Union of [GraphJson, GraphJson[], Error] with incomplete vertex
-// ---------------------------------------------------------------------------
 test_partial_deserializer!(
     test_partial_choppy_union,
     TRIMMED_CHOPPY_RESULT,
@@ -321,9 +307,6 @@ test_partial_deserializer!(
     }
 );
 
-// ---------------------------------------------------------------------------
-// Test 5: Union of [GraphJson, ErrorBasic] with incomplete vertex
-// ---------------------------------------------------------------------------
 test_partial_deserializer!(
     test_partial_choppy_union_2,
     TRIMMED_CHOPPY_RESULT,

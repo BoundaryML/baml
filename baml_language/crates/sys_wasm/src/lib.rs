@@ -1,8 +1,3 @@
-//! Narrow Web implementations of the BAML `SysOps` table.
-//!
-//! JavaScript platform calls reuse the same `HOST_VALUE_CALLABLE` registry,
-//! protobuf wire format, and completion table as user-provided host callables.
-
 use std::{cell::RefCell, sync::Arc};
 
 mod host_value;
@@ -33,7 +28,6 @@ thread_local! {
     static WEB_SYSOP_CONFIG: RefCell<Option<WebSysopConfig>> = const { RefCell::new(None) };
 }
 
-/// Configure the bridge-owned callables used by the Web `SysOp` table.
 pub fn configure_web_sysops(fetch_key: u64, read_file_sync_key: u64) -> Result<(), String> {
     let config = WebSysopConfig {
         fetch: retain_host_callable(fetch_key)?,
@@ -45,8 +39,6 @@ pub fn configure_web_sysops(fetch_key: u64, read_file_sync_key: u64) -> Result<(
     Ok(())
 }
 
-/// Build the Web capability surface: fetch, readFileSync, user host callables,
-/// and the wall clock used by `baml.time.Instant.now`.
 pub fn build() -> Result<sys_ops::SysOps, String> {
     let config = WEB_SYSOP_CONFIG
         .with(|slot| slot.borrow().clone())

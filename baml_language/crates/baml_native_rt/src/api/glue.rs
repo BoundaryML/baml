@@ -1,5 +1,3 @@
-//! What the generated `extern "C"` functions call. Not for users.
-
 use std::{ffi::c_void, future::Future, marker::PhantomData};
 
 use super::{AsyncBaml, Baml, BamlStr, BamlType, CallError, Names, Part, Str};
@@ -28,9 +26,6 @@ use crate::{
     ffi,
 };
 
-/// Runs `f` on the stack of the worker's thread. BAML tasks have small stacks
-/// without a guard page, so Rust code that needs more would overwrite the memory
-/// of another task.
 unsafe fn on_thread_stack<R>(ctx: *mut BamlCtx, f: impl FnOnce() -> R) -> R {
     struct Call<F, R> {
         f: Option<F>,
@@ -53,25 +48,18 @@ unsafe fn on_thread_stack<R>(ctx: *mut BamlCtx, f: impl FnOnce() -> R) -> R {
     call.result.expect("the call ran")
 }
 
-/// # Safety
-/// As for [`crate::__glue::catch_sync`], and compiled BAML called this.
 pub unsafe fn catch_sync(ctx: *mut BamlCtx, out: *mut RawVal, f: impl FnOnce()) {
     unsafe { on_thread_stack(ctx, || crate::__glue::catch_sync(ctx, out, f)) }
 }
 
-/// # Safety
-/// As for [`crate::__glue::catch_bare_scalar`], and compiled BAML called this.
 pub unsafe fn catch_bare_scalar<R: Default>(ctx: *mut BamlCtx, f: impl FnOnce() -> R) -> R {
     unsafe { on_thread_stack(ctx, || crate::__glue::catch_bare_scalar(ctx, f)) }
 }
 
-/// # Safety
-/// As for [`crate::__glue::catch_async_start`], and compiled BAML called this.
 pub unsafe fn catch_async_start(ctx: *mut BamlCtx, f: impl FnOnce() -> *mut c_void) -> *mut c_void {
     unsafe { on_thread_stack(ctx, || crate::__glue::catch_async_start(ctx, f)) }
 }
 
-/// A BAML type with one value, such as `"low"`.
 #[derive(Clone, Copy)]
 pub enum Literal {
     Str(&'static str),
@@ -80,8 +68,6 @@ pub enum Literal {
 }
 
 impl Literal {
-    /// # Safety
-    /// `raw` must be a live value.
     #[must_use]
     pub unsafe fn matches(self, raw: RawVal) -> bool {
         match self {
@@ -91,8 +77,6 @@ impl Literal {
         }
     }
 
-    /// # Safety
-    /// As for [`IntoBaml::encode`].
     #[must_use]
     pub unsafe fn encode(self, roots: Roots) -> RawVal {
         let expected = Expected::UNKNOWN;
@@ -105,8 +89,6 @@ impl Literal {
         }
     }
 
-    /// # Safety
-    /// As for [`BamlType::type_object`].
     #[must_use]
     pub unsafe fn type_object(self, ctx: *mut BamlCtx) -> RawVal {
         let roots = worker_roots(ctx);
@@ -120,10 +102,6 @@ impl Literal {
     }
 }
 
-/// The object for a union of the types that `members` give.
-///
-/// # Safety
-/// As for [`BamlType::type_object`].
 pub unsafe fn type_union(
     ctx: *mut BamlCtx,
     members: &[unsafe fn(*mut BamlCtx) -> RawVal],
@@ -143,29 +121,18 @@ pub unsafe fn type_union(
     }
 }
 
-/// Ends the decoding of a union whose value is none of its members.
 pub fn no_variant(name: &str) -> ! {
     panic!("BAML gave Rust a value that `{name}` has no variant for")
 }
 
-/// Ends a Rust function that is not written yet, with the panic
-/// `baml.panics.Todo`. Not a Rust panic, so it prints nothing.
 pub fn todo(name: &str) -> ! {
     std::panic::resume_unwind(Box::new(crate::__glue::NotWritten(name.to_owned())))
 }
 
-/// Decodes argument `index` for a function without `baml`.
-///
-/// # Safety
-/// `argv[index]` must fit `T`, and the collector must not run during `'a`.
 pub unsafe fn read_arg<'a, T: Decode<Reading<'a>>>(argv: *const RawVal, index: usize) -> T {
     unsafe { T::decode(Reading(PhantomData), crate::__glue::arg(argv, index)) }
 }
 
-/// Decodes argument `index` for a function with `baml`.
-///
-/// # Safety
-/// `argv[index]` must fit `T`, and nothing may have run the collector yet.
 pub unsafe fn hold_arg<'s, T: Decode<Holding<'s>>>(
     cx: Holding<'s>,
     argv: *const RawVal,
@@ -174,10 +141,6 @@ pub unsafe fn hold_arg<'s, T: Decode<Holding<'s>>>(
     unsafe { T::decode(cx, crate::__glue::arg(argv, index)) }
 }
 
-/// Runs `f` with a [`Baml`] on the worker's root stack.
-///
-/// # Safety
-/// `ctx` must be the running worker, inside [`catch_sync`].
 pub unsafe fn with_baml<R>(
     ctx: *mut BamlCtx,
     f: impl for<'s> FnOnce(&mut Baml<'s>, Holding<'s>) -> R,
@@ -186,12 +149,6 @@ pub unsafe fn with_baml<R>(
     f(&mut unsafe { Baml::new(roots) }, roots.holding())
 }
 
-/// Runs `f` while the collector may run on other threads. For a function whose
-/// arguments are not in BAML's memory, so that it can be slow.
-///
-/// # Safety
-/// `ctx` must be the running worker, and nothing that `f` can reach may point
-/// into BAML's memory.
 pub unsafe fn while_collector_runs<R>(ctx: *mut BamlCtx, f: impl FnOnce() -> R) -> R {
     let _guard = unsafe { NativeGuard::enter(ctx) };
     f()
@@ -204,8 +161,6 @@ const fn worker_roots(ctx: *mut BamlCtx) -> Roots {
     }
 }
 
-/// The type that a function returns in this call, which the compiled caller
-/// passes as the last argument.
 #[derive(Clone, Copy)]
 pub struct ReturnType(Place);
 
@@ -216,20 +171,11 @@ enum Place {
 }
 
 impl ReturnType {
-    /// For a function without `baml`.
-    ///
-    /// # Safety
-    /// `argv[index]` must be a type, and the collector must not run until it
-    /// is used.
     #[must_use]
     pub unsafe fn read(argv: *const RawVal, index: usize) -> Self {
         Self(Place::Read(unsafe { crate::__glue::arg(argv, index) }))
     }
 
-    /// For a function with `baml`.
-    ///
-    /// # Safety
-    /// `argv[index]` must be a type, and nothing may have run the collector yet.
     #[must_use]
     pub unsafe fn hold(cx: Holding<'_>, argv: *const RawVal, index: usize) -> Self {
         Self(Place::Held(unsafe {
@@ -238,8 +184,6 @@ impl ReturnType {
     }
 }
 
-/// Encodes what a Rust function returned. Runs the collector only after every
-/// `Ref` in `value` is rooted.
 unsafe fn finish<T>(roots: Roots, ty: ReturnType, mut value: impl IntoBaml<T>) -> RawVal {
     unsafe {
         let _guard = RootMarkGuard::enter(roots.ctx);
@@ -252,11 +196,6 @@ unsafe fn finish<T>(roots: Roots, ty: ReturnType, mut value: impl IntoBaml<T>) -
     }
 }
 
-/// Writes the result of a function that does not throw.
-///
-/// # Safety
-/// `ctx` must be the running worker, `ty` the type that this call returns, and
-/// `out` valid for a write.
 pub unsafe fn write<T>(
     ctx: *mut BamlCtx,
     out: *mut RawVal,
@@ -268,10 +207,6 @@ pub unsafe fn write<T>(
     }
 }
 
-/// Writes the result of a function that can throw.
-///
-/// # Safety
-/// As for [`write()`].
 pub unsafe fn write_result<T, E: Thrown>(
     ctx: *mut BamlCtx,
     out: *mut RawVal,
@@ -286,11 +221,6 @@ pub unsafe fn write_result<T, E: Thrown>(
     }
 }
 
-/// Starts an async function. `build` gets its `baml`, decodes the arguments
-/// and returns the future. Argument `return_type` is as for [`ReturnType`].
-///
-/// # Safety
-/// `ctx` must be the running worker, and `build` must not run the collector.
 pub unsafe fn start_async<T, R, E, X, F>(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
@@ -310,7 +240,6 @@ where
                 ctx,
                 op: cx.op_ptr as *mut c_void,
             };
-            // Only the number, because `RawVal` is not `Send`.
             let ty = roots.hold(crate::__glue::arg(argv, return_type));
             let future = build(AsyncBaml::new(cx.op_ptr), roots.holding());
             async move {
@@ -323,8 +252,6 @@ where
     }
 }
 
-/// What an async function returned, as a value for `T`, and the entry that
-/// holds the exact type.
 struct Return<R, T>(R, u32, Names<T>);
 
 unsafe impl<T, R: IntoBaml<T>> __AsyncToRawVal for Return<R, T> {
@@ -333,11 +260,9 @@ unsafe impl<T, R: IntoBaml<T>> __AsyncToRawVal for Return<R, T> {
     }
 }
 
-/// What a function raised.
 struct Raise<E>(CallError<E>);
 
 impl<E: Thrown> Raise<E> {
-    /// The value, and whether it is a panic.
     unsafe fn encode(self, roots: Roots) -> (RawVal, bool) {
         match self.0 {
             CallError::Error(error) => (unsafe { error.throw(roots) }, false),
@@ -358,8 +283,6 @@ unsafe impl<E: Thrown> __AsyncIntoThrownRawVal for Raise<E> {
     }
 }
 
-/// Collects the fields of a new object. Each stays rooted while the next one
-/// is created.
 pub struct Fields<const N: usize> {
     roots: Roots,
     class: *const u8,
@@ -369,9 +292,6 @@ pub struct Fields<const N: usize> {
 }
 
 impl<const N: usize> Fields<N> {
-    /// # Safety
-    /// `roots.ctx` must be the running worker, no `Ref` may be alive, and
-    /// `class` must be a class that is not generic.
     #[must_use]
     pub unsafe fn new(roots: Roots, class: *const u8) -> Self {
         Self {
@@ -383,10 +303,6 @@ impl<const N: usize> Fields<N> {
         }
     }
 
-    /// Adds the next field.
-    ///
-    /// # Safety
-    /// The type of the field must be `T`.
     #[must_use]
     pub unsafe fn field<T: BamlType>(mut self, value: impl IntoBaml<T>) -> Self {
         let roots = self.roots;
@@ -408,7 +324,6 @@ impl<const N: usize> Fields<N> {
     pub fn finish(self) -> RawVal {
         assert_eq!(self.len, N, "a BAML object needs a value for each field");
         let ctx = self.roots.ctx;
-        // SAFETY: By the contracts of `new` and `field`.
         unsafe {
             let fields = self.slots.map(|slot| get_root_raw(ctx, slot));
             crate::__glue::alloc_instance_by_class(ctx, self.class, &fields)
@@ -416,10 +331,6 @@ impl<const N: usize> Fields<N> {
     }
 }
 
-/// Creates an object for a generated `Class::new`.
-///
-/// # Safety
-/// `create` must return a `T`.
 pub unsafe fn new_object<'s, T: BamlType>(
     baml: &mut Baml<'s>,
     create: impl FnOnce(Roots) -> RawVal,

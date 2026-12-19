@@ -31,12 +31,6 @@ internal static class PrimitiveProtocol
     private const string StreamClassIdentity = "ai.stream.Stream";
     private const string StreamDoneIdentity = "ai.stream.Done";
 
-    /// <summary>
-    /// A host callback's returned or thrown value as its completion carries it,
-    /// measured against the wire, with the references its handles transfer: the
-    /// caller commits them once the completion is sent, or disposes them to
-    /// release every clone.
-    /// </summary>
     internal static (InboundValue Value, EncodedCallArguments Ownership) EncodeOwnedResult(
         BamlGeneratedValue value,
         NativeApi api,
@@ -58,11 +52,6 @@ internal static class PrimitiveProtocol
         }
     }
 
-    /// <summary>
-    /// One call argument, encoded and measured against the wire before anything
-    /// is sent: a value deeper than the wire carries is the caller's argument
-    /// error, and its handle clones are released with the call's ownership.
-    /// </summary>
     private static InboundValue EncodeArgument(
         string name,
         BamlGeneratedValue value,
@@ -524,7 +513,6 @@ internal static class PrimitiveProtocol
                 "BamlOutboundError.value was absent.");
         }
 
-        // Read while the scope still holds the exception's pin.
         HostCallableProtocol.ThrowIfHostCallbackError(error);
         var thrownValue = new BamlValue(
             Decode(error.Value, "$error", ownership, api, budget, depth: 0));
@@ -655,11 +643,6 @@ internal static class PrimitiveProtocol
             depth: 0);
     }
 
-    /// <summary>
-    /// Decode one host-callback argument, claiming the engine references it
-    /// keeps from <paramref name="ownership"/>, the invocation's argument
-    /// inventory.
-    /// </summary>
     internal static BamlGeneratedValue DecodeHostArgument(
         BamlOutboundValue value,
         string path,
@@ -738,13 +721,6 @@ internal static class PrimitiveProtocol
             list.Values.Add(Encode(item, api, ownership, functionCallId));
         }
 
-        // Every list leaves with its type: the codec that built it stated the
-        // declared element type.
-        // BUG: a list the engine returned keeps the element type it was
-        // annotated with, and that annotation may label a runtime declaration
-        // by `anonymous_label` (a list of a runtime class's instances); sent
-        // back, the label goes out as a statement, which the decoder refuses.
-        // Maps and class type arguments carry the same annotation through.
         return new InboundValue
         {
             ListValue = list,
@@ -802,8 +778,6 @@ internal static class PrimitiveProtocol
             });
         }
 
-        // Every map leaves with its type: the codec that built it stated the
-        // declared key and value types.
         return new InboundValue
         {
             MapValue = map,
@@ -856,10 +830,6 @@ internal static class PrimitiveProtocol
             },
         };
 
-    /// <summary>
-    /// A union has no wire shape of its own: its payload leaves as the value
-    /// it is, which implies or states its own type.
-    /// </summary>
     private static InboundValue EncodeUnion(
         BamlGeneratedValue value,
         NativeApi? api,
@@ -1156,8 +1126,6 @@ internal static class PrimitiveProtocol
                 || (wire.Ty?.TyCase == BamlTy.TyOneofCase.Enum
                     && wire.Ty.Enum.HeadCase == BamlTyEnum.HeadOneofCase.AnonymousLabel)))
         {
-            // An instance of a runtime declaration: its type has no name, so
-            // the handle is held by its label and never matches a named type.
             byte[] annotation = wire.Ty.ToByteArray();
             return BamlGeneratedValue.CreateHandle(
                 new global::Baml.BamlHandle(

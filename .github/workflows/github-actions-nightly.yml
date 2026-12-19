@@ -1,21 +1,7 @@
-# Runs the setup-baml and baml-action tests every day, and tells Slack when
-# they fail.
-#
-# Those tests install the published BAML wrapper, and pull requests run them
-# only when they touch the actions. A wrapper release that breaks the actions
-# changes none of their files, so before this check the first sign was users'
-# CI failing: wrapper 0.3.1 broke `setup-baml@v1` on 2026-11-06. The run is
-# after the nightly release, which publishes any new wrapper.
-#
-# The tests live in github-actions-ci.yml. The Slack job is here rather than
-# there because sync-github-actions-mirror.yml also calls those tests, and a
-# called workflow can't ask for more permissions than its caller grants.
-
 name: GitHub Actions nightly check
 
 on:
   schedule:
-    # 11:37 UTC, after the nightly release (07:07 or 08:07 UTC) has finished.
     - cron: "37 11 * * *"
   workflow_dispatch:
 
@@ -33,7 +19,6 @@ jobs:
   notify-slack:
     name: Notify Slack on failure
     needs: [test]
-    # Only canary/main may use the release environment's Slack token.
     if: >-
       ${{
         always() &&

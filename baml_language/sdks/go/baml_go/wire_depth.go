@@ -6,27 +6,12 @@ import (
 	"github.com/boundaryml/baml-go/internal/cffi"
 )
 
-// How deep the wire nests, measured as the engine's decoder measures it: the
-// decoder refuses a message nested more than wireNestingLimit protobuf
-// messages deep, so a value is measured the same way before it is sent. The
-// accounting mirrors bridge_ctypes' wire_depth.rs message for message: every
-// list level costs two messages, every map or class level three, and a
-// node's type statement counts beside its payload.
 const (
-	// wireNestingLimit is the decoder's recursion limit.
 	wireNestingLimit = 100
-	// argumentDepth is the messages enclosing a call argument's value, a
-	// type argument's type or an invocation control's value:
-	// CallFunctionArgs, then the InboundMapEntry, BamlTyArg or
-	// InvocationOptions holding it.
 	argumentDepth = 2
-	// resultDepth is the message enclosing a callback's result or thrown
-	// value: the HostCallCompletion whose outcome holds it.
 	resultDepth = 1
 )
 
-// wireDepthError is a value nested deeper than the wire carries. It is the
-// bridge's own refusal: the value may be perfectly valid BAML.
 type wireDepthError struct {
 	depth int
 }
@@ -35,8 +20,6 @@ func (err *wireDepthError) Error() string {
 	return fmt.Sprintf("value nests %d protobuf messages deep, deeper than the %d the wire carries", err.depth, wireNestingLimit)
 }
 
-// checkInboundDepth refuses value when it nests deeper than the wire carries
-// below enclosing messages.
 func checkInboundDepth(value *cffi.InboundValue, enclosing int) error {
 	if depth := enclosing + inboundValueDepth(value); depth > wireNestingLimit {
 		return &wireDepthError{depth: depth}
@@ -44,8 +27,6 @@ func checkInboundDepth(value *cffi.InboundValue, enclosing int) error {
 	return nil
 }
 
-// checkTypeDepth refuses ty when it nests deeper than the wire carries below
-// enclosing messages, counting ty's own message.
 func checkTypeDepth(ty *cffi.BamlTy, enclosing int) error {
 	if depth := enclosing + bamlTyDepth(ty); depth > wireNestingLimit {
 		return &wireDepthError{depth: depth}
@@ -53,9 +34,6 @@ func checkTypeDepth(ty *cffi.BamlTy, enclosing int) error {
 	return nil
 }
 
-// inboundValueDepth is how many messages value nests below itself, counting
-// its own type statement and the payload of every leaf. A scalar is 0; a list
-// of scalars is 2 (InboundListValue, InboundValue).
 func inboundValueDepth(value *cffi.InboundValue) int {
 	if value == nil {
 		return 0
@@ -76,20 +54,16 @@ func inboundValueDepth(value *cffi.InboundValue) int {
 		*cffi.InboundValue_JsNumberValue:
 		payload = 0
 	case *cffi.InboundValue_EnumValue, *cffi.InboundValue_Handle:
-		// InboundEnumValue, BamlHandle: one message, no nesting.
 		payload = 1
 	case *cffi.InboundValue_ListValue:
-		// InboundListValue, then each InboundValue.
 		deepest := 0
 		for _, element := range item.ListValue.GetValues() {
 			deepest = max(deepest, 1+inboundValueDepth(element))
 		}
 		payload = 1 + deepest
 	case *cffi.InboundValue_MapValue:
-		// InboundMapValue, then InboundMapEntry, then InboundValue.
 		payload = 1 + entriesDepth(item.MapValue.GetEntries())
 	case *cffi.InboundValue_ClassValue:
-		// InboundClassValue, then InboundMapEntry, then InboundValue.
 		payload = 1 + entriesDepth(item.ClassValue.GetFields())
 	case *cffi.InboundValue_TyValue:
 		payload = 1 + bamlTyDepth(item.TyValue)
@@ -109,8 +83,6 @@ func entriesDepth(entries []*cffi.InboundMapEntry) int {
 	return deepest
 }
 
-// entryDepth is what an InboundMapEntry nests: its value, or an
-// InboundEnumValue key, the one key kind that is a message.
 func entryDepth(entry *cffi.InboundMapEntry) int {
 	key := 0
 	if _, ok := entry.GetKey().(*cffi.InboundMapEntry_EnumKey); ok {
@@ -123,9 +95,6 @@ func entryDepth(entry *cffi.InboundMapEntry) int {
 	return max(key, value)
 }
 
-// bamlTyDepth is how many messages a BamlTy nests below itself. A primitive
-// is 1 (BamlTyPrimitive); list<int> is 3 (BamlTyList, BamlTy,
-// BamlTyPrimitive).
 func bamlTyDepth(ty *cffi.BamlTy) int {
 	if ty == nil {
 		return 0

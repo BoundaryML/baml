@@ -1,8 +1,6 @@
 import CBamlBridge
 import Foundation
 
-/// Opaque wrapper around the outbound wire value (see
-/// `BamlInboundValue` for the visibility rationale).
 public struct BamlOutboundValue: Sendable {
     let raw: BamlBridge_Cffi_V1_BamlOutboundValue
 
@@ -10,10 +8,6 @@ public struct BamlOutboundValue: Sendable {
         self.raw = raw
     }
 
-    /// Union wrappers unwrap for non-union decode paths (Python
-    /// discards the metadata the same way). Union decode reads the
-    /// wrapper FIRST: generated unions use `selected_option_index` as
-    /// the canonical arm identity, with the display name as a legacy fallback.
     var normalized: BamlBridge_Cffi_V1_BamlOutboundValue {
         var current = raw
         while case .unionVariantValue(let variant) = current.value {
@@ -22,19 +16,12 @@ public struct BamlOutboundValue: Sendable {
         return current
     }
 
-    /// The wire's name for the selected union arm (`value_option_name`
-    /// on the outermost `union_variant_value` wrapper), or nil when the
-    /// value arrived without a wrapper / with an empty name.
     public func unionSelectedArm() -> String? {
         guard case .unionVariantValue(let variant) = raw.value else { return nil }
         let name = variant.valueOptionName
         return name.isEmpty ? nil : name
     }
 
-    /// Exact type selected by the outer union envelope. The wire index is
-    /// resolved through the raw `self_type` options before it reaches a compact
-    /// generated `BamlUnionN`: raw options may contain null holes or optional
-    /// shells that are absent from the Swift union wrapper.
     public func unionSelectedType() throws -> BamlTypeDescriptor? {
         guard case .unionVariantValue(let variant) = raw.value,
               variant.hasSelectedOptionIndex
@@ -61,8 +48,6 @@ public struct BamlOutboundValue: Sendable {
         return BamlTypeDescriptor(selectedType)
     }
 
-    /// The wire class FQN if this value's arm is a class, else nil.
-    /// Used by union decode to pick class arms by identity.
     public func wireClassFQN() -> String? {
         if case .classValue(let cls) = normalized.value {
             return cls.name
@@ -78,9 +63,6 @@ public struct BamlOutboundValue: Sendable {
     }
 }
 
-/// Decode-side failure: the wire value's shape didn't match what the
-/// generated signature expected, or needs a capability that hasn't
-/// landed yet.
 public enum BamlDecodeError: Error, CustomStringConvertible {
     case typeMismatch(expected: String, got: String)
     case unsupported(String)
@@ -95,41 +77,15 @@ public enum BamlDecodeError: Error, CustomStringConvertible {
     }
 }
 
-/// A value that can cross the boundary BAML → Swift. Decoding is
-/// wire-shape-driven, exactly like Python's `decode_value`: the
-/// runtime never sees the expected return type; the generic parameter
-/// on `BamlRuntime.call` picks the conformance.
-///
-/// A Swift type can be coarser than the BAML type it stands for (a
-/// `"a"[] | "b"[]` is a `BamlUnion2<[String], [String]>`), so where the
-/// generated code knows the declared type of a position it decodes through
-/// that position's slot, as it encodes: a union then picks the case whose
-/// declared arm the engine selected.
 public protocol BamlDecodable {
     static func _bamlDecode(_ value: BamlOutboundValue) throws -> Self
 
-    /// Decode `value` as a node of `slot`, the declared type of its
-    /// position. Only a type whose children can be coarser than their
-    /// declared types (a union, a container or class holding one) reads
-    /// the slot; the rest decode as `_bamlDecode(_:)` does.
     static func _bamlDecode(_ value: BamlOutboundValue, as slot: BamlSlot<Self>) throws -> Self
 
-    /// Canonical BAML identity of this type when it appears as a union
-    /// arm — matched against the wire's selected-arm name so union
-    /// decode is metadata-driven, not guessed. `nil` opts into the
-    /// structural fallback. A protocol REQUIREMENT (not just an
-    /// extension member) so generic union decode dispatches to the
-    /// concrete type's witness.
     static var _bamlArmIdentity: String? { get }
 
-    /// Exact descriptor used to match an indexed outbound selection to this
-    /// host arm. Static types that also conform to `BamlTyped` inherit their
-    /// own exact type.
     static var _bamlDecodeType: BamlTypeDescriptor? { get }
 
-    /// Whether an indexed outbound selection of type `selected` is this
-    /// host arm. A requirement so generic union decode reaches a scalar's
-    /// override.
     static func _bamlDecodeSelects(_ selected: BamlTypeDescriptor) -> Bool
 }
 
@@ -149,9 +105,6 @@ extension BamlDecodable {
 }
 
 extension BamlSlot {
-    /// Whether the engine's selected union member `selected` is this
-    /// declared arm: the arm's own type, or one member of a merged leaf arm
-    /// (`"a" | "b"`, one `String` case).
     public func _bamlSelects(_ selected: BamlTypeDescriptor) -> Bool {
         node.selects(selected)
     }
@@ -167,10 +120,6 @@ extension BamlSlotNode {
     }
 }
 
-/// A scalar arm also stands for the literals of its kind: the generator gives
-/// a union one case for all its leaves of one Swift type (`"a" | "b" | int`
-/// is `BamlUnion2<String, Int>`), so a selected `"b"` can only be the
-/// `String` case.
 private func selectsScalar(
     _ selected: BamlTypeDescriptor,
     _ own: BamlTypeDescriptor,
@@ -207,19 +156,12 @@ func wireArmName(_ v: BamlBridge_Cffi_V1_BamlOutboundValue) -> String {
     }
 }
 
-/// How a nominal head under a type names its declaration.
 enum BamlWireHead {
-    /// A compiled declaration, by name.
     case name
-    /// A runtime declaration: a key in the engine's handle table, owned like
-    /// an engine handle (each occurrence the engine sends is one reference).
     case live(UInt64)
-    /// Display text only, never an identity.
     case anonymousLabel
 }
 
-/// Visit every nominal head under `ty`, once per occurrence, through every
-/// arm that nests a type.
 func forEachHead(_ ty: BamlBridge_Cffi_V1_BamlTy, _ body: (BamlWireHead) -> Void) {
     func visit(_ ty: BamlBridge_Cffi_V1_BamlTy) {
         guard let arm = ty.ty else { return }
@@ -284,11 +226,6 @@ func forEachHead(_ ty: BamlBridge_Cffi_V1_BamlTy, _ body: (BamlWireHead) -> Void
     visit(ty)
 }
 
-/// The key of every `live` head under `ty`, once per occurrence. A live head
-/// is a key in the engine's handle table, owned like an engine handle: each
-/// occurrence the engine sends is one reference the host holds. The host
-/// never resolves one; two are the same declaration to the host only when
-/// their keys are equal.
 func liveKeys(_ ty: BamlBridge_Cffi_V1_BamlTy) -> [UInt64] {
     var keys: [UInt64] = []
     forEachHead(ty) { head in
@@ -300,19 +237,12 @@ func liveKeys(_ ty: BamlBridge_Cffi_V1_BamlTy) -> [UInt64] {
     return keys
 }
 
-/// A row of the engine's handle table an outbound value holds, once per
-/// occurrence: each is one release the host owes.
 enum EngineRow {
-    /// An engine handle's key.
     case handle(UInt64)
-    /// The pin of a host value: the engine's hold on the host's key while the
-    /// host reads it.
     case pin(UInt64)
-    /// A `live` head of a type value.
     case typeValue(UInt64)
 }
 
-/// Every engine row `value` holds.
 func engineRows(_ value: BamlBridge_Cffi_V1_BamlOutboundValue) -> [EngineRow] {
     var rows: [EngineRow] = []
     func visit(_ value: BamlBridge_Cffi_V1_BamlOutboundValue) {
@@ -320,7 +250,6 @@ func engineRows(_ value: BamlBridge_Cffi_V1_BamlOutboundValue) -> [EngineRow] {
         case .handleValue(let handle):
             switch BamlHandle.keySpace(of: handle.handleType) {
             case .engine: rows.append(.handle(handle.key))
-            // A pin of 0 is none: only an offline encoding carries one.
             case .host: if handle.pin != 0 { rows.append(.pin(handle.pin)) }
             }
         case .tyValue(let ty): rows.append(contentsOf: liveKeys(ty).map(EngineRow.typeValue))
@@ -338,10 +267,6 @@ func engineRows(_ value: BamlBridge_Cffi_V1_BamlOutboundValue) -> [EngineRow] {
     return rows
 }
 
-/// Give back, as `value` arrives from the engine, the rows no Swift value
-/// will own: its type values' (no decodable accepts one) and its host
-/// values' pins (a host value is the host's own key, which Swift resolves,
-/// if at all, before this). Its engine handles go to what decodes them.
 func releaseUnownedRows(_ value: BamlBridge_Cffi_V1_BamlOutboundValue) {
     for row in engineRows(value) {
         switch row {
@@ -351,8 +276,6 @@ func releaseUnownedRows(_ value: BamlBridge_Cffi_V1_BamlOutboundValue) {
     }
 }
 
-/// Give back the engine handles `value` holds, for a value no Swift value will
-/// decode: its pins and type values went back on arrival.
 func releaseEngineHandles(_ value: BamlBridge_Cffi_V1_BamlOutboundValue) {
     for row in engineRows(value) {
         if case .handle(let key) = row { _ = BamlApi.handleRelease(key) }
@@ -575,9 +498,6 @@ func decodeOwn<Value>(_ value: BamlOutboundValue, as _: Value.Type) throws -> Va
     return try decode(decodable)
 }
 
-/// Decoded class fields keyed by name — what a generated model's
-/// `_bamlDecode` walks. Missing fields decode as null (so optional
-/// properties come back `nil` and required ones throw `typeMismatch`).
 public struct BamlClassFields: Sendable {
     let fields: [String: BamlBridge_Cffi_V1_BamlOutboundValue]
 
@@ -585,7 +505,6 @@ public struct BamlClassFields: Sendable {
         try T._bamlDecode(field(name))
     }
 
-    /// Field `name`, decoded as a node of its declared type `slot`.
     public func _baml<T>(_ name: String, as slot: BamlSlot<T>) throws -> T {
         try slot._bamlDecode(field(name))
     }
@@ -596,11 +515,6 @@ public struct BamlClassFields: Sendable {
 }
 
 extension BamlOutboundValue {
-    /// Interpret this value as a class and expose its fields. The wire
-    /// FQN is deliberately not validated against the expected type —
-    /// decoding is driven by the generated signature, mirroring
-    /// Python's tolerance (its typemap lookup falls back rather than
-    /// enforcing).
     public func classFields() throws -> BamlClassFields {
         let raw = normalized
         guard case .classValue(let cls) = raw.value else {
@@ -613,9 +527,6 @@ extension BamlOutboundValue {
         return BamlClassFields(fields: out)
     }
 
-    /// Interpret this value as an enum and return its variant name.
-    /// Generated enum conformances construct the member from it and
-    /// throw if the variant is absent (Python raises the same way).
     public func enumVariant() throws -> String {
         let raw = normalized
         guard case .enumValue(let e) = raw.value else {
@@ -631,8 +542,6 @@ extension BamlIndirect: BamlDecodable where Value: BamlDecodable {
     }
 }
 
-/// Strict lowercase-hex bigint parse (sign-prefixed), succeeding only
-/// when the value fits Swift's 64-bit `Int`.
 private func parseHexBigintFittingInt(_ hex: String) -> Int? {
     let negative = hex.hasPrefix("-")
     let digits = negative ? String(hex.dropFirst()) : hex
@@ -645,27 +554,15 @@ private func parseHexBigintFittingInt(_ hex: String) -> Int? {
     return Int(magnitude)
 }
 
-// MARK: - Result envelope
-
-/// Decode a `BamlOutboundResult` envelope: return the ok value or
-/// throw the error/panic arm. Mirrors Python's `decode_call_result`
-/// (the TypeMismatch → native-TypeError special case and host-callable
-/// rehydration arrive with the error phase).
 func unwrapEnvelope(_ data: Data) throws -> BamlOutboundValue {
     let envelope = try BamlBridge_Cffi_V1_BamlOutboundResult(serializedBytes: data)
     switch envelope.result {
     case nil:
-        // Absent oneof decodes as the default ok value (= null), same
-        // as Python.
         return BamlOutboundValue(BamlBridge_Cffi_V1_BamlOutboundValue())
     case .ok(let value):
         releaseUnownedRows(value)
         return BamlOutboundValue(value)
     case .error(let error):
-        // Same-process host-callable rehydration: a Swift error thrown
-        // inside a passed-in callback comes back as the ORIGINAL error
-        // object, not a BamlError wrapper (Python re-raises the exact
-        // exception the same way). Read while the pins hold its key.
         let original = rehydrateHostError(error.value)
         releaseUnownedRows(error.value)
         if let original { throw original }
@@ -698,9 +595,6 @@ func bamlError(
     )
 }
 
-/// Best-effort human-readable rendering of a thrown value plus its
-/// class FQN. Typed thrown-value decoding (into generated error
-/// models) is a later phase.
 private func describeThrownValue(
     _ value: BamlBridge_Cffi_V1_BamlOutboundValue
 ) -> (message: String, className: String?) {

@@ -1,27 +1,3 @@
-//! Which heap objects another thread may reach.
-//!
-//! BEP-034 `spawn` lets several VMs share one heap, so every container access
-//! takes a lock and every field access is atomic. An object only this thread
-//! can reach needs neither. This analysis finds those objects, per function
-//! body, so each backend can pick the unsynchronized accessor at an access
-//! site whose object is *thread-local*.
-//!
-//! An object is thread-local when it was allocated by this invocation and no
-//! reference to it can have left the invocation's thread: it never reached a
-//! call the analysis cannot see through, a spawn, a sys-op, a cell, a closure,
-//! the runtime, or a heap object that is itself not thread-local. Returning it
-//! is not a leak: the invocation is over by then, and the caller sees an
-//! unknown call result, which is never thread-local.
-//!
-//! The model is unification-based points-to (Steensgaard): one abstract node
-//! per local, merged by every copy, with one `contents` node standing for
-//! every field and element of the objects a node holds. Field- and
-//! flow-insensitive, so linear in the size of the body. A node is *shared*
-//! when anything it holds may be reachable from another thread, or did not
-//! come from an allocation this analysis saw; sharing flows from a node to its
-//! contents. Everything the analysis cannot name is shared, so a missed case
-//! costs a lock, never a race.
-
 use baml_base::{LangPackage, SourceRoot, SourceRootKind};
 use baml_compiler2_hir::loc::{DeclRef, FunctionLoc};
 use baml_compiler2_hir_ty::extern_loc::{ClassRef, FunctionRef};
@@ -35,82 +11,47 @@ use crate::{
     builtin_escape_effect, builtin_escape_effects,
 };
 
-/// Locality mask of a node that is shared whatever the caller passes.
 pub const NEVER: u64 = u64::MAX;
 
-/// Parameters past this many are always shared: a locality mask has one bit
-/// per parameter.
 pub const MASKED_PARAMS: usize = 64;
 
-/// The thread-locality of every object a body names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EscapeFacts {
-    /// Per block: the parameters its terminator's builtin call takes the
-    /// thread-local twin given ([`Self::needs`]), or [`NEVER`].
     twin_needs: Vec<u64>,
-    /// Per block: for a call to a source function, each value argument's
-    /// [`EscapeFacts::operand_needs`], [`NEVER`] for an argument with nothing
-    /// to synchronize; the caller passes the callee a locality mask from
-    /// them. `None` for any other terminator.
     call_args: Vec<Option<Box<[u64]>>>,
-    /// The node each local's value belongs to.
     local_node: Vec<usize>,
-    /// Per node: whether another thread may reach what it holds, as far as
-    /// this body knows: when a caller passes nothing it proved thread-local.
     shared: Vec<bool>,
-    /// Per node: the node every field and element of its objects belongs to.
     contents: Vec<Option<usize>>,
-    /// Per node: the parameters it is thread-local given, as a mask (bit `i`
-    /// for parameter `_{i+1}`), or [`NEVER`]. A caller's bit for a parameter
-    /// says its argument and everything reachable from it are thread-local;
-    /// `0` is thread-local whatever the caller passes.
     needs: Vec<u64>,
 }
 
 impl EscapeFacts {
-    /// Whether `block`'s modeled builtin receiver is thread-local.
-    /// Consumers check the function object for an available lock-free twin.
     pub fn calls_thread_local_twin(&self, block: crate::BlockId) -> bool {
         self.twin_needs(block) == 0
     }
 
-    /// The parameters `block`'s builtin call takes its lock-free twin given:
-    /// see [`Self::object_needs`]. [`NEVER`] when the call has no modeled receiver.
-    /// Twin availability belongs to the consumer's function object.
     pub fn twin_needs(&self, block: crate::BlockId) -> u64 {
         self.twin_needs.get(block.0).copied().unwrap_or(NEVER)
     }
 
-    /// For a call to a source function in `block`, each value argument's
-    /// needs, from which the caller's locality mask for the callee follows:
-    /// bit `i` is set when argument `i`'s needs are not [`NEVER`] and the
-    /// caller's own mask covers them.
     pub fn call_arg_needs(&self, block: crate::BlockId) -> Option<&[u64]> {
         self.call_args.get(block.0)?.as_deref()
     }
 
-    /// Whether the object `place` evaluates to is thread-local.
     pub fn object_is_thread_local(&self, place: &Place) -> bool {
         self.object_node(place)
             .is_some_and(|node| !self.shared[node])
     }
 
-    /// Whether every object `local` can hold is thread-local.
     pub fn local_is_thread_local(&self, local: Local) -> bool {
         self.object_is_thread_local(&Place::Local(local))
     }
 
-    /// The parameters the object `place` evaluates to is thread-local given:
-    /// bit `i` requires parameter `_{i+1}` and everything reachable from it to
-    /// be thread-local; `0` needs no caller proof. [`NEVER`] for an unnamed place.
     pub fn object_needs(&self, place: &Place) -> u64 {
         self.object_node(place)
             .map_or(NEVER, |node| self.needs[node])
     }
 
-    /// The parameters `operand`'s value and everything reachable from it are
-    /// thread-local given, the condition for passing it as a thread-local
-    /// argument. `0` for a value that is no object.
     pub fn operand_needs(&self, operand: &Operand) -> u64 {
         let (Operand::Copy(place) | Operand::Move(place)) = operand else {
             return 0;
@@ -141,9 +82,6 @@ impl EscapeFacts {
     }
 }
 
-/// Classify every object `body` names. `arity` is the parameter count;
-/// parameters are `_1..=_arity`. Calls to functions with a summary
-/// ([`escape_summary`]) in `lookup.root()` or the stdlib are seen through, at `opt`.
 pub fn analyze<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     body: &MirFunctionBody,
@@ -211,10 +149,6 @@ pub fn analyze<'db>(
     facts
 }
 
-/// [`analyze`] from this body alone: every call to a source function is
-/// opaque, so its arguments are shared. Builtins keep their known effects.
-/// Usable while lowering is still in progress, where a callee's summary would
-/// ask for MIR that depends on this body.
 pub fn analyze_local<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     body: &MirFunctionBody,
@@ -227,10 +161,6 @@ pub fn analyze_local<'db>(
     graph.finish(arity)
 }
 
-/// What calling `function` does with its arguments and result, for callers:
-/// its graph, restricted to what its parameters and return value reach, with
-/// parameters assumed thread-local. `None` when the analysis cannot see the
-/// body (a builtin, or lowering failed), so callers treat the call as opaque.
 pub fn escape_summary<'db>(
     db: &'db dyn crate::Db,
     function: FunctionLoc<'db>,
@@ -263,11 +193,6 @@ fn escape_summary_tracked<'db>(
     Some(build(&resolver, body, opt, Some(function), &types).summary(0, mir.arity))
 }
 
-/// The summaries of one component of [`recursive_functions`], from one graph
-/// of all its bodies: a call within the component joins its arguments to the
-/// callee's parameters and its destination to the callee's return value, as
-/// every call of that callee in the component does. A member whose body the
-/// analysis cannot see has no summary, and calls to it are opaque.
 #[salsa::tracked(returns(ref))]
 fn component_summaries_tracked<'db>(
     db: &'db dyn crate::Db,
@@ -295,7 +220,6 @@ fn component_summaries_tracked<'db>(
                 Some((function, mir, body))
             })
             .collect();
-    // Node numbering, and so the summaries, must not depend on map order.
     members.sort_by_key(|&(function, ..)| salsa::plumbing::AsId::as_id(&function));
     let types: Vec<Types<'_, 'db, BcuResolver<'_, 'db>>> = members
         .iter()
@@ -326,8 +250,6 @@ fn component_summaries_tracked<'db>(
         .collect()
 }
 
-/// A cycle [`recursive_functions`] did not see: opaque, which is always
-/// sound.
 fn escape_summary_cycle<'db>(
     _db: &'db dyn crate::Db,
     _id: salsa::Id,
@@ -337,9 +259,6 @@ fn escape_summary_cycle<'db>(
     None
 }
 
-/// The functions of `root` that can reach themselves through direct calls,
-/// by strongly connected component. A call within one component is opaque
-/// to [`escape_summary`], so summaries never depend on themselves.
 pub fn recursive_functions(
     db: &dyn crate::Db,
     root: SourceRoot,
@@ -393,7 +312,6 @@ fn recursive_functions_tracked<'db>(
         .collect()
 }
 
-/// Every source function `function`'s body or lambdas call directly.
 fn direct_callees<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     function: &MirFunction,
@@ -425,30 +343,18 @@ fn static_callee<'db>(
     }
 }
 
-/// Whether code compiled in `caller` may depend on the body of `callee`: what
-/// escape analysis summarizes and the inliner copies.
-///
-/// User dependency bodies must not affect a caller's artifact: a mounted
-/// dependency exposes the same declarations but no MIR. Embedded stdlib source
-/// remains eligible in source compiles; runtime compilation can mount it opaque.
 pub(crate) fn can_summarize(
     db: &dyn crate::Db,
     caller: SourceRoot,
     callee: FunctionLoc<'_>,
 ) -> bool {
     let root = callee.file(db).source_root(db);
-    // A hot swap can replace any user function with another body (one that
-    // leaks its arguments, say), so with swapping on only the stdlib, which
-    // cannot be swapped, is safe to look through.
     if baml_env::hotswap_enabled() {
         return root.kind(db) == SourceRootKind::Stdlib;
     }
     root == caller || root.kind(db) == SourceRootKind::Stdlib
 }
 
-/// Whether an instance of `class` built in `caller` may have a finalizer.
-/// Read from source only where [`can_summarize`] sees bodies, so a user
-/// dependency answers the same mounted or not: anything else may.
 pub(crate) fn may_finalize(db: &dyn crate::Db, caller: SourceRoot, class: &ClassRef<'_>) -> bool {
     let DeclRef::Source(class) = *class else {
         return true;
@@ -460,7 +366,6 @@ pub(crate) fn may_finalize(db: &dyn crate::Db, caller: SourceRoot, class: &Class
     baml_compiler2_hir_ty::layout::class_cleanup_method(db, class).is_some()
 }
 
-/// The constraint graph of one body, before its parameters are classified.
 fn build<'a, 'db, L: BcuLookup<'db> + ?Sized>(
     lookup: &'a L,
     body: &'a MirFunctionBody,
@@ -477,26 +382,15 @@ fn build<'a, 'db, L: BcuLookup<'db> + ?Sized>(
     graph
 }
 
-/// How a walk sees the calls a body makes to source functions.
 #[derive(Clone, Copy)]
 enum Callees<'a, 'db> {
-    /// Each one is opaque. For a body still being lowered: a summary reads
-    /// lowered MIR, which may be the very function the body belongs to.
     Opaque,
-    /// Through their summaries.
     Summarized {
-        /// The function whose summary is being built, if any: calls within
-        /// its recursive component are opaque.
         current: Option<FunctionLoc<'db>>,
-        /// The other bodies of a recursive component, placed in the same
-        /// graph: each callee's node offset and arity. A call to one joins
-        /// the callee's nodes directly.
         component: Option<&'a FxHashMap<FunctionLoc<'db>, (usize, usize)>>,
     },
 }
 
-/// Add `body`'s constraints to `graph`, whose locals for it start at
-/// `graph.offset` and whose types are `body`'s.
 fn walk<'a, 'db, L: BcuLookup<'db> + ?Sized>(
     graph: &mut Graph<'_, Types<'a, 'db, L>>,
     lookup: &'a L,
@@ -520,7 +414,6 @@ fn walk<'a, 'db, L: BcuLookup<'db> + ?Sized>(
     };
     graph.cause = Reason::Captured;
     for (index, decl) in body.locals.iter().enumerate() {
-        // A captured local's slot holds its cell, which closures share.
         if decl.is_captured {
             let node = graph.local(index);
             graph.mark_shared(node);
@@ -528,7 +421,6 @@ fn walk<'a, 'db, L: BcuLookup<'db> + ?Sized>(
     }
     graph.cause = Reason::Handler;
     for (_, landing) in body.handlers() {
-        // The VM writes these: an in-flight error and its context.
         let (error, context) = (
             graph.local(landing.error_local.0),
             graph.local(landing.context_local.0),
@@ -555,7 +447,6 @@ fn walk<'a, 'db, L: BcuLookup<'db> + ?Sized>(
     graph.cause = Reason::Parameter;
 }
 
-/// Why an object is shared, for the coverage report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reason {
     Parameter,
@@ -563,41 +454,28 @@ enum Reason {
     Handler,
     Constant,
     Cell,
-    /// The statement (or, with no statement, the terminator) of a block.
     At {
         block: usize,
         statement: Option<usize>,
     },
 }
 
-/// One container or field access in a body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Access {
     pub kind: AccessKind,
-    /// Whether the accessed object is thread-local.
     pub thread_local: bool,
-    /// For a shared object, what made it shared.
     pub shared_because: Option<String>,
-    /// The parameters the accessed object is thread-local given
-    /// ([`EscapeFacts::object_needs`]).
     pub needs: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AccessKind {
-    /// `xs[i]`, read or written.
     Element,
-    /// `xs.length()` lowered to a length read.
     Length,
-    /// `x.field`, read or written.
     Field,
-    /// A call to a builtin array or map method on a receiver.
     ContainerMethod,
 }
 
-/// Every container and field access in `body`, classified as [`analyze`]
-/// classifies it, with the reason for each shared one. For measuring the
-/// analysis, not for compiling.
 pub fn coverage<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     body: &MirFunctionBody,
@@ -610,8 +488,6 @@ pub fn coverage<'db>(
         graph.mark_shared(local);
     }
     let resolved = graph.resolve();
-    // The same graph with its parameters left unclassified: union-find roots
-    // do not depend on sharing, so its nodes are this graph's nodes.
     let facts = build(lookup, body, opt, None, &types).finish(arity);
     let builtins = Builtins::new(lookup.db());
     let mut accesses = Vec::new();
@@ -700,8 +576,6 @@ pub fn coverage<'db>(
     accesses
 }
 
-/// Each field or element access within `place`, with the place of the object
-/// it goes through.
 fn projections(place: &Place, visit: &mut impl FnMut(AccessKind, &Place)) {
     match place {
         Place::Field { base, .. } => {
@@ -718,7 +592,6 @@ fn projections(place: &Place, visit: &mut impl FnMut(AccessKind, &Place)) {
     }
 }
 
-/// The operands a terminator reads and the places it writes.
 fn terminator_places(terminator: &Terminator) -> (Vec<&Operand>, Vec<&Place>) {
     match terminator {
         Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {
@@ -826,21 +699,13 @@ fn describe<'db>(
     }
 }
 
-/// A callee's graph as seen from its call sites: the nodes its parameters
-/// and return value reach, with sharing and contents edges.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct Summary {
-    /// Per node: whether another thread may reach it, and its contents node.
     nodes: Vec<(bool, Option<usize>)>,
-    /// The node of each parameter, in declaration order.
     params: Vec<usize>,
-    /// The node of the return value.
     ret: usize,
 }
 
-/// Minimal type-classification oracle shared by [`Graph`] across both the
-/// Salsa per-package lane ([`Types`]) and the Salsa-free linked lane
-/// ([`OracleTypes`]).
 trait TypeInfo {
     fn may_finalize(&self, class: TypeDefId) -> bool;
     fn immutable(&self, place: &Place) -> bool;
@@ -861,17 +726,14 @@ impl<'db, L: BcuLookup<'db> + ?Sized> TypeInfo for Types<'_, 'db, L> {
     }
 }
 
-/// Static types of a body's places, as far as escape analysis needs them.
 struct Types<'a, 'db, L: BcuLookup<'db> + ?Sized> {
     lookup: &'a L,
     body: &'a MirFunctionBody,
-    /// Per class-typed local: its class's field types, by slot.
     fields: std::cell::RefCell<FxHashMap<usize, Option<Vec<baml_type::Ty>>>>,
     _db: std::marker::PhantomData<&'db ()>,
 }
 
 impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Types<'a, 'db, L> {
-    /// [`may_finalize`] for a class built in this body.
     fn may_finalize(&self, class: TypeDefId) -> bool {
         let Some(class_ref) = self.lookup.resolve_class(class) else {
             return true;
@@ -888,11 +750,8 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Types<'a, 'db, L> {
         }
     }
 
-    /// Whether every value `place` can hold is immutable: a scalar, string,
-    /// bigint, enum or type, which holds no reference to anything mutable.
     fn immutable(&self, place: &Place) -> bool {
         match place {
-            // A captured local's slot holds its cell.
             Place::Local(local) => {
                 let decl = &self.body.locals[local.0];
                 !decl.is_captured && immutable(&decl.ty)
@@ -910,8 +769,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Types<'a, 'db, L> {
         }
     }
 
-    /// Whether the map `place` holds has primitive keys, which hash and
-    /// compare without running user code.
     fn primitive_map_keys(&self, place: &Place) -> bool {
         match place {
             Place::Field { base, field } => self.field_ty(base, *field).is_some_and(
@@ -932,8 +789,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Types<'a, 'db, L> {
         }
     }
 
-    /// The declared type of slot `field` of the class `base` holds, when
-    /// `base` is a local of a known class.
     fn field_ty(&self, base: &Place, field: usize) -> Option<baml_type::Ty> {
         let Place::Local(local) = base else {
             return None;
@@ -959,8 +814,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Types<'a, 'db, L> {
     }
 }
 
-/// Lowering types some temporaries `null` while they hold an object (an
-/// awaited future, a sys-op result), so a bare `null` proves nothing.
 fn immutable(ty: &RuntimeTy) -> bool {
     !matches!(ty, RuntimeTy::Null) && immutable_value(ty)
 }
@@ -1015,13 +868,8 @@ fn primitive_ty(ty: &baml_type::Ty) -> bool {
 struct Walker<'a, 'db, L: BcuLookup<'db> + ?Sized> {
     lookup: &'a L,
     opt: OptLevel,
-    /// The function whose summary is being built, if any: calls within its
-    /// recursive component are opaque.
     current: Option<FunctionLoc<'db>>,
-    /// The bodies of a recursive component sharing this graph: a call to one
-    /// joins the callee's nodes directly.
     component: Option<&'a FxHashMap<FunctionLoc<'db>, (usize, usize)>>,
-    /// Whether calls to source functions are seen through their summaries.
     summaries: bool,
     types: &'a Types<'a, 'db, L>,
     builtins: &'a Builtins<'db>,
@@ -1052,11 +900,9 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Walker<'a, 'db, L> {
                 destination,
                 ..
             } => {
-                // Value arguments in parameter order, or the call is opaque.
                 let positional = !has_trace;
                 let values = args.get(*ntypeargs..).unwrap_or_default();
                 if positional && self.compares_against_immutable(callee, values) {
-                    // Reads both operands; the result is a bool.
                 } else if let Some(effect) = self
                     .builtins
                     .effect(self.lookup, callee)
@@ -1068,8 +914,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Walker<'a, 'db, L> {
                     .component_member(callee)
                     .filter(|&&(_, arity)| positional && arity == values.len())
                 {
-                    // The callee's parameters are `_1..=_arity`, its return
-                    // value `_0`, in its part of this graph.
                     for (index, value) in values.iter().take(arity).enumerate() {
                         let value = graph.operand(value);
                         graph.flow(Some(offset + 1 + index), value);
@@ -1098,8 +942,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Walker<'a, 'db, L> {
                 graph.write_shared(future);
             }
             Terminator::Await { destination, .. } => graph.write_shared(destination),
-            // A thrown value reaches the VM's in-flight error, and from there
-            // any handler or caller.
             Terminator::Throw { value } => graph.leak(value),
             Terminator::Rethrow { value, context } => {
                 graph.leak(value);
@@ -1115,8 +957,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Walker<'a, 'db, L> {
         }
     }
 
-    /// The offset and arity of a call's target within this graph, when it is
-    /// a body of the component being analyzed together.
     fn component_member(&self, callee: &Operand) -> Option<&'a (usize, usize)> {
         let DeclRef::Source(callee) = static_callee(self.lookup, callee)? else {
             return None;
@@ -1124,8 +964,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Walker<'a, 'db, L> {
         self.component?.get(&callee)
     }
 
-    /// The summary of a call's target, unless it is opaque or in the same
-    /// recursive component as the function being summarized.
     fn summary(&self, callee: &Operand) -> Option<&'db Summary> {
         if !self.summaries {
             return None;
@@ -1137,8 +975,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Walker<'a, 'db, L> {
         if !can_summarize(db, self.lookup.root(), callee) {
             return None;
         }
-        // A component member the call could not join is opaque: its summary
-        // is the one being built.
         if self
             .component
             .is_some_and(|component| component.contains_key(&callee))
@@ -1159,9 +995,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Walker<'a, 'db, L> {
         escape_summary(db, callee, self.opt).as_ref()
     }
 
-    /// `a == b` through `baml.ops.equals_equals` with an immutable operand:
-    /// operands of different kinds compare unequal and only two instances of
-    /// one class run a user `Equals`, so it runs no user code.
     fn compares_against_immutable(&self, callee: &Operand, values: &[Operand]) -> bool {
         static_callee(self.lookup, callee)
             .is_some_and(|func| Some(func) == self.builtins.equals_equals)
@@ -1173,14 +1006,10 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Walker<'a, 'db, L> {
             })
     }
 
-    /// Whether a call's value arguments fit `effect`: the declared arity and
-    /// a receiver place, whose keys, when it compares them, are primitive.
     fn matches_builtin(&self, effect: &Effect, args: &[Operand]) -> bool {
         let Some(Operand::Copy(receiver) | Operand::Move(receiver)) = args.first() else {
             return false;
         };
-        // A key hashes and compares through `Hash` and `Equals`, which run
-        // user code for anything but a primitive key.
         args.len() == effect.arity
             && (!effect.effect.compares_keys || self.types.primitive_map_keys(receiver))
     }
@@ -1199,15 +1028,12 @@ fn is_primitive(ty: &RuntimeTy) -> bool {
     }
 }
 
-/// What a builtin does with its arguments (receiver at argument 0).
 pub use baml_bcu::mir::BuiltinEscapeEffect as Effect;
 
-/// Every builtin this analysis models, by native key.
 pub fn effects() -> impl Iterator<Item = &'static (&'static str, Effect)> {
     builtin_escape_effects(EXTRA_EFFECTS)
 }
 
-/// Builtins only this analysis models, beyond the shared table.
 const EXTRA_EFFECTS: &[(&str, Effect)] = &[(
     "baml.Map._entry_at",
     Effect {
@@ -1219,7 +1045,6 @@ const EXTRA_EFFECTS: &[(&str, Effect)] = &[(
 struct Builtins<'db> {
     db: &'db dyn crate::Db,
     effects: std::cell::RefCell<FxHashMap<FunctionRef<'db>, Option<&'static Effect>>>,
-    /// `baml.ops.equals_equals`, the `==` driver.
     equals_equals: Option<FunctionRef<'db>>,
 }
 
@@ -1253,8 +1078,6 @@ impl<'db> Builtins<'db> {
                     }
                     crate::native_key_for(self.db, loc)
                 }
-                // An inherent builtin method's key is its display name; any
-                // other external function has no declared effect.
                 DeclRef::External(_) => crate::function_display_name(self.db, func),
             };
             builtin_escape_effect(&key, EXTRA_EFFECTS)
@@ -1262,20 +1085,14 @@ impl<'db> Builtins<'db> {
     }
 }
 
-/// Union-find over abstract nodes, each with a shared bit and a contents node.
 struct Graph<'a, T: TypeInfo + ?Sized> {
-    /// Static types: values of immutable types need no tracking.
     types: &'a T,
     parent: Vec<usize>,
     shared: Vec<bool>,
     contents: Vec<Option<usize>>,
-    /// Per node: what made it shared, read only by [`coverage`].
     reason: Vec<Reason>,
-    /// The reason recorded for anything made shared next.
     cause: Reason,
     locals: usize,
-    /// Where the locals of the body being walked start: nonzero only for the
-    /// later bodies of a recursive component.
     offset: usize,
 }
 
@@ -1307,7 +1124,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         node
     }
 
-    /// A node for a value that may already be reachable from anywhere.
     fn shared(&mut self) -> usize {
         let node = self.fresh();
         self.shared[node] = true;
@@ -1331,7 +1147,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         self.shared[root] = true;
     }
 
-    /// [`Self::shared`], for a value shared for `reason` rather than the cause.
     fn shared_because(&mut self, reason: Reason) -> usize {
         let cause = std::mem::replace(&mut self.cause, reason);
         let node = self.shared();
@@ -1339,9 +1154,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         node
     }
 
-    /// The contents node of `node`'s objects, created on first use. A value
-    /// that is no object has no contents; reading through one is a type
-    /// error the checker already rejected, so it yields a shared node.
     fn contents_of(&mut self, node: Option<usize>) -> usize {
         let Some(node) = node else {
             return self.shared();
@@ -1355,14 +1167,12 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         contents
     }
 
-    /// The node an operand's value belongs to; `None` when it is no object.
     fn operand(&mut self, operand: &Operand) -> Option<usize> {
         match operand {
             Operand::Copy(place) | Operand::Move(place) => {
                 (!self.types.immutable(place)).then(|| self.read(place))
             }
             Operand::Constant(constant) => match constant {
-                // Immutable: nothing reached through them can change.
                 Constant::Int(_)
                 | Constant::Float(_)
                 | Constant::Bool(_)
@@ -1374,7 +1184,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
                 | Constant::GenericFunction { .. }
                 | Constant::GlobalInitializer(_)
                 | Constant::EnumVariant { .. } => None,
-                // A global's value is shared by every task.
                 Constant::GlobalItem(_) => Some(self.shared_because(Reason::Constant)),
             },
         }
@@ -1411,15 +1220,12 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         self.write(place, Some(shared));
     }
 
-    /// `operand`'s value may now be reachable from anywhere.
     fn leak(&mut self, operand: &Operand) {
         let value = self.operand(operand);
         let shared = self.shared();
         self.flow(Some(shared), value);
     }
 
-    /// A call the analysis cannot see through: its arguments and callee leak,
-    /// and its result comes from anywhere.
     fn unknown(&mut self, args: &[Operand], destination: &Place, callee: Option<&Operand>) {
         for arg in args.iter().chain(callee) {
             self.leak(arg);
@@ -1439,7 +1245,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
                 self.mark_shared(node);
             }
             StatementKind::Intrinsic { op, args } => match op {
-                // Logged data goes to the runtime.
                 IntrinsicOp::Log(_) | IntrinsicOp::ApplyTraceHook => {
                     for arg in args {
                         self.leak(arg);
@@ -1450,25 +1255,20 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
             StatementKind::VirtualFieldStore {
                 receiver, value, ..
             } => {
-                // Field-insensitive: the slot resolved at run time is one of
-                // the receiver's fields, all of which are its contents.
                 let receiver = self.operand(receiver);
                 let value = self.operand(value);
                 let contents = Some(self.contents_of(receiver));
                 self.flow(contents, value);
             }
-            // A global's value is shared by every task.
             StatementKind::StoreGlobal { value, .. } => self.leak(value),
         }
     }
 
-    /// The node an rvalue's result belongs to; `None` when it is no object.
     fn rvalue(&mut self, rvalue: &Rvalue) -> Option<usize> {
         match rvalue {
             Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
                 self.operand(operand)
             }
-            // The value the caller passed, when it passed one.
             Rvalue::Take(place) => self.operand(&Operand::Copy(place.clone())),
             Rvalue::Array(_, elements) => {
                 let array = self.fresh();
@@ -1497,9 +1297,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
                     let field = self.operand(field);
                     self.flow(contents, field);
                 }
-                // The collector runs a garbage instance's finalizer in a VM
-                // of its own, while the task that built the instance may
-                // still hold what its fields hold.
                 if let crate::AggregateKind::Class { class, .. } = kind
                     && self.types.may_finalize(*class)
                 {
@@ -1513,8 +1310,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
                 let receiver = self.operand(receiver);
                 Some(self.contents_of(receiver))
             }
-            // The receiver or wrapped value travels with a callable whose
-            // invocation this analysis cannot see.
             Rvalue::MakeBoundMethod { receiver, .. }
             | Rvalue::MakeVirtualBoundMethod { receiver, .. }
             | Rvalue::MakeGenericFunctionFromValue {
@@ -1523,15 +1318,12 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
                 self.leak(receiver);
                 Some(self.shared())
             }
-            // Captures are cells, already shared.
             Rvalue::MakeClosure { .. }
             | Rvalue::MakeVirtualFunction { .. }
             | Rvalue::MakeGenericFunction { .. }
             | Rvalue::LoadType { .. }
             | Rvalue::CurrentPackage
             | Rvalue::TraceHookSettings { .. } => Some(self.shared()),
-            // Scalars, or a fresh immutable string or bigint, which no access
-            // site synchronizes on.
             Rvalue::BinaryOp { .. }
             | Rvalue::UnaryOp { .. }
             | Rvalue::Convert { .. }
@@ -1560,9 +1352,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         }
     }
 
-    /// Whether `args` satisfy a heap op's escape effect preconditions: exact
-    /// arity, non-empty receiver, and (when `compares_keys` is set) primitive
-    /// map keys on a receiver place so no user `Hash`/`Equals` runs.
     fn matches_heap_effect(&self, effect: &Effect, args: &[Operand]) -> bool {
         if args.len() != effect.arity || args.is_empty() {
             return false;
@@ -1586,8 +1375,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         }
     }
 
-    /// Apply a [`Terminator::HeapCall`]'s escape effect (if modeled) or fall
-    /// back conservatively to leaking its operands and writing a shared result.
     fn apply_heap_call(
         &mut self,
         op: CallHeapOp,
@@ -1600,7 +1387,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
             && args.len() == 2
             && args.iter().any(|value| self.operand_is_immutable(value))
         {
-            // Reads both operands; the result is a bool.
             return;
         }
         if type_args.is_empty()
@@ -1620,10 +1406,7 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         self.unknown(args, destination, None);
     }
 
-    /// Apply a builtin's effect to arguments [`Walker::matches_builtin`]
-    /// accepted, returning the node its result belongs to.
     fn apply_builtin(&mut self, effect: &Effect, args: &[Operand]) -> Option<usize> {
-        // An immutable receiver (a string) holds no objects: no contents.
         let receiver = self.operand(&args[0]);
         let contents = receiver.map(|receiver| self.contents_of(Some(receiver)));
         if effect.effect.leaks_contents
@@ -1636,7 +1419,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
                 let value = self.operand(&args[kept]);
                 self.flow(contents, value);
             } else {
-                // Kept by something this graph does not name.
                 self.leak(&args[kept]);
             }
         }
@@ -1657,8 +1439,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         }
     }
 
-    /// The summary of the body whose locals start at `offset`, as a callee
-    /// with `arity` parameters, before its parameters are classified.
     fn summary(&mut self, offset: usize, arity: usize) -> Summary {
         let resolved = self.resolve();
         let roots: Vec<usize> = (0..=arity.min(self.locals.saturating_sub(offset + 1)))
@@ -1690,8 +1470,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         }
     }
 
-    /// A call to a summarized callee: a fresh copy of its graph, joined to the
-    /// arguments and the destination.
     fn apply_summary(&mut self, summary: &Summary, args: &[Operand], destination: &Place) {
         let copies: Vec<usize> = summary
             .nodes
@@ -1711,7 +1489,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         self.write(destination, Some(copies[summary.ret]));
     }
 
-    /// `value` may now be held wherever `into` is.
     fn flow(&mut self, into: Option<usize>, value: Option<usize>) {
         if let (Some(into), Some(value)) = (into, value) {
             self.union(into, value);
@@ -1738,11 +1515,8 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         }
     }
 
-    /// Resolve every node to its root and push sharing into contents, with
-    /// each node's locality conditioned on the `arity` parameters.
     fn finish(mut self, arity: usize) -> EscapeFacts {
         let params = arity.min(self.locals.saturating_sub(1));
-        // Beyond the mask, a parameter's argument may already be shared.
         for local in MASKED_PARAMS + 1..=params {
             self.mark_shared(local);
         }
@@ -1758,8 +1532,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         }
     }
 
-    /// Every node's root, and per root its contents and whether sharing
-    /// reaches it, from itself or from any node whose contents it is.
     fn resolve(&mut self) -> Resolved {
         let nodes = self.parent.len();
         let roots: Vec<usize> = (0..nodes).map(|node| self.find(node)).collect();
@@ -1778,7 +1550,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         for &node in &pending {
             shared[node] = true;
         }
-        // What an object holds is shared for the reason the object is.
         while let Some(node) = pending.pop() {
             if let Some(inner) = contents[node]
                 && !std::mem::replace(&mut shared[inner], true)
@@ -1796,7 +1567,6 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
     }
 }
 
-/// A graph's nodes after union-find, with sharing propagated.
 struct Resolved {
     roots: Vec<usize>,
     shared: Vec<bool>,
@@ -1805,10 +1575,6 @@ struct Resolved {
 }
 
 impl Resolved {
-    /// Per node, the first `params` parameters it is thread-local given: a
-    /// node is reachable from a parameter's argument when it is the
-    /// parameter's node or within its contents, and marking that parameter
-    /// shared would make exactly those nodes shared.
     fn param_needs(&self, params: usize) -> Vec<u64> {
         let mut needs: Vec<u64> = self
             .shared
@@ -1830,45 +1596,28 @@ impl Resolved {
     }
 }
 
-// ============================================================================
-// Salsa-Free Linked Escape Analysis (`EscapeOracle`)
-// ============================================================================
-
-/// Read-only, Salsa-free oracle supplying the type and callee metadata
-/// escape analysis needs across a linked MIR program.
 pub trait EscapeOracle {
-    /// Whether an instance of `class` may have a `cleanup` finalizer.
     fn class_may_finalize(&self, class: TypeDefId) -> bool;
 
-    /// Whether slot `field` of `class` holds an immutable value.
     fn field_is_immutable(&self, class: TypeDefId, field: usize) -> bool;
 
-    /// Whether slot `field` of `class` holds a map with primitive keys.
     fn field_has_primitive_map_keys(&self, class: TypeDefId, field: usize) -> bool;
 
-    /// The declared builtin effect of `func`, if it is a modeled VM builtin.
     fn builtin_effect(&self, func: FuncId) -> Option<&'static Effect>;
 
-    /// Whether `func` is `baml.ops.equals_equals`.
     fn is_equals_equals(&self, func: FuncId) -> bool;
 
-    /// Whether `func` is a compiled bytecode function (eligible for locality
-    /// mask arguments at call sites).
     fn is_bytecode_function(&self, func: FuncId) -> bool;
 }
 
-/// Look up the declared escape effect for a VM builtin's `native_key`.
 pub fn lookup_effect(native_key: &str) -> Option<&'static Effect> {
     builtin_escape_effect(native_key, EXTRA_EFFECTS)
 }
 
-/// Whether a class field's lowered runtime type holds only immutable values
-/// (matching `immutable_ty(&baml_type::Ty)`).
 pub fn field_ty_is_immutable(ty: &RuntimeTy) -> bool {
     immutable_value(ty)
 }
 
-/// Whether a class field's lowered runtime type is a map with primitive keys.
 pub fn field_ty_has_primitive_map_keys(ty: &RuntimeTy) -> bool {
     matches!(ty, RuntimeTy::Map { key, .. } if is_primitive(key))
 }
@@ -1997,7 +1746,6 @@ impl<O: EscapeOracle + ?Sized> OracleWalker<'_, O> {
                 let values = args.get(*ntypeargs..).unwrap_or_default();
                 let fid = static_callee_id(callee);
                 if positional && self.compares_against_immutable(fid, values) {
-                    // Reads both operands; the result is a bool.
                 } else if let Some(effect) = fid
                     .and_then(|f| self.oracle.builtin_effect(f))
                     .filter(|effect| positional && self.matches_builtin(effect, values))
@@ -2119,12 +1867,6 @@ fn walk_oracle<'a, O: EscapeOracle + ?Sized>(
     graph.cause = Reason::Parameter;
 }
 
-/// Compute bottom-up interprocedural escape [`Summary`] values for all
-/// `FuncId(0..num_funcs)` in a linked MIR program with zero Salsa queries.
-///
-/// Strongly connected components are visited in reverse topological order
-/// (callees before callers); recursive components are solved together in one
-/// shared unification graph, matching `component_summaries_tracked`.
 pub fn compute_linked_summaries<'a, O: EscapeOracle + ?Sized>(
     num_funcs: usize,
     get_func: impl Fn(FuncId) -> Option<&'a MirFunction>,
@@ -2167,7 +1909,6 @@ pub fn compute_linked_summaries<'a, O: EscapeOracle + ?Sized>(
             continue;
         }
 
-        // Deterministic node numbering inside multi-function recursive SCCs.
         scc.sort_unstable();
         let members: Vec<(FuncId, &MirFunction, &MirFunctionBody)> = scc
             .iter()
@@ -2213,7 +1954,6 @@ pub fn compute_linked_summaries<'a, O: EscapeOracle + ?Sized>(
     summaries
 }
 
-/// Salsa-free counterpart to [`analyze`] for emitting a linked MIR program.
 pub fn analyze_with_oracle<O: EscapeOracle + ?Sized>(
     oracle: &O,
     summaries: &[Option<Summary>],

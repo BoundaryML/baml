@@ -1,5 +1,3 @@
-// One proposal, for `bep bcs pull` and `bep bcs push`: read every page of its current version,
-// and save a new one.
 import { NextRequest } from "next/server";
 import { api } from "../../../../../../convex/_generated/api";
 import { bcsCall } from "@/lib/bcs-convex";
@@ -28,17 +26,10 @@ export async function GET(request: NextRequest, { params }: Params) {
     version: proposal.version,
     updatedAt: proposal.updatedAt,
     pages: proposal.pages,
-    // For `bep` scripts from before pages: the main page, when it is HTML.
     ...(main?.format === "html" ? { html: main.content } : {}),
   });
 }
 
-/**
- * Saves `{ pages?, html?, note?, title?, status?, baseVersion? }` in one transaction: a new version
- * when the pages differ from the current ones (`pages` is the whole set; `html` replaces only the
- * main page, from older `bep` scripts), and the title or status when given, all refused (409)
- * when baseVersion is no longer the current version.
- */
 export async function PUT(request: NextRequest, { params }: Params) {
   const viewer = authenticate(request);
   if (!("login" in viewer)) return viewer;

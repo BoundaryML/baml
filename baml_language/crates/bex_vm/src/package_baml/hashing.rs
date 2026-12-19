@@ -27,8 +27,6 @@ enum Work {
     Value(Value, bool),
     Exit(HeapPtr),
     MapEntry(Value, Value),
-    /// The entry's hasher is finished, and the state it replaced is the one
-    /// to restore.
     FinishMapEntry(Value),
     FinishMap,
 }
@@ -53,8 +51,6 @@ fn framed(tag: u8, bytes: &[u8]) -> Vec<u8> {
     result
 }
 
-/// The framed hash bytes of a float, by value class: every NaN hashes alike
-/// and `-0.0` hashes as `0.0`, matching float equality (`float_order::eq`).
 fn hash_float(value: f64) -> Vec<u8> {
     let bits = if value.is_nan() {
         f64::NAN.to_bits()
@@ -67,8 +63,6 @@ fn hash_float(value: f64) -> Vec<u8> {
 }
 
 impl HashDriver {
-    /// An instance's own bytes, its class and field count; its fields are
-    /// queued to hash after it, in order.
     fn instance_bytes(&mut self, vm: &mut BexVm, ptr: HeapPtr) -> Vec<u8> {
         let instance = vm.get_instance(ptr).expect("an instance pointer");
         let type_tag = instance.class_object().type_tag.as_i64();
@@ -172,7 +166,6 @@ impl HashDriver {
                         ValueKind::Float(value) => hash_float(value),
                         ValueKind::Object(ptr) => match vm.get_object(ptr) {
                             Object::Float(value) => hash_float(*value),
-                            // The same bytes as an inline int of that value.
                             Object::Int(value) => framed(1, &value.to_le_bytes()),
                             Object::Bigint(value) => framed(4, &value.to_signed_bytes_le()),
                             Object::String(value) => framed(5, value.as_bytes()),
@@ -249,7 +242,6 @@ impl HashDriver {
                                         &canonical_ty_hash(vm, ta).to_le_bytes(),
                                     );
                                 }
-                                // Include receiver identity only when immutable/GC-stable.
                                 match bm.receiver.kind() {
                                     ValueKind::Int(n) => {
                                         payload.push(1);
@@ -366,7 +358,6 @@ impl RootHaver for HashDriver {
         } = self;
         state.visit_roots(visitor);
         pending.visit_roots(visitor);
-        // The pointers are the set's keys, so it is rebuilt through the visitor.
         let mut moved: Vec<HeapPtr> = active.drain().collect();
         moved.visit_roots(visitor);
         active.extend(moved);
@@ -409,8 +400,6 @@ mod tests {
 
     use super::framed;
 
-    /// What a map computes for a key whose `Hash` runs BAML code and writes
-    /// `chunks`: a map-key hasher fed those writes, then finished.
     fn driver_hash(chunks: &[&[u8]]) -> u64 {
         let mut hasher = bex_vm_types::map_key_hasher();
         for chunk in chunks {
@@ -419,9 +408,6 @@ mod tests {
         hasher.finish()
     }
 
-    /// Maps hash string and int keys natively. A key whose `Hash` writes the
-    /// same value must land in the same bucket, so the native hashes keep the
-    /// driver's framing.
     #[test]
     fn native_key_hashes_match_the_driver() {
         for int in [0, 1, -1, 42, i64::from(i32::MAX), -(1 << 62)] {
@@ -445,8 +431,6 @@ mod tests {
         }
     }
 
-    /// `baml.hash.Hasher` promises that writing a stream in chunks hashes
-    /// like writing it whole; a map's key hash keeps that promise.
     #[test]
     fn map_key_hash_ignores_chunking() {
         let stream = framed(5, b"a string longer than sixteen bytes");

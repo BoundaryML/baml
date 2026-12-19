@@ -1,9 +1,3 @@
-//! Sigil-free human-readable text printer for `.bmeta` ([`BcuMeta`]).
-//!
-//! Uses plain BAML syntax (`bmeta`, `deps { ... }`, `class`, `enum`,
-//! `interface`, `type`, `let`, `fn`, `implements`) with `root.` and
-//! dependency-edge prefixes for every nominal head.
-
 use std::{
     borrow::Cow,
     fmt::{self, Write as _},
@@ -20,14 +14,12 @@ use crate::meta::{
     ReExport,
 };
 
-/// Format a [`BcuMeta`] into a deterministic, human-readable text string.
 pub fn format_bcu_meta(meta: &BcuMeta) -> String {
     let mut out = String::new();
     let _ = fmt_bcu_meta(meta, &mut out);
     out
 }
 
-/// Write a deterministic, human-readable text view of `meta` into `f`.
 pub fn fmt_bcu_meta(meta: &BcuMeta, f: &mut impl fmt::Write) -> fmt::Result {
     let renderer = WireTyRenderer {
         slots: SlotNames::new(&meta.dependencies),
@@ -87,10 +79,6 @@ pub fn fmt_bcu_meta(meta: &BcuMeta, f: &mut impl fmt::Write) -> fmt::Result {
     writeln!(f, "}}")
 }
 
-/// The `deps` block both text views print: the edges of the artifact's own
-/// package, then each entry as `prelude` or its interface digest, with the
-/// edges it was followed out by. An edge is its name and the slot it leads
-/// to.
 pub(crate) fn fmt_dependencies(
     dependencies: &Dependencies,
     slots: &SlotNames,
@@ -124,8 +112,6 @@ pub(crate) fn fmt_dependencies(
     writeln!(f, "  }}")
 }
 
-/// Every slot of a table as its least path spells it from the artifact's own
-/// package: the edge names dotted. A slot no edge leads to still renders.
 pub(crate) struct SlotNames(Vec<String>);
 
 impl SlotNames {
@@ -716,7 +702,6 @@ mod tests {
 
     #[test]
     fn borsh_and_artifact_round_trip() {
-        // Only an interface in deterministic form decodes.
         let meta = sample_meta().in_deterministic_form();
 
         let raw = borsh::to_vec(&meta).expect("BcuMeta serializes with borsh");
@@ -751,7 +736,6 @@ mod tests {
         modified_rows.rows.values.clear();
         assert_ne!(digest_a, modified_rows.payload_digest());
 
-        // Changing a transitive dependency's digest must change the payload digest.
         let mut modified_transitive = meta;
         if let Locator::Package { digest, .. } = &mut modified_transitive.dependencies.entries[2] {
             *digest = [0x99; 32];

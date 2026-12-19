@@ -1,6 +1,3 @@
-//! Merge-mode registration of packages loaded at run time
-//! ([`bex2_runtime::dynamic`]). Runs under both execution models.
-
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
 use std::{ffi::c_void, ptr};
@@ -31,7 +28,6 @@ unsafe extern "C" fn dummy_c(_w: *mut c_void, _argv: *const Value, _out: *mut Va
 const TAG_SHARED: u64 = 100;
 const TAG_DESCRIBE: u64 = 300;
 
-/// The writable tables a module's registration fills, kept alive with it.
 struct Tables {
     classes: Vec<Option<ThinPtr<ClassObject>>>,
     enums: Vec<Option<ThinPtr<EnumObject>>>,
@@ -125,8 +121,6 @@ fn global(pkg_idx: u32, name: &str, slot: u32) -> StaticGlobalDesc {
     }
 }
 
-/// `app` (id 0) declares class `Shared`, interface `Describe` with a rule for
-/// `Shared`, function `describe_shared`, and global `counter` (slot 0).
 fn host_meta() -> StaticProgramMetadata {
     StaticProgramMetadata {
         root_package_idx: 0,
@@ -191,7 +185,6 @@ fn host() -> Host {
     }
 }
 
-/// A loaded module's inputs, kept alive for the test.
 struct Module {
     bytes: Vec<u8>,
     keys: StaticLinkKeys,
@@ -230,10 +223,6 @@ impl Module {
     }
 }
 
-/// Package `dyn_a` (id 2), compiled against `app`: class `NewA` (tag 1000)
-/// with a `to_string` hook, a rule `Describe for NewA`, a new interface
-/// `Greet` (tag 1001) with a rule for the host class `Shared`, and global
-/// `total` (slot 1).
 fn module_a(type_index_base: u32) -> Module {
     let mut new_a = class(1, "NewA", 1000);
     new_a.methods = vec![(CLASS_HOOK_TO_STRING.to_owned(), 3)];
@@ -311,8 +300,6 @@ fn module_a(type_index_base: u32) -> Module {
     )
 }
 
-/// Package `id` with one class of tag `tag` and one free function, compiled
-/// against `app` only.
 fn standalone_module(id: u32, tag: u64, type_index_base: u32) -> Module {
     let meta = StaticProgramMetadata {
         root_package_idx: 1,
@@ -372,12 +359,10 @@ fn merge_registration_binds_shared_declarations_and_creates_new_ones() {
     let a = module_a(host_types);
     let pkg_a = a.load(w, 2, 2).expect("module a loads");
 
-    // Shared declarations are the host's objects.
     assert_eq!(a.tables.classes[0], Some(host.shared));
     assert_eq!(a.tables.ifaces[0], Some(host.describe));
     assert_eq!(a.tables.funcs[0], host.describe_shared);
 
-    // New declarations exist and belong to the new package.
     let new_a = a.tables.classes[1].expect("NewA");
     assert_ne!(new_a, host.shared);
     let new_a_ref = unsafe { new_a.as_ref() };
@@ -389,16 +374,13 @@ fn merge_registration_binds_shared_declarations_and_creates_new_ones() {
         pkg_ref.surface.get().map(|s| s.bytes().to_vec()),
         Some(b"surface of 2".to_vec())
     );
-    // The host package is unchanged.
     let app = program(w).root_package().unwrap();
     assert_eq!(class_names(app), vec!["Shared".to_owned()]);
 
-    // Packages by runtime id.
     assert_eq!(program(w).package_by_runtime_id(0), Some(app));
     assert_eq!(program(w).package_by_runtime_id(2), Some(pkg_a));
     assert_eq!(program(w).package_by_runtime_id(3), None);
 
-    // Dispatch across the boundary, both directions.
     let a_val = new_instance(w, new_a);
     let rule = unsafe { resolve_interface_rule(w, a_val, host.describe) }
         .expect("NewA implements the host interface Describe");
@@ -416,18 +398,15 @@ fn merge_registration_binds_shared_declarations_and_creates_new_ones() {
     );
     assert!(unsafe { resolve_interface_rule(w, a_val, greet) }.is_none());
 
-    // Hooks of the new class are found by tag.
     let hooks = program(w).class_hooks(*new_a_ref.type_tag());
     assert_eq!(hooks.to_string, Some(dummy_c as *const u8));
 
-    // Globals grew and kept their values.
     assert_eq!(w.runtime().globals_raw_parts().1, 2);
     assert_eq!(w.get_global(0).as_int(), Some(7));
     w.set_global(1, Value::int(9));
     assert_eq!(w.get_global(1).as_int(), Some(9));
     assert_eq!(w.get_global(0).as_int(), Some(7));
 
-    // Type indices past the host's resolve to the module's types.
     let ty = program(w)
         .type_object(host_types as usize + 1)
         .expect("type of NewA");
@@ -460,7 +439,6 @@ fn independent_packages_do_not_collide_and_a_third_mounts_one() {
         vec![3, 4]
     );
 
-    // `d` (id 5) is compiled against `b`: it describes b's class and function.
     let meta = StaticProgramMetadata {
         root_package_idx: 2,
         packages: vec![pkg("app"), pkg("dyn_3"), pkg("dyn_5")],
@@ -522,7 +500,6 @@ fn staged_package_hidden_until_published_and_rollback_removes_it() {
     let w = &mut *host.worker;
     let base = u32::try_from(program(w).types().len()).unwrap();
 
-    // Register with `publish_immediately = false` (simulating pre-$init staging).
     let staged = standalone_module(21, 4000, base);
     let dyn_mod = DynamicModule {
         meta_bytes: &staged.bytes,
@@ -536,7 +513,6 @@ fn staged_package_hidden_until_published_and_rollback_removes_it() {
     let loaded =
         unsafe { register_dynamic_program_with_publish(w, dyn_mod, false) }.expect("staged load");
 
-    // Must NOT be advertised in `loaded_packages()` before `$init` succeeds.
     assert!(
         program(w)
             .dynamic_packages()
@@ -555,9 +531,6 @@ fn staged_package_hidden_until_published_and_rollback_removes_it() {
         "lexical lookup must resolve the staged package during `$init`"
     );
 
-    // Simulating `$init` failure: rollback removes the package from published
-    // discovery while preserving lexical `package_by_runtime_id` for any
-    // callable carried by the thrown initializer exception.
     program(w).dynamic_packages().rollback_package(21);
     assert!(program(w).dynamic_packages().package(21).is_none());
     assert_eq!(
@@ -573,7 +546,6 @@ fn staged_package_hidden_until_published_and_rollback_removes_it() {
             .all(|(id, _)| *id != 21)
     );
 
-    // Register a second package, then publish after `$init` succeeds.
     let ok_mod = standalone_module(22, 4001, base + 1);
     let dyn_mod2 = DynamicModule {
         meta_bytes: &ok_mod.bytes,

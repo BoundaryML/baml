@@ -1,16 +1,3 @@
-//! Package identity is the source root, never a name.
-//!
-//! These pin what the compiler guarantees once a type head carries its
-//! package as the root itself: same-named declarations in two packages are
-//! two types with two runtime identities; a package names only what its
-//! edges reach, under the names the edges give; and a program compiles
-//! whatever it calls its packages — two that share a display label, or one
-//! reached under two names, are a rendering ambiguity, never a reason emit
-//! or the link cannot tell two declarations apart. Every scenario needs more
-//! than one package in one database,
-//! which only the harness can build, so they live here rather than in the
-//! BAML corpus.
-
 use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
 use baml_compiler_diagnostics::{Diagnostic, DiagnosticId, Severity};
 use baml_compiler2_emit::OptLevel;
@@ -19,12 +6,6 @@ use baml_db::{CheckedWorld, ProjectDatabase, SourceRootSpec, collect_compiler2_d
 use baml_tests::engine::TestDbExt;
 use bex_vm_types::Object;
 
-/// MIR carries a head as its declaration's identity, never as a label.
-///
-/// An unnamed package is labelled by the stand-in, so two unnamed projects in
-/// one database are labelled alike. The crossing MIR lowers through never
-/// reads a label: a head that enters as one package's declaration leaves as
-/// that package's declaration, whatever the two are called.
 #[test]
 fn mir_keeps_a_head_as_its_declaration_whatever_the_package_is_called() {
     let (mut db, first) = workspace_db();
@@ -42,8 +23,6 @@ fn mir_keeps_a_head_as_its_declaration_whatever_the_package_is_called() {
         "two unnamed packages are labelled alike"
     );
 
-    // The crossing MIR lowers through: the same for every package, because
-    // nothing in it depends on who reads a head.
     let aliases = baml_type::ResolvedAliases::default();
     let crossing = baml_compiler2_mir::RuntimeLowering {
         aliases: &aliases,
@@ -72,14 +51,12 @@ fn mir_keeps_a_head_as_its_declaration_whatever_the_package_is_called() {
     );
 }
 
-/// A database with the stdlib and an unnamed workspace root.
 fn workspace_db() -> (ProjectDatabase, SourceRoot) {
     let mut db = ProjectDatabase::new();
     let workspace = db.workspace(std::path::Path::new("/package-identity"));
     (db, workspace)
 }
 
-/// Every error diagnostic in the database, stdlib excluded.
 fn errors(db: &ProjectDatabase) -> Vec<Diagnostic> {
     collect_compiler2_diagnostics(db)
         .into_iter()
@@ -92,7 +69,6 @@ fn assert_clean(db: &ProjectDatabase) {
     assert!(errors.is_empty(), "unexpected errors: {errors:#?}");
 }
 
-/// Whether a diagnostic's message or any of its annotations mentions `needle`.
 fn mentions(diagnostic: &Diagnostic, needle: &str) -> bool {
     diagnostic.message.contains(needle)
         || diagnostic.annotations.iter().any(|annotation| {
@@ -103,8 +79,6 @@ fn mentions(diagnostic: &Diagnostic, needle: &str) -> bool {
         })
 }
 
-/// Every error in the database is a `id` mentioning `needle` (one per
-/// occurrence), and there is at least one.
 fn only_errors(db: &ProjectDatabase, id: DiagnosticId, needle: &str) -> Vec<Diagnostic> {
     let errors = errors(db);
     assert!(
@@ -135,8 +109,6 @@ fn same_named_declarations_in_two_packages_are_two_types() {
          function fine() -> int throws never { let p: lib.Point = lib.make()\n p.x }\n\
          function crossed() -> int throws never { take(lib.make()) }\n",
     );
-    // `fine` uses the dependency's type as its own; only `crossed` errs, and
-    // from the workspace's viewpoint its own `Point` is spelled bare.
     let mismatch = only_errors(&db, DiagnosticId::TypeMismatch, "lib.Point");
     assert_eq!(mismatch.len(), 1);
     assert!(mentions(
@@ -168,9 +140,6 @@ fn emit_keeps_same_named_declarations_apart() {
 #[test]
 fn unnamed_packages_share_a_label_and_a_program_compiles_without_them() {
     let (mut db, workspace) = workspace_db();
-    // Two unnamed packages nobody depends on: the database holds them (a
-    // label is not an identity) and labels all three alike — but a program
-    // is emitted for one root's world, and neither is in the workspace's.
     let a = db
         .add_source_root(SourceRootSpec::new(
             "<builtin>/a",
@@ -204,10 +173,6 @@ fn unnamed_packages_share_a_label_and_a_program_compiles_without_them() {
 #[test]
 fn packages_that_share_a_label_stay_distinct_through_emit_and_link() {
     let (mut db, workspace) = workspace_db();
-    // Two unnamed packages in ONE world spelled by the same edge name: the
-    // workspace reaches `x` as `lib`, and `x` reaches `y` as `lib`. Each
-    // dependent resolves its own edge, and every head is its declaration's
-    // identity, so the program emits and links: a name lives on an edge.
     let x = db
         .add_source_root(SourceRootSpec::new(
             "<builtin>/x",
@@ -247,8 +212,6 @@ fn packages_that_share_a_label_stay_distinct_through_emit_and_link() {
     );
     assert_clean(&db);
 
-    // From the workspace both are labelled by the edge that reaches them
-    // first, `lib`: a rendering ambiguity the program is unaffected by.
     let viewpoint = Viewpoint::user_facing(&db, workspace);
     assert_eq!(viewpoint.display_package(x), "lib");
     assert_eq!(viewpoint.display_package(y), "lib");
@@ -271,7 +234,6 @@ fn packages_that_share_a_label_stay_distinct_through_emit_and_link() {
     };
     assert_ne!(first, second, "both packages' classes are in the image");
     assert_ne!(first_tag, second_tag, "two declarations, two identities");
-    // Each package reaches the next under ITS edge named `lib`.
     let lib_edges = program
         .packages
         .iter()
@@ -318,10 +280,8 @@ fn an_unnamed_package_reached_under_two_names_is_one_package() {
         "<builtin>/other/o.baml",
         "function g() -> second.S throws never { second.S { x: 2 } }\n",
     );
-    // Each dependent resolves the package under its own edge name.
     assert_clean(&db);
 
-    // Each dependent shows the package by its own name for it.
     assert_eq!(
         Viewpoint::user_facing(&db, workspace).display_package(shared),
         "first"
@@ -330,8 +290,6 @@ fn an_unnamed_package_reached_under_two_names_is_one_package() {
         Viewpoint::user_facing(&db, other).display_package(shared),
         "second"
     );
-    // Two names for one package is a rendering ambiguity, not two packages:
-    // the program holds the one `S`, reached by both dependents.
     let program = CheckedWorld::collect(&db, workspace)
         .expect("the world checks")
         .compile(OptLevel::Two)
@@ -364,8 +322,6 @@ fn a_package_names_only_what_its_edges_reach() {
         "<builtin>/other/o.baml",
         "function g() -> lib.L throws never { lib.L { x: 2 } }\n",
     );
-    // `other` has no edge to `lib`: the name resolves nothing there, however
-    // many packages in the database are spelled `lib`.
     only_errors(&db, DiagnosticId::UnknownType, "lib.L");
 
     db.add_dependency(
@@ -404,15 +360,12 @@ fn a_dependency_is_spelled_by_its_edge_name_not_its_own() {
     );
     assert_clean(&db);
 
-    // The package's declared name is display metadata; only the edge name
-    // resolves from the workspace.
     db.file(
         "main.baml",
         "function f() -> lib.L throws never { lib.L { x: 1 } }\n",
     );
     only_errors(&db, DiagnosticId::UnknownType, "lib.L");
 
-    // Diagnostics spell the dependency the way this package writes it.
     db.file(
         "main.baml",
         "function f() -> int throws never { let l: util.L = util.L { x: 1 }\n l }\n",
@@ -444,9 +397,6 @@ fn a_transitive_dependency_is_shown_by_its_own_name_or_its_nearest_edge_but_not_
         "<builtin>/mid/mid.baml",
         "function get() -> leaf.L throws never { leaf.L { x: 1 } }\n",
     );
-    // The workspace reaches `leaf` only through `mid`: a diagnostic can still
-    // name its type (by the program's spelling of that package), but source
-    // in the workspace has no way to write it.
     db.file(
         "main.baml",
         "function f() -> int throws never { mid.get() }\n",
@@ -464,9 +414,6 @@ fn a_transitive_dependency_is_shown_by_its_own_name_or_its_nearest_edge_but_not_
     let m = baml_type::DeclName::in_root(mid, Vec::new(), Name::new("get"));
     assert_eq!(viewpoint.source_path(&m).as_deref(), Ok("mid.get"));
 
-    // An UNNAMED transitive dependency has no own name to show; it is shown
-    // by the name its nearest dependent reaches it by — `mid`'s edge `twig` —
-    // the one spelling a manifest actually wrote. Still not source here.
     let twig = db
         .add_source_root(SourceRootSpec::new(
             "<builtin>/twig",
@@ -490,13 +437,6 @@ fn a_transitive_dependency_is_shown_by_its_own_name_or_its_nearest_edge_but_not_
         Err(baml_compiler2_hir_ty::render::Unspellable(t.clone()))
     );
 
-    // A wire head packs the label for display, and locality is the viewer's
-    // identity, never the label: the unnamed workspace is `Local` only from
-    // its own viewpoint. Canonically (no viewer) every package is a
-    // dependency under its label, spelled out rather than elided. An unnamed
-    // package with no edge path to label it by falls back to the stand-in
-    // `user` — the unnamed workspace and `twig` alike, which is ambiguous to
-    // a reader of a dump but no longer read back as `Local`.
     let own = baml_type::DeclName::in_root(workspace, Vec::new(), Name::new("f"));
     assert!(viewpoint.wire_head(&own).is_local());
     assert_eq!(
@@ -527,8 +467,6 @@ fn impls_are_visible_only_within_the_dependency_closure() {
         "<builtin>/other/o.baml",
         "function g() -> string throws never { (1).show() }\n",
     );
-    // `other` has no edge to `lib`: the impl is not among what it can see,
-    // so `int` has no `show` member there.
     let errors = errors(&db);
     assert!(
         errors.iter().any(|d| mentions(d, "show")),
@@ -546,7 +484,6 @@ fn impls_are_visible_only_within_the_dependency_closure() {
     assert_clean(&db);
 }
 
-/// The function of `file` declared as `name`.
 fn function_named<'db>(
     db: &'db ProjectDatabase,
     file: baml_base::SourceFile,
@@ -564,14 +501,6 @@ fn function_named<'db>(
         .unwrap_or_else(|| panic!("no function `{name}` in the file"))
 }
 
-/// A cached throw seed locates every head by the edges that reach its
-/// package from the seeded file's own, so the compile that reads it back
-/// means the declarations the compile that wrote it meant — whatever the
-/// program calls its packages.
-///
-/// Both dependencies declare the name `errs` and both declare a `Boom`, so
-/// the two thrown types spell alike (`errs.Boom`) and neither package is
-/// reached under the name it declares. Only the path tells them apart.
 #[test]
 fn a_cached_throw_seed_locates_its_heads_by_edge_path() {
     use std::collections::{BTreeMap, HashMap};
@@ -654,18 +583,13 @@ fn a_cached_throw_seed_locates_its_heads_by_edge_path() {
     let throws_of =
         |db: &ProjectDatabase, name: &str| callable_throws(db, function_named(db, main, name)).0;
 
-    // Honest inference: each function throws the `Boom` of the package its
-    // callee declared it in.
     assert_eq!(throws_of(&db, "f"), boom_of(far));
     assert_eq!(throws_of(&db, "g"), boom_of(near));
 
-    // The cached form names each by the edges that reach it.
     let fragment = export_callable_throws_fragment(&db, main);
     assert_eq!(fragment.by_id[&f_id], boom_at(&["near", "inner"]));
     assert_eq!(fragment.by_id[&g_id], boom_at(&["near"]));
 
-    // Read back, a seed is the declaration its path reaches. Each function is
-    // seeded with the OTHER's throws, so the answer can only be the seed.
     db.set_seeded_callable_throws(HashMap::from([(
         main,
         BTreeMap::from([
@@ -676,8 +600,6 @@ fn a_cached_throw_seed_locates_its_heads_by_edge_path() {
     assert_eq!(throws_of(&db, "f"), boom_of(near));
     assert_eq!(throws_of(&db, "g"), boom_of(far));
 
-    // A path that leaves the package's edges is not this compile's fact: the
-    // function is inferred honestly.
     db.set_seeded_callable_throws(HashMap::from([(
         main,
         BTreeMap::from([(f_id, boom_at(&["near", "gone"]))]),
@@ -685,9 +607,6 @@ fn a_cached_throw_seed_locates_its_heads_by_edge_path() {
     assert_eq!(throws_of(&db, "f"), boom_of(far));
     db.set_seeded_callable_throws(HashMap::new());
 
-    // The per-file facts hold what a function throws in its own words — a
-    // declared clause, a `throw` in its body — located the same way: a
-    // dependency's by the edge, the file's own package's by the empty path.
     fn local<K>(key: K) -> QualifiedTypeName<K> {
         QualifiedTypeName::qualified(key, Vec::new(), Name::new("Local"))
     }
@@ -713,12 +632,9 @@ fn a_cached_throw_seed_locates_its_heads_by_edge_path() {
         [Ty::Class(local(EdgePath::own()), Box::new([]))].into()
     );
 
-    // Read back, the facts are the facts that were written.
     db.set_seeded_throw_facts(HashMap::from([(main, cached_facts.clone())]));
     assert_eq!(file_throw_facts(&db, main).0, honest_facts);
 
-    // And only the seed decides them: with the two functions' throws
-    // exchanged, each reads back as the other's declaration.
     let (declared, own) = (
         direct_of(&cached_facts, "declared"),
         direct_of(&cached_facts, "own"),

@@ -24,8 +24,6 @@ async fn function_metadata_derives_owner_type_for_class_methods() {
         .as_ref()
         .expect("the compiler records every package's metadata")
         .compilation_unit_hash;
-    // Rendered as the loader will render them: under the label of the
-    // package whose cells hold each function.
     let expected_functions: Vec<_> = (0..snapshot.objects.len())
         .filter_map(|index| snapshot.function_name(bex_vm_types::ObjectIndex::from_raw(index)))
         .collect();
@@ -77,10 +75,6 @@ async fn function_metadata_derives_owner_type_for_class_methods() {
     );
 }
 
-/// Every function kind's metadata is read off its identity: a class method
-/// owns up to its class, an interface default body to its interface, an
-/// impl-provided body to nothing (its for-target is a pattern), and a lambda
-/// names its parent by the parent's definition key.
 #[tokio::test]
 async fn function_metadata_reads_owner_and_parent_off_the_identity() {
     let source = r#"
@@ -172,8 +166,6 @@ async fn program_identity_is_the_linked_content_or_random() {
     let other = engine(compile_for_engine("function main() -> int { 1 }"));
     assert_ne!(first_id, other.program_metadata().await.program_id);
 
-    // A program whose packages record nothing has no content identity: each
-    // engine draws a random UUIDv7.
     let mut unrecorded = program;
     unrecorded.source_content_hash = None;
     for package in &mut unrecorded.packages {

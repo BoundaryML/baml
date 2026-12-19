@@ -1,7 +1,5 @@
 package main
 
-// Named is an interface with one field; Go interfaces carry no fields, so the
-// field read is an accessor method dispatched through the interface.
 type Named interface {
 	Name() string
 }

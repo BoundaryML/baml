@@ -1,41 +1,3 @@
-//! Global variables: what a top-level binding needs before its initializer can
-//! run, and the order `$init` runs the initializers in.
-//!
-//! # What a global is
-//!
-//! Each global initializer (`const NAME = …`) is evaluated once, eagerly,
-//! by its package's synthesized `$init`, before any request runs. Its value is
-//! then frozen into the engine's shared global table, so an initializer that
-//! reads another global must run after that global's own initializer.
-//!
-//! # The dependency rule
-//!
-//! This is Go's package-initialization rule, and for the same reason: it is
-//! decidable from the source alone, it never depends on values, and its errors
-//! are stable under edits elsewhere. A global `a` **depends on** a global `b`
-//! of the same package when `a`'s initializer refers to `b`, or refers to a
-//! function whose body (or parameter defaults) refers to `b`, transitively.
-//!
-//! - *Refers* is lexical. A lambda the initializer builds counts even though
-//!   nothing may call it during `$init`: a stored thunk can be invoked by a
-//!   later initializer, and deciding whether one is would need the values.
-//! - References are taken from inference's resolution tables
-//!   ([`InferenceResult::global_roots`] and the member resolutions), never from
-//!   spellings, so a local that shadows a global is not an edge, and a
-//!   qualified `root.ns.x` is.
-//! - The walk stays inside the package. A dependency's bodies cannot name this
-//!   package's globals, and its own globals are initialized first, by its own
-//!   `$init` (the linker orders packages).
-//! - Dynamic dispatch (a virtual interface call, a function value received as
-//!   an argument) resolves to no body here, so it adds no edge. The engine
-//!   reports a read of a global that has not been initialized yet, so such a
-//!   program fails loudly at startup rather than reading a placeholder.
-//!
-//! Globals run in dependency order; independent globals run in source order
-//! (file path, then position), which does not depend on the order files were
-//! loaded in. A cycle is a compile error (E0181), reported once, at the first
-//! global of the cycle in source order.
-
 use std::collections::{BTreeSet, VecDeque};
 
 use baml_base::{Name, SourceFile, SourceRoot};
@@ -49,13 +11,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::infer::InferenceResult;
 
-/// The type every reader of global `binding` sees: its annotation when it has
-/// one, else its initializer's type widened as at any binding site (`let n =
-/// 5` is an `int`, not the literal `5`). `None` when the initializer is
-/// missing or was not typed.
-///
-/// The one definition of a global's type: the checker's reads within the
-/// package and the package interface's export both take it from here.
 pub fn global_value_type(
     db: &dyn baml_compiler2_hir::Db,
     binding: LetLoc<'_>,
@@ -72,18 +27,12 @@ pub fn global_value_type(
     Some(root_ty.clone().widen_fresh())
 }
 
-/// What one body refers to that can matter to initialization order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InitRefs<'db> {
-    /// Globals read, each at the first expression (arena order) that reads it.
     pub globals: Vec<(ExprId, LetLoc<'db>)>,
-    /// Same-package functions referred to — called, or taken as a value —
-    /// each at the first expression that does.
     pub functions: Vec<(ExprId, FunctionLoc<'db>)>,
 }
 
-// SAFETY: This type owns its data. Its database lifetime only appears in Salsa
-// identities; it contains no references into query storage.
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for InitRefs<'_> {}
 
@@ -97,8 +46,6 @@ fn body_init_refs<'db>(
     let same_package =
         |file: SourceFile| baml_compiler2_hir::file_package::file_package(db, file).root == package;
     for (&expr, root) in &inference.global_roots {
-        // A served package's global belongs to another package, initialized
-        // by that package's `$init` first.
         if let baml_compiler2_hir::loc::DeclRef::Source(binding) = root.binding
             && same_package(binding.file(db))
         {
@@ -115,8 +62,6 @@ fn body_init_refs<'db>(
     for (&expr, resolution) in &inference.member_resolutions {
         push_function(expr, resolution);
     }
-    // A value-rooted ladder (`x.method().field`) resolves its intermediate
-    // segments here rather than in `member_resolutions`.
     for (&expr, path) in &inference.path_resolutions {
         for segment in &path.segments {
             if let Some(resolution) = &segment.resolution {
@@ -127,8 +72,6 @@ fn body_init_refs<'db>(
 }
 
 fn finish_refs(mut refs: InitRefs<'_>) -> InitRefs<'_> {
-    // Arena order is deterministic (and close to source order), so the anchor
-    // kept for each target is the first place the body names it.
     refs.globals.sort_by_key(|(expr, _)| *expr);
     let mut seen = FxHashSet::default();
     refs.globals.retain(|(_, global)| seen.insert(*global));
@@ -139,7 +82,6 @@ fn finish_refs(mut refs: InitRefs<'_>) -> InitRefs<'_> {
     refs
 }
 
-/// What a global's initializer refers to.
 #[salsa::tracked(returns(ref))]
 pub fn let_init_refs<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -151,8 +93,6 @@ pub fn let_init_refs<'db>(
     finish_refs(refs)
 }
 
-/// What a function refers to when it runs: its body and, because a call
-/// evaluates them, its parameter defaults.
 #[salsa::tracked(returns(ref))]
 pub fn function_init_refs<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -176,39 +116,24 @@ pub fn function_init_refs<'db>(
     finish_refs(refs)
 }
 
-/// One global another global's initializer needs, and how it is reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalDep<'db> {
     pub global: LetLoc<'db>,
-    /// The expression in the DEPENDENT initializer the path starts at: the
-    /// global's own read, or the call/reference of the first function.
     pub anchor: ExprId,
-    /// The functions the path passes through, in call order (empty when the
-    /// initializer reads the global directly).
     pub via: Vec<FunctionLoc<'db>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GlobalDeps<'db>(pub Vec<GlobalDep<'db>>);
 
-// SAFETY: This type owns its data. Its database lifetime only appears in Salsa
-// identities; it contains no references into query storage.
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for GlobalDeps<'_> {}
 
-/// The same-package globals `binding`'s initializer needs initialized first,
-/// each with the shortest path that needs it. May include `binding` itself.
-///
-/// A breadth-first walk over the memoized per-body reference tables, on an
-/// explicit queue: recursion in user code is a revisit, not a query cycle.
 #[salsa::tracked(returns(ref))]
 pub fn global_init_deps<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: LetLoc<'db>,
 ) -> GlobalDeps<'db> {
-    // A file's test global holds its registrar without calling it: nothing
-    // the tests reach runs during `$init`, so it waits on no other global.
-    // Walking the registrar would visit every function the file's tests call.
     if let_data(db, binding).origin == baml_compiler2_ast::LetOrigin::TestFile {
         return GlobalDeps(Vec::new());
     }
@@ -253,34 +178,22 @@ pub fn global_init_deps<'db>(
     GlobalDeps(deps)
 }
 
-/// One initialization cycle, reported at its first global in source order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalCycle<'db> {
-    /// The global the cycle is reported at.
     pub global: LetLoc<'db>,
-    /// Where in that global's initializer the cycle starts.
     pub anchor: ExprId,
-    /// The cycle as names, starting and ending at `global`, with every
-    /// function it passes through.
     pub chain: Vec<Name>,
 }
 
-/// How a set of globals is initialized: the order, and any cycles.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GlobalInitPlan<'db> {
-    /// The order `$init` evaluates the initializers in. Every global of the
-    /// set appears once; members of a cycle (a compile error) are placed in
-    /// source order after everything they need outside the cycle.
     pub order: Vec<LetLoc<'db>>,
     pub cycles: Vec<GlobalCycle<'db>>,
 }
 
-// SAFETY: This type owns its data. Its database lifetime only appears in Salsa
-// identities; it contains no references into query storage.
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for GlobalInitPlan<'_> {}
 
-/// The initialization plan for every global of `root` (the package `$init`).
 #[salsa::tracked(returns(ref))]
 pub fn package_global_init_plan<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -294,9 +207,6 @@ pub fn package_global_init_plan<'db>(
     plan_global_init(db, &lets)
 }
 
-/// Source order within one package: file path, then position. Independent of
-/// the order files were added to the database, which is not stable across
-/// processes.
 fn source_key<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: LetLoc<'db>,
@@ -305,9 +215,6 @@ fn source_key<'db>(
     (binding.file(db).path(db), u32::from(span.start()))
 }
 
-/// The initialization plan for `lets`: dependencies on globals outside the
-/// set are already satisfied (an earlier package's `$init`) and impose no
-/// order.
 pub fn plan_global_init<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     lets: &[LetLoc<'db>],
@@ -320,7 +227,6 @@ pub fn plan_global_init<'db>(
         .enumerate()
         .map(|(position, &binding)| (binding, position))
         .collect();
-    // Edges in source-position space, restricted to the set.
     let edges: Vec<Vec<usize>> = sorted
         .iter()
         .map(|&binding| {
@@ -340,8 +246,6 @@ pub fn plan_global_init<'db>(
         }
     }
 
-    // Kahn's algorithm over the condensation, always taking the ready
-    // component whose first member comes first in source order.
     let mut needs = vec![FxHashSet::default(); components.len()];
     let mut needed_by = vec![Vec::new(); components.len()];
     for (from, targets) in edges.iter().enumerate() {
@@ -377,8 +281,6 @@ pub fn plan_global_init<'db>(
     GlobalInitPlan { order, cycles }
 }
 
-/// Tarjan's algorithm, iterative. Each component's members are sorted, so for
-/// globals a component's first member is its earliest in source order.
 pub fn strongly_connected_components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let n = edges.len();
     let mut index_of = vec![usize::MAX; n];
@@ -391,7 +293,6 @@ pub fn strongly_connected_components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
         if index_of[start] != usize::MAX {
             continue;
         }
-        // (node, next edge to visit)
         let mut work = vec![(start, 0usize)];
         index_of[start] = next_index;
         lowlink[start] = next_index;
@@ -434,9 +335,6 @@ pub fn strongly_connected_components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     components
 }
 
-/// The cycle through `members` (one strongly connected component) as the
-/// path a reader can follow: from its first global, through every function
-/// and global on the way, back to it.
 fn describe_cycle<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     sorted: &[LetLoc<'db>],
@@ -445,8 +343,6 @@ fn describe_cycle<'db>(
 ) -> GlobalCycle<'db> {
     let in_component: FxHashSet<usize> = members.iter().copied().collect();
     let start = members[0];
-    // Shortest global-to-global path from `start` back to itself, within the
-    // component: BFS over dependency hops, remembering the hop taken.
     let mut parent: FxHashMap<usize, (usize, GlobalDep<'db>)> = FxHashMap::default();
     let mut queue = VecDeque::from([start]);
     let mut closing: Option<(usize, GlobalDep<'db>)> = None;
@@ -470,7 +366,6 @@ fn describe_cycle<'db>(
     }
     let (last, closing_dep) =
         closing.unwrap_or_else(|| unreachable!("a cyclic component reaches its first member"));
-    // Rebuild the hops start → … → last, then last → start.
     let mut hops = vec![(last, closing_dep)];
     let mut node = last;
     while node != start {
@@ -496,8 +391,6 @@ fn describe_cycle<'db>(
     }
 }
 
-/// A function as a reader finds it in source: `name`, or `Owner.name` for a
-/// method.
 fn function_display_name(db: &dyn baml_compiler2_hir::Db, function: FunctionLoc<'_>) -> Name {
     let name = baml_compiler2_hir::item_data::function_data(db, function)
         .name
@@ -517,8 +410,6 @@ fn function_display_name(db: &dyn baml_compiler2_hir::Db, function: FunctionLoc<
     }
 }
 
-/// E0181 for one global: the initialization cycle it is the reported member
-/// of, if any.
 pub fn let_init_cycle_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: LetLoc<'db>,
@@ -539,16 +430,6 @@ pub fn let_init_cycle_diagnostics<'db>(
     )]
 }
 
-/// E0183 (a warning) for one global variable: its initializer can throw, and
-/// nothing in it catches the throw.
-///
-/// An uncaught throw in `$init` has no caller to reach: it stops the engine
-/// from being created. That is often what a program wants — a configuration
-/// that does not parse should keep it from starting — so this is a warning
-/// that names the risk, not an error; a `catch` in the initializer settles it
-/// either way (`baml.sys.panic` keeps the refusal explicit).
-///
-/// Only source globals are judged.
 pub fn let_init_throw_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: LetLoc<'db>,

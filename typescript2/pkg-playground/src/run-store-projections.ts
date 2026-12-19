@@ -45,13 +45,6 @@ type LogPayloadEvent = PayloadEvent & {
   kind: Extract<PayloadEvent['kind'], { type: 'log' }>;
 };
 
-/**
- * One `baml.io` stream write, exactly as the VM produced it.
- *
- * Deliberately not split into lines or otherwise reshaped. The text may carry
- * ANSI escape sequences, and a single sequence can straddle two chunks, so the
- * only safe consumer is a terminal emulator fed the chunks in order.
- */
 export type RunOutputChunk = {
   id: string;
   stream: 'stdout' | 'stderr';
@@ -124,15 +117,6 @@ export function runToDisplayRun(
   };
 }
 
-/**
- * Values to show on graph nodes.
- *
- * Only the root node's input and result can be placed today: attaching a
- * value to an inner node needs a call-to-CFG-node mapping, and the overlay
- * that used to carry one died with the old profiler. Rebuilding it from
- * `profiles-v1` call sites is tracked separately; until then this attaches
- * nothing to inner nodes rather than guessing at one.
- */
 export function runToGraphNodeValues(
   run: Run | null | undefined,
   valueBodyCache?: ValueBodyCache,

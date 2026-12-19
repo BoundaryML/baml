@@ -1,10 +1,3 @@
-/**
- * AI Prompt Templates for BEP Analysis
- *
- * These prompts are designed to help Claude analyze BEP discussions
- * and provide helpful answers to user questions.
- */
-
 export interface BepContext {
   number: number;
   title: string;
@@ -59,9 +52,6 @@ export interface AIAssistantContext {
 
 export type QuickAction = "summarize_changes" | "list_addressed_concerns" | "custom";
 
-/**
- * Builds the AI assistant prompt for interactive Q&A with optional version comparison
- */
 export function buildAIAssistantPrompt(
   context: AIAssistantContext,
   userQuestion: string,
@@ -69,7 +59,6 @@ export function buildAIAssistantPrompt(
 ): string {
   const bepNumber = `BEP-${String(context.bep.number).padStart(3, "0")}`;
 
-  // Format version content
   const formatVersion = (v: VersionContext) => {
     const date = new Date(v.createdAt).toISOString().split("T")[0];
     return `**Version ${v.version}** (${date}, edited by ${v.editedBy})
@@ -78,7 +67,6 @@ ${v.editNote ? `Edit note: ${v.editNote}` : ""}
 ${v.content || "(No content)"}`;
   };
 
-  // Format comments
   const formatComments = (comments: CommentContext[], label: string) => {
     if (comments.length === 0) return `### ${label}\n\nNo comments.`;
 
@@ -94,7 +82,6 @@ ${v.content || "(No content)"}`;
     return `### ${label} (${comments.length} comments)\n\n${formatted}`;
   };
 
-  // Format issues
   const formatIssues = () => {
     if (context.issues.length === 0) return "### Open Issues\n\nNo issues tracked.";
 
@@ -111,7 +98,6 @@ ${i.resolved && i.resolution ? `Resolution: ${i.resolution}` : ""}`;
     return `### Issues (${context.issues.filter((i) => !i.resolved).length} open, ${context.issues.filter((i) => i.resolved).length} resolved)\n\n${formatted}`;
   };
 
-  // Format decisions
   const formatDecisions = () => {
     if (context.decisions.length === 0) return "### Decisions\n\nNo decisions recorded.";
 
@@ -128,7 +114,6 @@ ${d.rationale ? `Rationale: ${d.rationale}` : ""}`;
     return `### Decisions (${context.decisions.length} recorded)\n\n${formatted}`;
   };
 
-  // Build the question based on quick action or custom question
   let effectiveQuestion = userQuestion;
   let taskPrefix = "";
 
@@ -144,12 +129,10 @@ ${d.rationale ? `Rationale: ${d.rationale}` : ""}`;
     taskPrefix = `You are an AI assistant helping analyze and understand a BAML Enhancement Proposal (BEP) and its discussion history.`;
   }
 
-  // Build context sections based on what's available
   let versionSection = "";
   let commentsSection = "";
 
   if (hasVersionComparison) {
-    // Version comparison mode
     versionSection = `## Version Comparison
 
 ### From Version
@@ -164,7 +147,6 @@ ${formatComments(context.fromVersionComments, `Version ${context.fromVersion!.ve
 
 ${formatComments(context.toVersionComments, `Version ${context.toVersion!.version} Comments`)}`;
   } else if (context.toVersion) {
-    // Single version mode
     versionSection = `## Current Version
 ${formatVersion(context.toVersion)}`;
 
@@ -172,7 +154,6 @@ ${formatVersion(context.toVersion)}`;
 
 ${formatComments(context.toVersionComments, "Comments")}`;
   } else {
-    // No version context - just use BEP content
     versionSection = `## Proposal Content
 
 ${context.bep.content || "(No content)"}`;

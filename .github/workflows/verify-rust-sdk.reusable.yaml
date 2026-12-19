@@ -1,31 +1,5 @@
 name: BAML SDK Release - Verify Rust
 
-# Consumer-realistic verification of the Rust SDK release artifacts. Downloads
-# only workflow artifacts (the packaged `.crate` and the per-target engine
-# cdylib), then behaves like a user:
-#
-#   1. Generate an SDK with the same-plan `baml-cli` toolchain artifact (the
-#      exact shipped binary), producing a `baml_sdk` crate that pins
-#      `baml_bridge = "=<version>"`.
-#   2. Resolve that pin to the packaged `.crate` via a `[patch.crates-io]`
-#      override of the extracted crate — no repo paths; every other dep comes
-#      from real crates.io, exactly as a published consumer's would.
-#   3. Exercise BOTH engine-acquisition paths against the built consumer:
-#        (a) offline  — `BAML_BRIDGE_PATH` at the downloaded dylib;
-#        (b) download — a local server (`BAML_MANIFEST_BASE_URL`) serving a
-#            release manifest and the dylib, so the loader resolves the
-#            manifest, downloads, checksums, caches under `BAML_HOME` and
-#            loads;
-#      and assert the offline/disable switch actually blocks the network.
-#   4. Assert the version triple: crate == dylib `version()` == plan canonical.
-#   5. Inspect artifacts: `.crate` has no absolute build paths; dylib exports
-#      the C ABI and its size is recorded.
-#
-# Runs a per-target matrix over the Unix release targets (linux + darwin, both
-# arches) plus an MSRV compile leg. Windows is covered by `build2-bridge-cffi`'s
-# own dylib smoke for now; a native Windows verify leg (`.dll`/`.zip`/`dumpbin`
-# handling) is a documented follow-up.
-
 on:
   workflow_call:
     inputs:
@@ -42,7 +16,6 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # suffix is important to prevent a concurrency deadlock with the calling workflow
   group: ${{ github.workflow }}-${{ github.ref }}-verify-rust-sdk
   cancel-in-progress: true
 
@@ -121,8 +94,6 @@ jobs:
       - name: Setup Rust
         uses: ./.github/actions/setup-rust
         with:
-          # Default mirrors the setup-rust action default; the MSRV leg pins the
-          # crate's minimum supported Rust instead.
           toolchain: ${{ matrix.toolchain || '1.100.1' }}
           enable-cache: false
 

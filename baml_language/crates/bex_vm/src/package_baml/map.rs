@@ -19,8 +19,6 @@ struct MapDriver {
     map: Value,
     key: Value,
     value: Value,
-    /// The `DefaultHasher` the key's `hash` writes into, or null for a string
-    /// key, which hashes without a callback.
     state: Value,
     operation: Operation,
     hash: u64,
@@ -30,8 +28,6 @@ struct MapDriver {
     hashing: bool,
 }
 
-/// A key whose hash and equality need no VM code: no `Hash` or `Equals`
-/// implementation can run for it.
 enum PlainKey<'vm> {
     Int(i64),
     Str(&'vm BexStr),
@@ -45,7 +41,6 @@ impl<'vm> PlainKey<'vm> {
         vm.as_string(&key).ok().map(Self::Str)
     }
 
-    /// The hash the `Hash` driver would compute for this key.
     fn hash(&self) -> u64 {
         match self {
             Self::Int(int) => bex_vm_types::map_int_hash(*int),
@@ -53,8 +48,6 @@ impl<'vm> PlainKey<'vm> {
         }
     }
 
-    /// Whether `candidate` equals this key, or `None` for a candidate of
-    /// another kind, whose `Equals` may need VM code.
     fn matches(&self, vm: &BexVm, candidate: Value) -> Option<bool> {
         match self {
             Self::Int(int) => candidate.as_int().map(|candidate| candidate == *int),
@@ -66,7 +59,6 @@ impl<'vm> PlainKey<'vm> {
     }
 }
 
-/// The map's backing store, read under its lock.
 fn read_entries(vm: &BexVm, map: Value) -> MapReadGuard<'_> {
     let Object::Map(map) = vm.get_object(map.as_object_ptr().unwrap()) else {
         unreachable!("map receiver was validated")
@@ -74,7 +66,6 @@ fn read_entries(vm: &BexVm, map: Value) -> MapReadGuard<'_> {
     map.lock()
 }
 
-/// [`read_entries`] for writing.
 fn write_entries(vm: &BexVm, map: Value) -> MapWriteGuard<'_> {
     let Object::Map(map) = vm.get_object(map.as_object_ptr().unwrap()) else {
         unreachable!("map receiver was validated")
@@ -82,7 +73,6 @@ fn write_entries(vm: &BexVm, map: Value) -> MapWriteGuard<'_> {
     map.lock_mut(vm.tlab.alloc_debt())
 }
 
-/// The operation's result from what it found or replaced.
 fn operation_result(operation: Operation, previous: Option<Value>) -> NativeCallResult {
     match operation {
         Operation::Has => NativeCallResult::Done(Value::bool(previous.is_some())),
@@ -93,11 +83,6 @@ fn operation_result(operation: Operation, previous: Option<Value>) -> NativeCall
     }
 }
 
-/// Run `operation` in one step under the map's lock when the key is a
-/// [`PlainKey`] and so is every key it is compared with: no VM code can run
-/// in between, so there is no snapshot to take or epoch to revalidate.
-/// `None` when a candidate in the key's bucket needs its own `Equals`; the
-/// caller then takes the general search.
 fn run_plain(vm: &BexVm, args: &[Value], operation: Operation) -> Option<NativeCallResult> {
     let key = PlainKey::of(vm, args[1])?;
     let hash = key.hash();
@@ -134,8 +119,6 @@ impl MapDriver {
         if let Some(result) = run_plain(vm, args, operation) {
             return result;
         }
-        // A plain key whose bucket holds a key with its own `Equals` keeps
-        // its native hash, so both searches find the same bucket.
         let native_hash = PlainKey::of(vm, args[1]).map(|key| key.hash());
         let state = if native_hash.is_some() {
             Value::NULL
@@ -269,9 +252,6 @@ impl Continuation for MapDriver {
 }
 
 impl BamlClassMap for PackageBamlImpl {
-    /// `([key0, key1, ...], [value0, value1, ...])`, read in one hold of the
-    /// map's lock, so every key is at the index of the value it had in that
-    /// state: the one snapshot a map spread copies from.
     fn _entries(vm: &mut BexVm, map: &Value) -> Result<bex_vm_types::Tuple, VmRustFnError> {
         let Object::Map(object) = vm.get_object(map.as_object_ptr().unwrap()) else {
             unreachable!("map receiver was validated")

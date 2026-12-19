@@ -1,24 +1,10 @@
-//! Operators and their precedence: the one table the parser, the formatter
-//! (for redundant-parenthesis decisions) and lowering all read.
-//!
-//! Each operator is declared once, with the tokens that spell it and its
-//! binding power; everything else is derived from that declaration. An
-//! operator spelled by more than one token (`?` `?`, `>` `=`, `>` `>` `=`) is
-//! read from *adjacent* tokens: `?` and `>` are always one character each,
-//! because `int??` needs two `?` and a nested generic's `>>`, `>=` or `>>=`
-//! must close two lists.
-
 use crate::{
     token::{KindSet, TokenIdx, TokenKind, TokenSet, Tokens},
     tree::{Visitor, Walk},
 };
 
-/// `is`: same precedence as the comparisons.
 pub const IS_BINDING_POWER: (u8, u8) = (18, 19);
 
-/// The operand binding power of a prefix operator (`-`, `!`, `~`, `await`):
-/// above every binary operator, so `-a * b` is `(-a) * b`; the postfix forms
-/// (calls, members, indexing) still bind tighter, so `-a.b()` is `-(a.b())`.
 pub const PREFIX_BINDING_POWER: u8 = 26;
 const _: () = assert!(
     PREFIX_BINDING_POWER > BinaryOp::Mul.binding_power().1,
@@ -26,9 +12,6 @@ const _: () = assert!(
 );
 
 macro_rules! define_operators {
-    // Split the flattened operator list by how many tokens spell each
-    // operator. There is no rule for four or more: such a spelling is a
-    // compile error, which keeps the generated matcher complete.
     (@at $ty:ident [$($one:ident $a1:tt)*] [$($two:ident $a2:tt $b2:tt)*] [$($three:ident $a3:tt $b3:tt $c3:tt)*]
         $op:ident = [$a:tt], $($rest:tt)*) => {
         define_operators!(@at $ty [$($one $a1)* $op $a] [$($two $a2 $b2)*] [$($three $a3 $b3 $c3)*] $($rest)*);
@@ -43,8 +26,6 @@ macro_rules! define_operators {
     };
     (@at $ty:ident [$($one:ident $a1:tt)*] [$($two:ident $a2:tt $b2:tt)*] [$($three:ident $a3:tt $b3:tt $c3:tt)*]) => {
         impl $ty {
-            /// The operator spelled by the tokens starting at `idx`, if any:
-            /// the longest spelling wins.
             pub fn at(tokens: &Tokens, idx: TokenIdx) -> Option<Self> {
                 let kind_at = |offset: u32| tokens.get(TokenIdx(idx.0 + offset));
                 match (tokens.kind(idx), kind_at(1), kind_at(2)) {
@@ -76,8 +57,6 @@ macro_rules! define_operators {
             }
         }
     };
-    // The members shared by every operator kind spelled by one or more
-    // tokens.
     (@spelled $ty:ident { $( $op:ident = [$($tok:tt),+] ),+ $(,)? }) => {
         impl $ty {
             pub const ALL: &'static [$ty] = &[$( Self::$op, )+];
@@ -119,9 +98,6 @@ macro_rules! define_operators {
 
         define_operators!(@spelled BinaryOp { $( $( $bin = [$($btok),+], )+ )+ });
 
-        /// `=` and the compound assignments. Not binary operators: an
-        /// assignment is a statement ([`AssignStmt`](crate::nodes::AssignStmt)),
-        /// never a value, so the expression grammar does not read these.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum AssignOp {
             $( $(#[$ameta])* $asg, )+
@@ -158,7 +134,6 @@ macro_rules! define_operators {
 define_operators! {
     binary {
         (4, 5) => {
-            /// `a ?? b`: `a` unless it is null, else `b`.
             NullCoalesce = ["?", "?"],
         },
         (6, 7) => { Or = ["||"] },
@@ -189,9 +164,6 @@ define_operators! {
         BitOrAssign = ["|="],
         BitXorAssign = ["^="],
         ShlAssign = ["<<="],
-        /// Three tokens: `>` is lexed one character at a time (D3), and the
-        /// parser asks for an assignment before a binary operator so this
-        /// is never read as `>>` followed by `=`.
         ShrAssign = [">", ">", "="],
     }
     unary {
@@ -201,18 +173,11 @@ define_operators! {
     }
 }
 
-/// An operator kind spelled by one or more adjacent tokens.
 pub trait Operator: Copy {
-    /// The operator spelled by the tokens starting at `idx`, if any.
     fn at(tokens: &Tokens, idx: TokenIdx) -> Option<Self>;
-    /// How many tokens spell it.
     fn token_len(self) -> usize;
 }
 
-/// An operator of any family: what a tool that paints or counts operators
-/// without parsing asks for. Assignment is tried first so `>>=` is one
-/// operator rather than `>>` and a stray `=`; a one-token spelling shared by
-/// two families (`-`) reads as the binary one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyOperator {
     Binary(BinaryOp),
@@ -244,8 +209,6 @@ impl Operator for AnyOperator {
     }
 }
 
-/// An operator as it sits in the token array: which one, and its first
-/// token (the others are the adjacent tokens after it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OpTok<O> {
     op: O,

@@ -89,8 +89,6 @@ function setup() {
   };
 }
 
-// `omit_nulls` leaves out an object field that holds null. The request's
-// `json` values hold no nulls, so dropping every null property matches it.
 const omitNulls = (key, value) => (value === null ? undefined : value);
 
 function run(request) {

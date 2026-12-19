@@ -39,11 +39,8 @@ fn unshared_heap_bytes_counts_each_handle_in_full() {
     assert!(bytes > flat.byte_len(), "a flat string owns its header too");
     assert_eq!(flat.clone().unshared_heap_bytes(), bytes);
 
-    // A slice is sized by what it views, not by the parent it pins.
     assert_eq!(flat.byte_slice(1..1_001).unshared_heap_bytes(), 1_000);
 
-    // A concatenation is sized by its node alone: its pieces are strings of
-    // their own. Sizing it does not materialize its text.
     let rope = BexStr::concat(flat.clone(), BexStr::from("y".repeat(100)));
     assert!(matches!(rope, BexStr::Concat(_)));
     assert!(rope.unshared_heap_bytes() > 0);
@@ -57,9 +54,6 @@ fn unshared_heap_bytes_counts_each_handle_in_full() {
     ));
 }
 
-/// A run of short parts `concat_many` copies into a rope is reported like a
-/// flattened buffer; a copy that is the whole result is not, since the
-/// string's own charge counts it.
 #[test]
 fn concat_many_reports_runs_it_copies_into_a_rope() {
     let long = BexStr::from("x".repeat(2_000));
@@ -85,8 +79,6 @@ fn concat_many_reports_runs_it_copies_into_a_rope() {
     assert_eq!(crate::take_materialized_bytes(), 0);
 }
 
-/// The buffer a rope materializes when it is read is reported once, on the
-/// thread that read it, and taking the count resets it.
 #[test]
 fn flattening_reports_the_materialized_buffer_once() {
     crate::take_materialized_bytes();
@@ -111,10 +103,8 @@ fn flattening_reports_the_materialized_buffer_once() {
         "{reported} bytes reported for an 11 kB buffer"
     );
     assert_eq!(crate::take_materialized_bytes(), 0);
-    // A second read uses the cached buffer.
     assert!(text.as_str().starts_with('x'));
     assert_eq!(crate::take_materialized_bytes(), 0);
-    // Another thread's reads are its own.
     let other = BexStr::concat(text.byte_slice(0..5_000), BexStr::from("z".repeat(100)));
     std::thread::spawn(move || {
         assert_eq!(other.as_str().len(), 5_100);
@@ -133,8 +123,6 @@ fn shared_heap_bytes_splits_a_buffer_among_its_handles() {
     let whole = flat.shared_heap_bytes();
     assert_eq!(whole, flat.unshared_heap_bytes());
 
-    // Clones and slices all hold the same allocation, so their shares add up
-    // to it (rounding each share up).
     let mut handles: Vec<BexStr> = (0..9)
         .map(|i| {
             if i % 2 == 0 {
@@ -148,13 +136,11 @@ fn shared_heap_bytes_splits_a_buffer_among_its_handles() {
     let total: usize = handles.iter().map(BexStr::shared_heap_bytes).sum();
     assert!(total >= whole);
     assert!(total < whole + handles.len());
-    // A small slice reports the same share as a full clone: it pins the parent.
     assert_eq!(
         handles[1].shared_heap_bytes(),
         handles[0].shared_heap_bytes()
     );
 
-    // A shared concatenation node is split the same way, without flattening.
     let rope = BexStr::concat(BexStr::from("a".repeat(500)), BexStr::from("b".repeat(500)));
     let alone = rope.shared_heap_bytes();
     let other = rope.clone();
@@ -176,12 +162,10 @@ fn retained_heap_flattens_ropes_to_stable_backing() {
 
 #[test]
 fn inline_boundary() {
-    // 54 bytes → Inline
     let s54 = "a".repeat(54);
     let b54 = BexStr::from(s54.as_str());
     assert!(matches!(b54, BexStr::Inline { .. }));
 
-    // 55 bytes → Flat
     let s55 = "a".repeat(55);
     let b55 = BexStr::from(s55.as_str());
     assert!(matches!(b55, BexStr::Flat(_)));
@@ -189,7 +173,6 @@ fn inline_boundary() {
 
 #[test]
 fn clone_semantics() {
-    // Flat clone shares Arc
     let s = BexStr::from("a".repeat(100));
     if let BexStr::Flat(ref arc1) = s {
         let cloned = s.clone();
@@ -215,7 +198,7 @@ fn concat_deep_drop_no_stack_overflow() {
     for _ in 0..50_000 {
         s = BexStr::concat(s, BexStr::from("b"));
     }
-    drop(s); // Should not stack overflow
+    drop(s);
 }
 
 #[test]
@@ -224,7 +207,6 @@ fn slice_depth_one_invariant() {
     let s1 = long.byte_slice(10..100);
     assert!(matches!(s1, BexStr::Slice { .. }));
 
-    // Re-slice: still depth-1, same parent
     let s2 = s1.byte_slice(0..80);
     if let (BexStr::Slice { parent: p1, .. }, BexStr::Slice { parent: p2, .. }) = (&s1, &s2) {
         assert!(Arc::ptr_eq(p1, p2));
@@ -274,14 +256,11 @@ fn from_empty_string() {
 fn borrow_str_indexmap_lookup() {
     let mut map: IndexMap<BexStr, i32> = IndexMap::new();
     map.insert(BexStr::from("key"), 42);
-    // Lookup via &str — exercises Borrow<str> contract on IndexMap
     assert_eq!(map.get("key"), Some(&42));
 }
 
 #[test]
 fn hash_consistency_bexstr_vs_str() {
-    // BexStr and &str must produce identical hashes via std Hasher
-    // — required by the Borrow<str> contract.
     let text = "hello world";
     assert_eq!(hash_of(&BexStr::from(text)), hash_of(&text));
 }
@@ -291,9 +270,7 @@ fn concat_flatten_idempotent() {
     let a = BexStr::from("hello ");
     let b = BexStr::from("world");
     let c = BexStr::concat(a, b);
-    // First access flattens the Concat node.
     let s1 = c.as_str().to_owned();
-    // Second access must return the same content (flatten is cached).
     let s2 = c.as_str().to_owned();
     assert_eq!(s1, s2);
     assert_eq!(s1, "hello world");
@@ -303,19 +280,16 @@ fn concat_flatten_idempotent() {
 fn empty_concat_variants() {
     let e = BexStr::empty();
     let a = BexStr::from("hello");
-    // empty + non-empty → identity (returns the non-empty side directly)
     assert_eq!(BexStr::concat(e.clone(), a.clone()).as_str(), "hello");
-    // non-empty + empty → identity
     assert_eq!(BexStr::concat(a.clone(), e.clone()).as_str(), "hello");
-    // empty + empty → empty
     assert_eq!(BexStr::concat(e.clone(), e.clone()).as_str(), "");
 }
 
 #[test]
 fn mixed_variant_concat() {
-    let inline = BexStr::from("hi"); // Inline (2 bytes)
-    let flat = BexStr::from("a".repeat(100)); // Flat
-    let slice = flat.byte_slice(10..50); // Slice (40 bytes)
+    let inline = BexStr::from("hi");
+    let flat = BexStr::from("a".repeat(100));
+    let slice = flat.byte_slice(10..50);
     let c = BexStr::concat(inline, slice);
     assert_eq!(c.byte_len(), 2 + 40);
     assert_eq!(&c.as_str()[..2], "hi");
@@ -333,14 +307,14 @@ fn char_len_ascii() {
 fn char_len_multibyte() {
     let s = BexStr::from("héllo");
     assert_eq!(s.char_len(), 5);
-    assert_eq!(s.byte_len(), 6); // é is 2 bytes
+    assert_eq!(s.byte_len(), 6);
 }
 
 #[test]
 fn char_len_emoji() {
     let s = BexStr::from("😀hello");
     assert_eq!(s.char_len(), 6);
-    assert_eq!(s.byte_len(), 9); // 😀 is 4 bytes + "hello" is 5
+    assert_eq!(s.byte_len(), 9);
 }
 
 #[test]
@@ -352,13 +326,11 @@ fn char_len_flat() {
 
 #[test]
 fn char_len_slice() {
-    // substring takes BYTE offsets at the BexStr level
     let s = BexStr::from("hello 😀 world");
-    // "hello " = 6 bytes, "😀" = 4 bytes, " world" = 6 bytes → 16 bytes total
-    let slice = s.byte_slice(6..16); // "😀 world"
+    let slice = s.byte_slice(6..16);
     assert_eq!(slice.as_str(), "😀 world");
-    assert_eq!(slice.char_len(), 7); // 😀 + " world" = 7 codepoints
-    assert_eq!(slice.byte_len(), 10); // 4 + 6 bytes
+    assert_eq!(slice.char_len(), 7);
+    assert_eq!(slice.byte_len(), 10);
 }
 
 #[test]
@@ -370,20 +342,8 @@ fn char_len_concat() {
     assert_eq!(c.byte_len(), 9);
 }
 
-// ── Shared-Concat-node flatten regression (B-262 / B-233) ──────────────────
-//
-// Concatenation only defers into a `Concat` node when the result exceeds
-// `INLINE_CAPACITY` (54 bytes); shorter results are eagerly copied to `Inline`
-// and can't be shared. So these tests use >54-byte operands to force the
-// `Concat` path, then check that flattening a *parent* does not corrupt a
-// child node that is still referenced elsewhere.
-
-/// A `Concat` reused as the left child of another `Concat` must keep its own
-/// value after the parent is flattened. The old `flatten()` destructively
-/// emptied shared inner nodes, so `child` would read back as `""`.
 #[test]
 fn shared_concat_child_survives_parent_flatten() {
-    // 55 bytes → Concat (just over the 54-byte inline boundary).
     let child = BexStr::concat(BexStr::from("x".repeat(40)), BexStr::from("y".repeat(15)));
     assert!(
         matches!(child, BexStr::Concat(_)),
@@ -391,34 +351,26 @@ fn shared_concat_child_survives_parent_flatten() {
     );
     let expected_child = "x".repeat(40) + &"y".repeat(15);
 
-    // Parent references `child` as its left operand (Arc clone → shared node).
     let parent = BexStr::concat(child.clone(), BexStr::from("#"));
 
-    // Flatten the parent; this used to empty the shared `child` node.
     assert_eq!(parent.as_str(), format!("{expected_child}#"));
 
-    // The original child must be intact — both by content and by equality.
     assert_eq!(child.as_str(), expected_child);
     assert_eq!(child.byte_len(), 55);
     assert_eq!(child, BexStr::from(expected_child.as_str()));
 }
 
-/// Equality against a freshly-built literal after a shared flatten — mirrors
-/// the `registry.baml` `t.name == full_name` lookup that produced
-/// "Test not found".
 #[test]
 fn shared_concat_equality_after_parent_flatten() {
     let name = BexStr::concat(
-        BexStr::from("testset_".repeat(4)),          // 32 bytes
-        BexStr::from("/the_test_name_that_is_long"), // 27 bytes → 59 total
+        BexStr::from("testset_".repeat(4)),
+        BexStr::from("/the_test_name_that_is_long"),
     );
     let expected = "testset_".repeat(4) + "/the_test_name_that_is_long";
 
-    // hash_prefix = name + "#", then a `starts_with`-style flatten of it.
     let hash_prefix = BexStr::concat(name.clone(), BexStr::from("#"));
-    let _ = hash_prefix.as_str(); // force flatten (what starts_with does)
+    let _ = hash_prefix.as_str();
 
-    // name must still compare equal to its literal value.
     assert_eq!(name, BexStr::from(expected.as_str()));
     assert!(
         !name.as_str().is_empty(),
@@ -426,8 +378,6 @@ fn shared_concat_equality_after_parent_flatten() {
     );
 }
 
-/// Two parents sharing one child: flattening the first must not corrupt the
-/// child for the second.
 #[test]
 fn two_parents_share_one_concat_child() {
     let child = BexStr::concat(BexStr::from("a".repeat(50)), BexStr::from("b".repeat(10)));
@@ -437,12 +387,10 @@ fn two_parents_share_one_concat_child() {
     let p2 = BexStr::concat(child.clone(), BexStr::from("-2"));
 
     assert_eq!(p1.as_str(), format!("{expected}-1"));
-    // Second parent and the child are still correct after p1 flattened.
     assert_eq!(p2.as_str(), format!("{expected}-2"));
     assert_eq!(child.as_str(), expected);
 }
 
-/// Nested sharing: a shared grandchild deep in the tree must also survive.
 #[test]
 fn shared_concat_grandchild_survives_flatten() {
     let leaf = BexStr::concat(BexStr::from("g".repeat(30)), BexStr::from("h".repeat(30)));
@@ -452,23 +400,12 @@ fn shared_concat_grandchild_survives_flatten() {
     let top = BexStr::concat(mid.clone(), BexStr::from("|top"));
 
     assert_eq!(top.as_str(), format!("{expected_leaf}|mid|top"));
-    // Both the intermediate and the shared leaf survive.
     assert_eq!(mid.as_str(), format!("{expected_leaf}|mid"));
     assert_eq!(leaf.as_str(), expected_leaf);
 }
 
-// ── Codepoint-indexed ops vs the std oracle ────────────────────────────
-//
-// `scan_char_to_byte` walks the bytes 8 at a time (SWAR). The fast
-// path is only exercised by strings with a full 8-byte word that *contains* a
-// multibyte char AND a target index past that word — short ASCII fixtures stay
-// in the scalar tail and never hit it. These cases all clear that bar, so they
-// pin `char_at` / `char_slice` against `str::chars()`, which is correct by
-// construction for valid UTF-8.
 #[test]
 fn codepoint_ops_match_std_oracle() {
-    // The std reference: the byte range of codepoints `[a, b)`, with the same
-    // clamping `char_slice` documents.
     fn expected_substring(s: &str, a: usize, b: usize) -> String {
         let chars: Vec<char> = s.chars().collect();
         let len = chars.len();
@@ -478,15 +415,11 @@ fn codepoint_ops_match_std_oracle() {
     }
 
     let cases = [
-        // The dogfood repro: `é` (C3 A9) sits inside the first 8-byte word, and
-        // every index from 4 on lands past it. `char_at(10)` returned "b", and
-        // `char_at(15)` (in bounds!) panicked OOB before the fix.
         "0123é56789abcdef",
-        "abcdefghé0123456789",       // multibyte just after the first full word
-        "配信サービスxyz0123456789", // 3-byte CJK spanning word boundaries
-        "🪙abcdefghijklmnop",        // 4-byte leading codepoint
-        "aé bé cé dé eé fé gé hé",   // many 2-byte chars across many words
-        // Long enough to be a Flat (not Inline), mixed scripts.
+        "abcdefghé0123456789",
+        "配信サービスxyz0123456789",
+        "🪙abcdefghijklmnop",
+        "aé bé cé dé eé fé gé hé",
         "mixed_файлов_مرحبا_🪙_padding_to_force_a_flat_allocation_here!!",
     ];
 
@@ -495,15 +428,12 @@ fn codepoint_ops_match_std_oracle() {
         let count = s.chars().count();
         assert_eq!(bex.char_len(), count, "char_len for {s:?}");
 
-        // char_at over every index, including the last (the OOB-panic boundary)
-        // and one past the end (must be None).
         for n in 0..=count {
             let got = bex.char_at(n);
             let want = s.chars().nth(n);
             assert_eq!(got, want, "char_at({n}) for {s:?}");
         }
 
-        // substring over every codepoint range, plus past-the-end clamps.
         for a in 0..=count + 1 {
             for b in a..=count + 1 {
                 let got = bex.char_slice(a..b);
@@ -517,12 +447,6 @@ fn codepoint_ops_match_std_oracle() {
     }
 }
 
-// ── First / last occurrence, codepoint-indexed ─────────────────────────
-//
-// `char_find` and `char_rfind` search by *bytes* but report a
-// *codepoint* index, so any multibyte text ahead of the match is where the two
-// coordinate systems can diverge. Pinned against `str::find` / `str::rfind`
-// plus a codepoint count, which is correct by construction for valid UTF-8.
 #[test]
 fn occurrence_index_ops_match_std_oracle() {
     let cases = [
@@ -533,13 +457,11 @@ fn occurrence_index_ops_match_std_oracle() {
         "配信サービスxyz配信",
         "mixed_файлов_مرحبا_🪙_padding_to_force_a_flat_allocation_here!!",
     ];
-    // Includes the empty needle (matches at both ends) and an absent one.
     let needles = ["", "a", "o", "é", "🐑", "配信", "bc", "zzz"];
 
     for s in cases {
         let bex = BexStr::from(s);
         for needle in needles {
-            // `find`/`rfind` land on a char boundary, so slicing is valid.
             let want_first = s.find(needle).map(|b| s[..b].chars().count());
             let want_last = s.rfind(needle).map(|b| s[..b].chars().count());
             assert_eq!(
@@ -639,10 +561,6 @@ fn content_hash_can_be_published_concurrently() {
 
 #[test]
 fn char_len_of_deep_rope_does_not_recurse() {
-    // `s = s + "é"` in a loop (and `Array.join`, which is such a loop) builds
-    // a left-leaning rope as deep as the append count. Counting it must not
-    // walk that depth on the call stack: run on a small stack, like a spawned
-    // task, where a recursive walk overflowed at ~30k appends.
     std::thread::Builder::new()
         .stack_size(64 * 1024)
         .spawn(|| {
@@ -654,7 +572,6 @@ fn char_len_of_deep_rope_does_not_recurse() {
             assert!(matches!(s, BexStr::Concat(_)));
             assert_eq!(s.char_len(), 60 + n);
             assert_eq!(s.byte_len(), 60 + 2 * n);
-            // Flattening keeps the cached count.
             assert_eq!(s.as_str().chars().count(), 60 + n);
             assert_eq!(s.char_len(), 60 + n);
         })
@@ -663,14 +580,6 @@ fn char_len_of_deep_rope_does_not_recurse() {
         .unwrap();
 }
 
-// ── Codepoint indexing on long strings (B-1918) ────────────────────────
-//
-// `at` / `slice` / `index_of` on heap strings. The fixtures in
-// `codepoint_ops_match_std_oracle` are short; these span many hundreds of
-// codepoints with 1-, 2-, 3- and 4-byte chars, in every heap representation:
-// Flat, Slice (starting mid-string, on a multibyte char), and Concat. Any
-// indexing acceleration (ASCII fast path, offset index, cursor cache) must keep
-// every lookup here identical to `str::chars()`.
 #[test]
 fn codepoint_ops_on_long_strings_match_std_oracle() {
     let unit = "ab é 配信 🪙 xyz ";
@@ -679,7 +588,7 @@ fn codepoint_ops_on_long_strings_match_std_oracle() {
 
     let flat = BexStr::from(text.as_str());
     let ascii_flat = BexStr::from(ascii.as_str());
-    let slice_start = 9; // the start of `信`
+    let slice_start = 9;
     let slice_text = &text[slice_start..text.len() - 5];
     let slice = flat.byte_slice(slice_start..text.len() - 5);
     assert!(matches!(slice, BexStr::Slice { .. }));
@@ -753,11 +662,6 @@ fn codepoint_ops_on_long_strings_match_std_oracle() {
     }
 }
 
-// ── ASCII prefix ───────────────────────────────────────────────────────
-//
-// `ascii_prefix_len` is promised exact on every representation, so it is
-// checked against the oracle (the first byte >= 0x80), along with the
-// invariants that tie it to `byte_len` and `char_len`.
 fn assert_ascii_prefix_exact(bex: &BexStr, what: &str) {
     let bytes = bex.as_str().as_bytes();
     let want = bytes
@@ -785,9 +689,9 @@ fn assert_ascii_prefix_exact(bex: &BexStr, what: &str) {
 #[test]
 fn ascii_prefix_matches_oracle_on_every_representation() {
     use crate::bex_str::ConcatState;
-    let ascii = "0123456789abcdef".repeat(8); // 128 B
-    let mixed = format!("{ascii}é{ascii}🪙{ascii}"); // non-ASCII at 128 and 258
-    let leading = format!("é{ascii}"); // non-ASCII at 0
+    let ascii = "0123456789abcdef".repeat(8);
+    let mixed = format!("{ascii}é{ascii}🪙{ascii}");
+    let leading = format!("é{ascii}");
 
     let flat_ascii = BexStr::from(ascii.as_str());
     let flat_mixed = BexStr::from(mixed.as_str());
@@ -801,29 +705,22 @@ fn ascii_prefix_matches_oracle_on_every_representation() {
         ("flat mixed".into(), flat_mixed.clone()),
         ("flat leading non-ascii".into(), flat_leading.clone()),
     ];
-    // Slices of the mixed string with every start/end relationship to its
-    // non-ASCII bytes at 128 and 258..262: inherited from the receiver (start
-    // inside its prefix) or scanned (start at or past it).
     for (start, end) in [
-        (0, 100),   // entirely in the prefix
-        (10, 128),  // ends exactly at the first non-ASCII byte
-        (10, 200),  // prefix runs into the é
-        (128, 200), // starts on the é
-        (130, 258), // between é and 🪙: ASCII, scanned
-        (130, 300), // scanned, ends past 🪙
+        (0, 100),
+        (10, 128),
+        (10, 200),
+        (128, 200),
+        (130, 258),
+        (130, 300),
         (262, mixed.len()),
     ] {
         let slice = flat_mixed.byte_slice(start..end);
         assert!(matches!(slice, BexStr::Slice { .. }), "{start}..{end}");
         cases.push((format!("slice {start}..{end}"), slice));
     }
-    // A slice of a slice inherits from the outer slice, not the root, which
-    // starts with an é.
     let outer = flat_leading.byte_slice(2..leading.len());
     cases.push(("slice of leading".into(), outer.clone()));
     cases.push(("slice of slice".into(), outer.byte_slice(5..100)));
-    // Ropes: ASCII + ASCII, ASCII + non-ASCII, non-ASCII + ASCII, nested, and
-    // the same after flattening.
     let ropes = [
         (
             "rope ascii+ascii",
@@ -857,7 +754,6 @@ fn ascii_prefix_matches_oracle_on_every_representation() {
             *node.state.lock().unwrap(),
             ConcatState::Deferred { .. }
         ));
-        // Checked before any flatten (cached on the node) ...
         assert_eq!(
             rope.ascii_prefix_len(),
             {
@@ -870,7 +766,6 @@ fn ascii_prefix_matches_oracle_on_every_representation() {
             },
             "{name}"
         );
-        // ... and after (`as_str` above flattened the shared node).
         cases.push((name.into(), rope.clone()));
         cases.push((
             format!("{name}, sliced"),
@@ -900,7 +795,6 @@ fn ascii_prefix_of_deep_rope_does_not_recurse() {
             }
             assert!(!s.is_ascii());
             assert_eq!(s.ascii_prefix_len(), 60 + n);
-            // In the prefix, char indices resolve without flattening.
             assert_eq!(s.char_to_byte(60 + n), 60 + n);
             let BexStr::Concat(node) = &s else {
                 panic!("expected a rope")
@@ -921,8 +815,6 @@ fn slice_ascii_prefix_sentinel_rescans() {
     use std::sync::atomic::AtomicU64;
 
     use crate::bex_str::SLICE_ASCII_PREFIX_UNKNOWN;
-    // A slice of 4 GiB or more stores the sentinel; build one by hand over a
-    // small parent to check that reading it rescans to the exact value.
     let text = format!("{}é{}", "a".repeat(70), "b".repeat(30));
     let BexStr::Flat(parent) = BexStr::from(text.as_str()) else {
         panic!("expected a flat string")
@@ -941,8 +833,6 @@ fn slice_ascii_prefix_sentinel_rescans() {
     assert_eq!(slice.char_slice(60..70).as_str(), &text[65..76]);
 }
 
-// `char_to_byte` / `byte_to_char` on both sides of the ASCII prefix, in every
-// heap representation, against `str::char_indices`.
 #[test]
 fn char_byte_conversions_match_std_oracle() {
     let ascii = "0123456789abcdef".repeat(10);
@@ -1009,9 +899,6 @@ fn char_slice_clamps_extreme_ranges_without_panicking() {
     }
 }
 
-// ── concat_many ────────────────────────────────────────────────────────────
-
-/// Folding `concat` over `parts`: what `concat_many` must equal.
 fn fold_concat(parts: &[&BexStr]) -> BexStr {
     parts.iter().fold(BexStr::empty(), |acc, part| {
         BexStr::concat(acc, (*part).clone())
@@ -1036,8 +923,6 @@ fn concat_many_matches_folded_concat() {
         long_unicode,
         rope,
     ];
-    // Every ordered pair and triple, so each kind of part lands at the start,
-    // the middle and the end of a run.
     let mut cases: Vec<Vec<&BexStr>> = Vec::new();
     for a in &pieces {
         for b in &pieces {
@@ -1075,8 +960,6 @@ fn concat_many_copies_short_parts_into_one_string() {
     assert!(matches!(joined, BexStr::Inline { .. }), "{joined:?}");
 }
 
-/// Appending a few pieces to a long string must not copy it, or an append
-/// loop (`s = s + a + b`) would be quadratic.
 #[test]
 fn concat_many_shares_a_long_part() {
     let long = BexStr::from("x".repeat(super::bex_str::CONCAT_MANY_COPY_LIMIT + 1));

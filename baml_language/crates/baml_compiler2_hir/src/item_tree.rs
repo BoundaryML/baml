@@ -1,8 +1,3 @@
-//! Position-independent item storage for `compiler2_hir`.
-//!
-//! `ItemTree` stores minimal item representations keyed by name-based IDs.
-//! Items are indexed by name (not source position) for position-independence.
-
 pub mod builder;
 mod classes;
 mod common;
@@ -31,14 +26,6 @@ use crate::ids::{
     TypeAliasMarker,
 };
 
-// ── ItemTree ─────────────────────────────────────────────────────────────────
-
-/// Position-independent item storage for a single file.
-///
-/// Items are stored in hash maps keyed by name-based IDs. This is a finished,
-/// immutable value: everything needed to *build* it — the collision counter, the
-/// source map — lives in [`ItemTreeBuilder`](builder::ItemTreeBuilder) and is
-/// dropped once the tree is complete.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ItemTree {
     pub functions: FxHashMap<LocalItemId<FunctionMarker>, Function>,
@@ -48,41 +35,17 @@ pub struct ItemTree {
     pub type_aliases: FxHashMap<LocalItemId<TypeAliasMarker>, TypeAlias>,
     pub lets: FxHashMap<LocalItemId<LetMarker>, Let>,
 
-    /// Every `implements` block, keyed by a stable `ImplMarker` id.
-    /// Downstream queries (`impl_data`) read this map; `impl_order` orders it.
     pub impls: FxHashMap<LocalItemId<ImplMarker>, ImplBlock>,
-    /// The impl ids in source order: coherence needs a deterministic order to
-    /// pick a winner among overlapping impls, and the map has none.
     pub impl_order: Vec<LocalItemId<ImplMarker>>,
 
-    /// BEP-044: for a class method declared inside an `implements I {}`
-    /// block, record the unresolved interface target path. Empty for
-    /// methods declared at the class level (not inside any `implements`
-    /// block) and for interface default-methods themselves. Consumers
-    /// resolve the path to an `InterfaceLoc` lazily so HIR construction
-    /// stays independent of name resolution.
     pub method_to_iface_target: FxHashMap<LocalItemId<FunctionMarker>, ast::TypeExpr>,
     pub method_to_iface_associated_type_bindings:
         FxHashMap<LocalItemId<FunctionMarker>, Vec<ast::AssociatedTypeBindingDef>>,
 
-    /// Method → owning item. Inverse of `Class::methods` /
-    /// `Interface::default_methods` / a free impl's `ImplBlock::methods`;
-    /// absent for top-level functions. See [`MethodOwner`].
     pub method_owners: FxHashMap<LocalItemId<FunctionMarker>, MethodOwner>,
 }
 
 impl ItemTree {
-    /// Generic parameters of the type declaration enclosing `method` — the
-    /// class's for a class method (BEP-044: a generic interface's default
-    /// method likewise sees the interface's), empty for top-level functions.
-    ///
-    /// Also empty for a *free-impl* method: an out-of-body block's generics
-    /// live on the `ImplBlock` and are threaded by the impl-specific paths,
-    /// not treated as enclosing-type parameters.
-    ///
-    /// The single successor of the `classes.values().find(|c|
-    /// c.methods.contains(…))` scans that used to be copied (divergently)
-    /// across HIR and TIR.
     pub fn enclosing_type_generic_params(
         &self,
         method: LocalItemId<FunctionMarker>,
@@ -94,8 +57,6 @@ impl ItemTree {
         }
     }
 }
-
-// ── Index impls ───────────────────────────────────────────────────────────────
 
 impl Index<LocalItemId<FunctionMarker>> for ItemTree {
     type Output = Function;

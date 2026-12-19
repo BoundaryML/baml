@@ -10,17 +10,6 @@ export default defineConfig({
   define: {
     __DEV__: true,
   },
-  // Pre-bundle every dependency the browser tests pull in. Without this, a
-  // cold run (fresh checkout in CI) discovers dependencies mid-run,
-  // re-optimizes, and force-reloads the tester page - aborting browser test
-  // collection ("No test suite found" / "browser has been closed" depending
-  // on phase). The vitest tester entry does not include the test files, so
-  // the startup dep scan misses their import graph; pointing entries at the
-  // tests makes the scan traverse it (through the pkg-playground source
-  // alias) and prebundle up front. A bare include list cannot express the
-  // aliased sibling package's deps: pnpm's strict layout makes them
-  // unresolvable from this project root ("Failed to resolve dependency"),
-  // so only the app's own devDeps ride include.
   optimizeDeps: {
     entries: ['src/**/*.browser.test.{ts,tsx}', 'vitest.setup.browser.ts'],
     include: ['@testing-library/jest-dom/vitest', '@testing-library/react'],

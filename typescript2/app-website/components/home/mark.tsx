@@ -1,8 +1,5 @@
 import type { Mark } from './marks';
 
-/** A product's mark in its current text color, with its name in a label above it on hover. A product
- *  without a mark is a tile with its initials. `crossed` draws a line through it, for a product BAML
- *  replaces. */
 export function MarkTile({
   crossed,
   mark,

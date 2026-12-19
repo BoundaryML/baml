@@ -1,6 +1,3 @@
-//! End-to-end tests for `baml cloud auth` against an in-process mock of the
-//! Boundary login gateway.
-
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -11,7 +8,6 @@ use serde_json::Value;
 
 #[derive(Default)]
 struct MockState {
-    /// How many times device approval has been polled.
     auth_polls: Mutex<u32>,
     reject_logout: Mutex<bool>,
     refreshes: Mutex<u32>,
@@ -27,14 +23,11 @@ fn spawn_mock(state: Arc<MockState>) -> String {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            // One thread per connection so an assert! panic inside respond
-            // fails that request visibly instead of killing the accept loop.
             let state = state.clone();
             let base = base_for_thread.clone();
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
-                // Read until the full content-length body has arrived.
                 loop {
                     let n = stream.read(&mut chunk).unwrap_or(0);
                     if n == 0 {
@@ -65,10 +58,6 @@ fn spawn_mock(state: Arc<MockState>) -> String {
                     .to_string();
                 let body = req.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
                 let (status, response) = respond(&state, &base, &path, &body, &req);
-                // This thread closes the socket after one response, so say so.
-                // Otherwise the client pools the connection and may send its
-                // next request (e.g. refresh right after API-key verification)
-                // before seeing the close, failing it with a connection reset.
                 let _ = stream.write_all(
                     format!(
                         "HTTP/1.1 {status}\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{response}",

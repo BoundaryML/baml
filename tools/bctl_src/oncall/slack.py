@@ -1,4 +1,3 @@
-"""Thin wrapper around slack_sdk for oncall posting."""
 
 from __future__ import annotations
 
@@ -28,7 +27,6 @@ def post(
     *,
     blocks: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Post a message and return its Slack timestamp for threaded replies."""
     response = wc.chat_postMessage(
         channel=channel,
         text=text,
@@ -48,11 +46,6 @@ def schedule(
     blocks: list[dict[str, Any]] | None = None,
     thread_ts: str | None = None,
 ) -> None:
-    """Schedule a message for later delivery via chat.scheduleMessage.
-
-    Slack requires `post_at` to be in the future and within 120 days. Pass the
-    parent message's timestamp as `thread_ts` to schedule a threaded reply.
-    """
     if post_at.tzinfo is None:
         raise ValueError("post_at must be timezone-aware")
     wc.chat_scheduleMessage(

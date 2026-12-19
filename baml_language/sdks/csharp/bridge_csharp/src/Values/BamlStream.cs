@@ -544,8 +544,6 @@ internal sealed class BamlStreamController<T>
                 }
                 catch
                 {
-                    // A release failure cannot replace the already selected
-                    // stream result, error, or cancellation outcome.
                 }
             }
         }
@@ -579,12 +577,9 @@ internal sealed class BamlStreamController<T>
         }
         catch (AggregateException)
         {
-            // Cancellation callbacks belong to the internal driver. A callback
-            // failure cannot replace the stream's already selected terminal state.
         }
         catch (ObjectDisposedException)
         {
-            // Terminal cleanup won the race and has already released the driver.
         }
     }
 

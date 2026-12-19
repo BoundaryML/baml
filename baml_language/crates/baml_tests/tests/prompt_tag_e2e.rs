@@ -1,14 +1,3 @@
-//! BEP-049 M5e/M5f end-to-end prompt and streaming coverage.
-//!
-//! Removed with the legacy LLM path (see git history):
-//!   - `backtick_prompt_renders_into_provider_request` — asserted on the wire
-//!     request built by the legacy `call_llm_function` orchestrator; prompt
-//!     rendering is now covered by the `@render_prompt` companion tests in
-//!     `baml_src/prompt_tag_runtime/`.
-//!
-//! The remaining tests exercise the ai-world `@stream` companion against a
-//! local OpenAI Responses API endpoint.
-
 #![allow(dead_code)]
 
 use baml_tests::baml_test;
@@ -18,7 +7,6 @@ use wiremock::{
     matchers::{method, path},
 };
 
-/// An OpenAI client pointed at the mock server.
 fn client_decl(base_url: &str) -> String {
     format!(
         r#"
@@ -31,7 +19,6 @@ fn client_decl(base_url: &str) -> String {
     )
 }
 
-/// Pull the concatenated `input[].content` out of a captured Responses request.
 fn request_messages(server_requests: &[wiremock::Request]) -> String {
     let req = server_requests
         .iter()
@@ -47,7 +34,6 @@ fn request_messages(server_requests: &[wiremock::Request]) -> String {
         .join("\n")
 }
 
-/// OpenAI `content` is either a plain string or an array of `{type,text}` parts.
 fn message_text(content: &serde_json::Value) -> String {
     if let Some(s) = content.as_str() {
         return s.to_string();
@@ -64,7 +50,6 @@ fn message_text(content: &serde_json::Value) -> String {
         .unwrap_or_default()
 }
 
-/// An OpenAI Responses SSE body streaming `chunks` then completing.
 fn openai_sse_body(chunks: &[&str]) -> String {
     let mut body = String::new();
     for chunk in chunks {
@@ -81,8 +66,6 @@ fn openai_sse_body(chunks: &[&str]) -> String {
 
 #[tokio::test]
 async fn backtick_prompt_streams_through_orchestrator() {
-    // BEP-049 M5e: the streaming path must thread the same prompt closure as
-    // the oneshot path, so the rendered backtick prompt reaches the wire.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/responses"))
@@ -132,8 +115,6 @@ async fn backtick_prompt_streams_through_orchestrator() {
     );
 }
 
-/// Streaming render of `ctx.output_format()` over a CLASS return: the class
-/// schema must reach the wire on the streaming path.
 #[tokio::test]
 async fn backtick_streaming_renders_output_format() {
     let server = MockServer::start().await;

@@ -1,9 +1,3 @@
-//! Tests for `testing.TestCollector.new` via `call_function` with `copy_objects` flag.
-//!
-//! Verifies that:
-//! - `copy_objects: true` deep-extracts the `TestCollector` as a `BexExternalValue::Instance`
-//! - `copy_objects: false` returns a `BexExternalValue::Handle` (a live GC-rooted reference)
-
 mod common;
 
 use std::sync::Arc;
@@ -13,16 +7,10 @@ use bex_external_types::WeakHeapRef;
 use common::compile_for_engine;
 use sys_native::SysOpsExt;
 
-/// The source used in both tests below: a minimal program with no user code,
-/// just the stdlib's `testing.TestCollector.new` available as a top-level function.
 fn registry_source() -> &'static str {
-    // No user declarations needed; testing.TestCollector.new is from the stdlib.
     ""
 }
 
-/// Calling `testing.TestCollector.new` with `copy_objects: true` should deep-extract
-/// the `TestCollector` instance and return a `BexExternalValue::Instance` with
-/// `class_name == "testing.TestCollector"`.
 #[tokio::test]
 async fn registry_new_copy_objects_true_returns_instance() {
     let snapshot = compile_for_engine(registry_source());
@@ -40,7 +28,7 @@ async fn registry_new_copy_objects_true_returns_instance() {
             "testing.TestCollector.new",
             vec![BexExternalValue::String("".into())],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
-            true, // copy_objects: deep-extract to BexExternalValue
+            true,
         )
         .await
         .expect("testing.TestCollector.new should succeed");
@@ -53,7 +41,6 @@ async fn registry_new_copy_objects_true_returns_instance() {
                 class_name, "testing.TestCollector",
                 "expected class_name 'testing.TestCollector', got '{class_name}'"
             );
-            // TestCollector has three fields: prefix (string), tests (empty array), testsets (empty array)
             assert!(
                 fields.contains_key("tests"),
                 "expected 'tests' field in TestCollector instance"
@@ -71,9 +58,6 @@ async fn registry_new_copy_objects_true_returns_instance() {
     }
 }
 
-/// Calling `testing.TestCollector.new` with `copy_objects: false` should return a
-/// `BexExternalValue::Handle` — a live GC-rooted reference to the heap object.
-/// This is the path `collect_tests` will use.
 #[tokio::test]
 async fn registry_new_copy_objects_false_returns_handle() {
     let snapshot = compile_for_engine(registry_source());
@@ -91,7 +75,7 @@ async fn registry_new_copy_objects_false_returns_handle() {
             "testing.TestCollector.new",
             vec![BexExternalValue::String("".into())],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
-            false, // copy_objects: return Handle instead of deep-extracting
+            false,
         )
         .await
         .expect("testing.TestCollector.new should succeed");
@@ -103,10 +87,6 @@ async fn registry_new_copy_objects_false_returns_handle() {
     };
     let slab_key = handle.slab_key();
 
-    // The handle should survive a GC cycle (GC-rooted). Verify by resolving the
-    // slab key through the heap's handle table after major GC — a simple
-    // variant match can't detect the real failure (invalidated handle) because
-    // the enum variant of `result` doesn't change.
     let _stats = engine.collect_garbage().await;
     assert!(
         engine.heap().resolve_handle_ptr(slab_key).is_some(),

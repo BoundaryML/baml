@@ -1,21 +1,9 @@
-//! `definition_at` — go-to-definition at a cursor position.
-//!
-//! A thin composition over the addressing layer: [`crate::resolve::symbol_at`]
-//! identifies the symbol under the cursor, [`crate::resolve::target_definition`]
-//! maps it to the declaration's name token. All resolution cases (items,
-//! builtins, locals, fields, variants, methods, interface slots) live there.
-
 use baml_base::SourceFile;
 use text_size::TextSize;
 
 pub use crate::resolve::Location;
 use crate::resolve::{symbol_at, target_definition};
 
-/// Find the definition of the symbol at `offset` in `file`.
-///
-/// Regular function (not cached); the expensive work (`file_semantic_index`,
-/// `resolve_name_at`, inference) is internally Salsa-cached. Returns `None`
-/// if the cursor is not on an identifier or the name cannot be resolved.
 pub fn definition_at(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -30,7 +18,6 @@ mod tests {
     use super::{Location, definition_at};
     use crate::test_support::CursorTest;
 
-    /// Feature-side conveniences over the shared cursor harness.
     trait GotoExt {
         fn goto_definition(&self) -> Option<Location>;
         fn format_location_with_name(&self, loc: &Location) -> String;
@@ -498,9 +485,6 @@ function read_name(p: Person) -> string {
             .as_ref()
             .map(|l| test.format_location_with_name(l))
             .unwrap_or_else(|| "No definition found".into());
-        // Assert the exact target location (interface field `Named.fullname` at
-        // 3:3), so the test can't pass by landing on the `fullname as ...` alias
-        // entry or the interface header (both of which also read "-> fullname").
         assert!(
             desc.contains(":3:3 -> fullname"),
             "Should navigate to the interface field declaration Named.fullname (3:3), got: {desc}"
@@ -532,9 +516,6 @@ function pick_text(d: Data) -> string {
             .as_ref()
             .map(|l| test.format_location_with_name(l))
             .unwrap_or_else(|| "No definition found".into());
-        // Assert the exact target location (interface method `Serializer.encode`
-        // at 3:12), so the test can't pass by landing on the class impl method or
-        // the interface header (both of which also read "-> encode").
         assert!(
             desc.contains(":3:12 -> encode"),
             "Should navigate to the interface method declaration Serializer.encode (3:12), got: {desc}"
@@ -543,9 +524,6 @@ function pick_text(d: Data) -> string {
 
     #[test]
     fn member_access_never_resolves_to_a_shadowing_local() {
-        // `e.message` names a FIELD; a parameter of the same name is in
-        // scope. The member span commits to member resolution — landing on
-        // the parameter would be wrong-name navigation.
         let test = CursorTest::new(
             r#"
 class IoError {
@@ -566,7 +544,6 @@ function respond(message: string, e: IoError) -> string {
             "lands on the field declaration line, got: {desc}"
         );
 
-        // The bare name in the same body still resolves to the parameter.
         let bare = CursorTest::new(
             r#"
 class IoError {
@@ -589,8 +566,6 @@ function respond(message: string, e: IoError) -> string {
 
     #[test]
     fn qualified_names_resolve_in_expressions_and_annotations() {
-        // `util.Widget` in a type ANNOTATION — no expression claims the
-        // token, so this exercises the CST dot-chain rung.
         let mut builder = CursorTest::builder();
         builder.source(
             "util/helpers.baml",
@@ -620,9 +595,6 @@ function build() -> int {
 
     #[test]
     fn stdlib_call_targets_resolve_to_builtin_sources() {
-        // `baml.http.fetch` in an EXPRESSION — the inference ladder has no
-        // member record for a namespace-qualified name, so this exercises
-        // the resolve_path_at fallback inside the member-position claim.
         let test = CursorTest::new(
             r#"
 function get(url: string) -> string {
@@ -642,8 +614,6 @@ function get(url: string) -> string {
 
     #[test]
     fn operator_definition_is_the_receiver_impl_method() {
-        // `+` on ints navigates to `Add for int`'s `add` override in the
-        // stdlib sources — the impl, not the interface declaration.
         let test = CursorTest::new(
             r#"
 function example() -> int {
@@ -686,14 +656,9 @@ implements Yielding for Widget {
         let loc = test.goto_definition().expect("binding resolves");
         let text = loc.file.text(&test.db);
         assert_eq!(&text[loc.range], "Output");
-        // The interface's declaration, not the binding's own token.
         let decl_offset = text.find("type Output").expect("declaration") + "type ".len();
         assert_eq!(usize::from(loc.range.start()), decl_offset);
     }
-    /// A member reached through an interface projection or a
-    /// null-short-circuiting access is still a member: goto lands on the
-    /// interface's declaration. Both spellings resolved to nothing before
-    /// their member-name spans were recorded and claimed.
     #[test]
     fn a_projection_and_an_optional_access_reach_the_declaration() {
         const SRC: &str = r#"interface Shows {

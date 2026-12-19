@@ -1,13 +1,5 @@
 import type { Metadata } from 'next';
 
-// Central helper for on-brand link previews. Every page builds its metadata
-// through `createMetadata`, which wires a complete Open Graph + Twitter card
-// pointing at the shared `/api/og` renderer so each page gets a branded
-// preview image with its own headline.
-
-// Resolve the public base URL from the deployment's own production domain
-// (e.g. new.boundaryml.com) rather than hardcoding a host — otherwise og:image
-// and canonical URLs point at a different site than the one being served.
 export const SITE_URL =
   process.env.NEXT_PUBLIC_BASE_URL ??
   (process.env.VERCEL_PROJECT_PRODUCTION_URL
@@ -16,14 +8,10 @@ export const SITE_URL =
 
 export const TWITTER_HANDLE = '@boundaryml';
 
-/** Build the `/api/og` URL that renders a page's preview image. */
 export function ogImagePath(opts: {
   title: string;
-  /** Card subtitle, under the headline. */
   description?: string;
-  /** Render the podcast host avatars. */
   podcast?: boolean;
-  /** Render the team photo. */
   team?: boolean;
 }): string {
   const search = new URLSearchParams();
@@ -35,28 +23,18 @@ export function ogImagePath(opts: {
 }
 
 export interface CreateMetadataOptions {
-  /** Page headline — used for <title> (templated to "… | BAML"), OG and the preview image. */
   title: string;
   description: string;
-  /** Path for canonical + og:url, e.g. "/quickstart". Defaults to "/". */
   path?: string;
-  /** Deprecated: the card no longer renders a kicker. Ignored. */
   eyebrow?: string;
-  /** Override the OG/Twitter/image title when it should differ from <title>. */
   ogTitle?: string;
-  /** Card subtitle, under the headline. Use only for a real fact. */
   ogSubtitle?: string;
-  /** Card variant: podcast host avatars (/podcast). */
   podcast?: boolean;
-  /** Card variant: the team photo (/who-are-we). */
   team?: boolean;
-  /** Set an exact <title>, bypassing the "… | BAML" template. */
   titleAbsolute?: string;
-  /** Provide a custom preview image instead of the generated one. */
   image?: string;
   type?: 'website' | 'article';
   keywords?: string | string[];
-  /** Set false for noindex pages (members-only, etc.). */
   indexable?: boolean;
 }
 
@@ -112,8 +90,6 @@ export function createMetadata({
   };
 }
 
-/** The Open Graph fields the homepage and the blog share: the site's share card, in the same dark
- *  brand as every other page's (/api/og), and the site name. */
 export const OG_SITE = {
   images: [
     {

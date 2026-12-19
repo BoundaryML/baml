@@ -1,17 +1,3 @@
-//! Differential sweep of the EXISTING pattern/exhaustiveness corpora (the
-//! curated TIR test projects) through both engines: per function, does
-//! hir_ty's usefulness verdict agree with TIR's E0062? One snapshot per
-//! corpus renders every function's verdict pair, so agreements are proven
-//! and every divergence is a reviewed line - the same discipline as the
-//! fixture dumps, applied to the thousand-line legacy corpus instead of
-//! hand-written fixtures.
-//!
-//! Known deliberate divergences (marked in the snapshots): functions
-//! where TIR SUPPRESSES E0062 after an arm-level type error (its
-//! `pattern_had_error` cascade gate) - hir_ty has no diagnostics yet, so
-//! it reports the honest non-exhaustive verdict; both engines reject the
-//! function either way. S17 decides the suppression policy.
-
 use std::{fmt::Write as _, path::Path};
 
 use baml_compiler2_hir::body::BodyOwnerId;

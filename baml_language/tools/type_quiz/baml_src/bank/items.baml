@@ -1,8 +1,3 @@
-// Items: what turns a fact into a case a learner sees.
-
-/// The diagnostic a rejected case produces at `site`. Compiler surface, so
-/// bank data; every flow site reports the same mismatch code, and overlapping
-/// implementations have their own.
 function rejection_code(site: root.algebra.SiteKind) -> string throws never {
     match (site) {
         root.algebra.SiteKind.Let => "E0001",
@@ -14,8 +9,6 @@ function rejection_code(site: root.algebra.SiteKind) -> string throws never {
     }
 }
 
-/// A derivation's pair oriented as a flow: a value of `source` meets a slot
-/// of `target`, and `relation` is how `source` relates to `target`.
 class Oriented {
     source: root.algebra.Ty,
     target: root.algebra.Ty,
@@ -23,7 +16,6 @@ class Oriented {
     reversed: bool,
 }
 
-/// `d`'s pair flowing forwards (left into right) or, `reversed`, backwards.
 function orient(
     d: root.algebra.Derivation,
     relation: root.algebra.Relation,
@@ -46,8 +38,6 @@ function orient(
     }
 }
 
-/// `relation`, which holds between the derivation's left and right, read in
-/// the flow's direction.
 function in_direction(relation: root.algebra.Relation, flow: Oriented) -> root.algebra.Relation
     throws never
 {
@@ -58,9 +48,6 @@ function in_direction(relation: root.algebra.Relation, flow: Oriented) -> root.a
     }
 }
 
-/// The rule a site contributes: what the construct does with the relation
-/// the fact established. It is the last claim of every case, and the one
-/// thing in a trace that is not the type-system content being asked about.
 function site_rule(site: root.algebra.SiteKind) -> root.engine.Rule throws never {
     match (site) {
         root.algebra.SiteKind.Let
@@ -72,16 +59,12 @@ function site_rule(site: root.algebra.SiteKind) -> root.engine.Rule throws never
     }
 }
 
-/// Whether `name` is a rule some site contributes. Read off the sites
-/// themselves, so a new site's rule cannot be left out of the reckoning.
 function is_site_rule(name: string) -> bool throws never {
     root.algebra.all_sites().some((site) -> {
         site_rule(site).name == name
     })
 }
 
-/// The site's own rule at this case: which type met which slot and what
-/// follows, or what two `implements` blocks make of the pair.
 function site_claim(
     site: root.algebra.SiteKind,
     flow: Oriented,
@@ -111,8 +94,6 @@ function site_claim(
             `at ${root.algebra.site_phrase(site)}, a value of type ${s} meets a slot of type ${t}: ${s} <: ${t} ${outcome}`
         },
     };
-    // The site's own rule is always what the answer turns on: it is the one
-    // that says what the construct makes of the pair.
     root.engine.Claim {
         rule: site_rule(site),
         instance,
@@ -120,15 +101,9 @@ function site_claim(
     }
 }
 
-/// What a seed settles before either direction of a case is rendered.
-///
-/// Both directions are spelled from one of these, so they can differ in
-/// nothing but the swap: the names in particular are drawn from the pair
-/// itself rather than from the direction it flows in.
 class Drawn {
     d: root.algebra.Derivation,
     relation: root.algebra.Relation,
-    /// Which way this seed flows the pair.
     reversed: bool,
     site: root.algebra.SiteKind,
     names: root.algebra.SiteNames,
@@ -141,9 +116,6 @@ function draw_flow(fact: Fact, sites: root.algebra.SiteKind[], seed: root.engine
     let d = (fact.generate)(streams.left).value;
     let relation = root.algebra.decided(root.algebra.knowledge(d)) ?? return null;
     let direction = root.engine.below(streams.right, 2);
-    // A pair that mentions a type variable can only be spelled where the
-    // probe's own function binds it, so the site is drawn from what this
-    // pair can actually be written at.
     let usable = root.algebra.sites_for(sites, root.algebra.left_of(d), root.algebra.right_of(d));
     if (usable.length() == 0) {
         return null;
@@ -161,22 +133,12 @@ function draw_flow(fact: Fact, sites: root.algebra.SiteKind[], seed: root.engine
     }
 }
 
-/// One direction of a drawn pair at its site, before anything is rendered:
-/// which type meets which slot, where, and what the compiler must say.
-///
-/// The site travels with it. What a site does with a relation is the site's
-/// own question — a flow site accepts what flows into it, and the coherence
-/// site rejects exactly the pair that is equivalent — so anything asking what
-/// a belief about these types would predict has to ask that question, and
-/// cannot ask it without the site. Carrying it here is what stops a reader
-/// of this value reaching for the flow-site answer at a site that inverts it.
 class Cast {
     flow: Oriented,
     site: root.algebra.SiteKind,
     compiles: bool,
 }
 
-/// `drawn`'s pair flowing one way at its site.
 function cast_of(drawn: Drawn, reversed: bool) -> Cast throws never {
     let flow = orient(drawn.d, drawn.relation, reversed);
     Cast {
@@ -186,33 +148,21 @@ function cast_of(drawn: Drawn, reversed: bool) -> Cast throws never {
     }
 }
 
-/// One direction of a fact at a site as a program: the cast, and the case
-/// that renders it.
 class Flowed {
     cast: Cast,
     case: root.engine.Case,
 }
 
-/// Whether a fact drawn at this site renders two programs that answer
-/// differently, so it can be put side by side.
-///
-/// At a directed site an equivalence and an unrelated pair read the same
-/// both ways, so only a strict relation pairs. At an undirected site nothing
-/// does: the reverse draw is the same program with its parts the other way
-/// up, and the same answer.
 function pairs(site: root.algebra.SiteKind, relation: root.algebra.Relation) -> bool throws never {
     root.algebra.directed(site)
         && root.algebra.compiles_when(site, relation)
             != root.algebra.compiles_when(site, root.algebra.mirror(relation))
 }
 
-/// The explanation of `cast`: its derivation's `claims`, then what the site
-/// makes of the pair.
 function trace_of(claims: root.engine.Claim[], cast: Cast) -> root.engine.Claim[] throws never {
     claims.concat([site_claim(cast.site, cast.flow, cast.compiles)])
 }
 
-/// The pair of `drawn` flowing one way at its site, as a case.
 function flowed(drawn: Drawn, reversed: bool) -> Flowed throws never {
     let cast = cast_of(drawn, reversed);
     let probe = root.algebra.probe(cast.site, cast.flow.source, cast.flow.target, drawn.names);
@@ -240,16 +190,11 @@ function flowed(drawn: Drawn, reversed: bool) -> Flowed throws never {
     }
 }
 
-/// What one naive model believes of a pair: `null` when its overrides leave
-/// the pair undecided.
 class Belief {
     model: string,
     relation: root.algebra.Relation?,
 }
 
-/// What every naive model believes of `d`'s pair. A belief does not depend
-/// on which way the pair then flows, so it is replayed once and read both
-/// ways.
 function beliefs(d: root.algebra.Derivation) -> Belief[] throws never {
     models().map((model) -> {
         Belief {
@@ -259,16 +204,11 @@ function beliefs(d: root.algebra.Derivation) -> Belief[] throws never {
     })
 }
 
-/// What `belief` predicts the compiler will say about `cast`, read at the
-/// site the cast stands at. Null for an undecided belief, which is not a
-/// prediction and so cannot be wrong.
 function predicted(belief: Belief, cast: Cast) -> bool? throws never {
     let believed = belief.relation ?? return null;
     root.algebra.compiles_when(cast.site, in_direction(believed, cast.flow))
 }
 
-/// The naive models, of those that hold `believed`, that read `cast`'s
-/// verdict the other way.
 function traps_of(believed: Belief[], cast: Cast) -> string[] throws never {
     believed.filter_map((belief) -> {
         let says = predicted(belief, cast) ?? return null;
@@ -280,23 +220,14 @@ function traps_of(believed: Belief[], cast: Cast) -> string[] throws never {
     })
 }
 
-/// The naive models that read `cast`'s verdict the other way.
 function flow_traps(d: root.algebra.Derivation, cast: Cast) -> string[] throws never {
     traps_of(beliefs(d), cast)
 }
 
-/// The rules the tracer reads a question by: `names` without the rule its
-/// site contributed, which frames every question and is the subject of
-/// none. The one reading of a question's rules, whether the question is a
-/// case, a choice, or a casting that was never rendered.
 function without_site_rules(names: string[]) -> string[] throws never {
     names.filter((name) -> { !is_site_rule(name) })
 }
 
-/// A casting from what explains it, so that what selection reads of a
-/// casting is what the tracer would read of the case: the rules its answer
-/// would be evidence about, the models it would fool, and the numbers the
-/// sampler scores it by.
 function casting(
     trace: root.engine.Claim[],
     flips: int,
@@ -310,8 +241,6 @@ function casting(
     }
 }
 
-/// `cast` as selection sees it, given its derivation's `claims` and what is
-/// `believed` of its pair: nothing is rendered.
 function casting_of(
     drawn: Drawn,
     claims: root.engine.Claim[],
@@ -327,9 +256,6 @@ function casting_of(
     )
 }
 
-/// A member of a draw with what every casting of it reads: its derivation's
-/// claims and what the models believe of its pair. Worked out once a member,
-/// since both are the same whichever way the pair flows.
 class Replayed {
     drawn: Drawn,
     claims: root.engine.Claim[],
@@ -344,7 +270,6 @@ function replayed(drawn: Drawn) -> Replayed throws never {
     }
 }
 
-/// `replay`'s pair flowing the way `reversed` says, as selection sees it.
 function cast_in(replay: Replayed, reversed: bool) -> root.engine.Casting throws never {
     casting_of(
         replay.drawn,
@@ -354,13 +279,6 @@ function cast_in(replay: Replayed, reversed: bool) -> root.engine.Casting throws
     )
 }
 
-/// Member `chosen` of `all`, served in the direction `reversed`: the case
-/// rendered, and every casting of every member — both directions of each —
-/// worked out without rendering anything else.
-///
-/// # Panics
-///
-/// - `baml.panics.Unreachable` if `all` has no member `chosen`.
 function candidate_of(all: Drawn[], chosen: int, reversed: bool) -> root.engine.Candidate
     throws never
 {
@@ -378,18 +296,10 @@ function candidate_of(all: Drawn[], chosen: int, reversed: bool) -> root.engine.
     )
 }
 
-/// What a seed makes of a shape: every member drawn at it, and which of them
-/// it serves.
 class Dealt {
     all: Drawn[],
     chosen: int,
 
-    /// The member served.
-    ///
-    /// # Panics
-    ///
-    /// - `baml.panics.Unreachable` if `chosen` is no member of `all`, which
-    ///   `deal` never builds.
     function served(self) -> Drawn throws never {
         self.all.at(self.chosen)
             ?? throw baml.panics.Unreachable {
@@ -398,12 +308,6 @@ class Dealt {
     }
 }
 
-/// `shape` dealt at `seed`: each member drawn from a stream of its own, and
-/// which of them is served decided by a coin that nothing drawn can see.
-///
-/// `null` unless every member draws. A draw missing a member would show
-/// selection a lottery of the members that remained, which may all answer
-/// one way — the very thing a shape exists to hide.
 function deal(shape: Shape, sites: root.algebra.SiteKind[], seed: root.engine.Seed) -> Dealt?
     throws never
 {
@@ -423,21 +327,12 @@ function deal(shape: Shape, sites: root.algebra.SiteKind[], seed: root.engine.Se
     }
 }
 
-/// What differs between the two directions of one fact, in the learner's
-/// terms. It says which two types swap places and not which way round the
-/// compiler wants them: that is the question.
 function flow_difference(cast: Cast) -> string throws never {
     let a = `\`${root.algebra.render(cast.flow.source)}\``;
     let b = `\`${root.algebra.render(cast.flow.target)}\``;
     `the same program twice with the two types swapped: at ${root.algebra.site_phrase(cast.site)}, one of them lets a value of type ${a} meet a slot of type ${b}, and the other a value of type ${b} meet a slot of type ${a}`
 }
 
-/// The naive models that would pick the wrong one of two directions.
-///
-/// A model picks the direction its own beliefs let flow. Where its beliefs
-/// let both flow, or neither, it has no pick to be wrong about: a choice
-/// does not trap a model that a single program does, and crediting it would
-/// hold a learner's answer against a belief that could not have produced it.
 function choice_traps(believed: Belief[], one: Cast, other: Cast) -> string[] throws never {
     believed.filter_map((belief) -> {
         let says_one = predicted(belief, one) ?? return null;
@@ -450,13 +345,6 @@ function choice_traps(believed: Belief[], one: Cast, other: Cast) -> string[] th
     })
 }
 
-/// A shape exercised at a flow site. A coin chooses which of its facts a
-/// draw is, and another which way that fact's pair flows: half the seeds
-/// forwards and half backwards, so a strict fact yields a compiling case as
-/// often as a rejected one, and a fact that answers one way in either
-/// direction stands in its shape beside one that answers the other. The
-/// direction is part of the explanation: the flow claim names which type
-/// meets which slot.
 class FlowItem {
     shape: Shape,
     status: root.engine.Status,
@@ -479,10 +367,6 @@ class FlowItem {
         function foil(self, seed: root.engine.Seed) -> root.engine.Foil? throws never {
             let dealt = deal(self.shape, self.sites, seed) ?? return null;
             let drawn = dealt.served();
-            // Exactly one direction of a strict relation compiles, so a
-            // strict fact, and only a strict fact, has a second program to
-            // offer. That the two do answer differently is held to by the
-            // suite, which reads it off the two keys.
             if (!pairs(drawn.site, drawn.relation)) {
                 return null;
             }
@@ -602,11 +486,6 @@ class UnguardedCycleItem {
     }
 }
 
-/// `let x: A | (B | C) = v` for a `v` of type `A | B | D`, which the spec
-/// rejects — `D` is in neither part — and the compiler accepts: see
-/// COMPILER_DIVERGENCE.md, CD-003. It is `union_regrouped_differs` put where
-/// `sites_for` will not put it: at the binding, flowing into the side that
-/// nests.
 class NestedUnionLetItem {
     implements root.engine.Item {
         function id(self) -> string throws never {
@@ -625,8 +504,6 @@ class NestedUnionLetItem {
             let d = union_regrouped_differs(streams.left).value;
             let relation = root.algebra.decided(root.algebra.knowledge(d)) ?? return null;
             let none: string[] = [];
-            // The fact nests its left side, so flowing backwards is what
-            // makes the nested union the annotation.
             let drawn = Drawn {
                 d,
                 relation,
@@ -637,8 +514,6 @@ class NestedUnionLetItem {
             candidate_of([drawn], 0, true)
         }
 
-        /// The other direction is rejected by the spec and the compiler
-        /// alike, so there is no second program that answers differently.
         function foil(self, seed: root.engine.Seed) -> root.engine.Foil? throws never {
             null
         }

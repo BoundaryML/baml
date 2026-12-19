@@ -1,9 +1,5 @@
-/** Shared invocation-context contracts; no instrumentation or trace hooks.
- * Mirrors the Python cases guided by host_tracing.py CTX/ASYNC/CB/ID scenarios.
- */
 import { describe, expect, it } from 'vitest';
 import { trace } from './baml_sdk/index.js';
-// Private carrier access is for execution-context conformance only.
 import { _currentExecutionContext as currentExecutionContext, _withExecutionContext as withExecutionContext } from "@boundaryml/baml-bridge";
 import * as baml from './baml_sdk/host_callable_tests/index.js';
 import * as contextBaml from './baml_sdk/execution_context_tests/index.js';
@@ -118,7 +114,6 @@ describe('invocation_trace_context', () => {
         await release;
         expectMetadata(active.run(() => trace.current_context_sync().metadata), { request: 7 });
       } catch (error) {
-        // The cancelled waiter cannot report failures from physical cleanup.
         cleanupErrors.push(error);
         throw error;
       } finally { exited = true; markExited(); }

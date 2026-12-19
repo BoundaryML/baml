@@ -1,23 +1,3 @@
-//! Playground env var resolution via WebSocket.
-//!
-//! Resolution order:
-//! 1. User overrides (manual entries from the playground UI)
-//! 2. Process environment (`std::env::var`) — e.g. from direnv / .envrc
-//! 3. For a key the project declares (`env.FOO` in a client): WebSocket
-//!    roundtrip to the webview, which prompts the user and blocks the run
-//!    until they answer.
-//! 4. For any other key: unset, immediately and without notifying the UI.
-//!
-//! The split at 3/4 is deliberate. A declared key is one the project cannot
-//! run without, so stopping to ask is worth it. A key discovered at runtime
-//! through `baml.env.get("...")` is usually optional (`?? "default"`), and
-//! freezing a live run behind a modal for one of those is worse than
-//! reporting it unset and letting the user set it and run again.
-//!
-//! Step 4 stays silent because the UI has no "just so you know" channel for
-//! env vars: `EnvVarRequest` both badges the key as required and opens the env
-//! dialog. Sending one for an optional key reopens that dialog on every run.
-
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -43,16 +23,11 @@ const ENV_REQUEST_TIMEOUT_SECS: u64 = 120;
 const ENV_REQUEST_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(ENV_REQUEST_TIMEOUT_SECS);
 
-/// Shared state for resolving env var requests from the webview.
 pub struct PlaygroundEnvState {
     pending: Mutex<HashMap<u64, PendingEnvRequest>>,
     broadcast_tx: broadcast::Sender<WsOutMessage>,
     run_store: Arc<InMemoryRunStore>,
     session_store: Arc<PlaygroundSessionStore>,
-    /// Env vars the compiled project declares (`env.FOO`). Only these are
-    /// worth blocking a run to ask about. Refreshed from the compiled project
-    /// rather than accumulated, so a key that stops being referenced stops
-    /// blocking.
     declared_keys: Mutex<HashSet<String>>,
     next_id: AtomicU64,
 }
@@ -83,7 +58,6 @@ impl PlaygroundEnvState {
         }
     }
 
-    /// Record the env vars the compiled project references by name.
     pub fn set_declared_keys(&self, names: &[String]) {
         *self.declared_keys.lock() = names.iter().cloned().collect();
     }
@@ -92,7 +66,6 @@ impl PlaygroundEnvState {
         self.declared_keys.lock().contains(key)
     }
 
-    /// Resolve a pending env var request (called by WS handler on envVarResponse).
     pub fn resolve(&self, id: u64, value: Option<String>) {
         let pending = self.pending.lock().remove(&id);
         if let Some(pending) = pending {
@@ -103,7 +76,6 @@ impl PlaygroundEnvState {
         }
     }
 
-    /// Resolve a pending env request through the run-scoped command path.
     pub fn resolve_for_run(
         &self,
         boundary_id: BoundaryId,
@@ -153,8 +125,6 @@ impl PlaygroundEnvState {
         RequestCommandOutcome::Accepted.as_wire_str()
     }
 
-    /// Resolve pending env waiters for a cancelled host call without adding
-    /// another `RunStore` payload; `cancel_run` already recorded cancellation.
     pub fn cancel_for_host_call(&self, host_call_id: &HostCallId) {
         let cancelled = {
             let mut pending = self.pending.lock();
@@ -174,19 +144,15 @@ impl PlaygroundEnvState {
         }
     }
 
-    /// Mirror a SessionStore-owned env override into the native resolver.
     pub fn set_override(&self, key: String, value: String) {
         self.session_store.set_env_override(key, value);
     }
 
-    /// Remove the native mirror for a SessionStore-owned env override.
     pub fn remove_override(&self, key: &str) {
         self.session_store.remove_env_override(key);
     }
 }
 
-/// `IoNamespaceEnv` implementation: user overrides → process env → prompt the
-/// UI (declared keys only) → unset.
 pub struct PlaygroundEnv(pub Arc<PlaygroundEnvState>);
 
 impl sys_ops::io::IoNamespaceEnv for PlaygroundEnv {
@@ -207,7 +173,6 @@ impl sys_ops::io::IoNamespaceEnv for PlaygroundEnv {
             broadcast_run_patch(&self.0.broadcast_tx, &patch);
         }
 
-        // 1. Check user overrides (manual entries from the playground dialog).
         if let Some(value) = self.0.session_store.env_override(&key) {
             if let Some(patch) = self.0.run_store.ingest_env_resolved(
                 &host_call_id,
@@ -221,9 +186,7 @@ impl sys_ops::io::IoNamespaceEnv for PlaygroundEnv {
             return SysOpOutput::ok(Some(value));
         }
 
-        // 2. Check process environment (direnv, .envrc, .env, etc.).
         if let Some(value) = baml_env::raw_var(&key) {
-            // Notify the UI so it can display the shell-provided value.
             let _ = self.0.broadcast_tx.send(WsOutMessage::EnvVarFromShell {
                 variable: key.clone(),
                 value: value.clone(),
@@ -240,15 +203,6 @@ impl sys_ops::io::IoNamespaceEnv for PlaygroundEnv {
             return SysOpOutput::ok(Some(value));
         }
 
-        // 3. Not set anywhere, and the project never declared it — almost
-        //    always an optional lookup with a `??` fallback behind it. Report
-        //    unset and move on.
-        //
-        //    Deliberately silent: `EnvVarRequest` is the UI's signal to mark a
-        //    key required and open the env dialog, so sending one here would
-        //    reopen that dialog on every run and badge an optional key as
-        //    required. The resolution still lands in the run store, so the run
-        //    view shows the key was looked up and came back unset.
         if !self.0.is_declared(&key) {
             if let Some(patch) = self.0.run_store.ingest_env_resolved(
                 &host_call_id,
@@ -262,7 +216,6 @@ impl sys_ops::io::IoNamespaceEnv for PlaygroundEnv {
             return SysOpOutput::ok(None);
         }
 
-        // 4. A declared key the run cannot proceed without: ask, and wait.
         let state = self.0.clone();
         SysOpOutput::async_op(async move {
             let (tx, rx) = oneshot::channel();
@@ -346,9 +299,6 @@ mod tests {
         );
     }
 
-    /// An undeclared key must not park the run on a UI prompt, and must not
-    /// emit `EnvVarRequest` — that message reopens the env dialog every run
-    /// and badges an optional key as required.
     #[test]
     fn undeclared_key_resolves_to_unset_without_waiting_or_prompting() {
         use sys_ops::io::IoNamespaceEnv;

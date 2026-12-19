@@ -59,8 +59,6 @@ function withQueryParam(path: string, key: string, value: string): string {
   return `${pathname}${nextQuery ? `?${nextQuery}` : ""}${hash ? `#${hash}` : ""}`;
 }
 
-// Sidebar scroll offsets per BEP, so the nav keeps its place when the shell
-// remounts (e.g. loading skeleton → content). Module-level on purpose.
 const navScrollPositions = new Map<number, number>();
 
 function highlightElement(target: Element) {
@@ -166,7 +164,6 @@ const [copied, setCopied] = useState(false);
       : "skip"
   );
 
-  // Calculate total comment count from per-page counts (avoids needing new query for nav)
   const totalCommentCount = useMemo(() => {
     if (!commentCounts) return 0;
     return Object.values(commentCounts).reduce((sum, count) => sum + count, 0);
@@ -444,8 +441,6 @@ const [copied, setCopied] = useState(false);
     navigateToSection(section);
   };
 
-  // Restore the sidebar's scroll offset when its container (re)mounts, so
-  // navigating doesn't visibly reset a long page list back to the top.
   const restoreNavScroll = useCallback(
     (el: HTMLDivElement | null) => {
       if (!el) return;
@@ -724,7 +719,6 @@ const [copied, setCopied] = useState(false);
         {
           id: MAIN_CONTENT_ID,
           title: "README",
-          // Keep README visible even when the document starts blank.
           hasContent: true,
         },
         ...(viewingVersion?.pagesSnapshot ?? []).map((p) => ({
@@ -738,7 +732,6 @@ const [copied, setCopied] = useState(false);
         {
           id: MAIN_CONTENT_ID,
           title: "README",
-          // Keep README visible even when the document starts blank.
           hasContent: true,
         },
         ...bep.pages.map((p) => ({
@@ -934,7 +927,6 @@ const [copied, setCopied] = useState(false);
 
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
           <aside className="lg:col-span-1">
-            {/* max-h + overflow so a long page list stays reachable while stuck */}
             <div
               ref={restoreNavScroll}
               onScroll={(e) =>

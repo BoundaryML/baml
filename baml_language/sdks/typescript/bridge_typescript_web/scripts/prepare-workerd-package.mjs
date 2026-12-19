@@ -63,9 +63,6 @@ if (
 }
 writeFileSync(resolve(workerd, "native.js"), workerdNative);
 
-// Cloudflare documents this explicit instantiation for wasm-bindgen's bundler output:
-// https://developers.cloudflare.com/workers/languages/rust/#javascript-plumbing-wasm-bindgen
-// Keep this export workerd-only: nodejs_compat also exposes a Node-like `process` global.
 writeFileSync(resolve(workerdWasm, "bridge_web_core.js"), `
 import * as imports from "./bridge_web_core_bg.js";
 import workerdModule from "./bridge_web_core_bg.wasm";

@@ -1,7 +1,3 @@
-//! Blocks and statements. A block's statements are separated by lines; its
-//! value is the final expression with no `;`. A `//#` line in a block is a
-//! statement of its own.
-
 use baml_syntax::{
     Token,
     nodes::{
@@ -28,8 +24,6 @@ use crate::{
     types::any_type,
 };
 
-/// The block its `{` opens, through its `}`. An unclosed block ends at an
-/// item keyword, which no statement can begin with.
 pub(crate) fn block(p: &mut Parser<'_, '_>, l: Token!["{"]) -> Id<Block> {
     let (stmts, tail) = match p.enter_nesting("a block") {
         Ok(()) => {
@@ -37,7 +31,6 @@ pub(crate) fn block(p: &mut Parser<'_, '_>, l: Token!["{"]) -> Id<Block> {
             p.leave_nesting();
             lines
         }
-        // Too deep: the interior is skipped as reported, the block empty.
         Err(_) => (Vec::new(), None),
     };
     let stmts = p.out.alloc_list(stmts);
@@ -45,8 +38,6 @@ pub(crate) fn block(p: &mut Parser<'_, '_>, l: Token!["{"]) -> Id<Block> {
     p.alloc(Mark::of(l), Block { l, stmts, tail, r })
 }
 
-/// The `{ … }` a construct's header is followed by, or the reported `Missing`
-/// named `expected`.
 pub(crate) fn body_block(p: &mut Parser<'_, '_>, expected: &str) -> Result<Id<Block>, Missing> {
     match p.cur.eat::<punct::LBrace>() {
         Some(l) => Ok(block(p, l)),
@@ -54,10 +45,6 @@ pub(crate) fn body_block(p: &mut Parser<'_, '_>, expected: &str) -> Result<Id<Bl
     }
 }
 
-/// The lines of a body up to its `}` (or the end of the input, or an item
-/// keyword): the statements and the tail expression, if the last line is one
-/// with no `;`. `first` is an expression the caller already parsed as the
-/// body's first line.
 pub(crate) fn body_lines(
     p: &mut Parser<'_, '_>,
     first: Option<AnyExpr>,
@@ -82,7 +69,6 @@ pub(crate) fn body_lines(
     (stmts, None)
 }
 
-/// The `//#` lines at the cursor, each a statement.
 fn header_stmts(p: &mut Parser<'_, '_>, stmts: &mut Vec<AnyStmt>) {
     while let Some(token) = p.cur.eat::<doc::HeaderComment>() {
         stmts.push(AnyStmt::Header(
@@ -91,10 +77,8 @@ fn header_stmts(p: &mut Parser<'_, '_>, stmts: &mut Vec<AnyStmt>) {
     }
 }
 
-/// What one line of a block parsed to.
 enum Line {
     Stmt(AnyStmt),
-    /// An expression with no `;` that the block's `}` follows: its value.
     Tail(AnyExpr),
 }
 
@@ -121,7 +105,6 @@ fn stmt(p: &mut Parser<'_, '_>) -> Line {
     } else if let Some(kw) = p.cur.eat_in::<TestKw>() {
         AnyStmt::Test(test_def(p, Vec::new(), kw, TestPosition::Stmt))
     } else if p.cur.at_in::<DocToken>() {
-        // Only a declaration is documented; a body has none.
         let mark = p.cur.mark();
         let range = p.cur.error_range();
         p.cur.skip();
@@ -143,9 +126,6 @@ fn stmt(p: &mut Parser<'_, '_>) -> Line {
     Line::Stmt(stmt)
 }
 
-/// The line an expression makes: an assignment when an assignment operator
-/// follows it; the body's tail when nothing but the `}` follows it; else a
-/// statement with its `;` if it has one.
 fn expr_line(p: &mut Parser<'_, '_>, expr: AnyExpr) -> Line {
     let mark = p.mark_of_any(&expr);
     if let Some(op) = p.cur.eat_op::<AssignOp>() {
@@ -160,8 +140,6 @@ fn expr_line(p: &mut Parser<'_, '_>, expr: AnyExpr) -> Line {
     Line::Stmt(AnyStmt::Expr(p.alloc(mark, ExprStmt { expr, semi })))
 }
 
-/// `value;` after `target op`: the value is an expression, so a second
-/// assignment operator in it is reported (assignment does not chain).
 fn assign_stmt(
     p: &mut Parser<'_, '_>,
     mark: Mark,
@@ -186,21 +164,16 @@ fn assign_stmt(
     )
 }
 
-/// `let type Name …` — a `let` whose binding is simply named `type` has no
-/// name after it.
 pub(crate) fn at_let_type(cur: Cursor<'_>) -> bool {
     cur.at(TokenKind::Let) && cur.nth_is(1, TokenKind::Type) && cur.nth_is_ident(2)
 }
 
-/// Whether a `let` or assignment statement owns its `;`: not in a C-style
-/// `for` header, where the header does (and the step has none).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Semi {
     Own,
     Leave,
 }
 
-/// `let pattern = init else { … };` after its `let`/`const`.
 pub(crate) fn let_stmt(
     p: &mut Parser<'_, '_>,
     introducer: Token![LetIntroducer],
@@ -214,8 +187,6 @@ pub(crate) fn let_stmt(
     };
     let else_branch = p.cur.eat::<kw::Else>().map(|kw| {
         let block = if p.cur.at(TokenKind::If) {
-            // `else if` has no value to chain through; the `if` is left for
-            // the next statement.
             Err(p.missing("block after 'else' (`else if` is not valid in let-else)"))
         } else {
             body_block(p, "block after 'else'")
@@ -239,8 +210,6 @@ pub(crate) fn let_stmt(
     )
 }
 
-/// `let type T extends A & B = operand else { … };` — the `else` runs when the
-/// type misses a bound, so it is meaningful only on the bounded form.
 impl Parse for TypeBindingStmt {
     type Head = (Token!["let"], Token!["type"]);
     fn parse(p: &mut Parser<'_, '_>, (let_kw, type_kw): Self::Head) -> Id<Self> {
@@ -285,23 +254,17 @@ impl Parse for TypeBindingStmt {
     }
 }
 
-/// The removed body-level `type Name = …` statement: `type` is contextual
-/// in expressions, so only the complete head claims the position.
 fn at_removed_type_binding(cur: Cursor<'_>) -> bool {
     cur.at(TokenKind::Type) && cur.nth_is_ident(1) && cur.nth_is(2, TokenKind::Equals)
 }
 
-/// E0098 for a removed `type T = …;` statement, spelling the `let type`
-/// replacement. The right-hand side is read as a type only to find where
-/// the statement ends; nothing inside it is kept or reported, as the
-/// statement's own diagnostic covers it.
 fn removed_type_binding(p: &mut Parser<'_, '_>) -> Id<baml_syntax::tree::Bogus> {
     let mark = p.cur.mark();
     let name = p.cur.text_at(1).unwrap_or_default().to_string();
     let rhs = p.probe(|p| {
-        p.cur.skip(); // type
-        p.cur.skip(); // name
-        p.cur.skip(); // =
+        p.cur.skip();
+        p.cur.skip();
+        p.cur.skip();
         let rhs = p.cur.mark();
         let _extent = any_type(p);
         let rhs = p.cur.range_from(rhs);
@@ -314,8 +277,6 @@ fn removed_type_binding(p: &mut Parser<'_, '_>) -> Id<baml_syntax::tree::Bogus> 
             "body-level `type {name} = …` bindings were removed; write \
              `let type {name} = {operand};` instead"
         ),
-        // Spelling the replacement verbatim would keep the removed
-        // `unreflect` inside it.
         None if rhs.contains("unreflect") => format!(
             "body-level `type {name} = …` bindings were removed; bind each `unreflect` \
              operand with `let type U = <expr>;` first, then write \
@@ -330,16 +291,12 @@ fn removed_type_binding(p: &mut Parser<'_, '_>) -> Id<baml_syntax::tree::Bogus> 
     p.bogus_since(mark, ParseError::RemovedFeature { message, range })
 }
 
-/// The operand of a right-hand side that is exactly `unreflect(<operand>)`;
-/// a multi-line operand is elided rather than reflowed.
 fn whole_unreflect_operand(rhs: &str) -> Option<&str> {
     let inner = rhs
         .strip_prefix("unreflect")?
         .trim_start()
         .strip_prefix('(')?
         .strip_suffix(')')?;
-    // `unreflect(a) | unreflect(b)` also starts and ends with the marker's
-    // parentheses; only a balanced interior is one operand.
     let mut depth = 0_i32;
     for ch in inner.chars() {
         match ch {
@@ -357,13 +314,11 @@ fn whole_unreflect_operand(rhs: &str) -> Option<&str> {
     (depth == 0 && !inner.is_empty()).then_some(if inner.contains('\n') { "…" } else { inner })
 }
 
-/// After `while`: `while c { }` or `while let p = s { }`.
 fn while_stmt(p: &mut Parser<'_, '_>, kw: Token!["while"]) -> AnyStmt {
     let r = Restrictions::STATEMENT.before_body();
     if at_binding_intro(p.cur)
         && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
     {
-        // The pattern ends at `=`, so a destructure's `{` is never the body's.
         let pattern = pattern_after_introducer(p, Restrictions::empty());
         let eq = p.expect_as::<punct::Equals>("'=' after while-let pattern");
         let scrutinee = match eq {
@@ -392,8 +347,6 @@ fn while_stmt(p: &mut Parser<'_, '_>, kw: Token!["while"]) -> AnyStmt {
     AnyStmt::While(p.alloc(Mark::of(kw), WhileStmt { kw, cond, body }))
 }
 
-/// After `for`: `for (let x in xs) { }`, `for let x in xs { }`, or
-/// `for (init; cond; step) { }`.
 impl Parse for ForStmt {
     type Head = Token!["for"];
     fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {
@@ -410,9 +363,6 @@ impl Parse for ForStmt {
     }
 }
 
-/// After `for`: the header in one of its three shapes. `bare` is how the
-/// unparenthesized forms read their expressions (a `{` after them is the
-/// loop body, or a template tag's `}` follows).
 pub(crate) fn for_header(p: &mut Parser<'_, '_>, bare: Restrictions) -> AnyForHeader {
     if let Some(l) = p.cur.eat::<punct::LParen>() {
         if at_binding_intro(p.cur)
@@ -432,8 +382,6 @@ pub(crate) fn for_header(p: &mut Parser<'_, '_>, bare: Restrictions) -> AnyForHe
     {
         return AnyForHeader::In(for_in_header(p, introducer, bare));
     }
-    // `for x in xs` without its `let`: the one thing wrong is named, and
-    // the header is given up to where its body or tag closes.
     if p.cur.at_ident() && p.cur.nth_is(1, TokenKind::In) {
         let error = p.unexpected_error("'let'");
         p.cur.skip_until_in(
@@ -442,14 +390,10 @@ pub(crate) fn for_header(p: &mut Parser<'_, '_>, bare: Restrictions) -> AnyForHe
         );
         return AnyForHeader::Bogus(p.bogus_since(mark, error));
     }
-    // A C-style header whose `(` is missing: parsed as one, so its parts
-    // stay inside the loop.
     let l = Err(p.missing("'('"));
     AnyForHeader::CStyle(c_for_header(p, mark, l, bare))
 }
 
-/// `pattern in iterable` after its `let`/`const`, the lookahead having seen
-/// the `in`.
 fn for_in_header(
     p: &mut Parser<'_, '_>,
     introducer: Token![LetIntroducer],
@@ -473,8 +417,6 @@ fn for_in_header(
     )
 }
 
-/// `init; cond; step)` after the `(` (`l`): every part optional but the two
-/// `;`. With the `(` missing, the `)` is not demanded either.
 fn c_for_header(
     p: &mut Parser<'_, '_>,
     mark: Mark,
@@ -526,7 +468,6 @@ fn c_for_header(
     )
 }
 
-/// `defer { … }`: the body is always a block.
 impl Parse for DeferStmt {
     type Head = Token!["defer"];
     fn parse(p: &mut Parser<'_, '_>, kw: Self::Head) -> Id<Self> {

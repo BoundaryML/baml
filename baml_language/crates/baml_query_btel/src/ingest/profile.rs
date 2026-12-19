@@ -1,15 +1,3 @@
-//! The profiler of each ended process, built once its end is indexed.
-//!
-//! A process is every recording in this index that names the same process
-//! ID (a recording without one is its own process). Its profiler merges the
-//! call paths of all those recordings by profiler node, so one function
-//! reached the same way from several call sites, threads or engines is one
-//! row. Rebuilt whenever one of the process's recordings changes.
-//!
-//! Each recording's paths are first summed by node into its part. A
-//! recording whose end is indexed gets no more facts, so its part is stored
-//! (`profile_part`) and its per-path rows are dropped (`fold`); a recording
-//! that never ended is summed from those rows when the profiler is built.
 use std::collections::hash_map::Entry;
 
 use btel_core::reader::timing::{Clock, TimingState};
@@ -18,8 +6,6 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::{Error, functions};
 
-/// One aggregate row's counts as the index stores them: `None` when
-/// unknown or too large for i64.
 #[derive(Clone, Copy)]
 pub(super) struct Counts {
     pub(super) calls: Option<i64>,
@@ -29,26 +15,20 @@ pub(super) struct Counts {
     pub(super) duration_ticks: Option<i64>,
 }
 
-/// One call path's evidence for its node.
 pub(super) struct PathFacts {
-    /// Its thread's clock.
     pub(super) clock: Result<Clock, TimingState>,
     pub(super) normal: Option<Counts>,
     pub(super) reentry: Option<Counts>,
     pub(super) sysop: Option<Sysop>,
 }
 
-/// A path's sysop row.
 #[derive(Clone, Copy)]
 pub(super) struct Sysop {
-    /// Time in sysops; `None` once it overflowed.
     pub(super) ticks: Option<i64>,
 }
 
-/// One node's sums over the paths that share it.
 pub(super) struct Part {
     parent: Option<i64>,
-    /// Reached synchronously from its parent: its time is part of the parent's.
     synchronous: bool,
     name: Option<String>,
     total_ns: Option<i128>,
@@ -60,8 +40,6 @@ pub(super) struct Part {
 }
 
 impl Part {
-    /// Every path of a node has the same parent node, edge and function
-    /// name (the node ID hashes them), so any one of them describes it.
     pub(super) fn new(parent: Option<i64>, synchronous: bool, name: Option<String>) -> Self {
         Self {
             parent,
@@ -76,15 +54,12 @@ impl Part {
         }
     }
 
-    /// Add one path's aggregate rows and sysop time, in nanoseconds by its
-    /// thread's clock.
     pub(super) fn add_path(&mut self, path: &PathFacts) {
         if let Some(normal) = path.normal {
             add(&mut self.invocations, normal.calls);
             add(&mut self.errored, normal.errored);
             add(&mut self.cancelled, normal.cancelled);
             add(&mut self.panicked, normal.panicked);
-            // Re-entries run inside the normal invocation's time.
             add_ns(
                 &mut self.total_ns,
                 functions::total_ns(path.clock, normal.duration_ticks),
@@ -104,7 +79,6 @@ impl Part {
         }
     }
 
-    /// Add another recording's part of the same node.
     fn merge(&mut self, other: &Self) {
         let sum = |a: Option<u128>, b: Option<u128>| a.zip(b).map(|(a, b)| a + b);
         let sum_ns = |a: Option<i128>, b: Option<i128>| a.zip(b).map(|(a, b)| a + b);
@@ -117,7 +91,6 @@ impl Part {
     }
 }
 
-/// `thread.outcome`, as the wire's `InvocationOutcome`.
 const ERRORED: i64 = 2;
 const CANCELLED: i64 = 3;
 
@@ -142,8 +115,6 @@ fn merge_into(nodes: &mut FxHashMap<i64, Part>, parts: FxHashMap<i64, Part>) {
     }
 }
 
-/// Store a recording's part. Sums that do not fit i64 are NULL, as the
-/// profiler reports them.
 pub(super) fn write_parts(
     tx: &Transaction<'_>,
     rec: i64,
@@ -212,9 +183,6 @@ fn read_parts(tx: &Transaction<'_>, rec: i64) -> Result<FxHashMap<i64, Part>, Er
     Ok(parts)
 }
 
-/// A recording whose end is indexed gets no more facts: store its part and
-/// keep only the paths spans read (each call's and network span's, and each
-/// thread's spawn and entry path). Its aggregate and sysop rows go.
 pub(super) fn fold(tx: &Transaction<'_>, rec: i64) -> Result<(), Error> {
     let parts = part_of(tx, rec)?;
     tx.execute("DELETE FROM profile_part WHERE rec = ?1", [rec])?;
@@ -236,9 +204,6 @@ pub(super) fn fold(tx: &Transaction<'_>, rec: i64) -> Result<(), Error> {
     Ok(())
 }
 
-/// Rebuild the profiler of each process in `profile_pending`: nothing until
-/// the process's end is indexed. Each process leaves the queue in the
-/// transaction that rebuilds it.
 pub(super) fn rebuild_pending(conn: &mut Connection) -> Result<(), Error> {
     let processes: Vec<Vec<u8>> = conn
         .prepare("SELECT process_id FROM profile_pending")?
@@ -282,7 +247,6 @@ fn build(tx: &Transaction<'_>, process: &[u8]) -> Result<(), Error> {
         merge_into(&mut nodes, parts);
     }
 
-    // Synchronous children, for self time and total I/O.
     let mut children: FxHashMap<i64, Vec<i64>> = FxHashMap::default();
     for (id, node) in &nodes {
         if let Some(parent) = node.parent
@@ -293,8 +257,6 @@ fn build(tx: &Transaction<'_>, process: &[u8]) -> Result<(), Error> {
     }
     let io_totals = io_totals(&nodes, &children);
     let ids: Vec<i64> = nodes.keys().copied().collect();
-    // A context entered but never completed, with nothing completed below
-    // it, is not a row: it has no invocation to report.
     let mut kept: FxHashSet<i64> = FxHashSet::default();
     for (id, node) in &nodes {
         let ran = node.invocations != Some(0) || node.io_self_ns != Some(0);
@@ -327,7 +289,6 @@ fn build(tx: &Transaction<'_>, process: &[u8]) -> Result<(), Error> {
             .total_ns
             .zip(children_total)
             .map(|(total, kids)| (total - kids).max(0));
-        // Only a spawn edge leads to a future; every other node is a function.
         let future = !node.synchronous;
         let returned = node
             .invocations
@@ -337,8 +298,6 @@ fn build(tx: &Transaction<'_>, process: &[u8]) -> Result<(), Error> {
             .errored
             .zip(node.panicked)
             .and_then(|(e, p)| e.checked_sub(p));
-        // A cancellation ends a future. A function it interrupted (or that
-        // baml.sys.exit unwound) never finished: it is missing.
         let (future_cancel, missing) = if future {
             (node.cancelled, Some(0))
         } else {
@@ -366,11 +325,6 @@ fn build(tx: &Transaction<'_>, process: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// One recording's paths summed by node, from its per-path rows: each
-/// path's two aggregate rows and sysop time, in nanoseconds by its thread's
-/// clock. A million paths is an ordinary recording, so this reads four rows
-/// per path, converts ticks here instead of in SQL, and describes each node
-/// once, from one of its paths.
 fn part_of(tx: &Transaction<'_>, rec: i64) -> Result<FxHashMap<i64, Part>, Error> {
     let mut clocks: FxHashMap<Vec<u8>, Result<Clock, TimingState>> = FxHashMap::default();
     let mut epochs = tx.prepare_cached(
@@ -385,11 +339,9 @@ fn part_of(tx: &Transaction<'_>, rec: i64) -> Result<FxHashMap<i64, Part>, Error
         clocks.insert(row.get(0)?, clock);
     }
     drop(rows);
-    // A thread without a defined epoch has no conversion.
     let unknown = functions::epoch_clock(None, None, None, 0);
 
     let mut parts: FxHashMap<i64, Part> = FxHashMap::default();
-    // One path of each node, to describe it.
     let mut samples: FxHashMap<i64, i64> = FxHashMap::default();
     let mut paths = tx.prepare_cached(
         "SELECT p.call_path_id, p.node_id, t.epoch_id,
@@ -412,7 +364,6 @@ fn part_of(tx: &Transaction<'_>, rec: i64) -> Result<FxHashMap<i64, Part>, Error
             _ => unknown,
         };
         let (normal, reentry, io): (bool, bool, bool) = (row.get(13)?, row.get(14)?, row.get(15)?);
-        // Only the normal node carries time: re-entries run inside it.
         let counts = |calls: usize,
                       errored: usize,
                       cancelled: usize,
@@ -447,9 +398,6 @@ fn part_of(tx: &Transaction<'_>, rec: i64) -> Result<FxHashMap<i64, Part>, Error
             .add_path(&facts);
     }
     drop(rows);
-    // A spawned future's own node, reached by its spawn edge: one invocation
-    // per completed future, timed from when it began running. A hidden
-    // spawn has no spawn edge, and adds nothing here.
     let mut futures = tx.prepare_cached(
         "SELECT sp.node_id, sp.call_path_id, t.epoch_id, t.outcome, t.panicked,
            t.completed_ticks - COALESCE(t.ran_ticks, t.started_ticks)
@@ -504,8 +452,6 @@ fn part_of(tx: &Transaction<'_>, rec: i64) -> Result<FxHashMap<i64, Part>, Error
     Ok(parts)
 }
 
-/// Each node's own sysop time plus its synchronous children's. A loop, not
-/// recursion: the tree is as deep as the recorded program's calls.
 fn io_totals(
     nodes: &FxHashMap<i64, Part>,
     children: &FxHashMap<i64, Vec<i64>>,
@@ -523,8 +469,6 @@ fn io_totals(
                 });
                 totals.insert(id, total);
             } else if let Entry::Vacant(entry) = totals.entry(id) {
-                // Marked before its children, so even a node ID collision
-                // that made a cycle ends.
                 entry.insert(None);
                 stack.push((id, true));
                 stack.extend(kids.iter().map(|kid| (*kid, false)));

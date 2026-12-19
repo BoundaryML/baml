@@ -1,6 +1,3 @@
-//! Focused unit tests for the 4 ported intra-function O2 passes (`values`,
-//! `redundancy`, `loops`, `scalar_replace`) plus full-pipeline determinism.
-
 use baml_base::{LangPackage, MediaKind, Name};
 use baml_bcu::{
     FuncId, FuncKey, LocalClassDecl, LocalFunc, LocalTypeDecl, TypeDefId,
@@ -18,8 +15,6 @@ fn list(ty: RuntimeTy) -> RuntimeTy {
     RuntimeTy::List(Box::new(ty))
 }
 
-/// A class with `(name, ty, template)` fields, `generic_param_count` type
-/// parameters and an optional `cleanup` finalizer.
 fn class_with(
     fields: &[(&str, RuntimeTy, TyTemplate)],
     generic_param_count: u32,
@@ -32,9 +27,6 @@ fn class_with(
     })
 }
 
-/// `entry` followed by `while _i < len(_xs) { _i += 1 }; return _i`, with the
-/// loop header in block 1 (`_len = Len(_xs); _cond = _i < _len`), the body in
-/// block 2 and the exit in block 3.
 fn len_loop(entry: BasicBlock, xs: usize, i: usize, len: usize, cond: usize) -> Vec<BasicBlock> {
     vec![
         entry,
@@ -89,7 +81,6 @@ fn is_not(v: &Rvalue) -> bool {
     )
 }
 
-/// Adds each `(name, arity, body)` as a free function of `module`.
 fn push_free_fns<const N: usize>(
     module: &mut baml_bcu::BcuModuleTables,
     fns: [(&str, usize, MirFunctionBody); N],
@@ -101,17 +92,11 @@ fn push_free_fns<const N: usize>(
     }
 }
 
-// ============================================================================
-// 1. `values`: constant folding, branch/diamond simplification, dead stores,
-//    and operand-prefix materialization
-// ============================================================================
-
 #[test]
 fn values_folds_arithmetic_wrapping_concat_and_preserves_div_zero() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
-    // f0(): computes `(MAX + 1)` wrapping to MIN, `(6 * 7)` = 42, and returns 42.
     let f_wrap = body(
         vec![
             tmp(RuntimeTy::Int),
@@ -134,8 +119,6 @@ fn values_folds_arithmetic_wrapping_concat_and_preserves_div_zero() {
         ],
     );
 
-    // f1(s: string): ConcatStrings(["a", "b", s, "c", "d"]) -> ConcatStrings(["ab", s, "cd"])
-    // and ConcatStrings(["x", "y"]) -> Constant::String("xy").
     let f_concat = body(
         vec![
             tmp(RuntimeTy::String),
@@ -161,7 +144,6 @@ fn values_folds_arithmetic_wrapping_concat_and_preserves_div_zero() {
         )],
     );
 
-    // f2(): `1 / 0` must NOT fold and must NOT be eliminated as a dead store.
     let f_div_zero = body(
         vec![tmp(RuntimeTy::Int), tmp(RuntimeTy::Int)],
         vec![block(
@@ -174,7 +156,6 @@ fn values_folds_arithmetic_wrapping_concat_and_preserves_div_zero() {
         )],
     );
 
-    // f3(c: bool): boolean diamond `if c { _2 = false } else { _2 = true }; return _2` -> `!c`.
     let f_diamond = body(
         vec![
             tmp(RuntimeTy::Bool),
@@ -201,7 +182,6 @@ fn values_folds_arithmetic_wrapping_concat_and_preserves_div_zero() {
     let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
-    // f_wrap folds all the way to single block returning 42!
     let b0 = func_body(&program, 0);
     assert_eq!(b0.blocks.len(), 1);
     assert_eq!(b0.blocks[0].statements.len(), 1);
@@ -213,7 +193,6 @@ fn values_folds_arithmetic_wrapping_concat_and_preserves_div_zero() {
         }
     ));
 
-    // f_concat merges adjacent constant parts into ["xy_", s, "!!"].
     let b1 = func_body(&program, 1);
     assert!(matches!(
         &b1.blocks[0].statements[0].kind,
@@ -225,7 +204,6 @@ fn values_folds_arithmetic_wrapping_concat_and_preserves_div_zero() {
             && matches!(&parts[2], Operand::Constant(Constant::String(s)) if s == "!!")
     ));
 
-    // f_div_zero keeps the trapping division (pinned by a Drop).
     let b2 = func_body(&program, 2);
     assert!(b2.blocks[0].statements.iter().any(|s| matches!(
         &s.kind,
@@ -235,7 +213,6 @@ fn values_folds_arithmetic_wrapping_concat_and_preserves_div_zero() {
         }
     )));
 
-    // f_diamond collapses the 4-block diamond into 1 block with UnaryOp::Not.
     let b3 = func_body(&program, 3);
     assert_eq!(b3.blocks.len(), 1);
     assert!(count_values(b3, is_not) > 0);
@@ -246,7 +223,6 @@ fn values_dead_store_elimination_and_operand_prefix_materialization() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
-    // Callee 0: opaque (large enough not to inline) -> returns int.
     let mut big_stmts = vec![assign(2, bin(BinOp::Add, copy(2), copy(1))); 30];
     big_stmts.push(assign(0, Rvalue::Use(copy(2))));
     let callee_body = body(
@@ -258,10 +234,6 @@ fn values_dead_store_elimination_and_operand_prefix_materialization() {
         vec![block(0, big_stmts, Terminator::Return)],
     );
 
-    // Caller 1:
-    //   dead overwritten store `_2 = _1 + 1; _2 = _1 + 2` (only second survives!)
-    //   calls callee -> `_3`, then returns `10 + _3` (constant `10` precedes call result `_3`,
-    //   so `materialize_operand_prefixes` hoists `10` into bb0 before the call!).
     let caller_body = body(
         vec![
             tmp(RuntimeTy::Int),
@@ -294,7 +266,6 @@ fn values_dead_store_elimination_and_operand_prefix_materialization() {
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let caller = func_body(&program, 1);
-    // Dead store `_2 = _1 + 1` was removed; only `_1 + 2` remains.
     let add_ones = caller.blocks[0]
         .statements
         .iter()
@@ -313,7 +284,6 @@ fn values_dead_store_elimination_and_operand_prefix_materialization() {
         .count();
     assert_eq!(add_ones, 0, "overwritten pure store must be eliminated");
 
-    // Constant `10` materialized into bb0 ahead of the call producing `_3`.
     assert!(
         caller.blocks[0].statements.iter().any(|s| matches!(
             &s.kind,
@@ -326,17 +296,11 @@ fn values_dead_store_elimination_and_operand_prefix_materialization() {
     );
 }
 
-// ============================================================================
-// 2. `redundancy`: CSE, negated branch folding, return threading
-// ============================================================================
-
 #[test]
 fn redundancy_cse_negated_branch_and_return_threading() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
-    // f0(a: int, b: int): computes `t1 = a + b; t2 = a + b; t3 = t1 * t2; t4 = a + b; return t3 + t4`.
-    // Two reuses of `a + b` exceed HOLDER_IN_SLOT_COST and get replaced by copies of `t1`!
     let a_plus_b = || bin(BinOp::Add, copy(1), copy(2));
     let mut cse_locals = vec![
         tmp(RuntimeTy::Int),
@@ -359,10 +323,6 @@ fn redundancy_cse_negated_branch_and_return_threading() {
         )],
     );
 
-    // f1(c: bool): `_2 = !c; branch _2 -> [bb1, bb2]`, bb1: `_0 = 10; goto bb3`,
-    // bb2: `_0 = 20; goto bb3`, bb3: `return`.
-    // Negated branch folds (`branch c -> [bb2, bb1]`, `!` gone) AND both gotos
-    // to `bb3` thread directly into `Terminator::Return`!
     let f_branch_ret = body(
         vec![
             tmp(RuntimeTy::Int),
@@ -384,7 +344,6 @@ fn redundancy_cse_negated_branch_and_return_threading() {
     let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
-    // CSE: only ONE `a + b` addition remains (plus the final `t3 + t4`).
     let b_cse = func_body(&program, 0);
     let a_plus_b_count = b_cse.blocks[0]
         .statements
@@ -406,7 +365,6 @@ fn redundancy_cse_negated_branch_and_return_threading() {
         .count();
     assert_eq!(a_plus_b_count, 1, "CSE must compute `a + b` only once");
 
-    // Negated branch folded + return threaded: no UnaryOp::Not, no Goto, 2 Return blocks.
     let b_br = func_body(&program, 1);
     assert_eq!(count_values(b_br, is_not), 0);
     assert_eq!(b_br.blocks.len(), 3, "bare return block must be eliminated");
@@ -420,7 +378,6 @@ fn redundancy_cse_negated_branch_and_return_threading() {
     else {
         panic!("expected flipped branch on param _1");
     };
-    // When c is true, originally `!c` was false -> went to 20!
     for (target, expected) in [(then_block, 20), (else_block, 10)] {
         assert!(matches!(
             &b_br.blocks[target.0].statements[0].kind,
@@ -431,10 +388,6 @@ fn redundancy_cse_negated_branch_and_return_threading() {
         ));
     }
 }
-
-// ============================================================================
-// 3. `loops`: invariant hoisting (allowed vs refused) + loop rotation
-// ============================================================================
 
 #[test]
 fn loops_hoist_thread_local_refuse_escaping_and_rotate() {
@@ -450,8 +403,6 @@ fn loops_hoist_thread_local_refuse_escaping_and_rotate() {
         ]
     };
 
-    // f0(): thread-local array `xs = [1, 2, 3]`; `i = 0; while i < len(xs) { i = i + 1 }; return i`.
-    // `len(xs)` MUST be hoisted out of the loop AND the loop MUST rotate (2 Branch terminators)!
     let xs_123 = Rvalue::Array(TyTemplate::Int, vec![int(1), int(2), int(3)]);
     let ok_entry = block(
         0,
@@ -460,8 +411,6 @@ fn loops_hoist_thread_local_refuse_escaping_and_rotate() {
     );
     let f_hoist_ok = body(locals(), len_loop(ok_entry, 1, 2, 3, 4));
 
-    // f1(xs: int[]): parameter `xs` is NOT thread-local, so `len(xs)` MUST NOT be hoisted!
-    // Loop still rotates (so `Rvalue::Len` appears in BOTH the entry test and the rotated bottom test!).
     let refused_entry = block(0, vec![assign(2, Rvalue::Use(int(0)))], goto(1));
     let f_hoist_refused = body(locals(), len_loop(refused_entry, 1, 2, 3, 4));
 
@@ -475,8 +424,6 @@ fn loops_hoist_thread_local_refuse_escaping_and_rotate() {
     let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
-    // In `hoist_ok`: `Len` was hoisted to the preheader before rotation, so it appears ONCE,
-    // while the rotated loop has 2 `Branch` terminators!
     let b_ok = func_body(&program, 0);
     assert_eq!(
         count_lens(b_ok),
@@ -489,8 +436,6 @@ fn loops_hoist_thread_local_refuse_escaping_and_rotate() {
         "loop must be rotated into header + bottom branch"
     );
 
-    // In `hoist_refused`: `xs` is a parameter (escaping/shared), so `Len` stayed in the header
-    // and got duplicated by rotation (appears TWICE!).
     let b_refused = func_body(&program, 1);
     assert_eq!(
         count_lens(b_refused),
@@ -500,21 +445,15 @@ fn loops_hoist_thread_local_refuse_escaping_and_rotate() {
     assert_eq!(count_branches(b_refused), 2);
 }
 
-// ============================================================================
-// 4. `scalar_replace`: nested, generic, escaping, and cleanup finalizer guards
-// ============================================================================
-
 #[test]
 fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
     let int_field = |name| (name, RuntimeTy::Int, TyTemplate::Int);
 
-    // TypeDef 0: `Inner { v: int }`
     let inner_id = module
         .type_defs
         .push_local(type_def("Inner", class(&[int_field("v")])));
-    // TypeDef 1: `Outer { inner: Inner, bonus: int }`
     let outer_id = module.type_defs.push_local(type_def(
         "Outer",
         class(&[
@@ -522,7 +461,6 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
             int_field("bonus"),
         ]),
     ));
-    // TypeDef 2: `Box<T> { value: T }`
     let box_id = module.type_defs.push_local(type_def(
         "Box",
         class_with(
@@ -531,13 +469,11 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
             None,
         ),
     ));
-    // TypeDef 3: `Finalized { v: int }` with `cleanup = Some(FuncId(0))`
     let finalized_id = module.type_defs.push_local(type_def(
         "Finalized",
         class_with(&[int_field("v")], 0, Some(FuncId::new(0))),
     ));
 
-    // Func 0: cleanup method for Finalized
     module.funcs.push_local(func(
         FuncKey::Method {
             class: finalized_id,
@@ -552,7 +488,6 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
         ),
     ));
 
-    // Func 1: nested non-escaping `Outer { inner: Inner { v: x }, bonus: 5 }` -> returns `o.inner.v + o.bonus`.
     let f_nested = body(
         vec![
             tmp(RuntimeTy::Int),
@@ -575,7 +510,6 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
         )],
     );
 
-    // Func 2: generic `Box<int>` constructed, mutated (`b.value = y`), then read -> scalar replaced!
     let f_generic = body(
         vec![
             tmp(RuntimeTy::Int),
@@ -597,7 +531,6 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
         )],
     );
 
-    // Func 3: escaping `Inner` returned directly -> MUST stay allocated!
     let f_escaping = body(
         vec![
             tmp(class_rt(inner_id)),
@@ -614,7 +547,6 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
         )],
     );
 
-    // Func 4: `Finalized` with `cleanup` -> MUST stay allocated even though it does not escape!
     let f_finalized = body(
         vec![
             tmp(RuntimeTy::Int),
@@ -643,7 +575,6 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
     let module = module.finish().unwrap();
     let prog1 = link_and_optimize(&meta, &module, OptLevel::Two);
 
-    // 1. Nested non-escaping Outer & Inner both eliminated!
     let b_nested = func_body(&prog1, 1);
     assert!(
         !has_class_agg(b_nested, outer_id),
@@ -654,7 +585,6 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
         "Inner must be scalar-replaced"
     );
 
-    // 2. Generic Box<int> eliminated AND return assignment `_0 = copy _1` preserved (P0-1)!
     let b_generic = func_body(&prog1, 2);
     assert!(
         !has_class_agg(b_generic, box_id),
@@ -665,19 +595,16 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
         "scalar-replaced generic function must preserve return assignment to _0"
     );
 
-    // 3. Escaping Inner kept!
     assert!(
         has_class_agg(func_body(&prog1, 3), inner_id),
         "escaping Inner must NOT be scalar-replaced"
     );
 
-    // 4. Finalized class with `cleanup` kept!
     assert!(
         has_class_agg(func_body(&prog1, 4), finalized_id),
         "class with cleanup finalizer must NOT be scalar-replaced"
     );
 
-    // 5. Determinism check: running O2 a second time produces a bit-for-bit identical program.
     let prog2 = link_and_optimize(&meta, &module, OptLevel::Two);
     assert_eq!(
         prog1, prog2,
@@ -690,17 +617,11 @@ fn loops_refuses_hoist_when_clobbered_or_trapping_after_barrier() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
-    // TypeDef 0: `Counter { limit: int }`
     module.type_defs.push_local(type_def(
         "Counter",
         class(&[("limit", RuntimeTy::Int, TyTemplate::Int)]),
     ));
 
-    // f0(n: int, d: int):
-    //   header: `_3 = i < n; _4 = 100 / d; _5 = _3; branch`
-    //   Wait: `i < n` isn't a barrier, so put a trapping `1 / n` BEFORE `100 / d` in the header!
-    //   Because `1 / n` stays behind (depends on loop-variant `i` if `1 / i`), `100 / d` CANNOT
-    //   be hoisted past the trapping `1 / i` barrier!
     let f_trap_barrier = body(
         vec![
             tmp(RuntimeTy::Int),
@@ -717,9 +638,7 @@ fn loops_refuses_hoist_when_clobbered_or_trapping_after_barrier() {
             block(
                 1,
                 vec![
-                    // Loop-variant trapping statement -> sets barrier = true.
                     assign(4, bin(BinOp::Div, int(10), copy(3))),
-                    // Loop-invariant BUT trapping statement after barrier -> MUST NOT hoist!
                     assign(5, bin(BinOp::Div, int(100), copy(2))),
                     assign(6, bin(BinOp::Lt, copy(3), copy(1))),
                 ],
@@ -737,8 +656,6 @@ fn loops_refuses_hoist_when_clobbered_or_trapping_after_barrier() {
         ],
     );
 
-    // f1(): generic `BadBox<T>` with unresolved `TypeArgRef(0)` and `Unknown` local type
-    // -> scalar_replace MUST refuse cleanly (no panic, Aggregate preserved).
     let bad_box_id = module.type_defs.push_local(type_def(
         "BadBox",
         class_with(
@@ -747,7 +664,6 @@ fn loops_refuses_hoist_when_clobbered_or_trapping_after_barrier() {
             None,
         ),
     ));
-    // Unresolved TypeArgRef(0) with non-Class local type -> must refuse!
     let bad_box = class_agg(
         bad_box_id,
         vec![TyTemplate::TypeArgRef(0)],
@@ -781,7 +697,6 @@ fn loops_refuses_hoist_when_clobbered_or_trapping_after_barrier() {
     let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
-    // In `f_trap_barrier`, `100 / d` stayed in the header (duplicated by rotation, NOT hoisted).
     let div_100_count = count_values(func_body(&program, 0), |v| {
         matches!(
             v,
@@ -797,16 +712,11 @@ fn loops_refuses_hoist_when_clobbered_or_trapping_after_barrier() {
         "trapping invariant `100 / d` after a trapping barrier must NOT be hoisted"
     );
 
-    // In `f_unresolved_generic`, the Aggregate must survive untouched.
     assert!(
         has_class_agg(func_body(&program, 1), bad_box_id),
         "unresolved generic field template must cleanly refuse scalar replacement"
     );
 }
-
-// ============================================================================
-// 5. Regression tests for P0/P1/P2 adversarial review findings
-// ============================================================================
 
 #[test]
 fn p0_unnamed_return_and_params_preserved_in_copy_prop_and_branch_fold() {
@@ -814,12 +724,8 @@ fn p0_unnamed_return_and_params_preserved_in_copy_prop_and_branch_fold() {
     let mut module = module(&meta, &["main.baml"]);
     let two = |ty: RuntimeTy| vec![tmp(ty.clone()), tmp(ty)];
 
-    // f0(_1: int) -> int: unnamed `_0 = copy _1; return`
-    // Must NOT delete `_0 = copy _1`!
     let f_copy_ret = returns(two(RuntimeTy::Int), Rvalue::Use(copy(1)));
 
-    // f1(_1: int) -> int: unnamed `_0 = copy _1; _1 = 42; return`
-    // `propagate_block_param_copies` must NOT treat `_0` as an alias of `_1`!
     let f_block_param_copy = body(
         two(RuntimeTy::Int),
         vec![block(
@@ -832,8 +738,6 @@ fn p0_unnamed_return_and_params_preserved_in_copy_prop_and_branch_fold() {
         )],
     );
 
-    // f2(_1: bool) -> bool: unnamed `_0 = !_1; branch _0 -> [bb1, bb2]`, both return `_0`!
-    // `fold_negated_branches` must NOT delete `_0 = !_1`!
     let f_neg_branch_ret = body(
         two(RuntimeTy::Bool),
         vec![
@@ -854,7 +758,6 @@ fn p0_unnamed_return_and_params_preserved_in_copy_prop_and_branch_fold() {
     let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
-    // f0: `_0 = copy _1` survives.
     let b0 = func_body(&program, 0);
     assert!(
         matches!(
@@ -871,7 +774,6 @@ fn p0_unnamed_return_and_params_preserved_in_copy_prop_and_branch_fold() {
         b0.blocks[0].statements
     );
 
-    // f1: `_0 = copy _1` survives before `_1 = 42`.
     let b1 = func_body(&program, 1);
     assert!(
         b1.blocks[0].statements.iter().any(|s| matches!(
@@ -884,7 +786,6 @@ fn p0_unnamed_return_and_params_preserved_in_copy_prop_and_branch_fold() {
         "unnamed _0 = copy _1 must survive block param copy propagation"
     );
 
-    // f2: `_0 = !_1` survives `fold_negated_branches`.
     let b2 = func_body(&program, 2);
     assert!(
         b2.blocks[0].statements.iter().any(|s| matches!(
@@ -906,15 +807,6 @@ fn p0_narrow_move_and_settle_mismatched_constant_stay_narrow() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
-    // f0(cond: bool) -> unknown:
-    //   _2: int = 42
-    //   branch cond -> [bb1, bb2]
-    //   bb1 (ruled-out arm):
-    //     _3: string = Narrow(Move(_2))          // fold_constants MUST NOT substitute 42!
-    //     _4: string = Narrow(Constant(Int(42))) // settle_type_changes MUST keep Narrow!
-    //     _5: Literal(Int(99)) = Narrow(Constant(Int(42))) // settle MUST keep Narrow!
-    //     _6: int | string = Narrow(Constant(Int(42))) // valid subtype -> Widen(42)!
-    //     _0 = Array([_3, _4, _5, _6])
     let union_int_str = RuntimeTy::Union(Box::new([RuntimeTy::Int, RuntimeTy::String]));
     let lit_99 = RuntimeTy::Literal(Literal::Int(99), Freshness::Regular);
     let f_narrow = body(
@@ -970,13 +862,11 @@ fn p0_narrow_move_and_settle_mismatched_constant_stay_narrow() {
             .unwrap_or_else(|| panic!("missing assign to {name}"))
     };
 
-    // 1. `s_move` must still be `Narrow(Move(_))` — NOT substituted with `Constant(Int(42))`!
     assert!(
         matches!(find_assign("s_move"), Rvalue::Narrow(Operand::Move(_))),
         "Narrow(Move(x)) must not be substituted with mismatched constant, got: {:?}",
         find_assign("s_move")
     );
-    // 2. `s_const` (string <- 42) must stay `Narrow`, NEVER `Widen` or `Use`!
     assert!(
         matches!(
             find_assign("s_const"),
@@ -985,7 +875,6 @@ fn p0_narrow_move_and_settle_mismatched_constant_stay_narrow() {
         "mismatched Narrow(Constant(42)) to string must stay Narrow, got: {:?}",
         find_assign("s_const")
     );
-    // 3. `lit99` (Literal(99) <- 42) must stay `Narrow`, NEVER `Use`!
     assert!(
         matches!(
             find_assign("lit99"),
@@ -994,7 +883,6 @@ fn p0_narrow_move_and_settle_mismatched_constant_stay_narrow() {
         "mismatched Narrow(Constant(42)) to literal 99 must stay Narrow, got: {:?}",
         find_assign("lit99")
     );
-    // 4. `u_ok` (int | string <- 42) IS a valid subtype -> rewritten to `Widen`!
     assert!(
         matches!(
             find_assign("u_ok"),
@@ -1010,11 +898,6 @@ fn p1_rvalue_can_trap_index_in_len_and_binop_blocks_hoist() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
-    // Loop header has:
-    //   _3 = 10 / i               (loop-variant trapping barrier)
-    //   _4 = Len(mat[0])          (Place::Index inside Rvalue::Len -> CAN TRAP!)
-    //   _5 = xs[0] + 1            (Place::Index inside Rvalue::BinaryOp -> CAN TRAP!)
-    // Neither `_4` nor `_5` may be hoisted past the trapping barrier `_3`!
     let int_list = TyTemplate::List(Box::new(TyTemplate::Int));
     let f_index_trap = body(
         vec![
@@ -1046,11 +929,8 @@ fn p1_rvalue_can_trap_index_in_len_and_binop_blocks_hoist() {
             block(
                 1,
                 vec![
-                    // Trapping barrier (loop-variant divisor `i`).
                     assign(6, bin(BinOp::Div, int(10), copy(4))),
-                    // Loop-invariant `Len(mat[idx0])` — traps if out of bounds!
                     assign(7, Rvalue::Len(index(local(3), 5))),
-                    // Loop-invariant `xs[idx0] + 1` — traps if out of bounds!
                     assign(
                         8,
                         bin(BinOp::Add, Operand::Copy(index(local(2), 5)), int(1)),
@@ -1077,8 +957,6 @@ fn p1_rvalue_can_trap_index_in_len_and_binop_blocks_hoist() {
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let b = func_body(&program, 0);
-    // Both `Len(mat[idx0])` and `xs[idx0] + 1` must NOT be hoisted past the barrier;
-    // loop rotation duplicates the header, so each appears TWICE!
     let len_index_count = count_values(b, |v| matches!(v, Rvalue::Len(Place::Index { .. })));
     let add_index_count = count_values(b, |v| {
         matches!(
@@ -1123,10 +1001,6 @@ fn p2_scalar_replace_self_referential_reconstruct_and_media_refusal() {
         }),
     ));
 
-    // f0(a: int, b: int) -> int:
-    //   p = Point { x: a, y: b }
-    //   p = Point { x: p.y, y: p.x }   // self-referential reconstruction!
-    //   return p.x - p.y               // must be `b - a`, not `b - b`!
     let p_field = |i| Operand::Copy(field(local(3), i));
     let f_swap = body(
         vec![
@@ -1150,8 +1024,6 @@ fn p2_scalar_replace_self_referential_reconstruct_and_media_refusal() {
         )],
     );
 
-    // f1(u: string) -> string: constructs non-escaping media class `Img`, reads `img.url`.
-    // Media class MUST NOT be scalar-replaced!
     let f_media = body(
         vec![
             tmp(RuntimeTy::String),
@@ -1175,14 +1047,12 @@ fn p2_scalar_replace_self_referential_reconstruct_and_media_refusal() {
     let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
-    // 1. `f_swap`: Point eliminated AND `_0 = _2 - _1` (swapped, NOT `_2 - _2`)!
     let b_swap = func_body(&program, 0);
     assert_eq!(
         count_values(b_swap, |v| matches!(v, Rvalue::Aggregate { .. })),
         0,
         "self-referential Point must be scalar-replaced"
     );
-    // Find the subtraction producing `_0`: its left and right operands must NOT be equal!
     let sub = assignments(b_swap)
         .find_map(|(d, v)| match (d, v) {
             (
@@ -1202,7 +1072,6 @@ fn p2_scalar_replace_self_referential_reconstruct_and_media_refusal() {
         "self-referential Point swap must preserve distinct x/y values, got: {sub:?}"
     );
 
-    // 2. `f_media`: Img Aggregate MUST remain.
     assert!(
         has_class_agg(func_body(&program, 1), image_id),
         "media class must NOT be scalar-replaced"
@@ -1214,8 +1083,6 @@ fn p2_effects_bounds_proof_and_package_init_skipped() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
-    // f0(): `xs = [10, 20]; idx0 = 0; idx5 = 5; Drop(xs[idx0]); Drop(xs[idx5]); return 1`
-    // In-bounds `Drop(xs[0])` is trivial and removed; out-of-bounds `Drop(xs[5])` can trap and stays!
     let f_bounds = body(
         vec![
             tmp(RuntimeTy::Int),
@@ -1237,7 +1104,6 @@ fn p2_effects_bounds_proof_and_package_init_skipped() {
         )],
     );
 
-    // f1: `FuncKey::PackageInit` with foldable `1 + 2` — must be completely skipped by `optimize`!
     let f_init = returns(vec![tmp(RuntimeTy::Int)], bin(BinOp::Add, int(1), int(2)));
 
     push_free_fns(&mut module, [("f_bounds", 0, f_bounds)]);
@@ -1251,7 +1117,6 @@ fn p2_effects_bounds_proof_and_package_init_skipped() {
     let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
-    // Bounds proof: only ONE `Drop(Place::Index { .. })` survives (the out-of-bounds `xs[5]`).
     let drops: Vec<&Place> = func_body(&program, 0)
         .blocks
         .iter()
@@ -1267,7 +1132,6 @@ fn p2_effects_bounds_proof_and_package_init_skipped() {
         "in-bounds Drop(xs[0]) must be removed while out-of-bounds Drop(xs[5]) stays: {drops:?}"
     );
 
-    // PackageInit skipped verbatim!
     assert_eq!(
         func_body(&program, 1),
         &f_init,
@@ -1277,11 +1141,6 @@ fn p2_effects_bounds_proof_and_package_init_skipped() {
 
 #[test]
 fn p2_escape_local_equals_equals_finalizable_and_array_push() {
-    // Build a two-package program: `baml` language package with `baml.ops.equals_equals`
-    // and `baml.Array.push`, plus `pkg` containing:
-    // - f_eq: calls `baml.ops.equals_equals(local_arr, param)` before loop -> `local_arr` does NOT escape -> `Len(local_arr)` IS hoisted!
-    // - f_fin: puts `local_arr` into a finalizable class -> `local_arr` escapes to finalizer -> `Len(local_arr)` is NOT hoisted!
-    // - f_push: calls `baml.Array.push(local_arr, 1)` inside loop -> clobbers `local_arr` -> `Len(local_arr)` is NOT hoisted!
     let baml_meta = meta("baml");
     let mut baml_mod = module(&baml_meta, &["main.baml"]);
 
@@ -1313,12 +1172,9 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
     let mut pkg_mod = module(&pkg_meta, &["main.baml"]);
     pkg_mod.dependencies.add_language(LangPackage::Baml);
 
-    // Local funcs first in SymbolTable (0: holder_cleanup, 1: f_eq, 2: f_fin, 3: f_push),
-    // then imports (4: baml.ops.equals_equals, 5: baml.Array.push).
     let imp_eq = FuncId::new(4);
     let imp_push = FuncId::new(5);
 
-    // Dummy cleanup function + finalizable class Holder { arr: int[] }
     let cleanup_id = pkg_mod.funcs.push_local(func(
         free("holder_cleanup"),
         bytecode(
@@ -1343,8 +1199,6 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
     ));
     let xs_1 = || Rvalue::Array(TyTemplate::Int, vec![int(1)]);
 
-    // f_eq(other: int) -> int: calls `equals_equals(xs, other)` (immutable RHS!) before loop,
-    // then `while i < len(xs) { i += 1 }`. `xs` stays thread-local -> `Len(xs)` IS hoisted!
     let eq_entry = block(
         0,
         vec![assign(2, xs_1()), assign(3, Rvalue::Use(int(0)))],
@@ -1363,7 +1217,6 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
         len_loop(eq_entry, 2, 3, 5, 6),
     );
 
-    // f_fin() -> int: stores `xs` inside finalizable `Holder { arr: xs }`, then loops on `len(xs)`!
     let fin_entry = block(
         0,
         vec![
@@ -1385,8 +1238,6 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
         len_loop(fin_entry, 1, 3, 4, 5),
     );
 
-    // f_push() -> int: calls `baml.Array.push(xs, 1)` BEFORE the loop -> modeled builtin
-    // keeps `xs` thread-local (NOT leaked like an opaque call!), so `Len(xs)` IS hoisted!
     let push_entry = block(
         0,
         vec![assign(1, xs_1()), assign(2, Rvalue::Use(int(0)))],
@@ -1444,19 +1295,16 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
         count_lens(bytecode_body(&lf.body))
     };
 
-    // 1. `equals_equals` does not escape `xs` -> `Len(xs)` hoisted once before rotation!
     assert_eq!(
         lens_in("f_eq"),
         1,
         "baml.ops.equals_equals must NOT mark local array as escaping"
     );
-    // 2. Finalizable class `Holder` marks its contents shared -> `Len(xs)` NOT hoisted (duplicated by rotation)!
     assert_eq!(
         lens_in("f_fin"),
         2,
         "storing array in finalizable class must prevent thread-local hoisting"
     );
-    // 3. `baml.Array.push` before loop is a modeled VM builtin that keeps `xs` thread-local -> `Len(xs)` IS hoisted!
     assert_eq!(
         lens_in("f_push"),
         1,

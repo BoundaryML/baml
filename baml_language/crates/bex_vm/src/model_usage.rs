@@ -1,16 +1,9 @@
-//! Model usage from `ai.Client.invoke` implementations (and a stream's settle
-//! step): when one returns, the usage of the calls its turn made itself is
-//! charged to the innermost span. Read natively, so it needs no value capture
-//! and works whether or not the invoke is a span.
-
 use bex_vm_types::Value;
 use btel_records::ModelUsage;
 
 use crate::BexVm;
 
 impl BexVm {
-    /// Charge the model usage of `turn`, an `ai.ModelTurn`, to the innermost
-    /// span. A value of another shape charges nothing.
     #[cold]
     pub(crate) fn charge_model_usage(&mut self, turn: Value) {
         if self.telemetry.is_none() {
@@ -24,8 +17,6 @@ impl BexVm {
         }
     }
 
-    /// One entry per call in `turn.calls` that reported usage. Child turns are
-    /// not read: each was charged when its own invoke returned.
     fn turn_usage(&self, turn: Value) -> Vec<ModelUsage> {
         let Some(calls) = self.field(turn, "calls") else {
             return Vec::new();

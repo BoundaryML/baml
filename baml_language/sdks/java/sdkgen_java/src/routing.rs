@@ -1,40 +1,11 @@
-//! Routing: turns a `baml_sdkgen_types::Name` into the Java package
-//! path (under `baml_sdk/`) where that symbol's generated source lives.
-//! Single source of truth for per-symbol placement; `to_source_code`
-//! uses this to place per-symbol files, and later phases reuse it when
-//! resolving cross-package type references.
-//!
-//! The namespace logic is identical to the TS emitter
-//! (`sdkgen_typescript_node/src/routing.rs`); the structural difference
-//! is that Java has no per-directory barrel file — a package exists by
-//! virtue of its directory, so routing only ever produces directories,
-//! never an `index.*` filename.
-//!
-//! The `pkg` field in the codegen-facing `Name` is the literal package
-//! name from HIR — `"user"` for project files, `"baml"` for stdlib,
-//! `"<vendor>"` for declared external packages.
-//!
-//! Core language packages route under their own names; other dependencies route under `vendor/<pkg>/`, as defined by `baml_sdkgen_types::namespace_segments`.
-//! Routing is independent of the symbol kind.
-//!
-//! Unlike TS (where `sanitize_module_segment` is a no-op), Java package
-//! segments MUST avoid Java's reserved words — the `void` fixture
-//! namespace is a real occurrence. Keyword segments get a `$` suffix
-//! (`void` → `void$`), the same escape the conventions doc uses for
-//! symbol-level collisions (see
-//! `sdks/agent-docs/bridge-ref/ref-java-codegen-conventions.md`).
-
 use baml_sdkgen_types::Name;
 
-/// Package path under `baml_sdk/`. Empty segments means the root
-/// package (`baml_sdk` itself).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct PackagePath {
     pub(crate) segments: Vec<String>,
 }
 
 impl PackagePath {
-    /// Fully-qualified Java package name, e.g. `baml_sdk.lorem`.
     pub(crate) fn java_package(&self) -> String {
         let mut out = String::from("baml_sdk");
         for seg in &self.segments {
@@ -45,9 +16,6 @@ impl PackagePath {
     }
 }
 
-/// Java reserved words (JLS 3.9) plus the `true` / `false` / `null`
-/// literals and the reserved identifier `_` — none of these may appear
-/// as a package segment or simple identifier.
 pub(crate) const JAVA_KEYWORDS: &[&str] = &[
     "abstract",
     "assert",
@@ -105,15 +73,6 @@ pub(crate) const JAVA_KEYWORDS: &[&str] = &[
     "_",
 ];
 
-/// Method names a generated Java method must not use:
-/// * `java.lang.Object`'s final methods (`wait`/`notify`/`notifyAll`/
-///   `getClass`) — an override cannot compile (`wait() in Process cannot
-///   override wait() in Object`) and a `static` one cannot hide them;
-/// * `equals`/`hashCode`/`toString` — every generated class already declares
-///   them (deep-equality + display), so a user method with the same name
-///   either collides outright or overloads them confusingly.
-///
-/// Escaped in method position with the same `$` suffix as keywords.
 pub(crate) const JAVA_OBJECT_FINAL_METHODS: &[&str] = &[
     "wait",
     "notify",
@@ -124,9 +83,6 @@ pub(crate) const JAVA_OBJECT_FINAL_METHODS: &[&str] = &[
     "toString",
 ];
 
-/// Sanitize a *method* name: the keyword escape plus the
-/// `java.lang.Object` final-method escape (`wait` → `wait$`). The runtime
-/// binding keeps the BAML name; only the Java-visible identifier shifts.
 pub(crate) fn java_method_identifier(seg: &str) -> String {
     if JAVA_OBJECT_FINAL_METHODS.contains(&seg) {
         return format!("{seg}$");
@@ -134,12 +90,6 @@ pub(crate) fn java_method_identifier(seg: &str) -> String {
     java_identifier(seg)
 }
 
-/// Sanitize a name segment into a legal Java identifier. Reserved
-/// words get the conventions doc's `$` suffix escape (`void` →
-/// `void$`, `new` → `new$`); any character that is not a valid Java
-/// identifier part is replaced with `_`. BAML identifiers are already
-/// close to Java's grammar, so in practice this is the keyword escape
-/// plus a defensive character filter.
 pub(crate) fn java_identifier(seg: &str) -> String {
     if JAVA_KEYWORDS.contains(&seg) {
         return format!("{seg}$");
@@ -156,9 +106,6 @@ pub(crate) fn java_identifier(seg: &str) -> String {
     out
 }
 
-/// Route a pool entry to its package directory (under `baml_sdk/`).
-///
-/// Routing depends only on the symbol's package + namespace path.
 pub(crate) fn route(name: &Name) -> PackagePath {
     PackagePath {
         segments: baml_sdkgen_types::namespace_segments(name)
@@ -230,8 +177,6 @@ mod tests {
 
     #[test]
     fn keyword_namespace_segment_is_escaped() {
-        // The `void` fixture namespace: `void` is a Java reserved word,
-        // so the package segment escapes to `void$`.
         let pp = route(&name("user", &["void"], "VoidProbe"));
         assert_eq!(pp.segments, vec!["void$".to_string()]);
         assert_eq!(pp.java_package(), "baml_sdk.void$");
@@ -255,16 +200,10 @@ mod tests {
 
     #[test]
     fn object_final_methods_are_escaped_in_method_position() {
-        // `baml.sys.Subprocess.wait` — `wait()` cannot override the final
-        // `java.lang.Object.wait()`, and a static `wait()` cannot hide it.
         assert_eq!(java_method_identifier("wait"), "wait$");
         assert_eq!(java_method_identifier("notify"), "notify$");
-        // Ordinary methods and keywords behave like `java_identifier`.
         assert_eq!(java_method_identifier("close"), "close");
         assert_eq!(java_method_identifier("new"), "new$");
-        // Only method position escapes: fields/classes named `wait` are legal.
-        // A value class with such a field therefore declares `wait` as the
-        // FIELD and `wait$()` as its accessor (see `render_class`).
         assert_eq!(java_identifier("wait"), "wait");
     }
 }

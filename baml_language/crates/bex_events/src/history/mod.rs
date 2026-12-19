@@ -1,9 +1,3 @@
-//! Non-profile host history for run lifecycle and structured logs.
-//!
-//! Profiling data lives exclusively in `profiles-v1`. This module retains the
-//! mixed `.bamlvalue` container only for `RunStarted`, `RunCompleted`, log
-//! bodies, and log capture loss; it never reads or writes stack/profile data.
-
 #[cfg(not(target_arch = "wasm32"))]
 pub mod boundary_writer;
 #[cfg(not(target_arch = "wasm32"))]
@@ -220,9 +214,6 @@ impl HistoryStore {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Remove first: a completion that fails to write must not leave the
-        // boundary (and its open writer) parked in the map forever. The
-        // error still reaches the caller.
         let Some(mut state) = inner.boundaries.remove(&boundary_id) else {
             return Ok(());
         };
@@ -420,9 +411,6 @@ fn open_boundary_from_segments(
             .into_iter()
             .map(capture_loss_replay_diagnostic),
     );
-    // Segments are read thread-major; replay in event order so payload ids
-    // follow time, not which BEX thread wrote first. The sort is stable, so
-    // same-millisecond logs keep their on-disk order.
     logs.sort_by_key(|record| record.event.timestamp_ms);
     let payloads = logs
         .into_iter()
@@ -568,9 +556,6 @@ fn outcome_fields_from_replay(
         RunStatus::Succeeded => (
             Some(RunResult {
                 value_ref: completed.result_value_ref,
-                // The durable record does not carry the inline bytes; a
-                // replayed run's value comes from the value store via its
-                // `value_ref`.
                 value: None,
                 renderer_hint: completed.renderer_hint,
                 supporting_payload_ids: Vec::new(),
@@ -937,8 +922,6 @@ mod tests {
         let boundary_id = BoundaryId::from_bytes([9; 16]);
         let store = HistoryStore::new(vec![project.clone()]);
         store.begin(&project, &start_context(boundary_id)).unwrap();
-        // Thread 1 writes its segment first on disk, but thread 2 logged
-        // earlier in time; replay must follow time.
         for (thread, ts, msg) in [
             (1, 30, "t1-a"),
             (1, 50, "t1-b"),
@@ -975,8 +958,6 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(order, vec![(1, 20), (2, 30), (3, 40), (4, 50)]);
 
-        // A replayed run that later takes a live log must not reuse a
-        // replayed payload id.
         let live = crate::run::InMemoryRunStore::default();
         assert!(live.insert_replayed_run(run));
         live.ingest_log_value_ref(boundary_id, None, "live".to_string(), None, None)
@@ -998,8 +979,6 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         let boundary_id = BoundaryId::from_bytes([7; 16]);
         let store = HistoryStore::new(vec![project.clone()]);
-        // Rotate on every record so the completion must create a new segment
-        // file; then make that creation impossible.
         store.inner.lock().unwrap().rotation_policy =
             super::boundary_writer::SegmentRotationPolicy::with_max_records(1);
         store.begin(&project, &start_context(boundary_id)).unwrap();

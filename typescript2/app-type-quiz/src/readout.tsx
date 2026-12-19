@@ -1,10 +1,3 @@
-// What a sitting concluded: mastery and calibration, and never a total.
-//
-// Two readings, kept apart. Mastery is the model's estimate, adjusted for
-// difficulty and independent of how long the sitting ran. Calibration is
-// whether the learner committed when they should have: committed accuracy
-// against the bar they were asked to commit at, and how often they held back.
-
 import { Prose, percent } from './panels';
 import {
   describeModel,
@@ -32,14 +25,6 @@ function ended(standing: Standing, knobs: Knobs, starved: boolean): string {
   }
 }
 
-/**
- * Whether the learner held back when they should have.
- *
- * The comparison is how often they answered anyway when they did not know,
- * against how often the bar asks them to, and not how many answers were
- * right: selection holds the share right near whatever it aims at, so
- * accuracy would measure the sitting rather than the learner.
- */
 function calibrated(standing: Standing, knobs: Knobs): string {
   const answers = standing.commits_unsure;
   if (answers == null) {

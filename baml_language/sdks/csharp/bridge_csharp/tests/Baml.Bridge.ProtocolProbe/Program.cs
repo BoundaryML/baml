@@ -119,7 +119,6 @@ internal static class Program
             "decoded int list changed values");
     }
 
-    // A BAML int is 64-bit, so every long is one; `path` names the slot.
     private static InboundValue EncodeBamlInt(long value, string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -303,7 +302,6 @@ internal static class Program
             validCount++;
         }
 
-        // Every `long` is a BAML int, so only a malformed slot is rejected.
         int callbackInvocations = 0;
         int rejectedCount = 0;
         Task<string> CountingCallback(

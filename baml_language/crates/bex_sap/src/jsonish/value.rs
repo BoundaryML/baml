@@ -18,31 +18,22 @@ pub enum Fixes {
     InferredArray,
 }
 
-/// A parsed value from the input. May have multiple interpretations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value<'s> {
-    // Primitive Types
     String(Cow<'s, str>, CompletionState),
     Number(serde_json::Number, CompletionState),
     Boolean(bool),
     Null,
 
-    // Complex Types
-    // Note: Greg - should keys carry completion state?
-    // During parsing, if we hare an incomplete key, does the parser
-    // complete it and set its value to null? Or drop it?
-    // If the parser drops it, we don't need to carry CompletionState.
     Object(Vec<(Cow<'s, str>, Value<'s>)>, CompletionState),
     Array(Vec<Value<'s>>, CompletionState),
 
-    // Fixed types
     Markdown(Cow<'s, str>, Box<Value<'s>>, CompletionState),
     FixedJson(Box<Value<'s>>, Vec<Fixes>),
     AnyOf(Vec<Value<'s>>, Cow<'s, str>),
 }
 
 impl Hash for Value<'_> {
-    // Hashing a Value ignores CompletionState.
     fn hash<H: Hasher>(&self, state: &mut H) {
         std::mem::discriminant(self).hash(state);
 
@@ -212,8 +203,6 @@ impl<'s> Value<'s> {
         }
     }
 
-    /// Converts all `Cow::Borrowed` values to `Cow::Owned` and returns the result.
-    /// The result will always be `Value<'static>`.
     pub fn to_static(&self) -> Value<'static> {
         match self {
             Value::String(s, completion_state) => {
@@ -290,22 +279,6 @@ impl std::fmt::Display for Value<'_> {
     }
 }
 
-// The serde implementation is used as one of our parsing options.
-// We deserialize into a "complete" value, and this property is
-// true for nested values, because serde will call the same `deserialize`
-// method on children of a serde container.
-//
-// Numbers should be considered Incomplete if they are encountered
-// at the top level. Therefore the non-recursive callsite of `deserialize`
-// is responsible for setting completion state to Incomplete for top-level
-// strings and numbers.
-//
-// Lists, strings and objects at the top level are necessarily complete, because
-// serde will not parse an array, string or an object unless the closing
-// delimiter is present.
-
-/// A serde Visitor that constructs Value directly from the deserializer,
-/// avoiding the intermediate `serde_json::Value` allocation and double-parsing.
 struct ValueVisitor;
 
 impl<'de> serde::de::Visitor<'de> for ValueVisitor {
@@ -377,20 +350,6 @@ impl<'de> serde::de::Visitor<'de> for ValueVisitor {
         while let Some((key, value)) = map.next_entry::<Cow<'de, str>, Value<'de>>()? {
             object.push((key, value));
         }
-        // serde_json's `arbitrary_precision` feature represents out-of-i64/u64
-        // numbers as a single-entry map keyed by `$serde_json::private::Number`
-        // whose value is the source-text decimal as a String. Recognize that
-        // shape and produce a real `Value::Number` so downstream coercers
-        // (notably the bigint path) can see the original digits.
-        //
-        // Pre-flight cap: if the decimal text is grossly larger than any
-        // bigint-representable number (see `baml_type::MAX_BIGINT_DECIMAL_DIGITS`,
-        // the same bound used by `coerce_primitive::parse_bigint_decimal_bounded`),
-        // skip the `serde_json::Number` parse — downstream bigint coercion
-        // would reject it anyway, and we don't want to do the megabyte-scale
-        // intermediate allocation in the meantime. Falling through to the
-        // object representation surfaces the same overall "not a valid
-        // bigint" outcome.
         if object.len() == 1 {
             let (key, value) = &object[0];
             if key.as_ref() == "$serde_json::private::Number" {

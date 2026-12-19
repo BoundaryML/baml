@@ -10,7 +10,6 @@ import {
 import type { Plugin } from 'unified';
 import { visit } from 'unist-util-visit';
 
-/** Highlight fences at build time, retaining the pre/code structure used by CodeBlocks. */
 const rehypeHighlightCode: Plugin<[], Root> = () => async (tree) => {
   const blocks: {
     pre: Element;
@@ -37,7 +36,6 @@ const rehypeHighlightCode: Plugin<[], Root> = () => async (tree) => {
       (language !== 'baml' && !Object.hasOwn(bundledLanguages, language))
     )
       return;
-    // Leave hand-authored JSX and already-highlighted code alone.
     if (!code.children.every((child) => child.type === 'text')) return;
     const source = code.children.map((child) => child.value).join('');
     blocks.push({ code, language, pre, source });
@@ -64,7 +62,6 @@ const rehypeHighlightCode: Plugin<[], Root> = () => async (tree) => {
     const highlightedCode = highlightedPre.children[0];
     if (highlightedCode?.type !== 'element') continue;
 
-    // Keep filename metadata, language classes, and raw text for tab labels/copying.
     pre.properties = { ...highlightedPre.properties, ...pre.properties };
     code.children = highlightedCode.children;
   }

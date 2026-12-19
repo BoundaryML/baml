@@ -1,23 +1,3 @@
-//! Measuring the memory a heap object keeps alive outside its slot.
-//!
-//! Every object occupies one fixed-size slot. What it owns beyond that — an
-//! array's elements, a string's text, a map's table — lives in separate
-//! allocations the collector never walks. A [`Meter`] adds those up.
-//!
-//! One description of an object, [`Object::measure`], answers two questions
-//! that differ only in how shared storage is counted:
-//!
-//! - **Charging an allocation** ([`Meter::charge`]): how much did creating this
-//!   object add? Every reference to shared storage counts in full. That
-//!   overestimates when storage is shared, which only makes collections more
-//!   frequent.
-//! - **Taking a census** ([`Meter::census`]): how much do the survivors of a
-//!   collection hold? Shared storage is counted once across the whole census,
-//!   because an overestimate here would inflate the next allocation budget and
-//!   make collections rarer.
-//!
-//! Code that describes an object never learns which question is being asked.
-
 use std::{
     collections::HashSet,
     sync::{
@@ -37,13 +17,6 @@ use crate::{
     },
 };
 
-/// One allocator's running balance of payload bytes: what it has allocated
-/// outside object slots since it last settled, minus what it has released.
-///
-/// Written by one thread at a time (the allocator that owns it) and read by
-/// the same thread, so every access is a plain load or store with no
-/// read-modify-write. It is still an atomic so that a holder can be `Sync`
-/// and the balance can be reached through a shared reference.
 #[derive(Debug, Default)]
 pub struct AllocDebt(AtomicIsize);
 
@@ -52,8 +25,6 @@ impl AllocDebt {
         Self(AtomicIsize::new(0))
     }
 
-    /// Add `delta` bytes to the balance. Growth is positive; a release is
-    /// negative. Saturates rather than wrapping.
     #[inline]
     pub fn add(&self, delta: isize) {
         let balance = self.0.load(Ordering::Relaxed);
@@ -61,19 +32,16 @@ impl AllocDebt {
             .store(balance.saturating_add(delta), Ordering::Relaxed);
     }
 
-    /// Add `bytes` of growth.
     #[inline]
     pub fn grow(&self, bytes: usize) {
         self.add(isize::try_from(bytes).unwrap_or(isize::MAX));
     }
 
-    /// The balance since the last [`Self::take`].
     #[inline]
     pub fn balance(&self) -> isize {
         self.0.load(Ordering::Relaxed)
     }
 
-    /// The balance since the last call, which resets it to zero.
     #[inline]
     pub fn take(&self) -> isize {
         let balance = self.0.load(Ordering::Relaxed);
@@ -82,21 +50,17 @@ impl AllocDebt {
     }
 }
 
-/// Adds up the bytes heap objects keep alive outside their slots.
 pub struct Meter {
     bytes: usize,
     sharing: Sharing,
 }
 
 enum Sharing {
-    /// Each reference to shared storage counts in full.
     PerReference,
-    /// Shared storage counts once; `seen` holds the allocations already counted.
     Once { seen: HashSet<usize> },
 }
 
 impl Meter {
-    /// A meter for the cost of allocating objects.
     pub fn charge() -> Self {
         Self {
             bytes: 0,
@@ -104,8 +68,6 @@ impl Meter {
         }
     }
 
-    /// A meter for the memory held by a set of live objects. Use one meter for
-    /// the whole set, so storage shared between its members is counted once.
     pub fn census() -> Self {
         Self {
             bytes: 0,
@@ -115,17 +77,14 @@ impl Meter {
         }
     }
 
-    /// Everything reported so far.
     pub fn total(&self) -> usize {
         self.bytes
     }
 
-    /// Report memory owned outright.
     pub fn bytes(&mut self, bytes: usize) {
         self.bytes = self.bytes.saturating_add(bytes);
     }
 
-    /// Report a string's text.
     pub fn string(&mut self, string: &BexStr) {
         self.bytes(match self.sharing {
             Sharing::PerReference => string.unshared_heap_bytes(),
@@ -133,26 +92,18 @@ impl Meter {
         });
     }
 
-    /// Report an allocation that other objects may also hold, along with
-    /// whatever `contents` reports for the memory behind it.
     pub fn shared<T: ?Sized>(&mut self, allocation: &Arc<T>, contents: impl FnOnce(&mut Self)) {
         if let Sharing::Once { seen } = &mut self.sharing
             && !seen.insert(Arc::as_ptr(allocation).cast::<()>().addr())
         {
             return;
         }
-        // The two reference counts, then the value itself.
         self.bytes(2 * size_of::<usize>() + size_of_val::<T>(allocation));
         contents(self);
     }
 }
 
 impl Object {
-    /// Report what this object keeps alive outside its slot.
-    ///
-    /// The description is shallow where depth is bounded by the program rather
-    /// than by data: a type is counted as one node, and a declaration by its
-    /// top-level tables, not by every name and annotation inside.
     pub fn measure(&mut self, meter: &mut Meter) {
         match self {
             Object::String(string) => meter.string(string),
@@ -278,14 +229,12 @@ impl Object {
                     crate::RustPayload::SseStream(stream) => {
                         meter.shared(stream, |meter| stream.measure(meter));
                     }
-                    // The listener's buffers are the operating system's.
                     crate::RustPayload::HttpServer(server) => {
                         meter.shared(server, |meter| meter.bytes(size_of_val(&**server)));
                     }
                     crate::RustPayload::TlsKeys(keys) => {
                         meter.shared(keys, |meter| meter.bytes(keys.retained_bytes()));
                     }
-                    // The value itself lives in the host.
                     crate::RustPayload::HostValue(_) => {}
                     crate::RustPayload::Prompt(prompt) => {
                         meter.shared(prompt, |meter| {
@@ -366,10 +315,7 @@ impl Object {
     }
 }
 
-/// The entry storage and index of an `IndexMap`, not what its keys and values
-/// point at.
 fn index_map_bytes<K, V>(map: &IndexMap<K, V>) -> usize {
-    // Per entry: the key, the value, the stored hash, and an index slot.
     map.capacity()
         .saturating_mul(size_of::<K>() + size_of::<V>() + 2 * size_of::<usize>())
 }
@@ -433,7 +379,6 @@ mod tests {
             RealizedTy::int(),
             MapData::from_hashed_entries((0..entries).map(|i| (i, Value::int(1), Value::int(2)))),
         )));
-        // Each entry stores at least an id, a key, a value and a hash.
         let per_entry = usize::try_from(entries).unwrap() * 4 * size_of::<u64>();
         assert!(
             full >= empty + per_entry,
@@ -481,7 +426,6 @@ mod tests {
         }
         impl crate::BexRustData for Payload {
             fn measure(&self, meter: &mut Meter) {
-                // The inline words are the allocation the heap reports itself.
                 let _ = self.inline;
                 meter.bytes(self.buffer.capacity());
             }

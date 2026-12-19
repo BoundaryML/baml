@@ -1,24 +1,9 @@
-//! Prints the captures BCS's tests read: values as this checkout's writer captures them, for
-//! tests that need real blobs and build none, since BCS builds no BAML crate.
-//!
-//! ```sh
-//! cargo run -p btel_snapshot --example bcs_test_captures > captures.hex
-//! ```
-//!
-//! BCS keeps one such file for each blob version, named for it (`blob-v6.hex` for version 6);
-//! the file's first line names the blob version it holds and the workspace version and channel
-//! of the checkout that wrote it. A capture is a `== <name>` line and then its blobs in hex, one
-//! on each line, children first and the root last. BCS's tests ask for a capture by its name,
-//! so a name says what the value is, and a capture is added here first.
-
 use std::io::{self, Write as _};
 
 use btel_snapshot::{
     BexStr, BlobScratch, Limits, OwnedType, Shaper, Snapshot, SnapshotPool, SnapshotValue,
 };
 
-/// A context as the runtime captures one: a map of its `distinct_id`, a string or null, and its
-/// `metadata`, a map of strings.
 fn context(distinct_id: Option<&str>, metadata: &[(&str, &str)]) -> Snapshot {
     let pool = SnapshotPool::unbounded(Limits::default());
     let mut builder = pool.try_acquire().unwrap();
@@ -56,7 +41,6 @@ fn context(distinct_id: Option<&str>, metadata: &[(&str, &str)]) -> Snapshot {
     builder.finish(SnapshotValue::Object(root), &mut Shaper::default())
 }
 
-/// A string value.
 fn text(text: &str) -> Snapshot {
     let pool = SnapshotPool::unbounded(Limits::default());
     let mut builder = pool.try_acquire().unwrap();
@@ -64,13 +48,11 @@ fn text(text: &str) -> Snapshot {
     builder.finish(root, &mut Shaper::default())
 }
 
-/// A map of one string.
 fn string_map(key: &str, value: &str) -> Snapshot {
     let pool = SnapshotPool::unbounded(Limits::default());
     btel_snapshot::string_map(&pool, &[(key.to_owned(), value.to_owned())], usize::MAX).unwrap()
 }
 
-/// A function's two arguments: an int and a string.
 fn arguments(value: i64, label: &str) -> Snapshot {
     let pool = SnapshotPool::unbounded(Limits::default());
     let mut builder = pool.try_acquire().unwrap();
@@ -88,7 +70,6 @@ fn int(value: i64) -> Snapshot {
         .finish(SnapshotValue::Int(value), &mut Shaper::default())
 }
 
-/// A type whose description is longer than a reader takes: lists of a string, `levels` deep.
 fn deep_type(levels: usize) -> Snapshot {
     let pool = SnapshotPool::unbounded(Limits::default());
     let mut builder = pool.try_acquire().unwrap();
@@ -100,7 +81,6 @@ fn deep_type(levels: usize) -> Snapshot {
     builder.finish(SnapshotValue::Type(id), &mut Shaper::default())
 }
 
-/// An HTTP response's connection: its status and its headers.
 fn connection(status: i64, headers: &[(&str, &str)]) -> Snapshot {
     let pool = SnapshotPool::unbounded(Limits::default());
     let mut builder = pool.try_acquire().unwrap();
@@ -131,7 +111,6 @@ fn connection(status: i64, headers: &[(&str, &str)]) -> Snapshot {
     builder.finish(SnapshotValue::Object(root), &mut Shaper::default())
 }
 
-/// Every capture, by the name BCS's tests ask for it by.
 fn captures() -> Vec<(String, Snapshot)> {
     let mut captures: Vec<(String, Snapshot)> = Vec::new();
     let mut add = |name: String, snapshot: Snapshot| captures.push((name, snapshot));
@@ -151,7 +130,6 @@ fn captures() -> Vec<(String, Snapshot)> {
         context(Some("user-1"), &[("commit", "abc123")]),
     );
     add("context anonymous".into(), context(None, &[]));
-    // A distinct ID long enough to be a blob of its own.
     for letter in ['u', 'v'] {
         let distinct_id = letter.to_string().repeat(20_000);
         add(
@@ -163,7 +141,6 @@ fn captures() -> Vec<(String, Snapshot)> {
     add("arguments 7 first".into(), arguments(7, "first"));
     add("arguments 3 second".into(), arguments(3, "second"));
     add("int 7".into(), int(7));
-    // One past the 4,096 bytes of description a reader takes.
     add("type past the reader's limit".into(), deep_type(4_097));
     add("map url=u".into(), string_map("url", "u"));
     add(
@@ -183,7 +160,6 @@ fn captures() -> Vec<(String, Snapshot)> {
             context(Some(distinct_id), &[("tier", tier)]),
         );
     }
-    // One context per request of a server of 100 files of 8 requests each.
     let (files, each) = (100_u64, 8_u64);
     for sequence in 1..=files + 1 {
         for request in 0..each.min((files + 1 - sequence) * each) {
@@ -198,8 +174,6 @@ fn captures() -> Vec<(String, Snapshot)> {
 }
 
 fn main() -> io::Result<()> {
-    // Building, writing and dropping a type thousands of levels deep recurses as deep: do it all
-    // where a debug build has the stack for it.
     std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(print)?

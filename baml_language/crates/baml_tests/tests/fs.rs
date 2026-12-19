@@ -1,22 +1,8 @@
-//! Filesystem operation tests requiring host-side capabilities.
-//!
-//! Tests here inspect host state that `baml.fs` exposes no reader for: a file's
-//! mode bits, and whether a path is a link rather than what it resolves to.
-//!
-//! The `chmod` and `symlink` tests are Unix-only by design. Windows has no mode
-//! bits (only a read-only attribute), and creating a symlink there needs
-//! Developer Mode or `SeCreateSymbolicLinkPrivilege`, which CI does not grant.
-//! The platform-independent parts of both — argument validation and the errors
-//! for a missing or already-occupied path — are covered by `baml_src/fs`.
-
 use baml_tests::baml_test;
 #[cfg(unix)]
 use bex_external_types::BexExternalValue;
 use indexmap::{IndexMap, indexmap};
 
-/// Create a temp dir with the given files, return (TempDir, root path string).
-/// The root always uses forward slashes so paths and snapshots are consistent
-/// across platforms (Windows accepts `/` just fine).
 fn tmp(files: IndexMap<&str, &str>) -> (tempfile::TempDir, String) {
     let tmp = tempfile::TempDir::new().unwrap();
     for (name, contents) in files {
@@ -28,10 +14,6 @@ fn tmp(files: IndexMap<&str, &str>) -> (tempfile::TempDir, String) {
 #[cfg(unix)]
 #[tokio::test]
 async fn fs_remove_on_symlink_to_dir_removes_link() {
-    // remove() detects directories via symlink_metadata, which does NOT follow
-    // the final component — so a symlink pointing at a directory is removed as a
-    // link (it does not trigger the "it is a directory" guidance), and the real
-    // directory it targets survives.
     let (_tmp, root) = tmp(indexmap! {});
     std::fs::create_dir(format!("{root}/real_dir")).unwrap();
     std::fs::write(format!("{root}/real_dir/keep.txt"), "x").unwrap();
@@ -47,7 +29,6 @@ async fn fs_remove_on_symlink_to_dir_removes_link() {
 
     assert!(output.result.is_ok(), "got: {:?}", output.result);
     assert!(!std::path::Path::new(&format!("{root}/link")).exists());
-    // The symlink's target and its contents are untouched.
     assert!(std::path::Path::new(&format!("{root}/real_dir/keep.txt")).exists());
 }
 
@@ -84,8 +65,6 @@ async fn fs_read_dir_reports_symlink_flag() {
     assert_eq!(link["is_symlink"], BexExternalValue::Bool(true));
 }
 
-/// The mode is applied verbatim, not or'd into what the file already had:
-/// `0o600` then `0o644` must land on exactly those bits.
 #[cfg(unix)]
 #[tokio::test]
 async fn fs_chmod_sets_the_exact_mode() {
@@ -109,7 +88,6 @@ async fn fs_chmod_sets_the_exact_mode() {
     assert_eq!(mode & 0o7777, 0o644, "mode was {mode:#o}");
 }
 
-/// Only the current user can enter a temporary directory, whatever the umask.
 #[cfg(unix)]
 #[tokio::test]
 async fn fs_make_temp_dir_is_private() {
@@ -132,8 +110,6 @@ async fn fs_make_temp_dir_is_private() {
     assert_eq!(mode & 0o7777, 0o700, "mode was {mode:#o}");
 }
 
-/// A mode the kernel would silently mask (here the `S_IFREG` bits of a `stat`
-/// result) is rejected before any syscall, so the file keeps its old mode.
 #[cfg(unix)]
 #[tokio::test]
 async fn fs_chmod_rejects_out_of_range_mode() {
@@ -167,7 +143,6 @@ async fn fs_chmod_rejects_out_of_range_mode() {
     assert_eq!(mode & 0o7777, 0o600, "mode was {mode:#o}");
 }
 
-/// The link is a real symlink (not a copy) and resolves to the target's bytes.
 #[cfg(unix)]
 #[tokio::test]
 async fn fs_symlink_creates_a_link_to_the_target() {
@@ -199,8 +174,6 @@ async fn fs_symlink_creates_a_link_to_the_target() {
     );
 }
 
-/// A relative target is stored verbatim — the OS resolves it against the link's
-/// own directory, so the link keeps working regardless of the working directory.
 #[cfg(unix)]
 #[tokio::test]
 async fn fs_symlink_stores_a_relative_target_verbatim() {

@@ -1,11 +1,7 @@
-/// The smallest change in cognitive or cyclomatic complexity worth a table row.
 const BRANCH_STEP = 3n;
 
-/// The smallest change in nesting depth or exit count worth a table row.
 const DEPTH_STEP = 2n;
 
-/// The smallest change in NPath worth a table row, on top of doubling or
-/// halving: NPath multiplies, so 1 to 2 paths is noise.
 const NPATH_STEP = 4n;
 
 class MetricChange {
@@ -13,7 +9,6 @@ class MetricChange {
     before: bigint,
     after: bigint,
 
-    /// Whether the metric moved enough to be worth a reviewer's attention.
     function significant(self) -> bool {
         let smaller = self.before.min(self.after);
         let larger = self.before.max(self.after);
@@ -25,13 +20,10 @@ class MetricChange {
         }
     }
 
-    /// How much the metric grew, as `after / before` from zero up counting as
-    /// from one.
     function growth(self) -> Ratio {
         Ratio.new(self.after, self.before.max(1n))
     }
 
-    /// How much the metric shrank, the inverse of `growth`.
     function shrinkage(self) -> Ratio {
         Ratio.new(self.before, self.after.max(1n))
     }
@@ -43,7 +35,6 @@ class MetricChange {
     }
 }
 
-/// A function in both reports, and every metric of it that changed.
 class FunctionChange {
     report: FunctionReport,
     changes: MetricChange[],
@@ -62,8 +53,6 @@ class FunctionChange {
         }
     }
 
-    /// A function is worse if any metric went up, and better if metrics only
-    /// went down.
     function worse(self) -> bool {
         self.changes.some((c) -> {
             c.after > c.before
@@ -76,7 +65,6 @@ class FunctionChange {
         })
     }
 
-    /// How far the most-changed metric moved in the function's direction.
     function largest_move(self) -> Ratio {
         let moves = self.changes.map((c) -> {
             if (self.worse()) {
@@ -105,7 +93,6 @@ class FunctionChange {
     }
 }
 
-/// Biggest move first, then by name and file so the order is stable.
 function by_largest_move(changes: FunctionChange[]) -> FunctionChange[] {
     changes.sort_by((a, b) -> {
         let by_move = b.largest_move().cmp(a.largest_move());
@@ -116,7 +103,6 @@ function by_largest_move(changes: FunctionChange[]) -> FunctionChange[] {
     })
 }
 
-/// The base could not be measured, so there is nothing to compare against.
 class Unmeasured {
 }
 
@@ -183,8 +169,6 @@ class Comparison {
         self.worse || self.better || self.added || self.removed
     }
 
-    /// The first line: how many functions got worse or better, how many came
-    /// and went, and how the project's size changed.
     function headline(self) -> string {
         [self.verdict(), self.arrivals(), self.size_change()]
             .filter_map((sentence) -> {
@@ -207,7 +191,6 @@ class Comparison {
         `${worse}.`
     }
 
-    /// Functions added and removed; null when neither happened.
     function arrivals(self) -> string? {
         let parts = [
             if (self.added) {
@@ -230,7 +213,6 @@ class Comparison {
         `${parts.join(", ")}.`
     }
 
-    /// The line count before and after; null when it did not change.
     function size_change(self) -> string? {
         if (self.before.lines == self.after.lines) {
             return null;

@@ -1,16 +1,9 @@
-//! `#[derive(Node)]`, `#[derive(Walk)]`, `#[derive(AnyNode)]`.
-
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Fields, GenericParam, Type, spanned::Spanned as _};
 
-/// Type constructors a node field may not use: nodes hold ids, tokens and
-/// pool lists, never their own allocations. Matched by name anywhere in the
-/// field's type (`Option<Vec<T>>` is rejected too); the `Walk` bound at
-/// `define_tree!` is the real enforcement, this is the readable error.
 const FORBIDDEN: [&str; 5] = ["Vec", "Box", "String", "Rc", "Arc"];
 
-/// The first forbidden constructor in `ty`, generic arguments included.
 fn forbidden_in(ty: &Type) -> Option<&proc_macro2::Ident> {
     let Type::Path(path) = ty else {
         return None;
@@ -61,13 +54,10 @@ fn named_fields<'a>(input: &'a DeriveInput, what: &str) -> syn::Result<&'a Field
     }
 }
 
-/// The arena type parameter the `Walk` impl is generic over. Picked to never
-/// clash with the struct's own generics.
 fn arena_param() -> proc_macro2::Ident {
     format_ident!("__Arena")
 }
 
-/// `impl<__Arena, …> Trait<__Arena> for Ty<…> where <every field type>: Walk<__Arena>`.
 fn walk_impl_header(
     input: &DeriveInput,
     fields: &Fields,
@@ -93,7 +83,6 @@ fn walk_impl_header(
                 .map(|predicate| quote! { #predicate }),
         );
     }
-    // Lifetime/const parameters never carry Walk bounds; type parameters do.
     for param in &input.generics.params {
         if let GenericParam::Type(ty) = param {
             let ident = &ty.ident;
@@ -209,8 +198,6 @@ pub(crate) fn any_node(input: &DeriveInput) -> syn::Result<TokenStream> {
             });
         }
     }
-    // A nested union that holds a token has no `NodeIdOf`, so a union nesting
-    // it fails to compile here rather than claim to be all nodes.
     let node_union = all_nodes.then(|| {
         quote! {
             impl ::baml_syntax::tree::NodeUnion for #name {
@@ -250,8 +237,6 @@ pub(crate) fn any_node(input: &DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-/// Whether a union variant's payload is a token: spelled `Token![…]` (the
-/// only macro type a node field uses) or `Token<…>`.
 fn is_token(ty: &Type) -> bool {
     match ty {
         Type::Macro(_) => true,

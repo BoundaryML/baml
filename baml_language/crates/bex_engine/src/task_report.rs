@@ -1,12 +1,3 @@
-//! The stuck-task report: every unfinished task, where it is, what it waits
-//! for, and each cycle of tasks waiting on each other.
-//!
-//! Built on demand ([`crate::BexEngine::task_report`]): the engine stops every
-//! task the way a collection does, reads each one's stack and the reason it
-//! parked, and asks the `baml.sync` key table who holds what. Nothing is
-//! recorded while tasks run; a task only notes why it parked, which costs one
-//! store.
-
 use std::{
     collections::{HashMap, HashSet},
     fmt,
@@ -18,78 +9,46 @@ use bex_external_types::BexExternalValue;
 use bex_vm::StackFrame;
 use bex_vm_types::{SysOp, types::FutureId};
 
-/// Why a parked task parked, noted on its [`crate::BexThread`].
 #[derive(Clone, Debug)]
 pub(crate) enum Parked {
-    /// Spawned, and not started yet: waiting for its `spawn with` semaphores,
-    /// if any, to admit it.
     Starting,
-    /// In a sys-op, such as waiting for an `atomic` key.
     SysOp(SysOp),
-    /// Awaiting one future.
     Await(FutureId),
-    /// Awaiting the first of several futures to settle.
     AwaitAny(Vec<FutureId>),
 }
 
-/// A task as the report saw it.
 #[derive(Clone, Debug)]
 pub struct StuckTask {
-    /// The task id: the one `baml.sync` keys are owned by.
     pub id: NonZeroU64,
-    /// Where it was spawned (the spawn's name, or the function it was spawned
-    /// in); `None` for a call from the host.
     pub origin: Option<Arc<str>>,
     pub waiting: Waiting,
-    /// Its BAML stack, outermost first, standard-library and native frames
-    /// left out.
     pub frames: Vec<StackFrame>,
-    /// The future it settles; `None` for a call from the host.
     pub(crate) settles: Option<FutureId>,
 }
 
-/// What a task in the report is waiting for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Waiting {
-    /// Not parked: it was running, and paused for the report.
     Running,
-    /// Spawned, and not started yet: waiting for its `spawn with` semaphores,
-    /// if any, to admit it.
     Starting,
-    /// `atomic` keys, held by these tasks. Empty when the keys it needs are
-    /// free but it is queued behind other waiters.
     Keys(Vec<NonZeroU64>),
-    /// A slot of a semaphore, through `acquire` or `with`.
     Slot,
-    /// The task that settles the future it awaits; `None` when no task does
-    /// (a future from the host, or one already settling).
     Task(Option<NonZeroU64>),
-    /// The first of several futures to settle, and the tasks settling them.
     AnyTask(Vec<NonZeroU64>),
-    /// Any other sys-op: I/O, a sleep, a host call.
     SysOp(&'static str),
 }
 
-/// One link in a deadlock: a task, and how it waits on the next one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitsOn {
-    /// For a key the next task holds.
     Key,
-    /// For the next task to settle the future it awaits.
     Await,
 }
 
-/// Every unfinished task, and each deadlock among them.
 #[derive(Clone, Debug, Default)]
 pub struct TaskReport {
-    /// By task id.
     pub tasks: Vec<StuckTask>,
-    /// Each cycle once, starting from its lowest task id: `(task, how it
-    /// waits on the next)`, the last link pointing back to the first task.
     pub deadlocks: Vec<Vec<(NonZeroU64, WaitsOn)>>,
 }
 
-/// A task as the walk found it, before the links between tasks are known.
 pub(crate) struct SeenTask {
     pub id: NonZeroU64,
     pub settles: Option<FutureId>,
@@ -125,8 +84,6 @@ impl TaskReport {
                         op => Waiting::SysOp(op.path()),
                     },
                     Some(Parked::Await(future)) => Waiting::Task(settler.get(&future).copied()),
-                    // A wait for the first of one future is a plain await
-                    // (`all_settled` collects its inputs one at a time so).
                     Some(Parked::AwaitAny(futures)) => match futures.as_slice() {
                         [future] => Waiting::Task(settler.get(future).copied()),
                         futures => Waiting::AnyTask(
@@ -157,14 +114,10 @@ impl TaskReport {
         Self { tasks, deadlocks }
     }
 
-    /// Whether any task was found.
     pub fn is_empty(&self) -> bool {
         self.tasks.is_empty()
     }
 
-    /// The task settling `future` and every task it waits on, directly or
-    /// through others, with the deadlocks among them: what is holding that
-    /// one task up. Empty when no task settles `future`.
     pub(crate) fn holding_up(&self, future: FutureId) -> Self {
         let Some(first) = self.task_settling(future) else {
             return Self::default();
@@ -195,14 +148,12 @@ impl TaskReport {
         Self { tasks, deadlocks }
     }
 
-    /// The task settling `future`, if one is still running.
     pub(crate) fn task_settling(&self, future: FutureId) -> Option<&StuckTask> {
         self.tasks.iter().find(|task| task.settles == Some(future))
     }
 }
 
 impl StuckTask {
-    /// Its stack as a `baml.errors.StackTrace`, for `Future.stack_trace`.
     pub(crate) fn stack_trace_value(&self) -> BexExternalValue {
         const FRAME: &str = "baml.errors.StackFrame";
         let frames = self
@@ -239,10 +190,6 @@ impl StuckTask {
     }
 }
 
-/// Each simple cycle of "waits on", once, from its lowest task id. A key wait
-/// or a single await is a link: the task cannot go on until that one task
-/// does. A semaphore slot or a wait for the first of several futures is not:
-/// any of several tasks could free it.
 fn find_cycles(tasks: &[StuckTask]) -> Vec<Vec<(NonZeroU64, WaitsOn)>> {
     let links: HashMap<NonZeroU64, Vec<(NonZeroU64, WaitsOn)>> = tasks
         .iter()
@@ -265,14 +212,8 @@ fn find_cycles(tasks: &[StuckTask]) -> Vec<Vec<(NonZeroU64, WaitsOn)>> {
     cycles
 }
 
-/// The most deadlocks a report names; the first few are enough to act on.
 const MAX_CYCLES: usize = 16;
 
-/// Johnson's search: every simple cycle through `start` among tasks with
-/// higher ids, so each cycle is found once, from its lowest id. A task stays
-/// blocked until some path through it reaches `start`, so the search does
-/// linear work per cycle found rather than per path. An explicit stack
-/// stands in for recursion, so a long chain of awaits cannot overflow it.
 fn cycles_through(
     start: NonZeroU64,
     links: &HashMap<NonZeroU64, Vec<(NonZeroU64, WaitsOn)>>,
@@ -286,9 +227,7 @@ fn cycles_through(
     }
     let links_of = |task: NonZeroU64| links.get(&task).map_or(&[][..], Vec::as_slice);
     let mut blocked = HashSet::from([start]);
-    // For each blocked task, the tasks to unblock along with it.
     let mut unblocks: HashMap<NonZeroU64, HashSet<NonZeroU64>> = HashMap::new();
-    // The links taken so far: one per frame below the top.
     let mut path: Vec<(NonZeroU64, WaitsOn)> = Vec::new();
     let mut stack = vec![Frame {
         task: start,
@@ -334,7 +273,6 @@ fn cycles_through(
     }
 }
 
-/// Unblock `task`, and with it every task waiting on it to be unblocked.
 fn unblock(
     task: NonZeroU64,
     blocked: &mut HashSet<NonZeroU64>,
@@ -348,7 +286,6 @@ fn unblock(
     }
 }
 
-/// Nothing for an empty report.
 impl fmt::Display for TaskReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let count = self.tasks.len();
@@ -383,8 +320,6 @@ impl fmt::Display for TaskReport {
     }
 }
 
-/// `task N (spawned in f), what it waits for`, then its stack, a line per
-/// frame.
 impl fmt::Display for StuckTask {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "task {}", self.id)?;

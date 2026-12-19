@@ -1,21 +1,3 @@
-/**
- * RemoteEditorView — the Monaco workbench (file tree + editor + LSP) for the
- * standalone `baml-cli playground`, backed by the real server over WebSockets.
- *
- * Unlike promptfiddle (which runs the BAML runtime in a WASM worker), here:
- *   - language features come from the server's LSP over `/api/lsp`, and
- *   - execution comes from `/api/ws` (the playground runtime),
- * both via @b/pkg-editor's remote backend. No WASM in the browser.
- *
- * The editor is rooted at the project's REAL on-disk path so the file URIs it
- * produces (`file://<project>/<rel>`) match the URIs the server emits in
- * diagnostics — no URI translation needed. Edits stream to the server as LSP
- * didChange/didSave, and the server writes them through to disk.
- *
- * This module is loaded lazily so monaco-vscode-api never enters the bundle
- * for the plain playground view (or the VS Code webview).
- */
-
 import { useEffect, useMemo, useState } from 'react';
 import { MonacoEditor, createRemoteBackend, remoteUrlsFromLocation } from '@b/pkg-editor';
 import '@b/pkg-editor/views-workbench.css';
@@ -33,9 +15,7 @@ interface SourceFilesResponse {
 }
 
 export interface RemoteEditorViewProps {
-  /** Absolute path to the BAML project root (as reported by the playground). */
   project: string;
-  /** Reports whether the editor has edits not yet saved to disk. */
   onUnsavedChange?: (hasUnsaved: boolean) => void;
 }
 
@@ -93,11 +73,6 @@ const RemoteEditorView: React.FC<RemoteEditorViewProps> = ({ project, onUnsavedC
   return (
     <MonacoEditor
       files={files}
-      // The server owns the files on disk. Edits live in the browser until you
-      // save — Cmd+S → the language client's didSave → the server writes to
-      // disk. Manual save (no auto-save) keeps the browser and another editor
-      // (e.g. VS Code) from racing to write the same file. External edits still
-      // flow into the browser live via the server's disk watcher.
       onFilesChange={() => {}}
       backend={backend}
       workspaceRoot={project}

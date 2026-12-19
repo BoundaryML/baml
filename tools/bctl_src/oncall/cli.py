@@ -1,4 +1,3 @@
-"""Typer app for `bctl oncall` subcommands."""
 
 from __future__ import annotations
 
@@ -34,7 +33,6 @@ def _parse_or_die(path: Path) -> tuple[str, ScheduleFile]:
 
 @app.command()
 def current() -> None:
-    """Print the current release on-call name (Pacific time)."""
     try:
         names = current_oncall()
     except (OSError, ValueError, KeyError, RuntimeError) as error:
@@ -46,7 +44,6 @@ def current() -> None:
 
 @app.command()
 def check(fix: bool = typer.Option(False, "--fix", help="Rewrite file to canonical form")) -> None:
-    """Validate the schedule file; with --fix, rewrite to canonical form."""
     path = _schedule_path()
     text, sched = _parse_or_die(path)
     errors = validate(sched, text)
@@ -78,7 +75,6 @@ def check(fix: bool = typer.Option(False, "--fix", help="Rewrite file to canonic
 
 @app.command(name="fill-schedule")
 def fill_schedule() -> None:
-    """Lazily extend the schedule horizon to ~4 months when it drops below ~1 month."""
     path = _schedule_path()
     text, sched = _parse_or_die(path)
     errors = validate(sched, text)
@@ -89,9 +85,6 @@ def fill_schedule() -> None:
             console.print(f"[red]error[/] {loc}{e.message}")
         raise typer.Exit(1)
 
-    # `date.today()` is local-tz; UTC drift can shift the perceived day by up
-    # to ~1h around midnight. That's fine here — we're picking which Friday
-    # to extend toward, and a one-day jitter doesn't matter.
     today = datetime.date.today()
     filled = fill_horizon(sched, today)
     if filled.shifts == sched.shifts:
@@ -108,11 +101,6 @@ def fill_schedule() -> None:
 def notify(
     post_to_slack: bool = typer.Option(False, "--post-to-slack", help="Actually post to Slack"),
 ) -> None:
-    """Compose and (optionally) post the weekly on-call handoff.
-
-    Also schedules release reminders (via Slack chat.scheduleMessage) for the
-    next 9am and 12pm Pacific.
-    """
     path = _schedule_path()
 
     wc = None
@@ -177,10 +165,6 @@ def notify_failure(
     channel: str = typer.Option("", "--channel", help="Slack channel (default: schedule's notification_channel)"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Print the message instead of posting"),
 ) -> None:
-    """Post a workflow-failure alert to Slack, @-mentioning the current oncaller(s).
-
-    If no current shift covers today, posts to the channel without an @-mention.
-    """
     from oncall.notify import _current_shift
     from oncall.slack import client as slack_client
     from oncall.slack import email_for, lookup_user_id
@@ -192,9 +176,6 @@ def notify_failure(
         raise typer.Exit(1)
 
     path = _schedule_path()
-    # An unparseable schedule is a likely cause of `review` failing, so don't
-    # let it silence the alert — fall back to the channel default and skip the
-    # @-mention (we can't know the current oncaller without a valid schedule).
     sched: ScheduleFile | None = None
     parse_error: str | None = None
     try:

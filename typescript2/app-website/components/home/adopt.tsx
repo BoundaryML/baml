@@ -2,13 +2,6 @@ import ground from '@boundaryml/brand/imagery/baml/violet-dusk.jpg';
 import Image from 'next/image';
 import { section } from './analytics';
 
-// Each adoption card shows how much of the codebase uses BAML. Only incremental adoption is
-// recommended, so only its card shows
-// Learn more without a hover, and on a phone it comes first. Each card leads to that route's
-// section on /adopt.
-
-// A codebase as a 6 by 4 treemap: [name, column, row, columns spanned, rows spanned, the order it
-// moves into BAML]. A file that never moves has no order.
 const FILES: [string, number, number, number, number, number?][] = [
   ['server.py', 1, 1, 3, 2],
   ['classify.py', 4, 1, 2, 1, 1],
@@ -26,12 +19,9 @@ type Fill = 'all' | 'some';
 
 const WAYS: {
   body: string;
-  // The button beside the title.
   cta: string;
   fill: Fill;
   href: string;
-  // Only incremental adoption is recommended: its card carries the badge, shows its button without
-  // a hover, and comes first on a phone.
   recommended?: boolean;
   title: string;
 }[] = [
@@ -52,7 +42,6 @@ const WAYS: {
   },
 ];
 
-/** The codebase, filled as far as this way into BAML takes it. */
 function Mini({ fill }: { fill: Fill }) {
   return (
     <div aria-hidden className="grid h-full grid-cols-6 grid-rows-4 gap-1">
@@ -94,9 +83,6 @@ function AdoptCards() {
               )}
             </div>
             <div className="flex flex-1 flex-col p-5 md:p-6">
-              {/* The title, with the next step to its right: always shown on the recommended card; on
-                      the others it slides in on hover or focus, and is always shown on touch screens,
-                      which have no hover. */}
               <div className="flex items-start justify-between gap-3">
                 <h3 className="v4-h3 text-head">{w.title}</h3>
                 <span
@@ -124,11 +110,6 @@ export default function Adopt() {
       aria-labelledby="adopt"
       className="on-paint relative overflow-hidden border-t border-rule"
     >
-      {/* The one painted band between the hero and the closing section, so the place to start
-          stands apart from the black sections around it: the brand's violet dusk, dimmed toward
-          the cards so their text keeps its contrast. On a phone the cards stack several screens
-          tall, so the painting sits behind the heading only and fades into the ground; stretched
-          over the whole section it would be enlarged until it blurred. */}
       <div className="absolute inset-x-0 top-0 h-[34rem] md:inset-0 md:h-auto">
         <Image
           alt=""

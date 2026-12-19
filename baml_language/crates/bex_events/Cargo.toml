@@ -32,12 +32,9 @@ uuid = { workspace = true, features = [ "v7" ] }
 uuid = { workspace = true, features = [ "js" ] }
 web-time = { workspace = true }
 
-# Protobuf generation remains only for mixed host lifecycle/log history.
-
 [build-dependencies]
 prost-build = { workspace = true }
 protoc-bin-vendored = { workspace = true }
 
-# Reserved for future concurrency model checking; inactive in normal builds.
 [target.'cfg(baml_loom)'.dependencies]
 loom = { workspace = true }

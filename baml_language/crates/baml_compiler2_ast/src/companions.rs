@@ -1,20 +1,3 @@
-//! Companion function expansion.
-//!
-//! A companion is a compiler-generated function derived from a parent function.
-//! Each expander inspects a `FunctionDef` and optionally returns a companion
-//! `FunctionDef`. Companions are complete, self-contained AST items that flow
-//! through HIR → TIR → MIR → emit with zero special-casing.
-//!
-//! Adding a new companion = writing one expander returning `Option<FunctionDef>`
-//! and adding it to `expand_companions`.
-//!
-//! Every LLM function lives in the single-path ai world and gets its
-//! companions: `@spec` (the bound, unrun `ai.FunctionSpec<Out>`), `@render_prompt`
-//! (the spec's prompt rendered with the return type's output-format text),
-//! `@build_request` (a network-free provider request preview), `@parse`
-//! (a network-free `baml.sap.parse<Out>` of an existing reply), and `@stream`
-//! (one-turn streaming over the spec, for functions that cannot hold tools).
-
 use baml_base::Name;
 
 use crate::{
@@ -23,8 +6,6 @@ use crate::{
     lower_expr_body,
 };
 
-/// Run all companion expanders on the given function.
-/// Works identically for top-level functions and class methods.
 pub(crate) fn expand_companions(
     func: &FunctionDef,
     owner_class_name: Option<&Name>,
@@ -42,10 +23,6 @@ pub(crate) fn expand_companions(
     .collect()
 }
 
-/// The parent's LLM metadata when its spec desugar succeeded — the gate for
-/// every companion. `None` for non-LLM functions and for LLM functions whose
-/// prompt/client was unusable (a migration diagnostic already fired; extra
-/// companions would only cascade).
 fn spec_llm_meta(parent: &FunctionDef) -> Option<&crate::ast::LlmBodyDef> {
     match &parent.declarative_meta {
         Some(DeclarativeMeta::Llm(llm))
@@ -57,14 +34,10 @@ fn spec_llm_meta(parent: &FunctionDef) -> Option<&crate::ast::LlmBodyDef> {
     }
 }
 
-/// Whether `name` is one of the parameters the compiler injects into every
-/// LLM function: the `client` and `on_event` per-call overrides.
 pub fn is_injected_llm_param(name: &str) -> bool {
     name == "client" || name == "on_event"
 }
 
-/// The function's own parameters — the compiler-injected `client` and
-/// `on_event` overrides belong to the runner, never to a companion's surface.
 fn own_params(parent: &FunctionDef) -> Vec<Param> {
     parent
         .params
@@ -110,9 +83,6 @@ fn companion_def(
     }
 }
 
-/// Build the `<Fn>@spec` companion: the function's parameters in, an
-/// `ai.FunctionSpec<Out>` out. The body was pre-lowered in `lower_cst` (the
-/// CST backtick is unreachable here) and stashed under the `"spec"` key.
 fn llm_spec(parent: &FunctionDef) -> Option<FunctionDef> {
     let llm = spec_llm_meta(parent)?;
     let (body, source_map) = llm
@@ -138,8 +108,6 @@ fn llm_spec(parent: &FunctionDef) -> Option<FunctionDef> {
     ))
 }
 
-/// Build the `<Fn>@render_prompt` companion: the spec's prompt rendered with
-/// the return type's output-format text as a structural `ai.Prompt`.
 fn llm_render_prompt(
     parent: &FunctionDef,
     owner_class_name: Option<&Name>,
@@ -171,19 +139,12 @@ fn llm_render_prompt(
     ))
 }
 
-/// Build the `<Fn>@build_request` companion. It accepts the same parameters as
-/// the parent plus its injected `client` override and delegates to the spec's
-/// pure `FunctionSpec.build_request` method. This keeps request construction
-/// provider-neutral while preserving the parent's default-client semantics.
 fn llm_build_request(
     parent: &FunctionDef,
     owner_class_name: Option<&Name>,
     owner_generic_param_names: &[Name],
 ) -> Option<FunctionDef> {
     spec_llm_meta(parent)?;
-    // Keep the injected `client` (default-client semantics) but not
-    // `on_event`: a network-free request preview never runs the agent, so
-    // there are no events to listen to.
     let params: Vec<Param> = parent
         .params
         .iter()
@@ -211,8 +172,6 @@ fn llm_build_request(
     ))
 }
 
-/// Build the `<Fn>@parse` companion: a network-free parse of an existing
-/// reply string into the function's return type.
 fn llm_parse(parent: &FunctionDef) -> Option<FunctionDef> {
     spec_llm_meta(parent)?;
     let return_type = parent.return_type.clone()?;
@@ -233,11 +192,6 @@ fn llm_parse(parent: &FunctionDef) -> Option<FunctionDef> {
     ))
 }
 
-/// Build the `<Fn>@stream` companion: one-turn streaming over the function's
-/// own spec, returning `ai.stream.Stream<Out>`. It takes the parent's
-/// parameters with the injected `client` narrowed to
-/// `ai.stream.StreamingClient?`. A function that can hold tools gets none:
-/// streaming does not run the tool loop.
 fn llm_stream(
     parent: &FunctionDef,
     owner_class_name: Option<&Name>,
@@ -249,8 +203,6 @@ fn llm_stream(
     }
     let out = parent.return_type.clone()?;
     let span = parent.span;
-    // Partial and final values share the return type: there is no separate
-    // stream-shaped type.
     let type_args = vec![out];
     let return_type = (TypeExprKind::Path {
         path: baml_base::compiler_path!(ai.stream.Stream),
@@ -299,9 +251,6 @@ fn llm_stream(
         Some(return_type),
         body,
     );
-    // `@stream` is the LLM call when a caller streams, so it carries the
-    // parent's client for telemetry. It keeps none of the parent's companion
-    // bodies or prompt geometry: those belong to the declaration.
     stream.declarative_meta = Some(DeclarativeMeta::Llm(crate::ast::LlmBodyDef {
         client: llm.client.clone(),
         companion_bodies: vec![],

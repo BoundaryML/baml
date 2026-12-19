@@ -1,27 +1,4 @@
-//! Spawning green threads: the `Plan` a `spawn` builds, and the `Modifier`
-//! values its `with` clause applies to it.
-
-/// A one-shot cancellation handle backed by a runtime cancellation token.
-///
-/// Using one as a spawn modifier links it into the task: once fired, the
-/// task's next checkpoint (an `await` or an IO call) panics with
-/// `baml.panics.Cancelled`, and so does that of every task it spawns other
-/// than a `Root` one, even after the task itself has finished. Once cancelled,
-/// a token stays cancelled forever, and a task spawned with it after that
-/// never starts: its future settles `Cancelled`.
-///
-/// # Examples
-///
-/// ```baml
-/// let token = baml.spawn.CancelToken.new()
-/// spawn with token {
-///     baml.sys.sleep(baml.time.Duration.from_seconds(5)); // cancellation triggers here inside `sleep`
-///     baml.io.println("sleep finished");
-/// }
-/// token.cancel();
-/// ```
 rust "baml_runtime" class CancelToken {
-    /// Create a fresh, un-cancelled token.
     //baml:trust_me_bro
     function new() -> CancelToken throws never {
         `
@@ -32,9 +9,6 @@ rust "baml_runtime" class CancelToken {
         `
     }
 
-    /// A new token that fires when ANY of `tokens` fires. Cancelling the
-    /// returned token does not propagate back to the inputs (one-directional),
-    /// so token composition cannot form cycles.
     //baml:trust_me_bro
     function any(tokens: CancelToken[]) -> CancelToken throws never {
         `
@@ -45,8 +19,6 @@ rust "baml_runtime" class CancelToken {
         `
     }
 
-    /// Request cancellation. Returns `1` if this call transitioned the token
-    /// from un-cancelled to cancelled, `0` if it was already cancelled.
     //baml:trust_me_bro
     function cancel(self) -> int throws never {
         `
@@ -57,7 +29,6 @@ rust "baml_runtime" class CancelToken {
         `
     }
 
-    /// `true` if this token has been cancelled.
     //baml:trust_me_bro
     function is_cancelled(self) -> bool throws never {
         `
@@ -69,44 +40,21 @@ rust "baml_runtime" class CancelToken {
     }
 }
 
-/// A value written after `with` in a `spawn`: it transforms the spawn's
-/// [`Plan`] before the task starts.
-///
-/// `T` and `E` are the value and error types of the plan it is applied to.
-/// Modifiers apply left to right, each to the plan the one before it returned,
-/// so a body wrapped later runs outside the wrappers before it.
 interface Modifier<T, E> {
-    /// The value type of the plan after this modifier. Unchanged by default.
     type Output = T;
-    /// The error type of the plan after this modifier. Unchanged by default.
     type Error = E;
-    /// What `apply` itself may throw. A throw happens at the `spawn`, before
-    /// any task exists; modifiers to its right are not evaluated.
     type ApplyError = never;
 
-    /// Returns `plan` transformed by this modifier.
     function apply(self, plan: Plan<T, E>) -> Plan<Self.Output, Self.Error> throws Self.ApplyError;
 }
 
-/// What a `spawn` starts: the task's body, and what its modifiers have added
-/// to it.
-///
-/// A `spawn` builds a plan from its body and name, passes it through each
-/// `with` modifier in turn, and starts the plan the last one returns.
 class Plan<T, E> {
-    /// What the task runs.
     body: () -> T throws E,
-    /// The task's name in traces and error reports.
     name: string?,
-    /// The semaphores the task waits on. It starts once every one of them
-    /// has a free slot, and holds none of them while it waits.
     semaphores: root.sync.Semaphore[],
-    /// Cancelling any of these tokens cancels the task.
     cancel_tokens: CancelToken[],
-    /// Whether the task keeps running when its spawner is cancelled.
     root: bool,
 
-    /// A plan that runs `body`, with nothing added to it.
     function new(body: () -> T throws E, name: string? = null) -> Plan<T, E> throws never {
         Plan {
             body: body,
@@ -117,13 +65,6 @@ class Plan<T, E> {
         }
     }
 
-    /// Returns this plan with a new body: `wrapper`, called with the old one.
-    ///
-    /// # Examples
-    ///
-    /// ```baml
-    /// plan.wrap((body: () -> int throws E) -> int throws E { body() * 2 })
-    /// ```
     function wrap<Output, Error>(
         self,
         wrapper: (body: () -> T throws E) -> Output throws Error,
@@ -138,11 +79,6 @@ class Plan<T, E> {
         }
     }
 
-    /// Returns this plan transformed by `modifier`.
-    ///
-    /// # Throws
-    ///
-    /// Whatever `modifier.apply` throws.
     function with<Output, Error, ApplyError>(
         self,
         modifier: Modifier<T, E, Output = Output, Error = Error, ApplyError = ApplyError>,
@@ -151,13 +87,7 @@ class Plan<T, E> {
     }
 }
 
-/// Spawns a task whose cancellation parent is the runtime, not the spawning
-/// task: cancelling the spawner no longer cancels it.
-///
-/// Nothing else changes. The `Future` still reports the task's outcome and can
-/// still cancel it, and an error nobody observes is still reported.
 class Root {
-    /// Creates a `Root`.
     function new() -> Root throws never {
         Root {}
     }
@@ -181,21 +111,9 @@ implement<T, E> Modifier<T, E> for CancelToken {
     }
 }
 
-/// (internal) The terminal a `spawn` expression compiles to, once its
-/// modifiers have been applied. Not a way to start a task: write
-/// `spawn ... { }`.
-///
-/// Starts `plan` and returns the new task's future. Never throws.
 builtin function __spawn<T, E>(plan: Plan<T, E>) -> root.future.Future<T, E> throws never
 
-/// An opaque, non-numeric identity for a running green thread.
-///
-/// Unique for the lifetime of the runtime (never reused after a task finishes),
-/// stable across `await`, I/O, and helper calls on the same green thread, and
-/// fresh on every `spawn` and every host-initiated call into BAML. Cannot be
-/// forged or constructed directly; [`TaskId.current`] is the only source.
 rust "baml_runtime" class TaskId {
-    /// Returns the opaque `TaskId` of the currently executing task.
     //baml:trust_me_bro
     function current() -> TaskId throws never {
         `
@@ -223,7 +141,6 @@ rust "baml_runtime" class TaskId {
     }
 }
 
-/// (internal) Compares two `TaskId` handles by their underlying monotonic ID.
 //baml:trust_me_bro
 function _task_id_eq(lhs: TaskId, rhs: TaskId) -> bool throws never {
     `
@@ -234,7 +151,6 @@ function _task_id_eq(lhs: TaskId, rhs: TaskId) -> bool throws never {
     `
 }
 
-/// (internal) Returns domain-tagged hash bytes for a `TaskId`.
 //baml:trust_me_bro
 function _task_id_hash(id: TaskId) -> uint8array throws never {
     `
@@ -245,7 +161,6 @@ function _task_id_hash(id: TaskId) -> uint8array throws never {
     `
 }
 
-/// (internal) Formats a `TaskId` as `"TaskId(<n>)"`.
 //baml:trust_me_bro
 function _task_id_to_string(id: TaskId) -> string throws never {
     `

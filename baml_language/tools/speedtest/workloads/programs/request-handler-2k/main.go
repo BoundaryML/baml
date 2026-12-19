@@ -13,7 +13,6 @@ type Account struct {
 	Tags    []string `json:"tags"`
 }
 
-// Pointer fields tell a missing field from a zero value, as a typed decode does.
 type createAccountBody struct {
 	Owner   *string   `json:"owner"`
 	Balance *int      `json:"balance"`

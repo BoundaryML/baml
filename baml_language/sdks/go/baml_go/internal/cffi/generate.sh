@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
-# Regenerate the Go protobuf bindings of the wire schemas
-# (`crates/bridge_ctypes/types/baml_bridge/cffi/v1/*.proto`) into this
-# directory. The output is checked in; CI regenerates it and diffs.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROTO_DIR="${SCRIPT_DIR}/../../../../../crates/bridge_ctypes/types"
 
-# Resolve protoc-gen-go
 if [ -n "${PROTOC_GEN_GO_PATH:-}" ]; then
     protoc_gen_go_dir="$(dirname "${PROTOC_GEN_GO_PATH}")"
     export PATH="${protoc_gen_go_dir}:${PATH}"
@@ -18,8 +14,6 @@ if ! command -v protoc-gen-go &>/dev/null; then
     exit 1
 fi
 
-# `source_relative` places the files under `baml_bridge/cffi/v1/`; this
-# package keeps them flat, so generate aside and move them in.
 STAGE="$(mktemp -d)"
 trap 'rm -rf "${STAGE}"' EXIT
 protoc \

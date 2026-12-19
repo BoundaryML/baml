@@ -1,11 +1,3 @@
-// Output formatting for `BexExternalValue` — shared by `baml run` and
-// packaged binaries produced by `baml pack`.
-//
-// Two formats, chosen at run time with `--output-format` by both `baml run`
-// and packed binaries:
-//   - Text: human-readable, with type annotations. The default.
-//   - Json: single JSON document, no wrapping; for pipelines, CI and agents.
-
 #![allow(clippy::print_stdout)]
 
 use std::sync::Arc;
@@ -15,22 +7,13 @@ use bex_engine::{BexCallArg, BexEngine, BexExternalValue};
 
 use crate::HelperCallContext;
 
-/// Serialization format for a target's return value.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum OutputFormat {
-    /// Human-readable formatting with type annotations.
     #[default]
     Text,
-    /// Single JSON document with no wrapping noise.
     Json,
 }
 
-/// Write a target's return value while preserving logger/cancellation context
-/// for conversion hooks.
-///
-/// `before_print` runs after any user-defined `to_json` hook and before the
-/// serialized value is written, allowing callers to keep captured logs ordered
-/// ahead of the target result.
 pub async fn write_output_with_context(
     engine: &Arc<BexEngine>,
     value: BexExternalValue,
@@ -40,13 +23,6 @@ pub async fn write_output_with_context(
 ) -> Result<()> {
     match format {
         OutputFormat::Text => {
-            // TODO: route debug mode through a stdlib `baml.debug.format<T>`
-            // (or auto-derived `to_string` on user classes) so user-defined
-            // display overrides are honored, mirroring how `json` mode goes
-            // through the stdlib JSON serializer. The stdlib doesn't expose a
-            // general value-to-debug-string today — adding it is a separate
-            // BEP. Until then, the structural pretty-printer below is what
-            // the spec calls "human-readable with type annotations".
             before_print();
             println!("{}", format_value(&value));
             Ok(())
@@ -60,18 +36,11 @@ pub async fn write_output_with_context(
     }
 }
 
-/// Serialize a value via the BAML stdlib's `baml.json.stringify`, with every
-/// option left at its default.
-///
-/// `stringify` follows the value's runtime type and honors user
-/// `baml.ToJson` overrides at every depth.
 async fn serialize_via_baml_json(
     engine: &Arc<BexEngine>,
     value: BexExternalValue,
     helper_context: &HelperCallContext,
 ) -> Result<String> {
-    // The result goes back in as a host value: its union envelopes are the
-    // engine's description of what it handed out, not part of the value.
     let result = engine
         .call_function_bound_args(
             "baml.json.stringify",
@@ -94,11 +63,6 @@ async fn serialize_via_baml_json(
     }
 }
 
-/// Human-readable formatting for `BexExternalValue`.
-///
-/// Thin wrapper over [`BexExternalValue::render_readable`] — the canonical
-/// structural renderer, shared with the engine's uncaught-throw rendering so
-/// `baml run` output and a leaked `throw` render identically.
 pub fn format_value(value: &BexExternalValue) -> String {
     value.render_readable()
 }

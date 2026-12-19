@@ -1,4 +1,3 @@
-"""Shared callback re-entry contracts, independent of a language's call mode."""
 
 import asyncio
 

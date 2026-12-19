@@ -1,11 +1,5 @@
-# Build the native pack host once before nextest runs the pack_e2e cases in
-# separate processes. Cargo has already built baml-cli by setup time, so its
-# profile directory tells us which host artifact the tests need as a sibling.
-
 $ErrorActionPreference = "Stop"
 
-# CI builds tests AND both binaries together. The Rust helper validates the
-# host beside CARGO_BIN_EXE; do not replace it with a default-feature build.
 if ($env:BAML_PACK_HOST_PREBUILT -eq "1") {
     Write-Host "==> using pack host from the outer Cargo build"
     exit 0

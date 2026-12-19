@@ -1,8 +1,3 @@
-// The rule table: one entry per principle the spec states, quoted from it.
-// Rules are values; facts put them in derivations, and naive models key
-// their overrides by `name`. A rule with no section to cite names an entry
-// in SPEC_GAPS.md instead.
-
 function section(heading: string) -> root.engine.SpecRef throws never {
     root.engine.Section { heading: heading }
 }
@@ -11,7 +6,6 @@ function gap(id: string) -> root.engine.SpecRef throws never {
     root.engine.Gap { id: id }
 }
 
-/// A rule the spec states in one run of words.
 function rule(name: string, spec: root.engine.SpecRef, quote: string) -> root.engine.Rule
     throws never
 {
@@ -23,10 +17,6 @@ function rule(name: string, spec: root.engine.SpecRef, quote: string) -> root.en
     }
 }
 
-/// A rule the spec states across separate runs of words: a sentence and the
-/// example that qualifies it, or a clause and the code comment that completes
-/// it. Every quote is checked against the source, so the elision is visible
-/// rather than smoothed over by a paraphrase of ours.
 function composite(
     name: string,
     spec: root.engine.SpecRef,
@@ -41,10 +31,6 @@ function composite(
     }
 }
 
-// ─── flow ────────────────────────────────────────────────────────────────────
-
-/// The principle every flow probe rests on. The spec never says which
-/// positions are subtyping checks, so this cites the gap ledger.
 function flow_requires_subtype() -> root.engine.Rule throws never {
     rule(
         "flow/requires-subtype",
@@ -53,9 +39,6 @@ function flow_requires_subtype() -> root.engine.Rule throws never {
     )
 }
 
-/// The principle two `implements` blocks rest on: one type, one
-/// implementation, so two blocks whose targets are the same type are a
-/// conflict however differently they are spelled.
 function coherence_at_most_one() -> root.engine.Rule throws never {
     composite(
         "interfaces/coherence-at-most-one",
@@ -66,8 +49,6 @@ function coherence_at_most_one() -> root.engine.Rule throws never {
         ],
     )
 }
-
-// ─── taxonomy ────────────────────────────────────────────────────────────────
 
 function concrete_types_atomic() -> root.engine.Rule throws never {
     rule(
@@ -96,13 +77,6 @@ function never_omitted_from_unions() -> root.engine.Rule throws never {
     )
 }
 
-// ─── subtyping cases ─────────────────────────────────────────────────────────
-
-/// The principle every unrelated pair rests on: subtyping is a subset
-/// relation, so two types neither of whose values all belong to the other are
-/// related neither way. This is what decides the near misses — a union with a
-/// member swapped for a different one, a recursive alias over a different
-/// leaf — where no narrower rule speaks.
 function subset_based() -> root.engine.Rule throws never {
     rule(
         "subtyping/subset-based",
@@ -200,8 +174,6 @@ function union_associative() -> root.engine.Rule throws never {
     )
 }
 
-// ─── variance ────────────────────────────────────────────────────────────────
-
 function union_member_covariant() -> root.engine.Rule throws never {
     rule(
         "variance/union-member-covariant",
@@ -261,8 +233,6 @@ function fn_positional_count() -> root.engine.Rule throws never {
     )
 }
 
-// ─── aliases ─────────────────────────────────────────────────────────────────
-
 function alias_transparent() -> root.engine.Rule throws never {
     rule(
         "aliases/transparent",
@@ -295,10 +265,6 @@ function unguarded_member_vacuous() -> root.engine.Rule throws never {
     )
 }
 
-// ─── interfaces and generics ─────────────────────────────────────────────────
-
-/// Why a concrete type fits where its interface is expected: the existential
-/// IS the union of the types that implement it.
 function implementor_below_existential() -> root.engine.Rule throws never {
     rule(
         "interfaces/implementor-below-existential",
@@ -307,8 +273,6 @@ function implementor_below_existential() -> root.engine.Rule throws never {
     )
 }
 
-/// A `requires` clause narrows the set of implementors, so the existential of
-/// the requiring interface sits below the existential of the required one.
 function requires_widens_existential() -> root.engine.Rule throws never {
     rule(
         "interfaces/requires-widens-existential",
@@ -317,9 +281,6 @@ function requires_widens_existential() -> root.engine.Rule throws never {
     )
 }
 
-/// A bounded type variable stands for some implementor, so its values fit
-/// where the existential is expected. The converse does not hold, which is
-/// the half of this rule a learner is most likely to have backwards.
 function typevar_below_bound() -> root.engine.Rule throws never {
     rule(
         "generics/typevar-below-bound",
@@ -328,8 +289,6 @@ function typevar_below_bound() -> root.engine.Rule throws never {
     )
 }
 
-/// Implementation is nominal: a declared block, not a matching shape, is what
-/// makes a type an implementor.
 function implements_is_nominal() -> root.engine.Rule throws never {
     rule(
         "interfaces/implements-is-nominal",
@@ -338,8 +297,6 @@ function implements_is_nominal() -> root.engine.Rule throws never {
     )
 }
 
-/// A union of implementors fits where the existential is expected, without
-/// itself implementing anything.
 function union_below_existential() -> root.engine.Rule throws never {
     rule(
         "interfaces/union-below-existential",
@@ -366,7 +323,6 @@ function guarded_cycle_legal() -> root.engine.Rule throws never {
     )
 }
 
-/// Every rule in the bank.
 function rules() -> root.engine.Rule[] throws never {
     [
         flow_requires_subtype(),

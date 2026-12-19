@@ -53,8 +53,6 @@ fn is_windows_style_path(p: &str) -> bool {
     b.starts_with(b"\\\\") || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
 }
 
-/// True for Windows drive-absolute (`C:\...`, `C:/...`) or UNC (`\\...`) paths.
-/// Drive-relative paths like `C:logs` return `false`.
 fn is_windows_abs_path(p: &str) -> bool {
     let b = p.as_bytes();
     b.starts_with(b"\\\\")
@@ -89,9 +87,6 @@ fn trim_trailing_seps(p: &str, windows_host: bool) -> String {
 }
 
 async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<String>, HostErr> {
-    // Follow the host's path rules so POSIX names like `C:logs` resolve
-    // relative to the host's working directory and Windows root-relative paths
-    // like `\src` or `/src` resolve against the host's drive root.
     let cwd_bytes = host_fs_call(fs_proto::CWD, &[]).await?;
     let base_raw = String::from_utf8_lossy(&cwd_bytes);
     let win = is_windows_style_path(&base_raw);
@@ -111,9 +106,6 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
         && cfg.cwd.as_bytes()[0].is_ascii_alphabetic()
         && cfg.cwd.as_bytes()[1] == b':'
     {
-        // Windows drive-relative path (e.g. `C:other`): if it matches the host
-        // CWD's drive, resolve against host CWD; if it names another drive,
-        // pass it directly to the Windows host without prepending `base`.
         let same_drive = base_raw.len() >= 2
             && base_raw.as_bytes()[1] == b':'
             && base_raw.as_bytes()[0].eq_ignore_ascii_case(&cfg.cwd.as_bytes()[0]);
@@ -154,20 +146,15 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
         (resolved, win)
     };
 
-    // Match native `walkdir` root semantics:
-    // - Missing/inaccessible non-link root propagates the error.
-    // - Root symlink is ALWAYS followed (even when `follow_symlinks == false`),
-    //   and a dangling root symlink honors `throw_on_broken`.
-    // - An existing regular file (or symlink to one) returns `[]`.
     let mut root_lstat_req = Vec::with_capacity(5 + root.len());
     fs_proto::push_str(&mut root_lstat_req, &root);
-    root_lstat_req.push(0); // lstat
+    root_lstat_req.push(0);
     let root_lstat = host_fs_call(fs_proto::STAT, &root_lstat_req).await?;
     let root_kind = match root_lstat.first().copied() {
         Some(fs_proto::KIND_SYMLINK) => {
             let mut follow_req = Vec::with_capacity(5 + root.len());
             fs_proto::push_str(&mut follow_req, &root);
-            follow_req.push(1); // follow root symlink
+            follow_req.push(1);
             match host_fs_call(fs_proto::STAT, &follow_req).await {
                 Ok(stat_bytes) => stat_bytes.first().copied(),
                 Err(HostErr::NotFound(msg)) => {
@@ -195,9 +182,6 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
     };
 
     let mut results = Vec::new();
-    // Stack of `(abs_dir, rel_prefix, ancestor_canonical_paths)` frames.
-    // Tracking ancestors along each DFS path prevents exponential blowup on
-    // symlink cycles while keeping non-cyclic directory aliases traversable.
     let mut stack: Vec<(String, String, Vec<String>)> =
         vec![(root, String::new(), vec![root_canon])];
     while let Some((dir_abs, rel_prefix, ancestors)) = stack.pop() {
@@ -236,7 +220,7 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
             if was_symlink && cfg.follow_symlinks {
                 let mut stat_req = Vec::with_capacity(5 + entry_abs.len());
                 fs_proto::push_str(&mut stat_req, &entry_abs);
-                stat_req.push(1); // follow symlinks
+                stat_req.push(1);
                 match host_fs_call(fs_proto::STAT, &stat_req).await {
                     Ok(stat_bytes) => {
                         if let Some(&target_kind) = stat_bytes.first() {

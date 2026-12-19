@@ -1,9 +1,3 @@
-//! The executable format's laws are checked at the one road from a decoded
-//! `Program` into a VM (`bex_vm::convert_program`), so a corrupt or forged
-//! artifact — a cache entry, an embedded SDK program — is refused there
-//! instead of panicking in the loader. A compiled program satisfies the laws;
-//! each corruption below breaks one and names it.
-
 use baml_base::LangPackage;
 use bex_vm_types::{
     GlobalIndex, Object, ObjectIndex, Program, TyTemplate, TypeHead,
@@ -65,8 +59,6 @@ fn refused(program: Program) -> String {
     }
 }
 
-/// The first function of the pool: a live object to misuse in the
-/// corruptions below.
 fn some_function(program: &Program) -> usize {
     program
         .objects
@@ -89,7 +81,6 @@ fn a_root_outside_the_packages_is_refused() {
     let mut program = program();
     program.root = program.packages.len() as u32;
     assert!(refused(program).contains("the root is package"));
-    // The empty program has no package for its root either.
     assert!(refused(Program::default()).contains("the root is package 0 of 0"));
 }
 
@@ -108,7 +99,6 @@ fn an_entry_trampoline_in_the_pool_is_refused() {
 fn packages_placing_objects_out_of_order_are_refused() {
     let mut program = program();
     let root = program.root as usize;
-    // Shift the root's range by one: the ranges no longer partition the pool.
     program.packages[root].objects.start += 1;
     assert!(refused(program).contains("places objects"));
 }
@@ -143,8 +133,6 @@ fn a_head_naming_no_declaration_is_refused() {
     let Some(Object::Function(pooled)) = program.objects.get_mut(function) else {
         unreachable!("the position was of a function")
     };
-    // A static tag encoding the function's own index: an object, but not a
-    // declaration, so the loader could never bind it.
     let tag = baml_type::typetag::TypeTag::of_static_index(function);
     pooled
         .param_types
@@ -190,7 +178,6 @@ fn a_virtual_call_dispatching_past_its_arguments_is_refused() {
     let Some(Object::Function(pooled)) = program.objects.get_mut(function) else {
         unreachable!("the position was of a function")
     };
-    // Dispatch on argument 2 of 2: the VM would read past the stack.
     pooled
         .bytecode
         .instructions
@@ -204,7 +191,6 @@ fn a_virtual_call_dispatching_past_its_arguments_is_refused() {
 
 #[test]
 fn an_init_order_that_is_not_the_init_packages_is_refused() {
-    // Keep this fixture free of globals and test registrars so the root has no `$init`.
     let mut program = baml_tests::stdlib_prefix::compile_source("function main() -> int { 1 }");
     let root = program.root;
     assert!(program.packages[root as usize].init.is_none());
@@ -215,22 +201,14 @@ fn an_init_order_that_is_not_the_init_packages_is_refused() {
 #[test]
 fn a_second_language_package_is_refused() {
     let mut program = program();
-    // The root relabelled as the `baml` language package: the executable then
-    // holds two, and the runtime, which finds the package by what it is,
-    // could not tell which it means.
     let root = program.root;
     program.packages[root as usize].kind = PackageKind::Language(LangPackage::Baml);
     assert!(refused(program).contains("is a second `baml` language package"));
 }
 
-/// The `baml` package is required by the loader, which finds it by identity
-/// in the package index it builds — one step past `validate`, so this one
-/// goes through `BexVm::from_program`.
 #[test]
 fn an_executable_without_the_baml_package_is_refused() {
     let mut program = program();
-    // The `baml` package demoted to an ordinary one: the runtime's own error
-    // and panic classes are then declared by no language package.
     let baml = program
         .packages
         .iter_mut()

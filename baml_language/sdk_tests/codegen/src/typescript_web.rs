@@ -1,9 +1,3 @@
-//! Browser and Cloudflare Workers TypeScript SDK test generation.
-//!
-//! This package owns no checked-in TypeScript tests. It copies the canonical
-//! corpus from the sibling `sdk_tests/crates/typescript` package into its own
-//! ignored Web and Workers generated trees.
-
 use std::{fs, path::Path};
 
 use sdk_test_harness_runner::fixtures;
@@ -20,14 +14,6 @@ const VITEST_WORKERS_CONFIG: &str = include_str!("templates/vitest_workers.confi
 const VITEST_INTEGRATION_CONFIG: &str = include_str!("templates/vitest_integration.config.ts");
 const WORKER_STARTUP_TEST: &str = include_str!("templates/worker_startup.test.ts");
 
-/// Generate every Web and Workers fixture SDK. Called by the
-/// `typescript_web` subcommand of the `sdk_test_codegen` binary, which
-/// `crates/typescript_web/setup.sh` runs before `pnpm install`.
-///
-/// This crate owns no checked-in TypeScript tests: the canonical corpus lives
-/// in the sibling `crates/typescript` package, and each fixture's overlay is
-/// copied from there into local Web and Workers trees. Nothing is ever written
-/// back into the sibling.
 pub fn run_all(ctx: &CodegenCtx) {
     let fixtures = fixtures::checked_shared(&ctx.fixtures_root);
 
@@ -70,9 +56,6 @@ fn codegen_fixture(fixtures_root: &Path, fixture: &str, crate_dir: &Path, custom
         overlay.copy_tree(custom, runtime);
         overlay.file(format!("{runtime}/test_runtime.ts"), TEST_RUNTIME);
     }
-    // The corpus is written against the native bridge; the Web builds import
-    // the Wasm one. Only the overlay is rewritten — `baml_sdk/` belongs to the
-    // output writer and already emits the right specifier.
     overlay.rewrite_content(|path, contents| {
         if !path.ends_with(".ts") {
             return None;

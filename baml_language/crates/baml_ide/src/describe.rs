@@ -1,14 +1,3 @@
-//! `describe` — structured symbol description for CLI and agent use.
-//!
-//! The core `describe()` function takes a symbol name and produces a
-//! `SymbolDescription` containing everything needed to understand the symbol:
-//! shape (compact representation), full source body, docstring, signature-level
-//! dependencies, and reference sites.
-//!
-//! This is a regular function (not a Salsa query). Internally it calls
-//! Salsa-cached queries (`file_outline`, the `item_data` firewall, `typed_tree`,
-//! etc.).
-
 use std::sync::Arc;
 
 use baml_base::SourceFile;
@@ -36,109 +25,58 @@ use crate::{
     usages::usages_at,
 };
 
-// ── Types ────────────────────────────────────────────────────────────────────
-
-/// Complete description of a symbol.
 #[derive(Clone, Serialize)]
 pub struct SymbolDescription {
-    /// The symbol's name.
     pub name: String,
-    /// What the symbol IS, with the kind-specific payload inside — a class
-    /// cannot lack its method sections, an interface cannot carry another
-    /// kind's members, only a member has a container.
     pub kind: SymbolKind,
-    /// The file where the symbol is defined (in-memory handle, not serialized).
     #[serde(skip)]
     pub file: SourceFile,
-    /// File path as a string, for JSON consumers.
     pub file_path: String,
-    /// Byte range of the name token.
     #[serde(serialize_with = "serialize_range")]
     pub name_span: TextRange,
-    /// Byte range of the full item node in the CST.
     #[serde(serialize_with = "serialize_range")]
     pub item_range: TextRange,
-    /// Compact shape representation (e.g. signature + field list).
     pub shape: String,
-    /// Complete source text of the definition.
     pub full_body: String,
-    /// Leading `///` docstring, if any.
     pub docstring: Option<String>,
-    /// Resolved type string, if applicable (e.g. `(a: string) -> int` for functions).
     pub resolved_type: Option<String>,
-    /// Symbols referenced in the signature (parameter types, return type, etc.).
     pub dependencies: Vec<DepRef>,
-    /// Sites where this symbol is used.
     pub references: Vec<RefSite>,
-    /// What calling it can do outside the engine (`FsRead`, `whatever `cb`
-    /// does`, `none`, ...), for a function or a concrete type's method.
     pub effects: Option<String>,
 }
 
-/// A described symbol's kind, carrying exactly the payload that kind of
-/// symbol has. The one total mapping from the compiler's flat
-/// [`DefinitionKind`] is `classify_definition_kind`; the reverse
-/// projection (for display labels and kind-based coloring) is
-/// [`Self::definition_kind`].
 #[derive(Clone, Serialize)]
 pub enum SymbolKind {
-    /// A concrete type declaration — a class or an enum. Both are impl
-    /// targets alike (an enum cannot carry an in-body block, but in-body is
-    /// not special), so both carry the same surface: the methods reachable
-    /// on the type and the impls that apply to it.
     ConcreteType {
         kind: ConcreteTypeKind,
-        /// See [`SymbolKind::canonical_fqn`].
         canonical_fqn: Option<String>,
-        /// Instance methods (first param `self`).
         instance_methods: Vec<MethodRef>,
-        /// Static methods (no `self` param).
         static_methods: Vec<MethodRef>,
-        /// Every impl that applies to the type — of the type (in-body or
-        /// out-of-body, any file) first, then the blanket/pattern impls it
-        /// falls under (rustdoc parity).
         implementations: Vec<ImplRow>,
     },
     Interface {
-        /// See [`SymbolKind::canonical_fqn`].
         canonical_fqn: Option<String>,
-        /// The declared member surface in rendering priority order —
-        /// associated types, fields, required methods, defaulted methods.
-        /// Each member carries its facets separately (declaration,
-        /// docstring, body) so a renderer can enumerate every declaration
-        /// before disclosing any docstring, and docstrings before any body.
         members: Vec<InterfaceMember>,
-        /// Impl blocks whose head names this interface.
         implementations: Vec<ImplRow>,
     },
-    /// Any other top-level item (function, enum, type alias, global, …).
     Item {
         kind: ItemKind,
-        /// See [`SymbolKind::canonical_fqn`].
         canonical_fqn: Option<String>,
     },
-    /// A member of a containing item.
     Member {
         kind: MemberKind,
-        /// The containing item, when it resolved.
         container: Option<DepRef>,
-        /// For an implements-block method, the block's interface head with
-        /// its instantiation. `None` for every other member.
         implements: Option<String>,
     },
-    /// A local inside a function.
     Local { kind: LocalKind },
 }
 
-/// Which concrete type declaration a [`SymbolKind::ConcreteType`] describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ConcreteTypeKind {
     Class,
     Enum,
 }
 
-/// A top-level item kind with no describe-specific payload (concrete types
-/// and interfaces have their own [`SymbolKind`] variants).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ItemKind {
     TypeAlias,
@@ -146,7 +84,6 @@ pub enum ItemKind {
     Let,
 }
 
-/// An intra-item member kind — the [`DefinitionKind::is_member`] set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum MemberKind {
     Field,
@@ -155,7 +92,6 @@ pub enum MemberKind {
     Variant,
 }
 
-/// A local's kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum LocalKind {
     Parameter,
@@ -163,7 +99,6 @@ pub enum LocalKind {
 }
 
 impl SymbolKind {
-    /// The compiler's flat kind, for display labels and kind-based coloring.
     pub fn definition_kind(&self) -> DefinitionKind {
         match self {
             SymbolKind::ConcreteType { kind, .. } => match kind {
@@ -189,12 +124,6 @@ impl SymbolKind {
         }
     }
 
-    /// Canonical fully-qualified name to print in the header, `Some` only
-    /// when it differs from the bare name (a builtin alias like `string`, or
-    /// a namespaced/dependency type like `root.ns.Foo`) — a top-level user
-    /// symbol at package root shows its bare name, which is already
-    /// canonical. Members and locals never carry one: their headers show the
-    /// bare name, and a member's owner is the container row.
     pub fn canonical_fqn(&self) -> Option<&str> {
         match self {
             SymbolKind::ConcreteType { canonical_fqn, .. }
@@ -204,7 +133,6 @@ impl SymbolKind {
         }
     }
 
-    /// The containing item — `Some` only for a member that resolved one.
     pub fn container(&self) -> Option<&DepRef> {
         match self {
             SymbolKind::Member { container, .. } => container.as_ref(),
@@ -215,8 +143,6 @@ impl SymbolKind {
         }
     }
 
-    /// The implements-block head an impl-tier method belongs to — `Some` only
-    /// for such a method.
     pub fn implements(&self) -> Option<&str> {
         match self {
             SymbolKind::Member { implements, .. } => implements.as_deref(),
@@ -228,9 +154,6 @@ impl SymbolKind {
     }
 }
 
-/// The families a [`DefinitionKind`] partitions into for describe. THE one
-/// exhaustive mapping: a new compiler kind fails compilation here, forcing a
-/// decision about which payload its descriptions carry.
 enum KindClass {
     ConcreteType(ConcreteTypeKind),
     Interface,
@@ -256,37 +179,23 @@ fn classify_definition_kind(kind: DefinitionKind) -> KindClass {
     }
 }
 
-/// A method of a class, surfaced in `describe` so methods are always
-/// discoverable regardless of body truncation. Unlike [`DepRef`] (dependency
-/// tracking) this carries the full canonical signature, first-line docstring,
-/// and full definition range needed to render a method listing.
 #[derive(Clone, Serialize)]
 pub struct MethodRef {
     pub name: String,
-    /// Canonical one-line signature, e.g. `function Greet(self) -> string`.
     pub signature: String,
-    /// First line of the method's docstring, if any.
     pub docstring: Option<String>,
-    /// Where the definition lives; `None` for a method of a mounted or
-    /// precompiled impl (a dependency's blanket impl), which has no source
-    /// in this database.
     pub location: Option<MemberLocation>,
 }
 
-/// A member's definition site.
 #[derive(Clone, Serialize)]
 pub struct MemberLocation {
     #[serde(skip)]
     pub file: SourceFile,
     pub file_path: String,
-    /// Byte range of the full definition (1-based line range when rendered).
     #[serde(serialize_with = "serialize_range")]
     pub item_range: TextRange,
 }
 
-/// Which slot of an interface's declared surface a member occupies, in the
-/// rendering priority order `baml describe` uses: associated types first,
-/// then fields, required methods, defaulted methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InterfaceMemberCategory {
@@ -307,75 +216,40 @@ impl InterfaceMemberCategory {
     }
 }
 
-/// One member of an interface's declared surface, with its facets separated
-/// so a renderer can admit them independently: the one-line declaration is
-/// the enumeration, the docstring and (for defaulted methods) the body are
-/// progressively-disclosed detail behind it.
 #[derive(Clone, Serialize)]
 pub struct InterfaceMember {
     pub category: InterfaceMemberCategory,
     pub name: String,
-    /// The declaration line exactly as the reconstructed interface block
-    /// spells it: `type Item extends Bar;`, `name: string,`, a method
-    /// signature — a defaulted method carries a `{ ... }` suffix marking its
-    /// elided body.
     pub declaration: String,
-    /// Full docstring (every line), if any.
     pub docstring: Option<String>,
-    /// Defaulted methods only: the full definition source with leading doc
-    /// comments stripped (the docstring facet carries those).
     pub body: Option<String>,
     #[serde(skip)]
     pub file: SourceFile,
     pub file_path: String,
-    /// Byte range of the member's declaration (methods: the whole definition).
     #[serde(serialize_with = "serialize_range")]
     pub item_range: TextRange,
 }
 
-/// An impl row: under an interface, a block whose head names it; under a
-/// concrete type, an impl that applies to it, WITH the methods it provides —
-/// rustdoc's shape, since an impl's methods belong to that instantiation and
-/// target, not to every type the declaration heads.
 #[derive(Clone, Serialize)]
 pub struct ImplRow {
-    /// `implement<T …> <Head> for <Target>` in canonical spelling.
     pub display: String,
-    /// The block's source site; `None` for a mounted or precompiled impl (a
-    /// dependency's), which has no source in this database.
     pub location: Option<ImplLocation>,
-    /// The impl's associated-type bindings, `(name, canonical type)` —
-    /// listed under the row as `type Output = int`.
     pub associated_types: Vec<(String, String)>,
-    /// The impl's field links, `(interface field, class field)` — listed
-    /// under the row as `interface_field as class_field`.
     pub field_links: Vec<(String, String)>,
-    /// The methods the impl provides, in declaration order. Empty for an
-    /// interface's implementor rows: the contract is the interface's own
-    /// member surface, and a type's describe shows what each impl provides.
     pub methods: Vec<MethodRef>,
 }
 
-/// An impl block's source site.
 #[derive(Clone, Serialize)]
 pub struct ImplLocation {
     #[serde(skip)]
     pub file: SourceFile,
     pub file_path: String,
-    /// Byte range of the impl block.
     #[serde(serialize_with = "serialize_range")]
     pub span: TextRange,
-    /// The mention of the DESCRIBED symbol in the block's header that this
-    /// row reports INSTEAD of the reference list, so the two sections never
-    /// double-report one site: the interface head (`Named` in
-    /// `implement Named for Robot`) for an interface's rows, the for-target
-    /// (`Robot`) for a class's rows. `None` when the header writes no such
-    /// mention — an in-body `implements` block names its class implicitly.
     #[serde(serialize_with = "serialize_optional_range")]
     pub claimed_mention: Option<TextRange>,
 }
 
-/// A symbol referenced in the signature of another symbol.
 #[derive(Clone, Serialize)]
 pub struct DepRef {
     pub name: String,
@@ -388,7 +262,6 @@ pub struct DepRef {
     pub name_span: TextRange,
 }
 
-/// A site where a symbol is used.
 #[derive(Clone, Serialize)]
 pub struct RefSite {
     #[serde(skip)]
@@ -396,34 +269,18 @@ pub struct RefSite {
     pub file_path: String,
     #[serde(serialize_with = "serialize_range")]
     pub range: TextRange,
-    /// The full source line containing the reference.
     pub line_text: String,
-    /// 1-based line number.
     pub line_number: usize,
 }
 
-// ── describe ─────────────────────────────────────────────────────────────────
-
-/// Describe a symbol by exact name.
-///
-/// Searches all `files` for a symbol whose name matches `name` exactly
-/// (case-sensitive). Returns descriptions for all matches (there may be
-/// multiple if the name appears in different files, though BAML typically
-/// has unique top-level names).
-///
-/// Returns an empty Vec if no symbol with that name exists.
 pub fn describe(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     name: &str,
 ) -> Vec<SymbolDescription> {
-    // Find exact matches via search_symbols (which does case-insensitive
-    // substring matching), then filter to exact case-sensitive matches.
     let candidates = search_symbols(db, files, name);
 
-    // Prefer top-level symbols; fall back to members (fields, variants) if
-    // no top-level match exists; finally try locals (parameters, let bindings).
     let top_level: Vec<&SymbolInfo> = candidates
         .iter()
         .filter(|s| s.name == name && s.container_name.is_none())
@@ -448,14 +305,9 @@ pub fn describe(
             .collect();
     }
 
-    // No outline match — try locals (parameters and let bindings).
     describe_locals(db, viewer, files, name)
 }
 
-/// Describe a symbol given a known `Definition` (from `PackageItems` lookup).
-///
-/// Bypasses substring search — goes directly from `Definition` to `SymbolDescription`
-/// using the same `describe_top_level()` internals.
 pub fn describe_by_definition(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -467,7 +319,6 @@ pub fn describe_by_definition(
     }
     let (file, name_span) = crate::syntax::definition_span(db, definition)?;
 
-    // Extract the name text from the source.
     let name = {
         let text = file.text(db);
         let start: usize = name_span.start().into();
@@ -486,15 +337,6 @@ pub fn describe_by_definition(
     describe_top_level(db, viewer, files, &sym)
 }
 
-/// Describe a member (method, field, variant, associated type) within a known
-/// parent item.
-///
-/// A class method drills into the method itself — signature + body — through
-/// `describe_type_method`, which returns EVERY match for the name: an
-/// inherent method is unique, but several impls of one class may each provide
-/// a method of that name, and each is a distinct description labeled with its
-/// block's head. Every other member resolves to at most one description.
-/// Empty if the parent declares no such member.
 pub fn describe_item_member(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -509,9 +351,6 @@ pub fn describe_item_member(
         }
     }
 
-    // Interface members (methods, fields, associated types) are declared on
-    // the interface's own item data — the outline walk below never descends
-    // into interfaces, so this arm is their only road.
     if let Definition::Interface(iface_loc) = parent_def
         && let Some(desc) = describe_interface_member(db, viewer, files, iface_loc, member_name)
     {
@@ -523,7 +362,6 @@ pub fn describe_item_member(
         return Vec::new();
     };
 
-    // Get the parent's name from the source text.
     let parent_name = {
         let text = parent_file.text(db);
         let start: usize = parent_name_span.start().into();
@@ -531,7 +369,6 @@ pub fn describe_item_member(
         text[start..end].to_string()
     };
 
-    // Search the file outline for the parent's children.
     let outline = crate::outline::file_outline(db, parent_file);
     for item in outline {
         if item.name == parent_name {
@@ -555,7 +392,6 @@ pub fn describe_item_member(
     Vec::new()
 }
 
-/// Build a full `SymbolDescription` for a single `SymbolInfo`.
 fn describe_symbol(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -569,9 +405,6 @@ fn describe_symbol(
     }
 }
 
-/// Describe a top-level symbol (class, function, enum, etc.).
-/// `viewer` is the package the description is read from: the interface
-/// implementations it lists are the ones that package can see.
 fn describe_top_level(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -580,29 +413,20 @@ fn describe_top_level(
 ) -> Option<SymbolDescription> {
     let file = sym.file;
 
-    // ── CST body extraction ──────────────────────────────────────────────────
     let item_range = find_item_range(db, file, sym.name_span, sym.kind)?;
 
-    // Resolve the symbol's definition once; every downstream helper reuses it
-    // instead of re-running name resolution.
     let definition = resolve_definition(db, file, sym);
 
-    // ── Shape generation ─────────────────────────────────────────────────────
     let shape = build_shape(db, viewer, sym, definition);
 
-    // ── Docstring ────────────────────────────────────────────────────────────
     let docstring = item_docstring(db, definition);
 
-    // ── Dependency discovery ─────────────────────────────────────────────────
     let dependencies = find_dependencies(db, viewer, files, file, sym, definition);
 
-    // ── Resolved type ────────────────────────────────────────────────────────
     let resolved_type = resolve_type_for_item(db, viewer, definition);
 
-    // ── Reference finding ────────────────────────────────────────────────────
     let mut references = find_references(db, files, file, sym.name_span, item_range);
 
-    // ── Kind payload ─────────────────────────────────────────────────────────
     let kind = match classify_definition_kind(sym.kind) {
         KindClass::ConcreteType(kind) => {
             let ((instance_methods, static_methods), implementations) = match definition {
@@ -637,9 +461,6 @@ fn describe_top_level(
             kind,
             canonical_fqn: canonical_fqn(db, viewer, sym, definition),
         },
-        // `describe_symbol` routes members and locals to their own builders;
-        // one reaching this path (a search hit with no member context)
-        // describes with no container — honest absence.
         KindClass::Member(kind) => SymbolKind::Member {
             kind,
             container: None,
@@ -648,10 +469,6 @@ fn describe_top_level(
         KindClass::Local(kind) => SymbolKind::Local { kind },
     };
 
-    // The mention an impl row claims (the interface head in `implement Named
-    // for …`, the for-target in `implement Scale<string> for Meters`) is
-    // reported by the implementations section; keeping it in the reference
-    // list too would double-count the same site.
     let implementations: &[ImplRow] = match &kind {
         SymbolKind::Interface {
             implementations, ..
@@ -672,18 +489,6 @@ fn describe_top_level(
         })
     });
 
-    // Body block, with non-doc comments removed (CST-token based, so `//`
-    // inside string/prompt literals is never touched):
-    // - class: fields-only reconstruction (methods get their own sections),
-    //   prefixed with the full `///` docstring;
-    // - interface: the signature-only member surface (an interface is its
-    //   contract; default bodies are implementation detail behind drill-in),
-    //   prefixed with the full `///` docstring;
-    // - another package's function: its docstring and its signature as the
-    //   viewer writes it, never its body (which spells that package's own
-    //   `root.` and is its business);
-    // - builtin function: the signature only, never the native body block;
-    // - everything else: the real source body.
     let full_body =
         if matches!(
             kind,
@@ -698,9 +503,6 @@ fn describe_top_level(
         } else if let Some(Definition::Function(func_loc)) = definition
             && file.source_root(db) != viewer
         {
-            // The resolved slots come from the package's exported row, so the
-            // types are the checker's, spelled for the viewer — not the text the
-            // declaring file wrote.
             let package = baml_compiler2_hir::file_package::file_package(db, file);
             let exported =
                 baml_compiler2_hir_ty::package_interface::package_interface(db, package.root)
@@ -735,10 +537,6 @@ fn describe_top_level(
     })
 }
 
-/// Describe a member symbol (field, variant, method).
-///
-/// Shows the member itself, the containing class/enum as a dependency,
-/// and references to the member.
 fn describe_member(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -750,11 +548,9 @@ fn describe_member(
         return None;
     };
 
-    // Find the member's CST node (FIELD or ENUM_VARIANT).
     let member_range = find_member_range(db, file, sym.name_span, sym.kind)?;
     let full_body = clean_body_source(db, file, member_range);
 
-    // Shape: "field_name type" or "VariantName" with container context.
     let shape = if let Some(ref container) = sym.container_name {
         format!("{}.{}", container, full_body.trim())
     } else {
@@ -763,10 +559,8 @@ fn describe_member(
 
     let docstring = member_docstring(db, file, sym);
 
-    // The containing class/enum is a dependency.
     let mut dependencies = Vec::new();
     if let Some(ref container_name) = sym.container_name {
-        // Find the container symbol.
         let container_results = search_symbols(db, files, container_name);
         if let Some(container) = container_results
             .iter()
@@ -782,14 +576,10 @@ fn describe_member(
         }
     }
 
-    // Resolved type for members — look up via the parent class/enum rather than
-    // `resolve_name_at`, which only handles top-level `Definition` items.
     let resolved_type = resolve_member_type(db, viewer, file, sym);
 
-    // References to this field/variant.
     let references = find_references(db, files, file, sym.name_span, member_range);
 
-    // Move the container dependency from dependencies to the container field.
     let container = if !dependencies.is_empty() {
         Some(dependencies.remove(0))
     } else {
@@ -817,13 +607,6 @@ fn describe_member(
     })
 }
 
-// ── Local variable lookup ────────────────────────────────────────────────────
-
-/// Find and describe local variables (parameters and let bindings) by name.
-///
-/// Scans all functions in all files for parameters and let bindings matching
-/// `name`. Returns a `SymbolDescription` for each match, with the containing
-/// function as a dependency.
 fn describe_locals(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -838,7 +621,6 @@ fn describe_locals(
         for &func_loc in baml_compiler2_hir::item_data::file_functions(db, file) {
             let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
             let func_span = baml_compiler2_hir::item_data::function_source_map(db, func_loc).span;
-            // ── Check parameters ─────────────────────────────────────────
             for (param_idx, param) in func_data.params.iter().enumerate() {
                 if param.name.as_str() != name {
                     continue;
@@ -850,7 +632,6 @@ fn describe_locals(
                     .unwrap_or_else(|| render::MISSING_RETURN.to_string());
                 let optional = if param.has_default { "?" } else { "" };
 
-                // Find the parameter's source span from the signature source map.
                 let param_span =
                     baml_compiler2_hir::signature::function_signature_source_map(db, func_loc)
                         .param_spans
@@ -860,7 +641,6 @@ fn describe_locals(
 
                 let func_name = func_data.name.as_str().to_string();
 
-                // Find usages of this parameter within the function.
                 let param_refs = usages_at(db, file, param_span.start())
                     .into_iter()
                     .filter(|loc| !(loc.file == file && loc.range == param_span))
@@ -877,7 +657,6 @@ fn describe_locals(
                     })
                     .collect();
 
-                // Get the full function body for context display.
                 let func_body = clean_body_source(db, file, func_span);
 
                 results.push(SymbolDescription {
@@ -899,8 +678,6 @@ fn describe_locals(
                 });
             }
 
-            // ── Check let bindings ───────────────────────────────────────
-            // Find the function's scope in the semantic index.
             let func_scope_idx = index.scopes.iter().position(|s| {
                 matches!(s.kind, baml_compiler2_hir::scope::ScopeKind::Function)
                     && s.name.as_ref() == Some(&func_data.name)
@@ -911,9 +688,6 @@ fn describe_locals(
                 continue;
             };
 
-            // Collect bindings from the function scope AND all descendant
-            // scopes (blocks, match arms, lambdas, etc.) so we don't miss
-            // let bindings nested inside control flow.
             let func_scope = &index.scopes[func_scope_idx];
             let scope_indices = std::iter::once(func_scope_idx).chain(
                 (func_scope.descendants.start.index()..func_scope.descendants.end.index())
@@ -928,11 +702,6 @@ fn describe_locals(
                         continue;
                     }
 
-                    // Use the body-owning scope for type inference and StmtId
-                    // lookup. StmtId/PatId are local to an ExprBody, so
-                    // lambda descendants must resolve against the lambda body,
-                    // while ordinary block descendants resolve against the
-                    // enclosing function body.
                     let def_site = binding.site;
                     let binding_span = binding.name_range;
                     let binding_scope =
@@ -941,8 +710,6 @@ fn describe_locals(
                     let scope_id = index.scope_ids[owner_scope.index() as usize];
                     let inference = baml_compiler2_hir_ty::ide::infer_for_scope(db, scope_id);
 
-                    // Parameters are already handled by the sig.params pass above;
-                    // skip them here to avoid duplicate results.
                     if matches!(
                         def_site,
                         baml_compiler2_hir::semantic_index::DefinitionSite::Parameter(_)
@@ -1016,7 +783,6 @@ fn describe_locals(
     results
 }
 
-/// Return the nearest scope whose `ExprBody` owns statement/pattern arena IDs.
 fn body_owner_scope(
     index: &baml_compiler2_hir::semantic_index::FileSemanticIndex<'_>,
     mut scope_id: FileScopeId,
@@ -1037,10 +803,6 @@ fn body_owner_scope(
     }
 }
 
-/// The binding pattern for `stmt_id`, resolved against the function's body.
-///
-/// Lambda bodies share that arena, so a `StmtId` resolves against it whatever
-/// scope owns the statement.
 fn pattern_from_owner_body(
     db: &dyn baml_compiler2_hir::Db,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'_>,
@@ -1053,9 +815,6 @@ fn pattern_from_owner_body(
     crate::syntax::extract_pat_from_stmt(top_body, stmt_id)
 }
 
-/// Extract the binding pattern from a let/for statement in a specific body.
-/// Descend through nested lambda bodies using scope ranges as stable anchors.
-/// Build a `DepRef` pointing to a function.
 fn make_function_dep(
     db: &dyn baml_db::LocatedDb,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'_>,
@@ -1063,9 +822,6 @@ fn make_function_dep(
 ) -> DepRef {
     let file = func_loc.file(db);
     let source_map = baml_compiler2_hir::item_data::function_source_map(db, func_loc);
-    // `function_source_map` fills a missing name span with `TextRange::default()`
-    // (empty at offset 0); a real named function's name span is never that, so
-    // fall back to the full declaration span in that (spanless) case.
     let name_span = if source_map.name_span == TextRange::default() {
         source_map.span
     } else {
@@ -1080,10 +836,6 @@ fn make_function_dep(
     }
 }
 
-// ── CST body extraction ──────────────────────────────────────────────────────
-
-/// Whether `id` is an item: a declaration the description shows whole. A
-/// method is a function definition like any other.
 fn is_item_node(id: AnyNodeId) -> bool {
     id.cast::<ClassDef>().is_some()
         || id.cast::<InterfaceDef>().is_some()
@@ -1095,8 +847,6 @@ fn is_item_node(id: AnyNodeId) -> bool {
         || id.cast::<RemovedItem>().is_some()
 }
 
-/// The node owning the token at the start of `name_span`, with the file's
-/// tree and index.
 fn node_at_name(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -1113,13 +863,10 @@ fn node_at_name(
     Some((tree, index, owner))
 }
 
-/// The text range of a node.
 fn node_range(tree: &FileTree, id: AnyNodeId) -> TextRange {
     tree.tokens().text_range(tree.arenas().span(id))
 }
 
-/// Find the text range of a member node (a field or an enum variant) for a
-/// name span.
 fn find_member_range(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -1139,7 +886,6 @@ fn find_member_range(
     Some(node_range(&tree, member))
 }
 
-/// Find the text range of the enclosing item node for a name span.
 fn find_item_range(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -1151,11 +897,6 @@ fn find_item_range(
     Some(node_range(&tree, item))
 }
 
-// ── Shape generation ─────────────────────────────────────────────────────────
-
-/// Resolve a symbol to its [`Definition`], once. Returns `None` for symbols
-/// that don't resolve to a top-level item/builtin (e.g. locals). Threaded
-/// through the describe helpers so name resolution runs a single time.
 fn resolve_definition<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -1169,10 +910,6 @@ fn resolve_definition<'db>(
     }
 }
 
-/// Build a compact shape string for a symbol.
-///
-/// Uses `TypeInfo` from the existing `type_info` module for structured data,
-/// then formats it without the markdown code fences.
 fn build_shape<'db>(
     db: &'db dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -1187,18 +924,9 @@ fn build_shape<'db>(
         &crate::render::Reader::of_package(db, viewer),
         baml_compiler2_hir::loc::DeclRef::Source(def),
     );
-    // The canonical block (fields-only for classes), without fences/docstring/hint.
     type_info.to_describe_block()
 }
 
-// ── Class methods ──────────────────────────────────────────────────────────────
-
-/// Build a concrete type's describe rows from its one collected surface
-/// ([`crate::info::collect_type_surface`]): `(instance_methods,
-/// static_methods)` — the INHERENT methods, split on a `self` first
-/// parameter — and the impl rows, each carrying the methods that impl
-/// provides. A source impl carries its site (claiming its for-target
-/// mention from the reference list); a mounted/precompiled one has none.
 fn collect_type_rows(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -1253,16 +981,6 @@ fn collect_type_rows(
     ((instance, statics), implementations)
 }
 
-// ── Interface surface ────────────────────────────────────────────────────────
-
-/// Collect an interface's declared member surface in rendering priority
-/// order: associated types, fields, required methods, defaulted methods.
-///
-/// Declarations use the same renderers as the hover/shape block
-/// ([`crate::info::render_associated_type`], the arena `TypeRef` renderer,
-/// `resolved_function_sig_parts` + `method_sig_style`), so a member reads
-/// identically in every surface; the facet split (docstring, body) is what
-/// this adds over the flat block.
 fn collect_interface_members(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -1275,9 +993,6 @@ fn collect_interface_members(
 
     let mut out = Vec::new();
 
-    // Associated types. `docstring: None` is honest absence: assoc-type doc
-    // comments are not lowered into `AssociatedTypeData` today; the facet
-    // fills in if they ever are.
     for (assoc, spans) in iface
         .associated_types
         .iter()
@@ -1295,7 +1010,6 @@ fn collect_interface_members(
         });
     }
 
-    // Fields.
     for (field, name_span) in iface.fields.iter().zip(&source_map.field_name_spans) {
         let item_range =
             find_member_range(db, file, *name_span, DefinitionKind::Field).unwrap_or(*name_span);
@@ -1315,7 +1029,6 @@ fn collect_interface_members(
         });
     }
 
-    // Methods: required before defaulted, each group in source order.
     let mut required = Vec::new();
     let mut defaulted = Vec::new();
     for &method_loc in &iface.methods {
@@ -1356,10 +1069,6 @@ fn collect_interface_members(
     out
 }
 
-/// Collect the impl blocks whose head names this interface, as renderable
-/// rows. Enumeration is the compiler's
-/// ([`baml_compiler2_hir_ty::impls::impls_naming_interface`]); this only
-/// projects each block into its display spelling and location.
 fn collect_interface_impls(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -1398,17 +1107,12 @@ fn collect_interface_impls(
         .collect()
 }
 
-/// Which header mention an impl row claims from the reference list — see
-/// [`ImplLocation::claimed_mention`].
 #[derive(Clone, Copy)]
 enum ClaimedMention {
-    /// The interface head: the rows under a described INTERFACE.
     InterfaceHead,
-    /// The written for-target: the rows under a described CLASS.
     ForTarget,
 }
 
-/// A source impl block's site, with the header mention its row claims.
 fn impl_block_location(
     db: &dyn baml_db::LocatedDb,
     block: baml_compiler2_hir::loc::ImplLoc<'_>,
@@ -1423,7 +1127,6 @@ fn impl_block_location(
             baml_compiler2_ast::ImplOrigin::OutOfBody => {
                 Some(source_map.type_refs.span(data.for_target))
             }
-            // An in-body block names its class implicitly: no mention to claim.
             baml_compiler2_ast::ImplOrigin::InBody => None,
         },
     };
@@ -1435,11 +1138,6 @@ fn impl_block_location(
     }
 }
 
-/// Describe one interface member (drill-in): a method (required or
-/// defaulted), a field, or an associated type. This is the target the member
-/// enumeration points at — a required method shows its docstring and
-/// signature (it HAS no body), a defaulted method also shows its body.
-/// Returns `None` if the interface declares no such member.
 fn describe_interface_member(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -1451,7 +1149,6 @@ fn describe_interface_member(
     let iface = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
     let source_map = baml_compiler2_hir::item_data::interface_source_map(db, iface_loc);
 
-    // The owning interface is the container for every member form.
     let container = crate::syntax::definition_span(db, Definition::Interface(iface_loc)).map(
         |(cfile, cspan)| DepRef {
             name: iface.name.as_str().to_string(),
@@ -1462,7 +1159,6 @@ fn describe_interface_member(
         },
     );
 
-    // Methods — required and defaulted alike are real function items.
     if let Some(&method_loc) = iface.methods.iter().find(|&&loc| {
         let m = baml_compiler2_hir::item_data::function_data(db, loc);
         m.name.as_str() == member_name && !m.metadata.is_language_internal
@@ -1482,8 +1178,6 @@ fn describe_interface_member(
             body.push_str(&signature);
             body
         };
-        // A spanless name (`TextRange::default()` fill) falls back to the
-        // declaration span, same as `make_function_dep`.
         let name_span = if method_map.name_span == TextRange::default() {
             TextRange::empty(method_span.start())
         } else {
@@ -1511,8 +1205,6 @@ fn describe_interface_member(
         });
     }
 
-    // Fields — the shared member path handles FIELD nodes; it only needs the
-    // name span, which the interface's source map records.
     if let Some((idx, _)) = iface
         .fields
         .iter()
@@ -1530,7 +1222,6 @@ fn describe_interface_member(
         return describe_member(db, viewer, files, &sym);
     }
 
-    // Associated types.
     if let Some((idx, assoc)) = iface
         .associated_types
         .iter()
@@ -1564,15 +1255,6 @@ fn describe_interface_member(
     None
 }
 
-/// Describe a concrete type's methods of one name (drill-in): canonical
-/// signature, source body, docstring, and owning type. A class's inherent
-/// tier holds at most one method of a name; the impl tier may hold SEVERAL —
-/// one per impl providing it (`Duration` provides `mul` for both
-/// `Multiply<int>` and `Multiply<bigint>`) — and every match is returned,
-/// each labeled with its impl's head so the reader can tell them apart. The
-/// body is shown for user methods; a builtin/native body (`rust function`,
-/// …) is elided to just the signature. Empty if the type has no such
-/// (non-auto-derived) method.
 fn describe_type_method(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -1582,9 +1264,6 @@ fn describe_type_method(
 ) -> Vec<SymbolDescription> {
     use baml_compiler2_hir_ty::package_interface::{ExportedFunction, ExportedType};
 
-    // Candidates in the enumeration's order: a class's inherent tier first
-    // (paired positionally with the class's exported methods), then EVERY
-    // impl-provided method of the name (paired with the exported IMPL rows).
     let mut candidates: Vec<(
         baml_compiler2_hir::loc::FunctionLoc<'_>,
         Option<&ExportedFunction>,
@@ -1612,9 +1291,6 @@ fn describe_type_method(
             candidates.push((method_loc, ef, None));
         }
     }
-    // Only a SOURCE method can be drilled into (it has a body and a site); a
-    // mounted/precompiled impl's method shows in the listing with its
-    // signature and nothing more.
     for imp in crate::info::type_impls(
         db,
         &crate::render::Reader::of_package(db, viewer),
@@ -1644,7 +1320,6 @@ fn describe_type_method(
         .collect()
 }
 
-/// The described concrete type as a member's container.
 fn concrete_type_container(
     db: &dyn baml_db::LocatedDb,
     definition: Definition<'_>,
@@ -1677,10 +1352,6 @@ fn concrete_type_container(
     })
 }
 
-/// One method's description — see [`describe_type_method`]. `implements` is
-/// the declaring impl's label for an impl-tier method. Every span-based read
-/// is against the METHOD's own file: an out-of-body impl's method may live in
-/// another file than the type it is for.
 fn describe_type_method_at(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -1699,8 +1370,6 @@ fn describe_type_method_at(
         crate::info::method_sig_style(),
     );
 
-    // Drill-in shows the body; a builtin native body (or `//baml:trust_me_bro`
-    // inline-MIR body) is elided to the resolved signature.
     let full_body = if m.trust_me_bro.is_some()
         || matches!(
             baml_compiler2_hir::body::function_body(db, method_loc).as_ref(),
@@ -1742,9 +1411,6 @@ fn describe_type_method_at(
     }
 }
 
-/// The byte range of a method's name token within its `FUNCTION_DEF` node.
-/// `span` is the method's full source span. Used to anchor reference search at
-/// the name (not the leading `function` keyword / trivia).
 fn function_def_name_span(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -1761,11 +1427,6 @@ fn function_def_name_span(
     (tree.token_text(name_token) == name).then(|| tree.tokens().range(name_token))
 }
 
-/// Collect dependency types referenced in a class's method signatures
-/// (parameter, return, and inferred-throws types), using the resolved
-/// package-interface signatures. Auto-derived methods are skipped; builtin
-/// types resolve to nothing in the user-file outline; the class's own type is
-/// already in `seen`, so it is never listed as its own dependency.
 fn collect_method_signature_deps(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -1808,12 +1469,6 @@ fn collect_method_signature_deps(
     }
 }
 
-/// Resolve a top-level symbol's canonical FQN for its description header.
-///
-/// `Some` only when it differs from the bare `sym.name` — i.e. when the
-/// header should show it in parentheses (a builtin alias like `string`, or a
-/// namespaced/dependency type like `root.ns.Foo`). A user type at package
-/// root (or an unresolved symbol) returns `None`.
 fn canonical_fqn(
     db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
@@ -1827,11 +1482,6 @@ fn canonical_fqn(
     (fqn != sym.name).then_some(fqn)
 }
 
-// ── Type resolution ──────────────────────────────────────────────────────────
-
-/// Resolve the type of a field or variant by looking it up in the parent
-/// class/enum's resolved fields, rather than going through `resolve_name_at`
-/// (which only handles top-level `Definition` items, not members).
 fn resolve_member_type(
     db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
@@ -1865,20 +1515,12 @@ fn resolve_member_type(
                 .map(|(_, ty, _)| render::display_ty_for_viewer(db, viewer, ty))
         }
         (DefinitionKind::Variant, baml_compiler2_hir::contributions::Definition::Enum(_)) => {
-            // Enum variants don't have a meaningful type beyond the enum itself.
             Some(container_name.clone())
         }
         _ => None,
     }
 }
 
-/// Resolve the type of a top-level symbol to a user-friendly string.
-///
-/// For functions: `(a: string, b: int) -> ReturnType`
-/// For classes: field list with types
-/// For enums: variant list
-/// For type aliases: the expansion
-/// For locals: the inferred type
 fn resolve_type_for_item(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -1914,8 +1556,6 @@ fn resolve_type_for_item(
             }
         }
         TypeInfo::Enum { variants, .. } => Some(format!("{{ {} }}", variants.join(", "))),
-        // The one-line type column stays the header; the member surface is
-        // the shape block's job.
         TypeInfo::Interface {
             name,
             generic_params,
@@ -1936,10 +1576,6 @@ fn resolve_type_for_item(
     }
 }
 
-// ── Docstring extraction ─────────────────────────────────────────────────────
-
-/// Extract leading `///` doc comments from the CST node preceding the item.
-/// The `///` docstring of a top-level definition, as HIR lowered it.
 fn item_docstring(
     db: &dyn baml_compiler2_hir::Db,
     definition: Option<Definition<'_>>,
@@ -1955,8 +1591,6 @@ fn item_docstring(
     }
 }
 
-/// The `///` docstring of a member, found through its container's HIR data:
-/// a field or method of a class or interface, or a variant of an enum.
 fn member_docstring(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -2017,13 +1651,6 @@ fn member_docstring(
     }
 }
 
-// ── Dependency discovery ─────────────────────────────────────────────────────
-
-/// Find signature-level dependencies for a symbol.
-///
-/// For functions: parameter types, return type.
-/// For classes: field types that are user-defined.
-/// For other kinds: empty (self-contained or not applicable).
 fn find_dependencies(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -2043,7 +1670,6 @@ fn find_dependencies(
     match def {
         baml_compiler2_hir::contributions::Definition::Function(func_loc) => {
             let sig = baml_compiler2_hir::signature::function_signature(db, func_loc);
-            // Collect type names from params and return type.
             for param in &sig.params {
                 collect_type_expr_deps(db, file, &param.ty, &mut deps, &mut seen);
             }
@@ -2056,13 +1682,9 @@ fn find_dependencies(
             for (_field_name, ty, _attrs) in resolved {
                 collect_ty_deps(db, viewer, files, ty, &mut deps, &mut seen);
             }
-            // Types referenced in method signatures (params/return/throws) are
-            // dependencies too — e.g. `WrapperMarker` in `-> T | WrapperMarker`.
-            // The class's own name is in `seen`, so it is never its own dep.
             collect_method_signature_deps(db, viewer, files, class_loc, &mut deps, &mut seen);
         }
         baml_compiler2_hir::contributions::Definition::Enum(_) => {
-            // Enums are self-contained, no type dependencies.
         }
         baml_compiler2_hir::contributions::Definition::Interface(iface_loc) => {
             let iface = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
@@ -2081,14 +1703,12 @@ fn find_dependencies(
             }
         }
         baml_compiler2_hir::contributions::Definition::TypeAlias(alias_loc) => {
-            // Walk the alias's target type reference.
             let alias = baml_compiler2_hir::item_data::type_alias_data(db, alias_loc);
             if let Some(id) = alias.value {
                 collect_type_ref_deps(db, file, &alias.type_refs, id, &mut deps, &mut seen);
             }
         }
         baml_compiler2_hir::contributions::Definition::Let(let_loc) => {
-            // A global's written annotation names the types its value has.
             let binding = baml_compiler2_hir::item_data::let_data(db, let_loc);
             if let Some(id) = binding.annotation {
                 collect_type_ref_deps(db, file, &binding.type_refs, id, &mut deps, &mut seen);
@@ -2099,7 +1719,6 @@ fn find_dependencies(
     deps
 }
 
-/// Walk a `TypeExpr` and collect user-defined type names as `DepRefs`.
 fn collect_type_expr_deps(
     db: &dyn baml_db::LocatedDb,
     file: SourceFile,
@@ -2115,7 +1734,6 @@ fn collect_type_expr_deps(
             if let Some(last) = path.last() {
                 let name_str = last.as_str().to_string();
                 if seen.insert(name_str.clone()) {
-                    // Try to resolve this name to find its definition.
                     if let Some(dep) = resolve_dep(db, file, &name_str) {
                         deps.push(dep);
                     }
@@ -2151,16 +1769,10 @@ fn collect_type_expr_deps(
                 collect_type_expr_deps(db, file, throws, deps, seen);
             }
         }
-        // Primitives and literals have no user-defined deps.
         _ => {}
     }
 }
 
-/// Span-free twin of [`collect_type_expr_deps`], walking a `TypeRefStore` arena
-/// (the firewall's item-data type-reference representation) instead of a spanned
-/// `ast::TypeExpr`. Behavior is identical: only the last path segment is treated
-/// as a candidate dependency name; associated-type projections and primitives
-/// contribute none.
 fn collect_type_ref_deps(
     db: &dyn baml_db::LocatedDb,
     file: SourceFile,
@@ -2177,7 +1789,6 @@ fn collect_type_ref_deps(
             if let Some(last) = path.last() {
                 let name_str = last.as_str().to_string();
                 if seen.insert(name_str.clone()) {
-                    // Try to resolve this name to find its definition.
                     if let Some(dep) = resolve_dep(db, file, &name_str) {
                         deps.push(dep);
                     }
@@ -2212,19 +1823,10 @@ fn collect_type_ref_deps(
                 collect_type_ref_deps(db, file, store, *throws, deps, seen);
             }
         }
-        // Primitives, literals, and associated-type projections have no
-        // user-defined deps (matching `collect_type_expr_deps`).
         _ => {}
     }
 }
 
-/// Walk a resolved Ty and collect user-defined type names as `DepRefs`.
-/// Resolve a qualified type name to a dependency via outline search and push it
-/// (deduped). Only **local** (user-package) types are surfaced: builtin and
-/// dependency types (`baml.json.json`, `baml.errors.InvalidArgument`, …) are
-/// well-known and would just be noise. Lookup and dedup key on the **short**
-/// name, matching the flat outline index; the owning symbol's name is pre-seeded
-/// into `seen`, so a type is never listed as a dependency of itself.
 fn collect_qtn_dep(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -2293,13 +1895,11 @@ fn collect_ty_deps(
     }
 }
 
-/// Try to resolve a type name to a `DepRef` by looking it up in the outline.
 fn resolve_dep_from_outline(
     db: &dyn baml_db::LocatedDb,
     files: &[SourceFile],
     name: &str,
 ) -> Option<DepRef> {
-    // Search all files' outlines for a symbol matching `name`.
     for &file in files {
         let outline = crate::outline::file_outline(db, file);
         for item in outline {
@@ -2317,14 +1917,12 @@ fn resolve_dep_from_outline(
     None
 }
 
-/// Try to resolve a name to a `DepRef` using name resolution.
 fn resolve_dep(
     db: &dyn baml_db::LocatedDb,
     context_file: SourceFile,
     name: &str,
 ) -> Option<DepRef> {
     let baml_name = baml_base::Name::new(name);
-    // Use offset 0 — we just need scope-level resolution for the file.
     let resolved = baml_compiler2_hir::resolve::resolve_name_at(
         db,
         context_file,
@@ -2349,9 +1947,6 @@ fn resolve_dep(
     })
 }
 
-// ── Reference finding ────────────────────────────────────────────────────────
-
-/// Find all reference sites for a symbol, excluding the definition itself.
 fn find_references(
     db: &dyn baml_db::LocatedDb,
     _files: &[SourceFile],
@@ -2363,9 +1958,6 @@ fn find_references(
 
     locations
         .into_iter()
-        // Exclude references inside the symbol's own definition (the name token
-        // and any self-references in its body — e.g. a class used in its own
-        // method signatures/bodies). `references` lists *external* usages.
         .filter(|loc| !(loc.file == file && item_range.contains(loc.range.start())))
         .map(|loc| {
             let text = loc.file.text(db);
@@ -2381,15 +1973,10 @@ fn find_references(
         .collect()
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
-/// Get the file path as a displayable string.
 fn file_path_string(db: &dyn baml_db::LocatedDb, file: SourceFile) -> String {
     db.file_location(file).display().to_string()
 }
 
-/// Render a docstring back as `/// `-prefixed source lines (trailing
-/// newline included), or an empty string for `None`.
 fn docstring_lines(docstring: Option<&str>) -> String {
     let mut out = String::new();
     for line in docstring.unwrap_or_default().lines() {
@@ -2404,9 +1991,6 @@ fn docstring_lines(docstring: Option<&str>) -> String {
     out
 }
 
-/// Drop the leading `///` doc-comment lines from a cleaned member source.
-/// Used where the docstring is its own facet, rendered (and budgeted)
-/// separately from the definition text.
 fn strip_leading_doc_lines(text: &str) -> String {
     text.lines()
         .skip_while(|line| line.trim_start().starts_with("///"))
@@ -2414,12 +1998,6 @@ fn strip_leading_doc_lines(text: &str) -> String {
         .join("\n")
 }
 
-/// A method drill-in body: the docstring as `///` lines (indented to match
-/// the body's first line, so the slice reads as it does in the file)
-/// followed by the definition source. Method source-map spans start at the
-/// `function` keyword, so the docstring must be re-attached — and any doc
-/// lines the slice does carry are stripped first, so no span shape can
-/// double them.
 fn docstring_prefixed_body(docstring: Option<&str>, body: &str) -> String {
     let body = strip_leading_doc_lines(body);
     let indent: String = body
@@ -2442,15 +2020,6 @@ fn docstring_prefixed_body(docstring: Option<&str>, body: &str) -> String {
     out
 }
 
-/// Slice a text range from file text, trimming leading blank lines.
-/// The source text over `range` with non-doc comments removed.
-///
-/// Comment removal is **CST-token based**: only `LINE_COMMENT` (excluding `///`
-/// docs), `BLOCK_COMMENT`, and `HEADER_COMMENT` tokens are dropped. A `//`
-/// sequence inside a string/prompt literal (`#"…"#`) is a string token, not a
-/// comment token, so it is never touched. A whole-line comment is removed with
-/// its indentation and trailing newline; a trailing inline comment is removed
-/// in place, keeping the code before it. `///` doc comments are kept.
 fn clean_body_source(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -2458,12 +2027,6 @@ fn clean_body_source(
 ) -> String {
     let text = file.text(db);
     let end: usize = range.end().into();
-    // Show the body from the start of its first line so the original
-    // indentation is preserved. Callers pass either a trimmed item span
-    // (starts at the first real token) or a raw CST node range (starts at
-    // leading trivia), so first advance to the first non-whitespace char,
-    // then back up to that line's start — anchoring on trivia would pull in
-    // the previous line (e.g. the enclosing `class … {`).
     let raw_start: usize = range.start().into();
     let first_real = text[raw_start..end]
         .find(|c: char| !c.is_whitespace())
@@ -2473,12 +2036,10 @@ fn clean_body_source(
         return String::new();
     };
 
-    // Deletion intervals, relative to `src`, for every non-doc comment token.
     let tree = baml_parser::typed_tree(db, file);
     let tokens = tree.tokens();
     let mut deletions: Vec<(usize, usize)> = Vec::new();
     for idx in tokens.iter() {
-        // Every comment but a `///` doc line.
         if !matches!(
             tokens.kind(idx),
             TokenKind::LineComment
@@ -2495,7 +2056,6 @@ fn clean_body_source(
             continue;
         }
         let (mut del_start, mut del_end) = (ts - start, te - start);
-        // Whole-line comment → also drop its indentation and trailing newline.
         let line_start = src[..del_start].rfind('\n').map_or(0, |i| i + 1);
         if src[line_start..del_start].trim().is_empty() {
             del_start = line_start;
@@ -2526,7 +2086,6 @@ fn clean_body_source(
     out.trim_start_matches('\n').trim_end().to_string()
 }
 
-/// Find the 1-based line number and full line text at a byte offset.
 fn line_at_offset(text: &str, offset: text_size::TextSize) -> (usize, String) {
     let offset: usize = offset.into();
     let offset = offset.min(text.len());
@@ -2545,15 +2104,11 @@ fn line_at_offset(text: &str, offset: text_size::TextSize) -> (usize, String) {
     )
 }
 
-// ── Serde helpers ────────────────────────────────────────────────────────────
-
-// serde's `serialize_with` contract requires `&T` — suppress the copy-by-ref lint.
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn serialize_kind<S: serde::Serializer>(kind: &DefinitionKind, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(kind.as_str())
 }
 
-// serde's `serialize_with` contract requires `&Option<T>` here, not `Option<&T>`.
 #[expect(clippy::ref_option)]
 fn serialize_optional_range<S: serde::Serializer>(
     range: &Option<TextRange>,
@@ -2581,12 +2136,9 @@ mod tests {
     use super::SymbolDescription;
     use crate::test_support::{ProjectTest, offset_to_line_col};
 
-    /// Feature-side conveniences over the shared project harness.
     trait DescribeExt {
         fn describe(&self, name: &str) -> Vec<SymbolDescription>;
-        /// `describe()` over the compiler2-visible file set (stdlib included).
         fn describe_compiler2_visible(&self, name: &str) -> Vec<SymbolDescription>;
-        /// Stable plain-text form of a description for snapshots.
         fn format_description(&self, desc: &SymbolDescription) -> String;
     }
 
@@ -2758,7 +2310,6 @@ class Config {
         assert_eq!(desc.kind.definition_kind(), crate::DefinitionKind::Class);
     }
 
-    /// The one description a member drill-in must yield.
     fn sole(mut descs: Vec<super::SymbolDescription>) -> super::SymbolDescription {
         assert_eq!(descs.len(), 1, "expected exactly one description");
         descs.remove(0)
@@ -2902,10 +2453,6 @@ class Person {
         insta::assert_snapshot!(project.format_description(&descs[0]));
     }
 
-    /// One fixture exercising the whole interface surface: an associated
-    /// type, a field, a required method, a defaulted method (docstring +
-    /// body), an in-body implements block, a free implement block, and an
-    /// unrelated interface whose impl must NOT be listed.
     fn make_interface_surface_project() -> ProjectTest {
         let mut builder = ProjectTest::builder();
         builder.source(
@@ -3032,8 +2579,6 @@ implement Other for Robot {
             ["implement Named for Person", "implement Named for Robot"]
         );
 
-        // The interface's own body is a reconstruction: no default-method
-        // bodies leak into it.
         assert!(!desc.full_body.contains("self.label()"));
         assert!(desc.full_body.contains("/// A thing with a name."));
     }
@@ -3053,8 +2598,6 @@ implement Other for Robot {
         ));
         assert_eq!(desc.kind.definition_kind(), crate::DefinitionKind::Method);
         assert_eq!(desc.kind.container().unwrap().name, "Named");
-        // A required method HAS no body: the description is docstring +
-        // signature, never someone else's lines.
         assert!(desc.full_body.contains("/// The display label."));
         assert!(
             desc.full_body

@@ -1,13 +1,3 @@
-// The grader's calibration fixtures: a sound piece of reasoning and a wrong
-// one, marked by a real model. Live only, under the `live` profile, and only
-// when a key is in the environment — never in CI, which runs offline.
-
-/// The case every fixture is marked against, revealed as a sitting reveals
-/// it: one program the compiler accepts, and the two claims that say why.
-///
-/// A whole `Revealed` rather than the pieces a grader is told, because that
-/// is what the surface takes: the fixture exercises the same working-out the
-/// page does, including which claims the rubric draws from the answer.
 function fixture_revealed() -> root.engine.Revealed throws never {
     root.engine.Revealed {
         programs: [
@@ -30,8 +20,6 @@ function fixture_revealed() -> root.engine.Revealed throws never {
     }
 }
 
-/// The rubric the fixture's reasoning is marked against, on the bank's own
-/// rules rather than invented ones.
 function fixture_claims() -> root.engine.Claim[] throws never {
     [
         root.engine.Claim {
@@ -47,15 +35,11 @@ function fixture_claims() -> root.engine.Claim[] throws never {
     ]
 }
 
-/// The judge the fixtures ask: a key, and the model it can be spent on.
 class Live {
-    /// Empty when no provider's key is in the environment, which is what
-    /// keeps these fixtures off every run that did not ask for them.
     key: string,
     model: string,
 }
 
-/// The value of `name`, or empty when it is unset or unreadable.
 function env_key(name: string) -> string throws never {
     baml.env.get(name) catch_all (e) {
         baml.errors.Io => "",
@@ -63,10 +47,6 @@ function env_key(name: string) -> string throws never {
     } ?? ""
 }
 
-/// One provider's judge: its key from the environment, and the best model the
-/// engine's own table offers for it, or `null` when the key is unset. The
-/// model is looked up rather than named here, so these fixtures cannot ask
-/// for a model the judge does not offer.
 function live_for(name: string, provider: root.engine.Provider) -> Live? throws never {
     let key = env_key(name);
     if (key == "") {
@@ -81,18 +61,12 @@ function live_for(name: string, provider: root.engine.Provider) -> Live? throws 
     }
 }
 
-/// Whichever provider's key is set, Anthropic first. Calibration is about the
-/// grader's prompt and rubric rather than about one provider, so it runs on
-/// whichever key the person asking for it has.
 function live_judge() -> Live throws never {
     live_for("ANTHROPIC_API_KEY", root.engine.Provider.Anthropic)
         ?? live_for("OPENAI_API_KEY", root.engine.Provider.OpenAI)
         ?? Live { key: "", model: "" }
 }
 
-/// A provider error is a failed fixture, not something to absorb: these run
-/// only when someone has asked for them with a key, and then they should say
-/// what went wrong.
 function marked(reasoning: string) -> root.engine.Grade {
     let judge = live_judge();
     let judged = root.engine.judge_reasoning(
@@ -113,8 +87,6 @@ function marked(reasoning: string) -> root.engine.Grade {
 }
 
 testset "live" with testing.Sequential() {
-    // Always registered, so a keyless `--profile live` still selects
-    // something rather than exiting on an empty selection.
     test "preconditions" {
         assert.is_true(true)
     }

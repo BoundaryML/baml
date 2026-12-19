@@ -8,12 +8,6 @@ import (
 	"baml.local/sdk/baml_sdk"
 )
 
-// A value in a type variable's slot crosses by Go reflection, which cannot see
-// a declared type Go's surface erases: a `json` field is `any`, so its maps and
-// lists would state `unknown` elements, which the engine refuses under `json`.
-// Every generated class therefore encodes itself under its declared field
-// types, wherever it sits.
-
 func jsonBoxes() map[string]baml_sdk.GoJsonTestsJsonBox {
 	return map[string]baml_sdk.GoJsonTestsJsonBox{
 		"empty": {
@@ -34,18 +28,15 @@ func Test_generic_class_with_a_json_field_round_trips(t *testing.T) {
 	ctx := context.Background()
 	for name, box := range jsonBoxes() {
 		t.Run(name, func(t *testing.T) {
-			// T is the class itself.
 			gotBox, err := baml_sdk.GenericTestsIdentity(ctx, box)
 			if err != nil || !reflect.DeepEqual(gotBox, box) {
 				t.Fatalf("identity(JsonBox) = %#v, %v; want %#v", gotBox, err, box)
 			}
-			// The class fills a generic class's `T` field.
 			generic := baml_sdk.GenericTestsGenericBox[baml_sdk.GoJsonTestsJsonBox]{Value: box}
 			gotGeneric, err := baml_sdk.GenericTestsIdentity(ctx, generic)
 			if err != nil || !reflect.DeepEqual(gotGeneric, generic) {
 				t.Fatalf("identity(GenericBox<JsonBox>) = %#v, %v; want %#v", gotGeneric, err, generic)
 			}
-			// Every field shape of `T`, including the `T | string | null` union.
 			shape := baml_sdk.GenericTestsContainerShapes[baml_sdk.GoJsonTestsJsonBox]{
 				Item:  box,
 				Items: []baml_sdk.GoJsonTestsJsonBox{box, box},

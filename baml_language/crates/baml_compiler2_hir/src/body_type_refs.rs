@@ -1,21 +1,3 @@
-//! Per-body type references: every type expression written inside a body,
-//! lowered once into a span-free [`TypeRefStore`] - the body-side analog of
-//! the per-item stores in [`crate::item_data`], and the rust-analyzer shape
-//! (bodies own their type refs; consumers see ids, never syntax).
-//!
-//! The collection walks the body's arenas in allocation order, so ids are a
-//! pure function of body shape - stable under whitespace edits (`TypeExpr`
-//! equality already ignores spans; this makes the span-freedom structural).
-//! Spans stay in the lockstep [`BodyTypeRefSourceMap`] for future diagnostics.
-//!
-//! Collected today: pattern type ascriptions (`let x: T`, type patterns in
-//! match arms), array-pattern ascriptions, explicit expression-position type
-//! args (`f<int>(..)`, `Box<int> { .. }` turbofish), `.upcast<T>()` targets,
-//! match scrutinee annotations, lambda signature slots, and the bounds of a
-//! `let type T extends … = …` binding (its operand is an ordinary body
-//! expression, not a type reference).
-//! Class-destructure generic args join when pattern inference needs them.
-
 use std::sync::Arc;
 
 use baml_base::Name;
@@ -24,15 +6,9 @@ use rustc_hash::FxHashMap;
 
 use crate::type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore};
 
-/// Identity of a type reference in a body-owned arena.
-///
-/// This is intentionally distinct from declaration [`TypeRefId`]s. Converting
-/// back to the raw arena index requires the owning [`BodyTypeRefs`], keeping
-/// body-relative diagnostic anchors out of signature lowering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BodyTypeRefId(TypeRefId);
 
-/// Spans for one body's type-reference arena.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BodyTypeRefSourceMap(TypeRefSourceMap);
 
@@ -42,57 +18,29 @@ impl BodyTypeRefSourceMap {
     }
 }
 
-/// All type references written in one body, keyed by the nodes that carry
-/// them. A missing key means the position had no written annotation.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BodyTypeRefs {
     pub store: TypeRefStore,
-    /// `Pattern::Type` nodes: `let x: T` ascriptions (as the bind's
-    /// sub-pattern) and bare type patterns in match arms.
     pub pattern_types: FxHashMap<PatId, BodyTypeRefId>,
-    /// Array-pattern `[...]: T` ascriptions.
     pub array_ascriptions: FxHashMap<PatId, BodyTypeRefId>,
-    /// Class-destructure generic args (`Box<int> { v }` patterns), in
-    /// written order. Never empty when present.
     pub pattern_class_args: FxHashMap<PatId, Box<[BodyTypeRefId]>>,
-    /// Destructure-head associated bindings (`Source<Item = int> { v }`
-    /// patterns), in written order. Never empty when present.
     pub pattern_assoc_bindings: FxHashMap<PatId, Box<[(Name, BodyTypeRefId)]>>,
-    /// Explicit expression-position type arguments (`Call`, `GenericApply`,
-    /// and `Object` constructors), in written order. Never empty when
-    /// present.
     pub expr_type_args: FxHashMap<ExprId, Box<[BodyTypeRefId]>>,
-    /// The written bounds of `let type T extends A & B = …` bindings, in
-    /// written order. Never empty when present: an unbounded binding has no
-    /// entry (its operand is an expression in the body arena).
     pub stmt_type_binding_bounds: FxHashMap<StmtId, Box<[BodyTypeRefId]>>,
-    /// Written annotations on match scrutinees (`match (value: T)`).
     pub match_scrutinee_types: FxHashMap<ExprId, BodyTypeRefId>,
-    /// `.upcast<T>()` targets.
     pub upcast_targets: FxHashMap<ExprId, BodyTypeRefId>,
-    /// The two written halves of a `(Base as Interface).item` reference.
     pub qualified_path_anchors: FxHashMap<ExprId, QualifiedPathTypeRefs>,
-    /// Lambda signature slots, keyed by the lambda expression.
     pub lambda_signatures: FxHashMap<ExprId, LambdaTypeRefs>,
 }
 
-/// The written halves of a fully-qualified item reference. Both are always
-/// present — the parser builds the node only when it saw both — which is what
-/// distinguishes this form from the two path spellings that leave one half to
-/// inference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QualifiedPathTypeRefs {
-    /// The `Self` type: `Base` in `(Base as Interface).item`.
     pub qself: BodyTypeRefId,
-    /// The interface the item is projected through.
     pub interface: BodyTypeRefId,
 }
 
-/// A lambda's written signature slots (each optional: lambdas may omit any
-/// of them and rely on expectation-driven inference).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LambdaTypeRefs {
-    /// Per declared parameter, in order.
     pub params: Box<[Option<BodyTypeRefId>]>,
     pub return_type: Option<BodyTypeRefId>,
     pub throws: Option<BodyTypeRefId>,
@@ -109,8 +57,6 @@ impl BodyTypeRefs {
     }
 }
 
-/// Lowers every type expression in `body` into one store. Pure; the queries
-/// below wrap it per body owner.
 pub fn collect_body_type_refs(body: &ExprBody) -> (BodyTypeRefs, BodyTypeRefSourceMap) {
     let mut builder = TypeRefBuilder::new();
     let mut refs = BodyTypeRefs::default();
@@ -329,8 +275,6 @@ mod tests {
     }
 }
 
-/// The type references (`.0`) or their spans (`.1`) of `owner`'s expression
-/// body; `None` when it has none.
 fn collect_owner_body<'db, T>(
     db: &'db dyn crate::Db,
     owner: crate::body::BodyOwnerId<'db>,
@@ -348,10 +292,6 @@ fn owner_body_type_refs<'db>(
     Arc::new(collect_owner_body(db, owner, |refs| refs.0).unwrap_or_default())
 }
 
-/// Per-body type references for a function (rust-analyzer's
-/// bodies-own-their-type-refs shape): every type expression written inside
-/// the body, lowered once into a span-free store. Salsa-tracked, so
-/// downstream type queries depend on structure only.
 #[salsa::tracked(returns(clone))]
 pub fn function_body_type_refs<'db>(
     db: &'db dyn crate::Db,
@@ -360,9 +300,6 @@ pub fn function_body_type_refs<'db>(
     owner_body_type_refs(db, crate::body::BodyOwnerId::Function(function))
 }
 
-/// The span map for a body's collected type references (the `.1` the
-/// tracked ref query drops; recomputed on demand - the check layer's
-/// annotation-diagnostic anchors resolve through it).
 pub fn body_type_ref_spans(
     db: &dyn crate::Db,
     owner: crate::body::BodyOwnerId<'_>,
@@ -370,7 +307,6 @@ pub fn body_type_ref_spans(
     collect_owner_body(db, owner, |refs| refs.1)
 }
 
-/// Per-body type references for a top-level let's initializer.
 #[salsa::tracked(returns(clone))]
 pub fn let_body_type_refs<'db>(
     db: &'db dyn crate::Db,
@@ -379,7 +315,6 @@ pub fn let_body_type_refs<'db>(
     owner_body_type_refs(db, crate::body::BodyOwnerId::Let(let_binding))
 }
 
-/// Per-body type references for any body owner.
 pub fn body_type_refs<'db>(
     db: &'db dyn crate::Db,
     owner: crate::body::BodyOwnerId<'db>,
@@ -392,7 +327,6 @@ pub fn body_type_refs<'db>(
     }
 }
 
-/// Per-body type references for a function's parameter-default arena.
 #[salsa::tracked(returns(clone))]
 pub fn parameter_defaults_type_refs<'db>(
     db: &'db dyn crate::Db,

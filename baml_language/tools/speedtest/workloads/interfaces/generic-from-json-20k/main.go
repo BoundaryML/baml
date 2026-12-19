@@ -8,8 +8,6 @@ import (
 
 var errDecode = errors.New("decode error")
 
-// FromJSON is the constraint for a type whose pointer can fill itself from a
-// JSON value (`any`: a string, an int, a []any, ...).
 type FromJSON[T any] interface {
 	*T
 	fromJSON(j any) error

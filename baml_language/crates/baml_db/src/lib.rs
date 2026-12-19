@@ -1,19 +1,3 @@
-//! `baml_db` — the concrete database crate of the BAML compiler.
-//!
-//! Provides [`ProjectDatabase`] (rust-analyzer's `RootDatabase` analog): the
-//! Salsa database that owns the source-root table, the seed/mount inputs, and
-//! implements every compiler `Db` trait — plus the project-level diagnostics
-//! collectors ([`check`]), test helpers ([`testing`]), and the pure
-//! project-discovery utilities ([`workspace`], [`discovery`],
-//! [`project_resolution`]).
-//!
-//! It also re-exports the compiler crates so downstream code has a single
-//! import point:
-//!
-//! ```ignore
-//! use baml_db::{FileId, ProjectDatabase, SourceFile, baml_compiler2_hir};
-//! ```
-
 pub mod check;
 pub mod db;
 pub mod discovery;
@@ -26,7 +10,6 @@ pub mod stdlib_prefix;
 pub mod testing;
 pub mod workspace;
 
-// Re-export all public APIs
 pub use baml_base::*;
 pub use baml_compiler_diagnostics;
 pub use baml_compiler2_emit;

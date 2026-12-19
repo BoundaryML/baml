@@ -1,7 +1,5 @@
 package main
 
-// Counter has a required field (`base`, read through an accessor) and a
-// required method; `total` is the interface's default method.
 type Counter interface {
 	getBase() int
 	step() int

@@ -1,8 +1,3 @@
-// Cosmetic name pools. Names never change a verdict; they exist so a learner
-// cannot recognise a case by its identifiers. The conformance suite compiles
-// every pool entry in each position it is used in, so a keyword or a stdlib
-// collision cannot enter a pool unnoticed.
-
 function type_names() -> string[] throws never {
     [
         "Widget",
@@ -29,9 +24,6 @@ function function_names() -> string[] throws never {
     ]
 }
 
-/// Names for a generated type parameter. `T` is left out: the bank's generic
-/// box declares its own `T`, and a case that binds one variable inside
-/// another's declaration reads as though the two were related.
 function param_names() -> string[] throws never {
     ["S", "U", "V", "W"]
 }
@@ -53,8 +45,6 @@ function binding_names() -> string[] throws never {
     ]
 }
 
-/// Names for a flow probe, avoiding `reserved` (the declarations the probe
-/// already contains).
 function site_names(seed: root.engine.Seed, reserved: string[]) -> root.algebra.SiteNames
     throws never
 {

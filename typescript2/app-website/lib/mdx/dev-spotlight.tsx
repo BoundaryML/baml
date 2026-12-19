@@ -116,14 +116,12 @@ export function DevSpotlight({ users = [] }: DevSpotlightProps) {
           incredible engineering work of amazing companies building with BAML!
         </p>
 
-        {/* Desktop Grid */}
         <div className="hidden md:grid md:grid-cols-2 gap-6">
           {users.map((user, index) => (
             <UserCard key={index} user={user} />
           ))}
         </div>
 
-        {/* Mobile Carousel */}
         <div className="md:hidden w-full">
           <Carousel
             className="w-full"
@@ -150,7 +148,6 @@ export function DevSpotlight({ users = [] }: DevSpotlightProps) {
             <CarouselNext className="-right-2" />
           </Carousel>
 
-          {/* Pagination Dots */}
           <div className="flex justify-center gap-2 mt-4">
             {users.map((_, index) => (
               <div

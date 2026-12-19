@@ -4,13 +4,6 @@ import { flash, type GotoTarget } from '../navigation';
 import type { Links, Side, SymbolMatrix, TreeNode } from '../types';
 import './matrix-symbol';
 
-// One group in the current view: a BAML owner (namespace, type, or impl) or a
-// TypeScript container.
-//
-// Rows render only while open. A few thousand rows built eagerly is a visible
-// pause for content most readers never open, and Lit's template caching makes
-// re-opening cheap.
-
 export class MatrixGroupElement extends LitElement {
   static properties = {
     links: { attribute: false },
@@ -31,11 +24,7 @@ export class MatrixGroupElement extends LitElement {
   declare matrix: SymbolMatrix;
   declare target: GotoTarget | null;
   declare open: boolean;
-  /** The largest group's size, which every group bar is drawn as a fraction
-   *  of. */
   declare scale: number;
-  /** The largest member-holding row's size, which the rows inside are drawn as
-   *  a fraction of. Groups and rows are scaled against their own peers. */
   declare rowScale: number;
   #focused = -1;
 
@@ -54,10 +43,6 @@ export class MatrixGroupElement extends LitElement {
     return this;
   }
 
-  // Only the group a request leads into is given the target, so being handed
-  // one is reason enough to open: the rows inside cannot be reached otherwise.
-  // Opening follows the arrival of a request rather than its presence, so a
-  // group the reader closes afterwards stays closed.
   protected willUpdate(changed: PropertyValues) {
     if (changed.has('target') && this.target) this.open = true;
   }
@@ -66,8 +51,6 @@ export class MatrixGroupElement extends LitElement {
     const target = this.target;
     if (!target || target.path.length > 0 || target.nonce === this.#focused)
       return;
-    // The destination is the group itself: a TypeScript container, which has no
-    // row of its own.
     this.#focused = target.nonce;
     this.scrollIntoView({ behavior: 'smooth', block: 'start' });
     flash(this);

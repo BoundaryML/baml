@@ -1,9 +1,3 @@
-//! Trace-hook declaration checks live in `projects/diagnostic_errors/trace_hook_*`,
-//! `projects/broken_syntax/trace_hook_*` and `baml_src/trace_hooks/`.
-//!
-//! This test stays in Rust because its subject is a file name that cannot be
-//! checked in: `<` and `>` are not valid in Windows paths.
-
 use baml_compiler_diagnostics::Severity;
 use baml_tests::stdlib_prefix::{check_user_files, setup_multi_file_db};
 

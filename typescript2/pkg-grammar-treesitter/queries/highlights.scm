@@ -1,19 +1,6 @@
-; BAML highlight queries.
-; Ordered generic-first / specific-last: the tree-sitter highlight crate (and
-; nvim-treesitter) give precedence to the pattern that appears LATER in this
-; file when several capture the same node.
-
-; ---------------------------------------------------------------------------
-; Catch-alls
-; ---------------------------------------------------------------------------
-
 (identifier) @variable
 (property_identifier) @property
 (tuple_index) @property
-
-; ---------------------------------------------------------------------------
-; Comments
-; ---------------------------------------------------------------------------
 
 [
   (comment)
@@ -22,10 +9,6 @@
 
 ((comment) @comment.documentation
   (#match? @comment.documentation "^///"))
-
-; ---------------------------------------------------------------------------
-; Literals
-; ---------------------------------------------------------------------------
 
 (boolean) @boolean
 (null) @constant.builtin
@@ -45,10 +28,6 @@
 
 (literal_type (string) @string)
 (literal_type (number) @number)
-
-; ---------------------------------------------------------------------------
-; Keywords
-; ---------------------------------------------------------------------------
 
 [
   "class"
@@ -99,10 +78,6 @@
   "is"
   "instanceof"
 ] @keyword.operator
-
-; ---------------------------------------------------------------------------
-; Operators and punctuation
-; ---------------------------------------------------------------------------
 
 [
   "->"
@@ -163,10 +138,6 @@
 
 (wildcard_pattern) @variable.builtin
 
-; ---------------------------------------------------------------------------
-; Types
-; ---------------------------------------------------------------------------
-
 (type_path (identifier) @type)
 (named_type_argument name: (identifier) @property)
 (destructure_pattern type: (identifier) @type)
@@ -179,10 +150,6 @@
   (#match? @type.builtin
     "^(string|int|float|bool|null|image|audio|pdf|video|json|void|never|unknown|uint8array|bigint|map)$"))
 
-; ---------------------------------------------------------------------------
-; Properties and fields
-; ---------------------------------------------------------------------------
-
 (field_declaration name: (identifier) @property)
 (config_entry key: (identifier) @property)
 (config_entry key: (string) @property)
@@ -192,28 +159,18 @@
 (field_link class_field: (identifier) @property)
 (map_entry key: (string) @property)
 
-; ---------------------------------------------------------------------------
-; Parameters and bindings
-; ---------------------------------------------------------------------------
-
 (parameter name: (identifier) @variable.parameter)
 (binding_pattern name: (identifier) @variable)
 (function_type_parameter name: (identifier) @variable.parameter)
 (catch_clause binding: (identifier) @variable)
 (catch_clause stack_trace: (identifier) @variable)
 
-; A `let x = ...` / `for (let x in ...)` simple binding parses as a bare
-; type path in pattern position; color single-segment ones as variables.
 (let_declaration
   pattern: (type_pattern (type_path (identifier) @variable)))
 (let_declaration
   pattern: (chain_pattern . (type_pattern (type_path (identifier) @variable))))
 (for_statement
   pattern: (type_pattern (type_path (identifier) @variable)))
-
-; ---------------------------------------------------------------------------
-; Functions and methods
-; ---------------------------------------------------------------------------
 
 (call_expression
   function: (identifier) @function)
@@ -226,10 +183,6 @@
   function: (member_expression
     property: (property_identifier) @function.method))
 
-; ---------------------------------------------------------------------------
-; Declaration names
-; ---------------------------------------------------------------------------
-
 (class_declaration name: (identifier) @type)
 (enum_declaration name: (identifier) @type)
 (interface_declaration name: (identifier) @type)
@@ -241,10 +194,6 @@
 (function_declaration name: (identifier) @function)
 (associated_type_declaration name: (identifier) @type)
 (enum_variant name: (identifier) @constant)
-
-; ---------------------------------------------------------------------------
-; Builtin / special identifiers
-; ---------------------------------------------------------------------------
 
 ((identifier) @variable.builtin
   (#eq? @variable.builtin "self"))
@@ -260,12 +209,7 @@
   (#eq? @constant.builtin "env")
   property: (property_identifier) @constant)
 
-; Unquoted config values (`openai`, `gpt-4o`, `openai/gpt-4o-mini`)
 (config_value_path (identifier) @string.special)
-
-; ---------------------------------------------------------------------------
-; Attributes: @description(...), @stream.done, @@dynamic
-; ---------------------------------------------------------------------------
 
 (attribute
   "@" @attribute
@@ -275,12 +219,7 @@
   "@@" @attribute
   name: (attribute_name) @attribute)
 
-; note: `@@dynamic` reuses the keyword token, aliased to identifier in the tree
 (attribute_name (identifier) @attribute)
-
-; ---------------------------------------------------------------------------
-; Backtick interpolation delimiters and block tags
-; ---------------------------------------------------------------------------
 
 (backtick_string
   [
@@ -303,5 +242,4 @@
 (template_if_open "if" @keyword.control)
 (template_else_if "else" @keyword.control "if" @keyword.control)
 
-; `Extract@spec(...)`: a function's companion.
 (companion_expression companion: (property_identifier) @function.method)

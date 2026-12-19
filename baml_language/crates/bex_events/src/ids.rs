@@ -1,5 +1,3 @@
-//! Host run, logical thread, and compiled-program identities.
-
 #[cfg(target_arch = "wasm32")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fmt, sync::OnceLock};
@@ -13,10 +11,6 @@ const THREAD_REF_LEN: usize = 1 + 16 + 8 + 8;
 const BOUNDARY_ID_LEN: usize = 16;
 
 #[cfg(target_arch = "wasm32")]
-// Workerd forbids access to crypto/random while a Worker isolate is starting,
-// and it may reuse that isolate for an arbitrary number of requests. The
-// workerd-only loader sets this flag before WASM startup so every identity
-// minted by that isolate consistently uses the workerd-safe UUID source.
 static WORKERD_RUNTIME: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_arch = "wasm32")]
@@ -42,19 +36,12 @@ fn new_uuid_v7() -> uuid::Uuid {
         let millis = seconds
             .saturating_mul(1_000)
             .saturating_add(u64::from(nanos) / 1_000_000);
-        // UUIDs minted in the same millisecond collide because their suffix is
-        // zero. This is a known, tolerated temporary compromise; distinctness
-        // is intentionally deferred while this path avoids workerd's
-        // startup-time restriction on crypto/random access.
         return zero_random_uuid_v7(millis);
     }
 
     uuid::Uuid::new_v7(timestamp)
 }
 
-/// Effectively unique process identifier used as the outermost scope of the
-/// thread identity. Workerd uses a temporary zero-random `UUIDv7` implementation
-/// that may collide with another process initialized in the same millisecond.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProcessEuid(pub [u8; 16]);
 
@@ -71,16 +58,9 @@ impl ProcessEuid {
     }
 }
 
-/// Process-local engine counter (starts at 1). Two engines in one process
-/// always get distinct ids; the id is only meaningful together with the
-/// [`ProcessEuid`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EngineId(pub u64);
 
-/// Identity of a compiled program: derived from what was linked when the
-/// program records it, else random. Workerd's random form uses a temporary
-/// zero-random `UUIDv7` implementation that may collide with another program
-/// initialized in the same millisecond.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProgramId(pub [u8; 16]);
 
@@ -91,19 +71,14 @@ impl ProgramId {
     }
 }
 
-/// Source-content hash supplied by the compiler for program metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SourceSnapshotId(pub [u8; 32]);
 
-/// Engine-local BEX thread id (starts at 1 per engine; the root call's
-/// thread first, spawned children after).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BexThreadId(pub u64);
 
 pub use btel_types::FunctionId;
 
-/// A logical thread scoped by its process and engine. Encodes to a
-/// reversible `baml_thread_1_…` string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ThreadRef {
     pub process_euid: ProcessEuid,
@@ -111,7 +86,6 @@ pub struct ThreadRef {
     pub thread_id: BexThreadId,
 }
 
-/// Host-created run identity shared by structured logs and run history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BoundaryId([u8; 16]);
 

@@ -1,50 +1,6 @@
 #ifndef BAML_LIT_H_
 #define BAML_LIT_H_
 
-// baml::lit<Vs...>: BAML literal types as distinct C++ types (C++17).
-//
-// BAML literal types are singleton value types: `"draft"`, `42`, `true`,
-// and enum-variant types like `Sentiment.Positive`. Each distinct value is
-// a distinct C++ type, so literal unions dispatch and exhaustively match
-// at compile time exactly like any other baml::variant:
-//
-//   // status "draft" | "sent" | "paid"
-//   baml::match(invoice.status,
-//     [](BAML_LIT("draft")) { ... },
-//     [](BAML_LIT("sent"))  { ... },
-//     [](BAML_LIT("paid"))  { ... });
-//
-// One macro spells them all -- overloaded constexpr helpers classify the
-// argument and normalize its value at compile time:
-//   BAML_LIT("draft")              string  -> lit<'d','r','a','f','t'>
-//   BAML_LIT(42)                   int     -> lit<int64_t{42}>
-//   BAML_LIT(true)                 bool    -> lit<true>
-//   BAML_LIT(Sentiment::Positive)  enum    -> lit<Sentiment::Positive>
-//
-// C++17 cannot pass a string literal as a template argument (class-type
-// NTTPs are C++20), so BAML_LIT explodes the literal into a char pack via
-// constant-expression indexing (the Boost.Metaparse technique), capped at
-// 256 characters. Generated code never uses the macro: the emitter spells
-// the char packs directly, at any length.
-//
-// A bare integer must NOT be spelled lit<1>: template identity includes
-// the parameter's TYPE, and `1` deduces `int`, minting a type distinct
-// from the canonical lit<int64_t{1}>. The shape check rejects it with a
-// pointer to BAML_LIT(1), whose value normalization canonicalizes the
-// type. (baml::int_lit<1> / baml::bool_lit<true> are macro-free alternates
-// with the same normalization.)
-//
-// Every lit carries its value statically: `decltype(x)::value` (also
-// implicitly convertible), so a catch-all match arm can recover the
-// runtime value: `match(u, [](auto l) { return decltype(l)::value; })`.
-//
-// Possible future representation: identity as an FNV-1a-64 hash NTTP
-// (lit<0x...>) with an emitter-generated hash->string side-table. That
-// would delete the char-pack macro machinery and the length cap, at the
-// cost of unreadable literal types in compiler diagnostics and no ::value
-// for off-schema spellings. Same user-facing API either way; revisit if
-// the char packs become a problem in practice.
-
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -56,9 +12,6 @@ namespace detail {
 
 enum class lit_shape { invalid, string, integer, boolean, enumeration };
 
-// A plain alias (template <class T, class...> using Head = T) does not
-// survive pack expansion into its fixed parameter on clang; a struct
-// specialization does.
 template <class... Ts>
 struct lit_head;
 template <class T, class... Rest>
@@ -69,7 +22,6 @@ struct lit_head<T, Rest...> {
 template <class... Ts>
 constexpr lit_shape lit_shape_of() {
   if constexpr ((std::is_same<Ts, char>::value && ...)) {
-    // Includes the empty pack: BAML_LIT("") is the empty-string type.
     return lit_shape::string;
   } else if constexpr (sizeof...(Ts) == 1) {
     using T = typename lit_head<Ts...>::type;
@@ -118,12 +70,10 @@ struct lit_base<lit_shape::enumeration, V> {
   constexpr operator decltype(V)() const { return value; }
 };
 
-}  // namespace detail
+}
 
 template <auto... Vs>
 struct lit : detail::lit_base<detail::lit_shape_of<decltype(Vs)...>(), Vs...> {
-  // Unit type: two values of the same lit are always equal (memberwise
-  // equality of generated structs and variant equality both rely on this).
   friend constexpr bool operator==(lit, lit) { return true; }
   friend constexpr bool operator!=(lit, lit) { return false; }
 };
@@ -141,10 +91,6 @@ struct is_lit : std::false_type {};
 template <auto... Vs>
 struct is_lit<lit<Vs...>> : std::true_type {};
 
-// Strips the '\0' padding BAML_LIT's fixed-arity expansion appends, so
-// every spelling of the same string lands on the same lit instantiation.
-// N is sizeof(literal) for the cap check; BAML strings never contain
-// embedded NULs, so the first '\0' is the end.
 template <std::size_t N, char... Cs>
 struct trim_nulls {
   static_assert(N <= sizeof...(Cs) + 1,
@@ -160,11 +106,6 @@ struct trim_nulls {
   static lit<arr[Is]...> pick(std::index_sequence<Is...>);
   using type = decltype(pick(std::make_index_sequence<length()>{}));
 };
-
-// BAML_LIT(x) argument classification: overload resolution IS the
-// dispatch. Every helper is called in template-argument position, so x
-// must be a literal / constant expression. Bare `char` is deliberately
-// not a literal shape (BAML has no char type; spell the one-char string).
 
 enum class lit_arg { string, scalar };
 
@@ -184,15 +125,9 @@ constexpr lit_arg lit_arg_of(T) {
   return lit_arg::scalar;
 }
 
-// The scalar value, normalized: every integral type lands on int64_t so
-// BAML_LIT(42) and BAML_LIT(int64_t{42}) are the same type. An unsigned
-// value above INT64_MAX must not wrap into an aliased identity
-// (BAML_LIT(UINT64_MAX) == BAML_LIT(-1)); reaching the throw during
-// constant evaluation makes the call non-constant, so the out-of-range
-// spelling fails to compile with this message in the diagnostic.
 template <std::size_t N>
 constexpr int64_t lit_value_of(const char (&)[N]) {
-  return 0;  // placeholder; the string path never reads it
+  return 0;
 }
 constexpr bool lit_value_of(bool v) { return v; }
 template <class T, std::enable_if_t<std::is_integral<T>::value &&
@@ -228,8 +163,8 @@ struct lit_select<lit_arg::scalar, V, N, Cs...> {
   using type = lit<V>;
 };
 
-}  // namespace detail
-}  // namespace baml
+}
+}
 
 #define BAML_DETAIL_LIT_CH(s, i) (::baml::detail::lit_char_at((s), (i)))
 
@@ -246,12 +181,6 @@ struct lit_select<lit_arg::scalar, V, N, Cs...> {
       BAML_DETAIL_LIT_CH8(s, (i) + 32), BAML_DETAIL_LIT_CH8(s, (i) + 40),    \
       BAML_DETAIL_LIT_CH8(s, (i) + 48), BAML_DETAIL_LIT_CH8(s, (i) + 56)
 
-// The 256-character cap applies to this macro only, never to generated
-// code (the emitter spells char packs at any length). Realistically it
-// should never be an issue: literal types are short tag strings, and a
-// 256+ character literal type is a pathological schema. If one ever
-// exists, decltype(the_generated_function()) names its type without the
-// macro, and a `const auto&` match arm catches it.
 #define BAML_LIT(s)                                                          \
   ::baml::detail::lit_select<::baml::detail::lit_arg_of(s),                     \
       ::baml::detail::lit_value_of(s), sizeof(s),                              \
@@ -259,4 +188,4 @@ struct lit_select<lit_arg::scalar, V, N, Cs...> {
       BAML_DETAIL_LIT_CH64(s, 128), BAML_DETAIL_LIT_CH64(s, 192)>::type
 // clang-format on
 
-#endif  // BAML_LIT_H_
+#endif

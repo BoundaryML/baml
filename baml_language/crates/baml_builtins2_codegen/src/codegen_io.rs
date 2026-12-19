@@ -1,21 +1,3 @@
-//! Code generation for IO (IO `rust function`) builtins.
-//!
-//! Generates:
-//! - `SysOp` enum with `path()`, `allowed_error_categories()`,
-//!   `allowed_panic_categories()`, `Display`, and `sys_op_for_path()`
-//! - Resource traits (`{Kind}Resource`, in `bex_vm_types`): the operations of
-//!   `rust class`, which each platform implements on its own handle, and the
-//!   choice enums their signatures state. A class's kind is the one its
-//!   qualified path maps to through `RustPayloadKind::of_class`.
-//! - View structs (`view::{ns}::{ClassName}<'a>`) wrapping `BexClass<'a>`
-//! - Owned structs (`owned::{ns}::{ClassName}`) with `AsBexExternalValue`; a
-//!   tagged class's owned form is its payload
-//! - Class traits (`IoClass{Ns}{Class}`) with clean methods, glue, dispatch;
-//!   a resource operation's glue is a free function that calls its payload
-//! - Namespace traits (`IoNamespace{Ns}`) composing class traits + free functions
-//! - Root trait (`IoPackageBaml`) composing all namespace traits
-//! - `SysOps` struct with `get()`, `host_unavailable()`, `all_host_unavailable()`, `from_impl()`
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::TokenStream;
@@ -26,21 +8,12 @@ use crate::{
     types::{BamlType, BuiltinPipeline, NativeBuiltin, NativeClassDef, Receiver},
 };
 
-// ============================================================================
-// Path configuration for generated code
-// ============================================================================
-
-/// Controls the module path prefixes for `owned::` and `view::` references in
-/// generated code. When structs and traits live in the same file, use
-/// `CodegenPaths::inline()`. When structs are generated in a separate crate,
-/// use `CodegenPaths::external("sys_types::generated")`.
 struct CodegenPaths {
     owned: syn::Path,
     view: syn::Path,
 }
 
 impl CodegenPaths {
-    /// Structs are emitted in the same file: `owned::ns::Type`, `view::ns::Type`.
     fn inline() -> Self {
         Self {
             owned: syn::parse_str("owned").unwrap(),
@@ -48,7 +21,6 @@ impl CodegenPaths {
         }
     }
 
-    /// Structs live in an external crate: `path::owned::ns::Type`, `path::view::ns::Type`.
     fn external(path: &str) -> Self {
         Self {
             owned: syn::parse_str(&format!("{path}::owned")).unwrap(),
@@ -57,14 +29,8 @@ impl CodegenPaths {
     }
 }
 
-// ============================================================================
-// Namespace tree for IO builtins
-// ============================================================================
-
 struct IoNamespaceNode<'a> {
-    /// Stdlib package the builtins came from (`"baml"`, `"ai"`, …).
     package: String,
-    /// Namespace segment inside that package (`"fs"`, `"internal"`, …).
     namespace: String,
     free_fns: Vec<&'a NativeBuiltin>,
     classes: BTreeMap<String, Vec<&'a NativeBuiltin>>,
@@ -81,74 +47,33 @@ impl IoNamespaceNode<'_> {
     }
 }
 
-/// Extract the package name from an IO builtin path (the first segment):
-/// - `"baml.fs.open"` → `"baml"`
-/// - `"ai.internal._gcp_access_token"` → `"ai"`
 fn io_package_name(builtin: &NativeBuiltin) -> &str {
     builtin.path.split('.').next().unwrap_or("")
 }
 
-/// Extract the namespace name from an IO builtin path (the segments between
-/// the package and the item):
-/// - "baml.fs.open" → "fs"
-/// - "baml.fs.File.read" → "fs"
-/// - `"ai.internal._gcp_access_token"` → `"internal"`
-/// - `"ai.OutputFormat._render"` -> `""` (top-level class method)
 fn io_namespace_name(builtin: &NativeBuiltin) -> &str {
-    // Carried structurally from extraction ([`NativeBuiltin::namespace`]):
-    // the path alone cannot be split, because an impl-block class segment
-    // embeds the interface target as the key spells it (a written `root.`
-    // as the package's fixed name), which may itself be dotted
-    // (`baml.io.Read$for$FileHandle`).
     &builtin.namespace
 }
 
-/// Key a namespace node (and every identifier derived from it) by package +
-/// namespace.
-///
-/// The `baml` package keeps the bare namespace as its key, so all pre-existing
-/// generated names (`IoNamespaceFs`, `__dispatch_fs`, `IoClassFsFile`, …) and
-/// the `class_ns_map`-keyed lookups into the tree are unchanged. Any other
-/// package is package-qualified (`ai` + `internal` → `ai_internal` →
-/// `IoNamespaceAiInternal`), so two packages' `internal` folders can never
-/// collide.
 fn io_ns_key(package: &str, namespace: &str) -> String {
     if package == "baml" {
         namespace.to_string()
     } else if namespace.is_empty() {
-        // Top-level items of a non-`baml` package (e.g. `ai.Context`) key on
-        // the bare package name: `owned::ai::Context`, `IoClassAiContext`.
         package.to_string()
     } else {
         format!("{package}_{namespace}")
     }
 }
 
-/// Extract the method name (last segment) from an IO builtin path.
 fn io_method_name(builtin: &NativeBuiltin) -> &str {
     builtin.path.rsplit('.').next().unwrap_or("")
 }
 
-/// The class-dispatch match key for an IO method: the final path segment.
-///
-/// A method declared inside an `implements I { ... }` block carries its
-/// interface in the class segment (`...{I}$for${Class}.method`), so the
-/// method name alone keys the dispatch — same as a direct method.
 fn io_class_dispatch_key(builtin: &NativeBuiltin) -> String {
     io_method_name(builtin).to_string()
 }
 
-/// The class segment of an IO method path (the second-to-last segment): the
-/// receiver's class name for a direct method (`baml.fs.File.read` → `"File"`),
-/// the synthetic `{Iface}$for${Class}` for an implements-block method
-/// (`baml.random.Rng$for$SystemRandom.random` → `"Rng$for$SystemRandom"`).
-/// The namespace router matches the routed path segment against these, so a
-/// class reached through both spellings needs every one as an arm key.
 fn io_class_segment(builtin: &NativeBuiltin) -> &str {
-    // Structural, like [`io_namespace_name`] — a dotted interface qualifier
-    // makes the path unsplittable. Only called for methods, which always
-    // carry their segment; an empty-string fallback would mint a router
-    // arm nothing can ever spell.
     builtin
         .class_segment
         .as_deref()
@@ -180,21 +105,10 @@ fn build_io_namespace_tree<'a>(
     tree
 }
 
-// ============================================================================
-// IO class defs filtering
-// ============================================================================
-
-/// Collect the set of namespace prefixes that contain IO builtins.
-/// Structural, like [`io_namespace_name`]: the path alone cannot be
-/// dot-split once an impl-block class segment embeds a dotted interface
-/// target (`baml.io.Read$for$File`).
 fn io_namespace_prefixes(io_builtins: &[NativeBuiltin]) -> BTreeSet<String> {
     io_builtins.iter().map(io_scope).collect()
 }
 
-/// The dotted namespace `builtin` is declared in, which its signature's type
-/// paths are written in: `baml.fs` for `baml.fs.File.read`, `ai` for
-/// `ai.OutputFormat._render`.
 fn io_scope(builtin: &NativeBuiltin) -> String {
     let package = io_package_name(builtin);
     if builtin.namespace.is_empty() {
@@ -204,7 +118,6 @@ fn io_scope(builtin: &NativeBuiltin) -> String {
     }
 }
 
-/// Filter class defs to those in IO-relevant namespaces.
 fn filter_io_class_defs<'a>(
     io_builtins: &[NativeBuiltin],
     class_defs: &'a [NativeClassDef],
@@ -216,7 +129,6 @@ fn filter_io_class_defs<'a>(
         .collect()
 }
 
-/// Build a map from class name → namespace segment (e.g., "File" → "fs").
 fn build_class_ns_map(io_class_defs: &[&NativeClassDef]) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     for cd in io_class_defs {
@@ -225,15 +137,12 @@ fn build_class_ns_map(io_class_defs: &[&NativeClassDef]) -> BTreeMap<String, Str
     map
 }
 
-/// The namespace segment the IO structs of the class `cd` live under:
-/// `fs` for `baml.fs.File`.
 fn class_ns_segment(cd: &NativeClassDef) -> &str {
     cd.namespace_prefix
         .strip_prefix("baml.")
         .unwrap_or(&cd.namespace_prefix)
 }
 
-/// Group IO class defs by namespace segment.
 fn group_class_defs_by_ns<'a>(
     io_class_defs: &[&'a NativeClassDef],
 ) -> BTreeMap<String, Vec<&'a NativeClassDef>> {
@@ -246,11 +155,6 @@ fn group_class_defs_by_ns<'a>(
     map
 }
 
-// ============================================================================
-// Type mapping helpers
-// ============================================================================
-
-/// Map a `BamlType` to the Rust type tokens for an owned struct field.
 fn owned_rust_type(
     ty: &BamlType,
     class_ns_map: &BTreeMap<String, String>,
@@ -302,20 +206,14 @@ fn owned_rust_type(
     }
 }
 
-/// Map a `BamlType` to the return type tokens for a view struct accessor.
 fn view_return_type(ty: &BamlType, needs_heap: &mut bool) -> TokenStream {
     match ty {
         BamlType::Int => quote! { Result<i64, AccessError> },
-        // A float may be heap-boxed (`Object::Float`: NaN, ±inf, extreme
-        // magnitudes); the accessor needs a `PermitProof` to deref it soundly.
         BamlType::Float => {
             *needs_heap = true;
             quote! { Result<f64, AccessError> }
         }
         BamlType::Bool => quote! { Result<bool, AccessError> },
-        // Bigints live behind a heap pointer (`Object::Bigint`) or by value in
-        // an external value; either way `as_bigint` hands back an owned `Arc`,
-        // so the accessor needs a `PermitProof` to deref the pointer soundly.
         BamlType::Bigint => {
             *needs_heap = true;
             quote! { Result<std::sync::Arc<num_bigint::BigInt>, AccessError> }
@@ -324,9 +222,6 @@ fn view_return_type(ty: &BamlType, needs_heap: &mut bool) -> TokenStream {
             *needs_heap = true;
             quote! { Result<&'a bex_str::BexStr, AccessError> }
         }
-        // The `type` metatype's owned representation is `RuntimeTy` (see the
-        // owned-field mapping), so the accessor must return it too — not the
-        // generic `BexExternalValue` fallback, which would not type-check.
         BamlType::Named(name) if name == "type" => {
             *needs_heap = true;
             quote! { Result<baml_type::RuntimeTy<baml_type::TaggedTypeName>, AccessError> }
@@ -338,7 +233,6 @@ fn view_return_type(ty: &BamlType, needs_heap: &mut bool) -> TokenStream {
     }
 }
 
-/// Generate the accessor body for a view struct field.
 fn view_accessor_body(field_name: &str, ty: &BamlType) -> TokenStream {
     let field_lit = field_name;
     match ty {
@@ -354,8 +248,6 @@ fn view_accessor_body(field_name: &str, ty: &BamlType) -> TokenStream {
     }
 }
 
-/// Generate a Rust expression that converts a `BexExternalValue` (`val_expr`)
-/// into the owned Rust type for `ty`, returning `Result<T, AccessError>`.
 fn external_to_typed_expr(
     val_expr: &TokenStream,
     ty: &BamlType,
@@ -465,10 +357,6 @@ fn external_to_typed_expr(
                 }),
             }
         },
-        // The `type` metatype's owned representation is `RuntimeTy`; unwrap it
-        // from the external `Type` ADT rather than passing the raw
-        // `BexExternalValue` through (which would not type-check against the
-        // `RuntimeTy` owned field).
         BamlType::Named(name) if name == "type" => quote! {
             match #val_expr {
                 BexExternalValue::Adt(bex_external_types::BexExternalAdt::Type(v)) => Ok(v),
@@ -488,7 +376,6 @@ fn external_to_typed_expr(
     }
 }
 
-/// Generate the `into_owned` conversion expression for a view field.
 fn into_owned_expr(
     field_name: &str,
     ty: &BamlType,
@@ -500,7 +387,6 @@ fn into_owned_expr(
         BamlType::Int | BamlType::Bool => {
             quote! { self.#field_ident()? }
         }
-        // Float accessor is heap-aware (a boxed `Object::Float` derefs).
         BamlType::Float => quote! { self.#field_ident(heap, permit)? },
         BamlType::String => quote! { self.#field_ident(heap, permit)?.to_string() },
         BamlType::Uint8Array | BamlType::List(_) | BamlType::Map(_, _) | BamlType::Optional(_) => {
@@ -517,13 +403,6 @@ fn into_owned_expr(
     }
 }
 
-/// Emit a `baml_type::RealizedTy` expression describing `ty`, for tagging a
-/// `BexExternalValue::Array`/`Map` with its declared element/key/value type.
-///
-/// The owned→external conversion runs without a `vm` or call type-args in
-/// scope, so a generic parameter cannot be resolved to its instantiation here
-/// and degrades to `unknown`. Every concrete position — primitives, nested
-/// containers, media, and named classes — is recovered exactly (never erased).
 fn runtime_ty_tokens(ty: &BamlType) -> TokenStream {
     match ty {
         BamlType::String => quote! { baml_type::RealizedTy::string() },
@@ -550,13 +429,6 @@ fn runtime_ty_tokens(ty: &BamlType) -> TokenStream {
             let slots = slots.iter().map(runtime_ty_tokens);
             quote! { baml_type::RealizedTy::Tuple(vec![#(#slots),*].into_boxed_slice()) }
         }
-        // `Named` is lossy: the type parser discards a class's generic
-        // arguments (`Box<int>` → `Named("Box")`) and also funnels the types it
-        // has no form for through placeholder names (`Named("unknown")`,
-        // `Named("function")`). Reconstructing a `RuntimeTy::class(name)` here
-        // would both drop generics and fabricate a class for the placeholders,
-        // so this static-`BamlType` path cannot recover a named type — the
-        // complete type lives only on the runtime value's stored `element_ty`.
         BamlType::Named(_)
         | BamlType::Enum(_)
         | BamlType::Union(_)
@@ -567,7 +439,6 @@ fn runtime_ty_tokens(ty: &BamlType) -> TokenStream {
     }
 }
 
-/// Generate the `BexExternalValue` conversion expression for an owned field.
 #[allow(clippy::only_used_in_recursion)]
 fn owned_to_external_expr(
     field_expr: &TokenStream,
@@ -616,7 +487,6 @@ fn owned_to_external_expr(
     }
 }
 
-/// Map a `BamlType` to the Rust type for a clean trait method param/return.
 fn clean_rust_type(
     ty: &BamlType,
     class_ns_map: &BTreeMap<String, String>,
@@ -668,26 +538,10 @@ fn clean_rust_type(
     }
 }
 
-/// True if `ty` is the builtin top-level `function` type — a callable BAML value
-/// (function, closure, or bound method) passed to a sys-op, which crosses as a
-/// rooted [`Handle`](bex_external_types::Handle) rather than a `BexExternalValue`.
-///
-/// Only matches a top-level `function` (and, via [`clean_param_type`], a
-/// top-level-optional one). A `function` nested in a container (`list<…>` /
-/// `map<…>`) or behind a type alias is NOT detected and would fall back to the
-/// (closure-incompatible) `as_owned_but_very_slow` path — no such sys-op param
-/// exists today; add handling here if one is introduced.
 fn is_callable_param(ty: &BamlType, class_ns_map: &BTreeMap<String, String>) -> bool {
     matches!(ty, BamlType::Named(name) if name == "function" && !class_ns_map.contains_key(name.as_str()))
 }
 
-/// Like [`clean_rust_type`], but for a sys-op *parameter*. A `function`-typed
-/// parameter is a callable BAML value passed into the op; it crosses as a rooted
-/// heap [`Handle`](bex_external_types::Handle) (extracted via `as_callable_handle`)
-/// that the op later invokes with `VmSpawner::spawn_with_callable`. An optional
-/// callable (`((…) -> …)?`) becomes `Option<Handle>`. (A `function`-typed
-/// *return*, by contrast, stays `BexExternalValue` — so this only diverges on
-/// the parameter side.)
 fn clean_param_type(
     ty: &BamlType,
     class_ns_map: &BTreeMap<String, String>,
@@ -704,7 +558,6 @@ fn clean_param_type(
     clean_rust_type(ty, class_ns_map, paths)
 }
 
-/// Generate the arg extraction expression for a glue method parameter.
 fn glue_extract_expr(
     arg_ident: &syn::Ident,
     ty: &BamlType,
@@ -713,7 +566,7 @@ fn glue_extract_expr(
     paths: &CodegenPaths,
 ) -> TokenStream {
     if is_receiver {
-        return quote! { /* receiver extracted below */ };
+        return quote! {  };
     }
     match ty {
         BamlType::String => quote! { #arg_ident.as_string(heap.as_ref(), permit)?.to_string() },
@@ -737,8 +590,6 @@ fn glue_extract_expr(
                 }
             }
         }
-        // An optional callable param (`((…) -> …)?`): `null` → `None`, else a
-        // rooted handle. Must precede the general `Optional(_)` arm below.
         BamlType::Optional(inner) if is_callable_param(inner, class_ns_map) => {
             quote! { #arg_ident.as_optional_callable_handle(heap.as_ref(), permit)? }
         }
@@ -754,10 +605,6 @@ fn glue_extract_expr(
     }
 }
 
-// ============================================================================
-// PascalCase helpers
-// ============================================================================
-
 fn capitalize_first(s: &str) -> String {
     let mut chars = s.chars();
     match chars.next() {
@@ -766,9 +613,6 @@ fn capitalize_first(s: &str) -> String {
     }
 }
 
-/// `PascalCase` a namespace key (`"fs"` → `"Fs"`, `"ai_internal"` → `"AiInternal"`).
-/// No `baml` namespace contains an underscore, so this is identity-preserving
-/// for every pre-existing generated name.
 fn pascal_case_key(key: &str) -> String {
     key.split('_').map(capitalize_first).collect()
 }
@@ -785,31 +629,13 @@ fn class_trait_ident(ns_key: &str, class: &str) -> syn::Ident {
     )
 }
 
-/// Whether the clean trait method and glue thread an *extracted* receiver value
-/// to the impl.
-///
-/// True for a non-static receiver on an instance-backed (field-carrying) class:
-/// the receiver is materialized as an `owned::{ns}::{Class}` and passed through.
-///
-/// A fieldless marker class (e.g. `random.SystemRandom`) still takes `self` in
-/// BAML so it can satisfy an interface, but it carries no data and has no
-/// generated `owned::`/`view::` struct. Its `self` arg slot is still consumed
-/// by the glue (the VM pushes it), but the value is ignored and the clean
-/// method takes no receiver parameter. `consumes_self_slot` covers that case.
 fn receiver_is_extracted(receiver: &Receiver) -> bool {
     !receiver.receiver_type.is_static() && receiver.instance_backed
 }
 
-/// Whether the method consumes a leading `self` arg slot on the operand stack.
-/// True for any non-static receiver, including fieldless marker classes whose
-/// receiver value is consumed but ignored.
 fn consumes_self_slot(receiver: &Receiver) -> bool {
     !receiver.receiver_type.is_static()
 }
-
-// ============================================================================
-// Generate SysOp Enum
-// ============================================================================
 
 pub fn generate_sys_op_enum(io_builtins: &[NativeBuiltin]) -> String {
     let variant_idents: Vec<_> = io_builtins
@@ -822,20 +648,6 @@ pub fn generate_sys_op_enum(io_builtins: &[NativeBuiltin]) -> String {
         .iter()
         .map(|b| {
             let variant = format_ident!("{}", b.sys_op_variant_name());
-            // `None` (no clause) is rejected during extraction; `Some([])`
-            // (`throws never`) and `None` both map to no error categories.
-            // A `throws` entry that names one of the builtin's generic params
-            // (e.g. `_call_host_value<T, E> ... throws E`) is a *dynamic* error
-            // contract, not a fixed `SysOpErrorCategory`. The static category
-            // list cannot represent a mix of "concrete X" + "dynamic E" — the
-            // dynamic component would be silently dropped, and a category
-            // check would wrongly reject any `E`-shaped throw as
-            // off-contract. Apply an all-or-nothing rule: if *any* throws
-            // entry is generic, emit an empty list ("accept any category")
-            // and defer the entire contract check to runtime. Concrete-only
-            // contracts still emit a precise category list. (The `throws`
-            // clause stays non-empty either way, so the builtin remains
-            // `is_fallible`.)
             let cats = &b.throws;
             let has_generic_throw = cats.iter().any(|t| b.generics.iter().any(|g| g == t));
             if has_generic_throw || cats.is_empty() {
@@ -900,7 +712,6 @@ pub fn generate_sys_op_enum(io_builtins: &[NativeBuiltin]) -> String {
                 }
             }
 
-            /// Hardcoded, not extracted from .baml
             pub fn allowed_panic_categories(&self) -> &'static [SysOpPanicCategory] {
                 match self {
                     #(#panic_cat_arms,)*
@@ -917,7 +728,6 @@ pub fn generate_sys_op_enum(io_builtins: &[NativeBuiltin]) -> String {
         pub fn sys_op_for_path(path: &str) -> Option<SysOp> {
             match path {
                 #(#path_to_variant_arms,)*
-                // Legacy aliases (baml_builtins paths)
                 "env.get" | "env.get_or_panic" => Some(SysOp::BamlEnvGet),
                 _ => None,
             }
@@ -927,14 +737,6 @@ pub fn generate_sys_op_enum(io_builtins: &[NativeBuiltin]) -> String {
     crate::format_tokens(&tokens)
 }
 
-// ============================================================================
-// Resource traits (bex_vm_types)
-// ============================================================================
-
-/// The kind of resource `builtin` operates on: `Some` for a method of a
-/// `rust class` called on an instance. Such an operation is a method
-/// of its kind's resource trait, which each platform implements on its own
-/// handle, rather than an entry in the platform's sys-op table.
 fn resource_kind(builtin: &NativeBuiltin) -> Option<baml_base::RustPayloadKind> {
     let receiver = builtin.receiver.as_ref()?;
     if receiver.receiver_type.is_static() {
@@ -950,7 +752,6 @@ fn resource_kind(builtin: &NativeBuiltin) -> Option<baml_base::RustPayloadKind> 
     Some(kind)
 }
 
-/// The dotted name of a method's receiver class: `baml.fs.File`.
 fn receiver_class_path(builtin: &NativeBuiltin) -> String {
     let receiver = builtin
         .receiver
@@ -964,7 +765,6 @@ fn receiver_class_path(builtin: &NativeBuiltin) -> String {
     }
 }
 
-/// How a resource kind is spelled, which names its trait and payload type.
 fn resource_spelling(kind: baml_base::RustPayloadKind) -> &'static str {
     kind.spelling()
         .unwrap_or_else(|| unreachable!("`resource_kind` refuses a kind with no spelling"))
@@ -974,8 +774,6 @@ fn resource_trait_ident(kind: baml_base::RustPayloadKind) -> syn::Ident {
     format_ident!("{}Resource", resource_spelling(kind))
 }
 
-/// The typed enum standing for the union `param` of `builtin`:
-/// `FileSeekFromWhence` for `whence` of `baml.fs.File.seek_from`.
 fn resource_union_ident(
     kind: baml_base::RustPayloadKind,
     builtin: &NativeBuiltin,
@@ -989,7 +787,6 @@ fn resource_union_ident(
     )
 }
 
-/// The variant of a resource choice enum standing for `choice`.
 fn resource_choice_variant(choice: &str) -> syn::Ident {
     let variant = pascal_case_key(choice);
     assert!(
@@ -999,11 +796,6 @@ fn resource_choice_variant(choice: &str) -> syn::Ident {
     format_ident!("{variant}")
 }
 
-/// Every IO class whose instance only the runtime builds whole, by its bare
-/// name (the key the rest of the IO codegen looks classes up by): a class
-/// tagged `rust class`, and a class with fields one of which holds such a
-/// class. Neither has an external form; a sys-op hands
-/// one back as an [`OpValue`](sys_types::OpValue) tree.
 fn runtime_built_io_classes<'a>(
     io_class_defs: &[&'a NativeClassDef],
 ) -> BTreeMap<String, &'a NativeClassDef> {
@@ -1012,7 +804,6 @@ fn runtime_built_io_classes<'a>(
         .filter(|cd| is_tagged(cd))
         .map(|cd| (cd.name.clone(), *cd))
         .collect();
-    // Mixed classes, to a fixed point: one may hold another.
     loop {
         let mixed: Vec<&'a NativeClassDef> = io_class_defs
             .iter()
@@ -1031,8 +822,6 @@ fn runtime_built_io_classes<'a>(
     }
 }
 
-/// Whether `cd` is tagged `rust class`, with a kind of its own or bare: an
-/// instance is its state, which only the runtime builds an instance around.
 fn is_tagged(cd: &NativeClassDef) -> bool {
     match cd.body {
         crate::types::NativeClassBody::RustType(_) => true,
@@ -1040,9 +829,6 @@ fn is_tagged(cd: &NativeClassDef) -> bool {
     }
 }
 
-/// The kind of a `rust class`, looked up by its qualified path; `None` for a
-/// plain class, or a `rust class` whose path names no kind (a `Foreign`
-/// payload, which has no variant of its own).
 fn tagged_kind(cd: &NativeClassDef) -> Option<baml_base::RustPayloadKind> {
     match cd.body {
         crate::types::NativeClassBody::RustType(kind)
@@ -1056,7 +842,6 @@ fn tagged_kind(cd: &NativeClassDef) -> Option<baml_base::RustPayloadKind> {
     }
 }
 
-/// Whether `ty` names a class only the runtime builds anywhere.
 fn mentions_runtime_built_ty(
     ty: &BamlType,
     runtime_built: &BTreeMap<String, &NativeClassDef>,
@@ -1086,28 +871,18 @@ fn mentions_runtime_built_ty(
     }
 }
 
-/// What a resource operation's signature can state, in the vocabulary
-/// `bex_vm_types` names: plain values, a tagged class's payload, and the
-/// types emitted beside the traits for the rest — an enum for a union and a
-/// struct for a plain data class.
 struct ResourceVocab<'a> {
-    /// Every tagged class with a kind of its own, by dotted path.
     tagged: BTreeMap<String, baml_base::RustPayloadKind>,
-    /// Every class with fields, by dotted path: what a plain struct mirrors.
     plain: BTreeMap<String, &'a NativeClassDef>,
 }
 
-/// The items a resource signature needs emitted, each once.
 #[derive(Default)]
 struct ResourceItems {
-    /// Each emitted item's Rust name, and the declaration it stands for.
     emitted: BTreeMap<String, String>,
     items: Vec<TokenStream>,
 }
 
 impl ResourceItems {
-    /// Whether the item named `ident`, standing for `decl`, is still to emit.
-    /// The items share one module, so two declarations may not share a name.
     fn claim(&mut self, ident: &syn::Ident, decl: &str) -> bool {
         match self.emitted.entry(ident.to_string()) {
             std::collections::btree_map::Entry::Vacant(entry) => {
@@ -1126,12 +901,10 @@ impl ResourceItems {
     }
 }
 
-/// The dotted path of the stdlib class `cd`: `baml.fs.File`.
 fn class_path(cd: &NativeClassDef) -> String {
     format!("{}.{}", cd.namespace_prefix, cd.name)
 }
 
-/// The dotted path a type path written in the namespace `scope` names.
 fn resolve_written(written: &str, scope: &str) -> String {
     let package = scope.split('.').next().unwrap_or(scope);
     crate::extract::written_path(written, package, scope)
@@ -1151,9 +924,6 @@ impl<'a> ResourceVocab<'a> {
         Self { tagged, plain }
     }
 
-    /// The Rust type for `ty`, written in the namespace `scope`, registering
-    /// in `items` what it needs emitted. `named` names the enum a union
-    /// becomes; `doc` says where it is used.
     fn ty(
         &self,
         ty: &BamlType,
@@ -1224,8 +994,6 @@ impl<'a> ResourceVocab<'a> {
         }
     }
 
-    /// The enum a union becomes: its string choices, or one variant per
-    /// member type.
     fn union_item(
         &self,
         ident: &syn::Ident,
@@ -1248,12 +1016,10 @@ impl<'a> ResourceVocab<'a> {
                 impl #ident {
                     pub const ALL: [Self; #count] = [#(Self::#variants),*];
 
-                    /// The string this choice is written as.
                     pub const fn spelling(self) -> &'static str {
                         match self { #(Self::#variants => #choices),* }
                     }
 
-                    /// The choice written `spelling`.
                     pub fn from_spelling(spelling: &str) -> Option<Self> {
                         Self::ALL.into_iter().find(|choice| choice.spelling() == spelling)
                     }
@@ -1267,7 +1033,6 @@ impl<'a> ResourceVocab<'a> {
             .map(|member| {
                 let variant = union_variant(member, path);
                 match member {
-                    // A member that is one value is a variant with no data.
                     BamlType::Null | BamlType::StringLiteral(_) => quote! { #variant },
                     _ => {
                         let ty = self.ty(
@@ -1294,7 +1059,6 @@ impl<'a> ResourceVocab<'a> {
         }
     }
 
-    /// The struct a plain data class becomes, field for field.
     fn struct_item(
         &self,
         cd: &NativeClassDef,
@@ -1327,8 +1091,6 @@ impl<'a> ResourceVocab<'a> {
         }
     }
 
-    /// Every plain data class a resource signature written in the namespace
-    /// `scope` states, by dotted path.
     fn plain_classes_of(&self, ty: &BamlType, scope: &str, out: &mut BTreeSet<String>) {
         match ty {
             BamlType::Optional(inner) | BamlType::List(inner) => {
@@ -1364,8 +1126,6 @@ impl<'a> ResourceVocab<'a> {
     }
 }
 
-/// The plain data classes the resource traits state, by dotted path, which
-/// the glue converts to and from their owned structs.
 fn resource_plain_classes(
     io_builtins: &[NativeBuiltin],
     vocab: &ResourceVocab,
@@ -1381,7 +1141,6 @@ fn resource_plain_classes(
     out
 }
 
-/// The string choices of a union whose every member is a string literal.
 fn string_choices(members: &[BamlType]) -> Option<Vec<&str>> {
     members
         .iter()
@@ -1392,7 +1151,6 @@ fn string_choices(members: &[BamlType]) -> Option<Vec<&str>> {
         .collect()
 }
 
-/// The variant of a resource union enum standing for the member `ty`.
 fn union_variant(ty: &BamlType, path: &str) -> syn::Ident {
     match ty {
         BamlType::String => format_ident!("String"),
@@ -1414,11 +1172,6 @@ fn union_variant(ty: &BamlType, path: &str) -> syn::Ident {
     }
 }
 
-/// Refuse a union whose members the glue cannot tell apart, or whose enum
-/// would name two variants alike. The glue tries the members in order and
-/// tells them apart by the kind of value alone, so:
-/// - `string` and a string literal would both read a string;
-/// - two lists, or two enums, would both read their kind of value.
 fn check_union_members(members: &[BamlType], path: &str) {
     let mut variants = BTreeSet::new();
     for member in members {
@@ -1444,12 +1197,10 @@ fn check_union_members(members: &[BamlType], path: &str) {
     );
 }
 
-/// The Rust enum standing for the stdlib enum `enm`.
 fn resource_enum_ident(enm: &crate::types::NativeEnum) -> syn::Ident {
     format_ident!("{}", enm.name())
 }
 
-/// The Rust enum standing for the stdlib enum `enm`, variant for variant.
 fn enum_item(ident: &syn::Ident, enm: &crate::types::NativeEnum) -> TokenStream {
     let doc = format!(" A `{}`.", enm.path);
     let variants: Vec<syn::Ident> = enm
@@ -1467,12 +1218,10 @@ fn enum_item(ident: &syn::Ident, enm: &crate::types::NativeEnum) -> TokenStream 
         impl #ident {
             pub const ALL: [Self; #count] = [#(Self::#variants),*];
 
-            /// The name of this variant.
             pub const fn name(self) -> &'static str {
                 match self { #(Self::#variants => #names),* }
             }
 
-            /// The variant named `name`.
             pub fn from_name(name: &str) -> Option<Self> {
                 Self::ALL.into_iter().find(|variant| variant.name() == name)
             }
@@ -1480,12 +1229,8 @@ fn enum_item(ident: &syn::Ident, enm: &crate::types::NativeEnum) -> TokenStream 
     }
 }
 
-/// Clippy's default `too_many_arguments` threshold, past which it lints.
 const CLIPPY_TOO_MANY_ARGUMENTS: usize = 7;
 
-/// The resource trait of every kind whose class has operations, and the
-/// types their signatures state. Emitted into `bex_vm_types`, beside the
-/// payload variant that holds each trait object.
 pub fn generate_resource_traits(
     io_builtins: &[NativeBuiltin],
     class_defs: &[NativeClassDef],
@@ -1548,7 +1293,6 @@ pub fn generate_resource_traits(
                 &mut items,
             );
             let doc = format!(" `{class}.{method}`.");
-            // The method takes what its BAML signature does, and the receiver.
             let many_arguments = (op.params.len() + 1 > CLIPPY_TOO_MANY_ARGUMENTS)
                 .then(|| quote! { #[expect(clippy::too_many_arguments)] });
             methods.push(quote! {
@@ -1565,12 +1309,8 @@ pub fn generate_resource_traits(
 
                 #embedding
 
-                /// The memory the resource holds, for the heap's accounting.
                 fn measure(&self, meter: &mut crate::Meter);
 
-                /// The traced request the resource belongs to, if it belongs
-                /// to one: the engine ends its span when the resource is read
-                /// to its end.
                 fn network(&self) -> Option<&crate::network::NetworkContext> {
                     None
                 }
@@ -1581,14 +1321,9 @@ pub fn generate_resource_traits(
     crate::format_tokens(&quote! { #(#items)* #(#traits)* })
 }
 
-/// A resource kind's operations that only the embedding calls, never BAML:
-/// what the runtime itself does with the resource beyond its BAML methods.
 fn embedding_methods(kind: baml_base::RustPayloadKind) -> TokenStream {
     match kind {
         baml_base::RustPayloadKind::HttpBody => quote! {
-            /// The body as a server sends it: whole, or the chunks a handler
-            /// writes, which one server takes. A body that is not written
-            /// incrementally is read whole.
             fn take_stream(&self) -> crate::http::StreamTake {
                 crate::http::StreamTake::Whole
             }
@@ -1597,14 +1332,6 @@ fn embedding_methods(kind: baml_base::RustPayloadKind) -> TokenStream {
     }
 }
 
-// ============================================================================
-// Generate IO Traits (main entry point for sys_ops codegen)
-// ============================================================================
-
-/// Generate view + owned struct modules from IO class definitions.
-///
-/// This is the structs-only half of the codegen. Use this in crates that need
-/// the data types but not the IO trait hierarchy (e.g. `sys_types`).
 pub fn generate_io_structs(io_builtins: &[NativeBuiltin], class_defs: &[NativeClassDef]) -> String {
     let io_class_defs = filter_io_class_defs(io_builtins, class_defs);
     let class_ns_map = build_class_ns_map(&io_class_defs);
@@ -1625,9 +1352,6 @@ pub fn generate_io_structs(io_builtins: &[NativeBuiltin], class_defs: &[NativeCl
     crate::format_tokens(&tokens)
 }
 
-/// The conversions between each plain data class a resource trait states and
-/// the owned struct of that class: the glue converts an argument into the
-/// trait's struct, and a result back.
 fn emit_resource_conversions(
     io_builtins: &[NativeBuiltin],
     class_defs: &[NativeClassDef],
@@ -1677,8 +1401,6 @@ fn emit_resource_conversions(
     quote! { #(#conversions)* }
 }
 
-/// Whether `ty` is spelled alike by an owned struct and the resource
-/// vocabulary: a primitive, or an optional or list of one.
 fn plain_value(ty: &BamlType) -> bool {
     match ty {
         BamlType::Int
@@ -1699,11 +1421,6 @@ fn plain_value(ty: &BamlType) -> bool {
     }
 }
 
-/// Generate IO trait hierarchy and `SysOps` dispatch struct.
-///
-/// `structs_path` controls where struct references (both `view::` and `owned::`)
-/// point. Pass `"self"` to include the struct modules inline, or an external
-/// path like `"sys_types::generated"` to reference structs from another crate.
 pub fn generate_io_traits(
     io_builtins: &[NativeBuiltin],
     class_defs: &[NativeClassDef],
@@ -1747,9 +1464,6 @@ pub fn generate_io_traits(
     crate::format_tokens(&tokens)
 }
 
-/// Why a sys-op's glue could not read its arguments: a value of another
-/// shape than the operation takes, which BAML can catch, or a heap that
-/// breaks the runtime's own invariants.
 fn emit_glue_error() -> TokenStream {
     quote! {
         enum __GlueError {
@@ -1779,18 +1493,12 @@ fn emit_glue_error() -> TokenStream {
     }
 }
 
-// ============================================================================
-// View module
-// ============================================================================
-
 fn emit_view_module(
     io_class_defs: &[&NativeClassDef],
     class_ns_map: &BTreeMap<String, String>,
     class_defs_by_ns: &BTreeMap<String, Vec<&NativeClassDef>>,
     paths: &CodegenPaths,
 ) -> TokenStream {
-    // A class only the runtime builds has no view: its sys-ops read their
-    // receiver's payload, and nothing reads such a class's fields.
     let runtime_built = runtime_built_io_classes(io_class_defs);
     let ns_modules: Vec<TokenStream> = class_defs_by_ns
         .iter()
@@ -1823,7 +1531,6 @@ fn emit_view_struct(
     ns: &str,
     paths: &CodegenPaths,
 ) -> TokenStream {
-    // A tagged instance has no fields to view: its sys-ops read the payload.
     if let crate::types::NativeClassBody::RustType(_) = cd.body {
         return quote! {};
     }
@@ -1831,7 +1538,6 @@ fn emit_view_struct(
     let full_path = format!("{}.{}", cd.namespace_prefix, cd.name);
     let source_comment = format!("Generated from `{}`", cd.source_file);
 
-    // Field accessors
     let accessors: Vec<TokenStream> = cd
         .fields()
         .iter()
@@ -1861,7 +1567,6 @@ fn emit_view_struct(
         })
         .collect();
 
-    // into_owned()
     let owned = &paths.owned;
     let ns_ident = format_ident!("{}", ns);
     let owned_path = quote! { #owned::#ns_ident::#name_ident };
@@ -1910,19 +1615,6 @@ fn emit_view_struct(
     }
 }
 
-// ============================================================================
-// Owned module
-// ============================================================================
-
-/// Compute the set of class names that cannot derive `Default`.
-///
-/// A class is non-defaultable if it is tagged `rust class`, directly holds a
-/// `type` field, or has a field that transitively references a
-/// non-defaultable class.
-///
-/// Both a fully-qualified name (for example `baml.sap._ParseCache`) and its
-/// short name are stored, because field type references may use
-/// either form depending on whether the path was single- or multi-segment.
 fn compute_non_defaultable_classes(
     class_defs_by_ns: &BTreeMap<String, Vec<&NativeClassDef>>,
 ) -> std::collections::HashSet<String> {
@@ -1945,18 +1637,12 @@ fn compute_non_defaultable_classes(
         }
     }
 
-    // Collect all classes with both name forms.
     let all_classes: Vec<(&NativeClassDef, String)> = class_defs_by_ns
         .values()
         .flat_map(|classes| classes.iter().copied())
         .map(|cd| (cd, format!("{}.{}", cd.namespace_prefix, cd.name)))
         .collect();
 
-    // Seed: tagged classes (whose owned form is their payload) and classes
-    // with a direct non-`Default` field — insert both name forms.
-    // The `type` metatype (`RuntimeTy`) is non-`Default`. (Container forms
-    // like `list<reflect.Type>`/`reflect.Type?` stay
-    // defaultable — `Vec`/`Option` are `Default` — so only direct fields seed.)
     let mut non_defaultable: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (cd, full_name) in &all_classes {
         if matches!(cd.body, crate::types::NativeClassBody::RustType(_))
@@ -1970,7 +1656,6 @@ fn compute_non_defaultable_classes(
         }
     }
 
-    // Fixed-point: propagate through Named references until stable.
     loop {
         let mut changed = false;
         for (cd, full_name) in &all_classes {
@@ -2040,15 +1725,10 @@ fn emit_owned_module(
             #(#ns_modules)*
         }
 
-        /// Every class the runtime builds: a `rust class`, and a
-        /// class holding one. A value of one of these comes back to the
-        /// runtime in its own form (an `OpValue`), never as a handle.
         pub const RUNTIME_BUILT_CLASSES: &[baml_base::LangItem] = &[#(#runtime_built_items),*];
     }
 }
 
-/// The owned struct of a mixed class: its fields, a tagged one as its
-/// payload, and the instance as the `OpValue` tree the engine lands.
 fn emit_mixed_owned_struct(
     cd: &NativeClassDef,
     full_path: &str,
@@ -2111,12 +1791,8 @@ fn emit_mixed_owned_struct(
         }
 
         impl #name_ident {
-            /// The BAML class this value is an instance of, as the engine
-            /// resolves it.
             pub const BAML_CLASS: &'static str = #full_path;
 
-            /// The instance as the engine lands it: its fields in
-            /// declaration order.
             pub fn into_op_value(self) -> OpValue {
                 OpValue::Instance {
                     class: #class,
@@ -2125,7 +1801,6 @@ fn emit_mixed_owned_struct(
             }
         }
 
-        /// An instance the runtime got back, by its fields.
         impl FromOpValue for #name_ident {
             fn from_op_value(value: OpValue) -> Result<Self, AccessError> {
                 match value {
@@ -2145,8 +1820,6 @@ fn emit_mixed_owned_struct(
     }
 }
 
-/// The owned value of `ty` read back from `value`, an `OpValue` the runtime
-/// got from a callback: the inverse of [`op_value_expr`].
 fn from_op_value_expr(
     value: &TokenStream,
     ty: &BamlType,
@@ -2195,9 +1868,6 @@ fn from_op_value_expr(
     }
 }
 
-/// The `OpValue` for `expr`, an owned value of `ty`: a tagged class's payload
-/// as the instance it is the state of, a mixed class as its tree, anything
-/// else as its external value.
 fn op_value_expr(
     expr: &TokenStream,
     ty: &BamlType,
@@ -2244,22 +1914,17 @@ fn emit_owned_struct(
     let full_path = format!("{}.{}", cd.namespace_prefix, cd.name);
     let source_comment = format!("Generated from `{}`", cd.source_file);
 
-    // A tagged instance is its payload: an operation that builds one returns
-    // the state, and the glue builds the instance around it.
     match cd.body {
         crate::types::NativeClassBody::RustType(kind) => {
             let class = crate::lang_item::lang_item_tokens(&cd.namespace_prefix, &cd.name);
             let doc = format!(
                 " The state of a `{full_path}`, which only the runtime builds an instance around."
             );
-            // A bare tag's payload is foreign, which every bare-tagged class
-            // shares, so each class wraps it to convert as itself.
             let Some(spelling) = kind.spelling() else {
                 return quote! {
                     #[doc = #doc]
                     pub struct #name_ident(pub std::sync::Arc<dyn bex_vm_types::BexRustData>);
 
-                    /// A new instance around this state, as the engine lands it.
                     impl From<#name_ident> for OpValue {
                         fn from(state: #name_ident) -> Self {
                             OpValue::RustInstance {
@@ -2269,7 +1934,6 @@ fn emit_owned_struct(
                         }
                     }
 
-                    /// The state of an instance the runtime got back.
                     impl FromOpValue for #name_ident {
                         fn from_op_value(value: OpValue) -> Result<Self, AccessError> {
                             match value {
@@ -2287,13 +1951,10 @@ fn emit_owned_struct(
                 };
             };
             let spelling = format_ident!("{spelling}");
-            // One impl per kind: two classes sharing a payload type would
-            // collide here rather than land as each other.
             return quote! {
                 #[doc = #doc]
                 pub type #name_ident = bex_vm_types::payload::#spelling;
 
-                /// A new instance around this state, as the engine lands it.
                 impl From<#name_ident> for OpValue {
                     fn from(state: #name_ident) -> Self {
                         OpValue::RustInstance {
@@ -2303,7 +1964,6 @@ fn emit_owned_struct(
                     }
                 }
 
-                /// The state of an instance the runtime got back.
                 impl FromOpValue for #name_ident {
                     fn from_op_value(value: OpValue) -> Result<Self, AccessError> {
                         match value {
@@ -2323,20 +1983,16 @@ fn emit_owned_struct(
         crate::types::NativeClassBody::Fields(_) => {}
     }
 
-    // A mixed class holds a tagged class, which has no external form: the
-    // struct hands the engine the whole instance as an `OpValue` tree.
     if runtime_built.contains_key(&cd.name) {
         return emit_mixed_owned_struct(cd, &full_path, class_ns_map, paths, runtime_built);
     }
 
-    // Struct definition
     let derives = if non_defaultable.contains(&full_path) {
         quote! { #[derive(Clone, Debug)] }
     } else {
         quote! { #[derive(Clone, Debug, Default)] }
     };
 
-    // Struct fields
     let struct_fields: Vec<TokenStream> = cd
         .fields()
         .iter()
@@ -2347,7 +2003,6 @@ fn emit_owned_struct(
         })
         .collect();
 
-    // AsBexExternalValue impl — indexmap entries
     let as_bex_entries: Vec<TokenStream> = cd
         .fields()
         .iter()
@@ -2363,7 +2018,6 @@ fn emit_owned_struct(
         })
         .collect();
 
-    // from_external — field extraction
     let from_external_fields: Vec<TokenStream> = cd
         .fields()
         .iter()
@@ -2400,8 +2054,6 @@ fn emit_owned_struct(
         }
 
         impl #name_ident {
-            /// The BAML class this value is an instance of, as the engine
-            /// resolves it.
             pub const BAML_CLASS: &'static str = #full_path;
 
             pub fn from_external(__val: BexExternalValue) -> Result<Self, AccessError> {
@@ -2419,10 +2071,6 @@ fn emit_owned_struct(
     }
 }
 
-// ============================================================================
-// Class traits
-// ============================================================================
-
 fn emit_class_traits(
     tree: &BTreeMap<String, IoNamespaceNode>,
     class_ns_map: &BTreeMap<String, String>,
@@ -2435,9 +2083,6 @@ fn emit_class_traits(
             node.classes.iter().map(move |(class_name, methods)| {
                 emit_one_class_trait(
                     ns_key,
-                    // Top-level classes of a non-`baml` package (empty
-                    // namespace, e.g. `ai.Context`) live in the module named
-                    // after the package, which equals their `ns_key`.
                     if node.namespace.is_empty() {
                         ns_key
                     } else {
@@ -2456,29 +2101,10 @@ fn emit_class_traits(
     quote! { #(#traits)* }
 }
 
-/// Returns the count of *function-level* generic type parameters for a builtin.
-///
-/// For IO class methods, the `NativeBuiltin.generics` list merges the enclosing
-/// class's generics with the function's own generics.  Only the function-level
-/// ones (those NOT contributed by the class) generate synthetic type-arg value
-/// slots on the operand stack: class-level generics are part of the instance
-/// type and are not threaded as extra stack args.
-///
-/// This must stay in lockstep with the compiler's
-/// `synthetic_type_arg_count_for_sys_op`, which counts a function's own
-/// `generic_params` — so a *static* method on a generic class receives no type
-/// args at all today. See `baml.sap._new_parse_cache` for why such a
-/// constructor has to be a free function for now.
-///
-/// For free functions (no receiver), every generic is function-level, so this
-/// just returns `generics.len()`.
 fn fn_only_generic_count(builtin: &NativeBuiltin) -> usize {
     builtin.generics.len()
 }
 
-/// Whether some method of a class is an entry in the platform's sys-op table
-/// rather than an operation of its resource: only then does the class have a
-/// trait for platforms to implement.
 fn has_table_ops(methods: &[&NativeBuiltin]) -> bool {
     methods.iter().any(|m| resource_kind(m).is_none())
 }
@@ -2500,8 +2126,6 @@ fn emit_one_class_trait(
         .map(|m| format!("Generated from `{}`", m.source_file))
         .unwrap_or_default();
 
-    // An operation on a resource is a method of its kind's trait, which the
-    // payload carries; the rest are the platform's to implement here.
     let (resource_methods, table_methods): (Vec<&NativeBuiltin>, Vec<&NativeBuiltin>) =
         methods.iter().partition(|m| resource_kind(m).is_some());
     let resource_glues: Vec<TokenStream> = resource_methods
@@ -2509,7 +2133,6 @@ fn emit_one_class_trait(
         .map(|m| emit_resource_glue(m, class_ns_map, runtime_built, paths))
         .collect();
 
-    // Clean methods
     let clean_methods: Vec<TokenStream> = table_methods
         .iter()
         .map(|m| {
@@ -2541,10 +2164,6 @@ fn emit_one_class_trait(
                 })
                 .collect();
 
-            // Synthetic type-arg params appended after value params.
-            // Only function-level generics (those NOT from the enclosing
-            // class) generate type-arg slots — class-level generics are
-            // part of the instance type and are not threaded as stack args.
             let fn_type_arg_count = fn_only_generic_count(m);
             let type_arg_params: Vec<TokenStream> = (0..fn_type_arg_count)
                 .map(|i| {
@@ -2567,18 +2186,11 @@ fn emit_one_class_trait(
         })
         .collect();
 
-    // Glue methods
     let glue_methods: Vec<TokenStream> = table_methods
         .iter()
         .map(|m| emit_glue_method(m, ns, class_name, class_ns_map, runtime_built, paths))
         .collect();
 
-    // Dispatch method — match arms. The key is the bare method name, so it
-    // must be INJECTIVE within the class node: the router strips the class
-    // segment before dispatching here, and two builtins sharing a method
-    // name (an inherent method plus an implements-block one, or two blocks)
-    // would silently first-arm-win. No such pair exists in the stdlib;
-    // enforce it instead of relying on that.
     {
         let mut seen = std::collections::BTreeMap::new();
         for m in methods {
@@ -2609,8 +2221,6 @@ fn emit_one_class_trait(
         .collect();
 
     if table_methods.is_empty() {
-        // Every method is a resource operation: nothing for a platform to
-        // implement, so the class routes through a free function.
         return quote! {
             #(#resource_glues)*
 
@@ -2677,14 +2287,11 @@ fn emit_glue_method(
     let ns_ident = format_ident!("{}", ns);
     let class_ident = rust_class_type_ident(class_name);
 
-    // Arg extraction lets
     let arg_self = if !consumes_self_slot(receiver) {
         None
     } else if receiver_is_extracted(receiver) {
         Some(quote! { let __arg_self = __args.next().unwrap(); })
     } else {
-        // Fieldless marker receiver: consume the `self` slot but discard it —
-        // the clean method takes no receiver and there is no `view::` struct.
         Some(quote! { let _ = __args.next().unwrap(); })
     };
 
@@ -2696,9 +2303,6 @@ fn emit_glue_method(
         .map(|id| quote! { let #id = __args.next().unwrap(); })
         .collect();
 
-    // Synthetic type-arg slots: appended after all value args by the compiler.
-    // Only function-level generics generate these slots; class-level generics
-    // (from the enclosing class definition) do not.
     let fn_type_arg_count = fn_only_generic_count(builtin);
     let type_arg_idents: Vec<syn::Ident> = (0..fn_type_arg_count)
         .map(|i| format_ident!("__type_arg{}", i))
@@ -2718,7 +2322,6 @@ fn emit_glue_method(
         None
     };
 
-    // Extraction inside gc protection
     let param_extractions: Vec<TokenStream> = builtin
         .params
         .iter()
@@ -2732,7 +2335,6 @@ fn emit_glue_method(
         })
         .collect();
 
-    // Extract synthetic type-arg slots as baml_type::RuntimeTy.
     let type_arg_extractions: Vec<TokenStream> = type_arg_idents
         .iter()
         .enumerate()
@@ -2745,7 +2347,6 @@ fn emit_glue_method(
         .map(|i| format_ident!("__type_arg_val{}", i))
         .collect();
 
-    // Tuple elements for Ok return
     let receiver_ident = if receiver_is_extracted(receiver) {
         Some(quote! { __receiver, })
     } else {
@@ -2757,19 +2358,16 @@ fn emit_glue_method(
         .map(|p| format_ident!("__{}", p.name))
         .collect();
 
-    // Call args for clean method
     let call_param_idents: Vec<syn::Ident> = builtin
         .params
         .iter()
         .map(|p| format_ident!("__{}", p.name))
         .collect();
 
-    // Clean method type-arg call params (positional: type_arg_0, type_arg_1, ...)
     let clean_type_arg_call_idents: Vec<syn::Ident> = (0..fn_type_arg_count)
         .map(|i| format_ident!("type_arg_{}", i))
         .collect();
 
-    // Bind extracted type-arg vals to the clean param names inside the match arm.
     let type_arg_bind_stmts: Vec<TokenStream> = type_arg_val_idents
         .iter()
         .zip(clean_type_arg_call_idents.iter())
@@ -2779,10 +2377,6 @@ fn emit_glue_method(
     let call_expr = quote! {
         self.#clean_method_ident(heap, call_id, #receiver_ident #(#call_param_idents,)* #(#clean_type_arg_call_idents,)* ctx)
     };
-    // Use the shared helper so a class method returning a class array
-    // (`Vec<owned::ns::Class>`) is converted via `into_result_mapped` — the same
-    // path free functions use — instead of an unconditional `into_result`
-    // (which requires an `AsBexExternalValue` impl that `Vec<ClassName>` lacks).
     let into_result = emit_into_result_call(
         &builtin.return_type,
         &variant_ident,
@@ -2804,7 +2398,6 @@ fn emit_glue_method(
             let mut __args = args.into_iter();
             #arg_self
             #(#arg_lets)*
-            // Synthetic type-arg slots (appended by lower_call for generic IO functions).
             #(#type_arg_lets)*
 
             let __extraction = (|| {
@@ -2825,9 +2418,6 @@ fn emit_glue_method(
     }
 }
 
-/// The glue's reading of the argument `arg` when `ty` is a tagged class (or an
-/// optional one): the instance's state. `None` for any other type. A class
-/// that merely holds a tagged one has no argument form yet.
 fn tagged_arg_expr(
     arg: &syn::Ident,
     ty: &BamlType,
@@ -2872,9 +2462,6 @@ fn tagged_arg_expr(
     }
 }
 
-/// The glue's conversion of the argument `arg` into the resource vocabulary's
-/// form of `ty` (see [`ResourceVocab`]): a union into its enum, a plain data
-/// class into the struct that mirrors it, anything else as any sys-op takes it.
 fn resource_extract_expr(
     arg: &syn::Ident,
     ty: &BamlType,
@@ -2916,8 +2503,6 @@ fn resource_extract_expr(
                         })?
                 }};
             }
-            // Members are tried in order; the VM admitted the argument to the
-            // union, so one of them holds.
             let arms: Vec<TokenStream> = members
                 .iter()
                 .map(|member| {
@@ -3035,9 +2620,6 @@ fn resource_extract_expr(
     }
 }
 
-/// The glue of an operation on a resource: read the receiver's payload, call
-/// its kind's trait, and settle as the sys-op. A free function, since the
-/// platform's sys-op table has no part in it.
 fn emit_resource_glue(
     builtin: &NativeBuiltin,
     class_ns_map: &BTreeMap<String, String>,
@@ -3091,9 +2673,6 @@ fn emit_resource_glue(
         let name_ident = rust_class_type_ident(name);
         quote! { #owned::#ns_ident::#name_ident }
     };
-    // A plain data class comes back as the struct that mirrors it, which
-    // the glue turns into the owned class it stands for; a union comes back
-    // as its enum, whose member is the value.
     let into_result = match &builtin.return_type {
         BamlType::Union(members) if string_choices(members).is_none() => {
             let ident = resource_union_ident(kind, builtin, "output");
@@ -3183,10 +2762,6 @@ fn emit_resource_glue(
     }
 }
 
-// ============================================================================
-// Namespace traits
-// ============================================================================
-
 fn emit_namespace_traits(
     tree: &BTreeMap<String, IoNamespaceNode>,
     class_ns_map: &BTreeMap<String, String>,
@@ -3213,8 +2788,6 @@ fn emit_one_namespace_trait(
     let trait_ident = ns_trait_ident(ns_key);
     let dispatch_fn_ident = format_ident!("__dispatch_{}", ns_key);
 
-    // Supertraits: the class traits in this namespace, which a class whose
-    // every method is a resource operation does not have.
     let class_trait_idents: Vec<syn::Ident> = node
         .classes
         .iter()
@@ -3228,7 +2801,6 @@ fn emit_one_namespace_trait(
         quote! { : #(#class_trait_idents)+* }
     };
 
-    // Clean methods for free functions
     let free_fn_clean: Vec<TokenStream> = node
         .free_fns
         .iter()
@@ -3246,7 +2818,6 @@ fn emit_one_namespace_trait(
                 })
                 .collect();
 
-            // Synthetic type-arg params appended after value params.
             let type_arg_params: Vec<TokenStream> = f
                 .generics
                 .iter()
@@ -3270,16 +2841,13 @@ fn emit_one_namespace_trait(
         })
         .collect();
 
-    // Glue methods for free functions
     let free_fn_glues: Vec<TokenStream> = node
         .free_fns
         .iter()
         .map(|f| emit_free_fn_glue(f, &trait_ident, class_ns_map, runtime_built, paths))
         .collect();
 
-    // Dispatch method body
     let dispatch_body = if node.classes.is_empty() {
-        // Only free functions — match directly
         let arms: Vec<TokenStream> = node
             .free_fns
             .iter()
@@ -3297,14 +2865,6 @@ fn emit_one_namespace_trait(
             }
         }
     } else {
-        // Mix of classes and free functions. A class's methods route by
-        // stripping the class-segment prefix (with its trailing dot): the
-        // bare class name for direct methods, `{Iface}$for${Class}` for
-        // implements-block methods — the latter may itself be DOTTED
-        // (`baml.io.Read$for$File`), so a `split_once('.')` peel can never
-        // match it and prefix-stripping is the one correct route. Longer
-        // segments strip first so a segment that extends another
-        // dot-for-dot cannot be shadowed.
         let mut segment_routes: Vec<(String, &str)> = Vec::new();
         for (cn, methods) in &node.classes {
             let segments: BTreeSet<&str> = methods.iter().map(|m| io_class_segment(m)).collect();
@@ -3373,12 +2933,6 @@ fn emit_one_namespace_trait(
     }
 }
 
-/// Generate the `.into_result(...)` call for a given return type.
-///
-/// - Scalar types implementing `AsBexExternalValue` use `.into_result(op)`.
-/// - `List(Named(...))` uses `.into_result_mapped(op, |v| ...)` because
-///   `Vec<ClassName>` does not implement `AsBexExternalValue` (orphan rules
-///   prevent it in the generated crate).
 fn emit_into_result_call(
     return_type: &BamlType,
     variant_ident: &syn::Ident,
@@ -3387,16 +2941,12 @@ fn emit_into_result_call(
     runtime_built: &BTreeMap<String, &NativeClassDef>,
     paths: &CodegenPaths,
 ) -> TokenStream {
-    // A new instance of a tagged class: the glue builds it around the state
-    // the operation returns. A mixed class's is the tree its owned struct
-    // builds.
     if let BamlType::Named(name) = return_type
         && let Some(cd) = runtime_built.get(name.as_str())
     {
         let owned = &paths.owned;
         let ns_ident = format_ident!("{}", class_ns_map[name.as_str()]);
         let name_ident = rust_class_type_ident(name);
-        // A tagged class's payload converts itself.
         let into_op_value = if is_tagged(cd) {
             quote! { std::convert::identity }
         } else {
@@ -3420,8 +2970,6 @@ fn emit_into_result_call(
                     #call_expr
                         .into_result_mapped(SysOp::#variant_ident, |v| {
                             BexExternalValue::Array {
-                                // The owned class states the class it is an
-                                // instance of; an owned class is never generic.
                                 element_type: baml_type::RealizedTy::Class(
                                     baml_type::WireHead::Static(baml_type::TypeName::from_dotted_path(
                                         <#owned::#ns_ident::#name_ident>::BAML_CLASS,
@@ -3453,7 +3001,6 @@ fn emit_free_fn_glue(
     let variant_ident = format_ident!("{}", builtin.sys_op_variant_name());
     let clean_ident = format_ident!("{}", io_method_name(builtin));
 
-    // Synthetic type-arg slots (appended after value args by the compiler).
     let type_arg_idents: Vec<syn::Ident> = (0..builtin.generics.len())
         .map(|i| format_ident!("__type_arg{}", i))
         .collect();
@@ -3472,7 +3019,6 @@ fn emit_free_fn_glue(
     let type_arg_val_idents: Vec<syn::Ident> = (0..builtin.generics.len())
         .map(|i| format_ident!("__type_arg_val{}", i))
         .collect();
-    // Named params as passed to clean method: type_arg_0, type_arg_1, ...
     let clean_type_arg_params: Vec<syn::Ident> = (0..builtin.generics.len())
         .map(|i| format_ident!("type_arg_{}", i))
         .collect();
@@ -3535,7 +3081,6 @@ fn emit_free_fn_glue(
         .map(|p| format_ident!("__{}", p.name))
         .collect();
 
-    // Build ok_pattern and extraction_return accounting for type args.
     let all_extracted_idents: Vec<syn::Ident> = param_idents
         .iter()
         .chain(type_arg_val_idents.iter())
@@ -3579,7 +3124,6 @@ fn emit_free_fn_glue(
         ) -> SysOpResult {
             let mut __args = args.into_iter();
             #(#arg_lets)*
-            // Synthetic type-arg slots (appended by lower_call for generic IO functions).
             #(#type_arg_lets)*
 
             let __extraction = (|| {
@@ -3599,20 +3143,9 @@ fn emit_free_fn_glue(
     }
 }
 
-// ============================================================================
-// Root trait
-// ============================================================================
-
-/// Emit the root trait composing every namespace trait, with a
-/// package-then-namespace router.
-///
-/// The trait keeps the name `IoPackageBaml` (it is implemented by every host
-/// sys-op provider) even though it now also carries sys-ops declared in other
-/// stdlib packages — `ai.internal.*` today.
 fn emit_root_trait(tree: &BTreeMap<String, IoNamespaceNode>) -> TokenStream {
     let ns_trait_idents: Vec<syn::Ident> = tree.keys().map(|ns| ns_trait_ident(ns)).collect();
 
-    // Group namespaces by package so the router matches `{package}.{ns}.{rest}`.
     let mut by_package: BTreeMap<&str, Vec<(&str, syn::Ident)>> = BTreeMap::new();
     for (ns_key, node) in tree {
         by_package.entry(node.package.as_str()).or_default().push((
@@ -3621,13 +3154,6 @@ fn emit_root_trait(tree: &BTreeMap<String, IoNamespaceNode>) -> TokenStream {
         ));
     }
 
-    // The root router peels ONE dot-segment as the namespace before falling
-    // back to the package-root dispatcher, so an empty-namespace class whose
-    // segment is DOTTED (a relatively-written cross-namespace interface,
-    // `implements io.Read` → segment `io.Read$for$X`) would misroute into a
-    // same-named sibling namespace. The stdlib writes such targets
-    // absolutely (`root.io.Read`, keyed `baml.io.Read`); enforce the convention instead of
-    // relying on it.
     for node in tree.values() {
         if !node.namespace.is_empty() {
             continue;
@@ -3663,10 +3189,6 @@ fn emit_root_trait(tree: &BTreeMap<String, IoNamespaceNode>) -> TokenStream {
                     }
                 })
                 .collect();
-            // A package's top-level classes (empty namespace, e.g.
-            // `ai.OutputFormat._render`) have no namespace segment to
-            // consume: route the full `{Class}.{method}` rest to the
-            // package-root dispatcher instead of `None`.
             let fallback = namespaces
                 .iter()
                 .find(|(ns_str, _)| ns_str.is_empty())
@@ -3705,10 +3227,6 @@ fn emit_root_trait(tree: &BTreeMap<String, IoNamespaceNode>) -> TokenStream {
     }
 }
 
-// ============================================================================
-// SysOps struct
-// ============================================================================
-
 fn emit_sys_ops_struct(io_builtins: &[NativeBuiltin]) -> TokenStream {
     let field_idents: Vec<syn::Ident> = io_builtins
         .iter()
@@ -3719,8 +3237,6 @@ fn emit_sys_ops_struct(io_builtins: &[NativeBuiltin]) -> TokenStream {
         .map(|b| format_ident!("{}", b.sys_op_variant_name()))
         .collect();
 
-    // An operation on a resource is its payload's own, whatever platform
-    // built the payload: every table runs its glue.
     let resource_field = |b: &NativeBuiltin| {
         let glue_ident = format_ident!("__glue_{}", b.fn_name);
         quote! {
@@ -3781,14 +3297,6 @@ fn emit_sys_ops_struct(io_builtins: &[NativeBuiltin]) -> TokenStream {
                 }
             }
 
-            /// A stand-in for `operation` on a host that cannot perform it.
-            ///
-            /// An absent host facility is not a recoverable error value: no
-            /// sysop's `throws` clause declares "this platform has no
-            /// filesystem", so surfacing it as a `baml.errors.*` would escape
-            /// every typed `catch` arm the caller can write. It panics with
-            /// `baml.panics.HostUnavailable` instead, naming the operation as
-            /// the missing resource.
             pub fn host_unavailable(operation: SysOp) -> SysOpFn {
                 std::sync::Arc::new(move |_, _, _, _, _| {
                     SysOpResult::Ready(Err(OpError::new(
@@ -3801,8 +3309,6 @@ fn emit_sys_ops_struct(io_builtins: &[NativeBuiltin]) -> TokenStream {
                 })
             }
 
-            /// A table of a host with no facility of its own. An operation on
-            /// a resource still runs: the resource carries it.
             pub fn all_host_unavailable() -> Self {
                 Self {
                     #(#unavailable_fields,)*
@@ -3819,33 +3325,15 @@ fn emit_sys_ops_struct(io_builtins: &[NativeBuiltin]) -> TokenStream {
     }
 }
 
-// ============================================================================
-// RuntimeIo trait generation (for sys_types)
-// ============================================================================
-
-/// Derive the `RuntimeIo` trait method name from a builtin path.
-///
-/// - Free functions: `{ns}_{method}` (e.g. `"baml.http.send"` -> `"http_send"`)
-/// - Class methods: `{ns}_{class}_{method}` lowercase (e.g. `"baml.http.Response.text"` -> `"http_response_text"`)
-///
-/// Only the `baml` package prefix is stripped, so a sys-op from another stdlib
-/// package keeps it (`"ai.internal._gcp_access_token"` ->
-/// `"ai_internal__gcp_access_token"`) and can never collide with a `baml` one.
 fn runtime_io_method_name(builtin: &NativeBuiltin) -> String {
-    // `$` appears in impl-block method paths (`{iface}$for${Class}.method`)
-    // and is not a valid identifier character.
     let after_baml = builtin.path.strip_prefix("baml.").unwrap_or(&builtin.path);
     after_baml.replace(['.', '$'], "_").to_lowercase()
 }
 
-/// Derive the handle type name for a class (e.g. `"Response"` in namespace `"http"` -> `"HttpResponseHandle"`).
 fn handle_type_name(ns: &str, class: &str) -> syn::Ident {
     format_ident!("{}{}Handle", capitalize_first(ns), class)
 }
 
-/// Generate the `RuntimeIo` trait, handle types, `RuntimeIoError`, and `NoopRuntimeIo`.
-///
-/// This is included in `sys_types` so that `sys_ops` and `sys_auth` can use it.
 pub fn generate_runtime_io(
     io_builtins: &[NativeBuiltin],
     class_defs: &[NativeClassDef],
@@ -3908,22 +3396,12 @@ fn emit_runtime_io_error() -> TokenStream {
     }
 }
 
-/// Where a host reaches an IO builtin.
 enum HostReach {
-    /// A method of `RuntimeIo`.
     RuntimeIo,
-    /// A method of its kind's resource trait, called on the payload a
-    /// `RuntimeIo` result holds.
     Resource(baml_base::RustPayloadKind),
-    /// Only the running engine calls it: it takes the state of a rust class
-    /// as an argument, and `RuntimeIo` arguments are external values, which
-    /// runtime-owned state has none of.
     RuntimeOnly,
 }
 
-/// Where a host reaches `builtin`. Panics for a builtin no host can reach:
-/// one whose signature names a class only the runtime builds somewhere
-/// `RuntimeIo` has no form for.
 fn host_reach(
     builtin: &NativeBuiltin,
     runtime_built: &BTreeMap<String, &NativeClassDef>,
@@ -3979,13 +3457,9 @@ fn host_reach(
     }
 }
 
-/// Every IO builtin, by where a host reaches it.
 struct HostSurface<'a> {
-    /// The methods of `RuntimeIo`.
     runtime_io: Vec<&'a NativeBuiltin>,
-    /// The resource kinds whose traits hold the rest of the operations.
     resource_kinds: BTreeSet<baml_base::RustPayloadKind>,
-    /// The builtins that take runtime-owned state, which no host reaches.
     runtime_only: Vec<&'a NativeBuiltin>,
 }
 
@@ -4010,8 +3484,6 @@ fn host_surface<'a>(
     surface
 }
 
-/// The docs of the `RuntimeIo` trait, which name where a host reaches the
-/// builtins it does not cover.
 fn runtime_io_docs(surface: &HostSurface<'_>) -> TokenStream {
     let resource_traits: Vec<String> = surface
         .resource_kinds
@@ -4041,7 +3513,6 @@ fn runtime_io_docs(surface: &HostSurface<'_>) -> TokenStream {
     quote! { #(#[doc = #docs])* }
 }
 
-/// The class `builtin` returns when it is one only the runtime builds.
 fn runtime_built_result<'a>(
     builtin: &NativeBuiltin,
     runtime_built: &BTreeMap<String, &'a NativeClassDef>,
@@ -4052,7 +3523,6 @@ fn runtime_built_result<'a>(
     }
 }
 
-/// Emit handle structs for classes that have IO `rust function` methods.
 fn emit_runtime_io_handles(
     tree: &BTreeMap<String, IoNamespaceNode>,
     _io_class_defs: &[&NativeClassDef],
@@ -4065,15 +3535,9 @@ fn emit_runtime_io_handles(
 
     for (ns, node) in tree {
         for (class_name, methods) in &node.classes {
-            // A class only the runtime builds has no external form for a handle to hold.
             if runtime_built.contains_key(class_name.as_str()) {
                 continue;
             }
-            // Fieldless marker classes (e.g. `random.SystemRandom`) have no
-            // generated `owned::` struct, so there is nothing to wrap in a
-            // handle and `from_external` would not resolve. They are never used
-            // as a receiver handle in the `RuntimeIo` trait either (see
-            // `emit_runtime_io_trait`), so skip them entirely.
             let instance_backed = methods
                 .first()
                 .and_then(|m| m.receiver.as_ref())
@@ -4083,12 +3547,10 @@ fn emit_runtime_io_handles(
             }
             let handle_ident = handle_type_name(ns, class_name);
 
-            // Find the class def to get non-opaque fields.
             let class_def = class_defs_by_ns
                 .get(ns.as_str())
                 .and_then(|defs| defs.iter().find(|cd| cd.name == *class_name));
 
-            // Build public fields.
             let mut pub_fields = Vec::new();
             let mut from_raw_fields = Vec::new();
             if let Some(cd) = class_def {
@@ -4130,8 +3592,6 @@ fn emit_runtime_io_handles(
     quote! { #(#handles)* }
 }
 
-/// For a given builtin's return type, produce the `RuntimeIo` trait return type.
-/// If the return type is a class that has a handle type, return the handle type instead.
 fn runtime_io_return_type(
     builtin: &NativeBuiltin,
     tree: &BTreeMap<String, IoNamespaceNode>,
@@ -4171,15 +3631,8 @@ fn emit_runtime_io_trait(
 
         let mut params: Vec<TokenStream> = Vec::new();
 
-        // For instance methods, the first param is a handle reference. A
-        // static method takes no receiver, and neither does a fieldless
-        // marker receiver (e.g. `random.SystemRandom`), which has no handle
-        // type: the adapter synthesizes the marker's `self`.
         if let Some(ref receiver) = builtin.receiver {
             if receiver_is_extracted(receiver) {
-                // Key by package+namespace so top-level classes of non-`baml`
-                // packages (`ai.Context` → `AiContextHandle`) match the
-                // handle-definition loop, which iterates tree keys.
                 let ns = io_ns_key(io_package_name(builtin), io_namespace_name(builtin));
                 let handle = handle_type_name(&ns, &receiver.class_name);
                 let param_ident = format_ident!("{}", receiver.class_name.to_lowercase());
@@ -4189,11 +3642,6 @@ fn emit_runtime_io_trait(
 
         for p in &builtin.params {
             let p_ident = format_ident!("{}", p.name);
-            // The host-facing `RuntimeIo` path uses `clean_rust_type` (not
-            // `clean_param_type`): a `function` param stays `BexExternalValue`
-            // here on purpose. A host can't synthesize a VM closure `Handle`, so
-            // this path is never used for callbacks — don't "unify" it with the
-            // VM-facing trait's `Handle` mapping.
             let p_ty = clean_rust_type(&p.ty, class_ns_map, paths);
             params.push(quote! { #p_ident: #p_ty });
         }
@@ -4223,13 +3671,6 @@ fn emit_noop_runtime_io() -> TokenStream {
     }
 }
 
-// ============================================================================
-// RuntimeIoAdapter generation (for sys_ops)
-// ============================================================================
-
-/// Generate the `RuntimeIoAdapter` struct, `RuntimeIo` impl, and `build_runtime_io()`.
-///
-/// This is included in `sys_ops` and bridges the `SysOpFn` pointers to the `RuntimeIo` trait.
 pub fn generate_io_adapter(
     io_builtins: &[NativeBuiltin],
     class_defs: &[NativeClassDef],
@@ -4255,7 +3696,6 @@ pub fn generate_io_adapter(
     let resolve_fn = emit_resolve_helper();
 
     let tokens = quote! {
-        // Bring `HeapPermit::proof()` into scope for the adapter impl below.
         use ::bex_heap::HeapPermit as _;
 
         #resolve_fn
@@ -4277,8 +3717,6 @@ fn emit_resolve_helper() -> TokenStream {
             .map_err(|e| RuntimeIoError::Other(format!("{e:?}")))
         }
 
-        /// The external form of an operation's result that names no class
-        /// only the runtime builds.
         fn __external(value: OpValue) -> Result<BexExternalValue, RuntimeIoError> {
             match value {
                 OpValue::External(value) => Ok(value),
@@ -4298,14 +3736,9 @@ fn emit_adapter_struct() -> TokenStream {
             heap: Arc<BexHeap>,
             permit_manager: Arc<HeapPermitManager>,
             ctx: SysOpContext,
-            // An adapter is created for every sys-op, even one that never calls
-            // back into RuntimeIo. Share the table instead of cloning every
-            // operation's Arc on each construction and dropping them afterward.
             sys_ops: Arc<SysOps>,
         }
 
-        /// SAFETY: We never catch panics across the `SysOpFn` boundaries.
-        /// The bounds are required by the `RuntimeIo` trait (for AWS SDK compatibility).
         impl std::panic::UnwindSafe for RuntimeIoAdapter {}
         impl std::panic::RefUnwindSafe for RuntimeIoAdapter {}
     }
@@ -4327,7 +3760,6 @@ fn emit_adapter_impl(
 
         let mut params: Vec<TokenStream> = Vec::new();
 
-        // Build the marshaling: convert typed args to BexExternalValue, then to BexValue refs.
         let mut ext_bindings = Vec::new();
         let mut arg_exprs = Vec::new();
 
@@ -4340,9 +3772,6 @@ fn emit_adapter_impl(
                 ext_bindings.push(quote! { let __recv_raw = #param_ident.raw.clone(); });
                 arg_exprs.push(quote! { BexValue::ExternalValue(&__recv_raw) });
             } else if consumes_self_slot(receiver) {
-                // Fieldless marker receiver: the SysOpFn glue still consumes a
-                // leading `self` slot, so synthesize an empty instance for it.
-                // The `RuntimeIo` method itself takes no receiver param.
                 let class_fqn = format!(
                     "{}.{}.{}",
                     io_package_name(builtin),
@@ -4368,8 +3797,6 @@ fn emit_adapter_impl(
             arg_exprs.push(quote! { BexValue::ExternalValue(&#ext_ident) });
         }
 
-        // A class the runtime builds comes back in the runtime's own form;
-        // anything else has an external one.
         let result_conversion = match runtime_built_result(builtin, runtime_built) {
             Some(cd) => {
                 let owned_ty =
@@ -4396,9 +3823,6 @@ fn emit_adapter_impl(
             let ctx = self.ctx.clone();
             #(#ext_bindings)*
             Box::pin(async move {
-                // Acquire a `()`-backed permit so the SysOpFn has a valid GC-exclusion
-                // proof for arg extraction. RuntimeIoAdapter callers run outside the VM
-                // event loop, so no other permit is in scope here.
                 let permit = permit_manager.new_permit(()).await.acquire().await;
                 let result = fn_ptr(
                     &heap,
@@ -4429,11 +3853,6 @@ fn emit_adapter_impl(
     }
 }
 
-/// Generate the expression that converts `__val: BexExternalValue` to the method's return type.
-///
-/// Top-level entry: looks up handle classes in `tree` and supports `Null`
-/// (returning unit). Recursive calls into containers pass `tree = None` and
-/// override the error suffix so messages reflect the nesting context.
 fn emit_result_conversion(
     builtin: &NativeBuiltin,
     tree: &BTreeMap<String, IoNamespaceNode>,
@@ -4450,8 +3869,6 @@ fn emit_result_conversion_for_ty(
     paths: &CodegenPaths,
     ctx: &str,
 ) -> TokenStream {
-    // Handle-class shortcut: only at the top level (lists/maps of handles
-    // aren't supported).
     if let (Some(tree), BamlType::Named(name)) = (tree, ty) {
         if let Some(ns) = class_ns_map.get(name.as_str()) {
             if let Some(node) = tree.get(ns) {
@@ -4530,7 +3947,6 @@ fn emit_result_conversion_for_ty(
                 }
             }
         }
-        // `Null` as a return type means unit; only meaningful at the top level.
         BamlType::Null if tree.is_some() => quote! { Ok(()) },
         BamlType::Optional(inner) => {
             let inner_conv = emit_result_conversion_for_ty(inner, None, class_ns_map, paths, ctx);
@@ -4628,10 +4044,6 @@ fn emit_build_runtime_io() -> TokenStream {
     }
 }
 
-/// Order class-segment routes LONGEST-FIRST (ties lexicographic): the
-/// dispatcher tries `strip_prefix` in this order, so a segment that extends
-/// another dot-for-dot (`baml.io.Read$for$File` vs a hypothetical `baml`)
-/// cannot be shadowed by its prefix.
 fn sort_segment_routes(routes: &mut [(String, &str)]) {
     routes.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.0.cmp(&b.0)));
 }
@@ -4744,7 +4156,6 @@ mod tests {
         }
     }
 
-    /// The IO builtins and the classes only the runtime builds, from the stdlib.
     fn io_surface_inputs() -> (
         Vec<crate::types::NativeBuiltin>,
         Vec<crate::types::NativeClassDef>,
@@ -4794,7 +4205,6 @@ mod tests {
         );
     }
 
-    /// `builtin` with its first parameter's type replaced by `ty`.
     fn with_param(
         mut builtin: crate::types::NativeBuiltin,
         ty: crate::types::BamlType,

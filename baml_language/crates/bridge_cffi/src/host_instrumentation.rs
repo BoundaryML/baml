@@ -1,4 +1,3 @@
-//! Shared host instrumentation bindings. No host body is executed here.
 use std::sync::Arc;
 
 use bex_project::{
@@ -12,11 +11,8 @@ fn invalid(message: &str) -> BridgeError {
     BridgeError::InvocationProtocol(message.into())
 }
 
-/// Validate marker configuration without capturing a runtime or ambient parent.
 pub fn options(key: u64) -> Result<TraceOptionsData, BridgeError> {
     let Some(key) = TableKey::new(key) else {
-        // Bare Python/Node instrumentation requests outputs and errors. Unlike
-        // `trace.span()`, it requests inputs only when the options ask.
         return Ok(TraceOptionsData {
             output: Some(true),
             error: Some(true),
@@ -71,10 +67,6 @@ pub fn begin(
     Ok((execution, key.get()))
 }
 
-/// The marker of an instrumented host function: its declaration and trace
-/// options, validated once. It retains immutable declaration data only, not
-/// a runtime or parent. The host adapter holds it beside the function and
-/// hands it back when it registers the function as a callback.
 pub fn define_marker(
     definition: HostDefinition,
     options_key: u64,
@@ -85,8 +77,6 @@ pub fn define_marker(
     }))
 }
 
-/// The marker a callback registers under: its own when it is an instrumented
-/// function, otherwise the anonymous callback's.
 pub fn registration_marker(
     marker: Option<&Arc<bex_project::HostMarker>>,
     language: &str,
@@ -119,10 +109,6 @@ pub fn callback(call_id: u32) -> Option<Arc<bex_project::CallbackHostInvocation>
         .clone()
 }
 
-/// The `baml.spawn.CancelToken` a host body holds, encoded as the outbound
-/// value a host decodes: a reference to a token observing the execution's
-/// effective cancellation. Issuing one touches no heap, so a host thread
-/// calls this without waiting on the runtime.
 pub fn cancel_token(execution: &HostInvocation) -> Result<Vec<u8>, BridgeError> {
     use prost::Message as _;
 

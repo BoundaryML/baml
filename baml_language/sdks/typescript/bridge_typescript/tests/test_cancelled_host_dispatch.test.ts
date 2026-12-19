@@ -16,7 +16,6 @@ describe('cancelled host dispatch wire ownership', () => {
         const args = Buffer.from(BamlToHostCall.encode({
             args: [{ value: { handleValue: { key, handleType } } }],
         }).finish());
-        // Zero is never allocated as an in-flight host-call ID.
         makeHostCallableDispatch(callback)(0, args);
         expect(callback).not.toHaveBeenCalled();
         expect(_handleRefcount(key)).toBeNull();

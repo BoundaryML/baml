@@ -1,8 +1,3 @@
-//! Operand spaces: how a pooled object's unit- or tail-convention operands
-//! map into the image, and the one relocation walk over them — index
-//! operands, type heads (a head is the declaration's operand until the walk
-//! writes its assigned tag), and the type switches solved over those tags.
-
 use baml_base::Name;
 use baml_linker_types::{CompilationUnit, ImportEntry, InitTail, import_ordinal};
 use baml_type::typetag::TypeTag;
@@ -18,8 +13,6 @@ use super::{
     layout::{Bucket, Placed, SlotLayout, TailSlots, UnitObjects},
 };
 
-/// Resolve a global operand in unit or tail convention: an import ordinal
-/// through `imports`, a local slot through `local`.
 pub(super) fn global_operand(
     name: &Name,
     raw: usize,
@@ -41,10 +34,6 @@ pub(super) fn global_operand(
     }
 }
 
-/// Resolve an object operand that must name a type declaration: an import
-/// of a type through `imports`, a local declaration through `local`. What a
-/// head or a type switch's declaration key may name — the image index it
-/// resolves to is the tag the link assigns that declaration.
 fn declaration_operand(
     name: &Name,
     raw: usize,
@@ -81,7 +70,6 @@ fn declaration_operand(
     }
 }
 
-/// Resolve an object operand in unit or tail convention.
 fn object_operand(
     name: &Name,
     raw: usize,
@@ -103,21 +91,18 @@ fn object_operand(
     }
 }
 
-/// Resolved import tables of one unit or tail: import ordinal to image index.
 #[derive(Default)]
 pub(super) struct Imports {
     pub(super) objects: Vec<usize>,
     pub(super) globals: Vec<usize>,
 }
 
-/// One index space's resolved import tables, per unit and per tail.
 pub(super) struct Resolved {
     pub(super) units: PerPackage<Vec<usize>>,
     pub(super) tails: PerPackage<Vec<usize>>,
 }
 
 impl Resolved {
-    /// Pair an object-space resolution with a global-space one.
     pub(super) fn zip(objects: Self, globals: Self) -> (PerPackage<Imports>, PerPackage<Imports>) {
         let pair = |objects: PerPackage<Vec<usize>>, globals: PerPackage<Vec<usize>>| {
             PerPackage(
@@ -136,18 +121,13 @@ impl Resolved {
     }
 }
 
-/// How a pooled object's operands map into the image.
 pub(super) trait OperandSpace {
     fn name(&self) -> &Name;
-    /// The package's position in the executable.
     fn ordinal(&self) -> usize;
     fn object(&self, raw: usize) -> Result<usize, LinkError>;
     fn global(&self, raw: usize) -> Result<usize, LinkError>;
-    /// An object operand that must name a type declaration.
     fn declaration(&self, raw: usize) -> Result<usize, LinkError>;
 
-    /// The tag the link assigns the declaration a unit-convention head
-    /// names: that declaration's image index.
     fn head(&self, head: &TypeHead) -> Result<TypeHead, LinkError> {
         let Some(operand) = head.try_operand() else {
             return Err(LinkError::invalid(format!(
@@ -191,8 +171,6 @@ impl OperandSpace for UnitSpace<'_> {
     }
 
     fn declaration(&self, raw: usize) -> Result<usize, LinkError> {
-        // The type buckets come first in the unit convention, so a local
-        // declaration operand is one below the code bucket.
         declaration_operand(
             self.name,
             raw,
@@ -238,7 +216,6 @@ impl OperandSpace for TailSpace<'_> {
     }
 
     fn declaration(&self, raw: usize) -> Result<usize, LinkError> {
-        // A tail declares no types: every declaration it names is an import.
         declaration_operand(
             self.name,
             raw,
@@ -249,13 +226,7 @@ impl OperandSpace for TailSpace<'_> {
     }
 }
 
-/// Rewrite every index operand of a pooled `object` into image space, every
-/// head into the tag its declaration is assigned, and solve every type
-/// switch the object carries over those tags.
 pub(super) fn relocate(object: &mut Object, space: &impl OperandSpace) -> Result<(), LinkError> {
-    // A type switch states keys, and each declaration key names a type
-    // declaration — checked while the keys are still unit operands, before
-    // the walk below rewrites them.
     if let Object::Function(function) = &*object {
         for table in &function.bytecode.switch_tables {
             let SwitchDispatch::Keys(keys) = &table.dispatch else {
@@ -309,7 +280,6 @@ pub(super) fn relocate(object: &mut Object, space: &impl OperandSpace) -> Result
             let SwitchDispatch::Keys(keys) = &table.dispatch else {
                 unreachable!("every table was checked to state keys before relocation")
             };
-            // The keys are image indices now; the tag of each is its index.
             table.dispatch = SwitchDispatch::solved(keys, |declaration| {
                 TypeTag::of_static_index(declaration.raw())
             });
@@ -318,7 +288,6 @@ pub(super) fn relocate(object: &mut Object, space: &impl OperandSpace) -> Result
     Ok(())
 }
 
-/// Relocate every head of a rule's templates through `space`.
 pub(super) fn relocate_template_heads(
     template: &mut bex_vm_types::TyTemplate,
     space: &impl OperandSpace,

@@ -1,5 +1,3 @@
-// Host type tokens and opaque BEP-066 reflected type definitions.
-
 import { BamlHandle, type HandleKey } from './native.js';
 import { baml_bridge } from './proto/baml_cffi.js';
 import { getTypeMap } from './typemap.js';
@@ -7,7 +5,6 @@ import { getTypeMap } from './typemap.js';
 const TyPrimitiveKind = baml_bridge.cffi.v1.BamlTyPrimitiveKind;
 const BamlTyMessage = baml_bridge.cffi.v1.BamlTy;
 
-/** The bottom type (BAML `never`). */
 export const Never: unique symbol = Symbol('baml.Never');
 
 export type BamlPrimitiveToken =
@@ -19,19 +16,12 @@ export type BamlPrimitiveToken =
     | 'bytes'
     | 'bigint';
 
-/** A constructor for a codegen-emitted BAML class. */
 export type BamlClassCtor = new (...args: never[]) => unknown;
 
-/** A codegen-emitted erased interface token. */
 export type BamlInterfaceToken = {
     readonly __baml_interface_fqn__: string;
 };
 
-/**
- * A runtime spelling of a statically-known BAML type. TypeScript erases its
- * type grammar, so recursive containers use small data constructors and
- * generated classes/enums are passed as their emitted runtime values.
- */
 export type BamlTypeToken =
     | BamlPrimitiveToken
     | StringConstructor
@@ -56,7 +46,6 @@ export interface BamlTypeMetadata {
     other?: Record<string, string>;
 }
 
-/** Internal row consumed by the generated `reflect.Class.new` binding. */
 export class BamlTypeMetadataRow {
     constructor(
         readonly ty: BamlType,
@@ -74,10 +63,6 @@ function cloneTy(ty: baml_bridge.cffi.v1.IBamlTy): baml_bridge.cffi.v1.BamlTy {
 
 type Ty = baml_bridge.cffi.v1.IBamlTy;
 
-/**
- * Every `live` head under a wire type, once per occurrence: each is a row of
- * the engine's handle table naming a runtime declaration.
- */
 export function liveKeys(ty: Ty | null | undefined): HandleKey[] {
     const keys: HandleKey[] = [];
     const visit = (node: Ty | null | undefined): void => {
@@ -112,11 +97,6 @@ export function liveKeys(ty: Ty | null | undefined): HandleKey[] {
     return keys;
 }
 
-/**
- * The engine rows a type value's runtime declarations are held by, one per
- * occurrence. Shared by the types composed from one value; each row is
- * released when its handle is collected.
- */
 class LiveRows {
     readonly handles: readonly BamlHandle[];
 
@@ -127,13 +107,6 @@ class LiveRows {
 
 const UNTAGGED_BEX_HEAP = baml_bridge.cffi.v1.BamlHandleType.UNTAGGED_BEX_HEAP;
 
-/**
- * Opaque, process-local handle for a reflected BAML type. Only the composing
- * operations required by H-11 are public. A runtime declaration the type
- * names is held by the engine row it arrived under; a type sent back states
- * it with a reference of the call's own. JavaScript identity is never type
- * identity.
- */
 export class BamlType {
     readonly #ty: baml_bridge.cffi.v1.BamlTy;
     readonly #rows: LiveRows | undefined;
@@ -143,12 +116,10 @@ export class BamlType {
         this.#rows = rows;
     }
 
-    /** @internal A type the engine handed over: its `live` heads are rows this value now holds. */
     static _fromWire(ty: Ty): BamlType {
         return new BamlType(ty, new LiveRows(liveKeys(ty)));
     }
 
-    /** @internal Bridge hook returning a fresh protobuf tree. */
     _wireCopy(): baml_bridge.cffi.v1.BamlTy {
         return cloneTy(this.#ty);
     }
@@ -186,7 +157,6 @@ export class BamlType {
     }
 }
 
-/** Runtime member installed as generated `reflect.Type`. */
 export const reflectType = Object.freeze({
     of(token: BamlType | BamlTypeToken): BamlType {
         return BamlType.from(token);
@@ -210,7 +180,6 @@ function unsupported(token: unknown): never {
     throw new TypeError(`unsupported TypeScript type token: ${rendered}`);
 }
 
-/** Lower a statically-known token to a sparse wire `BamlTy`. */
 export function lowerTypeToWireTy(token: BamlTypeToken): baml_bridge.cffi.v1.IBamlTy {
     if (token === Never) return { never: {} };
     if (token === String) return { primitive: { kind: PRIMITIVE_KIND.string } };
@@ -268,7 +237,6 @@ const TY_PRIMITIVE_TOKEN: Record<number, BamlPrimitiveToken> = {
     [TyPrimitiveKind.BAML_TY_PRIMITIVE_BIGINT]: 'bigint',
 };
 
-/** Decode the sparse value-level type channel on generated class instances. */
 export function outboundTyToBamlTypeToken(
     ty: baml_bridge.cffi.v1.IBamlTy | null | undefined,
 ): BamlTypeToken | undefined {

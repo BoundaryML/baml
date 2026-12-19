@@ -1,16 +1,3 @@
-//! Backtick templates. The text goes through the BEP-049 pipeline —
-//! whole-literal dedent (§12) with the non-text parts held
-//! out, block-tag whitespace control (§13), then escape decoding — and the
-//! structural parts become [`TemplateSegment`]s; the two desugarings
-//! (`elaborate_default_segments`, `elaborate_tagged_body`) are
-//! `LoweringContext`'s and run on the segments unchanged.
-//!
-//! The text rules see the literal flat: text, block tags and interpolations
-//! in order, with nesting forgotten. Both the flat read and the segment walk
-//! visit the parts in the same order, so the text that lands between two
-//! consecutive non-text parts is handed to the segment walk one gap at a
-//! time (`Texts`).
-
 use baml_base::{dedent::dedent_backtick, escape::unescape_backtick_string_literal};
 use baml_syntax::{
     nodes::{
@@ -34,7 +21,6 @@ use crate::{
     lower_expr_body::LoweringContext,
 };
 
-/// An untagged `` `…` `` (BEP §11).
 pub(super) fn backtick_expr(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -42,8 +28,6 @@ pub(super) fn backtick_expr(
 ) -> ExprId {
     let span = v.range_of(id);
     let segments = template_segments(ctx, v, id);
-    // The realization is compiler-generated: its nodes are synthetic, the
-    // segments' are not.
     let prev_synth = std::mem::replace(&mut ctx.synthesizing, true);
     let elaborated = ctx.elaborate_default_segments(&segments, span);
     ctx.synthesizing = prev_synth;
@@ -56,7 +40,6 @@ pub(super) fn backtick_expr(
     )
 }
 
-/// A tagged `` tag`…` `` (BEP §10).
 pub(super) fn tagged_template_expr(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -65,9 +48,6 @@ pub(super) fn tagged_template_expr(
     let node = *v.node(id);
     let span = v.range_of(id);
     let tag = expression(ctx, v, node.tag);
-    // A bare `prompt` tag is the stdlib `ai.prompt` (BEP §10's examples use
-    // the unqualified form and BAML has no prelude). Same `ExprId`, so the
-    // span stays the written one.
     if let Expr::Path(path) = &ctx.exprs[tag]
         && let [name] = path.segments()
         && name.as_str() == "prompt"
@@ -103,11 +83,6 @@ pub(super) fn template_segments(
     segments
 }
 
-// ── Segments ─────────────────────────────────────────────────────────────────
-
-/// The segments of one parts list. The text before each non-text part is
-/// taken from `texts`; the text after the last one belongs to whoever closes
-/// the list, which knows whether a tag follows it.
 fn segments(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -130,15 +105,12 @@ fn segments(
                 texts.drain_into(&mut out);
                 out.push(template_if(ctx, v, id, texts));
             }
-            // A stray tag was reported; it contributes nothing.
             AnyTemplatePart::Bogus(_) => texts.drain_into(&mut out),
         }
     }
     out
 }
 
-/// `${…}`: the inner block, raw. An interpolation with no value runs for
-/// its effects in the template's own scope.
 fn interpolation(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -150,7 +122,6 @@ fn interpolation(
         ctx.diags
             .push(LoweringDiagnostic::EmptyInterpolation { span });
     }
-    // The block is `{ … }`: its brace is the `${` token's second byte.
     let block_span = TextRange::new(span.start() + TextSize::from(1), span.end());
     let block = block_body(ctx, v, node.stmts, node.tail, block_span);
     match ctx.unit_interp_stmts(block, span) {
@@ -159,8 +130,6 @@ fn interpolation(
     }
 }
 
-/// `${for …}…${endfor}`, in either header form. A header the parser could
-/// not read leaves the same holes the host `for` does.
 fn template_for(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -203,8 +172,6 @@ fn template_for(
     }
 }
 
-/// The iterator form, `${for let p in c}`. The collection is lowered before
-/// the pattern.
 fn iterator_for(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -233,7 +200,6 @@ fn iterator_for(
     }
 }
 
-/// `${if c}…${else if c}…${else}…${endif}`: each condition, then its body.
 fn template_if(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -262,7 +228,6 @@ fn template_if(
     }
 }
 
-/// The parts between two block tags, trailing text included.
 fn tag_body(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -274,7 +239,6 @@ fn tag_body(
     body
 }
 
-/// `${else if c}` alone, without the parts that follow it in the node.
 fn elif_head_span(v: View<'_>, node: TemplateElif) -> TextRange {
     let start = v.token_range(node.open.idx).start();
     let end = match (node.close, node.cond) {
@@ -285,20 +249,12 @@ fn elif_head_span(v: View<'_>, node: TemplateElif) -> TextRange {
     TextRange::new(start, end)
 }
 
-// ── Text ─────────────────────────────────────────────────────────────────────
-
-/// The literal read flat, as the text rules see it.
 enum Flat {
     Text(String),
-    /// A block tag: `${for …}`, `${if …}`, `${else if …}`, `${else}`,
-    /// `${endfor}`, `${endif}`, or a stray one.
     Tag,
-    /// A `${…}` interpolation.
     Interp,
 }
 
-/// The decoded text of a template, one gap at a time: the text before each
-/// non-text part in order, then the text after the last one.
 struct Texts {
     gaps: std::vec::IntoIter<Option<String>>,
 }
@@ -325,7 +281,6 @@ impl Texts {
         }
     }
 
-    /// Append the next gap's text, if there is any, as a segment.
     fn drain_into(&mut self, out: &mut Vec<TemplateSegment>) {
         let gap = self.gaps.next();
         debug_assert!(
@@ -340,8 +295,6 @@ impl Texts {
     }
 }
 
-/// The parts in order with nesting forgotten; adjacent text joined. Every
-/// tag is a part, a missing closing tag included, so the two walks agree.
 fn flatten(v: View<'_>, parts: List<AnyTemplatePart>, out: &mut Vec<Flat>) {
     for &part in v.tree.list(parts) {
         match part {
@@ -382,9 +335,6 @@ fn push_text(out: &mut Vec<Flat>, text: &str) {
     }
 }
 
-/// BEP §12: dedent the literal as a whole, with each non-text part standing
-/// in as one placeholder character so that whitespace inside `${…}` is
-/// never counted (§12 rule 8). A literal on one line is left alone.
 fn dedent(flat: &mut Vec<Flat>) {
     let multiline = flat
         .iter()
@@ -428,22 +378,13 @@ fn dedent(flat: &mut Vec<Flat>) {
     }
 }
 
-/// How much to cut off a text part: `(index, bytes)` at the edge next to
-/// the tag.
 type Strip = Option<(usize, usize)>;
 
-/// BEP §13: a block tag alone on its source line takes the line with it —
-/// the whitespace before it and the whitespace and line break after it.
-/// Inline `${…}` interpolations keep their surroundings; one on the tag's
-/// line means the tag is not alone.
 fn strip_around_block_tags(flat: &mut Vec<Flat>) {
     let plans: Vec<(Strip, Strip)> = (0..flat.len())
         .filter(|&i| matches!(flat[i], Flat::Tag))
         .filter_map(|i| alone_on_line(flat, i))
         .collect();
-    // Two tags on consecutive lines share the text between them: applied
-    // last to first, each strip's byte count still refers to the edge it
-    // measured.
     for (before, after) in plans.into_iter().rev() {
         if let Some((index, bytes)) = before
             && let Some(Flat::Text(text)) = flat.get_mut(index)
@@ -459,11 +400,8 @@ fn strip_around_block_tags(flat: &mut Vec<Flat>) {
     flat.retain(|part| !matches!(part, Flat::Text(text) if text.is_empty()));
 }
 
-/// The strips for the tag at `tag`, or `None` when something other than
-/// blanks shares its line.
 fn alone_on_line(flat: &[Flat], tag: usize) -> Option<(Strip, Strip)> {
     let blank = |c: char| c == ' ' || c == '\t';
-    // Backwards to the previous line break, or the start of the literal.
     let mut before: Strip = None;
     for (j, part) in flat[..tag].iter().enumerate().rev() {
         let Flat::Text(text) = part else {
@@ -486,7 +424,6 @@ fn alone_on_line(flat: &[Flat], tag: usize) -> Option<(Strip, Strip)> {
             before = Some((j, text.len()));
         }
     }
-    // Forwards to the next line break, which is stripped too, or the end.
     let mut after: Strip = None;
     for (j, part) in flat.iter().enumerate().skip(tag + 1) {
         let Flat::Text(text) = part else {

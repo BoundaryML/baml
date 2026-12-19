@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-# Publishes one action from packaging/github-actions to its read-only mirror.
-#
-#   sync.sh setup-baml  <mirror-url> <major> <source-sha>
-#   sync.sh baml-action <mirror-url> <major> <source-sha> <setup-baml-sha>
-#
-# Replaces the mirror's files with the action's committed tree at <source-sha>
-# and the root LICENSE. If that changes the mirror, commits and pushes it. Then
-# points <major> at the mirror's HEAD. Prints the mirror's HEAD commit, whose
-# tree is exactly what this run published.
-#
-# In this repository baml-action uses the setup-baml next to it, so CI tests
-# them together. The published baml-action can't reach that path, so its
-# `uses:` is rewritten to <setup-baml-sha>: the setup-baml mirror commit
-# published from the same source commit.
-#
-# Refuses to publish a <source-sha> that is an ancestor of the commit the
-# mirror was last synced from, such as a rerun of an older sync.
-#
-# The source repository is this checkout. Tests point SYNC_SOURCE_REPO at
-# another repository with the same layout.
 set -euo pipefail
 
 action="${1:?usage: sync.sh <action> <mirror-url> <major> <source-sha> [setup-baml-sha]}"
@@ -50,9 +30,6 @@ trap 'rm -rf "$work"' EXIT
 mirror="$work/mirror"
 git clone --quiet --depth 50 "$mirror_url" "$mirror" >&2
 
-# Never move the mirror back to an older source commit. The rerun case: the
-# checkout is shallow at <source-sha>, so fetch the newer published commit's
-# history (commits only) and walk back from it.
 published="$(git -C "$mirror" log -1 --format=%s --grep="^$sync_subject" |
   sed -n "s|^$sync_subject\([0-9a-f]\{40\}\)\$|\1|p")"
 if [[ -n "$published" && "$published" != "$source_sha" ]]; then
@@ -65,7 +42,6 @@ if [[ -n "$published" && "$published" != "$source_sha" ]]; then
   fi
 fi
 
-# Replace everything but .git with the committed tree.
 find "$mirror" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 git -C "$source_repo" archive "$source_sha:$action_path" | tar -x -C "$mirror"
 git -C "$source_repo" show "$source_sha:LICENSE" >"$mirror/LICENSE"
@@ -77,14 +53,11 @@ if [[ "$action" == "baml-action" ]]; then
     '$0 == old { print new; next } { print }' "$mirror/action.yml" >"$work/action.yml"
   mv "$work/action.yml" "$mirror/action.yml"
 fi
-# A published action can only use actions by repository; a local path would
-# resolve against the user's workspace.
 if grep -rnE --include=action.yml --include=action.yaml \
   "^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?\./" "$mirror" >&2; then
   fail "the published $action would use a local path"
 fi
 
-# --force: a file the action force-added past its .gitignore is still published.
 git -C "$mirror" add --all --force
 if ! git -C "$mirror" diff --cached --quiet; then
   git -C "$mirror" status --short >&2
@@ -97,12 +70,9 @@ else
 fi
 
 head="$(git -C "$mirror" rev-parse HEAD)"
-# The peeled line comes last for an annotated tag.
 tagged="$(git -C "$mirror" ls-remote origin "refs/tags/$major" "refs/tags/$major^{}" | tail -n1 | cut -f1)"
 if [[ "$head" != "$(git -C "$mirror" rev-parse '@{upstream}')" || "$tagged" != "$head" ]]; then
   git -C "$mirror" tag --force "$major" "$head" >&2
-  # --atomic: the branch never advances without its tag, or the next run would
-  # see no content diff and leave the tag behind.
   git -C "$mirror" push --quiet --atomic origin HEAD "+refs/tags/$major" >&2
 fi
 echo "$head"

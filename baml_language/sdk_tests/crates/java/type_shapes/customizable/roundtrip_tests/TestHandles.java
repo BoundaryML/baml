@@ -1,24 +1,3 @@
-// Coverage for handle-backed stdlib types returned from BAML to Java.
-//
-// The non-media cases are encode-back tests: Java receives a generated
-// class instance with an embedded handle, calls generated stdlib methods
-// with that same instance, and the engine must see the original handle
-// state. No external dependency: the HTTP test binds an ephemeral
-// localhost server (JDK's built-in `com.sun.net.httpserver.HttpServer`)
-// and the FS test uses a temp file.
-//
-// Port of python_pydantic2/type_shapes/customizable/roundtrip_tests/
-// test_handles.py — same test names, cases, inputs, assertions.
-//
-// java-port note: pytest's `http_server` / `temp_file` fixtures have no
-// direct JUnit 5 analog used elsewhere in this port; each test that needs
-// one sets it up and tears it down inline (try/finally) instead, since the
-// resource (ephemeral port / temp dir) is local to a single test method.
-//
-// java-port note: `baml.fs.Fns` and `baml.http.Fns` are two distinct
-// generated holder classes that are both literally named `Fns` (one per
-// namespace, per the conventions doc), so at most one can be imported by
-// simple name in a single file — the other is referenced fully qualified.
 package roundtrip_tests;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,20 +19,15 @@ import org.junit.jupiter.api.Test;
 
 class TestHandles {
 
-    // 1x1 transparent PNG.
     private static final String PNG_B64 =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
                     + "+M8AAAQEAQB9eIv5AAAAAElFTkSuQmCC";
-
-    // --- media: Image.from_base64 -------------------------------------------
 
     @Test
     void test_handles_image_from_base64_roundtrips_payload() {
         Image img = Image.from_base64(PNG_B64, "image/png");
         assertEquals("image/png", img.mime_type());
     }
-
-    // --- baml.http.Response --------------------------------------------------
 
     private static final byte[] HTTP_BODY =
             "hello from localhost".getBytes(StandardCharsets.UTF_8);
@@ -82,8 +56,6 @@ class TestHandles {
         }
     }
 
-    // --- baml.fs.File: cursor state preserved across calls --------------------
-
     @Test
     void test_handles_open_file_returns_file_handle() throws IOException {
         Path dir = Files.createTempDirectory("baml-handles-test");
@@ -91,10 +63,6 @@ class TestHandles {
         Files.writeString(path, "0123456789");
         try {
             File f = Fns.open(path.toString(), "r");
-            // java-port note: Python asserts `type(f).__name__ == "File"`;
-            // the Java analog is the static type itself — `open`'s declared
-            // return type is already `baml_sdk.baml.fs.File`, so the runtime
-            // type is pinned at compile time and needs no separate check.
             f.close();
         } finally {
             Files.deleteIfExists(path);
@@ -107,26 +75,20 @@ class TestHandles {
         Path dir = Files.createTempDirectory("baml-handles-test");
         Path path = dir.resolve("digits.txt");
         Files.writeString(path, "0123456789");
-        // Hoisted so a failing assertion below cannot leak the open engine-side
-        // file handle: it is closed in `finally` (before the deletes, which on
-        // some platforms require the file be closed first).
         File f = null;
         try {
             f = Fns.open(path.toString(), "r");
 
-            // Relative seeks verify that separate calls share one engine-side handle.
             assertEquals(3L, f.seek_from("current", 3L));
             assertEquals(6L, f.seek_from("current", 3L));
 
-            // Seek back to the start and confirm the cursor actually moved.
             assertEquals(0L, f.seek_from("start", 0L));
             assertEquals(2L, f.seek_from("current", 2L));
 
-            // text() reads from the current cursor (now at 2) to EOF.
             assertEquals("23456789", f.text());
 
             f.close();
-            f = null; // closed cleanly; skip the finally-close.
+            f = null;
         } finally {
             if (f != null) {
                 f.close();

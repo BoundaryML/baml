@@ -1,13 +1,3 @@
-// The BAML union family: one reusable generic enum per arity, written
-// once here — never generated per union shape. `int | string` is
-// `BamlUnion2<Int, String>` everywhere it appears (structural identity;
-// no synthesized public names). Design: sdks/swift/docs/unions-design.md
-//
-// `indirect` so union-typed fields break struct-recursion cycles.
-// Cases are positional (`t0`, `t1`, …) in canonical BAML arm order; the
-// tag is never the wire name. Decode selects the arm from wire
-//
-
 import Foundation
 
 struct BamlUnionArm {
@@ -75,13 +65,9 @@ public indirect enum BamlUnion2<T0, T1> {
     case t0(T0)
     case t1(T1)
 
-    // Type-directed construction: the arm is chosen by the argument's
-    // type (insertion-stable; ambiguous at the call site when two arms
-    // share a type — use the positional case then).
     public init(_ value: T0) { self = .t0(value) }
     public init(_ value: T1) { self = .t1(value) }
 
-    /// The selected arm's payload, type-erased.
     public var anyValue: Any {
         switch self {
         case .t0(let v): return v
@@ -89,17 +75,13 @@ public indirect enum BamlUnion2<T0, T1> {
         }
     }
 
-    // Per-arm accessors (nil when another arm is selected).
     public var t0: T0? { if case .t0(let v) = self { return v } else { return nil } }
     public var t1: T1? { if case .t1(let v) = self { return v } else { return nil } }
 
-    /// Type-directed access; first matching arm wins on duplicates.
     public func value<T>(as type: T.Type) -> T? { anyValue as? T }
 
-    /// `true` when the selected arm's payload is a `T`.
     public func holds<T>(_ type: T.Type) -> Bool { value(as: type) != nil }
 
-    /// Exhaustive by signature: one required closure per arm.
     public func match<R>(t0 onT0: (T0) throws -> R, t1 onT1: (T1) throws -> R) rethrows -> R {
         switch self {
         case .t0(let v): return try onT0(v)
@@ -120,8 +102,6 @@ extension BamlUnion2: Hashable where T0: Hashable, T1: Hashable {}
 extension BamlUnion2: Sendable where T0: Sendable, T1: Sendable {}
 
 extension BamlUnion2: BamlEncodable where T0: BamlEncodable, T1: BamlEncodable {
-    // A union states nothing itself: the selected arm's value rides
-    // bare, as a node of that arm's slot.
     public func _bamlEncode(as slot: BamlSlot<Self>) throws -> BamlInboundValue {
         switch self {
         case .t0(let v): return try v._bamlEncode(as: slot.unionArm(0))
@@ -135,7 +115,6 @@ extension BamlUnion2: BamlTyped where T0: BamlTyped, T1: BamlTyped {
 }
 
 extension BamlSlots {
-    /// The slot of a `BamlUnion2`: one slot per arm, in case order.
     public static func union<T0, T1>(_ t0: BamlSlot<T0>, _ t1: BamlSlot<T1>) -> BamlSlot<BamlUnion2<T0, T1>> {
         union(
             [t0.node, t1.node],
@@ -158,18 +137,15 @@ extension BamlSlots {
 
 extension BamlUnion2: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable {
     public static func _bamlDecode(_ v: BamlOutboundValue) throws -> Self {
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if T0._bamlDecodeSelects(selected) { return .t0(try T0._bamlDecode(v)) }
             if T1._bamlDecodeSelects(selected) { return .t1(try T1._bamlDecode(v)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion2", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v)) }
@@ -183,25 +159,18 @@ extension BamlUnion2: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable {
         throw BamlDecodeError.typeMismatch(expected: "BamlUnion2", got: "unmatched union value")
     }
 
-    /// Decode as a node of the declared union `slot`. The engine's selected
-    /// member picks the case whose declared arm it is, which the Swift arm
-    /// types alone cannot tell apart (`"a"[] | "b"[]` is two `[String]`
-    /// cases), and the case decodes under its arm's slot.
     public static func _bamlDecode(_ v: BamlOutboundValue, as slot: BamlSlot<Self>) throws -> Self {
         let t0: BamlSlot<T0> = slot.unionArm(0)
         let t1: BamlSlot<T1> = slot.unionArm(1)
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if t0._bamlSelects(selected) { return .t0(try T0._bamlDecode(v, as: t0)) }
             if t1._bamlSelects(selected) { return .t1(try T1._bamlDecode(v, as: t1)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion2", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v, as: t1)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -221,14 +190,10 @@ public indirect enum BamlUnion3<T0, T1, T2> {
     case t1(T1)
     case t2(T2)
 
-    // Type-directed construction: the arm is chosen by the argument's
-    // type (insertion-stable; ambiguous at the call site when two arms
-    // share a type — use the positional case then).
     public init(_ value: T0) { self = .t0(value) }
     public init(_ value: T1) { self = .t1(value) }
     public init(_ value: T2) { self = .t2(value) }
 
-    /// The selected arm's payload, type-erased.
     public var anyValue: Any {
         switch self {
         case .t0(let v): return v
@@ -237,18 +202,14 @@ public indirect enum BamlUnion3<T0, T1, T2> {
         }
     }
 
-    // Per-arm accessors (nil when another arm is selected).
     public var t0: T0? { if case .t0(let v) = self { return v } else { return nil } }
     public var t1: T1? { if case .t1(let v) = self { return v } else { return nil } }
     public var t2: T2? { if case .t2(let v) = self { return v } else { return nil } }
 
-    /// Type-directed access; first matching arm wins on duplicates.
     public func value<T>(as type: T.Type) -> T? { anyValue as? T }
 
-    /// `true` when the selected arm's payload is a `T`.
     public func holds<T>(_ type: T.Type) -> Bool { value(as: type) != nil }
 
-    /// Exhaustive by signature: one required closure per arm.
     public func match<R>(t0 onT0: (T0) throws -> R, t1 onT1: (T1) throws -> R, t2 onT2: (T2) throws -> R) rethrows -> R {
         switch self {
         case .t0(let v): return try onT0(v)
@@ -271,8 +232,6 @@ extension BamlUnion3: Hashable where T0: Hashable, T1: Hashable, T2: Hashable {}
 extension BamlUnion3: Sendable where T0: Sendable, T1: Sendable, T2: Sendable {}
 
 extension BamlUnion3: BamlEncodable where T0: BamlEncodable, T1: BamlEncodable, T2: BamlEncodable {
-    // A union states nothing itself: the selected arm's value rides
-    // bare, as a node of that arm's slot.
     public func _bamlEncode(as slot: BamlSlot<Self>) throws -> BamlInboundValue {
         switch self {
         case .t0(let v): return try v._bamlEncode(as: slot.unionArm(0))
@@ -287,7 +246,6 @@ extension BamlUnion3: BamlTyped where T0: BamlTyped, T1: BamlTyped, T2: BamlType
 }
 
 extension BamlSlots {
-    /// The slot of a `BamlUnion3`: one slot per arm, in case order.
     public static func union<T0, T1, T2>(_ t0: BamlSlot<T0>, _ t1: BamlSlot<T1>, _ t2: BamlSlot<T2>) -> BamlSlot<BamlUnion3<T0, T1, T2>> {
         union(
             [t0.node, t1.node, t2.node],
@@ -312,20 +270,17 @@ extension BamlSlots {
 
 extension BamlUnion3: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, T2: BamlDecodable {
     public static func _bamlDecode(_ v: BamlOutboundValue) throws -> Self {
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if T0._bamlDecodeSelects(selected) { return .t0(try T0._bamlDecode(v)) }
             if T1._bamlDecodeSelects(selected) { return .t1(try T1._bamlDecode(v)) }
             if T2._bamlDecodeSelects(selected) { return .t2(try T2._bamlDecode(v)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion3", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v)) }
             if let identity = T2._bamlArmIdentity, identity == arm { return .t2(try T2._bamlDecode(v)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v)) }
@@ -342,28 +297,21 @@ extension BamlUnion3: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
         throw BamlDecodeError.typeMismatch(expected: "BamlUnion3", got: "unmatched union value")
     }
 
-    /// Decode as a node of the declared union `slot`. The engine's selected
-    /// member picks the case whose declared arm it is, which the Swift arm
-    /// types alone cannot tell apart (`"a"[] | "b"[]` is two `[String]`
-    /// cases), and the case decodes under its arm's slot.
     public static func _bamlDecode(_ v: BamlOutboundValue, as slot: BamlSlot<Self>) throws -> Self {
         let t0: BamlSlot<T0> = slot.unionArm(0)
         let t1: BamlSlot<T1> = slot.unionArm(1)
         let t2: BamlSlot<T2> = slot.unionArm(2)
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if t0._bamlSelects(selected) { return .t0(try T0._bamlDecode(v, as: t0)) }
             if t1._bamlSelects(selected) { return .t1(try T1._bamlDecode(v, as: t1)) }
             if t2._bamlSelects(selected) { return .t2(try T2._bamlDecode(v, as: t2)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion3", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v, as: t1)) }
             if let identity = T2._bamlArmIdentity, identity == arm { return .t2(try T2._bamlDecode(v, as: t2)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -387,15 +335,11 @@ public indirect enum BamlUnion4<T0, T1, T2, T3> {
     case t2(T2)
     case t3(T3)
 
-    // Type-directed construction: the arm is chosen by the argument's
-    // type (insertion-stable; ambiguous at the call site when two arms
-    // share a type — use the positional case then).
     public init(_ value: T0) { self = .t0(value) }
     public init(_ value: T1) { self = .t1(value) }
     public init(_ value: T2) { self = .t2(value) }
     public init(_ value: T3) { self = .t3(value) }
 
-    /// The selected arm's payload, type-erased.
     public var anyValue: Any {
         switch self {
         case .t0(let v): return v
@@ -405,19 +349,15 @@ public indirect enum BamlUnion4<T0, T1, T2, T3> {
         }
     }
 
-    // Per-arm accessors (nil when another arm is selected).
     public var t0: T0? { if case .t0(let v) = self { return v } else { return nil } }
     public var t1: T1? { if case .t1(let v) = self { return v } else { return nil } }
     public var t2: T2? { if case .t2(let v) = self { return v } else { return nil } }
     public var t3: T3? { if case .t3(let v) = self { return v } else { return nil } }
 
-    /// Type-directed access; first matching arm wins on duplicates.
     public func value<T>(as type: T.Type) -> T? { anyValue as? T }
 
-    /// `true` when the selected arm's payload is a `T`.
     public func holds<T>(_ type: T.Type) -> Bool { value(as: type) != nil }
 
-    /// Exhaustive by signature: one required closure per arm.
     public func match<R>(t0 onT0: (T0) throws -> R, t1 onT1: (T1) throws -> R, t2 onT2: (T2) throws -> R, t3 onT3: (T3) throws -> R) rethrows -> R {
         switch self {
         case .t0(let v): return try onT0(v)
@@ -442,8 +382,6 @@ extension BamlUnion4: Hashable where T0: Hashable, T1: Hashable, T2: Hashable, T
 extension BamlUnion4: Sendable where T0: Sendable, T1: Sendable, T2: Sendable, T3: Sendable {}
 
 extension BamlUnion4: BamlEncodable where T0: BamlEncodable, T1: BamlEncodable, T2: BamlEncodable, T3: BamlEncodable {
-    // A union states nothing itself: the selected arm's value rides
-    // bare, as a node of that arm's slot.
     public func _bamlEncode(as slot: BamlSlot<Self>) throws -> BamlInboundValue {
         switch self {
         case .t0(let v): return try v._bamlEncode(as: slot.unionArm(0))
@@ -459,7 +397,6 @@ extension BamlUnion4: BamlTyped where T0: BamlTyped, T1: BamlTyped, T2: BamlType
 }
 
 extension BamlSlots {
-    /// The slot of a `BamlUnion4`: one slot per arm, in case order.
     public static func union<T0, T1, T2, T3>(_ t0: BamlSlot<T0>, _ t1: BamlSlot<T1>, _ t2: BamlSlot<T2>, _ t3: BamlSlot<T3>) -> BamlSlot<BamlUnion4<T0, T1, T2, T3>> {
         union(
             [t0.node, t1.node, t2.node, t3.node],
@@ -486,7 +423,6 @@ extension BamlSlots {
 
 extension BamlUnion4: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, T2: BamlDecodable, T3: BamlDecodable {
     public static func _bamlDecode(_ v: BamlOutboundValue) throws -> Self {
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if T0._bamlDecodeSelects(selected) { return .t0(try T0._bamlDecode(v)) }
             if T1._bamlDecodeSelects(selected) { return .t1(try T1._bamlDecode(v)) }
@@ -494,14 +430,12 @@ extension BamlUnion4: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if T3._bamlDecodeSelects(selected) { return .t3(try T3._bamlDecode(v)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion4", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v)) }
             if let identity = T2._bamlArmIdentity, identity == arm { return .t2(try T2._bamlDecode(v)) }
             if let identity = T3._bamlArmIdentity, identity == arm { return .t3(try T3._bamlDecode(v)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v)) }
@@ -521,16 +455,11 @@ extension BamlUnion4: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
         throw BamlDecodeError.typeMismatch(expected: "BamlUnion4", got: "unmatched union value")
     }
 
-    /// Decode as a node of the declared union `slot`. The engine's selected
-    /// member picks the case whose declared arm it is, which the Swift arm
-    /// types alone cannot tell apart (`"a"[] | "b"[]` is two `[String]`
-    /// cases), and the case decodes under its arm's slot.
     public static func _bamlDecode(_ v: BamlOutboundValue, as slot: BamlSlot<Self>) throws -> Self {
         let t0: BamlSlot<T0> = slot.unionArm(0)
         let t1: BamlSlot<T1> = slot.unionArm(1)
         let t2: BamlSlot<T2> = slot.unionArm(2)
         let t3: BamlSlot<T3> = slot.unionArm(3)
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if t0._bamlSelects(selected) { return .t0(try T0._bamlDecode(v, as: t0)) }
             if t1._bamlSelects(selected) { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -538,14 +467,12 @@ extension BamlUnion4: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if t3._bamlSelects(selected) { return .t3(try T3._bamlDecode(v, as: t3)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion4", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v, as: t1)) }
             if let identity = T2._bamlArmIdentity, identity == arm { return .t2(try T2._bamlDecode(v, as: t2)) }
             if let identity = T3._bamlArmIdentity, identity == arm { return .t3(try T3._bamlDecode(v, as: t3)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -573,16 +500,12 @@ public indirect enum BamlUnion5<T0, T1, T2, T3, T4> {
     case t3(T3)
     case t4(T4)
 
-    // Type-directed construction: the arm is chosen by the argument's
-    // type (insertion-stable; ambiguous at the call site when two arms
-    // share a type — use the positional case then).
     public init(_ value: T0) { self = .t0(value) }
     public init(_ value: T1) { self = .t1(value) }
     public init(_ value: T2) { self = .t2(value) }
     public init(_ value: T3) { self = .t3(value) }
     public init(_ value: T4) { self = .t4(value) }
 
-    /// The selected arm's payload, type-erased.
     public var anyValue: Any {
         switch self {
         case .t0(let v): return v
@@ -593,20 +516,16 @@ public indirect enum BamlUnion5<T0, T1, T2, T3, T4> {
         }
     }
 
-    // Per-arm accessors (nil when another arm is selected).
     public var t0: T0? { if case .t0(let v) = self { return v } else { return nil } }
     public var t1: T1? { if case .t1(let v) = self { return v } else { return nil } }
     public var t2: T2? { if case .t2(let v) = self { return v } else { return nil } }
     public var t3: T3? { if case .t3(let v) = self { return v } else { return nil } }
     public var t4: T4? { if case .t4(let v) = self { return v } else { return nil } }
 
-    /// Type-directed access; first matching arm wins on duplicates.
     public func value<T>(as type: T.Type) -> T? { anyValue as? T }
 
-    /// `true` when the selected arm's payload is a `T`.
     public func holds<T>(_ type: T.Type) -> Bool { value(as: type) != nil }
 
-    /// Exhaustive by signature: one required closure per arm.
     public func match<R>(t0 onT0: (T0) throws -> R, t1 onT1: (T1) throws -> R, t2 onT2: (T2) throws -> R, t3 onT3: (T3) throws -> R, t4 onT4: (T4) throws -> R) rethrows -> R {
         switch self {
         case .t0(let v): return try onT0(v)
@@ -633,8 +552,6 @@ extension BamlUnion5: Hashable where T0: Hashable, T1: Hashable, T2: Hashable, T
 extension BamlUnion5: Sendable where T0: Sendable, T1: Sendable, T2: Sendable, T3: Sendable, T4: Sendable {}
 
 extension BamlUnion5: BamlEncodable where T0: BamlEncodable, T1: BamlEncodable, T2: BamlEncodable, T3: BamlEncodable, T4: BamlEncodable {
-    // A union states nothing itself: the selected arm's value rides
-    // bare, as a node of that arm's slot.
     public func _bamlEncode(as slot: BamlSlot<Self>) throws -> BamlInboundValue {
         switch self {
         case .t0(let v): return try v._bamlEncode(as: slot.unionArm(0))
@@ -651,7 +568,6 @@ extension BamlUnion5: BamlTyped where T0: BamlTyped, T1: BamlTyped, T2: BamlType
 }
 
 extension BamlSlots {
-    /// The slot of a `BamlUnion5`: one slot per arm, in case order.
     public static func union<T0, T1, T2, T3, T4>(_ t0: BamlSlot<T0>, _ t1: BamlSlot<T1>, _ t2: BamlSlot<T2>, _ t3: BamlSlot<T3>, _ t4: BamlSlot<T4>) -> BamlSlot<BamlUnion5<T0, T1, T2, T3, T4>> {
         union(
             [t0.node, t1.node, t2.node, t3.node, t4.node],
@@ -680,7 +596,6 @@ extension BamlSlots {
 
 extension BamlUnion5: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, T2: BamlDecodable, T3: BamlDecodable, T4: BamlDecodable {
     public static func _bamlDecode(_ v: BamlOutboundValue) throws -> Self {
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if T0._bamlDecodeSelects(selected) { return .t0(try T0._bamlDecode(v)) }
             if T1._bamlDecodeSelects(selected) { return .t1(try T1._bamlDecode(v)) }
@@ -689,7 +604,6 @@ extension BamlUnion5: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if T4._bamlDecodeSelects(selected) { return .t4(try T4._bamlDecode(v)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion5", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v)) }
@@ -697,7 +611,6 @@ extension BamlUnion5: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if let identity = T3._bamlArmIdentity, identity == arm { return .t3(try T3._bamlDecode(v)) }
             if let identity = T4._bamlArmIdentity, identity == arm { return .t4(try T4._bamlDecode(v)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v)) }
@@ -720,17 +633,12 @@ extension BamlUnion5: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
         throw BamlDecodeError.typeMismatch(expected: "BamlUnion5", got: "unmatched union value")
     }
 
-    /// Decode as a node of the declared union `slot`. The engine's selected
-    /// member picks the case whose declared arm it is, which the Swift arm
-    /// types alone cannot tell apart (`"a"[] | "b"[]` is two `[String]`
-    /// cases), and the case decodes under its arm's slot.
     public static func _bamlDecode(_ v: BamlOutboundValue, as slot: BamlSlot<Self>) throws -> Self {
         let t0: BamlSlot<T0> = slot.unionArm(0)
         let t1: BamlSlot<T1> = slot.unionArm(1)
         let t2: BamlSlot<T2> = slot.unionArm(2)
         let t3: BamlSlot<T3> = slot.unionArm(3)
         let t4: BamlSlot<T4> = slot.unionArm(4)
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if t0._bamlSelects(selected) { return .t0(try T0._bamlDecode(v, as: t0)) }
             if t1._bamlSelects(selected) { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -739,7 +647,6 @@ extension BamlUnion5: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if t4._bamlSelects(selected) { return .t4(try T4._bamlDecode(v, as: t4)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion5", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -747,7 +654,6 @@ extension BamlUnion5: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if let identity = T3._bamlArmIdentity, identity == arm { return .t3(try T3._bamlDecode(v, as: t3)) }
             if let identity = T4._bamlArmIdentity, identity == arm { return .t4(try T4._bamlDecode(v, as: t4)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -779,9 +685,6 @@ public indirect enum BamlUnion6<T0, T1, T2, T3, T4, T5> {
     case t4(T4)
     case t5(T5)
 
-    // Type-directed construction: the arm is chosen by the argument's
-    // type (insertion-stable; ambiguous at the call site when two arms
-    // share a type — use the positional case then).
     public init(_ value: T0) { self = .t0(value) }
     public init(_ value: T1) { self = .t1(value) }
     public init(_ value: T2) { self = .t2(value) }
@@ -789,7 +692,6 @@ public indirect enum BamlUnion6<T0, T1, T2, T3, T4, T5> {
     public init(_ value: T4) { self = .t4(value) }
     public init(_ value: T5) { self = .t5(value) }
 
-    /// The selected arm's payload, type-erased.
     public var anyValue: Any {
         switch self {
         case .t0(let v): return v
@@ -801,7 +703,6 @@ public indirect enum BamlUnion6<T0, T1, T2, T3, T4, T5> {
         }
     }
 
-    // Per-arm accessors (nil when another arm is selected).
     public var t0: T0? { if case .t0(let v) = self { return v } else { return nil } }
     public var t1: T1? { if case .t1(let v) = self { return v } else { return nil } }
     public var t2: T2? { if case .t2(let v) = self { return v } else { return nil } }
@@ -809,13 +710,10 @@ public indirect enum BamlUnion6<T0, T1, T2, T3, T4, T5> {
     public var t4: T4? { if case .t4(let v) = self { return v } else { return nil } }
     public var t5: T5? { if case .t5(let v) = self { return v } else { return nil } }
 
-    /// Type-directed access; first matching arm wins on duplicates.
     public func value<T>(as type: T.Type) -> T? { anyValue as? T }
 
-    /// `true` when the selected arm's payload is a `T`.
     public func holds<T>(_ type: T.Type) -> Bool { value(as: type) != nil }
 
-    /// Exhaustive by signature: one required closure per arm.
     public func match<R>(t0 onT0: (T0) throws -> R, t1 onT1: (T1) throws -> R, t2 onT2: (T2) throws -> R, t3 onT3: (T3) throws -> R, t4 onT4: (T4) throws -> R, t5 onT5: (T5) throws -> R) rethrows -> R {
         switch self {
         case .t0(let v): return try onT0(v)
@@ -844,8 +742,6 @@ extension BamlUnion6: Hashable where T0: Hashable, T1: Hashable, T2: Hashable, T
 extension BamlUnion6: Sendable where T0: Sendable, T1: Sendable, T2: Sendable, T3: Sendable, T4: Sendable, T5: Sendable {}
 
 extension BamlUnion6: BamlEncodable where T0: BamlEncodable, T1: BamlEncodable, T2: BamlEncodable, T3: BamlEncodable, T4: BamlEncodable, T5: BamlEncodable {
-    // A union states nothing itself: the selected arm's value rides
-    // bare, as a node of that arm's slot.
     public func _bamlEncode(as slot: BamlSlot<Self>) throws -> BamlInboundValue {
         switch self {
         case .t0(let v): return try v._bamlEncode(as: slot.unionArm(0))
@@ -863,7 +759,6 @@ extension BamlUnion6: BamlTyped where T0: BamlTyped, T1: BamlTyped, T2: BamlType
 }
 
 extension BamlSlots {
-    /// The slot of a `BamlUnion6`: one slot per arm, in case order.
     public static func union<T0, T1, T2, T3, T4, T5>(_ t0: BamlSlot<T0>, _ t1: BamlSlot<T1>, _ t2: BamlSlot<T2>, _ t3: BamlSlot<T3>, _ t4: BamlSlot<T4>, _ t5: BamlSlot<T5>) -> BamlSlot<BamlUnion6<T0, T1, T2, T3, T4, T5>> {
         union(
             [t0.node, t1.node, t2.node, t3.node, t4.node, t5.node],
@@ -894,7 +789,6 @@ extension BamlSlots {
 
 extension BamlUnion6: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, T2: BamlDecodable, T3: BamlDecodable, T4: BamlDecodable, T5: BamlDecodable {
     public static func _bamlDecode(_ v: BamlOutboundValue) throws -> Self {
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if T0._bamlDecodeSelects(selected) { return .t0(try T0._bamlDecode(v)) }
             if T1._bamlDecodeSelects(selected) { return .t1(try T1._bamlDecode(v)) }
@@ -904,7 +798,6 @@ extension BamlUnion6: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if T5._bamlDecodeSelects(selected) { return .t5(try T5._bamlDecode(v)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion6", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v)) }
@@ -913,7 +806,6 @@ extension BamlUnion6: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if let identity = T4._bamlArmIdentity, identity == arm { return .t4(try T4._bamlDecode(v)) }
             if let identity = T5._bamlArmIdentity, identity == arm { return .t5(try T5._bamlDecode(v)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v)) }
@@ -939,10 +831,6 @@ extension BamlUnion6: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
         throw BamlDecodeError.typeMismatch(expected: "BamlUnion6", got: "unmatched union value")
     }
 
-    /// Decode as a node of the declared union `slot`. The engine's selected
-    /// member picks the case whose declared arm it is, which the Swift arm
-    /// types alone cannot tell apart (`"a"[] | "b"[]` is two `[String]`
-    /// cases), and the case decodes under its arm's slot.
     public static func _bamlDecode(_ v: BamlOutboundValue, as slot: BamlSlot<Self>) throws -> Self {
         let t0: BamlSlot<T0> = slot.unionArm(0)
         let t1: BamlSlot<T1> = slot.unionArm(1)
@@ -950,7 +838,6 @@ extension BamlUnion6: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
         let t3: BamlSlot<T3> = slot.unionArm(3)
         let t4: BamlSlot<T4> = slot.unionArm(4)
         let t5: BamlSlot<T5> = slot.unionArm(5)
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if t0._bamlSelects(selected) { return .t0(try T0._bamlDecode(v, as: t0)) }
             if t1._bamlSelects(selected) { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -960,7 +847,6 @@ extension BamlUnion6: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if t5._bamlSelects(selected) { return .t5(try T5._bamlDecode(v, as: t5)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion6", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -969,7 +855,6 @@ extension BamlUnion6: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if let identity = T4._bamlArmIdentity, identity == arm { return .t4(try T4._bamlDecode(v, as: t4)) }
             if let identity = T5._bamlArmIdentity, identity == arm { return .t5(try T5._bamlDecode(v, as: t5)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -1005,9 +890,6 @@ public indirect enum BamlUnion7<T0, T1, T2, T3, T4, T5, T6> {
     case t5(T5)
     case t6(T6)
 
-    // Type-directed construction: the arm is chosen by the argument's
-    // type (insertion-stable; ambiguous at the call site when two arms
-    // share a type — use the positional case then).
     public init(_ value: T0) { self = .t0(value) }
     public init(_ value: T1) { self = .t1(value) }
     public init(_ value: T2) { self = .t2(value) }
@@ -1016,7 +898,6 @@ public indirect enum BamlUnion7<T0, T1, T2, T3, T4, T5, T6> {
     public init(_ value: T5) { self = .t5(value) }
     public init(_ value: T6) { self = .t6(value) }
 
-    /// The selected arm's payload, type-erased.
     public var anyValue: Any {
         switch self {
         case .t0(let v): return v
@@ -1029,7 +910,6 @@ public indirect enum BamlUnion7<T0, T1, T2, T3, T4, T5, T6> {
         }
     }
 
-    // Per-arm accessors (nil when another arm is selected).
     public var t0: T0? { if case .t0(let v) = self { return v } else { return nil } }
     public var t1: T1? { if case .t1(let v) = self { return v } else { return nil } }
     public var t2: T2? { if case .t2(let v) = self { return v } else { return nil } }
@@ -1038,13 +918,10 @@ public indirect enum BamlUnion7<T0, T1, T2, T3, T4, T5, T6> {
     public var t5: T5? { if case .t5(let v) = self { return v } else { return nil } }
     public var t6: T6? { if case .t6(let v) = self { return v } else { return nil } }
 
-    /// Type-directed access; first matching arm wins on duplicates.
     public func value<T>(as type: T.Type) -> T? { anyValue as? T }
 
-    /// `true` when the selected arm's payload is a `T`.
     public func holds<T>(_ type: T.Type) -> Bool { value(as: type) != nil }
 
-    /// Exhaustive by signature: one required closure per arm.
     public func match<R>(t0 onT0: (T0) throws -> R, t1 onT1: (T1) throws -> R, t2 onT2: (T2) throws -> R, t3 onT3: (T3) throws -> R, t4 onT4: (T4) throws -> R, t5 onT5: (T5) throws -> R, t6 onT6: (T6) throws -> R) rethrows -> R {
         switch self {
         case .t0(let v): return try onT0(v)
@@ -1075,8 +952,6 @@ extension BamlUnion7: Hashable where T0: Hashable, T1: Hashable, T2: Hashable, T
 extension BamlUnion7: Sendable where T0: Sendable, T1: Sendable, T2: Sendable, T3: Sendable, T4: Sendable, T5: Sendable, T6: Sendable {}
 
 extension BamlUnion7: BamlEncodable where T0: BamlEncodable, T1: BamlEncodable, T2: BamlEncodable, T3: BamlEncodable, T4: BamlEncodable, T5: BamlEncodable, T6: BamlEncodable {
-    // A union states nothing itself: the selected arm's value rides
-    // bare, as a node of that arm's slot.
     public func _bamlEncode(as slot: BamlSlot<Self>) throws -> BamlInboundValue {
         switch self {
         case .t0(let v): return try v._bamlEncode(as: slot.unionArm(0))
@@ -1095,7 +970,6 @@ extension BamlUnion7: BamlTyped where T0: BamlTyped, T1: BamlTyped, T2: BamlType
 }
 
 extension BamlSlots {
-    /// The slot of a `BamlUnion7`: one slot per arm, in case order.
     public static func union<T0, T1, T2, T3, T4, T5, T6>(_ t0: BamlSlot<T0>, _ t1: BamlSlot<T1>, _ t2: BamlSlot<T2>, _ t3: BamlSlot<T3>, _ t4: BamlSlot<T4>, _ t5: BamlSlot<T5>, _ t6: BamlSlot<T6>) -> BamlSlot<BamlUnion7<T0, T1, T2, T3, T4, T5, T6>> {
         union(
             [t0.node, t1.node, t2.node, t3.node, t4.node, t5.node, t6.node],
@@ -1128,7 +1002,6 @@ extension BamlSlots {
 
 extension BamlUnion7: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, T2: BamlDecodable, T3: BamlDecodable, T4: BamlDecodable, T5: BamlDecodable, T6: BamlDecodable {
     public static func _bamlDecode(_ v: BamlOutboundValue) throws -> Self {
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if T0._bamlDecodeSelects(selected) { return .t0(try T0._bamlDecode(v)) }
             if T1._bamlDecodeSelects(selected) { return .t1(try T1._bamlDecode(v)) }
@@ -1139,7 +1012,6 @@ extension BamlUnion7: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if T6._bamlDecodeSelects(selected) { return .t6(try T6._bamlDecode(v)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion7", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v)) }
@@ -1149,7 +1021,6 @@ extension BamlUnion7: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if let identity = T5._bamlArmIdentity, identity == arm { return .t5(try T5._bamlDecode(v)) }
             if let identity = T6._bamlArmIdentity, identity == arm { return .t6(try T6._bamlDecode(v)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v)) }
@@ -1178,10 +1049,6 @@ extension BamlUnion7: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
         throw BamlDecodeError.typeMismatch(expected: "BamlUnion7", got: "unmatched union value")
     }
 
-    /// Decode as a node of the declared union `slot`. The engine's selected
-    /// member picks the case whose declared arm it is, which the Swift arm
-    /// types alone cannot tell apart (`"a"[] | "b"[]` is two `[String]`
-    /// cases), and the case decodes under its arm's slot.
     public static func _bamlDecode(_ v: BamlOutboundValue, as slot: BamlSlot<Self>) throws -> Self {
         let t0: BamlSlot<T0> = slot.unionArm(0)
         let t1: BamlSlot<T1> = slot.unionArm(1)
@@ -1190,7 +1057,6 @@ extension BamlUnion7: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
         let t4: BamlSlot<T4> = slot.unionArm(4)
         let t5: BamlSlot<T5> = slot.unionArm(5)
         let t6: BamlSlot<T6> = slot.unionArm(6)
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if t0._bamlSelects(selected) { return .t0(try T0._bamlDecode(v, as: t0)) }
             if t1._bamlSelects(selected) { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -1201,7 +1067,6 @@ extension BamlUnion7: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if t6._bamlSelects(selected) { return .t6(try T6._bamlDecode(v, as: t6)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion7", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -1211,7 +1076,6 @@ extension BamlUnion7: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if let identity = T5._bamlArmIdentity, identity == arm { return .t5(try T5._bamlDecode(v, as: t5)) }
             if let identity = T6._bamlArmIdentity, identity == arm { return .t6(try T6._bamlDecode(v, as: t6)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -1251,9 +1115,6 @@ public indirect enum BamlUnion8<T0, T1, T2, T3, T4, T5, T6, T7> {
     case t6(T6)
     case t7(T7)
 
-    // Type-directed construction: the arm is chosen by the argument's
-    // type (insertion-stable; ambiguous at the call site when two arms
-    // share a type — use the positional case then).
     public init(_ value: T0) { self = .t0(value) }
     public init(_ value: T1) { self = .t1(value) }
     public init(_ value: T2) { self = .t2(value) }
@@ -1263,7 +1124,6 @@ public indirect enum BamlUnion8<T0, T1, T2, T3, T4, T5, T6, T7> {
     public init(_ value: T6) { self = .t6(value) }
     public init(_ value: T7) { self = .t7(value) }
 
-    /// The selected arm's payload, type-erased.
     public var anyValue: Any {
         switch self {
         case .t0(let v): return v
@@ -1277,7 +1137,6 @@ public indirect enum BamlUnion8<T0, T1, T2, T3, T4, T5, T6, T7> {
         }
     }
 
-    // Per-arm accessors (nil when another arm is selected).
     public var t0: T0? { if case .t0(let v) = self { return v } else { return nil } }
     public var t1: T1? { if case .t1(let v) = self { return v } else { return nil } }
     public var t2: T2? { if case .t2(let v) = self { return v } else { return nil } }
@@ -1287,13 +1146,10 @@ public indirect enum BamlUnion8<T0, T1, T2, T3, T4, T5, T6, T7> {
     public var t6: T6? { if case .t6(let v) = self { return v } else { return nil } }
     public var t7: T7? { if case .t7(let v) = self { return v } else { return nil } }
 
-    /// Type-directed access; first matching arm wins on duplicates.
     public func value<T>(as type: T.Type) -> T? { anyValue as? T }
 
-    /// `true` when the selected arm's payload is a `T`.
     public func holds<T>(_ type: T.Type) -> Bool { value(as: type) != nil }
 
-    /// Exhaustive by signature: one required closure per arm.
     public func match<R>(t0 onT0: (T0) throws -> R, t1 onT1: (T1) throws -> R, t2 onT2: (T2) throws -> R, t3 onT3: (T3) throws -> R, t4 onT4: (T4) throws -> R, t5 onT5: (T5) throws -> R, t6 onT6: (T6) throws -> R, t7 onT7: (T7) throws -> R) rethrows -> R {
         switch self {
         case .t0(let v): return try onT0(v)
@@ -1326,8 +1182,6 @@ extension BamlUnion8: Hashable where T0: Hashable, T1: Hashable, T2: Hashable, T
 extension BamlUnion8: Sendable where T0: Sendable, T1: Sendable, T2: Sendable, T3: Sendable, T4: Sendable, T5: Sendable, T6: Sendable, T7: Sendable {}
 
 extension BamlUnion8: BamlEncodable where T0: BamlEncodable, T1: BamlEncodable, T2: BamlEncodable, T3: BamlEncodable, T4: BamlEncodable, T5: BamlEncodable, T6: BamlEncodable, T7: BamlEncodable {
-    // A union states nothing itself: the selected arm's value rides
-    // bare, as a node of that arm's slot.
     public func _bamlEncode(as slot: BamlSlot<Self>) throws -> BamlInboundValue {
         switch self {
         case .t0(let v): return try v._bamlEncode(as: slot.unionArm(0))
@@ -1347,7 +1201,6 @@ extension BamlUnion8: BamlTyped where T0: BamlTyped, T1: BamlTyped, T2: BamlType
 }
 
 extension BamlSlots {
-    /// The slot of a `BamlUnion8`: one slot per arm, in case order.
     public static func union<T0, T1, T2, T3, T4, T5, T6, T7>(_ t0: BamlSlot<T0>, _ t1: BamlSlot<T1>, _ t2: BamlSlot<T2>, _ t3: BamlSlot<T3>, _ t4: BamlSlot<T4>, _ t5: BamlSlot<T5>, _ t6: BamlSlot<T6>, _ t7: BamlSlot<T7>) -> BamlSlot<BamlUnion8<T0, T1, T2, T3, T4, T5, T6, T7>> {
         union(
             [t0.node, t1.node, t2.node, t3.node, t4.node, t5.node, t6.node, t7.node],
@@ -1382,7 +1235,6 @@ extension BamlSlots {
 
 extension BamlUnion8: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, T2: BamlDecodable, T3: BamlDecodable, T4: BamlDecodable, T5: BamlDecodable, T6: BamlDecodable, T7: BamlDecodable {
     public static func _bamlDecode(_ v: BamlOutboundValue) throws -> Self {
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if T0._bamlDecodeSelects(selected) { return .t0(try T0._bamlDecode(v)) }
             if T1._bamlDecodeSelects(selected) { return .t1(try T1._bamlDecode(v)) }
@@ -1394,7 +1246,6 @@ extension BamlUnion8: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if T7._bamlDecodeSelects(selected) { return .t7(try T7._bamlDecode(v)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion8", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v)) }
@@ -1405,7 +1256,6 @@ extension BamlUnion8: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if let identity = T6._bamlArmIdentity, identity == arm { return .t6(try T6._bamlDecode(v)) }
             if let identity = T7._bamlArmIdentity, identity == arm { return .t7(try T7._bamlDecode(v)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v)) }
@@ -1437,10 +1287,6 @@ extension BamlUnion8: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
         throw BamlDecodeError.typeMismatch(expected: "BamlUnion8", got: "unmatched union value")
     }
 
-    /// Decode as a node of the declared union `slot`. The engine's selected
-    /// member picks the case whose declared arm it is, which the Swift arm
-    /// types alone cannot tell apart (`"a"[] | "b"[]` is two `[String]`
-    /// cases), and the case decodes under its arm's slot.
     public static func _bamlDecode(_ v: BamlOutboundValue, as slot: BamlSlot<Self>) throws -> Self {
         let t0: BamlSlot<T0> = slot.unionArm(0)
         let t1: BamlSlot<T1> = slot.unionArm(1)
@@ -1450,7 +1296,6 @@ extension BamlUnion8: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
         let t5: BamlSlot<T5> = slot.unionArm(5)
         let t6: BamlSlot<T6> = slot.unionArm(6)
         let t7: BamlSlot<T7> = slot.unionArm(7)
-        // 1. Canonical wire discriminator.
         if let selected = try v.unionSelectedType() {
             if t0._bamlSelects(selected) { return .t0(try T0._bamlDecode(v, as: t0)) }
             if t1._bamlSelects(selected) { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -1462,7 +1307,6 @@ extension BamlUnion8: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if t7._bamlSelects(selected) { return .t7(try T7._bamlDecode(v, as: t7)) }
             throw BamlDecodeError.typeMismatch(expected: "BamlUnion8", got: "selected type not present in host union")
         }
-        // 2. Legacy/display metadata.
         if let arm = v.unionSelectedArm() {
             if let identity = T0._bamlArmIdentity, identity == arm { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == arm { return .t1(try T1._bamlDecode(v, as: t1)) }
@@ -1473,7 +1317,6 @@ extension BamlUnion8: BamlDecodable where T0: BamlDecodable, T1: BamlDecodable, 
             if let identity = T6._bamlArmIdentity, identity == arm { return .t6(try T6._bamlDecode(v, as: t6)) }
             if let identity = T7._bamlArmIdentity, identity == arm { return .t7(try T7._bamlDecode(v, as: t7)) }
         }
-        // 3. Class-arm FQN off the wire class value.
         if let fqn = v.wireClassFQN() {
             if let identity = T0._bamlArmIdentity, identity == fqn { return .t0(try T0._bamlDecode(v, as: t0)) }
             if let identity = T1._bamlArmIdentity, identity == fqn { return .t1(try T1._bamlDecode(v, as: t1)) }

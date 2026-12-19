@@ -1,7 +1,3 @@
-// Instances the runtime keeps to itself (`baml.hash.DefaultHasher`) cross as
-// references: one passed back is the same instance, wherever a class can sit.
-// Its state shows which instance a call reached: one hasher fed "a" and then
-// "b" hashes as a fresh one fed "ab".
 import Foundation
 import XCTest
 import Baml
@@ -10,7 +6,6 @@ import BamlBridge
 private typealias R = Baml.references
 private typealias DefaultHasher = Baml.baml.hash.DefaultHasher
 
-/// The values a callback received, across the threads it runs on.
 private final class Received: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [DefaultHasher] = []
@@ -28,7 +23,6 @@ final class TestReferences: XCTestCase {
         _ = try R.hash_after_sync(hasher: hasher, text: "a")
         let fedTwice = try R.hash_after_sync(hasher: hasher, text: "b")
         XCTAssertEqual(fedTwice, try R.hash_after_sync(hasher: try R.make_hasher_sync(), text: "ab"))
-        // Negative control: a fresh hasher fed only "b" differs.
         XCTAssertNotEqual(fedTwice, try R.hash_after_sync(hasher: try R.make_hasher_sync(), text: "b"))
     }
 

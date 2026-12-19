@@ -45,11 +45,6 @@ fn generated_status(name: &str, files: usize, renames: usize, output_dir: &Path)
     )
 }
 
-/// Build or manage client SDK bridges.
-///
-/// Configured bridges live in `[bridge.<name>]` sections of `baml.toml`.
-/// Use `baml bridge add` to add a language bridge, and `baml bridge build`
-/// to build all configured bridges (or an ad-hoc one).
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = "\
 Examples:
@@ -71,8 +66,6 @@ pub struct BridgeArgs {
 
 #[derive(Subcommand, Clone, Debug)]
 pub enum BridgeCommand {
-    /// Build configured `[bridge.<name>]` entries from baml.toml, or an ad-hoc
-    /// language bridge.
     #[command(after_long_help = "\
 Examples:
   Build all configured bridges in the current package:
@@ -85,7 +78,6 @@ Examples:
     baml bridge build --language python --destination ../")]
     Build(BridgeBuildArgs),
 
-    /// Add a `[bridge.<name>]` section to baml.toml.
     #[command(after_long_help = "\
 Examples:
   Add a Python bridge:
@@ -110,7 +102,6 @@ pub struct BridgeBuildArgs {
     #[command(flatten)]
     pub package: PackageArg,
 
-    /// Build a single ad-hoc language bridge without reading `[bridge.*]` from `baml.toml`.
     #[arg(
         long,
         value_name = "LANGUAGE",
@@ -119,19 +110,12 @@ pub struct BridgeBuildArgs {
     )]
     pub language: Option<OutputType>,
 
-    /// Destination directory to write bridge output into.
-    ///
-    /// Overrides `destination` (and `package_name` subdirectory) when building
-    /// configured bridges, or sets the output directory for an ad-hoc build.
     #[arg(long, value_name = "PATH", help_heading = "Bridge options")]
     pub destination: Option<PathBuf>,
 
-    /// Go module import path for an ad-hoc `--language go` bridge.
     #[arg(long, value_name = "IMPORT_PATH", help_heading = "Bridge options")]
     pub sdk_import_path: Option<String>,
 
-    /// List every symbol a bridge skips, including the standard library's,
-    /// instead of summarizing those in one line.
     #[arg(long, help_heading = "Bridge options")]
     pub show_all_skips: bool,
 }
@@ -141,7 +125,6 @@ pub struct AddBridgeArgs {
     #[command(flatten)]
     pub package: PackageArg,
 
-    /// Target SDK language (e.g. `python`, `typescript`, `go`, `rust`).
     #[arg(
         long,
         value_name = "LANGUAGE",
@@ -149,34 +132,23 @@ pub struct AddBridgeArgs {
     )]
     pub language: OutputType,
 
-    /// Destination directory stored in `[bridge.<name>].destination`.
     #[arg(long, value_name = "PATH")]
     pub destination: Option<PathBuf>,
 
-    /// Optional table name for `[bridge.<name>]`.
     #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
 
-    /// Go module import path for the generated baml_sdk package.
     #[arg(long, value_name = "IMPORT_PATH")]
     pub sdk_import_path: Option<String>,
 }
 
-/// A validated language SDK bridge resolved from `[bridge.<name>]` or CLI flags.
 struct LanguageBridgeDef {
     name: String,
     output_type: OutputType,
-    /// Resolved `destination` root (absolute): the directory the SDK is placed under.
     output_root: PathBuf,
-    /// Resolved SDK directory (absolute): `output_root` joined with the
-    /// directory `package_name` selects.
     output_dir: PathBuf,
-    /// `package_name` when the bridge section sets it.
     package_name: Option<String>,
-    /// Required `naming_convention` from the bridge section.
     naming_convention: NamingConvention,
-    /// Required for Go so generated packages can import the SDK root and one
-    /// another. Other bridges leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
 }
@@ -283,7 +255,6 @@ fn validate_bridge_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Short and canonical names accepted by `--language` and `[bridge.<name>].language`.
 const LANGUAGE_ALIASES: &[(&str, OutputType)] = &[
     ("python", OutputType::PythonPydantic),
     ("typescript", OutputType::TypescriptNode),
@@ -418,8 +389,6 @@ impl BridgeBuildArgs {
         Ok(Outcome::new((), code))
     }
 
-    /// Build the bridges of one package. `in_use` are the folders that
-    /// packages write bridges to.
     fn build_package(
         &self,
         selected: &Selected,
@@ -437,8 +406,6 @@ impl BridgeBuildArgs {
         session.prime();
         let pkg_name = session.resolved.package.name.clone();
         let (mut db, package, from) = (session.db, session.package, session.resolved.package.root);
-        // `SourceFile` paths are canonicalized by `ProjectDatabase`. Canonicalize
-        // the root too so Windows short paths and `\\?\` paths can be relativized.
         let from = from
             .canonicalize()
             .with_context(|| format!("failed to resolve project root {}", from.display()))?;
@@ -856,11 +823,8 @@ impl BridgeBuildArgs {
     }
 }
 
-/// A folder that a bridge of a package writes to.
 struct Output {
-    /// The package's folder.
     package: PathBuf,
-    /// `[bridge.<name>]` of the package called so, for messages.
     label: String,
     dir: PathBuf,
 }
@@ -879,9 +843,6 @@ fn outputs_of(packages: &[Selected]) -> Vec<Output> {
         .collect()
 }
 
-/// Refuse to build bridges for the package at `root` when it writes to the same
-/// folder as another bridge, of its own or of another package: the last one
-/// would replace the other's output.
 fn refuse_shared_outputs(root: &Path, outputs: &[Output]) -> Result<()> {
     for (index, one) in outputs.iter().enumerate() {
         for other in &outputs[index + 1..] {
@@ -910,10 +871,6 @@ fn resolve_override_destination(requested: Option<&Path>, default: &Path) -> Res
     })
 }
 
-/// A bridge left these symbols out of its SDK; say so instead of letting
-/// them disappear. Each skip in the project's own package gets its own line.
-/// Dependency skips, in practice hundreds from the standard library, collapse
-/// into one line unless `show_all` asks for the list.
 fn report_skipped(reporter: &Reporter, sdk: &str, warnings: &[SkipWarning], show_all: bool) {
     let mut dependency_skips = 0;
     for warning in warnings {
@@ -975,7 +932,6 @@ fn manifest_file_id() -> FileId {
     FileId::new(0x0FFF_FFFF)
 }
 
-/// Read `baml.toml`'s `[bridge.<name>]` sections and run per-target validation.
 fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
     let mut bridges = Vec::new();
     let mut diags = Vec::new();
@@ -1372,7 +1328,6 @@ mod tests {
     };
     use crate::output::CommandContext;
 
-    /// Test blocks and checkout paths must not affect persisted production bytecode.
     #[test]
     fn generation_bytecode_is_unchanged_by_test_blocks() {
         let directory = tempfile::tempdir().unwrap();

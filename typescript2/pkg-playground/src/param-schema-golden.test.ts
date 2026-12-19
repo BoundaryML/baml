@@ -1,15 +1,3 @@
-/**
- * TS half of the wire-shape golden pin (the Rust half is
- * `wire_shape_matches_the_ts_golden_fixture` in
- * `baml_project/src/param_schema.rs`, which asserts extraction output is
- * byte-identical to the fixture). Here the same fixture is validated against
- * the hand-written `worker-protocol.ts` mirror: every schema node must carry
- * a tag the mirror knows, and every ref must resolve in the fixture's table
- * by canonical dotted FQN. A new Rust variant shows up here as an unknown
- * tag; a mirror edit that loses a variant fails the compile-time
- * exhaustiveness pins below.
- */
-
 import { describe, expect, it } from 'vitest';
 
 import goldenJson from './__fixtures__/param-schema-golden.json';
@@ -40,8 +28,6 @@ const KNOWN_TYPE_KINDS = [
   'alias',
 ] as const satisfies readonly TypeSchema['kind'][];
 
-// Compile-time exhaustiveness: adding a variant to the mirror without
-// listing it above turns these into type errors.
 type MissingFieldTypes = Exclude<
   FieldSchema['type'],
   (typeof KNOWN_FIELD_TYPES)[number]
@@ -60,8 +46,6 @@ interface GoldenFixture {
   types: Record<string, TypeSchema>;
 }
 
-// JSON imports infer wide literal types (`type: string`), so the fixture is
-// asserted into the mirror types; the tests below validate it structurally.
 const golden = goldenJson as unknown as GoldenFixture;
 
 function collectSchemas(schema: FieldSchema, out: FieldSchema[]): void {
@@ -120,7 +104,6 @@ describe('param schema golden fixture', () => {
       }
     }
     for (const key of Object.keys(golden.types)) {
-      // Dotted FQN with a package segment, e.g. `user.Person`.
       expect(key).toMatch(/^[^.]+\.[^.]+/);
     }
   });

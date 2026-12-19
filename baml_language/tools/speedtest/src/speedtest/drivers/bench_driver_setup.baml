@@ -1,8 +1,3 @@
-// speedtest driver for workloads that define `setup()` and `run(state)`.
-//
-// `setup()` runs once, untimed (for example building a large live graph); one
-// `run(state)` call verifies, `warmup - 1` more are untimed, then `jobs` calls
-// are timed in-process. See bench_driver.baml for the clock caveat.
 class SpeedtestReport {
   result: string
   elapsed_ns: int

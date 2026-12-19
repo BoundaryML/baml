@@ -1,11 +1,3 @@
-//! Unified tests for environment variable operations.
-//!
-//! Every test in this file requires `std::env::set_var` on the host before
-//! execution. BAML's stdlib is read-only over the environment
-//! (`baml.env.get` / `baml.env.get_or_panic` / `baml.env.ref` only), so tests
-//! that establish sentinel values must run in Rust. Three of them additionally
-//! pin bytecode with insta snapshots, which requires a compiled artifact.
-
 #![allow(unsafe_code)]
 
 use baml_tests::baml_test;
@@ -59,10 +51,6 @@ async fn env_get_existing_var() {
     );
 }
 
-/// `env.X` is a LATE-BOUND reference: it desugars to `baml.env.ref("X")`,
-/// which builds a `baml.env.Ref` carrying the variable NAME only. Nothing is
-/// read until the reference is used, so the value never lands in a constructed
-/// value and a host may load secrets after the runtime initializes.
 #[tokio::test]
 async fn env_sugar_existing_var() {
     unsafe { std::env::set_var("BAML_TEST_SUGAR_VAR", "sugar_value") };
@@ -80,7 +68,6 @@ async fn env_sugar_existing_var() {
     );
 }
 
-/// The bare sugar yields the reference itself — the name, not the secret.
 #[tokio::test]
 async fn env_sugar_is_a_late_bound_ref() {
     unsafe { std::env::set_var("BAML_TEST_SUGAR_REF_VAR", "never-captured") };
@@ -92,7 +79,6 @@ async fn env_sugar_is_a_late_bound_ref() {
         "#
     );
 
-    // The desugar itself: `baml.env.ref("NAME")`, not an eager read.
     insta::assert_snapshot!(output.bytecode, @r#"
     function main() -> string {
         load_const "BAML_TEST_SUGAR_REF_VAR"
@@ -109,9 +95,6 @@ async fn env_sugar_is_a_late_bound_ref() {
     );
 }
 
-// ─── Provider `api_key` env defaulting ────────────────────────────────────────
-
-/// Extract the headers map from a `main() -> map<string, string>` run.
 fn result_headers(
     result: Result<BexExternalValue, impl std::fmt::Debug>,
 ) -> indexmap::IndexMap<String, BexExternalValue> {
@@ -188,11 +171,6 @@ async fn anthropic_clients_default_api_key_from_env_at_runtime() {
     assert_eq!(headers.get("runtime"), Some(&expected));
 }
 
-// ─── HTTP proxy variables ─────────────────────────────────────────────────────
-
-/// The runtime shares HTTP clients across requests, and reqwest reads the
-/// proxy variables when it builds one. Setting or clearing a proxy between
-/// requests must still apply to the next request.
 #[tokio::test]
 async fn http_proxy_change_applies_to_next_request() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
@@ -206,7 +184,6 @@ async fn http_proxy_change_applies_to_next_request() {
         server
     }
     let origin = answering("origin").await;
-    // A plain-HTTP proxy receives the request itself; this one answers it.
     let proxy = answering("proxy").await;
     let program = format!(
         r#"function main() -> string {{ baml.http.fetch("{}/").text() }}"#,
@@ -214,11 +191,6 @@ async fn http_proxy_change_applies_to_next_request() {
     );
     let body = |text: &str| BexExternalValue::String(text.to_string().into());
 
-    // Start from no proxy configuration: an inherited HTTP_PROXY or ALL_PROXY
-    // would send the first request elsewhere, an inherited NO_PROXY covering
-    // 127.0.0.1 would bypass the proxy, and REQUEST_METHOD makes reqwest
-    // ignore HTTP_PROXY. nextest runs each test in its own process, so
-    // nothing is restored.
     unsafe {
         for var in [
             "HTTP_PROXY",

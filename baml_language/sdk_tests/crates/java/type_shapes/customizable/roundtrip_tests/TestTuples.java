@@ -35,26 +35,22 @@ class TestTuples {
 
     private static final Tuple2_IntString PAIR = new Tuple2_IntString(1L, "a");
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_round_trip_pair() {
         assertEquals(PAIR, Fns.round_trip_pair(PAIR));
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_round_trip_pair_async() {
         assertEquals(PAIR, Fns.round_trip_pair_async(PAIR).join());
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_round_trip_single_and_repeated() {
         assertEquals(new Tuple1_String("x"), Fns.round_trip_single(new Tuple1_String("x")));
         assertEquals(new Tuple3_IntIntInt(1L, 2L, 3L), Fns.round_trip_repeated(new Tuple3_IntIntInt(1L, 2L, 3L)));
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_make_swap_and_index() {
         assertEquals(new Tuple2_StringInt("a", 1L), Fns.swap_pair(PAIR));
@@ -62,14 +58,12 @@ class TestTuples {
         assertEquals(new Tuple2_IntString(7L, "seven"), Fns.make_pair(7L, "seven"));
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_round_trip_nested() {
         Tuple2_Tuple2_IntStringBoolean nested = new Tuple2_Tuple2_IntStringBoolean(PAIR, true);
         assertEquals(nested, Fns.round_trip_nested(nested));
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_round_trip_optional_slot_and_optional_tuple() {
         assertEquals(new Tuple2_IntOptionalString(1L, null), Fns.round_trip_optional_slot(new Tuple2_IntOptionalString(1L, null)));
@@ -78,7 +72,6 @@ class TestTuples {
         assertNull(Fns.round_trip_optional_tuple(null));
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_round_trip_containers() {
         List<Tuple2_StringInt> pairs = List.of(new Tuple2_StringInt("a", 1L), new Tuple2_StringInt("b", 2L));
@@ -88,7 +81,6 @@ class TestTuples {
         assertEquals(map, Fns.round_trip_tuple_map(map));
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_round_trip_union_arms() {
         assertEquals(
@@ -106,7 +98,6 @@ class TestTuples {
                 Fns.round_trip_tuple_arms(new Union2.Arm1<Tuple2_IntString, Tuple2_StringInt>(swapped)));
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_round_trip_class_fields() {
         TupleHolder holder = new TupleHolder(
@@ -119,7 +110,6 @@ class TestTuples {
         assertEquals(empty, Fns.round_trip_holder(empty));
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_round_trip_generic_argument() {
         TupleBox<Tuple2_IntString> box = TupleBox.of(BamlType.of(Tuple2_IntString.class), PAIR);
@@ -127,7 +117,6 @@ class TestTuples {
         assertEquals(PAIR, back.value());
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_round_trip_wide() {
         var wide = new Tuple13_IntStringIntStringIntStringIntStringIntStringIntStringInt(
@@ -135,7 +124,6 @@ class TestTuples {
         assertEquals(wide, Fns.round_trip_wide(wide));
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_host_callback_args_and_results() {
         List<Tuple2_IntString> received = new ArrayList<>();
@@ -152,14 +140,12 @@ class TestTuples {
                 Fns.call_tuple_callback_async(t -> new Tuple2_StringInt(t.item1(), t.item0()), PAIR).join());
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_thrown_value() {
         BamlError error = assertThrows(BamlError.class, () -> Fns.throw_pair(PAIR));
         assertEquals(PAIR, error.value());
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_dynamic_value_decodes_as_a_tuple() {
         Object result = baml_sdk.Baml.invoke(
@@ -174,7 +160,6 @@ class TestTuples {
                         baml_sdk.BamlOptions.empty()));
     }
 
-    // SDK_PARITY_LINT(skip): only Python and Java accept a plain list at a tuple slot
     @Test
     void test_tuples_plain_list_stands_in_at_a_tuple_slot() {
         Object ok = baml_sdk.Baml.invoke(
@@ -185,7 +170,6 @@ class TestTuples {
         assertEquals(new Tuple2_IntString(5L, "five"), ok);
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_wrong_arity_and_slots_rejected() {
         assertThrows(
@@ -218,7 +202,6 @@ class TestTuples {
                         baml_sdk.BamlOptions.empty()));
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_reflected_type_token() {
         assertInstanceOf(Tuple2_IntString.class, Fns.round_trip_pair(PAIR));
@@ -228,7 +211,6 @@ class TestTuples {
     private static final Tuple2_IntOrStringBoolean PRODUCT =
             new Tuple2_IntOrStringBoolean(new Union2.Arm0<Long, String>(1L), true);
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_dynamic_value_keeps_carried_type() {
         Object back = Fns.tuple_as_unknown(PRODUCT);
@@ -245,7 +227,6 @@ class TestTuples {
         assertEquals(List.of(PRODUCT), received);
     }
 
-    // SDK_PARITY_LINT(skip): only Go and Java need a fallback for a tuple with no generated type
     @Test
     void test_tuples_type_parameter_slots_use_the_carried_type() {
         assertEquals(
@@ -260,14 +241,12 @@ class TestTuples {
         assertFalse(Fns.value_has_type(List.of(1.5, 1L), BamlTypes.of("T", floatInt)));
     }
 
-    // SDK_PARITY_LINT(skip): only Go and Java need a fallback for a tuple with no generated type
     @Test
     void test_tuples_thrown_unnamed_tuple() {
         BamlError error = assertThrows(BamlError.class, baml_sdk.go_codegen.tuple_edges.Fns::throw_unnamed_pair);
         assertEquals(new baml_sdk.Tuple2_BooleanBoolean(true, false), error.value());
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_method_round_trip() {
         TuplePairBox box = new TuplePairBox(1L, "a");
@@ -279,7 +258,6 @@ class TestTuples {
         assertEquals(new TuplePairBox(5L, "e"), TuplePairBox.from_pair_async(new Tuple2_IntString(5L, "e")).join());
     }
 
-    // SDK_PARITY_LINT(skip): C# covers tuples in its own tuples fixture
     @Test
     void test_tuples_function_handle_round_trip() {
         var swap = Fns.make_tuple_swapper();

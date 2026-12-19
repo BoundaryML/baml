@@ -6,16 +6,6 @@ import { LiveCode } from '@/components/playground/live-code';
 import { BLOG_WRAP, BlogShell } from '../blog/_lib/shell';
 import { SAMPLES, type Sample } from './_components/examples';
 
-// CONTENT PARITY: keep the copy, the samples, and the commands in sync with content/baml.md.
-// Update both in the same change.
-
-// /baml: BAML introduced as a post, for a reader who has not heard of it and wants to know what it
-// is, why it is a language, and whether its claims hold. It is one column in the blog's measure,
-// read top to bottom, and every BAML sample in it is a live editor.
-//
-// Every number on this page is one the homepage already states (components/home/practical.tsx),
-// and every command is one the quickstart documents.
-
 const TITLE = 'BAML is a programming language with built-in telemetry';
 const DESCRIPTION =
   'BAML is an open-source, statically typed language whose runtime records every function call. This post covers why we built a language to get that, what the language looks like, and what the tracing costs.';
@@ -27,7 +17,6 @@ export const metadata = createMetadata({
   type: 'article',
 });
 
-/** A BAML sample, as a live editor. */
 function Baml({ sample }: { sample: Sample }) {
   return (
     <LiveCode
@@ -38,7 +27,6 @@ function Baml({ sample }: { sample: Sample }) {
   );
 }
 
-/** Shell, SQL, or another language's code, as typed. */
 function Listing({ children }: { children: ReactNode }) {
   return (
     <pre className="overflow-x-auto">
@@ -50,7 +38,6 @@ function Listing({ children }: { children: ReactNode }) {
 export default function Page() {
   return (
     <BlogShell>
-      {/* The blog's measure, about 66 characters of body text, for the whole post. */}
       <article
         className={`${BLOG_WRAP} baml-post pt-10 pb-16 md:pt-14 md:pb-24`}
       >

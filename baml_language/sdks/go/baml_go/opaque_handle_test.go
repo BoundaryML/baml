@@ -15,9 +15,6 @@ func handleWireValue(handle *cffi.BamlOutboundHandle) Value {
 	return Value{value: &cffi.BamlOutboundValue{Value: &cffi.BamlOutboundValue_HandleValue{HandleValue: handle}}}
 }
 
-// releaseAtCleanup releases `handle` when the test ends, before the release
-// hook the test installed is restored: left to its finalizer, it would be
-// released into whatever hook a later test has installed.
 func releaseAtCleanup(t *testing.T, handle OpaqueHandle) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -34,8 +31,6 @@ func sessionWireHandle(key uint64) *cffi.BamlOutboundHandle {
 	}
 }
 
-// A decode owns its own clone of the handle; Go copies share it, and it is
-// released exactly once.
 func TestOpaqueHandleDecodeOwnsCloneAndFinalizesExactlyOnce(t *testing.T) {
 	originalClone := cloneOutboundHandle
 	originalRelease := releaseOutboundHandle
@@ -240,8 +235,6 @@ func TestOpaqueHandleInputIsSafeForConcurrentRepeatedUse(t *testing.T) {
 	}
 }
 
-// Every engine-built instance decodes as a dynamic value, whatever names its
-// class: an instance of a run-time declaration is labelled, not named.
 func TestRuntimeValueOfAnyDeclarationDecodesDynamically(t *testing.T) {
 	originalClone := cloneOutboundHandle
 	originalRelease := releaseOutboundHandle
@@ -277,9 +270,6 @@ func TestRuntimeValueOfAnyDeclarationDecodesDynamically(t *testing.T) {
 	}
 }
 
-// The runtime keys one instance by one handle while any reference to it is
-// held, so two decodes of one instance are Equal and another instance's are
-// not.
 func TestOpaqueHandleEqualityIsInstanceIdentity(t *testing.T) {
 	originalClone := cloneOutboundHandle
 	originalRelease := releaseOutboundHandle

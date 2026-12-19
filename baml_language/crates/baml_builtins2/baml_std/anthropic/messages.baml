@@ -1,20 +1,7 @@
-// The Anthropic Messages client. Construction is pure: credentials and base
-// URLs resolve from the environment at request time, never in `new()`.
-//
-// The wire model (typed request / response / SSE-event classes) lives in
-// `internal/messages.baml`; this file is the user-facing option surface.
-
-/// Extended-thinking configuration (`thinking` on the Messages request).
-///
-/// `budget_tokens` must be smaller than the request's `max_tokens`, and
-/// Anthropic rejects `temperature` / `top_p` / `top_k` alongside enabled
-/// thinking — the client sends what it is given and lets the API say so.
 class ThinkingConfig {
-    /// "enabled" or "disabled".
     type: string,
     budget_tokens: int?,
 
-    /// Turns extended thinking on, with `budget_tokens` reserved for it.
     function enabled(budget_tokens: int) -> ThinkingConfig {
         let budget = budget_tokens;
         ThinkingConfig {
@@ -23,7 +10,6 @@ class ThinkingConfig {
         }
     }
 
-    /// Turns extended thinking off.
     function disabled() -> ThinkingConfig {
         let kind = "disabled";
         ThinkingConfig {
@@ -33,16 +19,11 @@ class ThinkingConfig {
     }
 }
 
-/// How the model may use the tools in the run's toolbox (`tool_choice`).
-/// Only sent when the toolbox is non-empty; the default is `auto`.
 class ToolChoice {
-    /// "auto", "any", "tool", or "none".
     type: string,
-    /// The tool the model must call. Only read when `type` is "tool".
     name: string?,
     disable_parallel_tool_use: bool?,
 
-    /// The model decides whether to call a tool.
     function auto(disable_parallel_tool_use: bool? = null) -> ToolChoice {
         let parallel = disable_parallel_tool_use;
         ToolChoice {
@@ -52,7 +33,6 @@ class ToolChoice {
         }
     }
 
-    /// The model must call one of the tools, its choice which.
     function any(disable_parallel_tool_use: bool? = null) -> ToolChoice {
         let parallel = disable_parallel_tool_use;
         ToolChoice {
@@ -62,7 +42,6 @@ class ToolChoice {
         }
     }
 
-    /// The model must call exactly this tool.
     function tool(name: string, disable_parallel_tool_use: bool? = null) -> ToolChoice {
         let chosen = name;
         ToolChoice {
@@ -72,7 +51,6 @@ class ToolChoice {
         }
     }
 
-    /// The model may not call a tool this turn.
     function none() -> ToolChoice {
         let kind = "none";
         ToolChoice {
@@ -83,27 +61,12 @@ class ToolChoice {
     }
 }
 
-/// One model turn against Anthropic's Messages API
-/// (`POST https://api.anthropic.com/v1/messages`).
-///
-/// Construction reads no environment variable, so declaring a client is
-/// always safe; the credential resolves when a request is built.
 class Client {
     model: string,
-    // A literal string, `env.NAME` (a late-bound `baml.env.Ref` read at request
-    // time), or null to resolve ANTHROPIC_API_KEY at request time. Construction
-    // never touches env, so declaring/constructing a client is always safe —
-    // and a `Ref` keeps the secret out of the client value entirely.
     api_key: ai.Credential?,
     base_url: ai.Credential?,
-    // The deadlines of one request attempt: a Duration is the end-to-end
-    // total; ai.LlmTimeoutOptions also sets the connect, first-token and
-    // stream-token limits. Null is the default: 5 minutes total, 10 seconds
-    // to connect. Browser/Wasm does not enforce the transport limits.
     timeout: baml.time.Duration | ai.LlmTimeoutOptions | null,
 
-    // First-class typed parameters. Each is lowered into the typed request
-    // ONLY when non-null, so an unset option never reaches the wire.
     max_tokens: int,
     temperature: float?,
     top_p: float?,
@@ -112,31 +75,11 @@ class Client {
     thinking: ThinkingConfig?,
     tool_choice: ToolChoice?,
 
-    // Escape hatches (PLAN P0.3). `request_body` is deep-merged into the
-    // serialized typed request as the LAST step of body construction, with the
-    // engine's semantics: maps merge recursively, `null` DELETES a key
-    // (`{"max_tokens": null}` drops the default), everything else replaces.
     request_body: baml.json.json?,
-    // Extra request headers, applied BEFORE the client's own auth header.
-    // This is how `anthropic-beta` (extended cache TTL, 1M context, code
-    // execution, …) and `anthropic-dangerous-direct-browser-access` are
-    // reached; the client never sets either on its own.
     headers: map<string, string>?,
-    // Extra URL query parameters, appended verbatim (no percent-encoding —
-    // there is no encoder in the stdlib yet; keep values URL-safe).
     query_params: map<string, string>?,
-    // Record request/response bodies (and raw SSE events) on the ModelCall wire
-    // records delivered through on_event. Status, headers, and timing are
-    // always recorded; this flag only gates the bodies.
     capture_wire: bool,
 
-    /// NOTE: the task spec named "claude-3-5-haiku-latest" as the default, but
-    /// that model was retired (the API 404s on it); claude-haiku-4-5 is the
-    /// current Haiku.
-    ///
-    /// max_tokens defaults to 8192, not the engine's 4096 (PLAN §5): every
-    /// model this client can address supports at least that, and 4096 silently
-    /// truncates ordinary structured answers.
     function new(
         model: string = "claude-haiku-4-5",
         api_key: ai.Credential? = null,
@@ -173,14 +116,6 @@ class Client {
         }
     }
 
-    /// The request-time credential: an explicit value, else the provider's
-    /// canonical one.
-    ///
-    /// A missing credential is a CATCHABLE configuration error, thrown the same
-    /// way the chat family reports one (`_chat_headers`): `baml.env.get_or_panic`
-    /// used to raise an uncatchable panic that escaped `catch_all` — so it
-    /// bypassed this client's own `invoke` normalize wrapper and turned the one
-    /// misconfiguration every deployment hits first into a process-level failure.
     function resolved_api_key(self) -> string {
         if let k: string = ai.wire.resolve_credential(self.api_key, "ANTHROPIC_API_KEY") {
             return k;
@@ -190,7 +125,6 @@ class Client {
         );
     }
 
-    /// The request-time base URL, or null for the provider default.
     function resolved_base_url(self) -> string? {
         ai.wire.resolve_credential(self.base_url, null)
     }
@@ -216,8 +150,6 @@ class Client {
             }
         }
 
-        /// What a `${cache()}` sends as `cache_control` on the block before
-        /// it: a 5-minute ephemeral breakpoint.
         function default_cache_args(self) -> baml.json.json {
             root.internal.default_cache_control()
         }

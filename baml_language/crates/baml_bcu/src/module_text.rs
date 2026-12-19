@@ -1,10 +1,3 @@
-//! Sigil-free human-readable text printer for `.bcu` ([`crate::BcuModule`]).
-//!
-//! Uses plain BAML module headers (`bcu 1`, `deps { ... }`, `files { ... }`,
-//! `types { ... }`, `globals { ... }`, `implements ...`, `fn ...`) paired with
-//! readable `pretty.rs`-style MIR bodies. Zero sigils (`@`, `::`, `#`) appear
-//! in the generated syntax.
-
 use std::{borrow::Cow, fmt};
 
 use baml_base::Name;
@@ -21,14 +14,12 @@ use crate::{
     text::{SlotNames, hex_digest},
 };
 
-/// Format a [`crate::BcuModule`] into a deterministic, sigil-free, human-readable text string.
 pub fn format_bcu_module(module: &crate::BcuModuleTables) -> String {
     let mut out = String::new();
     let _ = fmt_bcu_module(module, &mut out);
     out
 }
 
-/// Write a deterministic, sigil-free, human-readable text view of `module` into `f`.
 pub fn fmt_bcu_module(module: &crate::BcuModuleTables, f: &mut impl fmt::Write) -> fmt::Result {
     let renderer = ModuleRenderer::new(module);
 
@@ -331,8 +322,6 @@ impl TyRenderStrategy<TypeDefId> for ModuleRenderer<'_> {
     }
 
     fn type_var(&self, name: &Name) -> String {
-        // `TyTemplate::to_display_ty` encodes `TypeArgRef(n)` as `#n`.
-        // Map it to sigil-free `T{n}` so `#` never appears in `.bcu` text.
         if let Some(digits) = name.as_str().strip_prefix('#') {
             format!("T{digits}")
         } else {
@@ -697,30 +686,12 @@ mod tests {
         let mut globals = SymbolTable::new();
         let mut funcs = SymbolTable::new();
 
-        // Pre-allocate known IDs by pushing locals first, then imports.
-        // TypeDefs:
-        //   0: local class root.User (with method func 1, cleanup func 2)
-        //   1: local enum root.ui.Color
-        //   2: local interface root.Show (default func 3, structural_default func 4)
-        //   3: local recursive type alias root.Json
-        //   4: imported type http.Client (DepSlot(1))
         let user_id = TypeDefId::new(0);
         let color_id = TypeDefId::new(1);
         let show_id = TypeDefId::new(2);
         let json_id = TypeDefId::new(3);
         let http_client_id = TypeDefId::new(4);
 
-        // Funcs:
-        //   0: root.main (local bytecode with lambda, CFG, inline scope, constants)
-        //   1: root.User.greet (local method)
-        //   2: root.User.cleanup (local finalizer)
-        //   3: root.Show.default.describe (local interface default)
-        //   4: root._equals_default (local builtin with native_key)
-        //   5: impl(root, int as root.Show).show (local impl method)
-        //   6: init_global.root.ANSWER (local global initializer)
-        //   7: root.init (local PackageInit)
-        //   8: root.test_init (local TestInit)
-        //   9: imported free function http.fetch (DepSlot(1))
         let main_fn = FuncId::new(0);
         let user_greet_fn = FuncId::new(1);
         let user_cleanup_fn = FuncId::new(2);
@@ -732,9 +703,6 @@ mod tests {
         let test_init_fn = FuncId::new(8);
         let http_fetch_fn = FuncId::new(9);
 
-        // Globals:
-        //   0: local global root.ANSWER
-        //   1: imported global http.TIMEOUT (DepSlot(1))
         let answer_global = GlobalId::new(0);
         let http_timeout_global = GlobalId::new(1);
 
@@ -917,7 +885,6 @@ mod tests {
             associated_types: Box::new([]),
         };
 
-        // Child lambda inside `main`.
         let lambda_fn = MirFunction {
             arity: 1,
             span: Some(BcuSpan::new(BcuFileId::new(0), 12, 24)),
@@ -976,7 +943,6 @@ mod tests {
             inline_scopes: Vec::new(),
         };
 
-        // Func 0: root.main
         let mut captured_x = empty_local(Some("x"), RuntimeTy::Int);
         captured_x.is_captured = true;
         let main_mir = MirFunction {
@@ -1251,7 +1217,6 @@ mod tests {
             generic_param_bounds: Vec::new(),
         };
 
-        // Push local functions 0..=8.
         assert_eq!(
             funcs.push_local(LocalFunc {
                 key: FuncKey::Free(WireName::own(Vec::new(), Name::new("main"))),
@@ -1455,7 +1420,6 @@ mod tests {
             test_init_fn
         );
 
-        // Push imported function 9.
         assert_eq!(
             funcs.push_import(FuncKey::Free(WireName::qualified(
                 DepSlot::of_dependency_index(0),
@@ -1536,7 +1500,6 @@ mod tests {
         modified.meta_digest = [0xef; 32];
         assert_ne!(digest_a, modified.finish().unwrap().payload_digest());
 
-        // Changing a transitive dependency's digest must change both payload and semantic digests.
         let mut modified_transitive = module.clone();
         if let Locator::Package { digest, .. } = &mut modified_transitive.dependencies.entries[2] {
             *digest = [0x42; 32];
@@ -1560,7 +1523,6 @@ mod tests {
                 .semantic_digest()
         );
 
-        // Different NaN bit patterns must serialize and digest identically.
         let mut nan_a = module.clone();
         let mut nan_b = module;
         let set_float = |m: &mut crate::BcuModuleTables, val: f64| {
@@ -1600,7 +1562,6 @@ mod tests {
 
     #[test]
     fn validate_enforces_bounds_and_self_import_policy() {
-        // 1. Out-of-bounds TypeDefId in an impl rule.
         let mut bad_ty = sample_module();
         bad_ty.impl_rules[0].interface = TypeDefId::new(999);
         assert!(matches!(
@@ -1608,7 +1569,6 @@ mod tests {
             Err(BcuValidationError::TypeDefOutOfBounds { id: 999, .. })
         ));
 
-        // 2. Out-of-bounds GlobalId in global_init_order.
         let mut bad_global = sample_module();
         bad_global.global_init_order[0].1 = GlobalId::new(77);
         assert!(matches!(
@@ -1616,7 +1576,6 @@ mod tests {
             Err(BcuValidationError::GlobalOutOfBounds { id: 77, .. })
         ));
 
-        // 3. Out-of-bounds FuncId in init_func.
         let mut bad_func = sample_module();
         bad_func.init_func = Some(FuncId::new(88));
         assert!(matches!(
@@ -1624,7 +1583,6 @@ mod tests {
             Err(BcuValidationError::FuncOutOfBounds { id: 88, .. })
         ));
 
-        // 3b. Invalid file_line_starts (empty, non-zero first, non-ascending).
         let mut bad_starts = sample_module();
         bad_starts.file_line_starts[0] = vec![];
         assert!(matches!(
@@ -1642,7 +1600,6 @@ mod tests {
             Err(BcuValidationError::InvalidFileLineStarts { file_idx: 0 })
         ));
 
-        // 4. Non-local FuncId in init_func (index 9 is an import).
         let mut imported_init = sample_module();
         imported_init.init_func = Some(FuncId::new(9));
         assert!(matches!(
@@ -1650,7 +1607,6 @@ mod tests {
             Err(BcuValidationError::FuncNotLocal { id: 9, .. })
         ));
 
-        // 5. Invalid span (start > end).
         let mut bad_span = sample_module();
         bad_span.globals.locals_mut()[0].span = Some(BcuSpan::new(BcuFileId::new(0), 20, 10));
         assert!(matches!(
@@ -1662,7 +1618,6 @@ mod tests {
             })
         ));
 
-        // 6. Cyclic inline_scopes.
         let mut cyclic = sample_module();
         cyclic.funcs.locals_mut()[0]
             .body
@@ -1678,7 +1633,6 @@ mod tests {
             Err(BcuValidationError::InlineScopeCycle { .. })
         ));
 
-        // 7. Imported DepSlot::SELF rejected for packages (false), accepted for Session (true).
         let mut session_mod = sample_module();
         session_mod
             .type_defs
@@ -1706,7 +1660,6 @@ mod tests {
             .validate(true)
             .expect("Session submission may import DepSlot::SELF");
 
-        // 8. PackageInit / TestInit cannot appear in imports even for sessions.
         let mut bad_import_key = session_mod;
         bad_import_key.funcs.push_import(FuncKey::PackageInit);
         assert!(matches!(
@@ -1717,7 +1670,6 @@ mod tests {
             })
         ));
 
-        // 9. Constant::Function rejects GlobalInit keys; Constant::GlobalInitializer requires GlobalInit.
         let mut bad_fn_const = sample_module();
         let init_fn_id = bad_fn_const.global_init_order[0].0;
         let pkg_init_id = bad_fn_const.init_func.expect("sample has init_func");
@@ -1750,8 +1702,6 @@ mod tests {
         ));
     }
 
-    /// Heap-op arity is a linked-program check: a module with a wrong-arity
-    /// heap op validates, and the same body fails `validate_local_tables`.
     #[test]
     fn heap_arity_is_checked_for_linked_programs_only() {
         let wrong_rvalue: fn(&mut MirFunctionBody) = |body| {
@@ -1803,7 +1753,6 @@ mod tests {
         let rendered = module.format_text();
         assert_eq!(rendered, module.to_string());
 
-        // Enforce the strict zero-sigil contract across the entire rendered `.bcu`.
         assert!(
             !rendered.contains('@'),
             "unexpected '@' sigil in .bcu text:\n{rendered}"
@@ -1817,7 +1766,6 @@ mod tests {
             "unexpected '#' sigil in .bcu text:\n{rendered}"
         );
 
-        // Verify key headers, sections, and MIR constructs appear cleanly.
         assert!(rendered.starts_with(&format!(
             "bcu 1 (compiler {COMPILER_VERSION}, meta {}) {{\n",
             "cd".repeat(32)
@@ -1876,7 +1824,6 @@ mod tests {
         assert_eq!(table.get_import(i0), Some(&"ImportX"));
         assert_eq!(table.get_import(l0), None);
 
-        // Verify TypeDefId is zero-cost 4-byte Borsh.
         let encoded = borsh::to_vec(&i0).expect("Id serializes");
         assert_eq!(encoded, 2u32.to_le_bytes());
         assert_eq!(borsh::from_slice::<TypeDefId>(&encoded).unwrap(), i0);
@@ -1909,7 +1856,6 @@ mod tests {
                 generic_param_bounds: vec![vec![bound]],
             }
         );
-        // RuntimeInterface sanity check with TypeDefId head.
         let _ri = RuntimeInterface::new(TypeDefId::new(2), Box::new([]), Box::new([]));
         let _sw = SwitchKey::Class(TypeDefId::new(0));
     }

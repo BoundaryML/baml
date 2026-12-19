@@ -1,9 +1,3 @@
-//! Generator-owned Go identifiers.
-//!
-//! These names share lexical scope with projected BAML parameters. Keeping
-//! them typed and centralized lets name allocation reserve exactly the names
-//! the renderer emits.
-
 use std::{collections::BTreeMap, fmt, fmt::Write as _};
 
 use crate::names::GoPackageName;
@@ -63,16 +57,10 @@ pub(crate) enum UnionCodecDirection {
     Decode,
 }
 
-/// A generator-owned class decoder name. Projected BAML declarations are
-/// exported and can never start with `_`, so this namespace cannot collide
-/// with user code. The stable index comes from sorted BAML class FQNs. A class
-/// has no encoder here: it encodes itself through its own `BAMLInput` method.
 pub(crate) struct ClassCodecIdent {
     index: usize,
 }
 
-/// A generator-owned enum codec name. Stable indexes come from sorted BAML
-/// enum FQNs independently of class codec indexes.
 pub(crate) struct EnumCodecIdent {
     direction: EnumCodecDirection,
     index: usize,
@@ -156,8 +144,6 @@ impl fmt::Display for CallbackArgumentIdent {
     }
 }
 
-/// A type parameter of a generic callback adapter, by the position of the
-/// BAML type variable in the callback's signature.
 pub(crate) struct CallbackTypeParameterIdent {
     index: usize,
 }
@@ -231,9 +217,6 @@ impl fmt::Display for EnumCodecIdent {
 }
 
 impl GeneratorIdent {
-    /// Every identifier owned by the generator. Package aliases and projected
-    /// BAML locals both consult this same set, so a new renderer-owned name
-    /// cannot silently introduce a shadowing bug in one of those scopes.
     pub(crate) const ALL: &'static [Self] = &[
         Self::ContextPackage,
         Self::BigPackage,
@@ -320,8 +303,6 @@ impl GeneratorIdent {
     }
 }
 
-/// Non-keyword spellings that generated Go identifiers must not claim.
-/// `nil` is predeclared, while `init` and `main` have package-level meaning.
 pub(crate) fn is_protected_go_identifier(value: &str) -> bool {
     GeneratorIdent::ALL
         .iter()
@@ -335,7 +316,6 @@ struct ImportSpec {
     explicit_alias: bool,
 }
 
-/// File-scoped import allocation keyed by the identifier visible to Go code.
 #[derive(Default)]
 pub(crate) struct GoImports {
     imports: BTreeMap<Box<str>, ImportSpec>,
@@ -383,10 +363,6 @@ impl fmt::Display for GeneratorIdent {
     }
 }
 
-/// The methods the generated reference wrapper of an opaque class declares
-/// besides `BAMLInput` (which [`GeneratorIdent::InputMethod`] protects
-/// everywhere). A member of an opaque class is escaped away from these names;
-/// any other class keeps them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ReferenceWrapperMethod {
     Equal,

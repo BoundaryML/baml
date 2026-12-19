@@ -1,10 +1,3 @@
-//! A `reflect.Package` whose `_inner` is not the runtime's own package object
-//! can be written (`_inner` is `unknown`), but no program can mean it: the
-//! runtime's readers find a payload that is not theirs and report a malformed
-//! argument, an internal error, never a catchable throw a program could
-//! handle as if the package existed. Artifact misuse through well-typed
-//! values stays catchable (see the `reflect` corpus).
-
 use baml_tests::baml_test;
 
 #[tokio::test]

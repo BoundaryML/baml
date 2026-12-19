@@ -64,7 +64,6 @@ describe('summarizeDurations', () => {
   });
 
   it('reports a range, not a p90, when only a sample was retained', () => {
-    // A p90 over two retained calls out of forty-one would be invented.
     const spans = [11, 14].map(span);
     expect(summarizeDurations(spans, 41)).toEqual({
       kind: 'sample',

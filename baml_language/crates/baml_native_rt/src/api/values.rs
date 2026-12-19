@@ -1,5 +1,3 @@
-//! How each BAML type looks in Rust.
-
 use std::{ffi::c_void, fmt, marker::PhantomData, sync::Arc};
 
 use bex2_heap_types::RustPayloadVTable;
@@ -13,10 +11,6 @@ use crate::{
     BamlCtx, ffi,
 };
 
-// ── Values that are the same everywhere ──────────────────────────────────────
-
-/// Types whose Rust value owns everything: `$value` stands for `$ty`, and
-/// reading one in place gives a `$read`.
 macro_rules! plain_values {
     ($($ty:ty => $value:ty, read as $read:ty, if $matches:expr;)*) => {$(
         unsafe impl BamlType for $ty {
@@ -40,7 +34,6 @@ macro_rules! plain_values {
 
         unsafe impl<C: Copy> Decode<C> for $value {
             unsafe fn decode(_cx: C, raw: RawVal) -> Self {
-                // These conversions do not use the worker.
                 unsafe { __FromRawVal::from_raw(std::ptr::null_mut(), raw) }
             }
         }
@@ -73,7 +66,6 @@ fn has_layout(raw: RawVal, layout: ObjectLayout) -> bool {
     __glue::value_layout(raw) == Some(layout)
 }
 
-/// Whether the value is a `string`.
 pub fn is_string(raw: RawVal) -> bool {
     matches!(
         __glue::value_layout(raw),
@@ -81,7 +73,6 @@ pub fn is_string(raw: RawVal) -> bool {
     )
 }
 
-/// `never`, which no value has.
 unsafe impl BamlType for ! {
     type Ref<'a> = Self;
     type Held<'s> = Self;
@@ -120,19 +111,12 @@ pub fn is_map(raw: RawVal) -> bool {
     has_layout(raw, ObjectLayout::Map)
 }
 
-/// Whether the value is a tuple of `N` items.
-///
-/// # Safety
-/// `raw` must be a live value.
 pub unsafe fn is_tuple<const N: usize>(raw: RawVal) -> bool {
     has_layout(raw, ObjectLayout::Tuple)
         && unsafe { __glue::tuple_get_opt(raw, N) }.is_none()
         && (N == 0 || unsafe { __glue::tuple_get_opt(raw, N - 1) }.is_some())
 }
 
-// ── Objects ──────────────────────────────────────────────────────────────────
-
-/// Types that are read through a [`Ref`] and kept as a [`Handle`].
 macro_rules! object_types {
     ($([$($g:tt)*] $ty:ty, exact: $exact:expr, $type_object:expr;)*) => {$(
         unsafe impl<$($g)*> BamlType for $ty {
@@ -177,7 +161,6 @@ unsafe impl Cast for Map<Any, Any> {
 
 unsafe impl Cast for Map<Str, Any> {
     unsafe fn matches(raw: RawVal) -> bool {
-        // The type and not the keys it has, because this allows adding one.
         unsafe { <Map<Any, Any> as Cast>::matches(raw) && __glue::map_has_string_keys(raw) }
     }
 }
@@ -189,7 +172,6 @@ unsafe impl<T: BamlType> IntoBaml<T> for Ref<'_, T> {
     }
 
     unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
-        // `pin` replaced the object by its place on the root stack.
         let slot = self
             .raw
             .as_int()
@@ -218,8 +200,6 @@ unsafe impl<T: BamlType> IntoBaml<T> for &Handle<'_, T> {
         unsafe { (*self).encode(roots, expected) }
     }
 }
-
-// ── Options ──────────────────────────────────────────────────────────────────
 
 unsafe impl<T: BamlType> BamlType for Option<T> {
     type Ref<'a> = Option<T::Ref<'a>>;
@@ -259,10 +239,6 @@ unsafe impl<T, R: ReadOwned<T>> ReadOwned<Option<T>> for Option<R> {
     }
 }
 
-// ── Boxes ────────────────────────────────────────────────────────────────────
-
-// A class that contains itself holds the inner one in a box.
-
 unsafe impl<T, R: IntoBaml<T>> IntoBaml<T> for Box<R> {
     unsafe fn pin(&mut self, roots: Roots) {
         unsafe { (**self).pin(roots) }
@@ -279,19 +255,9 @@ unsafe impl<T, R: ReadOwned<T>> ReadOwned<T> for Box<R> {
     }
 }
 
-// ── Tuples ───────────────────────────────────────────────────────────────────
-
-/// The parameters of a BAML function, as a tuple.
-///
-/// # Safety
-/// `encode_each` must give one value per parameter, each of its type.
 pub unsafe trait Params: 'static {
-    /// The arguments, with objects as handles.
     type Args<'s>: Send;
 
-    /// # Safety
-    /// As for [`IntoBaml::encode`]. Entry `function` of `roots` must be a
-    /// function with these parameters.
     unsafe fn encode_each(args: Self::Args<'_>, roots: Roots, function: u32) -> Vec<RawVal>;
 }
 
@@ -403,8 +369,6 @@ tuples!(A RA 0, B RB 1, C RC 2, D RD 3, E RE 4, F RF 5);
 tuples!(A RA 0, B RB 1, C RC 2, D RD 3, E RE 4, F RF 5, G RG 6);
 tuples!(A RA 0, B RB 1, C RC 2, D RD 3, E RE 4, F RF 5, G RG 6, H RH 7);
 
-// ── Lists and maps ───────────────────────────────────────────────────────────
-
 unsafe impl<T: BamlType, R: IntoBaml<T>> IntoBaml<Array<T>> for Vec<R> {
     unsafe fn pin(&mut self, roots: Roots) {
         for item in self {
@@ -483,39 +447,27 @@ unsafe impl<K, V, A: ReadOwned<K>, B: ReadOwned<V>> ReadOwned<Map<K, V>> for Vec
     }
 }
 
-// ── Rust classes ─────────────────────────────────────────────────────────────
-
-/// An object of a Rust class whose struct the generated crate cannot name.
-///
-/// Use `.into()` to make one from an `Arc`, and [`get`](Self::get) to open it.
 pub struct RustObject {
-    /// One owner of the struct, which `vtable.drop_fn` gives back.
     data: *const c_void,
     vtable: &'static RustPayloadVTable,
     class: *const u8,
 }
 
-// SAFETY: A `RustPayloadVTable` with `share_fn` is only made for an `Arc` of a
-// `Send + Sync` struct. `class` is never written through.
 unsafe impl Send for RustObject {}
-// SAFETY: As above.
 unsafe impl Sync for RustObject {}
 
 impl RustObject {
-    /// The struct, if it is a `T`.
     pub fn get<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         if (self.vtable.type_id)() != std::any::TypeId::of::<T>() {
             return None;
         }
         let data = self.data.cast::<T>();
-        // SAFETY: `data` is an `Arc<T>`, as the type id says.
         unsafe {
             Arc::increment_strong_count(data);
             Some(Arc::from_raw(data))
         }
     }
 
-    /// Adds an owner, if the struct can have one outside BAML's heap.
     unsafe fn share(
         data: *const c_void,
         vtable: &'static RustPayloadVTable,
@@ -532,14 +484,12 @@ impl RustObject {
 
 impl Clone for RustObject {
     fn clone(&self) -> Self {
-        // SAFETY: `self` is an owner of `data`.
         unsafe { Self::share(self.data, self.vtable, self.class) }.expect("it was shared before")
     }
 }
 
 impl Drop for RustObject {
     fn drop(&mut self) {
-        // SAFETY: `self` is one owner of `data`.
         unsafe { (self.vtable.drop_fn)(self.data.cast_mut()) };
     }
 }
@@ -551,8 +501,6 @@ impl fmt::Debug for RustObject {
 }
 
 impl RustObject {
-    /// The object of a `rust class` whose struct the package `Pkg` names. The
-    /// generated crate of each package has `rust_object`, which picks `Pkg`.
     pub fn from_class<Pkg, T: RustClass<Pkg>>(value: Arc<T>) -> Self {
         Self {
             data: Arc::into_raw(value).cast(),
@@ -562,8 +510,6 @@ impl RustObject {
     }
 }
 
-/// A [`RustObject`] whose struct the package `Pkg` names. What a function
-/// returns as `Arc<T>` is written as this.
 pub struct OwnRustObject<Pkg>(PhantomData<fn() -> Pkg>);
 
 unsafe impl<Pkg: 'static> BamlType for OwnRustObject<Pkg> {
@@ -620,7 +566,6 @@ unsafe impl IntoBaml<Self> for RustObject {
     unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
         let object = std::mem::ManuallyDrop::new(self);
         let mut raw = RawVal::NULL;
-        // SAFETY: The new object takes over this owner of `data`.
         unsafe {
             ffi::baml_native_rt_alloc_rust_object(
                 roots.ctx,

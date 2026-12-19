@@ -1,13 +1,3 @@
-//! Dual WebAssembly module builder supporting BOTH:
-//! 1. **Relocatable `.o` output** (`finish_object`) consumed by `wasm-ld`
-//!    (`--gc-sections`) for Option A AOT static linking.
-//! 2. **Single-pass dynamic `.wasm` output** (`finish_dynamic`) for Layer 8
-//!    `reflect.Package.compile` runtime module loading.
-//!
-//! Imports and defined functions may be declared in any order; `FuncId`s are
-//! remapped into standard wasm function index order (`[imports..., defined...]`)
-//! when finishing.
-
 use rustc_hash::FxHashMap;
 use wasm_encoder::{
     CodeSection, ConstExpr, DataSection, ElementSection, Elements, EntityType, ExportKind,
@@ -27,34 +17,25 @@ use crate::{
     util::to_u32,
 };
 
-/// A relocation inside a static data segment.
 #[derive(Clone, Debug)]
 pub enum DataReloc {
-    /// Patch a 4-byte little-endian `u32` at `at` with `addr(target) + addend`.
     DataAddr {
         at: u32,
         target: DataSegId,
         addend: u32,
     },
-    /// Patch a 4-byte little-endian `u32` at `at` with `addr(symbol) + addend`.
     DataSymAddr {
         at: u32,
         symbol: String,
         addend: u32,
     },
-    /// Patch a 4-byte little-endian `u32` at `at` with the indirect table index of `func`.
     FuncTableIndex { at: u32, func: FuncId },
-    /// Patch a 4-byte `u32` at `at` with the final site table's address (`0` if empty).
     SiteTableAddr { at: u32 },
-    /// Patch a 4-byte `u32` at `at` with the final site count.
     SiteCount { at: u32 },
-    /// Patch a 4-byte `u32` at `at` with `data_len` (dynamic mode; `0` in `.o` mode).
     DataLen { at: u32 },
-    /// Patch a 4-byte `u32` at `at` with `table_len` (dynamic mode; `0` in `.o` mode).
     TableLen { at: u32 },
 }
 
-/// An exported data symbol defined inside a `DataSegment`.
 #[derive(Clone, Debug)]
 pub struct ExportedDataSym {
     pub name: String,
@@ -63,7 +44,6 @@ pub struct ExportedDataSym {
     pub no_strip: bool,
 }
 
-/// One static data segment owned by the module.
 #[derive(Clone, Debug)]
 pub(crate) struct DataSegment {
     pub(crate) name: String,
@@ -100,7 +80,6 @@ enum FuncEntry {
     },
 }
 
-/// Result of finishing a dynamic `.wasm` module.
 #[derive(Clone, Debug)]
 pub struct DynamicModuleOutput {
     pub bytes: Vec<u8>,
@@ -111,7 +90,6 @@ pub struct DynamicModuleOutput {
     pub seg_addrs: Vec<u32>,
 }
 
-/// Result of finishing a relocatable scion `.wasm` module (base-global mode).
 #[derive(Clone, Debug)]
 pub struct ScionWasmOutput {
     pub wasm_bytes: Vec<u8>,
@@ -119,7 +97,6 @@ pub struct ScionWasmOutput {
     pub site_table: Vec<u8>,
 }
 
-/// Result of finishing a relocatable `.o` object file.
 #[derive(Clone, Debug)]
 pub struct ObjectOutput {
     pub bytes: Vec<u8>,
@@ -127,36 +104,23 @@ pub struct ObjectOutput {
     pub defined_functions: usize,
 }
 
-/// Builds a WebAssembly module (either relocatable `.o` or dynamic `.wasm`).
-/// Function symbol export entry recorded by [`ModuleBuilder`].
 #[derive(Debug, Clone)]
 pub(crate) struct FuncExport {
     pub(crate) name: String,
-    /// When `true`, marks the symbol as a public Wasm export (`WASM_SYM_EXPORTED`
-    /// in `.o` mode, export section entry in dynamic mode). When `false`, emits
-    /// a linker-only non-stripped symbol (`WASM_SYM_NO_STRIP`) without adding it
-    /// to the final Wasm export section.
     pub(crate) public_export: bool,
 }
 
 pub struct ModuleBuilder {
     config: RuntimeConfig,
-    /// `Some(bases)` for fixed-base dynamic `.wasm` mode; `None` for `.o` or scion mode.
     dynamic_bases: Option<ModuleBases>,
-    /// `true` when building a position-independent scion `.wasm` module whose
-    /// arena/table/site bases are supplied via imported immutable `i32` globals.
     scion_mode: bool,
     types: Vec<(Vec<ValType>, Vec<ValType>)>,
     type_map: FxHashMap<(Vec<ValType>, Vec<ValType>), TypeId>,
-    /// Unified function list (imports & defined funcs may be added in any order).
     funcs: Vec<FuncEntry>,
-    /// Parallel metadata vectors updated incrementally so `define_function` is O(1)
-    /// instead of scanning every declared function on each definition.
     func_is_import: Vec<bool>,
     func_results: Vec<usize>,
     import_map: FxHashMap<(String, String), FuncId>,
     exported_funcs: FxHashMap<FuncId, FuncExport>,
-    /// Exported immutable `i32` globals pointing at data segments (dynamic mode).
     exported_data_globals: Vec<(String, DataSegId)>,
     segments: Vec<DataSegment>,
     sites: Vec<SiteEntry>,
@@ -167,21 +131,16 @@ pub struct ModuleBuilder {
 }
 
 impl ModuleBuilder {
-    /// Starts a builder for Option A relocatable `.o` output.
     pub fn new_object(config: RuntimeConfig) -> Self {
         Self::new_inner(config, None, false)
     }
 
-    /// Starts a builder for single-pass dynamic `.wasm` output with fixed bases.
     pub fn new_dynamic(config: RuntimeConfig, bases: ModuleBases) -> Self {
         assert!(bases.table_base >= 1, "table_base must be >= 1");
         assert!(bases.site_base >= 1, "site_base must be >= 1");
         Self::new_inner(config, Some(bases), false)
     }
 
-    /// Starts a builder for a relocatable base-global scion `.wasm` module
-    /// (zero Wasm `DataSection`; arena/table/site bases imported as immutable
-    /// `i32` globals `env.__baml_{ro,data,table,site}_base`).
     pub fn new_scion(config: RuntimeConfig) -> Self {
         Self::new_inner(config, None, true)
     }
@@ -225,8 +184,6 @@ impl ModuleBuilder {
         self.dynamic_bases.is_none() && !self.scion_mode
     }
 
-    /// Reserves a 0-based local slot in this scion module's indirect function
-    /// table slice (`env.__baml_table_base + slot`). Idempotent per `func`.
     pub fn reserve_table_slot(&mut self, func: FuncId) -> Result<u32, EmitError> {
         if let Some(&slot) = self.table_slots.get(&func) {
             return Ok(slot);
@@ -237,7 +194,6 @@ impl ModuleBuilder {
         Ok(slot)
     }
 
-    /// Interns a wasm function type and returns its [`TypeId`].
     pub fn func_type(&mut self, params: &[ValType], results: &[ValType]) -> TypeId {
         let key = (params.to_vec(), results.to_vec());
         if let Some(&id) = self.type_map.get(&key) {
@@ -249,12 +205,6 @@ impl ModuleBuilder {
         id
     }
 
-    /// Imports a function (may be called lazily in any order).
-    ///
-    /// Reusing an existing `(module, name)` with the exact same signature
-    /// returns its existing [`FuncId`]. Calling again with a different
-    /// parameter or result signature records a signature-conflict error that
-    /// `finish_object` / `finish_dynamic` will return.
     pub fn import_function(
         &mut self,
         module: &str,
@@ -288,7 +238,6 @@ impl ModuleBuilder {
         id
     }
 
-    /// Forward-declares a defined function with raw wasm parameter & result types.
     pub fn declare_function(
         &mut self,
         name: &str,
@@ -311,7 +260,6 @@ impl ModuleBuilder {
         id
     }
 
-    /// Alias for [`Self::declare_raw_function`] (raw ABI).
     pub fn declare_raw_function(
         &mut self,
         name: &str,
@@ -321,7 +269,6 @@ impl ModuleBuilder {
         self.declare_function(name, params, results)
     }
 
-    /// Forward-declares a BAML ABI function (prepends `fp: i32` before `params`).
     pub fn declare_baml_function(
         &mut self,
         name: &str,
@@ -347,7 +294,6 @@ impl ModuleBuilder {
         id
     }
 
-    /// Creates a [`Function`] IR builder matching a previously declared [`FuncId`].
     pub fn new_function(&self, id: FuncId) -> Function {
         match &self.funcs[id.index() as usize] {
             FuncEntry::Defined {
@@ -361,8 +307,6 @@ impl ModuleBuilder {
         }
     }
 
-    /// Exports a defined function publicly under `export_name` (`WASM_SYM_EXPORTED`
-    /// in `.o` mode and an entry in the Wasm export section in dynamic mode).
     pub fn export_function(&mut self, func: FuncId, export_name: &str) {
         self.exported_funcs.insert(
             func,
@@ -373,10 +317,6 @@ impl ModuleBuilder {
         );
     }
 
-    /// Exposes a defined function as a linker-visible, non-stripped symbol
-    /// (`WASM_SYM_NO_STRIP` without `WASM_SYM_EXPORTED`) so `wasm-ld` can resolve
-    /// references from companion runtime archives without adding it to the public
-    /// Wasm export section.
     pub fn export_linker_symbol(&mut self, func: FuncId, symbol_name: &str) {
         self.exported_funcs.insert(
             func,
@@ -387,18 +327,14 @@ impl ModuleBuilder {
         );
     }
 
-    /// Exports an immutable `i32` global holding the address of `seg` (used in
-    /// dynamic `.wasm` mode for `BAML_PROGRAM`; in `.o` mode, use `ExportedDataSym`).
     pub fn export_data_global(&mut self, name: &str, seg: DataSegId) {
         self.exported_data_globals.push((name.to_string(), seg));
     }
 
-    /// Returns the dynamic `ModuleBases` if in dynamic mode, or default bases (`0, 1, 1`) in `.o` mode.
     pub fn bases(&self) -> ModuleBases {
         self.dynamic_bases.unwrap_or_default()
     }
 
-    /// Adds a static data segment and returns its [`DataSegId`].
     pub fn add_data_segment(
         &mut self,
         name: impl Into<String>,
@@ -418,7 +354,6 @@ impl ModuleBuilder {
         id
     }
 
-    /// Appends relocations or replaces bytes on an existing data segment.
     pub fn patch_data_segment(
         &mut self,
         seg: DataSegId,
@@ -434,7 +369,6 @@ impl ModuleBuilder {
         s.exported_symbols.extend(exported_symbols);
     }
 
-    /// Reserves a dynamic table slot for `func` (used only in dynamic mode).
     fn dynamic_table_index(&mut self, func: FuncId) -> Result<u32, EmitError> {
         if let Some(&idx) = self.table_slots.get(&func) {
             return Ok(idx);
@@ -449,8 +383,6 @@ impl ModuleBuilder {
         Ok(idx)
     }
 
-    /// Plans, compacts, GC-verifies, and structures `func` into its pre-declared `FuncId`,
-    /// generating its resume thunk if needed.
     pub fn define_function(&mut self, id: FuncId, func: &Function) -> Result<(), EmitError> {
         let (declared_ty, declared_abi, declared_name, declared_param_kinds) =
             match self.funcs.get(id.index() as usize) {
@@ -486,12 +418,9 @@ impl ModuleBuilder {
             )));
         }
 
-        // Snapshot builder state so a failed plan/structure attempt leaves no
-        // dangling resume thunk declaration or reserved dynamic table slot.
         let saved_funcs_len = self.funcs.len();
         let saved_table_len = self.table_funcs.len();
 
-        // Reserve a resume thunk if this function has any suspendable safepoint.
         let (thunk_func, thunk_table_index) = if needs_resume_thunk(func) {
             let thunk_name = format!("{}__resume", func.name());
             let tf = self.declare_function(&thunk_name, &[ValType::I32], &[]);
@@ -577,7 +506,6 @@ impl ModuleBuilder {
         Ok(())
     }
 
-    /// Encodes the accumulated site table into a new data segment and returns its [`DataSegId`].
     pub fn emit_site_table_segment(&mut self) -> (DataSegId, u32) {
         let (bytes, relocs) = encode_site_table_with_relocs(&self.sites);
         let data_relocs: Vec<DataReloc> = if self.dynamic_bases.is_none() {
@@ -609,8 +537,6 @@ impl ModuleBuilder {
             .count()
     }
 
-    /// Reorders `funcs` into `[imports..., defined...]` and rewrites all `FuncId`
-    /// references in bodies, exports, table slots, and data relocations.
     #[allow(clippy::type_complexity)]
     fn finalize_func_order(
         funcs: Vec<FuncEntry>,
@@ -662,7 +588,6 @@ impl ModuleBuilder {
             defined.push(df);
         }
 
-        // Rewrite FuncIds in all defined function bodies.
         for df in &mut defined {
             for inst in &mut df.body {
                 match inst {
@@ -673,7 +598,6 @@ impl ModuleBuilder {
                 }
             }
         }
-        // Rewrite FuncIds in data segment relocations and site thunk references.
         for seg in segments {
             for r in &mut seg.relocs {
                 if let DataReloc::FuncTableIndex { func, .. } = r {
@@ -708,8 +632,6 @@ impl ModuleBuilder {
         ))
     }
 
-    /// Validates that every relocation's 4-byte field and every exported symbol
-    /// offset lies within its owning segment's final byte length.
     fn validate_segments(&self) -> Result<(), EmitError> {
         for seg in &self.segments {
             let len = seg.bytes.len();
@@ -747,7 +669,6 @@ impl ModuleBuilder {
         Ok(())
     }
 
-    /// Finishes as a standard WebAssembly relocatable object file (`.o`) for `wasm-ld`.
     pub fn finish_object(mut self) -> Result<ObjectOutput, EmitError> {
         if let Some(err) = self.deferred_error.take() {
             return Err(err);
@@ -759,7 +680,6 @@ impl ModuleBuilder {
         }
         self.validate_segments()?;
         let (site_table_seg, site_count) = self.emit_site_table_segment();
-        // Resolve meta relocations (`SiteTableAddr`, `SiteCount`, `DataLen`, `TableLen`) in `.o` mode.
         for seg in &mut self.segments {
             let mut kept = Vec::with_capacity(seg.relocs.len());
             for r in std::mem::take(&mut seg.relocs) {
@@ -781,7 +701,6 @@ impl ModuleBuilder {
                         seg.bytes[a..a + 4].copy_from_slice(&site_count.to_le_bytes());
                     }
                     DataReloc::DataLen { at } | DataReloc::TableLen { at } => {
-                        // Explicitly zeroed in `.o` mode (wasm-ld manages linear memory & table).
                         let a = at as usize;
                         seg.bytes[a..a + 4].copy_from_slice(&0u32.to_le_bytes());
                     }
@@ -814,7 +733,6 @@ impl ModuleBuilder {
         })
     }
 
-    /// Finishes as a standalone single-pass dynamic `.wasm` module.
     #[allow(clippy::too_many_lines)]
     pub fn finish_dynamic(mut self) -> Result<DynamicModuleOutput, EmitError> {
         if let Some(err) = self.deferred_error.take() {
@@ -836,10 +754,6 @@ impl ModuleBuilder {
                 self.table_funcs,
             )?;
 
-        // 1. Lay out all data segments sequentially from `bases.data_base`.
-        //    When `bases.data_base == 0`, reserve 8 bytes of leading padding so
-        //    no static segment (especially static metadata) ever lands at null
-        //    address `0` (which the runtime treats as absent/uninitialized).
         let mut cursor = if bases.data_base == 0 {
             8
         } else {
@@ -875,7 +789,6 @@ impl ModuleBuilder {
         }
         let data_len = cursor - bases.data_base;
 
-        // 2. Collect all functions referenced by `FuncTableIndex` in code or data.
         let mut ensure_table_slot = |fid: FuncId| -> Result<u32, EmitError> {
             if let Some(&idx) = func_to_slot.get(&fid) {
                 return Ok(idx);
@@ -905,7 +818,6 @@ impl ModuleBuilder {
             }
         }
 
-        // 3. Patch all data segment relocations in-place.
         let table_len = to_u32(table_funcs.len());
         if table_len > 0 && bases.table_base.checked_add(table_len).is_none() {
             return Err(EmitError::Module(
@@ -955,7 +867,6 @@ impl ModuleBuilder {
             }
         }
 
-        // 4. Emit standard wasm sections.
         let mut module = Module::new();
 
         let mut type_sec = TypeSection::new();
@@ -1020,7 +931,6 @@ impl ModuleBuilder {
         }
         module.section(&func_sec);
 
-        // Defined immutable `i32` globals for `exported_data_globals` (e.g. `BAML_PROGRAM`).
         let first_defined_global = u32::from(worker_global_idx.is_some());
         if !self.exported_data_globals.is_empty() {
             let mut global_sec = wasm_encoder::GlobalSection::new();
@@ -1189,12 +1099,6 @@ impl ModuleBuilder {
         })
     }
 
-    /// Finishes as a relocatable base-global scion `.wasm` module:
-    /// - Zero Wasm `DataSection` (all data lives in `Scion.image` / `PackageArena`).
-    /// - Imports 4 immutable `i32` globals (`env.__baml_{ro,data,table,site}_base`).
-    /// - Active element segment at `ConstExpr::global_get(table_base_global)`.
-    /// - Site table stores `local_slot + 1` for each suspendable resume thunk
-    ///   (`0` = non-suspendable), patched by `WasmScionHost::reserve_code`.
     #[allow(clippy::too_many_lines)]
     pub fn finish_scion(
         mut self,
@@ -1219,7 +1123,6 @@ impl ModuleBuilder {
                 self.table_funcs,
             )?;
 
-        // Ensure every FuncTableIndex in code and every resume thunk in sites has a local slot.
         let mut ensure_slot = |fid: FuncId| -> u32 {
             if let Some(&slot) = func_to_slot.get(&fid) {
                 return slot;
@@ -1243,7 +1146,6 @@ impl ModuleBuilder {
         }
         let table_len = to_u32(table_funcs.len());
 
-        // Encode site table with `local_slot + 1` in each resume-thunk word (0 = none).
         let site_table = if self.sites.is_empty() {
             Vec::new()
         } else {
@@ -1459,7 +1361,6 @@ impl ModuleBuilder {
     }
 }
 
-/// Validates a standalone WebAssembly module with `wasmparser` (enabling tail calls).
 pub fn validate_module(bytes: &[u8]) -> Result<(), EmitError> {
     let mut features = wasmparser::WasmFeatures::default();
     features.insert(wasmparser::WasmFeatures::TAIL_CALL);
@@ -1470,8 +1371,6 @@ pub fn validate_module(bytes: &[u8]) -> Result<(), EmitError> {
     Ok(())
 }
 
-/// Validates a linked WebAssembly module and verifies that it exports linear
-/// `memory` plus every required function name in `required_exports`.
 pub fn validate_module_exports(bytes: &[u8], required_exports: &[&str]) -> Result<(), EmitError> {
     if bytes.is_empty() {
         return Err(EmitError::Validation("empty WebAssembly module".into()));

@@ -7,8 +7,6 @@ import { section } from '@/components/home/analytics';
 import { SIGNUP } from '@/components/home/links';
 import { PAGE_WRAP, PageShell } from '@/components/home/page-shell';
 import { Button, Cmd } from '@/components/home/ui';
-// CONTENT PARITY: keep substantive copy and commands in sync with
-// content/quickstart.md. Update both representations in the same change.
 import { type Command, Commands } from './_components/commands';
 import { TryBaml } from './_components/try-baml';
 
@@ -20,11 +18,6 @@ export const metadata = createMetadata({
   path: '/quickstart',
   title: 'Quickstart',
 });
-
-// The install page, in the homepage's BAML lane, linked from the nav's bar and Platform menu and from
-// the footer. It offers one prompt to hand to a coding agent, then the same setup as numbered steps
-// for anyone who would rather run the commands, then what to write in BAML first, then where to go
-// once BAML is running: Boundary's cloud for production, Discord, and a few links.
 
 type Step = {
   after?: { body: ReactNode; commands: Command[] };
@@ -117,7 +110,6 @@ const HANDY_LINKS = [
   },
 ];
 
-// The smallest workflow that runs baml-action on pull requests. The action's README has the rest.
 const WORKFLOW = `name: BAML
 on: [pull_request]
 permissions:
@@ -134,7 +126,6 @@ const H2 =
   'font-display font-medium text-[24px] leading-[1.2] tracking-[-0.02em] text-head';
 const BODY = 'text-[16px] leading-[1.6] text-body';
 
-/** The quickstart: an agent prompt, the same setup as numbered steps, then production and help. */
 export default function QuickstartPage() {
   return (
     <PageShell>
@@ -154,7 +145,6 @@ export default function QuickstartPage() {
             Copy one prompt into Claude Code, Codex, or Cursor, and it runs the
             steps below for you.
           </p>
-          {/* The install unit spans the column so it lines up with the steps below. */}
           <div className="mt-6 [&>div]:max-w-none">
             <TryBaml />
           </div>

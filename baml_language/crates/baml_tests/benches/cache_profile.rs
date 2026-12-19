@@ -1,11 +1,3 @@
-//! Cache & instruction profiling for BEX VM using hardware performance counters.
-//!
-//! - **macOS**: Uses darwin-kperf (requires sudo)
-//! - **Linux**: Use `perf stat` CLI wrapper (no code dep needed)
-//!
-//! Usage:
-//!   cargo build --bench cache_profile --profile profiling
-//!   sudo ./target/profiling/cache_profile [--output path.json]
 #![allow(clippy::disallowed_methods)]
 
 #[cfg(not(target_os = "macos"))]
@@ -34,7 +26,6 @@ mod macos_main {
     use darwin_kperf_events::Event;
     use sys_native::{CallId, SysOpsExt};
 
-    // Split into 3 groups to avoid counter slot conflicts on M2.
     const EVENTS_A: [Event; 4] = [
         Event::FixedCycles,
         Event::FixedInstructions,
@@ -55,8 +46,6 @@ mod macos_main {
         Event::InstBranch,
         Event::BranchMispredNonspec,
     ];
-
-    // ---- workload definitions ----
 
     struct Workload {
         name: &'static str,
@@ -109,8 +98,6 @@ function main() -> int {
 "#,
         },
     ];
-
-    // ---- counters ----
 
     #[derive(Clone)]
     struct Counters {
@@ -228,8 +215,6 @@ function main() -> int {
         r.chars().rev().collect()
     }
 
-    // ---- engine helpers ----
-
     fn compile_source(source: &str) -> (ProjectDatabase, BexEngine) {
         let mut db = ProjectDatabase::new();
         let package = db.workspace(Path::new("."));
@@ -252,8 +237,6 @@ function main() -> int {
         ))
         .expect("execution failed")
     }
-
-    // ---- profiling ----
 
     fn run_pass<const N: usize>(
         sampler: &Sampler,
@@ -279,7 +262,7 @@ function main() -> int {
             runs.push(deltas);
         }
         thread.stop().expect("stop");
-        runs.sort_by_key(|r| r[0]); // sort by cycles
+        runs.sort_by_key(|r| r[0]);
         runs
     }
 
@@ -288,7 +271,6 @@ function main() -> int {
         let engine = Arc::new(engine);
         let rt = tokio::runtime::Runtime::new().expect("runtime creation failed");
 
-        // Warmup
         let _ = call_main(&rt, &engine);
 
         let a = run_pass(sampler, EVENTS_A, &rt, &engine, repeats, "A");
@@ -310,8 +292,6 @@ function main() -> int {
             branch_mispred: c[3],
         }
     }
-
-    // ---- main ----
 
     pub fn run() {
         let sampler = match Sampler::new() {
@@ -427,7 +407,6 @@ function main() -> int {
             sampler.release().ok();
         }
 
-        // Write JSON
         let json_path = output_path.unwrap_or_else(|| format!("/tmp/bex-perf-{}.json", commit));
 
         let mut json = String::from("{\n");
@@ -453,4 +432,4 @@ function main() -> int {
         eprintln!("\n[kperf] Results saved to {}", json_path);
         println!();
     }
-} // mod macos_main
+}

@@ -1,17 +1,3 @@
-//! The parts of an LLM function's output a model can never fill.
-//!
-//! A model answers with JSON, so the runtime drops a return-type union
-//! member with no JSON form (`uint8array | string` asks for a `string`), and
-//! an optional field of such a type is only ever `null`. The runtime decides
-//! this with [`baml_type::json_inhabit`]; these queries run the same analysis
-//! on the declared return type, so the compiler can warn where the type is
-//! written.
-//!
-//! Only a return type known at compile time is analyzed. A generic one, or
-//! one that reaches `unknown`, an interface, or a declaration served from a
-//! package interface, gets no findings: the runtime checks it when it is
-//! called.
-
 use baml_base::{Name, SourceRoot};
 use baml_compiler2_hir::loc::{DeclRef, FunctionLoc};
 use baml_type::{
@@ -22,24 +8,13 @@ use baml_type::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// What a model can never return from one LLM function.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LlmOutputFindings {
-    /// Each member of the return type the model can never return, and
-    /// whether that is because it has no values at all (rather than no JSON
-    /// form). The whole return type when nothing in it can be returned.
     pub dropped: Vec<(Ty, bool)>,
-    /// What the model can return instead: the return type without the
-    /// dropped members. `None` when it can return nothing.
     pub kept: Option<Ty>,
-    /// The optional fields, in classes the return type reaches, that the
-    /// model can never fill, so they are always `null`: each class's name and
-    /// the field's name. `@skip` fields are not among them.
     pub always_null: Vec<(DeclName, Name)>,
 }
 
-/// The findings for `function`, or none when it is not an LLM function or its
-/// return type is not known at compile time.
 #[salsa::tracked(returns(ref))]
 pub fn llm_output_findings<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -73,9 +48,6 @@ pub fn llm_output_findings<'db>(
     findings
 }
 
-/// The fields every LLM function in the package `root` leaves always `null`
-/// ([`LlmOutputFindings::always_null`]), so a class's own file can warn on
-/// them.
 #[salsa::tracked(returns(ref))]
 pub fn package_always_null_fields(
     db: &dyn baml_compiler2_hir::Db,
@@ -97,10 +69,6 @@ pub fn package_always_null_fields(
     fields
 }
 
-/// The compiler's declarations as the JSON analysis reads them. A
-/// declaration served from a package interface has no `@skip` information,
-/// so it stops the analysis, as do the types whose JSON form only the
-/// runtime decides.
 struct CompilerDefs<'db> {
     db: &'db dyn baml_compiler2_hir::Db,
 }
@@ -116,7 +84,6 @@ impl JsonDefs<DeclName> for CompilerDefs<'_> {
         let DeclRef::Source(class) = crate::layout::class_ref_of(self.db, head).ok_or(())? else {
             return Err(());
         };
-        // A `rust class` or a capability is built only by the runtime.
         if crate::layout::class_crossing(self.db, DeclRef::Source(class)).runtime_owned() {
             return Ok(JsonClass::RuntimeOwned);
         }
@@ -163,7 +130,6 @@ impl JsonDefs<DeclName> for CompilerDefs<'_> {
         RuntimeTy::try_from(&value).map_err(|_| ())
     }
 
-    /// A `baml.media` class is media, whose JSON form is its own.
     fn media(&self, head: &DeclName) -> bool {
         baml_type::compiler_aliases::media_class(
             baml_compiler2_hir::package::lang_roots(self.db),
@@ -186,10 +152,6 @@ struct Walk<'a, 'db> {
 }
 
 impl Walk<'_, '_> {
-    /// `ty`, a `Json` type, without the members a model can never return,
-    /// which go to `dropped`: each union at the top, under a list or map
-    /// there, or behind an alias. An alias with nothing dropped keeps its
-    /// name.
     fn kept(
         &self,
         ty: &RuntimeTy<DeclName>,
@@ -237,9 +199,6 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Records in `out` each optional field the model can never fill, in
-    /// the classes the `Json` parts of `ty` reach. A generic class's field is
-    /// left out: whether it can be filled depends on the arguments.
     fn always_null(
         &self,
         ty: &RuntimeTy<DeclName>,
@@ -283,9 +242,6 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Whether `ty` is optional, but holds nothing else a model can fill:
-    /// `uint8array?`, or an alias of one. Plain `null` is not: it is only
-    /// `null` as written.
     fn only_null(&self, ty: &RuntimeTy<DeclName>, aliases: &mut FxHashSet<DeclName>) -> bool {
         match ty {
             RuntimeTy::Union(_) => {

@@ -1,18 +1,8 @@
-//! IDE-layer data → LSP protocol types.
-//!
-//! `baml_ide` returns plain data (files, byte ranges, structured
-//! [`TypeInfo`]); this module owns the presentation: URIs through the
-//! stdlib-aware [`crate::roots::RootsView`], positions through the session's
-//! negotiated [`PositionCodec`], and hover *markdown* — deliberately a
-//! protocol-layer rendering of `TypeInfo`, never produced by the ide crate.
-
 use baml_ide::{DefinitionKind, OutlineItem, TypeInfo};
 use lsp_types::{DocumentSymbol, SymbolKind};
 
 use crate::{paths, position_codec::PositionCodec, snapshot::Snapshot};
 
-/// The LSP location for an ide-layer location, in the session's encoding.
-/// `None` when the target path cannot be represented as a URI.
 pub(super) fn location(
     snap: &Snapshot,
     target: baml_ide::resolve::Location,
@@ -26,11 +16,6 @@ pub(super) fn location(
     })
 }
 
-/// Hover markdown for a [`TypeInfo`], rust-analyzer's shape spelled in
-/// BAML's `.`-paths: the owning path in its own fence above the
-/// declaration, the declaration block, then docs below a `---` separator —
-/// plus, for a class with methods, a pointer at `baml describe` (hover
-/// never inlines method lists).
 pub(super) fn hover_markdown(info: &TypeInfo) -> String {
     let mut out = String::new();
     if let Some(owner) = info.owner_path() {
@@ -89,8 +74,6 @@ pub(super) fn hover_markdown(info: &TypeInfo) -> String {
     out
 }
 
-/// The LSP symbol kind for a definition kind. LSP has no alias notion, so it
-/// maps to the nearest renderable icon.
 pub(super) fn symbol_kind(kind: DefinitionKind) -> SymbolKind {
     match kind {
         DefinitionKind::Class => SymbolKind::CLASS,
@@ -108,7 +91,6 @@ pub(super) fn symbol_kind(kind: DefinitionKind) -> SymbolKind {
     }
 }
 
-/// An outline item (and its children) as a `DocumentSymbol` tree.
 pub(super) fn document_symbol(item: &OutlineItem, codec: &PositionCodec<'_>) -> DocumentSymbol {
     #[expect(
         deprecated,
@@ -135,12 +117,6 @@ pub(super) fn document_symbol(item: &OutlineItem, codec: &PositionCodec<'_>) -> 
     }
 }
 
-/// A completion, on the wire.
-///
-/// `sort_text` carries the ide layer's ranking: the list arrives best-first,
-/// so the index IS the rank, zero-padded so the editor's lexicographic sort
-/// reproduces it. `filter_text` is the label — the edit's range starts where
-/// the fragment does, so the client filters on the same text it will replace.
 pub(super) fn completion_item(
     item: &baml_ide::Completion,
     rank: usize,
@@ -151,8 +127,6 @@ pub(super) fn completion_item(
         (baml_ide::CompletionInsert::Snippet(snippet), true) => {
             (snippet.clone(), Some(lsp_types::InsertTextFormat::SNIPPET))
         }
-        // A client without snippet support gets the placeholders collapsed,
-        // never the literal `${1:…}` markers.
         (insert, _) => (insert.plain_text(), None),
     };
     lsp_types::CompletionItem {

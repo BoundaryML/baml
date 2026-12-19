@@ -1,60 +1,24 @@
-// The Gemini `generateContent` wire format, shared by both Google backends:
-// root.GeminiClient (generativelanguage.googleapis.com) and root.VertexClient
-// (aiplatform.googleapis.com). Only URL construction and authentication differ
-// between them, so everything below — typed request classes, prompt/journal
-// lowering, the response envelope, the SSE decoder — is written once here and
-// consumed from `vertex.baml` in this same namespace.
-//
-// PLAN §1.5: the request is a tree of typed BAML classes, not `map<string,
-// unknown>` construction. `baml.json.json` appears exactly twice: the
-// `request_body` passthrough (merged last, `ai.wire.merge_request_body`) and
-// the genuinely open-ended tool `parametersJsonSchema`.
-
-// ---------------------------------------------------------------------------
-// Request classes (https://ai.google.dev/api/generate-content#request-body).
-//
-// Every optional field is dropped from the wire body by `_gm_strip_nulls`
-// before it is sent, which is what `#[serde(skip_serializing_if =
-// "Option::is_none")]` did in the Rust builder: Gemini's `Part` is a union, so
-// a part carrying `{"text": "hi", "inlineData": null}` is not the same request
-// as one carrying `{"text": "hi"}`.
-
 class GmInlineData {
     mimeType: string,
     data: string,
 }
 
-/// `mimeType` is optional: the URI forms the API resolves by itself (a YouTube
-/// watch URL, a Files-API handle) carry no MIME type, and guessing one from the
-/// URL's spelling puts a wrong type on the wire.
 class GmFileData {
     mimeType: string?,
     fileUri: string,
 }
 
-/// Gemini has no tool-call ids: a call is correlated to its result by NAME.
 class GmFunctionCall {
     name: string,
     args: map<string, unknown>,
 }
 
-/// `parts` carries the media a tool result produced (`inlineData` /
-/// `fileData` parts only — text rides in `response`); omitted when empty.
 class GmFunctionResponse {
     name: string,
     response: map<string, unknown>,
     parts: GmPart[]?,
 }
 
-/// One `Part` of a content. Exactly one payload field is set; the rest are
-/// stripped before serialization.
-///
-/// `thoughtSignature` is the exception: it is a SIBLING of the payload field,
-/// not a payload of its own. Gemini 3 issues one with every `functionCall` it
-/// emits and REQUIRES it back when that call is replayed in `contents` — a
-/// bare replayed `functionCall` is rejected with HTTP 400 ("Function call is
-/// missing a thought_signature in functionCall parts"), which breaks every
-/// multi-turn tool loop on the 3.x models. See `_gm_encode_call_id`.
 class GmPart {
     text: string?,
     inlineData: GmInlineData?,
@@ -96,9 +60,6 @@ class GmPart {
         }
     }
 
-    /// `signature` is the `thoughtSignature` Gemini issued alongside this call
-    /// (null for a model that issues none, and for a call replayed from a
-    /// journal written before it existed).
     function of_function_call(call: GmFunctionCall, signature: string?) -> GmPart {
         GmPart {
             text: null,
@@ -122,15 +83,11 @@ class GmPart {
     }
 }
 
-/// A `Content`: one turn's parts plus its role. `systemInstruction` is a
-/// Content with no role, hence the optional.
 class GmContent {
     role: string?,
     parts: GmPart[],
 }
 
-/// `parametersJsonSchema` takes an unconstrained JSON Schema document (the
-/// newer field; the legacy `parameters` accepts only the OpenAPI subset).
 class GmFunctionDeclaration {
     name: string,
     description: string,
@@ -149,10 +106,6 @@ class GmToolConfig {
     functionCallingConfig: GmFunctionCallingConfig,
 }
 
-/// The typed subset of `generationConfig` the clients expose as first-class
-/// options. Everything else the API accepts (thinkingConfig, responseSchema,
-/// seed, penalties, …) rides the `request_body` passthrough, which merges into
-/// this object key-by-key rather than replacing it.
 class GmGenerationConfig {
     temperature: float?,
     maxOutputTokens: int?,
@@ -171,11 +124,6 @@ class GmGenerateContentRequest {
     safetySettings: root.SafetySetting[]?,
 }
 
-// ---------------------------------------------------------------------------
-// Response classes. `from_string` ignores unknown fields, and every field is
-// optional because a candidate may carry only some of them (a streamed
-// fragment carries almost none).
-
 class GmRespInlineData {
     mimeType: string?,
     data: string?,
@@ -193,8 +141,6 @@ class GmRespFunctionCall {
 
 class GmRespPart {
     text: string?,
-    // Gemini 2.5 thinking models tag their reasoning parts; the answer is the
-    // untagged text.
     thought: bool?,
     thoughtSignature: string?,
     functionCall: GmRespFunctionCall?,
@@ -224,9 +170,7 @@ class GmCandidate {
 class GmUsageMetadata {
     promptTokenCount: int?,
     candidatesTokenCount: int?,
-    // Context-cache hits, billed at the reduced rate.
     cachedContentTokenCount: int?,
-    // Thinking tokens; Gemini reports them DISJOINTLY from candidatesTokenCount.
     thoughtsTokenCount: int?,
     toolUsePromptTokenCount: int?,
     totalTokenCount: int?,
@@ -238,9 +182,6 @@ class GmPromptFeedback {
     safetyRatings: GmSafetyRating[]?,
 }
 
-/// The `{"error": {...}}` document Google returns for a failed call. It arrives
-/// with a non-2xx status on the unary path (where `ai.wire.send_as` classifies
-/// it) and can also arrive as an SSE payload mid-stream.
 class GmError {
     code: int?,
     message: string?,
@@ -256,20 +197,10 @@ class GmResponse {
     error: GmError?,
 }
 
-// ---------------------------------------------------------------------------
-// Serialization helpers.
-
-/// (internal) Keys whose values are documents supplied by the caller or by reflection, not
-/// wire fields we own: a `null` inside them is DATA (a JSON Schema default, a
-/// tool argument) and must survive.
 function _gm_is_opaque_key(key: string) -> bool {
     key == "args" || key == "response" || key == "parametersJsonSchema"
 }
 
-/// (internal) Drop every null-valued object entry, recursively — the BAML equivalent of
-/// serde's `skip_serializing_if = "Option::is_none"`. Array ELEMENTS are never
-/// dropped (a null element is a positional value), and `_gm_is_opaque_key`
-/// subtrees are copied verbatim.
 function _gm_strip_nulls(value: baml.json.json, opaque: bool) -> baml.json.json {
     if (opaque) {
         return value;
@@ -293,10 +224,6 @@ function _gm_strip_nulls(value: baml.json.json, opaque: bool) -> baml.json.json 
     }
 }
 
-/// (internal) A query-string component. There is no percent-encoder in the stdlib, so this
-/// covers the characters that would otherwise change the URL's structure plus
-/// the ones that are simply illegal in a query. Values that need more than this
-/// (raw UTF-8, control characters) should be encoded by the caller.
 function _gm_encode_query(value: string) -> string {
     value
         .replace_all("%", "%25")
@@ -312,8 +239,6 @@ function _gm_encode_query(value: string) -> string {
         .replace_all("?", "%3F")
 }
 
-/// (internal) Append `params` to `url`, respecting a query string the URL already has
-/// (`:streamGenerateContent?alt=sse`).
 function _gm_apply_query(url: string, params: map<string, string>?) -> string {
     if let items: map<string, string> = params {
         let out = url;
@@ -327,9 +252,6 @@ function _gm_apply_query(url: string, params: map<string, string>?) -> string {
     }
 }
 
-/// (internal) Apply the caller's `headers` option over the provider defaults. Header names
-/// are lower-cased, matching what the HTTP layer does on the wire. Auth headers
-/// are set AFTER this, so a user header can never displace credentials.
 function _gm_apply_headers(
     headers: map<string, string>,
     extra: map<string, string>?,
@@ -344,8 +266,6 @@ function _gm_apply_headers(
     }
 }
 
-/// (internal) The typed `generationConfig`, or null when the client set none of its
-/// fields — an empty object would still be a wire difference.
 function _gm_generation_config(
     temperature: float?,
     max_output_tokens: int?,
@@ -375,19 +295,10 @@ function _gm_generation_config(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Prompt lowering.
-
-/// (internal) The URL a media part was built from, if it was built from one at all.
 function _gm_media_url(media: baml.media.Media) -> string? {
     media.url()
 }
 
-/// (internal) URLs the API resolves SERVER-SIDE and that must therefore never be fetched
-/// and inlined: `gs://` Cloud Storage objects (handled inside `resolve_media`
-/// itself), Files-API handles, and YouTube videos — a documented `fileData`
-/// input on both backends. Fetching a YouTube watch URL inlines the watch
-/// PAGE's HTML as base64 "video", which is garbage on the wire.
 function _gm_is_provider_uri(url: string) -> bool {
     url.starts_with("gs://")
         || url.includes("://generativelanguage.googleapis.com/v1beta/files/")
@@ -397,9 +308,6 @@ function _gm_is_provider_uri(url: string) -> bool {
         || url.includes("://youtu.be/")
 }
 
-/// (internal) A `fileData` URI Gemini resolves by itself carries no MIME type we can know
-/// (a YouTube watch URL has no extension), so send none rather than the guess
-/// `resolve_media` derives from the URL's spelling.
 function _gm_mime_for_uri(url: string, mime: string) -> string? {
     if (url.starts_with("gs://")) {
         mime
@@ -410,16 +318,6 @@ function _gm_mime_for_uri(url: string, mime: string) -> string? {
     }
 }
 
-/// (internal) One prompt media part -> `inlineData` (base64) or `fileData` (a URI the API
-/// resolves itself).
-///
-/// `fetch_url` is the backend's URL strategy, mirroring sys_llm's per-provider
-/// media defaults: the Gemini Developer API has no server-side URL fetch, so an
-/// http(s) URL is downloaded and inlined (`true`), while Vertex takes the URL
-/// through as `fileData.fileUri` (`false`) — which also keeps large media out
-/// of the inline request-size cap. Existing base64, which is what media built
-/// from a file holds, is retained on both backends, and a `_gm_is_provider_uri`
-/// URL is passed through even when `fetch_url` is set.
 function _gm_media_part(media: ai.MediaPart, fetch_url: bool, preview: bool = false) -> GmPart {
     let source = _gm_media_url(media);
     let passthrough = if let url: string = source {
@@ -451,17 +349,6 @@ function _gm_media_part(media: ai.MediaPart, fetch_url: bool, preview: bool = fa
     }
 }
 
-/// One content block -> one `Part`. Gemini takes every media kind at every
-/// position, so the table is all Accept and no position is passed:
-///
-///   position    | text   | image  | pdf    | audio  | video
-///   system      | Accept | Accept | Accept | Accept | Accept
-///   user        | Accept | Accept | Accept | Accept | Accept
-///   assistant   | Accept | Accept | Accept | Accept | Accept
-///   tool_result | Accept | Accept | Accept | Accept | Accept
-///
-/// A tool result's text goes in `functionResponse.response`; its media parts
-/// go in `functionResponse.parts` (`lower_journal`).
 function _lower_block(block: ai.content.Block, fetch_url: bool, preview: bool = false) -> GmPart {
     match (block) {
         let text: ai.content.Text => GmPart.of_text(text.text),
@@ -486,12 +373,6 @@ class Prompt {
     contents: GmContent[],
 }
 
-/// Gemini spells assistant as `model` and carries system instructions outside
-/// `contents`. Role-less prompt content is an ordinary user turn.
-///
-/// ALL system messages merge into one `systemInstruction` (PLAN §5: google
-/// merges, the other providers demote the 2nd+ to user) — matching sys_llm's
-/// builder and the shipped native behavior.
 function lower_prompt(prompt: ai.Prompt, fetch_url: bool = true, preview: bool = false) -> Prompt {
     let system_parts: GmPart[] = [];
     let contents: GmContent[] = [];
@@ -521,29 +402,6 @@ function lower_prompt(prompt: ai.Prompt, fetch_url: bool = true, preview: bool =
     }
 }
 
-/// (internal) ---------------------------------------------------------------------------
-/// Thought signatures (Gemini 3.x).
-///
-/// Gemini 3 returns a `thoughtSignature` on every `functionCall` part and
-/// REJECTS the request (HTTP 400, "Function call is missing a thought_signature
-/// in functionCall parts") when that call is replayed in `contents` without it.
-/// Every multi-turn tool loop replays exactly that, so the signature has to
-/// survive the round-trip through the journal — and the journal's
-/// `ai.content.ToolUse` has only `id`, `name` and `args`, none of which is a
-/// metadata slot.
-///
-/// The id is the one field this client OWNS: Gemini sends no call ids at all,
-/// `parse` synthesizes them (`call_<seq>_<i>`), and they are opaque
-/// correlation handles everywhere else (`ai.wire` documents id shape as "that
-/// provider's business" and deliberately never rewrites them). So the signature
-/// rides the id: `call_0_0~gts~<signature>`. It round-trips through
-/// AssistantMessage -> ToolRequested -> ToolCompleted untouched, needs no shared
-/// -file change, and is stripped back off at the one place that rebuilds the
-/// wire part.
-///
-/// Signatures are base64, which cannot contain `~`, so the marker is
-/// unambiguous; an id without it (another provider's journal, a journal written
-/// before this existed, a 2.x model) simply yields no signature.
 function _gm_sig_marker() -> string {
     "~gts~"
 }
@@ -556,7 +414,6 @@ function _gm_encode_call_id(id: string, signature: string?) -> string {
     }
 }
 
-/// (internal) The `thoughtSignature` carried by a synthesized call id, if it carries one.
 function _gm_call_id_signature(id: string) -> string? {
     let marker = _gm_sig_marker();
     if let at: int = id.index_of(marker) {
@@ -566,14 +423,9 @@ function _gm_call_id_signature(id: string) -> string? {
     }
 }
 
-/// ai.Journal -> generateContent `contents`. Only promptable events lower;
-/// ai.RunStarted, ai.ToolRequested, ai.Usage, and ai.FinalProduced are journal-only.
-/// Consecutive tool results merge into ONE user content of functionResponse
-/// parts, matching how Gemini expects results for a multi-call turn. Gemini
-/// correlates results by tool NAME, not id (`ai.wire.tool_name`).
 function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) -> GmContent[] {
     let contents: GmContent[] = [];
-    let pending: GmPart[] = []; // functionResponse parts awaiting flush
+    let pending: GmPart[] = [];
     for (let e in j.entries()) {
         match (e) {
             let u: ai.events.UserMessage => {
@@ -615,9 +467,6 @@ function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) ->
                             null
                         },
                         let use: ai.content.ToolUse => {
-                            // The `thoughtSignature` Gemini 3 issued with this
-                            // call rides its id; replaying the call without it
-                            // is a hard 400.
                             parts.push(GmPart.of_function_call(
                                 GmFunctionCall {
                                     name: use.name,
@@ -627,9 +476,6 @@ function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) ->
                             ));
                             null
                         },
-                        // Reasoning replay needs the `thoughtSignature` Gemini
-                        // issued with the thought, which ai.content.Reasoning
-                        // does not carry: it lowers to nothing.
                         let r: ai.content.Reasoning => null,
                     };
                 }
@@ -645,7 +491,6 @@ function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) ->
                 null
             },
             let c: ai.events.ToolCompleted => {
-                // Text is the `result`; media rides beside it in `parts`.
                 let result = "";
                 let media: GmPart[] = [];
                 for (let part in _lower_blocks(c.content, fetch_url, preview = preview)) {
@@ -690,17 +535,6 @@ function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) ->
     contents
 }
 
-// ---------------------------------------------------------------------------
-// Body construction — shared by both clients.
-
-/// ai.ModelTurnInput -> the serialized generateContent body.
-///
-/// The last step is always `ai.wire.merge_request_body`, so `request_body`
-/// overrides everything the typed request built (and a null value in it DELETES
-/// the key the client injected).
-///
-/// `fetch_url` is the backend's media strategy (see `_gm_media_part`): the
-/// Developer API inlines http(s) media, Vertex passes the URL through.
 function gemini_build_body(
     input: ai.ModelTurnInput,
     provider: string,
@@ -719,10 +553,6 @@ function gemini_build_body(
         contents.push(item);
     }
 
-    // Gemini requires `contents` to start with a user turn. In the unusual
-    // system-only / assistant-first shape, move the system parts into a
-    // leading user content instead of sending an invalid request; otherwise
-    // keep the authored system role in `systemInstruction`.
     let system: GmContent? = null;
     let first_role = contents.at(0)?.role ?? "";
     if (first_role != "user" && lowered.system_parts.length() > 0) {
@@ -744,9 +574,6 @@ function gemini_build_body(
         null
     };
 
-    // Gemini answers `contents: []` with an HTTP 400. Say so locally instead,
-    // the way the Anthropic (`messages_request`) and Bedrock
-    // (`converse_request`) clients do for the same shape.
     if (contents.length() == 0) {
         throw ai.errors.InvalidRequest {
             provider: "google",
@@ -792,7 +619,6 @@ function gemini_build_body(
     baml.json.stringify(ai.wire.merge_request_body(base, request_body))
 }
 
-/// The RPC verb for one call: `:generateContent`, or the SSE streaming variant.
 function gemini_method(stream: bool) -> string {
     if (stream) {
         ":streamGenerateContent?alt=sse"
@@ -801,13 +627,6 @@ function gemini_method(stream: bool) -> string {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Response parsing — shared by both clients.
-
-/// (internal) One base64 payload from an `inlineData` response part -> a media block. The
-/// media kind follows the MIME type; `ai.content.Media.new` is the only
-/// supported way to build one (a primitive media value is not assignable to a
-/// baml.media.* field).
 function _gm_output_media(mime: string, data: string) -> ai.content.Media {
     let value: image | audio | video | pdf = if (mime.starts_with("audio/")) {
         baml.media.Audio.from_base64(data, mime)
@@ -821,9 +640,6 @@ function _gm_output_media(mime: string, data: string) -> ai.content.Media {
     ai.content.Media.new(value)
 }
 
-/// (internal) The finish reasons that mean "the model refused / was blocked" rather than
-/// "the model finished". Everything else is Complete (an unknown reason must
-/// never masquerade as a refusal).
 function _gm_is_blocked(finish: string) -> bool {
     finish == "SAFETY"
         || finish == "RECITATION"
@@ -837,13 +653,9 @@ function _gm_usage(usage: GmUsageMetadata?) -> ai.events.Usage? {
     if let um: GmUsageMetadata = usage {
         ai.events.Usage {
             input_tokens: um.promptTokenCount,
-            // Gemini reports thinking tokens separately from candidate tokens,
-            // so output_tokens is the answer's cost and reasoning_tokens the
-            // thinking on top of it.
             output_tokens: um.candidatesTokenCount,
             cached_input_tokens: um.cachedContentTokenCount,
             reasoning_tokens: um.thoughtsTokenCount,
-            // promptTokenCount counts the cached share too.
             uncached_input_tokens: ai.internal
                 .uncached_input_tokens(um.promptTokenCount, um.cachedContentTokenCount),
         }
@@ -852,19 +664,7 @@ function _gm_usage(usage: GmUsageMetadata?) -> ai.events.Usage? {
     }
 }
 
-/// One decoded response -> canonical content blocks and a stop reason.
-/// Gemini sends no call ids; synthesize `call_<seq>_<i>` from the journal
-/// position and the call's index within the turn (plus the `thoughtSignature`
-/// the call must be replayed with — see `_gm_encode_call_id`).
-///
-/// A document that carries no turn at all (`{}` from a broken proxy, an
-/// `{"error": …}` body served with a 200) is a FAILURE, not an empty answer:
-/// silently returning an empty Complete turn makes a `-> string` function
-/// return "" as a success. `provider` names the backend in that failure.
 function parse(resp: GmResponse, seq: int, provider: string = "google") -> ai.ModelTurn {
-    // An error document that reached this far was served with a 2xx status
-    // (`ai.wire.send_as` classifies the non-2xx case). Preserve this
-    // in-band failure rather than reading a turn out of a body that has none.
     if let err: GmError = resp.error {
         throw ai.errors.ProviderError {
             provider: provider,
@@ -900,7 +700,6 @@ function parse(resp: GmResponse, seq: int, provider: string = "google") -> ai.Mo
             has_call = true;
             null
         } else if let inline: GmRespInlineData = p.inlineData {
-            // Image-out models (gemini-*-image) answer with base64 media parts.
             content.push(
                 _gm_output_media(inline.mimeType ?? "image/png", inline.data ?? ""),
             );
@@ -920,11 +719,6 @@ function parse(resp: GmResponse, seq: int, provider: string = "google") -> ai.Mo
         };
     }
     let blocked = resp.promptFeedback?.blockReason != null;
-    // Nothing decoded, nothing blocked, and no finish reason to explain it:
-    // the response is not a turn. `{}`, `{"candidates":[]}` and a candidate
-    // with no content all land here. A finishReason (STOP with empty parts,
-    // MAX_TOKENS spent entirely on thinking) IS the provider explaining
-    // itself, so those still return an empty turn.
     if (content.length() == 0 && finish == "" && !blocked) {
         throw ai.errors.InvalidResponse {
             provider: provider,
@@ -950,12 +744,6 @@ function parse(resp: GmResponse, seq: int, provider: string = "google") -> ai.Mo
     }
 }
 
-// ---------------------------------------------------------------------------
-// Transport helpers — shared by both clients.
-
-/// (internal) Route failures from the shared Google / Vertex stream opener. Timeout and
-/// cancellation keep their typed control-flow meaning; only transport errors
-/// enter the provider failure taxonomy.
 function _gm_route_sse_open(
     provider: string,
     open: () -> baml.http.SseStream
@@ -972,32 +760,14 @@ function _gm_route_sse_open(
     }
 }
 
-/// (internal) Open the SSE connection, classifying the failure precisely.
 function _gm_open_sse(req: baml.http.Request, provider: string) -> baml.http.SseStream {
     _gm_route_sse_open(provider, () -> { baml.http.send_sse(req) })
 }
 
-/// (internal) One SseStream batch -> provider-agnostic stream events.
-///
-/// Wire shape: each SSE `data:` payload is a GmResponse fragment; text deltas
-/// ride in candidates[0].content.parts[].text, the last fragment carries
-/// finishReason, and usageMetadata (cumulative) appears on fragments.
-///
-/// Termination: Gemini's SSE has no terminal sentinel — the fragment carrying
-/// `finishReason` IS the end of the turn, and the connection then closes. That
-/// fragment is decoded as `ai.stream.TurnDone`, which lets both stream call
-/// sites pass `require_terminal`: a connection cut mid-answer then surfaces as
-/// an `ai.errors.NetworkFailure` instead of a silently truncated Complete turn.
-///
-/// A `data:` payload that is not decodable is a failure too. Dropping it (what
-/// this used to do) turns a cut or a proxy's error page into missing text that
-/// no caller can see.
 function _gm_decode_batch(batch: string, provider: string) -> ai.stream.Event[] {
     let out: ai.stream.Event[] = [];
     for (let raw in ai.stream.decode_sse_batch(batch)) {
         let payload = (raw.data ?? "").trim();
-        // A comment/keep-alive carries no data; `[DONE]` is not Gemini's
-        // spelling but a proxy in front of it may add one.
         if (payload == "" || payload == "[DONE]") {
             null
         } else {
@@ -1011,9 +781,6 @@ function _gm_decode_batch(batch: string, provider: string) -> ai.stream.Event[] 
                     };
                 },
             };
-            // A mid-stream `{"error": …}` payload is a real failure: raise
-            // it instead of ending the turn silently on whatever text
-            // arrived first.
             if let err: GmError = resp.error {
                 throw ai.errors.ProviderError {
                     provider: provider,
@@ -1033,7 +800,6 @@ function _gm_decode_batch(batch: string, provider: string) -> ai.stream.Event[] 
             for (let p in parts) {
                 if let t: string = p.text {
                     if (p.thought ?? false) {
-                        // Thinking is content with no TextDelta.
                         if (t != "") {
                             out.push(ai.stream.ContentSeen {});
                         }
@@ -1043,7 +809,6 @@ function _gm_decode_batch(batch: string, provider: string) -> ai.stream.Event[] 
                         null
                     }
                 } else if (p.functionCall != null || p.inlineData != null || p.fileData != null) {
-                    // A complete tool-call or file part.
                     out.push(ai.stream.ContentSeen {});
                     null
                 } else {
@@ -1072,9 +837,6 @@ function _gm_decode_batch(batch: string, provider: string) -> ai.stream.Event[] 
             } else {
                 null
             };
-            // The stop reason arrived: this fragment ends the turn. Emitted
-            // AFTER the TurnMeta above so the folded stop reason and the
-            // cumulative usage on the same fragment are both seen first.
             if (stop != null) {
                 out.push(ai.stream.TurnDone {});
                 null
@@ -1087,22 +849,14 @@ function _gm_decode_batch(batch: string, provider: string) -> ai.stream.Event[] 
     out
 }
 
-// ---------------------------------------------------------------------------
-// root.GeminiClient — the Gemini Developer API backend.
-
-/// ai.ModelTurnInput -> one generateContent request.
 function render(c: root.GeminiClient, input: ai.ModelTurnInput) -> baml.http.Request {
     _request(c, input, false, preview = false)
 }
 
-/// The request one `render` would send. URL media unsupported by the Gemini
-/// Developer API is rejected before any download is attempted.
 function preview(c: root.GeminiClient, input: ai.ModelTurnInput) -> baml.http.Request {
     _request(c, input, false, preview = true)
 }
 
-/// (internal) The shared request builder: identical body for both paths; streaming swaps
-/// the RPC verb for `:streamGenerateContent?alt=sse`.
 function _request(
     c: root.GeminiClient,
     input: ai.ModelTurnInput,
@@ -1148,11 +902,7 @@ function _request(
     }
 }
 
-/// The one internal entry point: render, send, normalize — one model turn.
 function gemini_invoke(c: root.GeminiClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
-    // ai.Journal position before this turn commits; the ai.AssistantMessage
-    // the runner appends will land at this index, so ids synthesized
-    // from it are stable across re-renders.
     let seq = input.journal.entries().length();
     let req = ai.LlmTimeoutOptions._resolve(c.timeout)._apply(render(c, input));
     let sent = ai.wire.send_as_with_wire<GmResponse>(
@@ -1176,8 +926,6 @@ function _decode_batch(batch: string) -> ai.stream.Event[] {
     _gm_decode_batch(batch, "google")
 }
 
-/// The streaming entry point: the same request body as `gemini_invoke` against
-/// the `:streamGenerateContent?alt=sse` verb, wrapped in an ai.TurnStream.
 function gemini_invoke_stream(
     c: root.GeminiClient,
     input: ai.ModelTurnInput,
@@ -1186,8 +934,6 @@ function gemini_invoke_stream(
     let req = limits._apply(_request(c, input, true));
     let started = baml.time.Instant.now();
     let sse = _gm_open_sse(req, "google");
-    // Strict termination: the `finishReason` fragment decodes as TurnDone, so
-    // a connection that closes before it is a truncated turn, not an answer.
     let stream = ai.stream.TurnStream.from_sse(
         sse,
         (batch: string) -> {

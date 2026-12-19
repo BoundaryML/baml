@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Short reader benchmark. Build binaries and prepare fixtures once; then run.
-
-Run never records, builds Rust, evicts the OS page cache, or changes the source
-fixtures. Each run indexes a private scratch copy on the fixtures' filesystem.
-The first index has no SQLite cache, but its BTEL bytes may be OS-cached.
-"""
 import argparse
 import hashlib
 import json
@@ -125,7 +119,6 @@ class Run:
         source = self.args.fixtures / name
         files = spec["files"]
         recordings = [f for f in files if f["path"].endswith(".btel")]
-        # Withhold just the final segment: the initial source is a valid prefix.
         addition = max(recordings, key=lambda f: f["path"])
         for entry in files:
             path = source / entry["path"]
@@ -147,7 +140,6 @@ class Run:
         names = [q for q in self.args.queries if q != "cas_filter" or name.startswith("capture-")]
         expected = {}
         for query in names:
-            # Prime query-specific pages once, outside measured repetitions.
             warmup = self.query(project, name, "warmup", query, unchanged=True)
             expected[query] = warmup["result_sha256"]
             for _ in range(self.args.repeats):
@@ -208,15 +200,12 @@ def run(args):
     bench = Run(args)
     failure = None
     try:
-        # Keep scratch on the same disk as fixtures, never a possibly-tmpfs /tmp.
         with tempfile.TemporaryDirectory(prefix="reader-smoke-", dir=args.fixtures.parent) as scratch:
             for name in args.workloads:
                 print(f"measuring {name} ({time.perf_counter() - bench.started:.1f}s elapsed)", flush=True)
                 bench.fixture(name, manifest["fixtures"][name], Path(scratch) / name)
         bench.timeout()
     except (Exception, KeyboardInterrupt) as error:
-        # Keep completed samples on a timeout or failed invariant; never
-        # represent a partial run as a successful performance comparison.
         failure = error
     report = {"version": 1, "elapsed_seconds": time.perf_counter() - bench.started,
               "fixture_sha256": fingerprint(manifest), "platform": platform.platform(),

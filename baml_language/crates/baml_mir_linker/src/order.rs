@@ -1,15 +1,5 @@
-//! Phase 1 package `$init` topological ordering.
-//!
-//! Matches `baml_linker/src/order.rs` and [`baml_base::package_order::init_order`]
-//! exactly: reachability is taken across all edges in the package graph, so
-//! cycles among `$init`-less language prelude packages are permitted, while
-//! mutual reachability between two `$init`-bearing packages returns
-//! [`MirLinkError::InitCycle`].
-
 use crate::types::{MirLinkError, MirPackageInput, PackageIdx};
 
-/// Compute the deterministic initialization order for all packages with
-/// `module.init_func.is_some()`.
 pub(crate) fn compute_init_order(
     inputs: &[MirPackageInput<'_>],
 ) -> Result<Vec<PackageIdx>, MirLinkError> {

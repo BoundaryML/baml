@@ -1,4 +1,3 @@
-"""Exact wrapper identity and a one-shot permit scoped to callback execution."""
 
 from contextvars import ContextVar
 from weakref import WeakKeyDictionary
@@ -9,7 +8,6 @@ _adoption = ContextVar("baml_host_adoption", default=None)
 
 
 def marker_for(function):
-    # Never inspect __wrapped__ or copied function attributes for adoption.
     if type(function) is MethodType:
         function = function.__func__
     return _markers.get(function) if type(function) is FunctionType else None

@@ -68,7 +68,6 @@ export interface SelectedItem {
 
 export const selectedItemsAtom = atom<SelectedItem[]>([]);
 
-// Related to test status
 import {
   type WasmFunctionResponse,
   type WasmTestResponse,
@@ -139,7 +138,6 @@ export const testCaseResponseAtom = atomFamily(
     }),
 );
 export const areTestsRunningAtom = atom(false);
-// TODO: this is never set.
 export const runningTestsAtom = atom<
   { functionName: string; testName: string; state: TestState }[]
 >([]);

@@ -1,17 +1,8 @@
-// Why a command line could not be parsed, or what it asked to be shown.
-// As in clap, a request for help or the version arrives as an error:
-// its `kind` says which, and `exit_code` is zero for those.
-
 enum ErrorKind {
-    // A value was missing, or not one of the possible values.
     InvalidValue,
-    // An option or positional the command does not have.
     UnknownArgument,
-    // A word where a subcommand was expected that is not one.
     InvalidSubcommand,
-    // A value attached to an option that takes none.
     TooManyValues,
-    // Two args that exclude each other, or one given twice.
     ArgumentConflict,
     MissingRequiredArgument,
     MissingSubcommand,
@@ -19,18 +10,13 @@ enum ErrorKind {
     DisplayVersion,
 }
 
-// The exit status of a command line that could not be parsed.
 const USAGE_EXIT_CODE = 2;
 
 class Error {
     kind: ErrorKind,
-    // What to print: the help or version text, or the problem with its
-    // tips and usage. It does not start with `error:`.
     message: string,
-    // The subcommands leading to the command that raised it, outermost first.
     command_path: string[],
 
-    // Whether this is a failure, to be printed on stderr.
     function use_stderr(self) -> bool {
         match (self.kind) {
             ErrorKind.DisplayHelp | ErrorKind.DisplayVersion => false,
@@ -56,8 +42,6 @@ class Error {
         Error { kind: kind, message: text, command_path: cmd.path }
     }
 
-    // A failure: the problem, any tips, the usage when there is one to
-    // show, and where to look next.
     function _failure(
         cmd: Command,
         kind: ErrorKind,
@@ -92,7 +76,6 @@ class Error {
         }
     }
 
-    // Where to find help, when the command has a way to ask for it.
     function _help_pointer(cmd: Command) -> string? {
         let asked_with = if (!cmd.help_flag_disabled) {
             "--help"
@@ -154,7 +137,6 @@ class Error {
         )
     }
 
-    // An empty value reads as none supplied.
     function invalid_value(cmd: Command, arg: Arg, value: string) -> Error {
         if (value.is_empty()) {
             return Error.empty_value(cmd, arg);
@@ -180,7 +162,6 @@ class Error {
         }
     }
 
-    // `used` are the args given so far, this one included.
     function too_many_values(cmd: Command, arg: Arg, value: string, used: string[]) -> Error {
         Error._failure(
             cmd,
@@ -191,7 +172,6 @@ class Error {
         )
     }
 
-    // `arg` was given more than once.
     function argument_repeated(cmd: Command, arg: Arg) -> Error {
         Error._failure(
             cmd,

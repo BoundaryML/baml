@@ -1,7 +1,6 @@
 import type { Instrumentation } from 'next';
 
 export function register() {
-  // No-op for initialization
 }
 
 export const onRequestError: Instrumentation.onRequestError = async (

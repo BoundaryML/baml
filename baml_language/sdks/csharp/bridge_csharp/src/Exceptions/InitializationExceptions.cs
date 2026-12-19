@@ -108,7 +108,6 @@ public sealed class BamlTypeMappingException : BamlException
         Fault = fault;
     }
 
-    /// <summary>Why the value was refused: it has no BAML form, or it is too large to carry.</summary>
     internal BamlTypeMappingFault Fault { get; }
 
     public Type ClrType { get; }
@@ -120,15 +119,9 @@ public sealed class BamlTypeMappingException : BamlException
     public string? CanonicalReplacement { get; }
 }
 
-/// <summary>Why a value was refused on its way to BAML.</summary>
 internal enum BamlTypeMappingFault
 {
-    /// <summary>The value is not a member of the BAML type it was encoded against.</summary>
     DoesNotMap,
 
-    /// <summary>
-    /// The value is a member, but deeper, larger or more cyclic than the SDK or
-    /// the wire can carry.
-    /// </summary>
     ExceedsLimit,
 }

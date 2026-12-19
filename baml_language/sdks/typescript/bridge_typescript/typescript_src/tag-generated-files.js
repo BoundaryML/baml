@@ -1,4 +1,3 @@
-// Tags generated files with a header comment and strips trailing whitespace.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,7 +44,6 @@ for (const f of files) {
     c = c.replaceAll('import Long = require("long");', 'import Long from "long";');
   }
 
-  // Prepend header if not already present
   if (!c.startsWith('/**\n')) {
     c = header + c;
   }

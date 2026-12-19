@@ -1,16 +1,5 @@
-/**
- * BEP Export All Utilities
- *
- * Generates a lightweight reference bundle of all BEPs for AI context.
- * Status is prominently featured to give more weight to mature proposals.
- */
-
 import { BEP_SCRIPT } from "./static/bep-script";
 import { BEP_SKILL } from "./static/bep-skill";
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Types
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface ExportAllBep {
   _id: string;
@@ -36,12 +25,6 @@ export interface ExportAllPage {
   parentSlug?: string;
 }
 
-/**
- * Relative path of a page file within a BEP folder.
- * Nested pages live in subfolders mirroring their ancestor chain of
- * parentSlug links, e.g. pages/design/api/v2.md. Unknown parents still
- * contribute a folder; cycles terminate at the first repeated slug.
- */
 function pagePath(
   page: { slug: string; parentSlug?: string },
   allPages: Array<{ slug: string; parentSlug?: string }>
@@ -68,10 +51,6 @@ export interface ExportAllFile {
   content: string;
   unixPermissions?: number;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Status Utilities
-// ─────────────────────────────────────────────────────────────────────────────
 
 const STATUS_ORDER: Record<string, number> = {
   implemented: 1,
@@ -117,31 +96,20 @@ function sortBepsByStatus(beps: ExportAllBep[]): ExportAllBep[] {
   });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Formatting Utilities
-// ─────────────────────────────────────────────────────────────────────────────
-
 function formatBepNumber(num: number): string {
   return `BEP-${String(num).padStart(3, "0")}`;
 }
 
-/**
- * Generate a URL-safe slug from a title.
- * Converts to lowercase, replaces spaces with hyphens, removes special chars.
- */
 function generateSlug(title: string): string {
   return title
     .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, "") // Remove special characters
-    .replace(/\s+/g, "-") // Replace spaces with hyphens
-    .replace(/-+/g, "-") // Collapse multiple hyphens
-    .replace(/^-|-$/g, "") // Remove leading/trailing hyphens
-    .slice(0, 50); // Limit length
+    .replace(/[^a-z0-9\s-]/g, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 50);
 }
 
-/**
- * Generate the folder name for a BEP: BEP-<NUMBER>-<slug>
- */
 function formatBepFolderName(num: number, title: string): string {
   const bepNum = `BEP-${String(num).padStart(3, "0")}`;
   const slug = generateSlug(title);
@@ -155,32 +123,23 @@ function formatDate(timestamp: number): string {
 function extractSummary(content: string, maxLength: number = 300): string {
   if (!content) return "No summary available.";
 
-  // Remove the title (first # heading)
   let text = content.replace(/^#\s+.+\n+/, "");
 
-  // Remove other headings for a cleaner summary
   text = text.replace(/^#{1,6}\s+.+$/gm, "");
 
-  // Remove code blocks
   text = text.replace(/```[\s\S]*?```/g, "");
 
-  // Remove inline code
   text = text.replace(/`[^`]+`/g, "");
 
-  // Remove links but keep text
   text = text.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
 
-  // Remove bold/italic markers
   text = text.replace(/\*\*([^*]+)\*\*/g, "$1");
   text = text.replace(/\*([^*]+)\*/g, "$1");
 
-  // Remove HTML comments
   text = text.replace(/<!--[\s\S]*?-->/g, "");
 
-  // Collapse whitespace
   text = text.replace(/\s+/g, " ").trim();
 
-  // Take first paragraph or truncate
   const firstPara = text.split(/\n\n/)[0] || text;
 
   if (firstPara.length <= maxLength) {
@@ -189,10 +148,6 @@ function extractSummary(content: string, maxLength: number = 300): string {
 
   return firstPara.slice(0, maxLength - 3) + "...";
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Claude.md Generation (main index file)
-// ─────────────────────────────────────────────────────────────────────────────
 
 export function generateClaudeMd(data: ExportAllData): string {
   const sortedBeps = sortBepsByStatus(data.beps);
@@ -222,7 +177,6 @@ BEPs are sorted by maturity - **implemented and accepted BEPs are the best refer
 
 `;
 
-  // Group by status for better organization
   const byStatus: Record<string, ExportAllBep[]> = {};
   for (const bep of sortedBeps) {
     if (!byStatus[bep.status]) {
@@ -231,7 +185,6 @@ BEPs are sorted by maturity - **implemented and accepted BEPs are the best refer
     byStatus[bep.status].push(bep);
   }
 
-  // Output each status group
   const statusOrder = ["implemented", "accepted", "proposed", "draft", "superseded", "rejected"];
 
   for (const status of statusOrder) {
@@ -269,7 +222,6 @@ BEPs are sorted by maturity - **implemented and accepted BEPs are the best refer
 |-----|-------|--------|---------|-----------|
 `;
 
-  // Sort by number for the quick reference table
   const byNumber = [...data.beps].sort((a, b) => a.number - b.number);
   for (const bep of byNumber) {
     const bepNum = formatBepNumber(bep.number);
@@ -297,10 +249,6 @@ When creating a new BEP, consider referencing:
   return md;
 }
 
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Individual BEP meta.json Generation
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface BepMetadata {
   id: string;
@@ -343,23 +291,17 @@ export function generateBepMetaJson(bep: ExportAllBep): string {
   return JSON.stringify(metadata, null, 2);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Individual BEP README.md Generation (main content file)
-// ─────────────────────────────────────────────────────────────────────────────
-
 export function generateBepReadme(bep: ExportAllBep): string {
   const bepNum = formatBepNumber(bep.number);
 
   let md = "";
 
-  // Good reference badge
   if (bep.isGoodReference) {
     md += `> ⭐ **Good Reference** - This BEP is marked as an excellent example for writing style.
 
 `;
   }
 
-  // Status badge at the top for quick reference
   md += `> **Status:** ${getStatusEmoji(bep.status)} **${bep.status.toUpperCase()}** - ${getStatusDescription(bep.status)}
 `;
 
@@ -370,22 +312,18 @@ export function generateBepReadme(bep: ExportAllBep): string {
 
   md += `\n`;
 
-  // Main content
   if (bep.content) {
     md += bep.content;
   } else {
     md += `# ${bepNum}: ${bep.title}\n\n*No content available.*\n`;
   }
 
-  // Link to additional pages if any (children listed under their parent,
-  // indented one step per ancestor)
   if (bep.pages.length > 0) {
     md += `\n\n---\n\n## Additional Pages\n\n`;
     const bySlug = new Map(bep.pages.map((p) => [p.slug, p]));
     const childrenByParent = new Map<string, ExportAllPage[]>();
     const roots: ExportAllPage[] = [];
     for (const page of bep.pages) {
-      // Pages with a missing or self-referential parent list at top level
       if (
         page.parentSlug &&
         page.parentSlug !== page.slug &&
@@ -408,25 +346,15 @@ export function generateBepReadme(bep: ExportAllBep): string {
       }
     };
     for (const page of roots) listSubtree(page, 0);
-    // Pages trapped in parent cycles have no root; surface them at top level
     for (const page of bep.pages) listSubtree(page, 0);
   }
 
   return md;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Individual Page Generation
-// ─────────────────────────────────────────────────────────────────────────────
-
 export function generatePageMd(page: ExportAllPage): string {
-  // No frontmatter - metadata is in meta.json
   return page.content;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// NEW-BEP Instructions Generation
-// ─────────────────────────────────────────────────────────────────────────────
 
 export function generateNewBepInstructions(
   nextNumber: number,
@@ -735,82 +663,58 @@ curl -X POST "${apiBaseUrl}/api/agent/beps/41/comments/reply" \\
   return md;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Static File Loaders
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Get the BEP skill content for Claude Code.
- */
 export function getBepSkill(): string {
   return BEP_SKILL;
 }
 
-/**
- * Get the BEP CLI script content, replacing the API base URL placeholder.
- */
 export function getBepScript(apiBaseUrl: string): string {
   return BEP_SCRIPT.replace(/__BEP_API_BASE__/g, apiBaseUrl);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Generate All Files
-// ─────────────────────────────────────────────────────────────────────────────
-
 export function generateAllBepsExportFiles(data: ExportAllData, apiBaseUrl: string = "https://beps.boundaryml.com"): ExportAllFile[] {
   const files: ExportAllFile[] = [];
 
-  // Calculate next BEP number
   const maxNumber = data.beps.reduce((max, bep) => Math.max(max, bep.number), 0);
   const nextNumber = maxNumber + 1;
 
-  // Find good reference BEPs (sorted by status priority, then number)
   const goodReferenceBeps = sortBepsByStatus(
     data.beps.filter((bep) => bep.isGoodReference)
   );
 
-  // Main index file (Claude.md)
   files.push({
     path: "Claude.md",
     content: generateClaudeMd(data),
   });
 
-  // NEW-BEP instructions
   files.push({
     path: "NEW-BEP/INSTRUCTIONS.md",
     content: generateNewBepInstructions(nextNumber, apiBaseUrl, goodReferenceBeps),
   });
 
-  // BEP skill for Claude Code
   files.push({
     path: "skills/bep.md",
     content: getBepSkill(),
   });
 
-  // BEP CLI script (executable)
   files.push({
     path: "bep",
     content: getBepScript(apiBaseUrl),
     unixPermissions: 0o755,
   });
 
-  // Individual BEP folders: BEP-<NUMBER>-<slug>/
   for (const bep of data.beps) {
     const bepFolder = formatBepFolderName(bep.number, bep.title);
 
-    // Metadata JSON file
     files.push({
       path: `${bepFolder}/meta.json`,
       content: generateBepMetaJson(bep),
     });
 
-    // Main content file (README.md)
     files.push({
       path: `${bepFolder}/README.md`,
       content: generateBepReadme(bep),
     });
 
-    // Additional pages
     for (const page of bep.pages) {
       files.push({
         path: `${bepFolder}/${pagePath(page, bep.pages)}`,

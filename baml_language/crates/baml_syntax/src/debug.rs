@@ -1,20 +1,3 @@
-//! An indented dump of a tree, for snapshots and debugging.
-//!
-//! ```text
-//! CallExpr@8..14
-//!   callee: PathExpr@8..9
-//!     name: Name@8..9
-//!       token: Word "f" @8..9
-//!   args: ArgList@9..14
-//!     l: LParen "(" @9..10
-//!     args: Arg@10..11
-//!       …
-//!     r: <missing @14>
-//! ```
-//!
-//! Ranges are byte offsets; a node's range is its token span, so it never
-//! includes leading or trailing trivia.
-
 use std::fmt::Write as _;
 
 use text_size::TextRange;
@@ -41,8 +24,6 @@ impl Visitor for Collect {
         self.0.push(Part::Token(field, token));
     }
     fn range(&mut self, field: &'static str, range: TokenRange) {
-        // Spelled out token by token, trivia included: the dump shows what
-        // the node covers.
         self.0
             .extend(range.iter().map(|token| Part::Token(field, token)));
     }

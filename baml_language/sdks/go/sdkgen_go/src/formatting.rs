@@ -38,8 +38,6 @@ impl std::error::Error for GoGenerationError {}
 pub(super) fn gofmt_generated_files(
     mut files: HashMap<PathBuf, String>,
 ) -> Result<HashMap<PathBuf, String>, GoGenerationError> {
-    // HashMap iteration is intentionally randomized. Sort the paths so that a
-    // malformed source tree always reports the same first formatting error.
     let mut paths = files.keys().cloned().collect::<Vec<_>>();
     paths.sort();
 
@@ -74,10 +72,6 @@ fn gofmt_source(path: &Path, source: &str) -> Result<String, GoGenerationError> 
         .take()
         .expect("gofmt stdin was configured as piped");
     let (output, write_result) = thread::scope(|scope| {
-        // `gofmt` normally consumes all input before producing output, but the
-        // subprocess contract does not require that behavior. Write stdin on
-        // a worker while `wait_with_output` drains stdout and stderr so no
-        // combination of full OS pipes can deadlock generation.
         let writer = scope.spawn(move || stdin.write_all(source.as_bytes()));
         let output = child.wait_with_output();
         let write_result = writer

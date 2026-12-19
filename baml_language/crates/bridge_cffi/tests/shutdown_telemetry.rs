@@ -1,4 +1,3 @@
-//! SDK finalization uses the real bridge, recorder and delivery worker.
 #![cfg(not(target_arch = "wasm32"))]
 
 use bridge_cffi::baml_bridge::cffi::{
@@ -10,7 +9,6 @@ use prost::Message;
 async fn shutdown_finalizes_telemetry_once_without_guessing_the_host_outcome() {
     const SCENARIO: &str = "BAML_TEST_SHUTDOWN_TELEMETRY";
     let Some(scenario) = baml_env::raw_var(SCENARIO) else {
-        // Separate processes isolate the bridge singleton and telemetry configuration.
         for scenario in ["empty", "work", "replacement"] {
             let home = tempfile::tempdir().unwrap();
             let mut command = std::process::Command::new(std::env::current_exe().unwrap());
@@ -54,7 +52,6 @@ async fn shutdown_finalizes_telemetry_once_without_guessing_the_host_outcome() {
     let first = bridge_cffi::initialize_runtime_from_blob(bytecode.as_bytes(), None).unwrap();
     if scenario == "replacement" {
         bridge_cffi::initialize_runtime_from_blob(bytecode.as_bytes(), None).unwrap();
-        // Replacement shuts an engine down without finalizing the host lifetime.
         first.shutdown(None).await;
     }
     if scenario != "empty" {
@@ -103,7 +100,6 @@ async fn shutdown_finalizes_telemetry_once_without_guessing_the_host_outcome() {
                 btel_recorder::proto::ProcessStatus::Unknown as i32
             );
             assert!(end.at_unix_ns > 0);
-            // The header names the process's platform, the newest addition.
             let header = terminal.header.as_ref().unwrap();
             assert!(header.program_id.is_some());
             assert!(header.os.is_some() && header.arch.is_some());
@@ -116,13 +112,10 @@ async fn shutdown_finalizes_telemetry_once_without_guessing_the_host_outcome() {
     assert_eq!(completions, 1);
 }
 
-/// A generated client runs no compiler: its program carries the build that
-/// `baml generate` stamped on it, and every recording names that build.
 #[tokio::test]
 async fn recordings_name_the_build_the_program_carries() {
     const CHILD: &str = "BAML_TEST_PROGRAM_BUILD";
     if baml_env::raw_var(CHILD).is_none() {
-        // A separate process isolates the bridge singleton and telemetry configuration.
         let home = tempfile::tempdir().unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -232,6 +225,5 @@ async fn recordings_name_the_build_the_program_carries() {
             }
         }
     }
-    // BCS gives the header's build to the functions of the package it produced.
     assert_eq!(main_unit.as_deref(), Some(unit.as_slice()));
 }

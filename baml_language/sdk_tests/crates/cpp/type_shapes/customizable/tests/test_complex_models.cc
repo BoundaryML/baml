@@ -1,11 +1,3 @@
-// Roundtrip coverage for a complex nested object graph.
-// Port of type_shapes/customizable/test_complex_models.py. Deviations:
-// - Keyword construction becomes aggregate init in field declaration order
-//   (matching the generated header).
-// - variant-typed fields (Invoice.payment, ComplexProfile.featured, flags
-//   elements) spell a baml::variant alternative explicitly; the spellings
-//   below deliberately use the python declaration order, which is legal
-//   because baml::variant is order-canonical.
 #include <baml_sdk.h>
 #include <baml_test.h>
 

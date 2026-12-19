@@ -1,12 +1,3 @@
-//! Per-file throw-fact EXTRACTION (BEP-007's expensive half), relocated from
-//! TIR's `throw_inference` during the TIR retirement.
-//!
-//! Extracts, for every function a file defines, its direct throw facts
-//! (declared `throws` clause, else syntactic `throw` sites typed without
-//! body inference), its same-package call edges, and whether a declared
-//! clause firewalls propagation (`callable_throws` is the runtime throws
-//! surface now).
-
 use std::collections::BTreeSet;
 
 use baml_base::{Name, PathOrigin};
@@ -22,36 +13,15 @@ use crate::{
     package_interface::{ThrowFact, throw_set_key},
 };
 
-/// Per-file extraction output, memoized by reference with `PartialEq` for
-/// Salsa's early cutoff.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileThrowFacts(pub Vec<FunctionThrowFacts>);
 
-/// Extract throw-analysis facts for every function defined in `file`
-/// (top-level functions and class methods; interface default methods are
-/// package-level defaults handled by the interface machinery, not solver
-/// nodes).
-///
-/// This is the expensive half of throw inference (HIR bodies + signature
-/// lowering), isolated per file so it can be (a) memoized at file
-/// granularity and (b) seeded from a previous compile: when the database
-/// carries [`baml_compiler2_hir::inputs::SeededThrowFacts`] for this file, the seeds are
-/// returned verbatim and the body is never walked. Facts are a pure
-/// function of file content + name resolution.
 #[salsa::tracked(returns(ref))]
 pub fn file_throw_facts(
     db: &dyn baml_compiler2_hir::Db,
     file: baml_base::SourceFile,
 ) -> FileThrowFacts {
-    // `seeds.by_file(db)` is a *tracked* read of the `SeededThrowFacts` input:
-    // databases that seed (e.g. `ProjectDatabase`) hold the input from
-    // construction (empty until seeded), so this memo records a dependency on
-    // the seed map and a later `set_seeded_throw_facts` reliably invalidates it.
-    // An absent/empty map yields no hit and falls through to honest extraction.
     let pkg_info = baml_compiler2_hir::file_package::file_package(db, file);
-    // A seed's heads are located by edge path from the seeded file's own
-    // root. A seed whose path leaves that root's edges is not this compile's
-    // fact and is re-derived honestly below.
     if let Some(seeds) = db.seeded_throw_facts()
         && let Some(facts) = seeds.by_file(db).get(&file)
         && let Some(facts) = resolve_seeded_facts(db, pkg_info.root, facts)
@@ -62,8 +32,6 @@ pub fn file_throw_facts(
     let pkg_items = baml_compiler2_hir::package::package_items(db, pkg_info.root);
     let func_ns = pkg_info.namespace_path;
 
-    // Class methods, interface default methods, and `implements`-block
-    // methods are not top-level solver entries under their own names.
     let mut member_ids = std::collections::HashSet::new();
     for class_loc in baml_compiler2_hir::item_data::file_classes(db, file) {
         let class_data = baml_compiler2_hir::item_data::class_data(db, *class_loc);
@@ -73,9 +41,6 @@ pub fn file_throw_facts(
         let iface_data = baml_compiler2_hir::item_data::interface_data(db, *iface_loc);
         member_ids.extend(iface_data.default_methods.iter().copied());
     }
-    // ALL `implements` blocks, in-body and out-of-body alike: their methods
-    // are Impl-owned (never in `class_data.methods`) and dispatch through the
-    // interface registry, so none is a solver node under its bare name.
     for impl_loc in baml_compiler2_hir::item_data::file_impls(db, file) {
         let block = baml_compiler2_hir::item_data::impl_block_data(db, *impl_loc);
         member_ids.extend(block.methods.iter().copied());
@@ -84,9 +49,6 @@ pub fn file_throw_facts(
     let mut out = Vec::new();
 
     for func_loc in baml_compiler2_hir::item_data::file_functions(db, file) {
-        // Required interface methods are signature-only items; the throw
-        // fixpoint saw no such functions before they were items, and their
-        // conformance-checked implementors carry the real bodies.
         if baml_compiler2_hir::item_data::is_required_interface_method(db, *func_loc) {
             continue;
         }
@@ -129,7 +91,6 @@ pub fn file_throw_facts(
         for &func_loc in &class_data.methods {
             let method_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
             let method_name = &method_data.name;
-            // Key as "ClassName.method_name" (with namespace prefix if any).
             let method_short = Name::new(format!("{class_name}.{method_name}"));
             let key = function_key(db, func_loc, &method_short);
 
@@ -145,8 +106,6 @@ pub fn file_throw_facts(
             let body = baml_compiler2_hir::body::function_body(db, func_loc);
             let call_edges =
                 if let baml_compiler2_hir::body::FunctionBody::Expr(expr_body) = body.as_ref() {
-                    // Rewrite "self.X" call targets to "ClassName.X" so edges
-                    // connect to the correct graph nodes.
                     collect_call_targets(expr_body)
                         .into_iter()
                         .map(|t| rewrite_self_target(&t, class_name))
@@ -167,12 +126,6 @@ pub fn file_throw_facts(
     FileThrowFacts(out)
 }
 
-/// Compute a function's or method's direct throw set and whether it declares a
-/// `throws` contract. A declared `throws` clause is a *closed* contract (#3983):
-/// its lowered set is exactly what the function exposes to callers and replaces
-/// any body-derived facts (the firewall); otherwise the direct set is collected
-/// from the body. Shared by the top-level-function and class-method passes,
-/// which differ only in which item supplies `params`.
 fn extract_direct_and_declared<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     pkg_items: &PackageItems<'db>,
@@ -185,9 +138,6 @@ fn extract_direct_and_declared<'db>(
     let body = baml_compiler2_hir::body::function_body(db, func_loc);
     let file = func_loc.file(db);
 
-    // The method's full frame and bounds (its own params plus the enclosing
-    // owner's) so a `T`-reference or `T.member` projection in the clause or
-    // a parameter type resolves instead of erasing.
     let scope_ctx = || {
         crate::lower::lower_ctx_for_file(db, file)
             .with_frame(crate::lower::function_generic_frame(db, func_loc))
@@ -195,7 +145,6 @@ fn extract_direct_and_declared<'db>(
     };
 
     let declared_throws = sig.throws.as_ref().map(|te| {
-        // A raw AST clause lowers through a scratch store (the MIR pattern).
         let mut builder = baml_compiler2_hir::type_ref::TypeRefBuilder::new();
         let id = builder.lower(te);
         let (store, _spans) = builder.finish();
@@ -235,17 +184,10 @@ pub fn collect_direct_throws<'db>(
 ) -> BTreeSet<ThrowFact> {
     let mut facts = BTreeSet::new();
     let catch_arm_bodies = collect_catch_arm_bodies(body);
-    // Rethrow detection is scoped by source span (a `throw e` rethrows only
-    // inside the `catch (e)` arm that binds it), so fetch the span-bearing
-    // source map — but only when the body actually has a `catch`. A `catch`-free
-    // body needs no spans and stays insensitive to whitespace-only edits.
     let source_map = (!catch_arm_bodies.is_empty())
         .then(|| baml_compiler2_hir::body::function_body_source_map(db, func_loc))
         .flatten();
 
-    // Walk the body structurally rather than scanning the arena: a `throw`
-    // written inside a lambda belongs to that lambda's throw set, not to this
-    // function's. Only calling the lambda transfers the effect.
     for node in body_nodes(body) {
         let value = match node {
             BodyNode::Expr(id) => match &body.exprs[id] {
@@ -272,11 +214,6 @@ pub fn collect_direct_throws<'db>(
     facts
 }
 
-/// Lower a function's parameter declarations to `(name, Ty)` pairs.
-///
-/// Used so a `throw <param>` expression can be typed from the declaration site
-/// without invoking body inference (which would cycle back through throw-set
-/// computation). Parameters without a written type (e.g. `self`) are skipped.
 fn lower_param_types(
     ctx: &crate::lower::LowerCtx<'_>,
     type_refs: &baml_compiler2_hir::type_ref::TypeRefStore,
@@ -292,16 +229,6 @@ fn lower_param_types(
         .collect()
 }
 
-/// Whether `value` is the operand of a *rethrow* — a `throw e` whose `e` names
-/// a `catch` clause binding in scope, as in `catch (e) { _ => throw e }`.
-///
-/// A rethrow re-raises a value already accounted for (the caught expression's
-/// throws are collected independently), so it contributes no new fact; the bare
-/// binding can't be resolved to a nameable type anyway. The check is scoped by
-/// span containment: `throw e` is a rethrow only when it lies *inside* a
-/// `catch (e)` arm body. That is what distinguishes it from `throw e` where `e`
-/// is a same-named parameter or local *outside* the catch — which is a real
-/// throw of `e`, and treating it as a rethrow would drop its type from the set.
 fn is_catch_rethrow(
     value: baml_compiler2_ast::ExprId,
     body: &ExprBody,
@@ -325,9 +252,6 @@ fn is_catch_rethrow(
 
 pub fn collect_call_targets(body: &ExprBody) -> BTreeSet<Name> {
     let mut targets = BTreeSet::new();
-    // Structural, not a flat arena scan: a call made inside a lambda body is an
-    // edge from the *lambda*, so charging it to the enclosing function would
-    // give the function the callee's throws without it ever calling anything.
     for node in body_nodes(body) {
         let BodyNode::Expr(id) = node else { continue };
         if let Expr::Call { callee, .. } = &body.exprs[id]
@@ -340,8 +264,6 @@ pub fn collect_call_targets(body: &ExprBody) -> BTreeSet<Name> {
     targets
 }
 
-/// Convert a thrown expression to a `Ty` directly, using `pkg_items` to resolve
-/// paths to their actual types (enum variants, classes, etc).
 fn throw_fact_from_expr<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     pkg_items: &PackageItems<'db>,
@@ -357,8 +279,6 @@ fn throw_fact_from_expr<'db>(
         Expr::Literal(Literal::Bool(_)) => Some(Ty::Bool),
         Expr::Null => Some(Ty::Null),
         Expr::Path(path) if !path.is_empty() => {
-            // A thrown bare identifier naming a parameter (`throw s`) carries
-            // that parameter's declared type — it is a value, not a type path.
             if let [name] = path.segments()
                 && let Some((_, ty)) = param_types.iter().find(|(param, _)| param == name)
             {
@@ -375,18 +295,9 @@ fn throw_fact_from_expr<'db>(
         } => resolve_path_to_ty(db, pkg_items, ns_context, path.origin(), path.segments()),
         _ => None,
     };
-    // This lightweight, cycle-avoiding pass can't statically name every thrown
-    // value: a call/binary/array/conditional result, or an unresolved path, has
-    // no name to give. Over-approximate to the top type `unknown`
-    // (`Unknown`): it is sound (a `catch` must handle the top type) and
-    // has a runtime representation. Full inference types these precisely for
-    // diagnostics; this set only feeds runtime throws metadata, where a
-    // conservative bound is correct.
     fact.unwrap_or(Ty::Unknown)
 }
 
-/// Rewrite a call target name from `self.X` to `ClassName.X`.
-/// Other targets are returned unchanged.
 fn rewrite_self_target(target: &Name, class_name: &Name) -> Name {
     let s = target.as_str();
     if let Some(rest) = s.strip_prefix("self.") {
@@ -396,9 +307,6 @@ fn rewrite_self_target(target: &Name, class_name: &Name) -> Name {
     }
 }
 
-/// Resolve a path like `["Status", "HttpError"]` or `["ns", "Status", "HttpError"]`
-/// or `["Status"]` to a `Ty`, or `None` when the path names nothing this pass
-/// can see (or names a non-type definition).
 fn resolve_path_to_ty<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     pkg_items: &PackageItems<'db>,
@@ -407,8 +315,6 @@ fn resolve_path_to_ty<'db>(
     segments: &[Name],
 ) -> Option<Ty> {
     let head = path_head_for(db, pkg_items.root, ns_context, origin, segments);
-    // Try treating the last segment as an enum variant and the prefix as
-    // the enum path (e.g. `Status.HttpError` or `root.Status.Failed`).
     if let [enum_path @ .., variant] = segments
         && !enum_path.is_empty()
         && let Some(def @ Definition::Enum(_)) =
@@ -419,27 +325,16 @@ fn resolve_path_to_ty<'db>(
         return Some(Ty::EnumVariant(qtn, variant.clone()));
     }
 
-    // Otherwise resolve the full path as a type.
     let name = segments.last().expect("segments is non-empty");
     let def = lookup_type_in_scope(db, pkg_items, ns_context, head, segments)?;
     match def {
         Definition::Class(_) => Some(Ty::Class(qualify_def(db, def, name), Box::new([]))),
         Definition::Enum(_) => Some(Ty::Enum(qualify_def(db, def, name))),
         Definition::TypeAlias(_) => Some(Ty::TypeAlias(qualify_def(db, def, name))),
-        // `lookup_type_in_scope` searches the type namespace, so these are
-        // unreachable for its results; either way they are not nameable as a
-        // thrown type. Spelled out rather than wildcarded so a new
-        // `Definition` variant has to be classified here.
         Definition::Interface(_) | Definition::Function(_) | Definition::Let(_) => None,
     }
 }
 
-/// The type `path` names, read from `head`, by the rule declaration path
-/// lowering applies (`LowerCtx::resolve_type`), so throw-set recovery
-/// resolves a path identically whether it appears as an enum-variant prefix
-/// or a plain type: a bare name is an item of the namespace it is written in
-/// (`ns_context`) and nothing else; a `Package` head reads the rest of the
-/// path as `<namespaces>.<Item>` in that package — `root.` in this one.
 fn lookup_type_in_scope<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     pkg_items: &PackageItems<'db>,
@@ -463,11 +358,8 @@ fn lookup_type_in_scope<'db>(
     pkg_items.lookup_type(ns_context, type_name)
 }
 
-/// Collect, for each `catch` clause binding, the `(binding-name, arm-body-expr)`
-/// pairs whose arm-body span scopes the rethrows of that binding.
 fn collect_catch_arm_bodies(body: &ExprBody) -> Vec<(&str, baml_compiler2_ast::ExprId)> {
     let mut arms = Vec::new();
-    // Structural: a `catch` inside a lambda scopes only that lambda's rethrows.
     for node in body_nodes(body) {
         let BodyNode::Expr(id) = node else { continue };
         if let Expr::Catch { clause, .. } = &body.exprs[id] {
@@ -481,10 +373,6 @@ fn collect_catch_arm_bodies(body: &ExprBody) -> Vec<(&str, baml_compiler2_ast::E
     arms
 }
 
-/// Every node of `body` that belongs to *this* function, in pre-order.
-///
-/// Empty when the body has no root expression (a parse failure), which is the
-/// same set a flat arena scan would have found meaningful.
 fn body_nodes(body: &ExprBody) -> Vec<BodyNode> {
     body.root_expr
         .map(|root| body.reachable_excluding_lambdas(root))
@@ -503,11 +391,6 @@ fn expr_to_path(expr_id: baml_compiler2_ast::ExprId, body: &ExprBody) -> Option<
     }
 }
 
-/// Flatten a DECLARED `throws` clause into its leaf facts. Unlike
-/// `package_interface::flatten_ty_to_facts` (which preserves the surface as
-/// written for the caller-facing `callable_throws` sets), the extraction
-/// facts widen literal members to their primitives and drop `void` alongside
-/// `never` — the shape TIR's solver seeded its nodes with.
 pub fn flatten_declared_ty_to_facts(ty: &Ty) -> BTreeSet<ThrowFact> {
     let mut out = BTreeSet::new();
     collect_widened_leaf_types(ty, &mut out);
@@ -516,13 +399,11 @@ pub fn flatten_declared_ty_to_facts(ty: &Ty) -> BTreeSet<ThrowFact> {
 
 fn collect_widened_leaf_types(ty: &Ty, out: &mut BTreeSet<Ty>) {
     match ty {
-        // Compound types: decompose
         Ty::Union(members) => {
             for member in members {
                 collect_widened_leaf_types(member, out);
             }
         }
-        // Literal types: widen to primitive for throw fact purposes
         Ty::Literal(lit, _) => {
             out.insert(match lit {
                 Literal::Int(_) => Ty::Int,
@@ -532,17 +413,13 @@ fn collect_widened_leaf_types(ty: &Ty, out: &mut BTreeSet<Ty>) {
                 Literal::Bool(_) => Ty::Bool,
             });
         }
-        // Bottom: no facts
         Ty::Never => {}
-        // Everything else: keep as-is
         _ => {
             out.insert(ty.clone());
         }
     }
 }
 
-/// Seeded facts as `root`'s compile-time heads; `None` when a head's path
-/// leaves `root`'s edges.
 fn resolve_seeded_facts(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
@@ -559,9 +436,6 @@ fn resolve_seeded_facts(
         .ok()
 }
 
-/// A file's throw facts as the incremental cache persists and compares them:
-/// every head located by edge path from the file's own package. The dual of
-/// the seed resolution above.
 pub fn export_file_throw_facts(
     db: &dyn baml_compiler2_hir::Db,
     file: baml_base::SourceFile,

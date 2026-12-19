@@ -1,10 +1,3 @@
-"""Decoder-side tests for BAML handle round-tripping.
-
-These tests exercise `_decode_handle` dispatch. The HANDLE_TABLE entries
-are seeded via the `_seed_*_handle` PyO3 helpers,
-which return `(key, handle_type)` so tests can stage a wire
-`BamlHandle` and exercise the decoder dispatch.
-"""
 
 from __future__ import annotations
 
@@ -41,8 +34,6 @@ from baml_bridge.typemap import BamlTypeMap
 def _make_handle(key: int, handle_type: int) -> "baml_handle_pb2.BamlHandle":
     h = baml_handle_pb2.BamlHandle()
     h.key = key
-    # `BamlHandleType` is an `int` subclass at runtime; the proto field
-    # accepts bare ints. Cast for the static checker.
     h.handle_type = typing.cast(baml_handle_pb2.BamlHandleType, handle_type)
     return h
 
@@ -68,14 +59,10 @@ def test_adt_media_image_decodes_to_image():
 
 
 def test_decoded_pyhandle_releases_on_drop():
-    """Dropping a `BamlPyHandle` removes its row from `HANDLE_TABLE` —
-    a subsequent wrapper can still be created from the wire payload, but
-    cloning it fails because the entry is gone.
-    """
     key, ht = _seed_heap_handle(0xD20B)
     decoded = _decode_handle(_make_handle(key, ht), BamlTypeMap())
     assert isinstance(decoded, BamlPyHandle)
-    del decoded  # CPython refcount drops to 0; Drop runs HANDLE_TABLE.release.
+    del decoded
     stale = _decode_handle(_make_handle(key, ht), BamlTypeMap())
     assert isinstance(stale, BamlPyHandle)
     with pytest.raises(RuntimeError, match="invalid handle"):
@@ -83,8 +70,6 @@ def test_decoded_pyhandle_releases_on_drop():
 
 
 def test_encode_failure_releases_every_cloned_capability_handle():
-    """A later nested encode error explicitly releases every HANDLE_TABLE
-    clone while leaving each original Python-owned capability live."""
     handles = []
     capabilities = []
     wrappers = (
@@ -312,28 +297,20 @@ async def test_live_capability_methods_use_async_cancellation_decoder(monkeypatc
 
 
 def test_heap_handles_dedup_to_one_refcounted_key():
-    # The identity-bearing arm: one heap object owns ONE table key however many
-    # times it crosses; every crossing is one more ownership of that key, and
-    # every owner (Python object or wire clone) owes exactly one release.
     before = _live_handle_count()
     key1, handle_type = _seed_heap_handle(7001)
     key2, _ = _seed_heap_handle(7001)
     assert key1 == key2
     assert _live_handle_count() == before + 1
-    # Two crossings, two owed releases: the row count hides that, the
-    # refcount shows it.
     assert _handle_refcount(key1) == 2
 
     first = BamlPyHandle(key1, handle_type)
     second = BamlPyHandle(key2, handle_type)
-    # Cloning for the wire keeps the key (a copy is another owner of the same
-    # identity), unlike the fresh key an identity-free row gets.
     wire_key, _ = first._clone_key_for_wire()
     assert wire_key == key1
     assert _live_handle_count() == before + 1
     assert _handle_refcount(key1) == 3
 
-    # Three owners, three releases; the row survives until the last one.
     _release_wire_handle(wire_key)
     assert _handle_refcount(key1) == 2
     del first

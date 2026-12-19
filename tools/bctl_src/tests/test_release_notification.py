@@ -1,4 +1,3 @@
-"""Release notices distinguish wrapper publication from later language gates."""
 
 import importlib.util
 import os

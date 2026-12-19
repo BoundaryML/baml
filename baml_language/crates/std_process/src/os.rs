@@ -1,5 +1,3 @@
-//! `baml.sys` processes on the operating system.
-
 use std::{
     future::{Future, poll_fn},
     io,
@@ -49,10 +47,6 @@ impl From<ProcessExitData> for ProcessExit::Owned {
     }
 }
 
-// ============================================================================
-// Non-Blocking OS Pipes Registered on `BexNetPoller` (Unix) + Blocking Fallback
-// ============================================================================
-
 #[cfg(unix)]
 #[allow(unsafe_code)]
 mod os_pipe {
@@ -71,19 +65,15 @@ mod os_pipe {
     use bex2_netpoll::{Interest, OwnedPollHandle, PollMode};
 
     fn configure_pipe_fd(fd: RawFd, is_write: bool) -> io::Result<()> {
-        // SAFETY: Valid owned pipe `fd`.
         let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
         if fl < 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: Valid owned pipe `fd`.
         if unsafe { libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: Valid owned pipe `fd`.
         let fd_fl = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         if fd_fl >= 0 {
-            // SAFETY: Valid owned pipe `fd`.
             let _ = unsafe { libc::fcntl(fd, libc::F_SETFD, fd_fl | libc::FD_CLOEXEC) };
         }
         #[cfg(any(
@@ -95,7 +85,6 @@ mod os_pipe {
             target_os = "dragonfly"
         ))]
         if is_write {
-            // SAFETY: Valid write pipe `fd`; disables SIGPIPE on broken pipe writes.
             let _ = unsafe { libc::fcntl(fd, libc::F_SETNOSIGPIPE, 1) };
         }
         #[cfg(not(any(
@@ -125,14 +114,12 @@ mod os_pipe {
             let fd = pipe.into_raw_fd();
             let is_write = matches!(interest, Interest::WriteOnly | Interest::ReadWrite);
             if let Err(e) = configure_pipe_fd(fd, is_write) {
-                // SAFETY: Not registered yet; close owned `fd`.
                 unsafe { libc::close(fd) };
                 return Err(e);
             }
             let handle = match OwnedPollHandle::register(fd, interest) {
                 Ok(h) => h,
                 Err(e) => {
-                    // SAFETY: Registration failed; close owned `fd`.
                     unsafe { libc::close(fd) };
                     return Err(e);
                 }
@@ -167,7 +154,6 @@ mod os_pipe {
             #[allow(clippy::cast_possible_truncation)]
             let fd = guard.raw_fd() as RawFd;
             loop {
-                // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid writable memory.
                 let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
                 if n >= 0 {
                     #[allow(clippy::cast_sign_loss)]
@@ -192,7 +178,6 @@ mod os_pipe {
             #[allow(clippy::cast_possible_truncation)]
             let fd = guard.raw_fd() as RawFd;
             loop {
-                // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid readable memory.
                 let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
                 if n >= 0 {
                     #[allow(clippy::cast_sign_loss)]
@@ -717,17 +702,6 @@ struct ProcessOptionsOwned {
 fn extract_process_options(
     opts: Ref<'_, _ProcessOptions::Instance>,
 ) -> Result<ProcessOptionsOwned, String> {
-    // `_ProcessOptions` field layout (from `sys/sys.baml`):
-    // 0: cwd: string?
-    // 1: env: map<string, string?>?
-    // 2: inherit_env: bool
-    // 3: timeout: Duration? (Duration slot 0 = _nanoseconds: bigint)
-    // 4: input: (string | uint8array)?
-    // 5: stdin: Stdio
-    // 6: stdout: Stdio
-    // 7: stderr: Stdio
-    // 8: detached: bool
-    // 9: forward_signals: bool
     let cwd_v = opts.instance_field(0);
     let cwd = if cwd_v.is_null() {
         None
@@ -879,14 +853,11 @@ fn configure_command(cmd: &mut Command, opts: &ProcessOptionsOwned) -> Result<()
     Ok(())
 }
 
-/// Awaits child exit using `BexNetPoller::register_proc_exit` (`EVFILT_PROC`/`pidfd_open`)
-/// on Unix, with clean `bex2_blocking` fallback if registration is unavailable or on Windows.
 async fn await_child_exit(state: Arc<LiveProcessState>, pid: u32) {
     #[cfg(unix)]
     {
         if let Ok(proc_handle) = BexNetPoller::global().register_proc_exit(pid) {
             loop {
-                // Reap check before parking on `ProcExitHandle`.
                 let check = {
                     let mut guard = state.child.lock().unwrap_or_else(PoisonError::into_inner);
                     match guard.as_mut() {
@@ -906,15 +877,12 @@ async fn await_child_exit(state: Arc<LiveProcessState>, pid: u32) {
                     return;
                 }
                 if proc_handle.already_exited() {
-                    // Process exited just before `register_proc_exit`; reap via `wait()` on blocking pool.
                     break;
                 }
                 let ready = poll_fn(|cx| proc_handle.poll_exit(cx)).await;
                 if ready.is_err() {
                     break;
                 }
-                // After kernel reports process exit, a brief reap loop handles any tiny kernel
-                // race between `EVFILT_PROC` delivery and `waitpid(WNOHANG)` visibility.
                 let mut reaped = None;
                 for _ in 0..8 {
                     let check = {
@@ -948,8 +916,6 @@ async fn await_child_exit(state: Arc<LiveProcessState>, pid: u32) {
     #[cfg(not(unix))]
     let _ = pid;
 
-    // Fallback: non-blocking `try_wait()` polling with async timer sleep
-    // (zero blocking-pool threads pinned).
     loop {
         let check = {
             let mut guard = state.child.lock().unwrap_or_else(PoisonError::into_inner);
@@ -973,8 +939,6 @@ async fn await_child_exit(state: Arc<LiveProcessState>, pid: u32) {
     }
 }
 
-/// RAII guard that kills and reaps a freshly spawned child if pipe setup fails
-/// before `LiveProcessState` takes ownership.
 struct SpawnSetupGuard {
     child: Option<Child>,
 }
@@ -1086,7 +1050,6 @@ async fn run_command_async(
         label: program.clone(),
     });
 
-    // Spawn native exit monitor task (`EVFILT_PROC` / `pidfd_open`) on `BexScheduler`.
     let monitor_state = Arc::clone(&state);
     let _monitor = spawn_native(async move {
         await_child_exit(monitor_state, pid).await;
@@ -1095,8 +1058,6 @@ async fn run_command_async(
     let prog_for_io = program.clone();
     let state_for_wait = Arc::clone(&state);
 
-    // Concurrently drive stdin write, stdout drain, stderr drain, and exit wait inside
-    // one composite `poll_fn` (zero extra threads, zero deadlock on full pipe buffers!).
     let io_and_wait = async move {
         let mut stdin_fut: Option<BoxFuture<Result<(), String>>> = Some(Box::pin(async move {
             if let (Some(bytes), Some(stdin)) = (input_bytes, stdin_pipe) {
@@ -1565,7 +1526,6 @@ impl crate::bindings::sys::WritePipe::Rust for crate::sys::WritePipe {
                 self.inner.label
             )));
         }
-        // OS pipes are unbuffered once bytes are written to the kernel pipe buffer.
         Ok(())
     }
 }
@@ -1796,7 +1756,6 @@ mod tests {
             assert_eq!(exit.exit_code, 0);
             assert_eq!(exit.signal, None);
 
-            // Repeated wait returns cached status immediately.
             let exit2 = child.state.wait(None).await.unwrap();
             assert_eq!(exit2.exit_code, 0);
 

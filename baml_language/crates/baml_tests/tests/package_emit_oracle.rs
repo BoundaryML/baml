@@ -1,13 +1,3 @@
-//! The per-package emitter's oracle: every package of a program emitted on
-//! its own and linked (`baml_db::CheckedWorld::compile`) carries the executable's
-//! three identity tables (`Class.methods`, `ProgramPackage::{globals, init}`),
-//! each asserted positively against the view derived from them at load and
-//! the ordinal init order. Beyond identity: emission is deterministic, the
-//! parallel code pass reproduces the serial one, and a package's unit is a
-//! pure function of its own sources and its dependencies' interfaces — a
-//! stdlib package's unit is the same bytes whatever user package sits above
-//! it.
-
 mod common;
 
 use std::{cell::RefCell, path::Path};
@@ -64,10 +54,6 @@ fn package(db: &ProjectDatabase) -> baml_db::SourceRoot {
         .unwrap_or_else(|| unreachable!("the fixture builder adds one workspace root"))
 }
 
-/// The linked image's identity tables, each checked against the rendered
-/// view derived beside it: every class's inherent methods, every package's
-/// slot table, and a structural `$init` wherever the rendered init order
-/// names one.
 fn assert_identity_tables(label: &str, program: &Program) {
     let callables = program.rendered_callables();
     for (ordinal, package) in program.packages.iter().enumerate() {
@@ -130,8 +116,6 @@ fn assert_identity_tables(label: &str, program: &Program) {
 }
 
 fn assert_program_links(label: &str, build: impl Fn() -> ProjectDatabase) {
-    // Source/type queries are independent of the optimization level; MIR and
-    // emission remain keyed by `opt`. Check every level without redoing setup.
     let db = build();
     for opt in LEVELS {
         let label = format!("{label}@{opt:?}");
@@ -191,16 +175,12 @@ fn baml_src_db(sources: &[(std::path::PathBuf, String)]) -> ProjectDatabase {
     db
 }
 
-/// The whole corpus: generic-function values across files, `$init` and
-/// `$init_test` tails, impl rules against stdlib interfaces, every match
-/// shape.
 #[test]
 fn baml_src_links() {
     let sources = baml_src_sources();
     assert_program_links("baml_src", || baml_src_db(&sources));
 }
 
-/// One package's emitted bytes, under its display label.
 #[derive(PartialEq)]
 struct EmittedBytes {
     name: String,
@@ -220,7 +200,6 @@ impl EmittedBytes {
     }
 }
 
-/// Every package of the program, emitted on its own.
 fn emitted_bytes(db: &ProjectDatabase, opt: OptLevel) -> Vec<EmittedBytes> {
     let viewpoint = baml_compiler2_hir_ty::render::Viewpoint::canonical(db);
     baml_compiler2_hir::package::world_roots(db, package(db))
@@ -234,9 +213,6 @@ fn emitted_bytes(db: &ProjectDatabase, opt: OptLevel) -> Vec<EmittedBytes> {
         .collect()
 }
 
-/// Observe each freshly emitted package without ever serving a cache hit.
-/// This captures the exact artifacts used by the linker, in world-root order,
-/// without a second emission or a second compiler database.
 #[derive(Default)]
 struct RecordingCache(RefCell<Vec<EmittedBytes>>);
 
@@ -257,7 +233,6 @@ impl PackageCache for RecordingCache {
         _opt: OptLevel,
         emitted: &EmittedPackage,
     ) {
-        // Match emitted_bytes: empty roots have no cacheable source unit.
         if !root.files(db).is_empty() {
             let name = baml_compiler2_hir_ty::render::Viewpoint::canonical(db)
                 .display_package(root)
@@ -267,9 +242,6 @@ impl PackageCache for RecordingCache {
     }
 }
 
-/// Capture the linked image and every cacheable package artifact from the
-/// same compilation. The recorder always misses, so both comparisons cover
-/// fresh emission while sharing the package outputs between the assertions.
 fn corpus_emission(db: &ProjectDatabase) -> (Vec<EmittedBytes>, Vec<u8>) {
     let cache = RecordingCache::default();
     let program = CheckedWorld::collect(db, package(db))
@@ -314,8 +286,6 @@ fn assert_program_bytes_identical(label: &str, first: &[u8], second: &[u8]) {
     }
 }
 
-/// Every package emitted in a rayon pool of `threads` threads: one thread
-/// takes the serial code pass, more take the parallel one.
 fn emitted_bytes_with(
     threads: usize,
     build: impl Fn() -> ProjectDatabase + Send + Sync,
@@ -327,7 +297,6 @@ fn emitted_bytes_with(
         .install(|| emitted_bytes(&build(), OptLevel::Two))
 }
 
-/// Which packages' units, records, or tails differ between two emissions.
 fn diverging_parts(serial: &[EmittedBytes], parallel: &[EmittedBytes]) -> Vec<String> {
     assert_eq!(
         serial
@@ -356,16 +325,9 @@ fn diverging_parts(serial: &[EmittedBytes], parallel: &[EmittedBytes]) -> Vec<St
         .collect()
 }
 
-/// A unit is what the cache stores and serves, so the parallel code pass
-/// must reproduce the serial pass's UNITS, not only the program they link
-/// into: a unit that differs by thread count is a cache entry that differs
-/// by core count under one key. A second fresh parallel compilation also pins
-/// determinism at the same thread count, sharing the first result between the
-/// two comparisons instead of compiling the whole corpus four times.
 #[test]
 fn parallel_units_and_program_are_byte_identical_to_serial() {
     let sources = baml_src_sources();
-    // Explicit pools exercise both emitter paths even on a single-core runner.
     let run_with = |threads: usize| {
         rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -398,10 +360,6 @@ fn parallel_units_and_program_are_byte_identical_to_serial() {
     );
 }
 
-/// A body that first calls a dependency's function and then names another
-/// dependency's class meets the two packages in that order, one in the
-/// global space and one in the object space: the unit's dependency table
-/// lists them in the order the body met them, whichever pass compiled it.
 #[test]
 fn a_body_meets_its_dependencies_in_one_order_whichever_pass_compiles_it() {
     const BODY: &str = r#"function f() -> baml.errors.Io {
@@ -419,9 +377,6 @@ fn a_body_meets_its_dependencies_in_one_order_whichever_pass_compiles_it() {
     );
 }
 
-/// A package's unit is a pure function of its own sources and its
-/// dependencies' interfaces: the stdlib's packages emit the same bytes under
-/// two different user packages.
 #[test]
 fn stdlib_packages_are_independent_of_the_user_package() {
     let stdlib = |files: &[(&str, &str)]| {
@@ -439,15 +394,6 @@ fn stdlib_packages_are_independent_of_the_user_package() {
     );
 }
 
-// ── Interface-only fingerprints ──────────────────────────────────────────────
-//
-// A dependent's unit is a function of its dependencies' INTERFACES, never
-// their bodies: the fingerprint it records is the interface payload's digest,
-// so a body-only change in a dependency leaves every dependent's bytes and
-// fingerprint alone (relink, never recompile), while a body change that alters
-// what the interface says — an inferred `throws` clause — changes the digest,
-// and a unit compiled against the old interface no longer links.
-
 const FINGERPRINT_ROOT: &str = "/package-emit-oracle-fingerprint";
 
 const LIBRARY_V1: &str = r#"
@@ -460,8 +406,6 @@ function compute(x: int) -> int {
 }
 "#;
 
-/// `compute` with another body: the same signature, the same inferred
-/// `throws never`.
 const LIBRARY_BODY_CHANGED: &str = r#"
 class Overflow {
     message string
@@ -472,9 +416,6 @@ function compute(x: int) -> int {
 }
 "#;
 
-/// `compute` with a body that throws: the declaration is untouched, but the
-/// inferred `throws` clause — part of the exported interface — is now
-/// `Overflow`.
 const LIBRARY_THROWS_CHANGED: &str = r#"
 class Overflow {
     message string
@@ -494,7 +435,6 @@ function main() -> int {
 }
 "#;
 
-/// A world of the consumer beside `library` as its `app` dependency.
 fn fingerprint_world(library: &str) -> (ProjectDatabase, baml_db::SourceRoot) {
     let mut db = ProjectDatabase::new();
     db.workspace(Path::new(FINGERPRINT_ROOT));
@@ -508,8 +448,6 @@ fn fingerprint_world(library: &str) -> (ProjectDatabase, baml_db::SourceRoot) {
     (db, app)
 }
 
-/// The consumer's fingerprint of `app`: the digest its unit's direct entry
-/// for `app` records.
 fn app_fingerprint(consumer: &baml_linker_types::EmittedPackage) -> [u8; 32] {
     let table = &consumer.unit.dependencies;
     table
@@ -538,15 +476,12 @@ fn a_dependency_body_change_leaves_its_dependents_unit_and_fingerprint_unchanged
         borsh::to_vec(&consumer_after).expect("serialize"),
         "a body-only change in `app` must leave the consumer's output untouched"
     );
-    // The change was real: `app`'s own output moved.
     let app_unit = |db: &ProjectDatabase, app| {
         borsh::to_vec(&emit_package(db, app, OptLevel::Two).expect("emit").unit).expect("serialize")
     };
     assert_ne!(app_unit(&before, app_before), app_unit(&after, app_after));
 }
 
-/// The old consumer output, served for the new world's `user` root: what a
-/// cache holding a unit compiled against the previous interface does.
 struct ServedConsumer<'a>(&'a baml_linker_types::EmittedPackage);
 
 impl baml_db::PackageCache for ServedConsumer<'_> {
@@ -584,8 +519,6 @@ fn a_dependency_body_change_that_alters_inferred_throws_changes_the_fingerprint(
     );
     assert_eq!(app_fingerprint(&consumer_after), digest(&after, app_after));
 
-    // Each world links on its own; the old consumer does not link into the
-    // new world — the edge still locates `app`, the fingerprint refuses it.
     CheckedWorld::collect(&after, package(&after))
         .expect("the world checks")
         .compile(OptLevel::Two)
@@ -609,15 +542,6 @@ fn a_dependency_body_change_that_alters_inferred_throws_changes_the_fingerprint(
         other => panic!("expected an interface mismatch, got {other:?}"),
     }
 }
-
-// ── Merkle: a transitive change is a direct change ───────────────────────────
-//
-// A consumer bakes the LAYOUT of types it reaches only through a dependency's
-// API (`app.make().size` indexes `core.Widget`'s field) with no import of
-// them. The interface blob embeds the digest of every direct dependency, so
-// `app`'s digest covers `core`: reordering `core.Widget`'s fields changes
-// `app`'s digest with `app`'s source untouched, and the consumer compiled
-// against the old layout is refused.
 
 const CORE_V1: &str = r#"
 class Widget {
@@ -645,7 +569,6 @@ function main() -> int {
 }
 "#;
 
-/// `user → app → core`, the workspace with no edge of its own to `core`.
 fn transitive_world(core: &str) -> (ProjectDatabase, baml_db::SourceRoot) {
     let mut db = ProjectDatabase::new();
     db.workspace(Path::new(FINGERPRINT_ROOT));

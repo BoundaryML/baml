@@ -1,10 +1,3 @@
-//! Roundtrip coverage for a complex nested object graph.
-
-// Anonymous unions surface as one synthesized enum per (null-stripped)
-// union shape, named by joining the arm names with `Or` — literal-string
-// arms as unit variants from their value, class/primitive arms wrapping
-// their payload — and a trailing `| null` lowering to `Option<...>`
-// around the enum.
 use baml_sdk::baml_bridge::Map;
 use baml_sdk::complex_models::{
     AccountTier, AuditEvent, CardPayment, CardPaymentOrWirePayment, ComplexProfile, ContactMethod,
@@ -70,9 +63,6 @@ fn test_complex_models_round_trip_complex_profile_preserves_deeply_nested_mixed_
         items: vec![LineItem {
             sku: "sdk-enterprise".to_string(),
             quantity: 1,
-            // DIVERGENCE(rust): python passes the int literal 250 and relies
-            // on pydantic's construction-time int→float coercion; Rust writes
-            // the float value directly.
             unit_price: 250.0,
             tags: vec!["sdk".to_string(), "enterprise".to_string()],
             attributes: Map::from([

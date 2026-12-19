@@ -33,7 +33,6 @@ import {
 
 type UserRole = "bdfl" | "team" | "unset" | "admin" | "shepherd" | "member";
 
-// Check if role is a legacy role that needs migration
 function isLegacyRole(role: string): boolean {
   return role === "admin" || role === "shepherd" || role === "member";
 }
@@ -43,7 +42,6 @@ function RoleBadge({ role }: { role: UserRole }) {
     bdfl: { label: "BDFL", variant: "bdfl" as const, icon: Crown, description: "Full administrative access" },
     team: { label: "Team", variant: "team" as const, icon: Shield, description: "Team member with management access" },
     unset: { label: "Unset", variant: "unset" as const, icon: UserMinus, description: "No special permissions" },
-    // Legacy roles
     admin: { label: "Admin (legacy)", variant: "admin" as const, icon: Crown, description: "Full administrative access (legacy role)" },
     shepherd: { label: "Shepherd (legacy)", variant: "shepherd" as const, icon: Shield, description: "Team member with management access (legacy role)" },
     member: { label: "Member (legacy)", variant: "member" as const, icon: UserMinus, description: "No special permissions (legacy role)" },
@@ -74,7 +72,6 @@ export default function ProfilePage() {
   const [copied, setCopied] = useState(false);
   const [tokenError, setTokenError] = useState<string | null>(null);
 
-  /** Asks the server for the token: it checks the GitHub sign-in, which the browser cannot fake. */
   const requestToken = async (method: "GET" | "POST") => {
     setIsLoadingToken(true);
     setTokenError(null);
@@ -82,8 +79,6 @@ export default function ProfilePage() {
       const response = await fetch("/api/token", { method, cache: "no-store" });
       const body = await response.json().catch(() => ({}));
       if (!response.ok || typeof body.token !== "string") {
-        // A regenerate may have replaced the token even though no answer came back, so stop
-        // showing the old one; showing the token again (GET) reads whichever is current.
         if (method === "POST") setApiToken(null);
         setTokenError(body.error ?? "Could not get a token. Try again.");
         return;
@@ -252,9 +247,6 @@ export default function ProfilePage() {
               </div>
             </div>
 
-            {/* API Token Section - Only for team members */}
-            {/* API tokens: shown to everyone signed in, since only the server knows who is in the
-                BoundaryML organization; /api/token says so to anyone who is not. */}
             {(
               <div className="space-y-4">
                 <h3 className="text-lg font-semibold">API Access</h3>

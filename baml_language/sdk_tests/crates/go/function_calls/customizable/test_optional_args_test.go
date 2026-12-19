@@ -8,9 +8,6 @@ import (
 	"baml.local/sdk/baml_sdk"
 )
 
-// Direct synchronous port of Python test_optional_args.py. Python's async
-// siblings are N/A because Go uses the same context-aware call in a goroutine.
-// The OptBox method matrix is ported in test_methods_on_classes_test.go.
 func Test_optional_args_runtime_matrix(t *testing.T) {
 	assertValues := func(label string, got []*int64, err error, want []*int64) {
 		t.Helper()
@@ -58,4 +55,3 @@ func Test_unset_and_none_differ_in_one_call(t *testing.T) {
 	}
 }
 
-// Python's async-only duplicates are N/A for Go's context-aware synchronous API.

@@ -1,5 +1,3 @@
-// The production bugs the self-fixing versions find, one per lap. Each fix adds a line to the prompt and
-// a test. The prompt below compiles with baml check; the failures are example data.
 export const FIXES = [
   {
     failure: 'sarcastic tickets labelled "other"',
@@ -18,7 +16,6 @@ export const FIXES = [
   },
 ];
 
-/** The classify function with the given rules in its prompt, and where the prompt's text starts and ends. */
 export function classifySource(rules: string[]) {
   const lines = [
     'function classify(text: string) -> Verdict {',
@@ -35,5 +32,4 @@ export function classifySource(rules: string[]) {
 }
 
 export const RED = '#E5484D';
-// Marks the code a query or a step is about, bright enough to find at a glance.
 export const HIGHLIGHT = '#FFD43B';

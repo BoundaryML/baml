@@ -194,7 +194,6 @@ class ReleaseManifestTests(unittest.TestCase):
         )
         self.assertEqual(len(entry["sha256"]), 64)
 
-        # Also works when the wasm32 target-libs archive sits inside --toolchain-dir itself.
         (self.toolchain / "baml-language-1.2.3-wasm32-unknown-unknown.tar.gz").write_bytes(
             b"fake-wasm-target-libs"
         )

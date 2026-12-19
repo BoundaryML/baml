@@ -1,9 +1,3 @@
-// Roundtrip coverage for `Baml.literals` — port of python_pydantic2
-// `roundtrip_tests/test_literals.py`.
-//
-// Standalone literal types collapse to their Swift base type (Swift
-// has no literal types; the engine re-validates values). Literal
-// *unions* get their own raw-value enums — see TestComplexModels.
 import XCTest
 import Baml
 

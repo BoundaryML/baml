@@ -1,6 +1,4 @@
-//! Shared fixtures and assertions for the link / relink byte-identity oracles.
-
-#![allow(dead_code)] // Shared helpers; individual oracle files use a subset.
+#![allow(dead_code)]
 
 use std::path::Path;
 
@@ -8,9 +6,6 @@ use baml_db::ProjectDatabase;
 use baml_tests::engine::{TestDbExt, db_with_root};
 use bex_vm_types::Program;
 
-/// Three-file fixture with cross-file class + function references: `Point` is
-/// defined in A and used in B/C; `make_point` / `scale` / `label` are called
-/// across files, exercising import resolution and pass-major placement.
 pub const A_BAML: &str = r#"class Point {
   x int
   y int
@@ -50,8 +45,6 @@ pub const C_BAML: &str = r#"function main() -> int {
 }
 "#;
 
-/// Build an in-memory `ProjectDatabase` rooted at `root` holding `files`
-/// (`(name, content)` pairs written under the root).
 pub fn build_db(root: &str, files: &[(&str, &str)]) -> ProjectDatabase {
     let mut db = db_with_root(Path::new(root));
     for (name, content) in files {
@@ -60,9 +53,6 @@ pub fn build_db(root: &str, files: &[(&str, &str)]) -> ProjectDatabase {
     db
 }
 
-/// Assert two `Program`s serialize to identical borsh bytes, panicking with the
-/// byte lengths, the first differing offset, and a hex window around it.
-/// (`Program` has no `PartialEq`, so equality is proved on the bytes.)
 pub fn assert_programs_byte_identical(label: &str, expected: &Program, actual: &Program) {
     let expected_bytes = borsh::to_vec(expected).expect("serialize expected program");
     let actual_bytes = borsh::to_vec(actual).expect("serialize actual program");

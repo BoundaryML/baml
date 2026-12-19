@@ -32,7 +32,6 @@ use output::{
     render_json, render_markdown, render_markdown_fragment, render_table,
 };
 
-/// Exit codes.
 const EXIT_OK: i32 = 0;
 const EXIT_POLICY_VIOLATED: i32 = 1;
 const EXIT_BASELINE_MISSING: i32 = 2;
@@ -51,87 +50,49 @@ struct Args {
     #[command(subcommand)]
     command: Command,
 
-    /// Output format.
     #[arg(long, global = true, default_value = "table")]
     format: OutputFormat,
 
-    /// Only process these artifacts (comma-separated).
     #[arg(long, global = true, value_delimiter = ',')]
     only: Option<Vec<String>>,
 
-    /// Skip the build step (assume artifacts already exist).
     #[arg(long, global = true)]
     no_build: bool,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Build, measure, and write baseline files.
     Record,
 
-    /// Build, measure, and check against baseline + policies.
     Check,
 
-    /// Show diff between baseline and current measurements (no gating).
     Diff,
 
-    /// Aggregate multiple JSON report files into a unified markdown report.
-    ///
-    /// Reads JSON files produced by `check --format json` and renders
-    /// a single markdown report suitable for PR comments.
     Agg {
-        /// JSON report files to aggregate.
         files: Vec<PathBuf>,
 
-        /// Optional URL to the CI workflow run (shown in the report footer).
         #[arg(long)]
         run_url: Option<String>,
     },
 
-    /// Adopt CI-measured sizes as the new baseline — WITHOUT rebuilding.
-    ///
-    /// With `--branch` (the default), fetches the latest CI `size-gate`
-    /// reports for that branch via `gh` and adopts them — the one command to
-    /// run when a PR trips the gate (no local rebuild, all platforms at once,
-    /// exact CI sizes). With explicit report files, adopts those instead
-    /// (used by the daily refresh workflow, which already downloaded them).
-    ///
-    /// Writes `.ci/size-gate/<platform>.toml` from each report's measured
-    /// sizes and rewrites the per-platform ceilings in `.cargo/size-gate.toml`
-    /// to `--margin-pct` above them as human-readable KiB/MiB/GiB values.
-    /// Idempotent: when the sizes already match, nothing is written.
     Bake {
-        /// JSON report files produced by `check --format json`. When omitted,
-        /// reports are fetched from `--branch` instead.
         files: Vec<PathBuf>,
 
-        /// Adopt the latest CI-measured sizes from this branch (via `gh`).
-        /// Ignored when explicit report `files` are given. Defaults to the
-        /// `canary` default branch when no files are provided.
         #[arg(long)]
         branch: Option<String>,
 
-        /// Repo to fetch from as `owner/name`. Defaults to the current
-        /// checkout's `origin` remote.
         #[arg(long)]
         repo: Option<String>,
 
-        /// Where to download fetched reports. Defaults to a temp directory.
         #[arg(long)]
         download_dir: Option<PathBuf>,
 
-        /// Write a JSON provenance summary (run id, head sha, violations,
-        /// changed) to this path — consumed by the refresh workflow.
         #[arg(long)]
         summary_out: Option<PathBuf>,
 
-        /// How far above each recorded size to set the absolute ceiling.
-        /// Defaults to 3% — matching the `max_delta_pct` regression guard.
         #[arg(long, default_value = "3.0")]
         margin_pct: f64,
 
-        /// Git SHA the reports were produced from, recorded in each baseline
-        /// file. Defaults to the fetched run's head SHA, else the current HEAD.
         #[arg(long)]
         git_sha: Option<String>,
     },
@@ -142,10 +103,8 @@ enum OutputFormat {
     Table,
     #[value(alias = "md")]
     Markdown,
-    /// Markdown fragment: table rows only (no header), for CI composition.
     #[value(alias = "md-fragment")]
     MarkdownFragment,
-    /// JSON output for CI composition via jq.
     Json,
 }
 
@@ -185,7 +144,6 @@ fn main() {
     }
 }
 
-/// Find the workspace root via cargo metadata.
 fn find_workspace_root() -> Result<PathBuf> {
     let output = std::process::Command::new("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1"])
@@ -201,8 +159,6 @@ fn find_workspace_root() -> Result<PathBuf> {
     Ok(PathBuf::from(root))
 }
 
-/// Determine which artifact names are relevant for the current host.
-/// Returns a map: platform -> artifact names.
 fn relevant_artifacts(config: &Config, filter: Option<&[String]>) -> BTreeMap<String, Vec<String>> {
     let host = host_triple();
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -216,7 +172,6 @@ fn relevant_artifacts(config: &Config, filter: Option<&[String]>) -> BTreeMap<St
 
         let platform = Config::platform_for_artifact(artifact);
 
-        // Only include artifacts buildable on this host
         if !artifact.is_wasm() && platform != host {
             continue;
         }
@@ -227,8 +182,6 @@ fn relevant_artifacts(config: &Config, filter: Option<&[String]>) -> BTreeMap<St
     groups
 }
 
-/// Build and measure all relevant artifacts.
-/// Returns: platform -> list of (name, measurement) pairs.
 fn build_and_measure(
     workspace_root: &Path,
     config: &Config,
@@ -279,7 +232,6 @@ fn cmd_record(args: &Args) -> Result<i32> {
     for (platform, measurements) in &results {
         let path = baseline_path(&workspace_root, &config.baseline_dir, platform);
 
-        // Load existing baseline to preserve artifacts not being recorded this run
         let mut artifacts = match PlatformBaseline::load(&path)? {
             Some(existing) => existing.artifacts,
             None => BTreeMap::new(),
@@ -299,7 +251,6 @@ fn cmd_record(args: &Args) -> Result<i32> {
         eprintln!("wrote baseline: {}", path.display());
     }
 
-    // Print the report
     let rows = build_report_rows(&results, &BTreeMap::new(), &config);
     render_output(args, &rows);
 
@@ -311,7 +262,6 @@ fn cmd_check(args: &Args) -> Result<i32> {
     let config = Config::load(&workspace_root)?;
     let results = build_and_measure(&workspace_root, &config, args)?;
 
-    // Load baselines for each platform
     let mut baselines: BTreeMap<String, PlatformBaseline> = BTreeMap::new();
 
     for platform in results.keys() {
@@ -324,7 +274,6 @@ fn cmd_check(args: &Args) -> Result<i32> {
     let rows = build_report_rows(&results, &baselines, &config);
     render_output(args, &rows);
 
-    // Fail on violations first, then missing baselines
     if has_any_failure(&rows) {
         if has_missing_baseline(&rows) {
             return Ok(EXIT_BASELINE_MISSING);
@@ -337,7 +286,6 @@ fn cmd_check(args: &Args) -> Result<i32> {
 fn cmd_agg(files: &[PathBuf], run_url: Option<&str>) -> Result<i32> {
     if files.is_empty() {
         eprintln!("warning: no JSON files provided to aggregate");
-        // Still produce a valid (empty) report
         render_aggregate_markdown(&[], run_url);
         return Ok(EXIT_OK);
     }
@@ -365,8 +313,6 @@ fn cmd_agg(files: &[PathBuf], run_url: Option<&str>) -> Result<i32> {
     }
 }
 
-/// Resolved inputs for `cmd_bake`. Cheap to copy (all fields are borrows
-/// or scalars), so pass it by value.
 #[derive(Clone, Copy)]
 struct BakeArgs<'a> {
     files: &'a [PathBuf],
@@ -378,13 +324,10 @@ struct BakeArgs<'a> {
     git_sha: Option<&'a str>,
 }
 
-/// Adopt CI report measurements as the new baseline without rebuilding.
 fn cmd_bake(args: BakeArgs) -> Result<i32> {
     let workspace_root = find_workspace_root()?;
     let config = Config::load(&workspace_root)?;
 
-    // Source the reports: explicit files (CI / advanced use) or fetch the
-    // latest CI run for a branch (the default developer path).
     let (files, run_id, head_sha) = if args.files.is_empty() {
         let branch = args.branch.unwrap_or("canary");
         let dir = args
@@ -399,9 +342,6 @@ fn cmd_bake(args: BakeArgs) -> Result<i32> {
         (args.files.to_vec(), None, None)
     };
 
-    // Collect every artifact measurement out of the reports, grouped by
-    // platform. A baseline file is per-platform, so several artifacts from
-    // the same platform's report land in the same file.
     let mut by_platform: BTreeMap<String, BTreeMap<String, ArtifactMeasurement>> = BTreeMap::new();
     let mut violations = 0u32;
     for path in &files {
@@ -437,10 +377,6 @@ fn cmd_bake(args: BakeArgs) -> Result<i32> {
         .or_else(|| current_git_sha(&workspace_root));
     let timestamp = now_iso8601();
 
-    // Write each platform baseline, preserving any artifact already in the
-    // file that this batch of reports didn't cover. Skip the write entirely
-    // when the measured sizes are unchanged — bumping `recorded_at`/`git_sha`
-    // on every run would churn a no-op baseline-refresh PR daily.
     let mut changed = false;
     for (platform, artifacts) in &by_platform {
         let path = baseline_path(&workspace_root, &config.baseline_dir, platform);
@@ -472,8 +408,6 @@ fn cmd_bake(args: BakeArgs) -> Result<i32> {
         eprintln!("wrote baseline: {}", path.display());
     }
 
-    // Re-peg the absolute ceilings to the freshly recorded sizes. This is a
-    // no-op on disk (no diff) when the ceilings already sit margin% above.
     let ceilings_changed = sync_ceilings(&workspace_root, &config, &by_platform, args.margin_pct)?;
     changed = changed || ceilings_changed;
 
@@ -496,7 +430,6 @@ fn cmd_bake(args: BakeArgs) -> Result<i32> {
     Ok(EXIT_OK)
 }
 
-/// Default location for fetched reports when `--download-dir` is unset.
 fn default_download_dir() -> PathBuf {
     std::env::temp_dir().join("baml-size-gate-reports")
 }

@@ -1,5 +1,3 @@
-//! Writes the structs and enums that stand for the BAML types, and `Throws`.
-
 use std::collections::BTreeSet;
 
 use proc_macro2::{Ident, Literal, TokenStream};
@@ -12,8 +10,6 @@ use super::{
 };
 use crate::ident::rust_ident;
 
-/// Names that a `Ref` or `RefMut` of a class already has, so a field accessor
-/// with this name could not be called.
 const TAKEN_BY_REF: &[&str] = &[
     "clone",
     "clone_from",
@@ -32,8 +28,6 @@ pub(super) fn item(syntax: &Syntax<'_>, path: &ItemPath, item: &Item) -> TokenSt
         Item::Union(union) => emit_union(syntax, path, union),
     }
 }
-
-// ── Classes ──────────────────────────────────────────────────────────────────
 
 fn emit_class(syntax: &Syntax<'_>, path: &ItemPath, class: &ClassItem) -> TokenStream {
     let name = rust_ident(&path.name);
@@ -63,7 +57,6 @@ fn emit_class(syntax: &Syntax<'_>, path: &ItemPath, class: &ClassItem) -> TokenS
         let note = " Rust cannot hold all of its fields in a struct, so it has no value here.";
         quote! {
             #[doc = #doc]
-            ///
             #[doc = #note]
             pub enum #name {}
         }
@@ -134,10 +127,8 @@ fn emit_class(syntax: &Syntax<'_>, path: &ItemPath, class: &ClassItem) -> TokenS
 
 struct Field<'t> {
     accessor: Ident,
-    /// The field of the Rust struct.
     rust_name: Ident,
     index: Literal,
-    /// The type that stands for the BAML type.
     name: TokenStream,
     ty: &'t RustTy,
 }
@@ -179,7 +170,6 @@ fn owned_class(
     }
 }
 
-/// `Report::new(baml, &user, score)`, for an object that contains existing ones.
 fn constructor(syntax: &Syntax<'_>, name: &Ident, fields: &[Field<'_>]) -> TokenStream {
     let count = Literal::usize_unsuffixed(fields.len());
     let mut used = ["baml", "roots"].map(str::to_owned).into();
@@ -205,7 +195,6 @@ fn constructor(syntax: &Syntax<'_>, name: &Ident, fields: &[Field<'_>]) -> Token
         .map(|(Field { name, .. }, arg)| quote!(.field::<#name>(#arg)));
     quote! {
         impl #name {
-            /// Creates the object, with one argument per field.
             #[allow(clippy::too_many_arguments)]
             pub fn new<'s>(
                 baml: &mut crate::Baml<'s>,
@@ -228,7 +217,6 @@ fn is_message_class(class: &ClassItem) -> bool {
     is_message(class.fields.iter().map(|(name, ty)| (name.clone(), ty)))
 }
 
-/// Whether the only field is `message: string`. Such a class gets another `new`.
 fn is_message<'t>(mut fields: impl Iterator<Item = (String, &'t RustTy)>) -> bool {
     let is_message = fields
         .next()
@@ -236,7 +224,6 @@ fn is_message<'t>(mut fields: impl Iterator<Item = (String, &'t RustTy)>) -> boo
     is_message && fields.next().is_none()
 }
 
-/// A name for something next to `path` that BAML does not declare.
 fn sibling(syntax: &Syntax<'_>, path: &ItemPath, suffix: &str) -> Ident {
     let mut sibling = ItemPath {
         modules: path.modules.clone(),
@@ -247,8 +234,6 @@ fn sibling(syntax: &Syntax<'_>, path: &ItemPath, suffix: &str) -> Ident {
     }
     rust_ident(&sibling.name)
 }
-
-// ── Enums ────────────────────────────────────────────────────────────────────
 
 fn emit_enum(path: &ItemPath, item: &EnumItem) -> TokenStream {
     let name = rust_ident(&path.name);
@@ -331,8 +316,6 @@ fn emit_union(syntax: &Syntax<'_>, path: &ItemPath, union: &UnionItem) -> TokenS
     }
 }
 
-/// A test for whether a value is of this type, among those that can be in a
-/// union together.
 fn matcher(syntax: &Syntax<'_>, ty: &RustTy) -> TokenStream {
     match ty {
         RustTy::List(_) => quote!(crate::glue::is_list),
@@ -358,9 +341,6 @@ fn matcher(syntax: &Syntax<'_>, ty: &RustTy) -> TokenStream {
     }
 }
 
-// ── Throws ───────────────────────────────────────────────────────────────────
-
-/// `Throws`, and what `?` and `.into()` can turn into it.
 pub(super) fn throws(syntax: &Syntax<'_>) -> TokenStream {
     let mut sets: Vec<ErrorSet<'_>> = Vec::new();
     for ty in &syntax.types.thrown {
@@ -402,13 +382,8 @@ pub(super) fn throws(syntax: &Syntax<'_>) -> TokenStream {
         }
     }
     quote! {
-        /// Why a Rust function did not return.
-        ///
-        /// `?` and `.into()` make one from the errors that the function declares,
-        /// and from every BAML panic, such as [`DivisionByZero`].
         #[derive(Debug)]
         pub enum Throws<E = !> {
-            /// The error that the function declares.
             Error(E),
             Panic(Panic),
         }
@@ -428,15 +403,11 @@ fn push_new<'t>(sets: &mut Vec<ErrorSet<'t>>, set: ErrorSet<'t>) {
     }
 }
 
-/// What a function throws: one error, or the generated enum of several.
 struct ErrorSet<'t> {
     error: &'t RustTy,
     ty: TokenStream,
-    /// The variants of the enum. Empty if it is one error.
     members: Vec<(&'t str, &'t RustTy)>,
-    /// Whether the enum has variants without a value.
     has_literals: bool,
-    /// Whether Rust has a value for it. If not, `ty` is `AnyError`.
     is_throwable: bool,
 }
 
@@ -460,7 +431,6 @@ impl<'t> ErrorSet<'t> {
         }
     }
 
-    /// Code that turns `error` of this type into `to`, if it can hold each.
     fn conversion(&self, to: &Self) -> Option<TokenStream> {
         let same = self.ty.to_string() == to.ty.to_string();
         if same {

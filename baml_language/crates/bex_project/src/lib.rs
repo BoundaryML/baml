@@ -1,19 +1,6 @@
-//! Reusable compile-and-run runtime for BAML programs.
-//!
-//! Three traits define the API:
-//! - **`Bex`**: core run API (`call_function`). Implemented by `Arc<BexEngine>`.
-//! - **`BexRuntime`**: holds DB, `update_source`, `function_names`, `engine_is_current`, `diagnostics`.
-//! - **`BexWithLsp`**: LSP capabilities on top of `BexRuntime` (requires `lsp` feature).
-//!
-//! Two public constructors:
-//! - [`new`] — compile source files and return `Arc<dyn Bex>`.
 use std::{collections::HashMap, sync::Arc};
 
 pub use bex::{Bex, BexRunResult};
-// The engine type itself, and the compiled program it is built from, for
-// hosts that manage engine lifecycles (the LSP server's and the browser's
-// playground runtimes): the blessed seam stays this crate rather than a
-// direct `bex_engine`/`bex_vm_types` dependency.
 pub use bex_engine::BexCallResult;
 #[cfg(not(target_arch = "wasm32"))]
 pub use bex_engine::HostCapture;
@@ -59,9 +46,7 @@ pub fn runtime_compiler() -> Arc<dyn bex_engine::RuntimeCompiler> {
 }
 
 pub struct BexArgs {
-    /// Required values keyed by their type-level names and kept in declared order.
     pub required: IndexMap<String, BexExternalValue>,
-    /// Supplied optional values keyed by their type-level parameter names.
     pub optional: IndexMap<String, BexExternalValue>,
 }
 
@@ -92,7 +77,6 @@ impl From<IndexMap<String, BexExternalValue>> for BexArgs {
     }
 }
 
-/// Errors that can occur during runtime operations.
 #[derive(Debug, Error)]
 pub enum RuntimeError {
     #[error("{0}")]
@@ -111,25 +95,10 @@ pub enum RuntimeError {
     Access(#[from] bex_heap::AccessError),
 }
 
-/// True iff `err` wraps an engine cancellation panic.
-///
-/// Centralizes the cancellation-classification logic that bridges and the
-/// LSP server need to distinguish cancellation from other runtime errors.
 pub fn is_cancelled_runtime_error(err: &RuntimeError) -> bool {
     matches!(err, RuntimeError::Engine(e) if is_cancelled_engine_error(e))
 }
 
-/// Compile a BAML project from in-memory sources and initialize a runtime.
-///
-/// `files` are the project's `.baml` sources keyed by the path the host
-/// spelled (relative to `root_path` or absolute), optionally including the root
-/// `baml.toml` for shared package metadata; the embedded stdlib is
-/// compiled from source alongside them. Compile errors surface as
-/// [`RuntimeError::Compilation`] listing every diagnostic.
-///
-/// Keep pass-by-value so the returned `Arc<impl Bex>` does not capture caller
-/// locals; taking `&VfsPath` / `&HashMap` would require returning a value that
-/// references them.
 #[allow(clippy::needless_pass_by_value)]
 pub fn new(
     root_path: vfs::VfsPath,
@@ -149,7 +118,6 @@ pub fn new(
     Ok(engine)
 }
 
-/// A validated program whose engine and package initializers have not run yet.
 pub struct PreparedRuntime {
     program: Program,
     sys_ops: SysOps,
@@ -210,7 +178,6 @@ impl PreparedRuntime {
     }
 }
 
-/// Compile and validate sources without executing package initializers.
 #[allow(clippy::needless_pass_by_value)]
 pub fn prepare(
     root_path: vfs::VfsPath,
@@ -247,8 +214,6 @@ pub fn prepare(
     db.ensure_stdlib_sources();
     let root = db
         .add_source_root(baml_db::SourceRootSpec::new(
-            // A virtual filesystem spells its own root as nothing, and the
-            // files in it from `/`.
             match root_path.as_str() {
                 "" => "/",
                 path => path,
@@ -301,19 +266,11 @@ pub fn prepare(
     })
 }
 
-/// Initialize a runtime from a versioned BAML program artifact rather than
-/// from source files. Mirrors [`new`] but skips compilation, validating and
-/// decoding the program before instantiating the engine directly.
-///
-/// This is the blessed seam for running pre-packed bytecode: bridge crates call
-/// it instead of reaching into `bex_engine` / `bex_vm_types` themselves.
 #[allow(clippy::needless_pass_by_value)]
 pub fn new_from_bytecode(bytecode: &[u8], sys_ops: SysOps) -> Result<Arc<dyn Bex>, RuntimeError> {
     Ok(prepare_from_bytecode(bytecode, sys_ops)?.build()?)
 }
 
-/// Validate and decode a program artifact without executing package initializers.
-/// Runtime telemetry settings apply unless the caller attaches an artifact policy.
 pub fn prepare_from_bytecode(
     bytecode: &[u8],
     sys_ops: SysOps,
@@ -445,7 +402,6 @@ mod bytecode_artifact_tests {
         .unwrap();
         let bytecode =
             baml_artifact::encode(baml_artifact::ArtifactKind::Program, &source.program).unwrap();
-        // Both paths honor the caller's explicit telemetry-off setting.
         for engine in [
             source.build().unwrap(),
             prepare_from_bytecode(&bytecode, sys_ops::SysOps::native())
@@ -455,7 +411,6 @@ mod bytecode_artifact_tests {
         ] {
             assert_eq!(engine.telemetry_recording_id(), None);
         }
-        // Legacy unbound policies also honor the standard off-only veto.
         let artifact = prepare_from_bytecode(&bytecode, sys_ops::SysOps::native())
             .unwrap()
             .with_artifact_telemetry(btel_settings::artifact::ArtifactTelemetry::default())
@@ -517,7 +472,6 @@ function fail_startup() -> string {
             let prepared = prepare_at(path).unwrap_or_else(|error| panic!("{path}: {error}"));
             baml_artifact::encode(baml_artifact::ArtifactKind::Program, &prepared.program).unwrap()
         };
-        // One file of one package, however the host names it.
         let named = program("main.baml");
         assert_eq!(program("./main.baml"), named);
         assert_eq!(program("/project/main.baml"), named);

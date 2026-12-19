@@ -1,31 +1,11 @@
-//! End-to-end exercise of the `child: interned(Handle)` member mode, on a
-//! self-contained miniature family (the real family's `InferTy` member is
-//! the production instance). What this pins:
-//!
-//! - the type-shape transform: `Box<Ty<N>>`/bare `Ty<N>` → handle,
-//!   `Box<[Ty<N>]>` → `Box<[Handle]>`, `Box<Sat<N>>` → inline twin,
-//!   `Box<[(Name, Ty<N>)]>` → `Box<[(Name, Handle)]>`, `Option` recursion,
-//!   and the head parameter fixed at its declared default;
-//! - axis membership: the interned member includes its axes' variants
-//!   (`Var`) and excludes the rest (`Hole`), proven by exhaustive matches;
-//! - `Ord` parity with declaration order;
-//! - zero behavior delta for the plain members: the deep equal-size pair
-//!   (`WideTy` ⊂ `Ty`) keeps its transmute matrix alongside the interned
-//!   member, which takes no part in it.
-
 use baml_type_macros::ty_family;
 
-/// A member name (a field, a binding) — not a type head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Name(&'static str);
 
-/// The default head representation, proving the interned member fixes the
-/// parameter at this default rather than staying generic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TestName(&'static str);
 
-/// Stand-in intern handle. The macro only splices the type; identity
-/// semantics live with the (hand-written) pool, so an id suffices here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Handle(u32);
 
@@ -35,8 +15,6 @@ ty_family! {
     axes { core, wide, hole, var }
 
     type Ty       { includes: [core, wide, hole], child: Self }
-    // Deep and includes `wide` (the largest-payload axis), so the plain
-    // transmute pair `WideTy` ⊂ `Ty` stays equal-size.
     type WideTy   { includes: [core, wide],       child: Self }
     type InternTy { includes: [core, wide, var],  child: interned(Handle) }
 
@@ -55,10 +33,6 @@ ty_family! {
         pub bindings: Box<[(Name, Ty<N>)]>,
     } methods {
         pub fn to_ty(&self) -> Ty<N> {
-            // `Ref` after `Ty::` is the VARIANT (which shares the satellite's
-            // name), so the rewriter must leave it alone while still
-            // retargeting the `Ty` head — the variant/satellite collision the
-            // member-path guard exists for.
             Ty::Ref(self.head.clone())
         }
     }
@@ -96,18 +70,13 @@ ty_family! {
         Var {
             var: u32,
         } = 9,
-        /// Attr-less leaf, exercising the accessor fallbacks.
         #[axis(var)]
         Marker(u32) = 10,
-        /// Shares its name with the `Ref` satellite (the production family's
-        /// `Interface` does exactly this).
         #[axis(core)]
         Ref(N) = 11
     }
 }
 
-/// Every transformed field shape, constructed: bare-head fix, handle
-/// positions (boxed, bare, sliced, paired), inline twins, `Option` recursion.
 #[test]
 fn interned_shapes_construct() {
     let named = InternTy::Named(TestName("Point"));
@@ -135,15 +104,11 @@ fn interned_shapes_construct() {
     let pairs = InternTy::Pairs(Box::new([(Name("k"), Handle(9))]));
     let var = InternTy::Var { var: 0 };
 
-    // Every shape builds and compares.
     for ty in [named, list, many, fun, opt, proj, pairs, var] {
         assert_eq!(ty.clone(), ty);
     }
 }
 
-/// `InternTy` includes exactly its axes' variants: `Var`/`Marker` in, `Hole`
-/// out. The match is exhaustive *without* a `Hole` arm — adding `hole` to the
-/// member's include-set would turn this into a compile error.
 #[test]
 fn interned_axis_membership() {
     let v = InternTy::Var { var: 7 };
@@ -163,8 +128,6 @@ fn interned_axis_membership() {
     assert_eq!(seen, "var");
 }
 
-/// Derived `Ord` follows declaration order, matching the plain members' Ord
-/// over their (monotone) explicit discriminants.
 #[test]
 fn interned_ord_parity() {
     let leaf = InternTy::Leaf;
@@ -172,7 +135,6 @@ fn interned_ord_parity() {
     let marker = InternTy::Marker(0);
     assert!(leaf < var);
     assert!(var < marker);
-    // Same relative order as the plain member over shared variants.
     let p_leaf = Ty::Leaf;
     let p_named = Ty::Named(TestName("n"));
     assert!(p_leaf < p_named);
@@ -180,8 +142,6 @@ fn interned_ord_parity() {
     assert!(leaf < i_named);
 }
 
-/// A methods body naming a variant that collides with a satellite name
-/// (`Ty::Ref`) rewrites the member head but not the variant.
 #[test]
 fn methods_variant_satellite_collision() {
     let wide_ref = WideRef {
@@ -193,9 +153,6 @@ fn methods_variant_satellite_collision() {
     let _intern_ref = InternTy::Ref(TestName("It"));
 }
 
-/// The plain side of the family is unaffected: the deep equal-size pair keeps
-/// its full matrix (upcast view, owned widening, validated narrowing) with
-/// the interned member declared alongside.
 #[test]
 fn plain_matrix_unaffected() {
     let wide: WideTy = WideTy::Proj {

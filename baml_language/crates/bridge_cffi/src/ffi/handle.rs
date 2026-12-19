@@ -1,5 +1,3 @@
-//! Handle lifecycle and media FFI entry points.
-
 use std::{ffi::CStr, ptr};
 
 use crate::{
@@ -7,26 +5,18 @@ use crate::{
     handle_cffi::{self, HandleError, HandleParts, media_kind_from_proto},
 };
 
-/// Status returned by the handle C ABI.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BamlCffiStatus {
-    /// The operation completed successfully and all documented outputs exist.
     Ok = 0,
-    /// The key does not identify a live owned engine handle.
     InvalidHandle = 1,
-    /// The supplied handle-type discriminator disagrees with the stored value.
     TypeMismatch = 2,
-    /// The handle or media kind is recognized by the wire format but unsupported here.
     UnsupportedHandleType = 3,
-    /// The operation failed internally, including invalid UTF-8 string input.
     InternalError = 4,
-    /// A required input or output pointer was null.
     UnexpectedNullptr = 5,
 }
 
 impl BamlCffiStatus {
-    /// Stable detail used by native language adapters' exception messages.
     pub const fn description(self) -> &'static str {
         match self {
             Self::Ok => "ok",
@@ -100,10 +90,6 @@ fn write_string(out: *mut Buffer, value: String) -> BamlCffiStatus {
     BamlCffiStatus::Ok
 }
 
-/// Clone a handle, creating a new owned key pointing to the same underlying value.
-///
-/// # Safety
-/// `out_key` must be either null or valid for writing one `u64`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_handle_clone(key: u64, out_key: *mut u64) -> BamlCffiStatus {
     if out_key.is_null() {
@@ -115,11 +101,6 @@ pub unsafe extern "C" fn baml_handle_clone(key: u64, out_key: *mut u64) -> BamlC
     }
 }
 
-/// Release one owned handle key.
-///
-/// # Safety
-/// The caller must pass a key previously returned by this CFFI handle API or
-/// accept an `InvalidHandle` status.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_handle_release(key: u64) -> BamlCffiStatus {
     match handle_cffi::release_handle(key) {
@@ -128,9 +109,6 @@ pub unsafe extern "C" fn baml_handle_release(key: u64) -> BamlCffiStatus {
     }
 }
 
-/// # Safety
-/// `out_key` and `out_handle_type` must be either null or valid for writing
-/// one value of their pointee type.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __testonly_seed_media(
     out_key: *mut u64,
@@ -142,9 +120,6 @@ pub unsafe extern "C" fn __testonly_seed_media(
     write_handle_parts(handle_cffi::seed_media_handle(), out_key, out_handle_type)
 }
 
-/// # Safety
-/// `out_key` and `out_handle_type` must be either null or valid for writing
-/// one value of their pointee type.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __testonly_seed_heap_handle(
     slab_key: u64,
@@ -161,10 +136,6 @@ pub unsafe extern "C" fn __testonly_seed_heap_handle(
     )
 }
 
-/// # Safety
-/// `url` and `mime_type_or_null`, when non-null, must point to valid
-/// NUL-terminated C strings. `out_key` and `out_handle_type` must be either
-/// null or valid for writing one value of their pointee type.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_media_from_url(
     media_kind: i32,
@@ -197,11 +168,6 @@ pub unsafe extern "C" fn baml_media_from_url(
     }
 }
 
-/// Always `UnsupportedHandleType`: a media value is built from content, never
-/// from a file path, and this library reads no file.
-///
-/// # Safety
-/// No argument is read or written.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_media_from_file(
     _media_kind: i32,
@@ -213,10 +179,6 @@ pub unsafe extern "C" fn baml_media_from_file(
     BamlCffiStatus::UnsupportedHandleType
 }
 
-/// # Safety
-/// `file`, `base64` and `mime_type_or_null`, when non-null, must point to
-/// valid NUL-terminated C strings. `out_key` and `out_handle_type` must be
-/// either null or valid for writing one value of their pointee type.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_media_from_file_content(
     media_kind: i32,
@@ -252,10 +214,6 @@ pub unsafe extern "C" fn baml_media_from_file_content(
     }
 }
 
-/// # Safety
-/// `base64` and `mime_type_or_null`, when non-null, must point to valid
-/// NUL-terminated C strings. `out_key` and `out_handle_type` must be either
-/// null or valid for writing one value of their pointee type.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_media_from_base64(
     media_kind: i32,
@@ -288,8 +246,6 @@ pub unsafe extern "C" fn baml_media_from_base64(
     }
 }
 
-/// # Safety
-/// `out` must be either null or valid for writing one `Buffer`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_media_url(
     key: u64,
@@ -305,8 +261,6 @@ pub unsafe extern "C" fn baml_media_url(
     }
 }
 
-/// # Safety
-/// `out` must be either null or valid for writing one `Buffer`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_media_file(
     key: u64,
@@ -322,8 +276,6 @@ pub unsafe extern "C" fn baml_media_file(
     }
 }
 
-/// # Safety
-/// `out` must be either null or valid for writing one `Buffer`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_media_base64(
     key: u64,
@@ -339,8 +291,6 @@ pub unsafe extern "C" fn baml_media_base64(
     }
 }
 
-/// # Safety
-/// `out` must be either null or valid for writing one `Buffer`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_media_mime_type(
     key: u64,
@@ -356,8 +306,6 @@ pub unsafe extern "C" fn baml_media_mime_type(
     }
 }
 
-/// # Safety
-/// `out` must be either null or valid for writing one `Buffer`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_media_name(
     key: u64,
@@ -456,7 +404,6 @@ mod tests {
         );
     }
 
-    /// What an accessor wrote: `None` for an absent value.
     fn read(
         accessor: unsafe extern "C" fn(u64, i32, *mut Buffer) -> BamlCffiStatus,
         key: u64,
@@ -487,7 +434,6 @@ mod tests {
         std::fs::write(&path, b"%PDF-1.7").unwrap();
         let c_path = CString::new(path.to_str().unwrap()).unwrap();
         let (mut key, mut handle_type) = (0, 0);
-        // The file is there to read, and is not read.
         assert_eq!(
             unsafe {
                 baml_media_from_file(
@@ -534,7 +480,6 @@ mod tests {
             read(baml_media_base64, key, handle_type).as_deref(),
             Some("JVBERi0xLjc=")
         );
-        // The value holds the content and the name, and no path.
         assert_eq!(read(baml_media_file, key, handle_type), None);
         assert_eq!(read(baml_media_url, key, handle_type), None);
         assert_eq!(unsafe { baml_handle_release(key) }, BamlCffiStatus::Ok);
@@ -565,7 +510,6 @@ mod tests {
     fn media_constructors_refuse_a_kind_that_is_not_one_of_their_own() {
         let source = CString::new("aW1hZ2U=").unwrap();
         let file = CString::new("/nowhere/a.png").unwrap();
-        // 5 is the reserved generic kind; 0 is unspecified; 99 is no member.
         for kind in [5, MediaTypeEnum::MediaTypeUnspecified as i32, 99] {
             let (mut key, mut handle_type) = (0, 0);
             for status in [

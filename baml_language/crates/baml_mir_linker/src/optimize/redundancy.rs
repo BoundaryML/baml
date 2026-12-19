@@ -1,8 +1,3 @@
-//! Redundancy elimination: evaluations and jumps whose outcome the body
-//! already has, followed by loop invariant hoisting and loop rotation.
-//!
-//! Pure, Salsa-free port of `baml_compiler2_mir::optimize::redundancy`.
-
 use baml_bcu::mir::{
     BasicBlock, BinOp, BlockId, Constant, Local, MirFunctionBody, Operand, OperandKind, Place,
     RuntimeTy, Rvalue, StatementKind, Terminator, UnaryOp, cfg,
@@ -13,13 +8,10 @@ use rustc_hash::FxHashMap;
 
 use super::escape_local::{self, EscapeLocalEnv, LocalEscapeFacts};
 
-/// The redundancy passes, then the loop passes over what they left.
 pub(super) fn optimize(body: &mut MirFunctionBody, arity: usize, escape_env: &EscapeLocalEnv<'_>) {
     reuse_available_values(body);
     fold_negated_branches(body, arity);
     thread_returns(body);
-    // Sweep the temporaries reuse orphaned and the return blocks nothing
-    // jumps to any more, so a loop test is copied clean.
     super::cleanup::eliminate_dead_blocks(body);
     super::cleanup::eliminate_dead_locals(body, arity);
 
@@ -32,15 +24,10 @@ pub(super) fn optimize(body: &mut MirFunctionBody, arity: usize, escape_env: &Es
     super::loops::rotate_loops(body, arity);
 }
 
-// ============================================================================
-// Available values
-// ============================================================================
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Value {
     Place(Place),
     Int(i64),
-    /// By bit pattern: `0.0` and `-0.0` are different operands.
     Float(u64),
     Bool(bool),
     Null,
@@ -52,9 +39,7 @@ enum Expression {
     Binary(BinOp, OperandKind, Value, Value),
     Unary(UnaryOp, Value),
     Convert(OperandKind, OperandKind, Value),
-    /// `is_type(_, null)`.
     IsNull(Value),
-    /// A read through a field or index projection.
     Read(Place),
     Len(Place),
 }
@@ -423,8 +408,6 @@ const OTHER_BLOCK_WEIGHT: usize = 1;
 const HOLDER_ON_STACK_COST: usize = 2;
 const HOLDER_IN_SLOT_COST: usize = 6;
 
-/// Replace a computation with a copy of the local that already holds its
-/// value, where that saves instructions.
 fn reuse_available_values(body: &mut MirFunctionBody) {
     struct Group {
         sites: Vec<(usize, usize, usize)>,
@@ -437,7 +420,6 @@ fn reuse_available_values(body: &mut MirFunctionBody) {
         return;
     };
 
-    // IndexMap preserves deterministic insertion order across blocks/statements.
     let mut groups: IndexMap<(usize, Local), Group> = IndexMap::new();
     let mut holds: Vec<(usize, usize, usize, Local)> = Vec::new();
     for (block, entry) in entries.into_iter().enumerate() {
@@ -539,12 +521,6 @@ fn reuse_available_values(body: &mut MirFunctionBody) {
     }
 }
 
-// ============================================================================
-// Branches
-// ============================================================================
-
-/// `_t = !c; branch _t -> [a, b]` becomes `branch c -> [b, a]` when the
-/// negation is the block's last statement and feeds nothing else.
 fn fold_negated_branches(body: &mut MirFunctionBody, arity: usize) {
     let defs = super::count_local_defs(body);
     let uses = super::count_local_uses(body);
@@ -587,12 +563,6 @@ fn fold_negated_branches(body: &mut MirFunctionBody, arity: usize) {
     }
 }
 
-// ============================================================================
-// Returns
-// ============================================================================
-
-/// A `goto` to a block that only returns becomes the `return` itself, saving
-/// the jump. The return block stays for the predecessors that fall into it.
 fn thread_returns(body: &mut MirFunctionBody) {
     for index in 0..body.blocks.len() {
         let Some(Terminator::Goto { target }) = body.blocks[index].terminator else {

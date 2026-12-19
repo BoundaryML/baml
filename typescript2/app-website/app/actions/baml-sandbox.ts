@@ -26,8 +26,6 @@ export const runCode = async (
   const stream = createStreamableValue<OutputLine>();
   (async () => {
     try {
-      // Aaron created this template sandbox from a dockerfile fyi.
-      // baml version 0.67.0
       const sandbox = await Sandbox.create(
         code.language === 'typescript' ? TS_TEMPLATE : PY_TEMPLATE,
         {
@@ -51,7 +49,6 @@ export const runCode = async (
         ),
       );
 
-      // const sandboxFiles = await sandbox.files.list(bamlClientDir);
       console.log('Files written to sandbox');
 
       if (code.language === 'typescript') {
@@ -79,7 +76,6 @@ export const runCode = async (
       } else {
         console.log('running python code');
         const res = await sandbox.runCode(code.code, {
-          // language: code.language.replace("py", "python"),
 
           onStdout: (output: OutputMessage) => {
             console.log('output', output);
@@ -102,8 +98,6 @@ export const runCode = async (
             stream.update({
               error: true,
               line: error.value,
-              // note the traceback has more info but it seems it leaks env vars right now
-              // error.traceback
               timestamp: Date.now() * 1000,
             });
           },

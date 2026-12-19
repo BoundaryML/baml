@@ -1,11 +1,3 @@
-//! BEP-042 / BEP-093: GC-triggered `baml.Cleanup` finalization.
-//!
-//! When an instance of a class implementing `baml.Cleanup` becomes
-//! unreachable, the collector keeps it alive for the collection, runs its
-//! `cleanup`, and reclaims it on a later cycle. These tests force a collection
-//! (`engine.collect_garbage`) and observe the finalizer's side effect through a
-//! shared array the test roots with a handle.
-
 mod common;
 
 use std::sync::Arc;
@@ -14,10 +6,6 @@ use bex_engine::{BexEngine, BexExternalValue, FunctionCallContextBuilder};
 use common::compile_for_engine;
 use sys_native::SysOpsExt;
 
-// `Resource.cleanup` appends a marker to its `log` field. The test roots the
-// log array (a handle keeps it alive across GC) and aliases it into a `Resource`
-// that is left to become garbage, so the number of markers observed after a
-// collection is exactly how many times `cleanup` ran.
 const SOURCE: &str = r#"
 class Resource {
   log string[]
@@ -76,9 +64,8 @@ fn expect_strings(v: &BexExternalValue) -> Vec<String> {
 async fn cleanup_runs_when_instance_is_collected() {
     let engine = engine();
 
-    // A handle to a shared log array — keeps it alive (a GC root) for the test.
     let log = engine
-        .call_function("make_log", vec![], ctx(), /* copy_objects = */ false)
+        .call_function("make_log", vec![], ctx(),  false)
         .await
         .unwrap();
     assert!(
@@ -86,26 +73,20 @@ async fn cleanup_runs_when_instance_is_collected() {
         "expected a Handle"
     );
 
-    // Create a `Resource` aliasing the log; hold it by handle so it is a real,
-    // rooted allocation (not optimized away).
     let resource = engine
         .call_function("make_resource", vec![log.clone()], ctx(), false)
         .await
         .unwrap();
     assert!(matches!(resource, BexExternalValue::Handle(_)));
 
-    // Before any collection, the finalizer has not run.
     let before = engine
         .call_function("read_log", vec![log.clone()], ctx(), true)
         .await
         .unwrap();
     assert_eq!(expect_strings(&before), Vec::<String>::new());
 
-    // Drop the only root to the `Resource` — it is now garbage (the log survives
-    // via the test's separate handle).
     drop(resource);
 
-    // Collect: the unreachable `Resource` is finalized, pushing to the log.
     engine.collect_garbage().await;
 
     let after = engine
@@ -117,8 +98,6 @@ async fn cleanup_runs_when_instance_is_collected() {
 
 #[tokio::test]
 async fn gc_runs_cleanup_at_most_once_across_repeated_collections() {
-    // Once GC finalizes an unreachable instance, subsequent collections must
-    // not re-run `cleanup` — the marker count stays at 1, not 2.
     let engine = engine();
 
     let log = engine
@@ -144,8 +123,6 @@ async fn gc_runs_cleanup_at_most_once_across_repeated_collections() {
 
 #[tokio::test]
 async fn cleanup_runs_for_an_instance_of_a_generic_class() {
-    // The finalizer is the class's own method, reached through the instance;
-    // the class's type arguments ride on the instance, not on any name.
     let engine = engine();
 
     let log = engine
@@ -168,9 +145,6 @@ async fn cleanup_runs_for_an_instance_of_a_generic_class() {
     assert_eq!(expect_strings(&after), vec!["crate"]);
 }
 
-/// An instance that survives collections is moved by each one, and the
-/// collector's finalizable list follows it. Once dead, it is finalized
-/// exactly once.
 #[tokio::test]
 async fn cleanup_runs_once_for_an_instance_that_survived_collections() {
     let engine = engine();

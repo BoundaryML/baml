@@ -1,18 +1,5 @@
 // biome-ignore-all lint/style/noParameterAssign: Preserve the existing JSON-RPC normalization flow in this legacy worker.
 // biome-ignore-all lint/suspicious/noExplicitAny: Preserve the existing recursive wire-value conversion in this legacy worker.
-/**
- * BAML Worker for the marketing-site playground.
- *
- * Runs in a Web Worker. Owns the single BamlWasmRuntime instance.
- * Speaks the WorkerInMessage / WorkerOutMessage protocol from
- * @b/pkg-playground so it can drive an `<ExecutionPanel>` via
- * `WorkerRuntimePort`.
- *
- * Adapted from app-promptfiddle/src/playground/baml-lsp-worker.ts:
- * the website does not use Monaco / vscode-languageclient, so the LSP
- * MessagePort path is removed and the runtime's LSP handshake is
- * driven directly with `runtime.handleLspRequest` / `handleLspNotification`.
- */
 
 /// <reference lib="WebWorker" />
 
@@ -34,19 +21,11 @@ import { BamlVfs } from './vfs';
 
 declare const self: DedicatedWorkerGlobalScope;
 
-// ---------------------------------------------------------------------------
-// Init payload — analogous to WorkerInitMessage but without a MessagePort.
-// ---------------------------------------------------------------------------
-
 interface WebsiteInitMessage {
   type: 'init';
   initialFiles: Record<string, string>;
   rootPath: string;
 }
-
-// ---------------------------------------------------------------------------
-// State
-// ---------------------------------------------------------------------------
 
 let disposed = false;
 let runtime: BamlWasmRuntime | null = null;
@@ -86,9 +65,6 @@ function postOut(msg: WorkerOutMessage, transfer?: Transferable[]): void {
   }
 }
 
-// RunStore commands carry a requestId and report failures via `commandError`
-// (not a thrown promise). Guard the runtime once, here, so each handler stays
-// a thin pass-through to the wasm runtime.
 function runtimeForCommand(
   requestId: number,
   code: string,
@@ -103,14 +79,6 @@ function runtimeForCommand(
   return null;
 }
 
-// ---------------------------------------------------------------------------
-// Env vars
-// ---------------------------------------------------------------------------
-
-// Internal env vars the runtime probes optionally — resolve to undefined when
-// unset rather than prompting. BOUNDARY_PROXY_URL is controlled solely by the
-// gateway toggle: when off it's simply absent (no proxy), and a missing-key
-// popup for it would make no sense. Every other unset var still opens the popup.
 const OPTIONAL_INTERNAL_ENV = new Set<string>(['BOUNDARY_PROXY_URL']);
 
 function resolveEnv(variable: string): Promise<string | undefined> {
@@ -122,10 +90,6 @@ function resolveEnv(variable: string): Promise<string | undefined> {
     postOut({ id, type: 'envVarRequest', variable });
   });
 }
-
-// ---------------------------------------------------------------------------
-// Fetch logging (proxied to main thread for the UI inspector)
-// ---------------------------------------------------------------------------
 
 let nextLogId = 0;
 
@@ -227,10 +191,6 @@ async function loggingFetch(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 function mapsToRecordsDeep<T>(input: T): T {
   if (input instanceof Map) {
     const obj: Record<string, any> = {};
@@ -252,7 +212,6 @@ function mapsToRecordsDeep<T>(input: T): T {
   return input;
 }
 
-/** Project we've auto-triggered test collection for, so we don't loop. */
 let autoCollectedFor: string | null = null;
 
 function onPlaygroundNotification(notification: PlaygroundNotification): void {
@@ -273,11 +232,6 @@ function onPlaygroundNotification(notification: PlaygroundNotification): void {
         type: 'cursorContext',
       });
       break;
-    // RunStore protocol: the runtime owns run state and pushes snapshots +
-    // patches. Unwrap each to a top-level WorkerOutMessage so the panel's
-    // RunStoreClient (over WorkerRuntimePort) consumes them. The wasm-generated
-    // types use `Value` for run/patch/snapshot; the cast lands them on the
-    // narrower worker-protocol types (runtime values are always valid).
     case 'runStarted':
       postOut({
         requestId: notification.requestId,
@@ -354,11 +308,6 @@ function onPlaygroundNotification(notification: PlaygroundNotification): void {
         notification: notification as unknown as WorkerPlaygroundNotification,
         type: 'playgroundNotification',
       });
-      // Auto-collect tests once per project so the Tests tree populates
-      // without the user having to click the refresh wrench. Deferred via
-      // queueMicrotask because this callback fires while the runtime mutex
-      // is held — a synchronous re-entry would panic with "cannot
-      // recursively acquire mutex".
       if (
         notification.type === 'updateProject' &&
         autoCollectedFor !== notification.project
@@ -387,15 +336,10 @@ function fileUri(rel: string): string {
   return `file://${root}/${rel}`;
 }
 
-// ---------------------------------------------------------------------------
-// Worker entry point
-// ---------------------------------------------------------------------------
-
 self.onmessage = async (event: MessageEvent) => {
   if (disposed) return;
   const data = event.data;
 
-  // ── Init message (no LSP MessagePort) ────────────────────────────────────
   if (data && data.type === 'init') {
     const init = data as WebsiteInitMessage;
     rootPath = init.rootPath || '/workspace';
@@ -417,30 +361,18 @@ self.onmessage = async (event: MessageEvent) => {
     await initWasm();
     await setupLogger();
 
-    // The marketing-site playground is read-only-ish: we don't expose
-    // `read_input`, shell `exec`, or `$shell` to BAML programs running here.
-    // Stub them so the runtime fails fast and visibly if anyone uses them.
     const notSupported = (what: string) => {
       throw new Error(`${what} is not available in the website playground`);
     };
 
-    // The wasm's type for `fetch` takes one argument, but the runtime calls it
-    // with five (call id, method, URL, headers as JSON, body), which is what
-    // `loggingFetch` takes. `lsp_make_request` is also absent from that type.
-    // The cast is the one app-promptfiddle's worker makes for the same reason.
     const callbacks = {
       env: resolveEnv,
       exec: async () => notSupported('exec'),
       fetch: loggingFetch,
-      // Throwing (vs a silent no-op) lets the runtime complete the host
-      // call with an error instead of hanging the VM on it forever.
       host_dispatch: () => notSupported('host functions'),
       input: () => notSupported('read_input'),
       lsp_make_request: () => {},
       lsp_send_notification: (n: unknown) => {
-        // The marketing playground ignores LSP notifications, but custom
-        // editors (the learn2 Monaco) want positioned diagnostics. Forward
-        // publishDiagnostics so they can render squiggles + ErrorLens.
         const note = mapsToRecordsDeep(n) as {
           method?: string;
           params?: unknown;
@@ -465,11 +397,7 @@ self.onmessage = async (event: MessageEvent) => {
     } as unknown as Parameters<typeof BamlWasmRuntime.create>[0];
     runtime = BamlWasmRuntime.create(callbacks, vfs.wasmVfs);
 
-    // Drive the LSP handshake the runtime expects, without a real LSP client.
     await sendLspRequest('initialize', {
-      // Declare the client capabilities a real LSP client (VSCode /
-      // monaco-languageclient) sends — the runtime tailors completion / inlay
-      // hints / hover to these, and omitting them yields empty/degraded results.
       capabilities: {
         textDocument: {
           codeLens: { dynamicRegistration: true },
@@ -522,24 +450,11 @@ self.onmessage = async (event: MessageEvent) => {
     return;
   }
 
-  // ── openFiles: add + didOpen new files after init (multi-editor) ──────────
-  // Lets independent editors register their own project (baml.toml + main.baml)
-  // into the shared worker dynamically. Handled before the typed switch so we
-  // don't need to extend the shared WorkerInMessage union.
   if (data && data.type === 'openFiles') {
     const files = (data.files ?? {}) as Record<string, string>;
     vfs.setFiles(files);
     for (const [rel, content] of Object.entries(files)) {
-      // Only open BAML sources as language documents. baml.toml lives in the
-      // vfs (above) for project config, but didOpen-ing it as `languageId: baml`
-      // makes the parser read TOML as BAML — "Expected top-level declaration"
-      // errors that mark the project as having diagnostics, which makes the
-      // runtime skip building the bex ("engine not ready" at run time).
       if (!rel.endsWith('.baml')) continue;
-      // didOpen triggers a full project refresh (builds the bex + fires
-      // updateProject/diagnostics + auto-collect). Do NOT also call
-      // requestPlaygroundState here — with several editors registering at once
-      // it races the async re-eval and leaves earlier projects without a bex.
       runtime?.handleLspNotification({
         method: 'textDocument/didOpen',
         params: {
@@ -555,7 +470,6 @@ self.onmessage = async (event: MessageEvent) => {
     return;
   }
 
-  // ── requestCodeLens: forward textDocument/codeLens for a file ─────────────
   if (data && data.type === 'requestCodeLens') {
     const uri = data.uri as string;
     const reqId = data.reqId;
@@ -575,7 +489,6 @@ self.onmessage = async (event: MessageEvent) => {
     return;
   }
 
-  // ── lspRequest: generic LSP request passthrough (hover, inlayHint, …) ─────
   if (data && data.type === 'lspRequest') {
     const reqId = data.reqId;
     try {
@@ -591,13 +504,9 @@ self.onmessage = async (event: MessageEvent) => {
     return;
   }
 
-  // ── Custom RPC messages ──────────────────────────────────────────────────
-
   const msg = data as WorkerInMessage;
 
   switch (msg.type) {
-    // ── RunStore protocol: execution lives in the runtime, results stream
-    //    back as runStarted/runPatch notifications (see onPlaygroundNotification).
     case 'startRun': {
       const rt = runtimeForCommand(msg.requestId, 'wasmRuntimeNotReady');
       if (!rt) return;
@@ -700,9 +609,6 @@ self.onmessage = async (event: MessageEvent) => {
           msg.envRequestId,
           msg.value,
         );
-        // The runtime's `env` callback (resolveEnv) posts envVarRequest with a
-        // numeric id; the panel echoes it back as envRequestId. Resolve that
-        // pending promise so an in-flight run unblocks.
         if (outcome === 'accepted') {
           const id = Number(msg.envRequestId);
           const resolve = Number.isFinite(id)
@@ -825,19 +731,12 @@ self.onmessage = async (event: MessageEvent) => {
           },
         });
       }
-      // Do NOT call runtime.requestPlaygroundState() here — didChange already
-      // schedules a project re-eval that fires updateProject asynchronously.
-      // Calling state explicitly races with that async work and can panic
-      // ("cannot recursively acquire mutex" / OOB memory) when keystrokes
-      // arrive faster than the runtime can drain.
       return;
     }
 
     case 'selectProject':
       return;
 
-    // A lease on a project's runtime only means something to the remote
-    // (WebSocket) transport. The runtime in this worker is always resident.
     case 'ensureProjectRuntime':
     case 'releaseProjectRuntime':
       return;
@@ -920,11 +819,8 @@ self.onmessage = async (event: MessageEvent) => {
       return;
 
     case 'inputResponse':
-      // Website playground does not request input from the user — stub the
-      // response handler so the protocol union is exhaustive.
       return;
 
-    // Profiling is unavailable in both browser and local runtimes.
     case 'listExecutions':
     case 'openExecution':
     case 'readTelemetryMedia':

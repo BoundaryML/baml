@@ -26,7 +26,6 @@ where
         target: &'t Self,
         value: &'v jsonish::Value<'s>,
     ) -> Option<ValueWithFlags<'s, 'v, 't, Self::Value, N>> {
-        // A literal has no partial parse: an incomplete number may still grow.
         let jsonish::Value::Number(num, CompletionState::Complete) = value else {
             return None;
         };
@@ -49,7 +48,6 @@ where
     ) -> Result<Option<ValueWithFlags<'s, 'v, 't, Self::Value, N>>, ParsingError> {
         match value {
             jsonish::Value::Null => Err(ctx.error_unexpected_null(target)),
-            // A literal has no partial parse.
             jsonish::Value::Object(_, CompletionState::Incomplete) => Ok(None),
             jsonish::Value::Object(obj, CompletionState::Complete) => match obj.as_slice() {
                 [
@@ -65,7 +63,6 @@ where
                 _ => Err(ctx.error_unexpected_type(target, value)),
             },
             _ => {
-                // inner coerce will handle the completion state
                 match IntTy::coerce(ctx, &IntTy, value) {
                     Ok(Some(ret)) if ret.value.value == target.0 => Ok(Some(ret)),
                     Ok(Some(_ret)) => Err(ctx.error_unexpected_type(target, value)),
@@ -87,8 +84,6 @@ where
         target: &'t Self,
         value: &'v jsonish::Value<'s>,
     ) -> Option<ValueWithFlags<'s, 'v, 't, Self::Value, N>> {
-        // Delegate to `BigintTy::try_cast` (exact, complete JSON integer numbers only)
-        // and then check exact value equality.
         let inner = BigintTy::try_cast(ctx, &BigintTy, value)?;
         if inner.value.value != target.0 {
             return None;
@@ -103,7 +98,6 @@ where
     ) -> Result<Option<ValueWithFlags<'s, 'v, 't, Self::Value, N>>, ParsingError> {
         match value {
             jsonish::Value::Null => Err(ctx.error_unexpected_null(target)),
-            // A literal has no partial parse.
             jsonish::Value::Object(_, CompletionState::Incomplete) => Ok(None),
             jsonish::Value::Object(obj, CompletionState::Complete) => match obj.as_slice() {
                 [
@@ -119,7 +113,6 @@ where
                 _ => Err(ctx.error_unexpected_type(target, value)),
             },
             _ => {
-                // inner coerce will handle the completion state
                 match BigintTy::coerce(ctx, &BigintTy, value) {
                     Ok(Some(ret)) if ret.value.value == target.0 => Ok(Some(ret)),
                     Ok(Some(_ret)) => Err(ctx.error_unexpected_type(target, value)),
@@ -141,7 +134,6 @@ where
         target: &'t Self,
         value: &'v jsonish::Value<'s>,
     ) -> Option<ValueWithFlags<'s, 'v, 't, Self::Value, N>> {
-        // Boolean doesn't carry CompletionState, so it's always complete.
         let crate::jsonish::Value::Boolean(b) = value else {
             return None;
         };
@@ -163,7 +155,6 @@ where
     ) -> Result<Option<ValueWithFlags<'s, 'v, 't, Self::Value, N>>, ParsingError> {
         match value {
             jsonish::Value::Null => Err(ctx.error_unexpected_null(target)),
-            // A literal has no partial parse.
             jsonish::Value::Object(_, CompletionState::Incomplete) => Ok(None),
             jsonish::Value::Object(obj, CompletionState::Complete) => match obj.as_slice() {
                 [
@@ -179,7 +170,6 @@ where
                 _ => Err(ctx.error_unexpected_type(target, value)),
             },
             _ => {
-                // inner coerce will handle the completion state
                 match BoolTy::coerce(ctx, &BoolTy, value) {
                     Ok(Some(ret)) if ret.value.value == target.0 => Ok(Some(ret)),
                     Ok(Some(_ret)) => Err(ctx.error_unexpected_type(target, value)),
@@ -201,7 +191,6 @@ where
         target: &'t Self,
         value: &'v jsonish::Value<'s>,
     ) -> Option<ValueWithFlags<'s, 'v, 't, Self::Value, N>> {
-        // A literal has no partial parse: a prefix of the literal is not the literal.
         let jsonish::Value::String(s, CompletionState::Complete) = value else {
             return None;
         };
@@ -223,7 +212,6 @@ where
         target: &'t Self,
         value: &'v jsonish::Value<'s>,
     ) -> Result<Option<ValueWithFlags<'s, 'v, 't, Self::Value, N>>, ParsingError> {
-        // A literal has no partial parse: a prefix of the literal is not the literal.
         if value.completion_state() == &CompletionState::Incomplete {
             return Ok(None);
         }

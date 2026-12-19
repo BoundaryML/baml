@@ -1,7 +1,3 @@
-//! The runtime shuts down when the process exits, without an explicit
-//! `runtime::shutdown`. Only process exit runs the hook, so each scenario
-//! re-executes this test binary as a child process.
-
 use std::{collections::HashMap, convert::Infallible, path::Path, process::Command};
 
 mod common;
@@ -10,14 +6,9 @@ use baml_bridge::runtime;
 
 const TEST_NAME: &str = "the_runtime_shuts_down_at_process_exit";
 const SCENARIO: &str = "BAML_BRIDGE_TEST_EXIT_SCENARIO";
-/// File in the child's `BAML_HOME` holding the completed-file count it saw
-/// just before ending.
 const BEFORE_EXIT: &str = "completed-files-before-exit";
 const BAML_SRC: &str = "function answer() -> int { 42 }";
 
-/// Completed telemetry files across every recording under `home`. Files
-/// are immutable once complete, so sealing the recording at shutdown adds
-/// one; periodic flushes add files only while events are buffered.
 fn completed_telemetry_files(home: &Path) -> usize {
     let Ok(recordings) = std::fs::read_dir(home.join("btel").join("recordings")) else {
         return 0;
@@ -31,11 +22,9 @@ fn completed_telemetry_files(home: &Path) -> usize {
         .count()
 }
 
-/// The child: make a call, then end the process without `shutdown`.
 fn exit_without_shutdown(scenario: &str) {
     common::locate_dev_engine();
     let files = HashMap::from([("main.baml".to_string(), BAML_SRC.to_string())]);
-    // The vfs rejects trailing slashes (macOS's temp_dir ends in one).
     let root = std::env::temp_dir();
     let root = root.to_string_lossy();
     runtime::initialize_from_files(root.trim_end_matches('/'), &files)
@@ -63,7 +52,6 @@ fn the_runtime_shuts_down_at_process_exit() {
         return;
     }
     let scenarios: &[&str] = if cfg!(unix) {
-        // On Windows, `std::process::exit` skips C exit handlers.
         &["return", "exit"]
     } else {
         &["return"]
@@ -75,7 +63,6 @@ fn the_runtime_shuts_down_at_process_exit() {
         ));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).expect("create BAML_HOME");
-        // Record telemetry to local files under a private BAML_HOME only.
         let output = Command::new(std::env::current_exe().expect("test binary"))
             .args(["--exact", TEST_NAME, "--nocapture"])
             .env(SCENARIO, scenario)

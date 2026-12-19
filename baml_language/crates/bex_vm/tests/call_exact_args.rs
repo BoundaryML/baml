@@ -77,8 +77,6 @@ fn passthrough_entries_are_not_specialized_as_ordinary_calls() {
     let Object::Function(leaf) = &mut (*program.objects)[index] else {
         unreachable!()
     };
-    // Emulate compiler-owned metadata, including a linked definition whose
-    // callers were emitted before its pass-through strategy was known.
     leaf.trace_passthrough = true;
     let program = convert_program(program).unwrap();
     let instructions = ops(function(&program, "main"));
@@ -103,9 +101,6 @@ fn nonmatching_argument_layout_stays_general() {
     let Object::Function(main) = &mut (*program.objects)[index] else {
         unreachable!()
     };
-    // A direct call's arguments are already in its callee's parameter
-    // order, so the compiler records no layout for it: one that is not the
-    // callee's is recorded here.
     let calls: Vec<usize> = main
         .bytecode
         .instructions
@@ -147,7 +142,6 @@ fn writable_callee_globals_are_not_specialized() {
     let Object::Function(leaf) = &mut (*program.objects)[index] else {
         unreachable!()
     };
-    // Unreachable here, but any potential write must block specialization.
     leaf.bytecode
         .instructions
         .push(Instruction::StoreGlobal(global));
@@ -165,7 +159,6 @@ fn writable_callee_globals_are_not_specialized() {
 
 #[test]
 fn generic_calls_keep_type_arguments() {
-    // `parse<int>` returns 42 only if `T` reaches the callee's frame.
     let source = r#"
         function parse<T>(s: string) -> T { baml.json.decode<T>(s) }
         function main() -> int { parse<int>("42") }
@@ -239,9 +232,6 @@ fn exact_transitions_preserve_resume_pc_across_callbacks_and_reused_depths() {
             first + values[0] + values[1] + second + leaf(23)
         }
     "#;
-    // Vary the boundary so some transitions stay in compact dispatch while
-    // others yield before entering a callee or after restoring its caller.
-    // Native callbacks and indirect calls also reuse earlier frame depths.
     for interval in [1, 2, 3, 5, 11] {
         let program = compile_source(source);
         let entry = program.rendered_callables()["user.main"].object.raw();
@@ -272,10 +262,6 @@ fn exact_transitions_preserve_resume_pc_across_callbacks_and_reused_depths() {
 
 #[test]
 fn indirect_calls_enter_closures_functions_and_bound_methods() {
-    // A capturing closure called directly, a plain function and a capturing
-    // closure called through a parameter, a generic closure whose body needs
-    // its captured `T`, and a generic class's bound method, whose receiver
-    // type arguments must still reach the frame.
     let source = r#"
         class Box<T> {
             value T
@@ -302,8 +288,6 @@ fn indirect_calls_enter_closures_functions_and_bound_methods() {
             .any(|(_, op)| *op == OpCode::CallIndirect)
     );
     assert_eq!(run(source), 42);
-    // Hand off at varying points, including right after a closure frame is
-    // entered, and resume inside it.
     for interval in [1, 2, 3, 5, 11] {
         let program = compile_source(source);
         let entry = program.rendered_callables()["user.main"].object.raw();

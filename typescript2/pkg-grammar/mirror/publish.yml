@@ -1,16 +1,3 @@
-# Publishes @boundaryml/baml-grammar to npm on every push to main.
-#
-# This file is generated from typescript2/pkg-grammar/mirror/publish.yml in
-# BoundaryML/baml and synced here by that repo's sync-grammar-mirror workflow.
-# Do not edit it in this repository.
-#
-# Auth is npm OIDC trusted publishing: the npm package settings must list this
-# repo (BoundaryML/textMate-baml) and this workflow filename (publish.yml) as a
-# trusted publisher. No token secrets are involved. The first-ever publish of
-# the package cannot use OIDC and must be done once by hand (npm publish from a
-# checkout of this repo); after that, configure the trusted publisher and this
-# workflow takes over.
-
 name: Publish to npm
 
 on:

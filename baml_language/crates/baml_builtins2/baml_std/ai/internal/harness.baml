@@ -1,16 +1,5 @@
-// Shared by the harness clients (`claude_code`, `codex`): coding-agent CLIs
-// that run one model turn per process. Each takes a single prompt, so the
-// conversation folds into one message, and BAML tools ride an `outcome` envelope in
-// the CLI's structured output rather than the CLI's own tool calling.
-
-/// (internal) A harness CLI's turn input as one sequence: text, with each
-/// media part in its place for the client to attach.
 type HarnessPart = string | root.MediaPart;
 
-/// (internal) The prompt flattened for a CLI that takes one message: the
-/// messages exactly as `prompt.text()` renders them (a `[role]` header per
-/// message, a blank line between messages), then `suffix`. Media stays in
-/// place; cache delimiters drop, since the CLI manages its own cache.
 function harness_parts(prompt: root.Prompt, suffix: HarnessPart[]) -> HarnessPart[] {
     let parts: HarnessPart[] = [];
     let first = true;
@@ -42,10 +31,6 @@ function harness_parts(prompt: root.Prompt, suffix: HarnessPart[]) -> HarnessPar
     parts
 }
 
-/// (internal) The journal as labeled conversation text, for a CLI that takes
-/// one prompt. Media a tool returned or the runner appended stays in place,
-/// so the client attaches it the same way as prompt media. The CLI's own
-/// session state is unused.
 function transcript(j: root.Journal) -> HarnessPart[] {
     let lines: HarnessPart[][] = [];
     for (let e in j.entries()) {
@@ -102,7 +87,6 @@ function transcript(j: root.Journal) -> HarnessPart[] {
     parts
 }
 
-/// (internal) `label`, then the blocks: text verbatim, media in place.
 function _labeled(label: string, content: root.content.Block[]) -> HarnessPart[] {
     let line: HarnessPart[] = [label];
     for (let block in content) {
@@ -120,7 +104,6 @@ function _labeled(label: string, content: root.content.Block[]) -> HarnessPart[]
     line
 }
 
-/// (internal) The first 120 characters of a CLI event's text, for a log line.
 function preview(text: string) -> string {
     if (text.length() > 120) {
         `${text.slice(0, 120)}...`
@@ -129,7 +112,6 @@ function preview(text: string) -> string {
     }
 }
 
-/// (internal) A private directory for one CLI run's input files.
 function make_input_dir(provider: string) -> string {
     baml.fs.make_temp_dir(`baml-${provider}-`) catch_all (e) {
         _ => {
@@ -143,9 +125,6 @@ function make_input_dir(provider: string) -> string {
     }
 }
 
-/// (internal) Removes a run's input directory. A failure never fails the
-/// turn, whose outcome is already decided, but it is logged: the files left
-/// behind can hold prompt images or MCP configuration.
 function remove_input_dir(dir: string) -> void {
     baml.fs.remove_dir_all(dir) catch_all (e) {
         _ => {
@@ -157,10 +136,6 @@ function remove_input_dir(dir: string) -> void {
     };
 }
 
-/// (internal) Stops a harness CLI and waits for it to exit before releasing
-/// the handle, so a call that fails or times out never returns while the CLI
-/// is still running. Only the direct child is signalled: work the CLI handed
-/// to its own subprocesses is the CLI's to stop.
 function reap(p: baml.sys.Subprocess) -> void {
     p.kill() catch_all (e) {
         _ => null,
@@ -171,11 +146,6 @@ function reap(p: baml.sys.Subprocess) -> void {
     p.close();
 }
 
-/// (internal) The envelope protocol, appended to the prompt when BAML tools
-/// are active. `final_form` names how outcome holds the final result, and
-/// `call_form` is the literal shape of a tool request. The guidance about
-/// never repeating a successful call is load-bearing: each invoke is a fresh
-/// CLI process, and the conversation text is the only memory it has.
 function tool_protocol(tb: root.tools.Toolbox, final_form: string, call_form: string) -> string {
     let catalog: json[] = [];
     for (let t in tb.list()) {

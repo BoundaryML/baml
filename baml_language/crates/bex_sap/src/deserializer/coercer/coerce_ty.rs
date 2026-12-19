@@ -17,24 +17,11 @@ use crate::{
     },
 };
 
-/// Dispatch methods for `TyResolvedRef` that delegate to the appropriate
-/// `TypeCoercer` implementation based on the variant.
-///
-/// These are inherent methods (not trait impl) because `TyResolvedRef` is Copy
-/// and returned by value from `resolve`. The `TypeCoercer` trait
-/// requires `&'t Self`, which would require a `'t`-lived reference to a local.
-/// By taking `Self` by value (Copy), we avoid that lifetime issue entirely.
 impl<'s, 'v, 't, N: TypeIdent> TyResolvedRef<'t, N>
 where
     't: 's,
     's: 'v,
 {
-    /// Whether an incomplete value of this type has a partial parse (BEP-075's "can be
-    /// partial?" column). A type without one yields nothing until its value completes, and
-    /// its container substitutes a default.
-    ///
-    /// Classes and unions decide per value: the class coercer applies `@@stream.done` and the
-    /// field defaults, and a union is partial when its matching member is.
     pub fn has_partial_parse(self) -> bool {
         match self {
             TyResolvedRef::String(_)
@@ -56,12 +43,10 @@ where
             | TyResolvedRef::LiteralBool(_)
             | TyResolvedRef::Enum(_)
             | TyResolvedRef::EnumVariant(_)
-            // A shaped type is built from a whole shape value only.
             | TyResolvedRef::Shaped(_) => false,
         }
     }
 
-    /// Returns `None` if the value is incomplete and the type has no partial parse.
     pub fn try_cast(
         ctx: &ParsingContext<'s, 'v, 't, N>,
         target: Self,
@@ -144,7 +129,6 @@ where
         }
     }
 
-    /// Returns `Ok(None)` if the value is incomplete and the type has no partial parse.
     pub fn coerce(
         ctx: &ParsingContext<'s, 'v, 't, N>,
         target: Self,
@@ -153,8 +137,6 @@ where
         if !target.has_partial_parse() && value.completion_state() == &CompletionState::Incomplete {
             return Ok(None);
         }
-        // A shaped type reads its shape, wrappers (`AnyOf`, markdown, fixed
-        // JSON) included, exactly as the shape alone would.
         if let TyResolvedRef::Shaped(shaped) = target {
             return Ok(
                 ShapedTy::coerce(ctx, shaped, value)?.map(|v| v.map_value(BamlValue::Shaped))
@@ -164,9 +146,6 @@ where
         let result = match value {
             jsonish::Value::AnyOf(candidates, primitive) => match target {
                 TyResolvedRef::String(_) => {
-                    // If the complete response is a JSON string literal, honor
-                    // that structure and return the decoded value. Plain text,
-                    // partial strings, and prose containing JSON stay verbatim.
                     let value = serde_json::from_str::<String>(primitive.as_ref())
                         .map(Cow::Owned)
                         .unwrap_or_else(|_| primitive.clone());
@@ -239,7 +218,6 @@ where
                     value
                 } else {
                     let ret = match target {
-                        // Primitives: reconstruct PrimitiveTy and delegate
                         TyResolvedRef::Int(_) => {
                             IntTy::coerce(ctx, &IntTy, value)?.map(|v| v.map_value(BamlValue::Int))
                         }
@@ -308,11 +286,6 @@ where
                 }
             }
         };
-        // Post-check: reject top-level InferedObject(String) coercion.
-        // When a bare string is wrapped into a single-field class via implied-key
-        // at the top level, the result is likely wrong. Only reject at root scope
-        // so that nested implied-key coercion (e.g. {"item": "hello"} → Inner { value: string })
-        // is still allowed.
         if ctx.scope.is_empty() {
             if result.conditions().flags.iter().any(|f| {
                 matches!(

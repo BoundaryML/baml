@@ -5,9 +5,6 @@ import type { Doc } from './_generated/dataModel';
 import { internalAction, internalQuery } from './_generated/server';
 import { internalMutation } from './triggers';
 
-// Discord REST API. Bot auth (`Authorization: Bot <token>`), v10.
-// Two calls: search the guild for the member by their Discord username, then
-// PUT the Sheep Council role onto that member.
 const DISCORD_BASE = 'https://discord.com/api/v10';
 
 function discordFetch(token: string, method: string, path: string) {
@@ -17,11 +14,6 @@ function discordFetch(token: string, method: string, path: string) {
   });
 }
 
-// Resolve a Discord username to a guild member's user id. Uses the guild member
-// search endpoint (requires the bot's privileged SERVER MEMBERS intent, and the
-// person must already be in the server). Returns undefined if not found — the
-// `discord` field is a free-text username, so a miss is expected and recorded,
-// not thrown as a hard failure.
 async function resolveUserId(
   token: string,
   guildId: string,
@@ -91,8 +83,6 @@ export const recordRoleError = internalMutation({
   },
 });
 
-// Give one submitter the Sheep Council role. Idempotent: no-ops if already
-// assigned, so the insert trigger and a manual backfill can both call it.
 export const assignRole = internalAction({
   args: { submissionId: v.id('councilSubmissions') },
   handler: async (ctx, { submissionId }) => {
@@ -111,7 +101,7 @@ export const assignRole = internalAction({
       { submissionId },
     );
     if (!sub || sub.discordRoleSyncedAt) {
-      return; // gone, or already assigned
+      return;
     }
 
     try {
@@ -126,7 +116,6 @@ export const assignRole = internalAction({
         'PUT',
         `/guilds/${guildId}/members/${userId}/roles/${roleId}`,
       );
-      // 204 = added, 201/200 also OK; Discord returns 204 No Content on success.
       if (!res.ok) {
         throw new Error(
           `Discord add-role failed: ${res.status} ${await res.text()}`,
@@ -141,14 +130,11 @@ export const assignRole = internalAction({
         error: err instanceof Error ? err.message : String(err),
         submissionId,
       });
-      throw err; // surface in logs
+      throw err;
     }
   },
 });
 
-// On-demand backfill: assign the role to everyone not yet role-synced. NOT wired
-// to a cron — run it deliberately (e.g. to grant existing members the role)
-// rather than letting a sweep fire automatically. Staggered for rate limits.
 export const syncPendingRoles = internalAction({
   args: {},
   handler: async (ctx) => {

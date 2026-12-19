@@ -1,5 +1,3 @@
-//! Host run lifecycle, payload, request, and wire-domain state.
-
 pub mod presentation;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -229,11 +227,6 @@ impl RunOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunResult {
     pub value_ref: Option<ValueRef>,
-    /// The result value inlined as artifact-safe outbound bytes
-    /// (`BamlOutboundValue` protobuf; base64 on the wire). The road a
-    /// completed run's value reaches the client by when no `value_ref`
-    /// points into a value store — a test report or function result would
-    /// otherwise complete with nothing for the renderer to draw.
     pub value: Option<Vec<u8>>,
     pub renderer_hint: Option<String>,
     pub supporting_payload_ids: Vec<PayloadId>,
@@ -308,19 +301,12 @@ pub struct FetchUpdated {
 pub struct HeaderObservation {
     pub name: String,
     pub value_redacted: bool,
-    /// Unredacted value, present only for display-safe headers (see
-    /// [`HeaderObservation::observe`]). `None` whenever the value is redacted.
     pub value: Option<String>,
 }
 
-/// Header whose value is safe to surface in run logs: it carries request
-/// routing info (the original upstream URL when requests go through the
-/// playground proxy), not secrets.
 pub const DISPLAY_SAFE_HEADER_ORIGINAL_URL: &str = "baml-original-url";
 
 impl HeaderObservation {
-    /// Observe a header, redacting its value unless the header is known to be
-    /// display-safe.
     pub fn observe(name: &str, value: &str) -> Self {
         if name.eq_ignore_ascii_case(DISPLAY_SAFE_HEADER_ORIGINAL_URL) {
             HeaderObservation {
@@ -377,11 +363,6 @@ pub struct LogPayload {
     pub value_ref: Option<ValueRef>,
 }
 
-/// A chunk written by `baml.io.print` / `println` / `eprint` / `eprintln`.
-///
-/// These are raw stream writes, not structured log records: `print` carries no
-/// trailing newline, so consumers must concatenate consecutive chunks on the
-/// same stream rather than treating each payload as one line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputPayload {
     pub stream: OutputStream,
@@ -518,7 +499,6 @@ pub struct RunPatch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-// Keeping payloads inline avoids an allocation for every incremental run patch.
 #[allow(clippy::large_enum_variant)]
 pub enum RunPatchChange {
     UpsertPayload(PayloadEvent),
@@ -703,9 +683,6 @@ struct RunRecord {
     output_truncated: bool,
 }
 
-/// Per-run byte budget for `baml.io` stream output. A tight print loop must not
-/// be able to grow the run store without bound; past the budget we emit one
-/// truncation notice and drop the rest.
 const MAX_RUN_OUTPUT_BYTES: usize = 1 << 20;
 
 impl Default for InMemoryRunStore {
@@ -832,8 +809,6 @@ impl InMemoryRunStore {
         if inner.runs.contains_key(&run.boundary_id) {
             return false;
         }
-        // Replayed payload ids share the store's id space; anything appended
-        // to this run later must not collide with what was replayed.
         let max_replayed_id = run.payloads.iter().map(|payload| payload.id.0).max();
         if let Some(max_replayed_id) = max_replayed_id {
             inner.next_payload_id = inner.next_payload_id.max(max_replayed_id.saturating_add(1));
@@ -1055,12 +1030,6 @@ impl InMemoryRunStore {
         Some(push_payload_patch(record, &retention, payload, None))
     }
 
-    /// Record a `baml.io` stream write against the run owning `host_call_id`.
-    ///
-    /// Returns `None` when the write cannot be attributed to a live run (no
-    /// attached host call, or the run is already evicted). Callers should treat
-    /// that as "nothing to broadcast" rather than as a failure: panicking a
-    /// program over an unroutable debug print costs more than the lost line.
     pub fn ingest_output(
         &self,
         host_call_id: &HostCallId,
@@ -1818,10 +1787,6 @@ fn next_active_request_status(record: &RunRecord) -> Option<RunStatus> {
     Some(RunStatus::Running)
 }
 
-/// Evict the oldest terminal runs beyond the retention policy's
-/// `max_terminal_runs` / `terminal_ttl_ms`. Evicted runs disappear from
-/// `list_runs`/`snapshot`; on native the playground rehydrates them from the
-/// disk-backed history store on demand.
 fn enforce_terminal_retention(inner: &mut RunStoreInner, now_ms: u64) {
     let RunRetentionPolicy {
         max_terminal_runs,

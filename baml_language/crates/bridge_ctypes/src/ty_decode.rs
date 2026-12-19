@@ -1,16 +1,3 @@
-//! Decode the wire `BamlTy` (`baml_type.proto`) into a wire type.
-//!
-//! The parse is pure: a compiled declaration's head is its name, a runtime
-//! declaration's head is the host's table key, carried as it arrived. Nothing
-//! here touches the handle table; the engine's decoder ([`crate::InboundOwners`])
-//! journals and drains the keys a statement carries, and the engine resolves
-//! names and follows handles when it anchors the type.
-//!
-//! Two host-provided "type as a value" paths share this:
-//!   - `CallFunctionArgs.type_args` — explicit, named `TypeVar` bindings for a
-//!     generic function/method call (`BamlTyArg { type_var, type_value }`).
-//!   - `InboundValue.ty_value` — a reflected type passed as an argument value.
-
 use baml_type::{
     Freshness, FunctionParamMode, Literal, MediaKind, Name, RealizedFunctionParamTy,
     RealizedInterface, RealizedTy, TypeName, WireHead, WireTy,
@@ -27,15 +14,8 @@ use crate::{
     handle_table::TableKey,
 };
 
-/// A type as a host stated it, parsed: runtime declarations by the table key
-/// the host holds for each, not yet resolved. A wire type is realized: a type
-/// variable or an associated-type projection determines no value, so the
-/// parse refuses one.
 pub type ParsedTy = WireTy<TableKey>;
 
-/// A wire `BamlTy` as a host in the engine's process holds it: parsed, and
-/// each runtime declaration resolved to the engine object, read without
-/// draining the host's rows.
 pub fn proto_ty_to_stated(
     ty: &BamlTy,
     table: &crate::CffiHandleTable,
@@ -43,7 +23,6 @@ pub fn proto_ty_to_stated(
     resolve_parsed(&proto_ty_to_wire_ty(ty)?, table)
 }
 
-/// A call's explicit type arguments as [`proto_ty_to_stated`] reads each.
 pub fn proto_ty_args_to_stated(
     type_args: &[BamlTyArg],
     table: &crate::CffiHandleTable,
@@ -55,9 +34,6 @@ pub fn proto_ty_args_to_stated(
         .collect()
 }
 
-/// `ty` over the engine objects its keys name, read without draining: a host
-/// in the engine's process holds the declarations by handle for as long as it
-/// needs them, independent of the rows it was handed.
 pub fn resolve_parsed(
     ty: &ParsedTy,
     table: &crate::CffiHandleTable,
@@ -78,12 +54,6 @@ pub struct DecodedTypeArgs {
     pub type_args: IndexMap<String, ParsedTy>,
 }
 
-/// Decode `CallFunctionArgs.type_args` (a list of named `BamlTyArg`s) into a
-/// `TypeVar name -> stated type` map, preserving wire order (the map's
-/// insertion order is the host's De Bruijn order). A `BamlTyArg` must carry a
-/// type; a host that means `unknown` says so. A repeated `type_var` keeps the
-/// last binding. The engine resolves the names against the callee's generic
-/// params when seeding the entry frame.
 pub fn proto_ty_args_to_named(type_args: &[BamlTyArg]) -> Result<DecodedTypeArgs, CtypesError> {
     let mut decoded = DecodedTypeArgs::default();
     for arg in type_args {
@@ -93,8 +63,6 @@ pub fn proto_ty_args_to_named(type_args: &[BamlTyArg]) -> Result<DecodedTypeArgs
     Ok(decoded)
 }
 
-/// A wire type spelled by name alone, for a reader with no handle table: a
-/// program's own declarations. A runtime declaration in it is refused.
 pub fn proto_ty_to_runtime_ty(ty: &BamlTy) -> Result<RealizedTy, CtypesError> {
     proto_ty_to_wire_ty(ty)?
         .try_into_named()
@@ -107,16 +75,11 @@ pub fn proto_ty_to_runtime_ty(ty: &BamlTy) -> Result<RealizedTy, CtypesError> {
         })
 }
 
-/// A nominal wire type's head, as the host stated it.
 trait NominalHead {
     fn head_of(&self) -> Result<WireHead<TableKey>, CtypesError>;
-    /// The table key of a `live` head, read off the raw message; `None` for a
-    /// name, a label, a missing head or key 0.
     fn live_key(&self) -> Option<TableKey>;
 }
 
-/// Each nominal message carries the same `head` oneof under its own Rust
-/// type; the reading is one.
 macro_rules! nominal_head {
     ($($message:ident => $module:ident),* $(,)?) => {$(
         impl NominalHead for crate::baml_bridge::cffi::$message {
@@ -145,11 +108,6 @@ macro_rules! nominal_head {
     )*};
 }
 
-/// Every `live` head under `ty`, one call per occurrence, read off the raw
-/// message rather than its parse: a statement the parse refuses (an
-/// unrealized member, a missing part, a label) still transferred one engine
-/// reference per `live` head, and the journal must account for each so a
-/// refusal releases it.
 pub(crate) fn live_keys(ty: &BamlTy, f: &mut impl FnMut(TableKey)) {
     let Some(variant) = ty.ty.as_ref() else {
         return;
@@ -231,7 +189,6 @@ pub(crate) fn live_keys(ty: &BamlTy, f: &mut impl FnMut(TableKey)) {
                 live_keys(part, f);
             }
         }
-        // Leaves: no head, no children.
         TyVariant::Primitive(_)
         | TyVariant::Literal(_)
         | TyVariant::Unknown(_)
@@ -294,9 +251,6 @@ pub fn proto_ty_to_wire_ty(ty: &BamlTy) -> Result<ParsedTy, CtypesError> {
             )
         }
         TyVariant::Literal(lit) => literal_to_runtime_ty(lit.literal.as_ref())?,
-        // A type alias is not generic at run time, and a function type
-        // carries no type parameters of its own: a value in either field
-        // would be dropped, so it is refused rather than ignored.
         TyVariant::TypeAlias(n) => {
             if !n.type_args.is_empty() {
                 return Err(CtypesError::UnsupportedTypeField {
@@ -306,8 +260,6 @@ pub fn proto_ty_to_wire_ty(ty: &BamlTy) -> Result<ParsedTy, CtypesError> {
             RealizedTy::TypeAlias(n.head_of()?)
         }
         TyVariant::Unknown(_) => RealizedTy::Unknown,
-        // A host's media type is the `baml.media` class of its kind; the
-        // generic kind is the `baml.media.Media` interface they implement.
         TyVariant::Media(m) => {
             let kind = media_kind_to_runtime(m.kind)?;
             match kind
@@ -336,10 +288,6 @@ pub fn proto_ty_to_wire_ty(ty: &BamlTy) -> Result<ParsedTy, CtypesError> {
                     ))
                 })
                 .collect::<Result<Vec<_>, CtypesError>>()?;
-            // The wire order is untrusted (a non-BAML or future producer may send
-            // bindings in any order) and `RuntimeInterface`'s derived `Eq`/`Hash`
-            // are order-sensitive, so route through `RuntimeInterface::new` to sort
-            // them, then lift the constraint to its existential type.
             let constraint = RealizedInterface::new(
                 i.head_of()?,
                 decode_type_args(&i.type_args)?,
@@ -397,8 +345,6 @@ fn decode_type_args(type_args: &[BamlTy]) -> Result<Box<[ParsedTy]>, CtypesError
         .collect::<Result<Box<[_]>, _>>()
 }
 
-/// The type at a position every type must fill; `position` names it in the
-/// refusal of a wire type that left it empty.
 fn opt_to_wire_ty(opt: Option<&BamlTy>, position: &'static str) -> Result<ParsedTy, CtypesError> {
     match opt {
         Some(t) => proto_ty_to_wire_ty(t),
@@ -472,8 +418,6 @@ fn literal_to_runtime_ty(lit: Option<&TyLiteralVariant>) -> Result<ParsedTy, Cty
         Some(TyLiteralVariant::BigintValue(value)) => {
             Literal::Bigint(parse_decimal_bigint_literal(value)?)
         }
-        // The text must be a finite float: the engine reflects the literal's
-        // value by parsing it, and an unparsable one would have none.
         Some(TyLiteralVariant::FloatValue(value)) => {
             if !value.parse::<f64>().is_ok_and(f64::is_finite) {
                 return Err(CtypesError::InvalidFloatLiteral { len: value.len() });
@@ -489,11 +433,6 @@ fn literal_to_runtime_ty(lit: Option<&TyLiteralVariant>) -> Result<ParsedTy, Cty
     Ok(RealizedTy::Literal(literal, Freshness::Regular))
 }
 
-/// The most decimal digits a bigint literal TYPE may spell on the wire. A
-/// literal type names one value a program wrote in source; the workspace's
-/// value cap (`baml_type::MAX_BIGINT_DECIMAL_DIGITS`, tens of millions of
-/// digits) is for values, and decimal parsing is quadratic in the digit
-/// count, so a statement is held to a few thousand.
 pub(crate) const MAX_TYPE_LITERAL_BIGINT_DIGITS: usize = 4_096;
 
 fn parse_decimal_bigint_literal(value: &str) -> Result<num_bigint::BigInt, CtypesError> {
@@ -559,8 +498,6 @@ mod tests {
         assert!(literal_to_runtime_ty(Some(&TyLiteralVariant::FloatValue("1.5".into()))).is_ok());
     }
 
-    /// The keys a statement transfers are read off the raw message, so a
-    /// statement the parse refuses still accounts for every `live` head.
     #[test]
     fn live_keys_are_read_off_a_statement_the_parse_refuses() {
         use crate::baml_bridge::cffi::{BamlTyClass, BamlTyList, baml_ty_class};

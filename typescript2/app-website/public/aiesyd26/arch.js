@@ -1,19 +1,4 @@
-// The workshop kit: the guide's architecture figure, the prompt slide, and chapter helpers.
-// Load after components.js, before slides/*.js. Documented in README.md, "Workshop kit".
-//
-//   Deck.arch(opts)              the architecture figure ("The system after section N"), as HTML
-//   Deck.prompt(n, opts)         adds an "In the app" slide: what to type into the chat app you're building;
-//                                Deck.promptCorner(text, opts) the corner copy
-//   Deck.build(n)                adds a "Tell Claude Code" slide: the prompt for your coding agent that builds
-//                                chapter n. Added on its own just before the chapter's "Check out, run" slide.
-//   Deck.chapter(n, notes, opts) adds the chapter title slide
-//   Deck.problem(n, text, notes, opts)     adds "the problem" slide
-//   Deck.checkpoint(n, text, notes, opts)  adds the checkpoint slide, with the small ladder
-//   Deck.checkout(n, lines, opts)          a terminal that checks out the chapter's tag(s)
-//   Deck.ch(n)                   the chapter table: title, guide anchor, tags, rung, path, ...
 (() => {
-  // ---- the guide's boxes (page/workshop.src.html, #arch). s = the step (git tag) that adds it.
-  // c = column (0 browser, 1 and 2 inside the BAML process, 3 outside services), r = row.
   const BOXES = [
     { k: "browser", t: "browser", sub: "web/index.html", s: 1, c: 0, r: 0 },
     { k: "server", t: "http.Server", sub: "routes, event stream", s: 1, c: 1, r: 1 },
@@ -33,12 +18,8 @@
     { k: "cloud", t: "Boundary Cloud", sub: "traces, queries, dashboard", s: 6, c: 3, r: 2, link: "spans" },
   ];
   const BOX = Object.fromEntries(BOXES.map((b) => [b.k, b]));
-  // the chapter that builds each step (steps 2 and 3 are both built in chapter 3)
   const STEP_CH = (s) => (s === 2 || s === 3 ? 3 : s);
 
-  // ---- the chapters. Titles and anchors are the guide's h2s; paths are its figure.grow data-path,
-  // except chapter 3's, which the guide doesn't have (marked "deck").
-  // from..upto: the steps whose boxes are new in this chapter. rung: the autonomy rung (or "strict").
   const T = (n, title, anchor, tags, section, rung, extra = {}) => ({ n, title, anchor, tags, section, rung, from: n, upto: n, hot: [], path: null, ...extra });
   const CH = {
     1: T(1, "Overview", "overview", ["step-1"], "primer", null, { from: 1, upto: 1 }),
@@ -65,15 +46,11 @@
     15: T(15, "Track users", "users", ["step-15"], "repair", "strict", { hot: ["cloud"] }),
     16: T(16, "Summary", "summary", [], "qa", null, { from: 16, upto: 15 }),
   };
-  // steps 9 (dashboard) and 6 share the cloud box; step 9 adds no box, so it marks cloud as new
   CH[9].fresh = ["cloud"];
-  // the highest rung reached by the end of each chapter, for the ladder
   const reached = (n) => [1, 2, 3].filter((r) => Object.values(CH).some((c) => c.n <= n && c.rung === r));
   Deck.ch = (n) => CH[n];
   Deck.ARCH_BOXES = BOXES;
 
-  // ---- the outline: the guide's contents, down the right side of every chapter slide (ids ch<n>...).
-  // Each chapter lists the guide's h3s as [anchor, title]. Keep these in step with the guide.
   const SUBS = {
     1: [["what-you-build", "What we're building"], ["before-you-begin", "Before you begin"], ["verify-setup", "Check your setup"]],
     2: [["code-mode-why", "Code mode"], ["what-is-it", "Dynamic compilation"], ["ways", "Ways to do it"],
@@ -99,8 +76,6 @@
       ["users-query", "Query by user"], ["users-funnel", "A funnel on the dashboard"], ["users-try", "Try it"]],
     16: [["architecture", "What we built"]],
   };
-  // The guide section(s) each slide covers, lit up in the outline. Slides left out (title, arch, build,
-  // checkpoint) light up none. The deck has no chapter 2 slides: the talk covers it.
   const AT = {
     "ch1-arch": "what-you-build", "ch1-setup": "verify-setup", "ch1-prompt": "verify-setup", "ch1-server": "verify-setup",
     "ch3-loop": "what-is-an-agent", "ch3-ai": ["ai-function", "client"], "ch3-tools": "http-tool", "ch3-run": "http-tool",
@@ -129,7 +104,6 @@
     "ch16-arch": "architecture", "ch16-ladder": "architecture", "ch16-close": "architecture",
   };
   Deck.SUBS = SUBS;
-  // Deck.aside(slide): the outline's HTML for a chapter slide, or "" for any other slide (see deck.js)
   Deck.aside = (s) => {
     const m = /^ch(\d+)(?:-|$)/.exec(s.id);
     if (!m || !CH[m[1]]) return "";
@@ -154,7 +128,6 @@
     return `<div class="o-head"><span>Outline</span><span class="o-url">boundaryml.com${Deck.guide}</span></div><ol class="o-list">${chapters}</ol>`;
   };
 
-  // ---- geometry, on an internal canvas (W wide), scaled to the style's width
   const W = 1680;
   function geom(small) {
     const rh = small ? 62 : 80, gap = small ? 18 : 20, top = small ? 58 : 62;
@@ -180,7 +153,6 @@
     return { small, rh, gap, procX, procW, procH, H: procH, rect, V, gaps };
   }
 
-  // ---- orthogonal routes through the gaps between boxes, so a packet never crosses a box
   function route(g, A, B) {
     const a = g.rect[A], b = g.rect[B];
     if (a.c === b.c) {
@@ -190,7 +162,6 @@
         const down = b.y > a.y;
         return [[a.cx, down ? a.y + a.h : a.y], [b.cx, down ? b.y : b.y + b.h]];
       }
-      // same column, boxes between: out the side, along a lane, back in
       const right = a.c === 1 || a.c === 0;
       const lane = a.c === 1 ? g.V[1] : a.c === 2 ? g.V[1] : a.c === 3 ? g.V[2] : g.V[0];
       const sx = a.c === 2 || a.c === 3 ? a.x : a.x + a.w;
@@ -211,7 +182,6 @@
     return [[ax, a.cy], [l1, a.cy], [l1, gy], [l2, gy], [l2, b.cy], [bx, b.cy]];
   }
   function rounded(p, r = 16) {
-    // drop repeated and collinear points
     const q = p.filter((pt, i) => !i || pt[0] !== p[i - 1][0] || pt[1] !== p[i - 1][1])
       .filter((pt, i, arr) => i === 0 || i === arr.length - 1
         || !((arr[i - 1][0] === pt[0] && pt[0] === arr[i + 1][0]) || (arr[i - 1][1] === pt[1] && pt[1] === arr[i + 1][1])));
@@ -229,8 +199,6 @@
     return d + ` L${f(z[0])} ${f(z[1])}`;
   }
 
-  // ---- turning per-step class sets into data-on ranges
-  // on: array of booleans, one per step 0..max. Returns e.g. "0-1:ghost 3:ghost" (last run open-ended)
   function ranges(on, cls) {
     const out = [];
     for (let i = 0; i < on.length; i++) {
@@ -244,7 +212,6 @@
   const list = (v) => (Array.isArray(v) ? v : typeof v === "string" ? v.split(/\s+/).filter(Boolean) : []);
   const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 
-  // parse "label: k1 k2! k3+ | end text" into { label, keys: [{k, flag}], end }
   function parsePath(p) {
     if (typeof p !== "string") return p;
     let label = "", rest = p, end = "";
@@ -256,7 +223,6 @@
   }
 
   let uid = 0;
-  // Deck.arch(opts): see README "Workshop kit"
   Deck.arch = (opts = {}) => {
     const id = `arch${++uid}`;
     const small = !!opts.small;
@@ -265,7 +231,6 @@
     const later = opts.later || "ghost";
     const tagMode = opts.tags === true ? "step" : opts.tags || false;
 
-    // the states, keyed by step: { upto, fresh, hot, soon, mark, dim, later }
     const newKeys = (from, upto) => BOXES.filter((b) => b.s >= from && b.s <= upto).map((b) => b.k);
     const states = {};
     if (ch) {
@@ -283,7 +248,6 @@
     own.forEach((k) => { states[0][k] = opts[k]; });
     Object.entries(opts.states || {}).forEach(([k, v]) => { states[k] = { ...(states[k] || {}), ...v }; });
 
-    // turns
     let turns = opts.turns || (opts.turn !== undefined && opts.turn !== false ? [opts.turn] : []);
     turns = turns.map((t) => (typeof t === "number" ? { at: t } : { ...t }));
     turns.forEach((t, i) => {
@@ -298,7 +262,6 @@
 
     const keys = Object.keys(states).map(Number);
     const max = Math.max(0, ...keys, ...turns.map((t) => (t.until !== undefined ? t.until + 1 : t.last)));
-    // resolve each step's state, cumulatively
     const at = [];
     let cur = { upto: 15, fresh: [], hot: [], soon: [], mark: {}, dim: [], later };
     for (let k = 0; k <= max; k++) {
@@ -325,7 +288,6 @@
       return Object.entries(want).map(([c, on]) => ranges(on, c)).filter(Boolean).join(" ");
     };
 
-    // stagger: boxes built on the same step appear one after another, in step order
     const delay = (b) => {
       if (!opts.stagger) return "";
       const k = at.findIndex((st) => b.s <= st.upto);
@@ -334,9 +296,7 @@
       const order = [...new Set(BOXES.filter((o) => o.s > prev && o.s <= at[k].upto).map((o) => o.s))].sort((x, y) => x - y);
       return `;--st:${order.indexOf(b.s) * opts.stagger}ms`;
     };
-    // the classes an element has on step 0, written into the markup so nothing flashes on entry
     const init = (on) => on.split(" ").filter((t) => /^0(-\d+)?:/.test(t)).map((t) => t.split(":")[1]).join(" ");
-    // boxes
     const tagOf = (b) => (tagMode === "chapter" ? STEP_CH(b.s) : b.s);
     const boxes = BOXES.map((b) => {
       const r = g.rect[b.k];
@@ -347,7 +307,6 @@
         ${tag}<b>${b.t}</b>${small ? "" : `<small>${b.sub}</small>`}</div>`;
     }).join("");
 
-    // the guide's labelled links: SSE into the process, prompt / HTTP / spans out of it
     let linkLines = "";
     const links = BOXES.filter((b) => b.c === 0 || b.link).map((b) => {
       const r = g.rect[b.k];
@@ -359,7 +318,6 @@
       return `<div class="lk lt ${init(on)}" style="left:${x1}px;top:${r.cy}px;width:${x2 - x1}px" ${a}><span>${b.link || "SSE"}</span></div>`;
     }).join("");
 
-    // turns: per hop a drawn line, an arrowhead, a packet; a ring on each box it reaches
     let hopSvg = "", pk = "", rings = "", chips = "";
     const showChips = opts.chips !== undefined ? opts.chips : !small;
     turns.forEach((t, ti) => {
@@ -396,7 +354,6 @@
     });
     const H = g.H + (chips ? 92 : 0);
 
-    // size and position: the style's width sets the scale
     const style = opts.style || "left:140px;top:262px;width:1600px";
     const wm = /(?:^|;)\s*width:\s*([\d.]+)px/.exec(style);
     const s = wm ? +wm[1] / W : opts.scale || 1;
@@ -411,10 +368,8 @@
       </div></div>`;
   };
 
-  // ---- the prompt slide, and the corner copy
   const copyBtn = (text, cls = "") => `<button type="button" class="p-copy ${cls}" data-copy="${esc(text)}">copy</button>`;
 
-  // Deck.prompt(n, { text, look, part: [1, 2], id, section, notes })
   Deck.prompt = (n, { text, look = "", part = null, id, section, notes = [] } = {}) => {
     const c = CH[n] || { section: "loop" };
     const pid = id || `ch${n}-prompt${part ? "-" + part[0] : ""}`;
@@ -433,11 +388,9 @@
         </div>`,
     });
   };
-  // Deck.promptCorner(text, { style, n }) -> HTML: the same bubble, small, for the slides that follow
   Deck.promptCorner = (text, { style = "right:56px;bottom:48px" } = {}) =>
     `<div class="pcorner" style="${style}"><div class="pl">In the app ${copyBtn(text, "sm")}</div><span class="bubble user">${esc(text)}</span></div>`;
 
-  // ---- the coding-agent prompt: what to tell Claude Code (or Codex) to build each chapter
   const BUILD = {
     3: "make respond() answer with a model through an AI function, then give it an HTTP tool so it can look things up",
     4: "replace built-in agent mode with our own loop. The model returns a union of actions (HttpRequest | Reply), and we run each one and loop",
@@ -453,7 +406,6 @@
     14: "give the agent a MEMORY.md it can update, and put it in every prompt",
     15: "set distinct_id and metadata on each turn's trace context, and add a funnel to the dashboard",
   };
-  // the slide each build prompt goes in front of
   const BUILD_BEFORE = { "ch3-ai": 3 };
   for (const n of Object.keys(BUILD)) if (n > 3) BUILD_BEFORE[`ch${n}-run`] = +n;
   Deck.buildText = (n) => {
@@ -462,7 +414,6 @@
   };
   Deck.build = (n) => {
     const c = CH[n], text = Deck.buildText(n), tag = c.tags[c.tags.length - 1];
-    // where the chapter starts: the tag just before its first one (chapter 3 builds step-2 and step-3 on step-1)
     const from = `step-${+c.tags[0].split("-")[1] - 1}`;
     const co = `git checkout ${from}`;
     Deck.add({
@@ -488,7 +439,6 @@
     addSlide(s);
   };
 
-  // a click on [data-copy] copies its text; the engine ignores clicks on buttons, so the slide stays
   document.addEventListener("click", (e) => {
     const b = e.target.closest("[data-copy]");
     if (!b) return;
@@ -498,7 +448,7 @@
       const ta = document.createElement("textarea");
       ta.value = text; ta.style.cssText = "position:fixed;opacity:0";
       document.body.append(ta); ta.select();
-      try { document.execCommand("copy"); done(); } catch { /* nothing to do */ }
+      try { document.execCommand("copy"); done(); } catch {  }
       ta.remove();
     };
     if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, fallback);
@@ -506,13 +456,10 @@
     b.blur();
   });
 
-  // ---- chapter slides
-  // Deck.chapter(n, notes, { id, section, title })
   Deck.chapter = (n, notes = [], { id, section, title } = {}) => {
     const c = CH[n];
     Deck.title(id || `ch${n}`, section || c.section, `Chapter ${n}`, title || c.title, notes);
   };
-  // Deck.problem(n, text, notes, { id, section })
   Deck.problem = (n, text, notes = [], { id, section } = {}) => {
     const c = CH[n];
     Deck.add({
@@ -520,7 +467,6 @@
       html: `<div class="kicker">Chapter ${n} · The problem</div><h2>${text}</h2>`,
     });
   };
-  // Deck.checkpoint(n, text, notes, { id, section, rung, done, sub })
   Deck.checkpoint = (n, text, notes = [], { id, section, rung, done, sub = "Questions?" } = {}) => {
     const c = CH[n];
     const r = rung !== undefined ? rung : c.rung;
@@ -533,14 +479,12 @@
           ${Deck.ladder({ small: true, cur: typeof r === "number" ? r : null, done: d, style: "position:relative" })}</div>`,
     });
   };
-  // Deck.checkout(n, lines, { style, size, tag }) -> a terminal that checks out the chapter's last tag, then `lines`
   Deck.checkout = (n, lines = [], { style = "left:140px;top:300px;width:1640px;position:absolute", size = 30, tag } = {}) => {
     const c = CH[n];
     const t = tag || c.tags[c.tags.length - 1];
     return Deck.term(t, [`$ git checkout ${t}`, ...lines], { style, size });
   };
 
-  // ---- styles and the arrowhead, once
   const css = `
   .arch{position:absolute}
   .arch-cv{position:absolute;left:0;top:0;transform-origin:0 0}

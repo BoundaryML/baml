@@ -1,4 +1,3 @@
-//! The derived database file and its writer lock.
 use std::{
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
@@ -16,22 +15,15 @@ use crate::{
 
 pub const DATABASE_FILE: &str = "query.sqlite";
 
-/// Page cache between refreshes, in KiB (negative: SQLite's KiB unit).
 pub(crate) const QUERY_CACHE_KIB: i64 = -65_536;
-/// Page cache while applying files: an index transaction touches pages all
-/// over large tables, and a first index writes all of them before commit.
 pub(crate) const REFRESH_CACHE_KIB: i64 = -131_072;
 pub const LOCK_FILE: &str = "query.lock";
 
-/// Serializes database creation, rebuilds and reconciliation across
-/// processes. Readers never take it. Released on drop.
 pub struct WriterLock {
     file: File,
 }
 
 impl WriterLock {
-    /// Wait up to `timeout` for ownership. Timing out is an error, never a
-    /// silent fallback to possibly stale results.
     pub fn acquire(path: &Path, timeout: Duration) -> Result<(Self, Duration), Error> {
         let file = OpenOptions::new()
             .create(true)
@@ -69,9 +61,7 @@ impl Drop for WriterLock {
 
 #[derive(Clone, Debug)]
 pub struct StoreOptions {
-    /// SQLite busy timeout for statements that meet another writer.
     pub busy_timeout: Duration,
-    /// Pages between automatic WAL checkpoints.
     pub wal_autocheckpoint: u32,
 }
 impl Default for StoreOptions {
@@ -91,10 +81,6 @@ pub fn lock_path(layout: &SourceLayout) -> PathBuf {
     layout.root.join(LOCK_FILE)
 }
 
-/// Open (creating the file if needed) with WAL and NORMAL sync. Switching a
-/// new file to WAL needs an exclusive lock that SQLite does not wait for, so
-/// it happens under the writer lock; tables are created later, also under
-/// that lock, in [`ensure_schema`].
 pub fn open(
     path: &Path,
     options: &StoreOptions,
@@ -123,7 +109,6 @@ pub fn open(
     Ok(conn)
 }
 
-/// Whether the database carries this binary's schema and normalization.
 pub fn versions_match(conn: &Connection) -> Result<bool, Error> {
     let user_version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if user_version != SCHEMA_VERSION {
@@ -139,9 +124,6 @@ pub fn versions_match(conn: &Connection) -> Result<bool, Error> {
     Ok(normalization == Some(NORMALIZATION_VERSION))
 }
 
-/// Create or rebuild the schema. Call with the writer lock held. The rebuild
-/// is one transaction: readers see either the old or the new database.
-/// Returns whether a (re)build happened.
 pub fn ensure_schema(conn: &mut Connection) -> Result<bool, Error> {
     if versions_match(conn).unwrap_or(false) {
         return Ok(false);
@@ -172,15 +154,8 @@ pub fn ensure_schema(conn: &mut Connection) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// Rows the planner assumes per table: fixed, so plans do not depend on
-/// what is indexed so far.
 const PLANNED_ROWS: u64 = 1_000_000;
 
-/// Planner statistics for the index's shape rather than its contents: a
-/// recording (`rec`) matches many rows, a whole key one, and a non-unique
-/// id (a thread's calls, an execution's threads) about ten. Without statistics
-/// SQLite assumes `rec` alone is selective and reads a recording's rows by
-/// it instead of using an index on the id that was asked for.
 pub(crate) fn write_statistics(tx: &rusqlite::Transaction<'_>) -> Result<(), Error> {
     tx.execute_batch("ANALYZE sqlite_schema; DELETE FROM sqlite_stat1")?;
     let tables: Vec<String> = tx

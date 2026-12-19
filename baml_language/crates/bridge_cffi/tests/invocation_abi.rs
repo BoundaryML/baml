@@ -1,4 +1,3 @@
-//! Exercise the raw boundary independently of SDK code generation.
 use std::{
     collections::HashMap,
     sync::{
@@ -22,7 +21,6 @@ static DISPATCH: LazyLock<Mutex<Option<tokio::sync::mpsc::UnboundedSender<OwnedH
 static CANCELLED: AtomicU32 = AtomicU32::new(0);
 
 extern "C" fn dispatch(request: *const u8, length: usize) {
-    // SAFETY: the ABI lends these bytes for the callback duration.
     let bytes = unsafe { std::slice::from_raw_parts(request, length) };
     let frame = OwnedHostInvocation(
         bridge_cffi::invocation_protocol::decode_host_invocation(bytes).unwrap(),
@@ -39,7 +37,6 @@ extern "C" fn cancelled(id: u32) {
     CANCELLED.store(id, Ordering::Release);
 }
 
-/// A wire key as a live table key; the tests only build wire keys from live rows.
 fn table_key(key: u64) -> bridge_ctypes::TableKey {
     bridge_ctypes::TableKey::new(key).expect("wire keys come from live rows")
 }
@@ -52,7 +49,6 @@ fn request(name: &str) -> CallFunctionArgs {
         ..Default::default()
     }
 }
-/// An ordinary value row: a handle a host may pass as an application value.
 fn ordinary_row() -> CffiHandleTableEntry {
     CffiHandleTableEntry::Adt(bridge_ctypes::TableAdt::Media(
         bex_project::MediaValue::from_url(
@@ -99,7 +95,6 @@ async fn raw_invocation_and_callback_lifecycles() {
     assert!(!bridge_cffi::cancel_function_call_by_id(id));
     assert!(bridge_cffi::invocation_clock_by_id(id).is_err());
 
-    // Rejected legacy/control envelopes retire allocation and wire owners.
     let mut legacy = request("identity");
     legacy.invocation = None;
     let key = HANDLE_TABLE.insert(ordinary_row());
@@ -118,12 +113,11 @@ async fn raw_invocation_and_callback_lifecycles() {
     let key = HANDLE_TABLE.insert(ordinary_row());
     malformed.kwargs.push(handle_arg(key.get()));
     let mut bytes = malformed.encode_to_vec();
-    bytes.push(0xff); // Invalid trailing protobuf key after the allocation and owner.
+    bytes.push(0xff);
     assert!(bridge_cffi::decode_invocation_request(&bytes).is_err());
     assert!(HANDLE_TABLE.resolve(key).is_none());
     assert!(!bridge_cffi::cancel_function_call_by_id(malformed.call_id));
 
-    // Both control capability kinds reject ordinary, stale and foreign keys.
     let wrong = HANDLE_TABLE.insert(ordinary_row());
     let mut call = request("identity");
     call.invocation.as_mut().unwrap().inherited_state = wrong.get();
@@ -145,7 +139,6 @@ async fn raw_invocation_and_callback_lifecycles() {
     assert!(bridge_cffi::decode_invocation_request(&call.encode_to_vec()).is_err());
     assert_cancelled(&bridge_cffi::execute_invocation(prepared).await);
 
-    // Real generated reservations are pinned by typed control capabilities.
     let reserve = request("reserve");
     let result = bridge_cffi::execute_invocation(
         bridge_cffi::decode_invocation_request(&reserve.encode_to_vec()).unwrap(),
@@ -177,9 +170,6 @@ async fn raw_invocation_and_callback_lifecycles() {
     ));
     bridge_ctypes::release_outbound_references(value);
 
-    // A host function's explicit options keep their capture requests: an
-    // empty span requests none, where bare instrumentation requests outputs
-    // and errors.
     let no_capture = bridge_cffi::execute_invocation(
         bridge_cffi::decode_invocation_request(&request("no_capture").encode_to_vec()).unwrap(),
     )
@@ -209,7 +199,6 @@ async fn raw_invocation_and_callback_lifecycles() {
     ));
     let prepared = bridge_cffi::decode_invocation_request(&cancelled_call.encode_to_vec()).unwrap();
     assert_cancelled(&bridge_cffi::execute_invocation(prepared).await);
-    // Cancellation before admission did not consume it. The successful call does.
     let mut attached = request("identity");
     attached.invocation.as_mut().unwrap().trace =
         cancelled_call.invocation.as_ref().unwrap().trace.clone();
@@ -251,7 +240,6 @@ async fn raw_invocation_and_callback_lifecycles() {
     controls.host_environment = parent_id;
     let deadline = Some(bridge_cffi::invocation_clock_by_id(parent_id).unwrap() + 30_000_000_000);
     controls.deadline_ns = deadline;
-    // A callable states the function type it inhabits beside its handle.
     let callback_ty = baml_type::RealizedTy::Function {
         params: Box::new([]),
         ret: Box::new(baml_type::RealizedTy::int()),
@@ -283,7 +271,6 @@ async fn raw_invocation_and_callback_lifecycles() {
         CffiHandleTableEntry::InvocationState(_)
     ));
 
-    // Reentry borrows the effective frame, and inherits complete cancellation.
     let mut child = request("identity");
     child.invocation.as_mut().unwrap().inherited_state = frame.0.effective_state;
     let child = bridge_cffi::decode_invocation_request(&child.encode_to_vec()).unwrap();
@@ -293,7 +280,6 @@ async fn raw_invocation_and_callback_lifecycles() {
     assert_eq!(CANCELLED.load(Ordering::Acquire), frame.0.callback_id);
     assert!(sys_native::host_dispatch::execution_origin(frame.0.callback_id).is_some());
 
-    // A replacement runtime must reject a capability from the old one.
     let allocated_old = request("identity");
     bridge_cffi::initialize_runtime(
         ".",
@@ -312,9 +298,6 @@ async fn raw_invocation_and_callback_lifecycles() {
     assert!(bridge_cffi::decode_invocation_request(&foreign.encode_to_vec()).is_err());
     let old = bridge_cffi::decode_invocation_request(&allocated_old.encode_to_vec()).unwrap();
     let old = bridge_cffi::execute_invocation(old).await;
-    // Replacement schedules shutdown of the previous runtime. The allocation
-    // remains bound to it: it may finish there or report its shutdown, but may
-    // never execute against the newly installed runtime (which returns 99).
     let old = BamlOutboundResult::decode(old.as_slice()).unwrap();
     match old.result {
         Some(baml_outbound_result::Result::Ok(value)) => {
@@ -330,7 +313,6 @@ async fn raw_invocation_and_callback_lifecycles() {
     }
     HANDLE_TABLE.release(reservation_key);
 
-    // Late completion reports actual exit and releases its transferred value.
     let key = HANDLE_TABLE.insert(ordinary_row());
     let late = bridge_ctypes::baml_bridge::cffi::HostCallCompletion {
         outcome: Some(
@@ -356,9 +338,6 @@ async fn raw_invocation_and_callback_lifecycles() {
     bridge_cffi::shutdown_runtime(None).await.unwrap();
 }
 
-/// A refused request releases every transfer it carried, not only those of
-/// the part whose fault refused it: a key-0 handle among the keyword arguments
-/// still releases the `live` head a type argument transferred.
 #[test]
 fn a_kwargs_fault_releases_the_type_args_transfers() {
     use bridge_cffi::baml_bridge::cffi::{BamlTy, BamlTyArg, BamlTyClass, baml_ty, baml_ty_class};

@@ -6,9 +6,6 @@ import (
 	"github.com/boundaryml/baml-go/internal/cffi"
 )
 
-// Enum encodes one statically declared BAML enum variant. Generated codecs
-// supply every legal variant name so arbitrary values of the Go string-backed
-// enum type cannot cross the boundary.
 func Enum(name string, value string, variants ...string) Input {
 	if name == "" {
 		return Input{err: fmt.Errorf("BAML enum name is empty")}
@@ -21,9 +18,6 @@ func Enum(name string, value string, variants ...string) Input {
 	}}}
 }
 
-// Enum validates and returns one statically declared BAML enum variant.
-// Generated decoders convert the returned exact wire name to their named Go
-// string type only after this validation succeeds.
 func (value Value) Enum(name string, variants ...string) (string, error) {
 	unwrapped, err := value.unwrapUnionVariants()
 	if err != nil {

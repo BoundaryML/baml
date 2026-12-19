@@ -3,22 +3,45 @@ description: Instructions for working on BAML
 alwaysApply: true
 ---
 
-Read the CONTRIBUTING.md guide and README-DEV.md.
+# Working on BAML
 
-Install mise like this:
-`curl https://mise.run | sh`
-then run
-`./scripts/setup-dev.sh`
-This will install Rust and other things.
+Start with `CONTRIBUTING.md`, `README-DEV.md`, `baml_language/ARCHITECTURE.md`, and `baml_language/TEST_INSTRUCTIONS.md` for repo conventions and architecture.
 
-At the end of your task, see if you can update those files with better and/or more concise instructions for anyone else coming into the repo.
+## Workspaces & Environment
 
-You should prefer writing Rust unit tests in `baml_language/`. For SDK harness tests, run `cargo nextest run -p 'sdk_test_*'` from `baml_language/`.
+- **`baml_language/`** — Main Rust Cargo workspace (compiler, BEX VM/engine, `baml-cli`, LSP server, bridges, SDK generators, and `sdk_test_*` harnesses).
+- **`typescript2/`** — pnpm workspace (VS Code extension, webview, playground, TextMate grammar, website).
+- **Toolchain setup:**
+  - Non-Rust tools are pinned in `mise.toml`. Run `./scripts/setup-dev.sh` (which installs `mise` if needed, runs `mise trust` / `mise install`, and installs Node dependencies).
+  - Rust is managed by `rustup` (not `mise.toml`) and pinned in `baml_language/rust-toolchain.toml`. Run `cargo` and `mise` Rust tasks from `baml_language/` so `rustup` picks up the pinned toolchain.
 
-YOU MUST ALWAYS RUN THE UNIT TESTS OR INTEGRATION TESTS YOU CREATE.
-You must always run `cargo test --lib` if you changed any Rust code.
+## Testing
 
-If infisical CLI _is_ available, then feel free to use it as some scripts use it, otherwise, assume you have the right env vars in your environment and manually run some of the commands without the `infisical` part.
+Always run the unit or integration tests you add or modify.
 
-When you are done coding, you should always run:
-`cargo fmt -- --config imports_granularity="Crate" --config group_imports="StdExternalCrate"` in `baml_language/` if you changed any Rust files there. It will solve linter issues.
+- **BAML behavior tests (default):** Write BAML `test` blocks under `baml_language/crates/baml_tests/baml_src/<topic>/` rather than Rust tests that compile snippets per test. Run from `baml_language/`:
+  ```bash
+  cargo build -p baml_cli
+  target/debug/baml-cli test --all --project-dir crates/baml_tests/baml_src
+  ```
+- **Rust unit/integration tests:** Use Rust tests in the owning crate for internals BAML cannot observe (VM/heap/GC, Salsa invalidation, CLI/LSP/FFI). Use helpers from `baml_test_support` (`setup_test_db`, `check_user_files`, `compile_source`) so tests reuse the precompiled stdlib. Run from `baml_language/`:
+  - Targeted crate: `cargo test --lib -p <crate>`
+  - Workspace library tests (excluding SDK harnesses): `cargo test --lib --workspace --exclude 'sdk_test_*'` (run `cargo build -p bridge_cffi` first if running `baml_bridge` tests)
+- **SDK harness tests:** Must use `cargo nextest` so setup scripts in `baml_language/.config/nextest.toml` run:
+  ```bash
+  cargo nextest run -p 'sdk_test_*'   # or a specific -p sdk_test_<lang>
+  ```
+- **TypeScript workspace (`typescript2/`):** Run `pnpm typecheck` and `pnpm test`.
+- **Secrets (`infisical`):** For live LLM tests or scripts that use `infisical run --`, use `infisical` if available; otherwise assume the required env vars are already set and run the command directly without the `infisical` prefix.
+
+## Formatting & Linting
+
+Before finishing, run the relevant checks for the files you changed:
+
+- **Rust (`baml_language/`):**
+  - `mise run fmt` (or `cargo fmt --all -- --config imports_granularity=Crate --config group_imports=StdExternalCrate`)
+  - `mise run clippy` (and `mise run clippy-wasm` if you touched WASM-enabled crates)
+  - `mise run stow` if you modified `Cargo.toml` files or `stow.toml`
+- **TypeScript / Grammar (`typescript2/`):**
+  - `pnpm format` (Biome check) or `pnpm format:fix`
+  - `node typescript2/pkg-grammar/scripts/sync.mjs --check` (from repo root) if you edited TextMate grammar files

@@ -1,66 +1,77 @@
-# Native builds (`--native`) from an installed toolchain
+# Native builds from an installed toolchain
 
-`baml check/test/run/pack --native` compiles BAML to machine code with Cranelift and links it with prebuilt Rust archives. Projects that declare `rust function` / `rust class` items (or depend on packages that do, such as `examples/rust_ext`) also build their Rust crates with Cargo against the BAML Rust SDK.
+Native compilation lowers BAML to machine code with Cranelift and links it with prebuilt Rust static archives:
+
+- `baml build` uses the native backend by default (`--native` is implicit; pass `--vm` for the VM pack host, or `--wasm` / `--recipe` / `--target wasm32-unknown-unknown` for WebAssembly).
+- `baml check --native`, `baml test --native`, and `baml run --native` opt into the native backend.
+
+Projects that declare `rust function` / `rust class` items (or depend on packages that do, such as `examples/rust_ext`) also compile their Rust crates with Cargo against the bundled BAML Rust SDK.
 
 ## What a toolchain archive ships
 
-Each `baml-language-<version>-<target>` archive, installed at `$BAML_HOME/toolchains/<version>/`, contains:
+Each `baml-language-<version>-<target>` release archive (for the targets in `release/platforms.json`), installed at `$BAML_HOME/toolchains/<version>/`, contains:
 
 | Path | Used for |
 |---|---|
-| `bin/baml-cli`, `bin/baml-pack-host` | the compiler, and the VM host for non-native `baml pack` |
-| `lib/<target>/libbex2_runtime.a` (`bex2_runtime.lib` on Windows) | runtime linked into every native program |
-| `lib/<target>/libstd_<capability>.a` | one per native stdlib crate (`std_fs`, `std_http`, …), linked when a program uses it |
-| `lib/<target>/native-libs.json` | the list of archives above |
-| `lib/<target>/sysroot/` (Linux musl targets) | for zero-setup cross-linking from other hosts: musl CRT objects, `libc.a`, LLVM `compiler-rt` `crtbegin`/`crtend`, and LLVM `libunwind.a` (MIT + Apache-2.0 with LLVM-exception) |
-| `rust/` | standalone Rust SDK: `baml_native_rt` and the crates it depends on, plus `rust-toolchain.toml` |
+| `bin/baml-cli`, `bin/baml-pack-host` (`.exe` on Windows) | the compiler, and the VM host for `baml build --vm` |
+| `lib/<target>/libbex2_runtime.a` (`bex2_runtime.lib` on Windows) | runtime static archive linked into every native binary |
+| `lib/<target>/libstd_<capability>.a` (`std_<capability>.lib` on Windows) | one per native stdlib crate (`std_fs`, `std_http`, …), linked when a program uses it |
+| `lib/<target>/native-libs.json` | manifest listing the runtime and stdlib archives |
+| `lib/<target>/sysroot/` (Linux musl targets) | self-contained musl CRT objects, `libc.a`, LLVM `compiler-rt` `crtbegin`/`crtend`, and `libunwind.a` (MIT + Apache-2.0 with LLVM-exception) for zero-setup static Linux cross-linking |
+| `rust/` | standalone Rust SDK: `baml_native_rt` and its internal dependency closure, plus `rust-toolchain.toml` |
+| `VERSION` | canonical release version (used by `baml-cli` to verify the installed toolchain root before lazily downloading additional target libraries) |
 
-`baml-cli` finds these beside itself, so an installed toolchain needs no environment variables. The crates that baml generates in `.baml/rust/` depend on the SDK by its absolute path. Git ignores that folder and `Cargo.lock` records no paths, so nothing machine-specific is committed.
+`baml-cli` discovers these beside its own executable (or via `BAML_TOOLCHAIN_DIR` / `$BAML_HOME/toolchains/<version>/`), so an installed toolchain needs no environment variables. Generated Cargo crates under `.baml/rust/` reference the SDK by absolute path; `baml-cli` writes `.baml/.gitignore` (`*`) and `Cargo.lock` records no path-dependency paths, so nothing machine-specific is committed.
 
-The archives come from `scripts/baml-native-toolchain` (`build-libs`, `stage-sdk`, `check`), run by `.github/workflows/build2-toolchain.reusable.yaml`. Linux musl archives bundle Rust's self-contained musl CRT/`libc.a` sysroot so other hosts can cross-link static Linux binaries with no extra C toolchain.
+The native archives and SDK are built and validated by `scripts/baml-native-toolchain` (`build-libs`, `stage-sdk`, `check`), invoked from `.github/workflows/build2-toolchain.reusable.yaml`. For Linux musl targets, `build-libs` copies Rust's self-contained musl sysroot (`lib/rustlib/<target>/lib/self-contained`) and strips debug info from the archives and sysroot objects.
+
+`scripts/baml-native-toolchain` also supports `--target wasm32-unknown-unknown` to stage `lib/wasm32-unknown-unknown/` (`libbex2_wasm_runtime.a`, `libstd_*.a`, `baml_wasm_compiler.wasm`, and `native-libs.json`). When a release manifest includes `target_libs["wasm32-unknown-unknown"]`, `baml build --wasm` / `--recipe` / `--target wasm32-unknown-unknown` downloads it lazily into the installed toolchain on first use.
 
 ## Prerequisites
 
 | Building | Needs |
 |---|---|
-| Pure-BAML programs for the host | a system C linker driver: Xcode Command Line Tools on macOS, `cc` (gcc or clang) on Linux, Visual Studio Build Tools (MSVC) on Windows |
-| Projects with `rust` items | the above, plus Rust via [rustup](https://rustup.rs). `baml-cli` pins the Rust version that built the release (currently 1.100.1) and rustup installs it on first use. Without rustup, set `BAML_RUSTC` to a `rustc` of exactly that version. Cargo downloads crates.io dependencies on the first build. With `--offline`, neither Cargo nor rustup downloads anything, so Rust and, for a cross build, its standard library for the target have to be installed already. Homebrew's `rustup` keeps `cargo` in `$(brew --prefix rustup)/bin`, which must be on `PATH`. |
+| Pure-BAML native programs for the host | A system linker: Xcode Command Line Tools (`cc`) on macOS; `cc` (gcc or clang) on Linux; `lld-link` on `PATH` or Visual Studio Build Tools (MSVC C++ workload, `link.exe`) on Windows. Override with `BAML_CC` (or `CC` on non-Windows host builds). |
+| Projects with `rust` items | The above, plus Rust via [rustup](https://rustup.rs). `baml-cli` pins the Rust version that built the release (currently `1.100.1`, matching `baml_language/rust-toolchain.toml`) and invokes `rustup run --install` on first use. Without rustup, set `BAML_RUSTC` to a `rustc` of that exact version with `cargo` on `PATH`. Cargo downloads crates.io dependencies on the first build when needed. With `--offline`, neither Cargo nor rustup downloads anything, so the pinned Rust toolchain and any cross-compilation target stdlib must already be installed. Homebrew's `rustup` keeps `cargo` in `$(brew --prefix rustup)/bin`, which must be on `PATH`. |
 
 ## Cross-compiling (`--target <triple>`)
 
-An archive carries only its own target's `lib/<target>/`. Building for another release target downloads that target's `lib/<target>/` from the same release once, into the installed toolchain (the same source `baml pack --target` uses for `baml-pack-host`).
+Each release archive ships only its own target's `lib/<target>/`. Running `baml build --target <triple>` for another supported release target lazily downloads that target's `lib/<target>/` from the same release manifest once and installs it into the toolchain directory (using the same manifest source as `baml build --vm --target <triple>` for `baml-pack-host`).
 
 | From → to | Linker | Extra requirements |
 |---|---|---|
-| macOS → other macOS arch | Apple `cc -arch` | for `rust` items: rustup installs `<target>` automatically (with `--offline`, run `rustup target add <target> --toolchain <version>` before) |
-| any → `*-linux-musl` | `rust-lld` from rustup (or `ld.lld` on `PATH`) | rustup or `ld.lld`; for `rust` items: rustup installs `<target>` automatically |
-| any → `*-linux-gnu` | `rust-lld` from rustup (or `ld.lld` on `PATH`), or `BAML_CC` | supply a target glibc sysroot via `BAML_SYSROOT` (or an external cross-linker via `BAML_CC`); for zero-setup Linux cross-builds, target `*-unknown-linux-musl` |
-| any → `*-windows-msvc` | none bundled | set `BAML_CC` to an MSVC-compatible linker |
+| macOS → other macOS arch | Apple `cc -arch` | For `rust` items: rustup installs `<target>` automatically (with `--offline`, run `rustup target add <target> --toolchain <version>` first) |
+| any → `*-linux-musl` | `rust-lld` from rustup (or `ld.lld` on `PATH`, or `BAML_LLD`) | `rustup` or `ld.lld` (the musl sysroot is downloaded with `lib/<target>/`); for `rust` items, rustup installs `<target>` automatically |
+| any → `*-linux-gnu` | `rust-lld` from rustup (or `ld.lld` on `PATH`, or `BAML_LLD`), or `BAML_CC` | Supply a target glibc sysroot via `BAML_SYSROOT` (or an external cross-linker via `BAML_CC`); for zero-setup static Linux cross-builds, target `*-unknown-linux-musl` |
+| any → `*-windows-msvc` | None bundled | Set `BAML_CC` to an MSVC-compatible cross-linker |
 
-`baml-lld` is not shipped: `rust-lld` needs LLVM's ~100 MB shared library, and rustup already provides it.
+`baml-lld` is not shipped in toolchain archives because `rust-lld` depends on LLVM's shared library (~100 MB) and rustup already provides it (`baml-cli` checks `BAML_LLD`, an optional `baml-lld`, rustup's `rust-lld`, and `ld.lld` on `PATH`).
 
 ## Release verification
 
-`.github/workflows/verify2-native-toolchain.reusable.yaml` gates every release before anything publishes. On each covered platform it runs `scripts/baml-verify-native-release`, which:
+`.github/workflows/verify2-native-toolchain.reusable.yaml` runs in `.github/workflows/release-baml-language.yml` and gates the `all-builds` job before anything publishes. On each covered platform it invokes `scripts/baml-verify-native-release`, which:
 
-1. serves the candidate wrapper and toolchain archives from a loopback manifest server,
-2. installs them into an empty `BAML_HOME` with `scripts/install.sh` (`install.ps1` on Windows),
-3. copies `examples/rust_ext` into a directory outside any checkout (the job's checkout is sparse and has no `baml_language/`), and removes every development override (`BAML_RUST_SDK_DIR`, `BAML_RUNTIME_LIB`, …),
-4. for `pkg_regex`, `pkg_io` and `app`, runs `check --rust`, `test`, `run main` and `pack` with `--native`, then runs the packed binary and checks its output.
+1. serves the candidate wrapper and toolchain archives from a local loopback manifest server,
+2. installs them into an empty `BAML_HOME` using `scripts/install.sh` (`scripts/install.ps1` on Windows),
+3. copies `examples/rust_ext` outside the checkout (the CI job uses a sparse checkout with no `baml_language/`) and scrubs development overrides (`BAML_RUST_SDK_DIR`, `BAML_RUNTIME_LIB`, `BAML_NATIVE_STD_LIB_DIR`, `BAML_TOOLCHAIN_DIR`, `BAML_SYSROOT`, `BAML_LLD`, `BAML_CC`, etc.),
+4. for `packages/pkg_regex`, `packages/pkg_io`, and `apps/app`, runs `baml check --native --rust`, `baml test --native`, `baml run --native main`, and `baml build --native -o <bin>`, then executes the built binary and checks its output.
 
-| Platform | Status |
+Passing `--verify-wasm` (or supplying a `baml-language-<version>-wasm32-unknown-unknown.tar.gz` archive) also verifies lazy `wasm32-unknown-unknown` target-libs installation and `--target wasm32-unknown-unknown`, `--wasm`, `--recipe cloudflare-workers`, and `--recipe node-wasm` builds.
+
+| Platform / job | Status |
 |---|---|
 | `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | required |
-| `x86_64-pc-windows-msvc` | runs, best-effort (does not block a release yet) |
-| `aarch64-apple-darwin` → `x86_64-unknown-linux-musl` & `aarch64-unknown-linux-musl` cross-pack (`pure_baml`, `stdlib_cross` with `baml.fs`+`baml.http`, `pkg_regex`), run on Linux x86_64 and arm64 | runs, best-effort |
-| `x86_64-unknown-linux-gnu` → `x86_64-unknown-linux-musl` & `aarch64-unknown-linux-musl` cross-pack, run on Linux x86_64 and arm64 | runs, best-effort |
-| `aarch64-unknown-linux-musl`, `aarch64-pc-windows-msvc` | not run: no native runner; archives still pass the layout check |
+| `x86_64-pc-windows-msvc` | runs, best-effort (`continue-on-error`) |
+| `aarch64-apple-darwin` → `x86_64-unknown-linux-musl` & `aarch64-unknown-linux-musl` cross-build (`pure_baml`, `stdlib_cross` with `baml.fs`+`baml.http`, `pkg_regex`), executed on Linux x86_64 and arm64 | runs, best-effort |
+| `x86_64-unknown-linux-gnu` → `x86_64-unknown-linux-musl` & `aarch64-unknown-linux-musl` cross-build, executed on Linux x86_64 and arm64 | runs, best-effort |
+| `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` (native host) | not run natively (exercised as cross-build targets above; archives pass the layout check) |
+| `aarch64-pc-windows-msvc` | not run: no native verification job; archive still passes the layout check |
 
-To verify a published release, install it from the public manifest instead of local archives:
+To verify a published release directly against the public manifest instead of local archives:
 
 ```sh
 python3 scripts/baml-verify-native-release \
   --target aarch64-apple-darwin \
-  --version 0.28.1-nightly.20261212.b \
+  --version <version> \
   --manifest-base-url https://pkg.boundaryml.com/manifest/v1
 ```

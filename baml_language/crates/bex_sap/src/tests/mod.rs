@@ -19,10 +19,6 @@ mod test_word_bug;
 
 use crate::{baml_db, baml_ty, sap_model::*};
 
-// ---------------------------------------------------------------------------
-// Inline tests from old mod.rs (primitives + simple classes)
-// ---------------------------------------------------------------------------
-
 test_deserializer!(
     test_string_from_string,
     r#"hello"#,
@@ -187,7 +183,6 @@ test_deserializer!(
     {"id": r#"{{hi} there"# }
 );
 
-// BookAnalysis example
 test_deserializer!(
     test_string_from_string25,
     r#"

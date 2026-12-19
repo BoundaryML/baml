@@ -1,15 +1,3 @@
-//! Site registry and the linear-memory frame walker used by the stackless
-//! execution model.
-//!
-//! The site table format (see [`bex2_heap_types::site_table`]) describes the
-//! frames compiled wasm code keeps on a task stack in linear memory. This
-//! module keeps the process-wide registry from global site id to site entry,
-//! and walks a task stack's frames for the collector. A stack ends at its
-//! *stack base*, the address one past the outermost frame.
-//!
-//! This module is target-independent so it builds and is tested natively; the
-//! collector uses it under `cfg(stackless)`.
-
 use std::{ffi::c_void, sync::RwLock};
 
 use bex2_heap_types::Value;
@@ -29,15 +17,12 @@ struct SiteRef {
     index: u32,
 }
 
-/// Copied header fields of a registered safepoint site, safe to hold after
-/// releasing the [`SiteRegistry`] read lock (no borrow into module memory).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SiteHeader {
     pub frame_size: u32,
     pub resume_thunk: u32,
 }
 
-/// Flat table from global site id to the site's entry in its module's table.
 pub struct SiteRegistry {
     sites: RwLock<Vec<Option<SiteRef>>>,
 }
@@ -49,17 +34,12 @@ impl Default for SiteRegistry {
 }
 
 impl SiteRegistry {
-    /// An empty registry.
     pub const fn new() -> Self {
         Self {
             sites: RwLock::new(Vec::new()),
         }
     }
 
-    /// Validates `words` and registers its sites as global ids
-    /// `site_base .. site_base + N`, returning `N`. Fails without registering
-    /// anything if the table is invalid, `site_base` is 0, or the range
-    /// overlaps one already registered.
     pub fn register_counted(
         &self,
         site_base: u32,
@@ -73,8 +53,6 @@ impl SiteRegistry {
         let end = site_base
             .checked_add(count)
             .ok_or(SiteTableError::SiteIdOverflow)?;
-        // A table without sites claims no ids; growing the flat table up to
-        // its base would only waste memory.
         if count == 0 {
             return Ok(0);
         }
@@ -101,40 +79,21 @@ impl SiteRegistry {
         Ok(count)
     }
 
-    /// Validates `words` and registers its sites as global ids
-    /// `site_base .. site_base + N`. Fails without registering anything if the
-    /// table is invalid, `site_base` is 0, or the range overlaps one already
-    /// registered.
     pub fn register(&self, site_base: u32, words: &'static [u32]) -> Result<(), SiteTableError> {
         self.register_counted(site_base, words).map(|_| ())
     }
 
-    /// Registers a table given only its address, reading its length from word 1,
-    /// and returns the number of registered sites.
-    ///
-    /// # Safety
-    /// `table` must be 4-byte aligned and point to at least 3 readable words,
-    /// and to as many words as word 1 declares, which stay valid and unchanged
-    /// until retired with [`Self::unregister`] (or for the rest of the program).
     pub unsafe fn register_raw_counted(
         &self,
         site_base: u32,
         table: *const u32,
     ) -> Result<u32, SiteTableError> {
-        // SAFETY: the caller guarantees the header is readable.
         let declared = unsafe { u32::from_le(table.add(1).read()) } as usize;
         let len = declared.max(SITE_TABLE_HEADER_WORDS);
-        // SAFETY: the caller guarantees `declared` words are readable while registered.
         let words = unsafe { std::slice::from_raw_parts(table, len) };
         self.register_counted(site_base, words)
     }
 
-    /// Registers a table given only its address, reading its length from word 1.
-    ///
-    /// # Safety
-    /// `table` must be 4-byte aligned and point to at least 3 readable words,
-    /// and to as many words as word 1 declares, which stay valid and unchanged
-    /// for the rest of the program.
     pub unsafe fn register_raw(
         &self,
         site_base: u32,
@@ -143,8 +102,6 @@ impl SiteRegistry {
         unsafe { self.register_raw_counted(site_base, table) }.map(|_| ())
     }
 
-    /// Retires the global site ids `site_base .. site_base + site_count` so
-    /// subsequent lookups no longer borrow the module's site table memory.
     pub fn unregister(&self, site_base: u32, site_count: u32) {
         if site_base == INVALID_SITE_ID || site_count == 0 {
             return;
@@ -160,9 +117,6 @@ impl SiteRegistry {
         }
     }
 
-    /// Copied header fields for global site id `site`, or `None` for id 0 or an
-    /// unregistered id. Copies out of the table while holding the read lock so
-    /// no borrow can outlive [`Self::unregister`].
     pub fn lookup(&self, site: u32) -> Option<SiteHeader> {
         let sites = self
             .sites
@@ -180,16 +134,6 @@ impl SiteRegistry {
         Some(r.table.site_unchecked(r.index))
     }
 
-    /// Visits every reference slot of every frame from `top_fp` up to
-    /// `stack_base`, calling `visit(slot_address, kind)` for each.
-    ///
-    /// Walks nothing when `top_fp` is 0 or equal to `stack_base`. Stops early,
-    /// with a debug assertion, at a frame whose site id is 0 or unregistered,
-    /// since its size is unknown.
-    ///
-    /// # Safety
-    /// `top_fp .. stack_base` must be a stack of frames laid out as described in
-    /// the module docs, each with a registered site id at offset 0.
     pub unsafe fn walk_frames(
         &self,
         top_fp: usize,
@@ -214,18 +158,12 @@ impl SiteRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut fp = top_fp;
         while fp < stack_base {
-            // SAFETY: the caller guarantees `fp` is a frame with a site id at offset 0.
             let site = unsafe { ((fp + FRAME_SITE_OFFSET) as *const u32).read() };
             debug_assert_ne!(site, INVALID_SITE_ID, "frame at {fp:#x} has site id 0");
             let Some(info) = Self::lookup_in(&sites, site) else {
                 debug_assert!(false, "frame at {fp:#x} has unregistered site id {site}");
                 return;
             };
-            // Registration bounds the frame size, but `fp` comes from the
-            // stack; a frame that wraps the address space or ends past the
-            // stack base is corrupt, so stop before visiting its slots. Every
-            // slot ends within the frame, so the slot addresses below cannot
-            // overflow once `next` is known to.
             let next = fp
                 .checked_add(info.frame_size as usize)
                 .filter(|&next| next <= stack_base);
@@ -248,23 +186,14 @@ impl SiteRegistry {
 
 static SITES: SiteRegistry = SiteRegistry::new();
 
-/// The process-wide site registry used by the collector.
 pub fn site_registry() -> &'static SiteRegistry {
     &SITES
 }
 
-/// Registers a module's site table in the process-wide registry
-/// (see [`SiteRegistry::register`]).
 pub fn register_module_sites(site_base: u32, words: &'static [u32]) -> Result<(), SiteTableError> {
     SITES.register(site_base, words)
 }
 
-/// Registers a module's site table, given its address, in the process-wide
-/// registry and returns the number of registered sites
-/// (see [`SiteRegistry::register_raw_counted`]).
-///
-/// # Safety
-/// As for [`SiteRegistry::register_raw_counted`].
 pub unsafe fn register_module_sites_raw_counted(
     site_base: u32,
     table: *const u32,
@@ -272,11 +201,6 @@ pub unsafe fn register_module_sites_raw_counted(
     unsafe { SITES.register_raw_counted(site_base, table) }
 }
 
-/// Registers a module's site table, given its address, in the process-wide
-/// registry (see [`SiteRegistry::register_raw`]).
-///
-/// # Safety
-/// As for [`SiteRegistry::register_raw`].
 pub unsafe fn register_module_sites_raw(
     site_base: u32,
     table: *const u32,
@@ -284,34 +208,18 @@ pub unsafe fn register_module_sites_raw(
     unsafe { SITES.register_raw(site_base, table) }
 }
 
-/// Retires a module's registered global site ids from the process-wide registry
-/// (see [`SiteRegistry::unregister`]).
 pub fn unregister_module_sites(site_base: u32, site_count: u32) {
     SITES.unregister(site_base, site_count);
 }
 
-/// Looks up a global site id's copied header fields in the process-wide registry.
 pub fn lookup_site(site: u32) -> Option<SiteHeader> {
     SITES.lookup(site)
 }
 
-/// Visits the roots of one task stack, `top_fp .. stack_base`, using the
-/// process-wide registry. `Value` slots go to [`RootVisitor::visit_value`] with
-/// `in_frame = true`; raw-pointer slots go to [`RootVisitor::visit_word`].
-///
-/// The scheduler calls this from its extra root visitor for every suspended
-/// task, with the task's saved frame pointer and stack base.
-///
-/// # Safety
-/// As for [`SiteRegistry::walk_frames`].
 pub unsafe fn walk_frame_stack(top_fp: usize, stack_base: usize, visitor: &mut dyn RootVisitor) {
     unsafe { walk_frame_stack_in(&SITES, top_fp, stack_base, visitor) }
 }
 
-/// [`walk_frame_stack`] with an explicit registry.
-///
-/// # Safety
-/// As for [`SiteRegistry::walk_frames`].
 pub unsafe fn walk_frame_stack_in(
     registry: &SiteRegistry,
     top_fp: usize,
@@ -326,31 +234,22 @@ pub unsafe fn walk_frame_stack_in(
     }
 }
 
-/// The running task stack of one mutator: its top frame pointer
-/// (`worker.top_fp`) and its stack base. `top_fp == 0` means no compiled frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunningStack {
     pub top_fp: usize,
     pub stack_base: usize,
 }
 
-/// Returns the running task stack of the mutator whose extension data is at
-/// `ext_ptr` (the `ext_ptr` of [`crate::MutatorRootSet`]).
 pub type RunningStackFn = unsafe fn(ext_ptr: *mut c_void) -> RunningStack;
 
 static RUNNING_STACK_FN: RwLock<Option<RunningStackFn>> = RwLock::new(None);
 
-/// Registers how the collector finds each mutator's running task stack in the
-/// stackless model. The scheduler registers this, since it owns the per-task
-/// stack base; suspended tasks are scanned by the scheduler's extra root
-/// visitor with [`walk_frame_stack`]. Builds without `cfg(stackless)` ignore it.
 pub fn set_running_stack_fn(f: RunningStackFn) {
     *RUNNING_STACK_FN
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(f);
 }
 
-/// The function registered with [`set_running_stack_fn`], if any.
 pub fn running_stack_fn() -> Option<RunningStackFn> {
     *RUNNING_STACK_FN
         .read()
@@ -379,7 +278,6 @@ mod tests {
         Box::leak(words.into_boxed_slice())
     }
 
-    /// Records visited slot addresses relative to a base address.
     struct Recorder {
         base: usize,
         seen: Vec<(usize, &'static str)>,
@@ -395,7 +293,6 @@ mod tests {
         }
     }
 
-    /// A 16-byte-aligned fake task stack.
     #[repr(C, align(16))]
     struct Stack([u8; 512]);
 
@@ -461,19 +358,16 @@ mod tests {
     fn walks_multi_frame_stack_with_both_slot_kinds() {
         let registry = SiteRegistry::new();
         let table = leak(encode_site_table(&[
-            // Innermost frame: a raw pointer at 8 and Values at 16 and 32.
             SiteDesc {
                 frame_size: 48,
                 resume_thunk: 3,
                 slots: vec![raw(8), value(16), value(32)],
             },
-            // Middle frame with no reference slots.
             SiteDesc {
                 frame_size: 32,
                 resume_thunk: 0,
                 slots: vec![],
             },
-            // Outermost frame: one Value at 48 and a raw pointer at 24.
             SiteDesc {
                 frame_size: 64,
                 resume_thunk: 0,
@@ -483,7 +377,6 @@ mod tests {
         registry.register(100, table).unwrap();
 
         let mut stack = Stack::new();
-        // Frames from the top: [256, 304) site 100, [304, 336) site 101, [336, 400) site 102.
         stack.set_site(256, 100);
         stack.set_site(304, 101);
         stack.set_site(336, 102);
@@ -505,12 +398,10 @@ mod tests {
             ]
         );
 
-        // Starting from an outer frame scans only the frames below it.
         rec.seen.clear();
         unsafe { walk_frame_stack_in(&registry, base + 336, base + 400, &mut rec) };
         assert_eq!(rec.seen, vec![(336 + 48, "value"), (336 + 24, "word")]);
 
-        // An empty stack and a null top frame pointer scan nothing.
         rec.seen.clear();
         unsafe { walk_frame_stack_in(&registry, base + 400, base + 400, &mut rec) };
         unsafe { walk_frame_stack_in(&registry, 0, base + 400, &mut rec) };
@@ -556,8 +447,6 @@ mod tests {
         unsafe { registry.walk_frames(stack.base(), stack.base() + 32, |_, _| {}) };
     }
 
-    /// A frame that would end past the stack base is not scanned: in release
-    /// builds the walk stops before its slots, in debug builds it asserts.
     #[test]
     fn frame_ending_past_the_stack_base_is_not_scanned() {
         let registry = SiteRegistry::new();

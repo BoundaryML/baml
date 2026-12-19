@@ -21,19 +21,16 @@ function main(name: string) -> string {
 }
 "#;
 
-/// The playground's own engine construction, recording to the project.
 fn engine(project: &Path) -> Arc<bex_engine::BexEngine> {
     engine_for(project, SOURCE)
 }
 
-/// `engine` for another program, whose `Ask` is captured the same way.
 fn engine_for(project: &Path, source: &str) -> Arc<bex_engine::BexEngine> {
     let mut program = baml_test_support::compile_source(source);
     for object in &mut program.objects.0 {
         if let bex_vm_types::Object::Function(f) = object
             && f.declared_name().is_some_and(|name| name == "Ask")
         {
-            // Capture like an LLM function, without a model.
             f.body_meta = Some(bex_vm_types::FunctionMeta::Llm);
         }
     }
@@ -75,15 +72,12 @@ async fn recorded_playground_runs_appear_on_refresh_with_captured_values() {
     let served = [project.clone()];
     let project_text = project.display().to_string();
 
-    // Nothing has run: an empty list that says so.
     let (executions, missing) = telemetry.list_executions(&project_text, &served).unwrap();
     assert!(executions.is_empty() && missing);
 
     let engine = engine(&project);
-    // GC has its own root span; it must not become a playground run.
     engine.collect_garbage().await;
     call(&engine, "ann").await;
-    // The default recording flushes on a deadline; poll like the UI does.
     let listed = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let (executions, missing) = telemetry.list_executions(&project_text, &served).unwrap();
@@ -109,7 +103,6 @@ async fn recorded_playground_runs_appear_on_refresh_with_captured_values() {
     assert_eq!(listed[0]["entryFqn"], "user.main");
     assert_eq!(listed[0]["status"], "succeeded");
 
-    // A second run becomes visible on a later refresh of the same index.
     call(&engine, "bob").await;
     engine.collect_garbage().await;
     let listed = tokio::time::timeout(Duration::from_secs(10), async {
@@ -125,7 +118,6 @@ async fn recorded_playground_runs_appear_on_refresh_with_captured_values() {
     .expect("the newly published run appears on refresh");
     let newest = listed[0]["executionId"].as_str().unwrap().to_owned();
 
-    // Recorded locations are verified only against the program built now.
     let built = engine.source_snapshot_id();
     assert!(built.is_some());
     let opened = telemetry
@@ -154,7 +146,6 @@ async fn recorded_playground_runs_appear_on_refresh_with_captured_values() {
     assert_eq!(calls[0]["errorState"], "not_applicable");
     assert!(calls[0]["callPathId"].is_string());
 
-    // Timeline lanes come from the recording.
     let threads = opened["threads"].as_array().unwrap();
     assert_eq!(threads.len(), 1);
     assert_eq!(
@@ -170,12 +161,9 @@ async fn recorded_playground_runs_appear_on_refresh_with_captured_values() {
         Value::Null,
         "Ask ran on the root call"
     );
-    // The playground's own process is still running: no profiler yet.
     assert!(opened["callPaths"].as_array().unwrap().is_empty());
     assert!(opened["errors"].as_array().unwrap().is_empty());
 
-    // A run whose retained call throws: the call is evidence of an error,
-    // not a throw occurrence, and says so.
     assert!(run(&engine, "boom").await.is_err());
     let failed = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -192,7 +180,6 @@ async fn recorded_playground_runs_appear_on_refresh_with_captured_values() {
         .open_execution(&project_text, &served, &failed, None)
         .unwrap();
     assert_eq!(opened["execution"]["totalErrors"], Value::Null);
-    // The failed call's error, with the stack its context recorded.
     let errors = opened["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 1, "{errors:#?}");
     let error = &errors[0];
@@ -211,7 +198,6 @@ async fn recorded_playground_runs_appear_on_refresh_with_captured_values() {
     assert_eq!(executions.len(), 3, "shutdown GC is not another run");
     assert!(executions.iter().all(|e| e["entryFqn"] == "user.main"));
 
-    // Outside the served workspace: refused.
     let elsewhere = tempfile::tempdir().unwrap();
     assert!(
         telemetry
@@ -220,9 +206,6 @@ async fn recorded_playground_runs_appear_on_refresh_with_captured_values() {
     );
 }
 
-/// An HTTP request is recorded as a network span under the call that made
-/// it. The playground has no view for those yet: they stay out of its span
-/// tree, and the execution opens as it would without them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn network_spans_stay_out_of_the_span_tree() {
     const FETCHING: &str = r#"
@@ -254,7 +237,6 @@ function main(name: string) -> string {
         bex_engine::BexExternalValue::String("pong".into())
     );
     engine.shutdown().await;
-    // The server's handler runs as a root call of its own.
     let (executions, _) = telemetry.list_executions(&project_text, &served).unwrap();
     let main = executions
         .iter()
@@ -263,7 +245,6 @@ function main(name: string) -> string {
     assert_eq!(main["status"], "succeeded");
     let execution = main["executionId"].as_str().unwrap().to_owned();
 
-    // The request is recorded, under the call that made it.
     let mut index = Index::for_project(&project, IndexOptions::default()).unwrap();
     let network = index
         .refresh_and_query(&QueryRequest {
@@ -287,7 +268,6 @@ function main(name: string) -> string {
     assert_eq!(calls[0]["status"], "ok");
     assert_eq!(calls[0]["output"], "\"pong\"");
     assert_eq!(opened["execution"]["callsRetained"], 1);
-    // The root call and the server's future: no lane for the request.
     let threads = opened["threads"].as_array().unwrap();
     assert!(
         threads

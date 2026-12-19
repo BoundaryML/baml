@@ -1,14 +1,3 @@
-//! WASM `baml.fs` namespace implementation via `WasmVfs` JS callbacks.
-//!
-//! `WasmIoFs` wraps an `Arc<WasmVfs>` (itself wrapped in `SendWrapper` to
-//! satisfy `Send + Sync` bounds on single-threaded wasm32) and implements
-//! `IoNamespaceFs` by delegating each operation to the corresponding JS method
-//! on the VFS object passed at runtime creation.
-//!
-//! `open` is not supported in WASM — the native tokio file-handle model
-//! doesn't translate to the browser sandbox — so no `baml.fs.File` exists
-//! here for its own operations to run on.
-
 use std::sync::Arc;
 
 use js_sys::Uint8Array;
@@ -17,17 +6,11 @@ use sys_types::{BexHeap, VmInternalError, VmPanic};
 
 use crate::{send_wrapper::SendWrapper, wasm_vfs::WasmVfs};
 
-/// WASM implementation of `baml.fs` namespace ops.
-///
-/// Holds a shared `Arc<WasmVfs>` (created once in `BamlWasmRuntime::create`)
-/// wrapped in `SendWrapper` to satisfy `Send + Sync` in the generated trait
-/// bounds while keeping WASM's single-threaded model safe.
 pub(crate) struct WasmIoFs {
     vfs: SendWrapper<Arc<WasmVfs>>,
 }
 
 impl WasmIoFs {
-    /// Create a new `WasmIoFs` from a shared VFS reference.
     pub(crate) fn new(vfs: Arc<WasmVfs>) -> Self {
         Self {
             vfs: SendWrapper::new(vfs),
@@ -82,26 +65,11 @@ fn js_err(e: &wasm_bindgen::JsValue) -> VmBamlError {
     }
 }
 
-/// A child entry discovered while walking a directory for recursive removal:
-/// its full path plus whether it must be recursed into (a real subdirectory).
-///
-/// In the rich `readDirEntries` path a symlink-to-dir is reported as a file
-/// (`removeFile`, never descended into), matching native `remove_dir_all`, which
-/// does not follow symlinks. The legacy `readDir` fallback has no symlink info
-/// (the JS VFS exposes no `lstat`), so there a symlink-to-dir is
-/// indistinguishable from a real directory and would be descended into;
-/// `remove_tree`'s depth cap bounds the resulting walk against symlink cycles.
 struct RemoveChild {
     path: String,
     is_dir: bool,
 }
 
-/// List the immediate children of `path`, preferring the rich `readDirEntries`
-/// JS method (one round-trip with type + symlink info) and falling back to the
-/// legacy `readDir` + per-entry `metadata` probe when a host lacks it.
-///
-/// Malformed host payloads map to `Io` so `remove_dir_all` only ever surfaces
-/// `root.errors.Io` — the error type it declares in `fs.baml`.
 fn dir_children(vfs: &WasmVfs, path: &str) -> Result<Vec<RemoveChild>, VmBamlError> {
     if let Ok(arr) = vfs.vfs_read_dir_entries(path) {
         let mut out = Vec::with_capacity(arr.length() as usize);
@@ -133,14 +101,8 @@ fn dir_children(vfs: &WasmVfs, path: &str) -> Result<Vec<RemoveChild>, VmBamlErr
     Ok(out)
 }
 
-/// Upper bound on recursion depth for `remove_tree`. Real directory trees never
-/// approach this; it exists only to turn a symlink cycle reached via the legacy
-/// (lstat-less) `readDir` fallback into a bounded `Io` error instead of a stack
-/// overflow.
 const MAX_REMOVE_DEPTH: u32 = 1024;
 
-/// Recursively remove the directory `path` and everything beneath it. `path` is
-/// assumed to already be a directory — the top-level entry point validates that.
 fn remove_tree(vfs: &WasmVfs, path: &str, depth: u32) -> Result<(), VmBamlError> {
     if depth > MAX_REMOVE_DEPTH {
         return Err(VmBamlError::Io {
@@ -159,12 +121,6 @@ fn remove_tree(vfs: &WasmVfs, path: &str, depth: u32) -> Result<(), VmBamlError>
     vfs.vfs_remove_dir(path).map_err(|e| js_err(&e))
 }
 
-/// Entry point for `remove_dir_all`. Idempotent on missing paths (`force: true`
-/// semantics) and — like the native `tokio::fs::remove_dir_all`, which fails
-/// with `NotADirectory` on a file — refuses a non-directory target, so
-/// `remove_dir_all("file.txt")` can never silently delete a regular file on
-/// WASM. (The native side also avoids following a top-level symlink; the JS VFS
-/// has no `lstat`, so that narrow case can't be distinguished here.)
 fn remove_dir_all_recursive(vfs: &WasmVfs, path: &str) -> Result<(), VmBamlError> {
     match vfs.vfs_exists(path) {
         Ok(false) => return Ok(()),
@@ -178,10 +134,6 @@ fn remove_dir_all_recursive(vfs: &WasmVfs, path: &str) -> Result<(), VmBamlError
     }
     remove_tree(vfs, path, 0)
 }
-
-// ============================================================================
-// IoNamespaceFs — delegates to WasmVfs JS callbacks.
-// ============================================================================
 
 impl io::IoNamespaceFs for WasmIoFs {
     fn metadata(
@@ -268,7 +220,6 @@ impl io::IoNamespaceFs for WasmIoFs {
         _mode: BexExternalValue,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<owned::fs::File> {
-        // File handle operations not supported in WASM.
         SysOpOutput::err(VmPanic::HostUnavailable {
             resource: "filesystem".to_string(),
             message: "Operation not supported on this platform".to_string(),
@@ -300,10 +251,6 @@ impl io::IoNamespaceFs for WasmIoFs {
         match self.vfs().vfs_remove_file(&path) {
             Ok(()) => SysOpOutput::ok(()),
             Err(e) => {
-                // Mirror native: when the target is a directory, point at the
-                // directory-removal APIs instead of surfacing the raw host error
-                // (the B-232 hint). The JS VFS has no lstat, so a symlink-to-dir
-                // is reported as a directory here — an accepted approximation.
                 if matches!(self.vfs().vfs_metadata(&path), Ok(m) if m.file_type == "directory") {
                     return SysOpOutput::err(VmBamlError::Io {
                         message: format!(
@@ -340,9 +287,6 @@ impl io::IoNamespaceFs for WasmIoFs {
         path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        // The JS VFS contract only exposes `removeDir` (empty-directory removal),
-        // so the recursive walk is driven Rust-side, mirroring how `mkdir`
-        // recursion is handled here.
         match remove_dir_all_recursive(self.vfs(), &path) {
             Ok(()) => SysOpOutput::ok(()),
             Err(e) => SysOpOutput::err(e),
@@ -418,10 +362,6 @@ impl io::IoNamespaceFs for WasmIoFs {
         path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<Vec<owned::fs::DirEntry>> {
-        // Try the rich `readDirEntries` JS method first — one round-trip
-        // returns names + types + symlink info for the whole directory. Hosts
-        // that haven't implemented it yet error here, and we fall back to the
-        // legacy `readDir` (string[]) path that probes `metadata` per entry.
         match self.vfs().vfs_read_dir_entries(&path) {
             Ok(arr) => {
                 let mut entries = Vec::with_capacity(arr.length() as usize);
@@ -448,7 +388,7 @@ impl io::IoNamespaceFs for WasmIoFs {
                 }
                 return SysOpOutput::ok(entries);
             }
-            Err(_) => { /* fall through to legacy path */ }
+            Err(_) => {  }
         }
 
         match self.vfs().vfs_read_dir(&path) {
@@ -462,9 +402,6 @@ impl io::IoNamespaceFs for WasmIoFs {
                             language: None,
                         });
                     };
-                    // Legacy readDir doesn't expose type info. Probe metadata
-                    // per entry. Hosts that care about read_dir performance
-                    // should implement `readDirEntries`.
                     let full = join_path(&path, &name);
                     let (is_dir, is_file) = match self.vfs().vfs_metadata(&full) {
                         Ok(meta) => (meta.file_type == "directory", meta.file_type == "file"),
@@ -550,18 +487,6 @@ impl io::IoNamespaceFs for WasmIoFs {
         match self.vfs().vfs_create_dir(&path) {
             Ok(()) => SysOpOutput::ok(()),
             Err(e) => {
-                // Idempotency: only swallow the create error if the path
-                // already exists *as a directory* (e.g. an external concurrent
-                // mutator beat us to it). If something else exists at that
-                // path — a regular file, a symlink, anything non-directory —
-                // this is a real failure and we propagate. The previous code
-                // checked `vfs_exists` and returned Ok on any existing entry,
-                // turning real `mkdir` failures into silent success when
-                // something happened to occupy the path.
-                //
-                // Long-term: the JS VFS contract should grow `createDir(path,
-                // { recursive: bool })` so the host handles this atomically
-                // and we don't need this many round-trips at all.
                 match self.vfs().vfs_metadata(&path) {
                     Ok(meta) if meta.file_type == "directory" => SysOpOutput::ok(()),
                     _ => SysOpOutput::err(js_err(&e)),
@@ -570,8 +495,6 @@ impl io::IoNamespaceFs for WasmIoFs {
         }
     }
 
-    // The JS VFS contract exposes neither permissions nor links. Growing the
-    // VFS with `chmod` / `symlink` methods is what would make these real here.
     fn chmod(
         &self,
         _h: &Arc<BexHeap>,

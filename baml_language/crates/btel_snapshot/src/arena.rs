@@ -1,8 +1,3 @@
-//! The growable arrays a capture is stored in.
-//!
-//! A capture's storage is reused, so an arena keeps its capacity when it is
-//! cleared. With the `stats` feature every growth is counted for the pool the
-//! storage came from; without it there is nothing to count.
 use std::mem::size_of;
 #[cfg(any(test, feature = "stats"))]
 use std::sync::{
@@ -10,14 +5,10 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-/// What one pool's storages have allocated, as they grow.
 #[cfg(any(test, feature = "stats"))]
 #[derive(Default)]
 pub(crate) struct Counters {
-    /// Bytes of structural capacity, across idle and checked-out storages.
     pub(crate) bytes: AtomicUsize,
-    /// The most `bytes` has been, counting an arena's old and new allocation
-    /// together while it moves.
     pub(crate) peak: AtomicUsize,
     pub(crate) growths: AtomicUsize,
 }
@@ -32,17 +23,12 @@ impl Counters {
     }
 }
 
-/// Where a storage's arenas report their growth.
 #[derive(Default)]
 pub(crate) struct Meter {
     #[cfg(any(test, feature = "stats"))]
     pub(crate) counters: Arc<Counters>,
 }
 impl Meter {
-    /// An arena moves from `old` bytes to an allocation of `replacement` or
-    /// more: `grow` makes the move and returns the bytes it now holds. The
-    /// new allocation is counted before it exists, so the peak covers the
-    /// moment both are live.
     #[cfg(any(test, feature = "stats"))]
     fn growing(&self, old: usize, replacement: usize, grow: impl FnOnce() -> usize) {
         struct Pending<'a> {
@@ -60,7 +46,6 @@ impl Meter {
             bytes: replacement,
         };
         let actual = grow();
-        // An allocator may hand out more than was asked for.
         if actual > replacement {
             self.counters.add(actual - replacement);
         }
@@ -74,7 +59,6 @@ impl Meter {
     }
 }
 
-/// One typed arena of a capture. Read as a slice.
 pub(crate) struct Arena<T>(Vec<T>);
 impl<T> Default for Arena<T> {
     fn default() -> Self {
@@ -93,7 +77,6 @@ impl<T> std::ops::DerefMut for Arena<T> {
     }
 }
 impl<T> Arena<T> {
-    /// Make room for `additional` more items, at least doubling when it grows.
     pub(crate) fn reserve(&mut self, additional: usize, meter: &Meter) {
         let required = self
             .0
@@ -125,7 +108,6 @@ impl<T> Arena<T> {
         self.reserve(items.len(), meter);
         self.0.extend_from_slice(items);
     }
-    /// Grow to `len` items, filling with `item`. Never shrinks.
     pub(crate) fn fill_to(&mut self, len: usize, item: T, meter: &Meter)
     where
         T: Clone,
@@ -135,7 +117,6 @@ impl<T> Arena<T> {
             self.0.resize(len, item);
         }
     }
-    /// Drop the items and keep the capacity.
     pub(crate) fn clear(&mut self) {
         self.0.clear();
     }

@@ -5,10 +5,6 @@ import type { Doc } from './_generated/dataModel';
 import { internalAction, internalQuery } from './_generated/server';
 import { internalMutation } from './triggers';
 
-// Loops API (https://loops.so/docs/api-reference). Base URL, bearer auth, and a
-// 10 req/s limit. We touch three endpoints: create a contact, update a contact
-// (fallback when it already exists), and send an event (which triggers the
-// welcome workflow that listens on that event name).
 const LOOPS_BASE = 'https://app.loops.so/api/v1';
 
 function loopsFetch(
@@ -27,9 +23,6 @@ function loopsFetch(
   });
 }
 
-// Add the member to the council mailing list. Loops returns 409 if the email
-// already exists — fall back to update so re-submits and pre-existing
-// subscribers still get added to the list. Returns the Loops contact id.
 async function upsertContact(
   apiKey: string,
   listId: string | undefined,
@@ -37,12 +30,9 @@ async function upsertContact(
 ): Promise<string | undefined> {
   const payload: Record<string, unknown> = {
     email: sub.email,
-    // Fall back to discord for legacy rows that predate firstName.
     firstName: sub.firstName || sub.discord || undefined,
     lastName: sub.lastName || undefined,
   };
-  // The mailing list IS the "Sheep Council Member" title (per the design: title
-  // is represented via a Loops list, not a custom property / userGroup).
   if (listId) {
     payload.mailingLists = { [listId]: true };
   }
@@ -68,7 +58,6 @@ async function upsertContact(
   return body?.id;
 }
 
-// Fire the event the welcome workflow is configured to listen on.
 async function sendWelcome(apiKey: string, eventName: string, email: string) {
   const res = await loopsFetch(apiKey, 'POST', '/events/send', {
     email,
@@ -115,9 +104,6 @@ export const recordError = internalMutation({
   },
 });
 
-// Onboard one submission to Loops: add to the council list, send the welcome
-// event, then stamp `loopsSyncedAt`. Idempotent — it no-ops if already synced.
-// Called only by the insert trigger (one row at a time); there is no sweep.
 export const onboard = internalAction({
   args: { submissionId: v.id('councilSubmissions') },
   handler: async (ctx, { submissionId }) => {
@@ -132,7 +118,7 @@ export const onboard = internalAction({
       submissionId,
     });
     if (!sub || sub.loopsSyncedAt) {
-      return; // deleted before we got here, or already onboarded
+      return;
     }
 
     try {
@@ -147,7 +133,7 @@ export const onboard = internalAction({
         error: err instanceof Error ? err.message : String(err),
         submissionId,
       });
-      throw err; // surface in the Convex logs (no auto-retry — insert only)
+      throw err;
     }
   },
 });

@@ -1,11 +1,3 @@
-//! Host-identifier casing and per-scope name allocation, shared by the
-//! generators that honor `naming_convention = "language"`.
-//!
-//! BAML names stay the wire identity: a generator that respells a name keeps
-//! the BAML spelling for the runtime (a field alias, a keyword argument
-//! mapping, a string literal in the codec) and only the host-facing binding
-//! changes.
-
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -13,22 +5,13 @@ use std::{
 
 use crate::NamingConvention;
 
-/// The casing a host identifier takes under
-/// [`NamingConvention::Language`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Case {
-    /// `next_cursor`: functions, methods, modules, fields, parameters.
     Snake,
-    /// `PageResult`: types, and enum variants where the host requires it.
     UpperCamel,
 }
 
 impl Case {
-    /// Whether `name` already follows this case, by the rules rustc's
-    /// `non_snake_case` and `non_camel_case_types` lints apply. Acronyms are
-    /// accepted as written (`LLMClient`, `POSITIVE`), so idiomatic BAML never
-    /// changes spelling. Names with characters outside identifiers (`@`)
-    /// never qualify.
     pub fn admits(self, name: &str) -> bool {
         if !name.chars().all(|ch| ch == '_' || ch.is_alphanumeric()) {
             return false;
@@ -50,15 +33,6 @@ impl Case {
         }
     }
 
-    /// `name` respelled in this case. A name this case
-    /// [admits](Self::admits) is returned unchanged. Otherwise the name is
-    /// split into words (at non-alphanumeric characters, lower-to-upper and
-    /// digit-to-upper transitions, and the end of an acronym: `HTTPServer` is
-    /// `HTTP` + `Server`) and the words are joined in this case. A known word
-    /// with a capital inside (`OAuth`, `GraphQL`, `iOS`, `macOS`, `GitHub`,
-    /// `JavaScript`, `TypeScript`, `OpenAI`, `YouTube`) stays one word and
-    /// keeps its canonical spelling in [`Case::UpperCamel`]. Leading
-    /// underscores are kept; a name with no words is returned unchanged.
     pub fn apply(self, name: &str) -> Cow<'_, str> {
         if self.admits(name) {
             return Cow::Borrowed(name);
@@ -97,9 +71,6 @@ impl Case {
 }
 
 impl NamingConvention {
-    /// The host spelling of `name` for a binding that takes `case` under
-    /// [`NamingConvention::Language`]; `name` itself under
-    /// [`NamingConvention::PreserveCase`].
     pub fn spell(self, name: &str, case: Case) -> Cow<'_, str> {
         match self {
             Self::PreserveCase => Cow::Borrowed(name),
@@ -108,25 +79,13 @@ impl NamingConvention {
     }
 }
 
-/// One name requesting a spelling in a scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate<K> {
-    /// The caller's handle for the allocated spelling.
     pub key: K,
-    /// The spelling the name would take with no other name in the scope.
     pub spelling: String,
-    /// Whether `spelling` is exactly what the user wrote. An authored spelling
-    /// keeps its name unless it is reserved, so a `next_cursor` keeps its name
-    /// and a `nextCursor` that only projects onto it is the one renamed.
     pub authored: bool,
 }
 
-/// Give every candidate in one scope a distinct spelling, none of them in
-/// `reserved`. A spelling already taken gets trailing underscores until it is
-/// free. Authored spellings that are not reserved are placed first, then the
-/// authored spellings `reserved` displaces, then projected ones, so a renamed
-/// name never takes a spelling the user wrote. Otherwise the input order
-/// decides, so callers pass candidates in a deterministic order.
 pub fn allocate_distinct<'r, K: Eq + std::hash::Hash>(
     candidates: Vec<Candidate<K>>,
     reserved: impl IntoIterator<Item = &'r str>,
@@ -148,8 +107,6 @@ pub fn allocate_distinct<'r, K: Eq + std::hash::Hash>(
         .collect()
 }
 
-/// `candidate`, or `candidate` followed by as many underscores as it takes to
-/// leave `used`; the result is added to `used`.
 pub fn allocate_one(candidate: &str, used: &mut HashSet<String>) -> String {
     let mut spelling = candidate.to_string();
     while used.contains(&spelling) {
@@ -163,11 +120,6 @@ fn has_case(ch: char) -> bool {
     ch.is_lowercase() || ch.is_uppercase()
 }
 
-/// Words with a capital inside that are never split, in their canonical
-/// spelling. Each is recognized case-insensitively wherever it stands as a
-/// whole word of an identifier (see [`words`]): `getGcpOAuthProvider` is
-/// `get` + `Gcp` + `OAuth` + `Provider`, not `get` + `Gcp` + `O` + `Auth` +
-/// `Provider`.
 const KNOWN_WORDS: &[&str] = &[
     "OAuth",
     "GraphQL",
@@ -180,7 +132,6 @@ const KNOWN_WORDS: &[&str] = &[
     "YouTube",
 ];
 
-/// The canonical spelling of `word` if it is a [known word](KNOWN_WORDS).
 fn known_word(word: &str) -> Option<&'static str> {
     KNOWN_WORDS
         .iter()
@@ -188,13 +139,6 @@ fn known_word(word: &str) -> Option<&'static str> {
         .find(|known| known.eq_ignore_ascii_case(word))
 }
 
-/// The length in chars of the longest [known word](KNOWN_WORDS) that `chars`
-/// starts with and that ends where a word can end: at the end of `chars`,
-/// before a digit, or before an uppercase letter. When the match is written
-/// in capitals only, that uppercase letter must start a capitalized word
-/// (`OAUTHToken`), so an all-caps run that merely begins with the letters
-/// (`IOSTAT`, `OPENAIR`) stays whole. `exact` asks for the canonical spelling
-/// instead of a case-insensitive match.
 fn known_word_at(chars: &[char], exact: bool) -> Option<usize> {
     KNOWN_WORDS
         .iter()
@@ -222,18 +166,6 @@ fn known_word_at(chars: &[char], exact: bool) -> Option<usize> {
         .max()
 }
 
-/// The words of `name`: maximal alphanumeric runs, each split before an
-/// uppercase letter that follows a lowercase letter or digit (`nextCursor`,
-/// `v2Api`) and before the last letter of an acronym followed by lowercase
-/// (`HTTPServer`).
-///
-/// A [known word](KNOWN_WORDS) is never split. It is recognized where a word
-/// starts and when the next character does not continue it in lowercase, so
-/// `getGitHubRepos` is `get` + `GitHub` + `Repos` while `IOStream` stays
-/// `IO` + `Stream`. Inside an acronym it is recognized only in its canonical
-/// spelling (`HTTPOAuth` is `HTTP` + `OAuth`; `BIOS` stays whole). Digits
-/// right after it stay attached, as they do after any word (`OAuth2Token` is
-/// `OAuth2` + `Token`).
 fn words(name: &str) -> Vec<&str> {
     let mut words = Vec::new();
     for run in name
@@ -243,7 +175,6 @@ fn words(name: &str) -> Vec<&str> {
         let offsets: Vec<usize> = run.char_indices().map(|(offset, _)| offset).collect();
         let chars: Vec<char> = run.chars().collect();
         let mut start = 0;
-        // Where the known word last read ends; no boundary falls inside it.
         let mut known_end = known_word_at(&chars, false).unwrap_or(0);
         for index in 1..chars.len() {
             if index < known_end {
@@ -324,7 +255,6 @@ mod tests {
     #[test]
     fn known_words_stay_whole_in_snake_case() {
         for (raw, expected) in [
-            // Each known word at the start, middle and end of a name.
             ("OAuthToken", "oauth_token"),
             ("getGcpOAuthProvider", "get_gcp_oauth_provider"),
             ("refreshOAuth", "refresh_oauth"),
@@ -352,19 +282,16 @@ mod tests {
             ("YouTubeVideo", "youtube_video"),
             ("listYouTubeVideos", "list_youtube_videos"),
             ("fromYouTube", "from_youtube"),
-            // Next to acronyms, on either side.
             ("OAuthHTTPClient", "oauth_http_client"),
             ("HTTPOAuthClient", "http_oauth_client"),
             ("GCPOAuthProvider", "gcp_oauth_provider"),
             ("getOpenAIAPIKey", "get_openai_api_key"),
             ("GraphQLAPI", "graphql_api"),
             ("iOSSDKVersion", "ios_sdk_version"),
-            // Any casing of the word, and digits after it.
             ("OAUTHToken", "oauth_token"),
             ("GithubClient", "github_client"),
             ("Oauth_token", "oauth_token"),
             ("OAuth2Token", "oauth2_token"),
-            // The letters without word boundaries split as before.
             ("IOStream", "io_stream"),
             ("BIOSVersion", "bios_version"),
             ("KioskMode", "kiosk_mode"),
@@ -395,7 +322,6 @@ mod tests {
             ("youtube_video", "YouTubeVideo"),
             ("OAUTH_TOKEN", "OAuthToken"),
             ("oAuthToken", "OAuthToken"),
-            // Names the case already admits keep their spelling.
             ("OauthToken", "OauthToken"),
             ("GithubRepo", "GithubRepo"),
             ("OAuthToken", "OAuthToken"),
@@ -452,9 +378,6 @@ mod tests {
 
     #[test]
     fn a_renamed_spelling_never_takes_an_authored_one() {
-        // The user's `Value` collides with the reserved `Value`, so it moves,
-        // past the `Value_` the user also wrote, whatever the input order;
-        // `value`, which only projects onto `Value`, moves after it.
         let candidate = |key, spelling: &str, authored| Candidate {
             key,
             spelling: spelling.to_string(),

@@ -1,14 +1,3 @@
-//! Expressions: a Pratt loop over [`BinaryOp`]'s table, with the postfix
-//! forms (calls, members, indexing, `catch`, object literals) handled in the
-//! same loop, and the primaries. Every operand is a node.
-//!
-//! How tokens may be read in a position arrives as [`Restrictions`], a
-//! parameter: whether a line break can end the expression, whether a `{`
-//! after it belongs to the enclosing construct, whether a postfix `catch`
-//! does. A delimiter clears them all.
-//!
-//! [`BinaryOp`]: baml_syntax::ops::BinaryOp
-
 use baml_syntax::{
     Token,
     nodes::{
@@ -51,40 +40,22 @@ use crate::{
 };
 
 bitflags::bitflags! {
-    /// How the tokens of an expression may be read in the position it is
-    /// parsed in. Not where the parser is: what the position permits.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct Restrictions: u8 {
-        /// The position's items are separated by lines (a block's
-        /// statements, a `match`'s arms, the file's items): a line break
-        /// ends the expression when what follows could begin another one.
-        /// Inside a delimiter a line break is whitespace.
         const LINE_SEPARATED = 1 << 0;
-        /// A `{` after the expression opens the enclosing construct's body
-        /// (`if c {`, `while c {`, `match x {`, `spawn n {`, `for … in xs {`).
-        /// An object literal or a class destructure is taken there only when
-        /// its matching `}` is followed by something that continues the
-        /// expression, or by the body's own `{`.
         const BRACE_IS_BODY = 1 << 1;
-        /// A postfix `catch` belongs to the prefix form around this
-        /// expression (`throw x catch …` is `(throw x) catch …`), not to it.
         const NO_CATCH = 1 << 2;
         const MATCH_GUARD = 1 << 3;
     }
 }
 
 impl Restrictions {
-    /// Statement position: a line break can end the expression.
     pub(crate) const STATEMENT: Self = Self::LINE_SEPARATED;
 
-    /// The same position, with a `{` after the expression reserved for the
-    /// enclosing construct's body.
     pub(crate) fn before_body(self) -> Self {
         self | Self::BRACE_IS_BODY
     }
 
-    /// Whether the brace literal opening at significant index `open` may be
-    /// taken here.
     fn brace_literal_allowed(self, cur: Cursor<'_>, open: usize) -> bool {
         !self.contains(Self::BRACE_IS_BODY) || brace_literal_before_body(cur, open)
     }
@@ -92,12 +63,9 @@ impl Restrictions {
 
 const NUMBER: KindSet = KindSet::new(&[TokenKind::Bigint, TokenKind::Integer, TokenKind::Float]);
 
-/// A name in expression position: a word or a contextual keyword.
 pub(crate) const EXPR_NAME: KindSet = Ident::KINDS;
 const _: () = assert!(EXPR_NAME.is_subset(NameToken::KINDS));
 
-/// Every token that can begin an expression. `<` only begins a generic
-/// lambda; see [`at_expression_start`].
 pub(crate) const EXPR_START: KindSet =
     EXPR_NAME
         .union(StringToken::KINDS)
@@ -121,9 +89,6 @@ pub(crate) const EXPR_START: KindSet =
             TokenKind::Spawn,
         ]));
 
-/// Item keywords no statement can begin with: inside a block or an arm list
-/// one of these means the `}` was forgotten. `client` begins a path, `test`
-/// and `testset` a nested test.
 pub(crate) const ITEM_KEYWORD: KindSet = KindSet::new(&[
     TokenKind::Class,
     TokenKind::Enum,
@@ -136,8 +101,6 @@ pub(crate) const ITEM_KEYWORD: KindSet = KindSet::new(&[
     TokenKind::TemplateString,
 ]);
 
-/// Statement keywords: inside a brace literal one of these means the `}`
-/// was forgotten.
 pub(crate) const STATEMENT_KEYWORD: KindSet = ITEM_KEYWORD.union(KindSet::new(&[
     TokenKind::Let,
     TokenKind::Return,
@@ -149,18 +112,12 @@ pub(crate) const STATEMENT_KEYWORD: KindSet = ITEM_KEYWORD.union(KindSet::new(&[
     TokenKind::Defer,
 ]));
 
-/// Whether an expression can begin at the cursor. A `<` does only as a
-/// generic lambda (otherwise it is a comparison continuing the expression
-/// before it), and a `catch_all_panics` opens a clause, not an expression.
 pub(crate) fn at_expression_start(cur: Cursor<'_>) -> bool {
     cur.at_set(EXPR_START)
         && (!cur.at(TokenKind::Less) || looks_like_generic_lambda(cur))
         && !at_catch_clause_start(cur)
 }
 
-/// An expression, or a reported `Missing` when nothing here begins one. An
-/// assignment operator after it is an error here: an assignment is a
-/// statement, which only [`stmt_expr`]'s callers read.
 pub(crate) fn expr(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> {
     p.enter_nesting("an expression")?;
     let result = expr_bp(p, 0, r);
@@ -170,12 +127,6 @@ pub(crate) fn expr(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, M
     Ok(expr)
 }
 
-/// An expression at the start of a statement line or of a `for` step, the
-/// positions an assignment may stand in: an assignment operator after it is
-/// left for the caller, which reads the assignment. Called where an
-/// expression starts; what cannot be read as one — past the nesting limit,
-/// or should [`prefix`] not take what [`at_expression_start`] accepted — is
-/// a `Bogus` that takes the line's place.
 pub(crate) fn stmt_expr(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Id<Bogus>> {
     p.enter_nesting_in_list("an expression")?;
     let result = expr_bp(p, 0, r);
@@ -183,16 +134,11 @@ pub(crate) fn stmt_expr(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyEx
     result.map_err(|_missing| p.bogus_one("expression"))
 }
 
-/// `(x = 5)`, `f(x = 5)`, `let y = x = 5`: an assignment where only a value
-/// may stand. Reported once over the whole assignment; its right-hand side
-/// is read for its extent only, so nothing inside it is reported or kept.
 fn reject_assignment(p: &mut Parser<'_, '_>, lhs: AnyExpr, r: Restrictions) {
     if !p.cur.at_op::<AssignOp>() {
         return;
     }
     let mark = p.mark_of_any(&lhs);
-    // Each further `= value` of a chain is read here, in a loop, so
-    // `x = x = … = 1` costs no stack per link.
     p.probe(|p| {
         while p.cur.eat_op::<AssignOp>().is_some() && at_expression_start(p.cur) {
             let Ok(()) = p.enter_nesting("an expression") else {
@@ -209,19 +155,15 @@ fn reject_assignment(p: &mut Parser<'_, '_>, lhs: AnyExpr, r: Restrictions) {
     );
 }
 
-/// An expression whose operators bind at least `min_bp`.
 fn expr_bp(p: &mut Parser<'_, '_>, min_bp: u8, r: Restrictions) -> Result<AnyExpr, Missing> {
     let lhs = prefix(p, r)?;
     Ok(infix(p, lhs, min_bp, r))
 }
 
-/// The expression continuing `lhs`, an operand the caller parsed: its
-/// postfix and infix forms at full binding power.
 pub(crate) fn expr_from(p: &mut Parser<'_, '_>, lhs: AnyExpr, r: Restrictions) -> AnyExpr {
     infix(p, lhs, 0, r)
 }
 
-/// An expression that must begin here, or a reported `Missing`.
 fn operand(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> {
     if at_expression_start(p.cur) {
         expr(p, r)
@@ -230,14 +172,6 @@ fn operand(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     }
 }
 
-/// `.upcast<T>()` after its base, the lookahead having seen `. upcast < … >`
-/// or the removed `. as < … >`. The parentheses belong to the expression and
-/// hold nothing.
-///
-/// Each rejected spelling is reported once and kept as the same node, so the
-/// base and the target are still checked and nothing cascades: `.as<T>` and
-/// `.as<T>()` are E0098 at the `as`; `.upcast<T>` is told to add `()`;
-/// arguments between the parentheses are an error of their own.
 fn upcast_expr(
     p: &mut Parser<'_, '_>,
     mark: Mark,
@@ -251,14 +185,12 @@ fn upcast_expr(
         None => Err(p.missing("'<'")),
     };
     let written = p.cur.text_of_range(p.cur.range_from(args_mark)).trim();
-    // Arguments that span lines would break the one-line messages.
     let written = if written.contains('\n') {
         "<…>"
     } else {
         written
     };
     let operator = p.cur.text_range(p.cur.range_from(Mark::of(upcast_kw)));
-    // Like a call's, the parentheses never attach across a line break.
     let call = if p.cur.at(TokenKind::LParen) && !p.cur.has_newline_ahead() {
         p.cur.eat::<punct::LParen>().map(|l| {
             let call = ArgList::parse(p, l);
@@ -302,10 +234,8 @@ fn upcast_expr(
     )
 }
 
-/// The postfix and infix forms after `lhs`, each binding at least `min_bp`.
 fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) -> AnyExpr {
     loop {
-        // A `//#` line is a statement: it ends the expression before it.
         if p.cur.at(TokenKind::HeaderComment) || p.cur.at_end() || line_break_ends_expr(p.cur, r) {
             break;
         }
@@ -327,7 +257,6 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
             && !p.cur.has_newline_ahead()
             && let Some(open) = p.cur.eat::<baml_syntax::token::lit::BacktickStart>()
         {
-            // A template on the next line is a statement of its own.
             let template = BacktickString::parse(p, open);
             lhs = AnyExpr::TaggedTemplate(p.alloc(mark, TaggedTemplateExpr { tag: lhs, template }));
         } else if let Some(l) = p.cur.eat::<punct::LBracket>() {
@@ -412,7 +341,6 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
             && p.cur.nth_in::<SpecSelector>(1)
             && let Some(at) = p.cur.eat::<punct::At>()
         {
-            // `F@spec`: an attribute on the next line is never absorbed.
             let selector = p.expect_in::<SpecSelector>("companion selector");
             lhs = AnyExpr::Spec(p.alloc(
                 mark,
@@ -473,14 +401,11 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
                 },
             ));
         } else if p.cur.at(TokenKind::Not) && !p.cur.has_newline_ahead() {
-            // A `!` after a complete expression is a non-null assertion from
-            // another language; on the next line it is a prefix operator.
             p.error_here(
                 "unexpected '!'; BAML has no non-null assertion operator — unwrap optionals with '?? <default>' or 'if let x: T = opt { ... }'",
             );
             p.cur.skip();
         } else {
-            // An assignment operator ends the expression (`>>=` before `>>`).
             if p.cur.at_op::<AssignOp>() {
                 break;
             }
@@ -506,13 +431,6 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
     lhs
 }
 
-/// Whether a line break before the current token ends the expression parsed
-/// so far. Calls and indexing never attach across a line break. Where lines
-/// separate items, a token that can begin an expression ends the previous
-/// one — except a `-` with anything (a blank, a comment, a line break)
-/// between it and what follows: `a\n- b`, `a\n-\nb` and `a\n- // c\nb`
-/// subtract, `a\n-b` is two expressions. Inside a delimiter a line break is
-/// whitespace.
 fn line_break_ends_expr(cur: Cursor<'_>, r: Restrictions) -> bool {
     if !cur.has_newline_ahead() {
         return false;
@@ -524,7 +442,6 @@ fn line_break_ends_expr(cur: Cursor<'_>, r: Restrictions) -> bool {
         return false;
     }
     if cur.at(TokenKind::Minus) {
-        // Glued to its operand the `-` negates; else it continues the line.
         return cur
             .nth(0)
             .zip(cur.nth(1))
@@ -533,15 +450,8 @@ fn line_break_ends_expr(cur: Cursor<'_>, r: Restrictions) -> bool {
     at_expression_start(cur)
 }
 
-// ----- prefix and primary -----------------------------------------------------------
-
-/// A prefix operator and its operand, or a primary. The operand of a prefix
-/// operator is parsed at [`PREFIX_BINDING_POWER`], so postfix forms bind
-/// tighter: `!x.f()` is `!(x.f())`.
 fn prefix(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> {
     if let Some(op) = p.cur.eat_in::<UnaryOpToken>() {
-        // A prefix operator nests like a bracket: `- - - … x` recurses once
-        // per operator.
         p.enter_nesting("an expression")?;
         let operand = expr_bp(p, PREFIX_BINDING_POWER, r);
         p.leave_nesting();
@@ -550,8 +460,6 @@ fn prefix(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> {
         ));
     }
     if let Some(kw) = p.cur.eat::<kw::Await>() {
-        // `await f catch …` catches what the await re-throws: the clause
-        // belongs to the whole `await f`.
         p.enter_nesting("an expression")?;
         let operand = expr_bp(p, PREFIX_BINDING_POWER, r | Restrictions::NO_CATCH);
         p.leave_nesting();
@@ -565,8 +473,6 @@ fn prefix(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> {
     primary(p, r)
 }
 
-/// Whether the current token ends a statement: a diverging form's operand
-/// does not begin at one.
 fn at_statement_end(cur: Cursor<'_>) -> bool {
     cur.at_end()
         || matches!(
@@ -598,8 +504,6 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
         ));
     }
     if let Some(kw) = p.cur.eat::<kw::Return>() {
-        // `return x catch …` returns the caught value: a `return` cannot
-        // throw, so the clause can only be the value's.
         let value = if at_statement_end(p.cur) {
             None
         } else {
@@ -624,7 +528,6 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     {
         return Ok(AnyExpr::Map(MapLiteral::parse(p, (Some(map_kw), l))));
     }
-    // `env.NAME` sugar; `env.get(…)` is an ordinary path.
     if p.cur.at(TokenKind::Env)
         && p.cur.nth_is(1, TokenKind::Dot)
         && p.cur.kind(2).is_some_and(|kind| PLAIN_WORD.contains(kind))
@@ -674,8 +577,6 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
         && looks_like_generic_lambda(p.cur)
         && let Some(lt) = p.cur.eat::<punct::Less>()
     {
-        // Lambdas are function values and cannot declare generic parameters:
-        // the list is parsed for its diagnostics and kept as a `Bogus`.
         let error = ParseError::InvalidSyntax {
             message: "a lambda cannot declare generic parameters".to_string(),
             range: p.cur.token_range(lt.idx),
@@ -695,10 +596,6 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     Err(p.missing("expression"))
 }
 
-/// `x`, `a.b.c`: a name and the `.segment`s that follow it. The first segment
-/// must be a path-shaped word; later ones may be any member name, so
-/// `reflect.Class.extends` is one path. A `.` followed by nothing path-like
-/// right after the head is left to the member-access loop.
 impl Parse for PathExpr {
     type Head = Token![NameToken];
     fn parse(p: &mut Parser<'_, '_>, head: Self::Head) -> Id<Self> {
@@ -736,8 +633,6 @@ impl Parse for PathExpr {
     }
 }
 
-// ----- calls and literals --------------------------------------------------------------
-
 impl Parse for ArgList {
     type Head = Token!["("];
     fn parse(p: &mut Parser<'_, '_>, l: Self::Head) -> Id<Self> {
@@ -747,7 +642,6 @@ impl Parse for ArgList {
     }
 }
 
-/// `value` or `label = value`; `None` (reported) when nothing here starts one.
 fn arg(p: &mut Parser<'_, '_>) -> Option<Id<Arg>> {
     let mark = p.cur.mark();
     let label = if p.cur.at_set(EXPR_NAME)
@@ -767,7 +661,6 @@ fn arg(p: &mut Parser<'_, '_>) -> Option<Id<Arg>> {
     Some(p.alloc(mark, Arg { label, value }))
 }
 
-/// Expression-side `<T, U>`.
 impl Parse for GenericArgs {
     type Head = Token!["<"];
     fn parse(p: &mut Parser<'_, '_>, l: Self::Head) -> Id<Self> {
@@ -777,8 +670,6 @@ impl Parse for GenericArgs {
     }
 }
 
-/// `[a, b c, ...rest]` — commas between elements are optional. An element
-/// led by `...` is a spread: the elements of the list after it are copied in.
 impl Parse for ArrayLiteral {
     type Head = Token!["["];
     fn parse(p: &mut Parser<'_, '_>, l: Self::Head) -> Id<Self> {
@@ -786,8 +677,6 @@ impl Parse for ArrayLiteral {
         while !p.cur.at(TokenKind::RBracket) && !p.cur.at_end() {
             let mark = p.cur.mark();
             let value = if let Some(dots) = p.cur.eat::<punct::DotDotDot>() {
-                // A missing operand is reported and kept as `Missing`: the
-                // `...` was consumed, so the loop still advances.
                 let value = operand(p, Restrictions::empty());
                 AnyArrayElement::Spread(p.alloc(
                     mark,
@@ -799,7 +688,6 @@ impl Parse for ArrayLiteral {
                 ))
             } else {
                 let Ok(value) = operand(p, Restrictions::empty()) else {
-                    // Reported; the token that is not an expression is skipped.
                     p.cur.skip();
                     continue;
                 };
@@ -814,13 +702,8 @@ impl Parse for ArrayLiteral {
     }
 }
 
-/// What may begin a map-literal member, for recovery.
 const MAP_MEMBER_START: KindSet = EXPR_START.union(KindSet::new(&[TokenKind::DotDotDot]));
 
-/// `{ k: v }` / `map { k: v }`: keys and values are expressions, colons
-/// required, commas canonical but omissible before an unambiguous next key.
-/// A member led by `...` is a spread: the entries of the map after it are
-/// copied in.
 impl Parse for MapLiteral {
     type Head = (Option<Token!["map"]>, Token!["{"]);
     fn parse(p: &mut Parser<'_, '_>, (map_kw, l): Self::Head) -> Id<Self> {
@@ -882,14 +765,11 @@ impl Parse for MapLiteral {
     }
 }
 
-/// What may begin an object-literal member, for recovery.
 const OBJECT_MEMBER_START: KindSet = EXPR_NAME.union(StringToken::KINDS).union(KindSet::new(&[
     TokenKind::BacktickStart,
     TokenKind::DotDotDot,
 ]));
 
-/// `Ctor { field: value, ...spread }` after the constructor and its `{`;
-/// `mark` is where the constructor began.
 fn object_literal(
     p: &mut Parser<'_, '_>,
     mark: Mark,
@@ -917,8 +797,6 @@ fn object_literal(
                     && matches!(p.cur.kind(0), Some(TokenKind::Comma | TokenKind::RBrace));
                 (AnyObjectKey::Name(key), shorthand)
             } else if p.cur.at_in::<StringToken>() || p.cur.at(TokenKind::BacktickStart) {
-                // A quoted key names no field. The member is read for its
-                // extent and is one `Bogus` with the report.
                 let error = ParseError::InvalidSyntax {
                     message: "a field of a constructed object is named by an identifier; a map literal is written without the constructor: `{ \"key\": value }`".to_string(),
                     range: p.cur.error_range(),
@@ -975,10 +853,6 @@ fn object_literal(
     )
 }
 
-// ----- lambdas ------------------------------------------------------------------------
-
-/// `params) -> R throws E { … }` after its `(`, and after a rejected generic
-/// parameter list if there was one.
 impl Parse for LambdaExpr {
     type Head = (Option<Id<Bogus>>, Token!["("]);
     fn parse(p: &mut Parser<'_, '_>, (rejected_generics, l): Self::Head) -> Id<Self> {
@@ -1009,9 +883,6 @@ impl Parse for LambdaExpr {
     }
 }
 
-// ----- control flow -----------------------------------------------------------------
-
-/// What an `if` parsed to: the else-branch needs the typed id.
 enum IfLike {
     If(Id<IfExpr>),
     IfLet(Id<IfLetExpr>),
@@ -1035,14 +906,11 @@ impl From<IfLike> for AnyElse {
     }
 }
 
-/// After `if`: `c { } else …` or `let p = s { } else …`. The condition is
-/// parsed with a `{` reserved for the then-block.
 fn if_expr(p: &mut Parser<'_, '_>, kw: Token!["if"], r: Restrictions) -> IfLike {
     let mark = Mark::of(kw);
     if at_binding_intro(p.cur)
         && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
     {
-        // The pattern ends at `=`, so a destructure's `{` is never the body's.
         let pattern = pattern_after_introducer(p, Restrictions::empty());
         let eq = p.expect_as::<punct::Equals>("'=' after if-let pattern");
         let scrutinee = match eq {
@@ -1068,9 +936,6 @@ fn if_expr(p: &mut Parser<'_, '_>, kw: Token!["if"], r: Restrictions) -> IfLike 
     IfLike::If(if_after_cond(p, mark, kw, cond, r))
 }
 
-/// The branches of an `if` whose condition the caller has parsed (a
-/// template's `${if c}` tag is told from an if-expression by what follows
-/// the condition).
 pub(crate) fn if_after_cond(
     p: &mut Parser<'_, '_>,
     mark: Mark,
@@ -1103,7 +968,6 @@ fn else_branch(p: &mut Parser<'_, '_>, r: Restrictions) -> Option<ElseBranch> {
     Some(ElseBranch { kw, body })
 }
 
-/// After `match`: `(x: T) { arms }` or `x { arms }`.
 fn match_expr(p: &mut Parser<'_, '_>, kw: Token!["match"], r: Restrictions) -> Id<MatchExpr> {
     let scrutinee = if let Some(l) = p.cur.eat::<punct::LParen>() {
         let first = operand(p, Restrictions::empty());
@@ -1187,7 +1051,6 @@ fn match_with_scrutinee(
             }
             let before = p.cur.pos();
             arms.push(match_arm(p));
-            // An arm that consumed nothing must not be read again here.
             if p.cur.pos() == before {
                 p.cur.skip();
             }
@@ -1213,8 +1076,6 @@ fn match_with_scrutinee(
     )
 }
 
-/// `pattern if guard => body,` — the body is a block when a `{` follows the
-/// arrow, else an expression that ends at the line's end.
 fn match_arm(p: &mut Parser<'_, '_>) -> Id<MatchArm> {
     let mark = p.cur.mark();
     let pattern = pattern(p, Restrictions::empty());
@@ -1237,7 +1098,6 @@ fn match_arm(p: &mut Parser<'_, '_>) -> Id<MatchArm> {
     )
 }
 
-/// The body of a `match`/`catch` arm after its `=>`.
 fn arm_body(p: &mut Parser<'_, '_>) -> Result<AnyExpr, Missing> {
     if let Some(l) = p.cur.eat::<punct::LBrace>() {
         Ok(AnyExpr::Block(block(p, l)))
@@ -1246,8 +1106,6 @@ fn arm_body(p: &mut Parser<'_, '_>) -> Result<AnyExpr, Missing> {
     }
 }
 
-/// `body catch (e) { arms } catch_all (e) { arms }` after the first clause's
-/// keyword: every clause that follows joins the one expression.
 fn catch_expr(p: &mut Parser<'_, '_>, body: AnyExpr, kw: Token![CatchKw]) -> AnyExpr {
     let mark = p.mark_of_any(&body);
     let first = CatchClause::parse(p, kw);
@@ -1291,8 +1149,6 @@ impl Parse for CatchClause {
                 }
                 let before = p.cur.pos();
                 arms.push(catch_arm(p));
-                // An arm that consumed nothing (a `-` that starts no pattern,
-                // the `=>` found further ahead) must not be read again here.
                 if p.cur.pos() == before {
                     p.cur.skip();
                 }
@@ -1329,7 +1185,6 @@ fn catch_arm(p: &mut Parser<'_, '_>) -> Id<CatchArm> {
     let body = match arrow {
         Ok(_) => arm_body(p),
         Err(missing) => {
-            // Skip to where the next arm (or the body's end) can begin.
             while !p.cur.at_end()
                 && !p.cur.at(TokenKind::RBrace)
                 && !p.cur.at(TokenKind::Comma)
@@ -1352,8 +1207,6 @@ fn catch_arm(p: &mut Parser<'_, '_>) -> Id<CatchArm> {
     )
 }
 
-/// `name with a, b { … }` after `spawn`: the name and modifiers end before
-/// the body's `{`.
 fn spawn_expr(p: &mut Parser<'_, '_>, kw: Token!["spawn"], r: Restrictions) -> Id<SpawnExpr> {
     let name = if p.cur.at(TokenKind::LBrace)
         || p.cur.at(TokenKind::With)
@@ -1379,7 +1232,6 @@ fn spawn_expr(p: &mut Parser<'_, '_>, kw: Token!["spawn"], r: Restrictions) -> I
     )
 }
 
-/// `a, b` before a `{` after `with`: on `spawn`, `test` and `testset`.
 pub(crate) fn with_clause(
     p: &mut Parser<'_, '_>,
     kw: Token!["with"],

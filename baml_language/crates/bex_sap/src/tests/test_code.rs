@@ -1,5 +1,3 @@
-// examples of code the LLM may generate that we need to fix
-
 use super::*;
 use crate::{baml_db, baml_ty};
 
@@ -261,9 +259,6 @@ test_deserializer!(
     }
 );
 
-// TODO: THIS PARSES INCORRECTLY! Rare case, but should be fixed
-// if a customer complains about it.
-// https://github.com/BoundaryML/baml/issues/1145
 test_deserializer!(
     unescaped_single_quotes_in_triple_quotes,
     r#"

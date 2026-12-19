@@ -1,18 +1,4 @@
 // biome-ignore-all lint/style/useFilenamingConvention: Preserve the existing public class filename.
-/**
- * RuntimePort backed by a Web Worker.
- *
- * Used in promptfiddle where MonacoEditor spawns the single WASM worker
- * (handling both LSP and custom RPC). This class wraps that existing Worker
- * so the ExecutionPanel can communicate with it through the RuntimePort
- * interface.
- *
- * Uses addEventListener (not worker.onmessage =) so it never clobbers
- * any other listener on the worker.
- *
- * IMPORTANT: This does NOT create or own the worker. MonacoEditor owns the
- * worker lifecycle. dispose() only removes our listener.
- */
 
 import type { RuntimePort } from '../runtime-port';
 import type { WorkerInMessage, WorkerOutMessage } from '../worker-protocol';

@@ -47,7 +47,7 @@ inline void report_unhandled_spawn_error(std::vector<uint8_t> payload,
   }
 }
 
-}  // namespace detail
+}
 
 extern "C" inline void baml_cpp_unhandled_spawn_error_trampoline(
     const int8_t* content, size_t length, int32_t cancelled) {
@@ -78,16 +78,11 @@ inline void install_shutdown_hook() {
   });
 }
 
-// Canonical BAML version of the loaded native runtime.
 inline std::string version() {
   detail::owned_buffer buf{detail::api().version()};
   return buf.to_string();
 }
 
-// Initializes the process-global BAML runtime from serialized bytecode (the
-// payload generated SDKs embed). Registers this bridge (language + SDK
-// canonical version) first -- the contract-required ordering -- then boots.
-// Replaces any previously initialized runtime.
 inline void initialize_runtime_from_blob(const uint8_t* bytecode, size_t length,
                                          const char* sdk_version) {
   static_cast<void>(sdk_version);
@@ -125,6 +120,6 @@ inline void shutdown_runtime() {
   }
 }
 
-}  // namespace baml
+}
 
-#endif  // BAML_RUNTIME_H_
+#endif

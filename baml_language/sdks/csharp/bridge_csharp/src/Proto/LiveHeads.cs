@@ -2,13 +2,8 @@ using BamlBridge.Cffi.V1;
 
 namespace Baml.Proto;
 
-/// <summary>
-/// The <c>live</c> heads of a wire type: each is a row of the engine's handle
-/// table naming a runtime declaration, and each occurrence is one reference.
-/// </summary>
 internal static class LiveHeads
 {
-    /// <summary>Every <c>live</c> key under <paramref name="type"/>, once per occurrence, in visit order.</summary>
     internal static List<ulong> Keys(BamlTy type)
     {
         var keys = new List<ulong>();
@@ -20,11 +15,6 @@ internal static class LiveHeads
         return keys;
     }
 
-    /// <summary>
-    /// Replaces every <c>live</c> key under <paramref name="type"/> in place with
-    /// <paramref name="map"/>'s result, visiting occurrences in the order
-    /// <see cref="Keys"/> lists them.
-    /// </summary>
     internal static void Map(BamlTy? type, Func<ulong, ulong> map)
     {
         if (type is null)
@@ -115,7 +105,6 @@ internal static class LiveHeads
                 Map(type.AssociatedTypeProjection.Interface, map);
                 break;
             default:
-                // A case this SDK cannot walk could hide a reference it owns.
                 throw new BamlProtocolException(
                     "The native bridge returned unsupported BAML type metadata.",
                     $"BamlTy case {type.TyCase} cannot be searched for runtime declarations.");

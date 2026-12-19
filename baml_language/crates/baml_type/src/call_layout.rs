@@ -1,32 +1,16 @@
-//! The value slots of a call, independent of the values' types and of who
-//! executes the call.
-//!
-//! A call site pushes one value per slot of the signature it was checked
-//! against; a callee reads one value per slot of its own declaration. The two
-//! agree on the required slots and on the *names* of optional slots, but an
-//! implementation may declare optionals the caller's signature never mentions
-//! (an interface impl with an extra defaulted parameter, a function value
-//! narrowed to fewer optionals). Dispatch reconciles them with [`CallLayout::map_to`].
 use std::fmt;
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::{FunctionParamMode, Name};
 
-/// One entry per value slot: `None` is a required positional slot, `Some(name)`
-/// an optional named slot. An omitted optional still occupies its slot (as the
-/// omission sentinel), so `len()` is exactly the number of values pushed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct CallLayout(pub Vec<Option<Name>>);
 
-/// Why a caller's slots cannot be laid over a target's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayoutMismatch {
-    /// The target declares more required slots than the caller pushed.
     MissingRequired { expected: usize, got: usize },
-    /// The caller pushed more required slots than the target declares.
     ExtraRequired { expected: usize, got: usize },
-    /// The caller supplied an optional the target does not declare.
     UnknownOptional(Name),
 }
 
@@ -49,13 +33,10 @@ impl fmt::Display for LayoutMismatch {
 impl std::error::Error for LayoutMismatch {}
 
 impl CallLayout {
-    /// `count` required slots and nothing else.
     pub fn positional(count: usize) -> Self {
         Self(vec![None; count])
     }
 
-    /// The layout a declared parameter list reads. Optional parameters are
-    /// always named in a declaration.
     pub fn from_modes(params: impl IntoIterator<Item = (Option<Name>, FunctionParamMode)>) -> Self {
         Self(
             params
@@ -82,11 +63,6 @@ impl CallLayout {
         self.0.iter().filter(|slot| slot.is_none()).count()
     }
 
-    /// For each of `target`'s slots, the index of the caller slot that fills
-    /// it, or `None` for an optional the caller never mentioned (the callee
-    /// receives its omission sentinel there). Required slots pair up in
-    /// order; optional slots pair up by name. The whole map is validated
-    /// before any value moves, so a mismatch leaves the caller's values intact.
     pub fn map_to(&self, target: &Self) -> Result<Vec<Option<usize>>, LayoutMismatch> {
         let (got, expected) = (self.required_count(), target.required_count());
         if got < expected {

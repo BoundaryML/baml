@@ -1,11 +1,3 @@
-//! Recursive-descent MIR text parser whose accepted syntax matches
-//! [`crate::pretty`] 1-to-1.
-//!
-//! Used for:
-//! 1. `//baml:trust_me_bro` inline MIR function bodies ([`parse_mir_body_text`]).
-//! 2. Round-trip parsing of `pretty.rs` (`baml mir` stdout) output
-//!    (`parse_pretty_function`, test-only).
-
 use baml_base::Name;
 use baml_bcu::mir::{
     AggregateKind, BasicBlock, BlockId, CallHeapOp, CellId, Constant, IndexKind, InlineHeapOp,
@@ -18,13 +10,6 @@ use baml_bcu::mir::{
 };
 use baml_type::Literal;
 
-/// Parse an inline MIR body for a `//baml:trust_me_bro` function.
-///
-/// Pre-seeds `_0` and `_1..=_arity` from `locals` (derived from the function's
-/// declared signature). Additional locals may be declared explicitly with
-/// `let _N: <ty>;` or referenced directly (auto-creating `RuntimeTy::Unknown`
-/// temp slots). Generic type parameters named in `type_param_names` resolve
-/// inside `load_type(...)` to `TyTemplate::TypeArgRef(idx)`.
 pub fn parse_mir_body_text(
     src: &str,
     locals: Vec<LocalDecl>,
@@ -35,12 +20,6 @@ pub fn parse_mir_body_text(
     Ok(body)
 }
 
-/// Bidirectionally validate that a parsed `//baml:trust_me_bro` body matches its
-/// declared [`baml_compiler2_ast::TrustMeBroKind`]:
-/// - `Sync` (`//baml:trust_me_bro`): must NOT contain any suspending operation
-///   (`CallHeapOp::Suspend`, `Terminator::Await`, or `Terminator::Spawn`).
-/// - `Suspend` (`//baml:trust_me_bro(suspend)`): MUST contain at least one
-///   suspending operation.
 pub fn validate_trust_me_bro_kind(
     body: &MirFunctionBody,
     kind: baml_compiler2_ast::TrustMeBroKind,
@@ -66,14 +45,11 @@ pub fn validate_trust_me_bro_kind(
     }
 }
 
-/// Parse a full `pretty.rs` function dump (`fn name(...) -> RetTy { ... }`)
-/// into a [`MirFunctionBody`].
 #[cfg(test)]
 pub(crate) fn parse_pretty_function(src: &str) -> Result<MirFunctionBody, String> {
     let mut parser = MirParser::new(src, Vec::new(), &[]);
     parser.skip_ws_and_comments();
     parser.expect_keyword("fn")?;
-    // Skip function display name up to `(`.
     parser.skip_ws_and_comments();
     let name_start = parser.pos;
     while !parser.at_eof() && parser.peek_byte() != Some(b'(') {
@@ -83,7 +59,6 @@ pub(crate) fn parse_pretty_function(src: &str) -> Result<MirFunctionBody, String
         return Err(parser.err("expected function name after `fn`"));
     }
     parser.expect_char('(')?;
-    // Skip parameter list (handling nested parens/angle brackets).
     let mut paren_depth = 1usize;
     while !parser.at_eof() && paren_depth > 0 {
         match parser.peek_byte() {
@@ -101,7 +76,6 @@ pub(crate) fn parse_pretty_function(src: &str) -> Result<MirFunctionBody, String
         return Err(parser.err("unclosed parameter list in `fn` header"));
     }
     parser.skip_ws_and_comments();
-    // Optional `-> RetTy` before `{`.
     if parser.eat_str("->") {
         while !parser.at_eof() && parser.peek_byte() != Some(b'{') {
             if parser.peek_byte() == Some(b'"') {
@@ -290,7 +264,6 @@ impl<'a> MirParser<'a> {
         }
     }
 
-    /// The ASCII digits at the cursor, consumed.
     fn digits(&mut self) -> &'a str {
         let start = self.pos;
         while self.peek_byte().is_some_and(|b| b.is_ascii_digit()) {
@@ -299,7 +272,6 @@ impl<'a> MirParser<'a> {
         &self.src[start..self.pos]
     }
 
-    /// The number spelled from `start` through the digits at the cursor.
     fn number<T: std::str::FromStr>(
         &mut self,
         start: usize,
@@ -379,7 +351,6 @@ impl<'a> MirParser<'a> {
         Ok(BlockId(idx))
     }
 
-    /// A body running to end of input, or to the `}` closing it.
     fn parse_body(&mut self, until_rbrace: bool) -> Result<MirFunctionBody, String> {
         let blocks = self.parse_locals_and_blocks(until_rbrace)?;
         self.finish_body(blocks)
@@ -409,7 +380,6 @@ impl<'a> MirParser<'a> {
                 }
             }
         }
-        // Ensure at least `_0` exists if no locals were pre-seeded or referenced.
         if self.locals.is_empty() {
             self.ensure_local(0);
         }
@@ -422,7 +392,6 @@ impl<'a> MirParser<'a> {
     }
 
     fn parse_locals_and_blocks(&mut self, stop_at_rbrace: bool) -> Result<Vec<BasicBlock>, String> {
-        // 1. Optional `let _N: <Ty> ...` declarations.
         loop {
             self.skip_ws_and_comments();
             if self.at_eof() || (stop_at_rbrace && self.peek_byte() == Some(b'}')) {
@@ -435,7 +404,6 @@ impl<'a> MirParser<'a> {
             }
         }
 
-        // 2. Basic blocks `bbN ...: { ... }`.
         let mut blocks = Vec::new();
         loop {
             self.skip_ws_and_comments();
@@ -452,8 +420,6 @@ impl<'a> MirParser<'a> {
         self.expect_char(':')?;
         let ty = self.parse_runtime_ty()?;
 
-        // Check optional `[maybe omitted]`, `[captured]`, `;`, and trailing `// ...` metadata
-        // on the same line (preserving pretty.rs round-trip metadata).
         let mut maybe_omitted = false;
         let mut is_captured = false;
         let mut checked_unknown = false;
@@ -484,7 +450,6 @@ impl<'a> MirParser<'a> {
                 self.pos += 1;
             }
             let comment_line = &self.src[comment_start..self.pos];
-            // Parse pretty.rs annotations in `// <name> // return // param // checked unknown [captured]`.
             let comment_line =
                 if let Some(stripped) = comment_line.trim_end().strip_suffix("[captured]") {
                     is_captured = true;
@@ -521,8 +486,6 @@ impl<'a> MirParser<'a> {
         let id = self.parse_block_id()?;
         let mut bb = BasicBlock::new(id);
 
-        // Parse optional bracketed block metadata in any order:
-        // `[landing _E, _C]`, `[unwind bbU]`, `[handling bbH]`, `[shielded]`, `[inlined ...]`
         loop {
             self.skip_ws_and_comments();
             if self.peek_byte() != Some(b'[') {
@@ -551,7 +514,6 @@ impl<'a> MirParser<'a> {
                 self.expect_char(']')?;
                 bb.shielded = true;
             } else if self.eat_keyword("inlined") {
-                // Consume until matching `]`.
                 while !self.at_eof() && self.peek_byte() != Some(b']') {
                     self.pos += 1;
                 }
@@ -687,8 +649,6 @@ impl<'a> MirParser<'a> {
                     span: None,
                 });
             } else {
-                // Starts with `<place> = ...`: either a terminator (`do_not_use_heap_call`, `call`,
-                // `call_value`, `spawn`, `await`, `narrow_bind`) or an `Assign` statement.
                 let destination = self.parse_place()?;
                 self.expect_char('=')?;
                 if self.eat_keyword("do_not_use_heap_call") {
@@ -766,7 +726,6 @@ impl<'a> MirParser<'a> {
             if self.eat_char(']') {
                 break;
             }
-            // Handle leading comma emitted by pretty.rs when `arms` is empty (`[, otherwise: bb0]`).
             if self.eat_char(',') {
                 continue;
             }
@@ -916,12 +875,9 @@ impl<'a> MirParser<'a> {
         self.parse_operand_list_until(')')
     }
 
-    /// Parses `(arg0, name: arg1, ...)` for call terminators where optional
-    /// named-parameter labels (`name: `) may appear.
     fn parse_paren_call_args(&mut self) -> Result<Vec<Operand>, String> {
         self.expect_char('(')?;
         self.comma_list(')', |p| {
-            // Skip an optional `param_name: ` prefix.
             p.skip_ws_and_comments();
             let saved = p.pos;
             if !(p.parse_ident().is_ok() && p.eat_char(':')) {
@@ -935,7 +891,6 @@ impl<'a> MirParser<'a> {
         self.comma_list(close, Self::parse_operand)
     }
 
-    /// Items separated by `,` up to `close`; a trailing comma is allowed.
     fn comma_list<T>(
         &mut self,
         close: char,
@@ -964,7 +919,6 @@ impl<'a> MirParser<'a> {
     fn parse_rvalue(&mut self) -> Result<Rvalue, String> {
         self.skip_ws_and_comments();
 
-        // Array literal: `[op0, op1]: <elem_ty>[]`
         if self.eat_char('[') {
             let elems = self.parse_operand_list_until(']')?;
             self.expect_char(':')?;
@@ -976,7 +930,6 @@ impl<'a> MirParser<'a> {
             return Ok(Rvalue::Array(elem_ty, elems));
         }
 
-        // Map literal: `{ k: v, ... }: map<K, V>`
         if self.eat_char('{') {
             let entries = self.comma_list('}', |p| {
                 let k = p.parse_operand()?;
@@ -992,7 +945,6 @@ impl<'a> MirParser<'a> {
             return Ok(Rvalue::Map(k_ty, v_ty, entries));
         }
 
-        // Heap operation: `heap.<op>(<args>)`
         if self.peek_keyword("heap") {
             let saved = self.pos;
             let _ = self.eat_keyword("heap");
@@ -1028,7 +980,6 @@ impl<'a> MirParser<'a> {
             self.pos = saved;
         }
 
-        // Shorthand `type_arg <idx>` -> `LoadType { template: TyTemplate::TypeArgRef(idx), scoped_ty: None }`
         if self.eat_keyword("type_arg") {
             let idx = self.parse_u32()?;
             return Ok(Rvalue::LoadType {
@@ -1142,14 +1093,12 @@ impl<'a> MirParser<'a> {
             });
         }
 
-        // Byte array literal `b"..."`
         if self.rest().starts_with("b\"") {
             self.pos += 1;
             let s = self.parse_quoted_string()?;
             return Ok(Rvalue::Uint8Array(s.into_bytes()));
         }
 
-        // Check typed binary ops, unary ops, and conversions by peeking the leading identifier.
         let saved = self.pos;
         if let Ok(ident) = self.parse_ident() {
             if let Some((kind, op)) = binop_from_typed_name(ident) {
@@ -1174,7 +1123,6 @@ impl<'a> MirParser<'a> {
         }
         self.pos = saved;
 
-        // Otherwise, plain `Use(Operand)`.
         let operand = self.parse_operand()?;
         Ok(Rvalue::Use(operand))
     }
@@ -1220,7 +1168,6 @@ impl<'a> MirParser<'a> {
         if self.peek_byte() == Some(b'"') {
             return Ok(Constant::String(self.parse_quoted_string()?));
         }
-        // Numeric constant: `<int>_i64`, `<float>_f64`, `<bigint>n`, or bare `<int>`/`<float>`.
         let start = self.pos;
         if self.peek_byte() == Some(b'-') {
             self.pos += 1;
@@ -1362,8 +1309,6 @@ impl<'a> MirParser<'a> {
             Place::Local(self.parse_local()?)
         };
 
-        // Postfix projections: `.field_idx` or `[_local]` (must be immediately adjacent,
-        // so `switch copy _1 [0: bb1, ...]` does not misparse `[` as an index projection).
         loop {
             if self.peek_byte() == Some(b'.') {
                 self.pos += 1;
@@ -1444,7 +1389,6 @@ impl<'a> MirParser<'a> {
                 return Err(self.err("expected `)` in tuple type"));
             }
             self.pos += 1;
-            // Function type `(params) -> Ret [throws Err]`
             let saved = self.pos;
             self.skip_inline_spaces();
             if self.rest().starts_with("->") {
@@ -1532,14 +1476,12 @@ impl<'a> MirParser<'a> {
                     }
                 }
                 _ => {
-                    // Consume any generic arguments `<...>` on nominal types.
                     self.skip_balanced_angles_inline();
                     RuntimeTy::Unknown
                 }
             }
         };
 
-        // Postfix `[]` and `?`.
         loop {
             if self.rest().starts_with("[]") {
                 self.pos += 2;
@@ -1934,7 +1876,6 @@ mod tests {
             decl(Some("y"), RuntimeTy::Unknown),
         ];
 
-        // Wrong value arity on inline op.
         let err = parse_mir_body_text(
             "bb0: { _0 = heap.string_len(copy _1, copy _2); return; }",
             locals.clone(),
@@ -1946,7 +1887,6 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        // Type args rejected on inline op.
         let err = parse_mir_body_text(
             "bb0: { _0 = heap.string_len<copy _2>(copy _1); return; }",
             locals.clone(),
@@ -1958,7 +1898,6 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        // Missing type arg on generic call op.
         let err = parse_mir_body_text(
             "bb0: { _0 = do_not_use_heap_call json_decode(copy _1, copy _2) -> [bb1]; } bb1: { return; }",
             locals.clone(),
@@ -1972,7 +1911,6 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        // Wrong value arity on call op.
         let err = parse_mir_body_text(
             "bb0: { _0 = do_not_use_heap_call string_from_utf8() -> [bb1]; } bb1: { return; }",
             locals,

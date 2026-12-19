@@ -1,5 +1,3 @@
-//! Every `baml.http` request is a span of its own: its request, the events of
-//! its response, and how it ended, recorded by the runtime.
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
@@ -175,13 +173,11 @@ async fn record(directory: &Path) -> Arc<BexEngine> {
     engine
 }
 
-/// One request's span as the recording files hold it.
 #[derive(Default)]
 struct Span {
     announcement: Option<proto::NetworkAnnouncement>,
     events: Vec<proto::NetworkEvent>,
     completion: Option<proto::NetworkCompletion>,
-    /// Event names and `completion`, in the order the files hold them.
     written: Vec<String>,
 }
 
@@ -230,8 +226,6 @@ fn spans(files: &[proto::RecordingFile]) -> BTreeMap<String, Span> {
             };
             if minor {
                 assert_ne!(id, 0);
-                // Other additive features, such as process launch context, can
-                // require a newer minor than network spans alone.
                 assert!(
                     file.header.as_ref().unwrap().format_minor
                         >= btel_core::recording::minor::NETWORK
@@ -239,12 +233,9 @@ fn spans(files: &[proto::RecordingFile]) -> BTreeMap<String, Span> {
             }
         }
     }
-    // One span's events can be written by different VM threads, into
-    // different sections: order them by time, as `baml query` does.
     for span in spans.values_mut() {
         span.events.sort_by_key(|event| event.at_ticks);
     }
-    // Keyed by path, the part of each request's URL that differs.
     spans
         .into_values()
         .map(|span| {
@@ -289,7 +280,6 @@ fn value_json(cas: &CasStore, snapshot: &DecodedBlob, value: &DecodedValue) -> J
             DecodedObject::Uint8Array { data, .. } => data.clone().into(),
             object => format!("{object:?}").into(),
         },
-        // A long string, or a large part of a payload, is a blob of its own.
         DecodedValue::External(child) => json(cas, &blob(cas, snapshot.children[child.0 as usize])),
         value => format!("{value:?}").into(),
     }
@@ -318,7 +308,6 @@ fn files_under(directory: &Path, found: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// The recording's spans by path, and its CAS.
 fn read(directory: &Path, engine: &BexEngine) -> (BTreeMap<String, Span>, CasStore) {
     assert_eq!(engine.telemetry_result(), Some(Ok(())));
     let read =
@@ -370,7 +359,6 @@ async fn each_request_records_its_span_events_and_end() {
         ]
     );
 
-    // send + text(): the request, its response's status and body, the read.
     let span = &spans["ok"];
     let announcement = span.announcement.as_ref().unwrap();
     assert_eq!(announcement.method, "POST");
@@ -401,21 +389,16 @@ async fn each_request_records_its_span_events_and_end() {
     assert!(announcement.started_at_ticks <= done.completed_at_ticks);
     assert!(done.completed_at_ticks <= span.event("await").at_ticks);
 
-    // bytes() reads the same way.
     let span = &spans["bytes"];
     assert_eq!(span.names(), ["connection", "data", "await"]);
     assert_eq!(outcome(span), ok);
 
-    // A non-2xx response is still a request that succeeded.
     let span = &spans["missing"];
     assert_eq!(span.names(), ["connection", "data", "await"]);
     assert_eq!(load(span.event("connection").payload_cas_id)["status"], 404);
     assert_eq!(load(span.event("data").payload_cas_id), json!("not here"));
     assert_eq!(outcome(span), ok);
 
-    // A transport error ends the span errored, with the error a handler
-    // sees, quoting the sanitized URL where the program's quotes it redacted
-    // for logs.
     let span = &spans["refused"];
     assert!(span.events.is_empty());
     assert_eq!(outcome(span), (proto::InvocationOutcome::Errored, false));
@@ -426,8 +409,6 @@ async fn each_request_records_its_span_events_and_end() {
     assert!(message.contains(&format!("({sanitized})")), "{error}");
     assert!(!message.contains("REDACTED"), "{error}");
 
-    // The same, when `reqwest` prints the URL differently from how the
-    // program wrote it: the capture quotes the parsed URL, sanitized.
     let span = &spans["Refused Path"];
     assert_eq!(outcome(span), (proto::InvocationOutcome::Errored, false));
     let error = load(span.completion.as_ref().unwrap().error_cas_id);
@@ -439,7 +420,6 @@ async fn each_request_records_its_span_events_and_end() {
     assert!(!message.contains("sk-norm"), "{error}");
     assert!(!message.contains("q=a%20b"), "{error}");
 
-    // A stream read to its end: one data per event, its end, then the read.
     let span = &spans["sse"];
     assert_eq!(span.names(), ["connection", "data", "data", "end", "await"]);
     assert_eq!(
@@ -449,14 +429,10 @@ async fn each_request_records_its_span_events_and_end() {
     assert_eq!(load(span.events[2].payload_cas_id)["data"], "two");
     assert_eq!(outcome(span), ok);
 
-    // Closed early: a close, and nothing after its completion, though the
-    // stream's event arrived on the wire later.
     let span = &spans["sse-close"];
     assert_eq!(span.written, ["connection", "close", "completion"]);
     assert_eq!(outcome(span), ok);
 
-    // Small unread bodies finish at EOF, independently of status or app reads.
-    // No await is invented, and the buffered bytes remain capturable.
     for (path, status) in [("never", 200), ("unread-500", 500), ("unread-504", 504)] {
         let span = &spans[path];
         assert_eq!(span.names(), ["connection", "data"]);
@@ -469,18 +445,14 @@ async fn each_request_records_its_span_events_and_end() {
         assert!(done.error_cas_id.is_none());
         assert_eq!(done.completed_at_ticks, span.event("data").at_ticks);
     }
-    // Even wire-complete SSE data is abandoned until the program reads EOF.
     let span = &spans["sse-partial"];
     assert_eq!(span.names(), ["connection", "data", "data", "end", "drop"]);
     assert_eq!(outcome(span), (proto::InvocationOutcome::Cancelled, false));
 
-    // Cancelled while waiting for the response.
     let span = &spans["slow"];
     assert!(span.events.is_empty());
     assert_eq!(outcome(span), (proto::InvocationOutcome::Cancelled, false));
 
-    // No header, cookie or URL secret reached the disk: not the recording,
-    // not the CAS, not the transport error's message.
     let mut files = Vec::new();
     files_under(directory.path(), &mut files);
     let holding = |secret: &str| {
@@ -500,8 +472,6 @@ async fn each_request_records_its_span_events_and_end() {
     }
 }
 
-// Only the native recording can show when an unread transfer completed while
-// BAML was idle, and whether artifact permissions suppressed the body capture.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn eager_eof_precedes_host_read_and_respects_body_capture_permissions() {
     use bex_engine::EngineConfig;
@@ -555,7 +525,6 @@ async fn eager_eof_precedes_host_read_and_respects_body_capture_permissions() {
             .await
             .unwrap();
         server.await.unwrap();
-        // No BAML execution or GC drives recording during this interval.
         tokio::time::sleep(Duration::from_millis(100)).await;
         let result = engine
             .call_function(
@@ -570,8 +539,6 @@ async fn eager_eof_precedes_host_read_and_respects_body_capture_permissions() {
         engine.shutdown().await;
         let (spans, cas) = read(directory.path(), &engine);
         let span = &spans["idle"];
-        // File sections from different OS producers may interleave; queries
-        // order the owned event timestamps, while terminal time stays at EOF.
         assert_eq!(span.names(), ["connection", "data", "await"]);
         let done = span.completion.as_ref().unwrap();
         assert_eq!(done.outcome, proto::InvocationOutcome::Ok as i32);
@@ -623,10 +590,6 @@ const HANDLER_SOURCE: &str = r##"
     }
 "##;
 
-/// A request handler runs on a task the server spawns for it. That task
-/// starts running when its body does, not when it completes: the handler's
-/// own calls come after its start. It runs in its caller's context from its
-/// first event on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_task_starts_running_before_its_handler_calls() {
     use proto::span_event::Event;
@@ -664,8 +627,6 @@ async fn a_request_task_starts_running_before_its_handler_calls() {
             .unwrap();
     assert!(read.issues.is_empty(), "{:?}", read.issues);
 
-    // Per thread: when it began running, when it completed, and when each
-    // function it ran directly was entered.
     let mut running = BTreeMap::<u64, u64>::new();
     let mut completed = BTreeMap::<u64, u64>::new();
     let mut entered = BTreeMap::<u64, Vec<u64>>::new();
@@ -698,7 +659,6 @@ async fn a_request_task_starts_running_before_its_handler_calls() {
             }
         }
     }
-    // The handler task is the one that entered `work`, directly under it.
     let entered = entered.into_iter().collect::<Vec<_>>();
     let [(thread, calls)] = &entered[..] else {
         panic!("one thread called `work` directly: {entered:?}")
@@ -709,8 +669,6 @@ async fn a_request_task_starts_running_before_its_handler_calls() {
         "began running at {started}, after its call entered at {calls:?}"
     );
     assert!(started < completed[thread]);
-    // Every section of the handler task, its announcement's included, is in
-    // the context `main` gave `serve_once`.
     let handler = &contexts[thread];
     assert!(
         handler
@@ -720,8 +678,6 @@ async fn a_request_task_starts_running_before_its_handler_calls() {
     );
 }
 
-// The native read-cancellation guard has its own alias-retention regression;
-// this verifies its owned terminal notification's actual recording contract.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn application_read_cancellation_stays_cancelled_without_drop_on_the_wire() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -763,8 +719,6 @@ async fn application_read_cancellation_stays_cancelled_without_drop_on_the_wire(
     let BexExternalValue::Instance { fields, .. } = &response else {
         panic!("response");
     };
-    // The body is a `rust class` instance the host holds by reference: its
-    // payload reports the request it belongs to.
     let BexExternalValue::Adt(bex_external_types::BexExternalAdt::TaggedHeapHandle {
         heap_handle,
         ..
@@ -781,7 +735,6 @@ async fn application_read_cancellation_stays_cancelled_without_drop_on_the_wire(
             .acquire()
             .await;
         let body = engine.resolve_handle(permit.proof(), heap_handle).unwrap();
-        // SAFETY: the permit keeps the body live and in place while it is read.
         #[expect(unsafe_code, reason = "read the body the permit keeps in place")]
         let bex_vm_types::Object::RustInstance(instance) = (unsafe { body.get() }) else {
             panic!("a payload-backed body");

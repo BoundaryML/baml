@@ -1,7 +1,3 @@
-// A data-transformation job (from the native-bench json_aggregate case): build
-// a 2,048-row JSON document, then 20 times decode it into typed classes,
-// validate with a thrown error class, narrow an int | float union with match,
-// group into a map, sort the keys and serialize the result.
 class Row {
   account: string
   amount_cents: int | float

@@ -1,25 +1,3 @@
-//! `#[derive(TokenTable)]` on the token enum.
-//!
-//! The enum's variants carry Logos's own `#[token("…")]`/`#[regex("…")]`
-//! attributes (which `#[derive(Logos)]` consumes) plus two of ours:
-//!
-//! - `#[group(trivia | keyword | contextual | punct | literal | invalid)]`,
-//!   required — which classification predicate the kind belongs to
-//!   (`invalid`: what could not be lexed as intended; exists only to be
-//!   reported);
-//! - `#[describe = "…"]` — the user-facing description, required for a kind
-//!   without a fixed spelling (trivia, literals) and forbidden where there is
-//!   one (a keyword, contextual keyword or punctuation variant has exactly one
-//!   `#[token("…")]` and is described by it);
-//! - `#[spelling = "…"]` — the fixed spelling of a keyword/punctuation kind
-//!   that has no Logos pattern because the lexer's driver produces it (`${`
-//!   exists only inside template text). Exclusive with `#[token]`/`#[regex]`.
-//!
-//! From one definition it emits `ALL`, the six `is_*` predicates,
-//! `describe()`, a marker type per kind in `trivia::`/`kw::`/`ctx::`/
-//! `punct::`/`lit::`/`invalid::` (for `Token<K>`), and the `Token!`/`TokenKind!` macros
-//! that resolve a spelling to its type or kind.
-
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
@@ -30,8 +8,6 @@ use syn::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
     Trivia,
-    /// Comment-shaped tokens that are syntax: `///` doc lines and `//baml:`
-    /// directives, which a declaration owns.
     Doc,
     Keyword,
     Contextual,
@@ -61,7 +37,6 @@ impl Group {
         })
     }
 
-    /// Kinds in these groups are spelled one fixed way.
     fn is_fixed(self) -> bool {
         matches!(self, Self::Keyword | Self::Contextual | Self::Punct)
     }
@@ -86,11 +61,9 @@ struct Variant {
     ident: Ident,
     group: Group,
     describe: String,
-    /// The fixed spelling, for `Token!["…"]`.
     spelling: Option<String>,
 }
 
-/// The string literal a `#[token("…", …)]` attribute starts with.
 fn token_spelling(attr: &Attribute) -> syn::Result<String> {
     let Meta::List(list) = &attr.meta else {
         return Err(syn::Error::new(attr.span(), "expected `#[token(\"…\")]`"));
@@ -110,7 +83,6 @@ fn token_spelling(attr: &Attribute) -> syn::Result<String> {
     }
 }
 
-/// The string of a `#[name = "…"]` attribute.
 fn name_value_str(attr: &Attribute) -> syn::Result<String> {
     let Meta::NameValue(nv) = &attr.meta else {
         return Err(syn::Error::new(attr.span(), "expected `#[… = \"…\"]`"));
@@ -257,7 +229,6 @@ pub(crate) fn token_table(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
         });
         quote! {
-            /// Marker types for `Token<K>`, one per kind in this group.
             pub mod #module { #(#markers)* }
         }
     });
@@ -283,27 +254,16 @@ pub(crate) fn token_table(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     Ok(quote! {
         impl #name {
-            /// Every kind, in declaration order.
             pub const ALL: &'static [#name] = &[#(Self::#all,)*];
 
-            /// Whitespace, newlines and comments: never part of a node's shape.
             #is_trivia
             #is_doc
-            /// A reserved word.
             #is_keyword
-            /// A word with meaning only in some positions; a name elsewhere.
             #is_contextual
-            /// Punctuation and operators.
             #is_punct
-            /// A value with variable text: a name, a number, a string or
-            /// template piece.
             #is_literal
-            /// Text that could not be lexed as intended: a stray character or
-            /// an unclosed literal. Never part of a valid tree; the parser
-            /// reports it.
             #is_invalid
 
-            /// The spelling of a fixed token, or a description of a variable one.
             pub const fn describe(self) -> &'static str {
                 match self { #(#describe_arms)* }
             }
@@ -311,20 +271,12 @@ pub(crate) fn token_table(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         #(#modules)*
 
-        /// The type of a token field, by spelling or by name, like `syn::Token!`:
-        ///
-        /// - `Token!["{"]`, `Token!["function"]`, `Token!["map"]` — a fixed
-        ///   token (punctuation, keyword or contextual keyword), by its spelling;
-        /// - `Token![Word]`, `Token![TemplateChunk]` — a token whose text varies,
-        ///   by kind name;
-        /// - `Token![LetIntroducer]`, `Token![Ident]` — one of a set of kinds.
         #[macro_export]
         macro_rules! Token {
             #(#token_arms)*
             ($name_:ident) => { $crate::token::Token<$crate::token::by_name::$name_> };
         }
 
-        /// The kind of a fixed token, by its spelling: `TokenKind!["?"]`.
         #[macro_export]
         macro_rules! TokenKind {
             #(#kind_arms)*

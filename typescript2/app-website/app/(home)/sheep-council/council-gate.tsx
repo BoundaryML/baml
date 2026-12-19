@@ -10,9 +10,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '@/convex/_generated/api';
 
-// Class names. The buttons follow the site's `Button` (components/home/ui.tsx),
-// which only renders links: the accent fill for the one main action, the
-// outline for the rest. Each slide fades in from the right when it mounts.
 const CARD =
   'relative flex w-full max-w-[440px] flex-col gap-3.5 rounded-2xl border border-rule bg-ground/45 px-7 py-9 backdrop-blur-md sm:px-9 sm:py-10';
 const KICKER = 'v4-caption text-body';
@@ -38,12 +35,8 @@ type Submission = {
   lastName: string;
 };
 type Persist = (args: Submission) => Promise<unknown>;
-// Validates the password SERVER-SIDE (Convex `council.checkPassword`). The
-// secret lives only in the Convex deployment env, never in the client bundle.
 type Verify = (password: string) => Promise<boolean>;
 
-// One field per "slide". Asked one at a time; you can step back to edit.
-// `hint` shows a small note under the field (e.g. why we ask for an address).
 const FIELDS: {
   key: keyof Submission;
   label: string;
@@ -79,19 +72,12 @@ const FIELDS: {
   },
 ];
 
-/** Compose a single-line address from Photon's structured properties. */
 function formatAddress(p: Record<string, string | undefined>): string {
   const street = [p.housenumber, p.street].filter(Boolean).join(' ') || p.name;
   const region = [p.state, p.postcode].filter(Boolean).join(' ');
   return [street, p.city, region, p.country].filter(Boolean).join(', ');
 }
 
-/**
- * Address auto-finisher backed by Photon (komoot), a free, keyless geocoder
- * with permissive CORS. Type a few characters, pick a full address from the
- * list. If the request fails (offline / rate-limited), it degrades to a plain
- * text input so the form is never blocked.
- */
 function AddressField({
   value,
   onChange,
@@ -136,14 +122,12 @@ function AddressField({
         setOpen(true);
       })
       .catch(() => {
-        /* aborted or offline — leave it as a plain text input */
       });
   }
 
   function handleChange(next: string) {
     onChange(next);
     if (timerRef.current) clearTimeout(timerRef.current);
-    // Don't re-query the value we just filled in from a picked suggestion.
     if (pickedRef.current) {
       pickedRef.current = false;
       return;
@@ -186,7 +170,6 @@ function AddressField({
                 <button
                   className="block w-full rounded-md px-3 py-2 text-left text-[14px] leading-[1.35] text-ink-2 transition-colors hover:bg-accent/15 hover:text-head"
                   onClick={() => pick(s)}
-                  // mousedown fires before input blur — keep the pick from being lost
                   onMouseDown={(e) => e.preventDefault()}
                   type="button"
                 >
@@ -201,11 +184,6 @@ function AddressField({
   );
 }
 
-/**
- * Provider wrapper: builds the Convex client from the public deployment URL.
- * If the URL isn't configured yet, the form still renders and "submits", but
- * it doesn't persist (so the page never crashes before Convex is wired up).
- */
 export function CouncilGate() {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL;
   const client = useMemo(
@@ -223,10 +201,6 @@ export function CouncilGate() {
   );
 }
 
-/**
- * The council wired to Convex: the password check is a query and the
- * submission a mutation.
- */
 function CouncilWithConvex() {
   const convex = useConvex();
   const submit = useMutation(api.council.submit);
@@ -235,10 +209,6 @@ function CouncilWithConvex() {
   return <Council persist={(args) => submit(args)} verify={verify} />;
 }
 
-/**
- * The password gate, then the member form one field at a time, then a
- * confirmation once the form is sent.
- */
 function Council({
   persist,
   verify,
@@ -289,7 +259,6 @@ function Council({
     goTo(Math.max(0, step - 1));
   }
 
-  // Form submit = "Next" on every step except the last, where it persists.
   async function onFormSubmit(e: React.FormEvent) {
     e.preventDefault();
     const lastIndex = FIELDS.length - 1;
@@ -385,7 +354,6 @@ function Council({
       </p>
       <h1 className={TITLE}>Join the Sheep Council</h1>
 
-      {/* one field per slide; `key` re-runs the slide animation + autofocus */}
       {field.key === 'address' ? (
         <AddressField
           key={field.key}

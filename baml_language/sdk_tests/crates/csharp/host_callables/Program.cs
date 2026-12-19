@@ -31,9 +31,6 @@ if (args is ["depth-argument"])
 
 if (args is ["given-back"])
 {
-    // Once nothing in BAML holds them, the engine gives back every reference
-    // it took to a host value: a callable it called, and a rethrown
-    // exception, whose pin the host released with the error that carried it.
     Require(
         Functions.InvokeDeferred(BamlCallback.FromSync<long, long>(value => value), 1L) == 2L,
         "the callback's result changed");
@@ -374,9 +371,6 @@ using (var caller = new CancellationTokenSource())
     {
         cancellation = await ExpectCanceled(canceledCall);
     }
-    // Failure intended: a cancellation race can restore the callback's raw task
-    // exception instead of classifying it as caller cancellation. Once fixed,
-    // remove this fallback and require ExpectCanceled's typed result directly.
     catch (TaskCanceledException leaked) when (
         caller.IsCancellationRequested && leaked.CancellationToken == suppliedToken)
     {
@@ -402,10 +396,6 @@ return 0;
 
 static long DoubleValue(long value) => value * 2L;
 
-// How a callback's call completes decides what its BAML caller sees: a BAML
-// error it throws, its own or one a nested call let through, is held to the
-// declared throws type and caught by class; a panic it lets through stays the
-// panic it is; a value its return type does not hold is its broken contract.
 static async Task RequireCallbackFaultsCompleteByWhoseTheyAre()
 {
     string declared = await Functions.CatchCallbackErrorAsync(
@@ -431,10 +421,6 @@ static async Task RequireCallbackFaultsCompleteByWhoseTheyAre()
     await RequireDispatchIdleAfterCompletion("callback completion contract");
 }
 
-// A callback's result the wire cannot carry completes its call as the
-// bridge's own failure, `baml.panics.SdkPanic`: never a crash, a hang, the
-// callable's contract violation or a catchable `HostCallable`. A typed list
-// nests 2n+2 messages and a class chain 3n under the completion's one.
 static async Task RequireCallbackResultsDeeperThanTheWireAreTheBridgesFailure()
 {
     BamlValue thirty = NestedLists(30);
@@ -467,8 +453,6 @@ static async Task RequireCallbackResultsDeeperThanTheWireAreTheBridgesFailure()
     await RequireDispatchIdleAfterCompletion("callback results deeper than the wire");
 }
 
-// An argument the wire cannot carry is the caller's argument error, refused
-// before the call starts: the two enclosing messages leave 98 for the value.
 static void RequireArgumentsDeeperThanTheWireAreRefused()
 {
     Require(Functions.AcceptUnknown(NestedLists(48)), "a 48-level list argument did not cross");
@@ -538,11 +522,6 @@ static BamlTypeMappingException ExpectArgumentRefused(Func<bool> call)
     throw new InvalidOperationException("expected the argument to be refused before the call");
 }
 
-// A BAML closure handed to a host callback arrives as the callback's declared
-// function type and calls back into BAML, whether it is the argument itself or
-// sits in a list or a class field the callback receives. The host owns the
-// closure it was given: one the callback keeps stays callable after the
-// callback and its BAML caller have returned.
 static async Task RequireCallbacksReceiveBamlClosures()
 {
     Func<long, Task<long>>? retained = null;
@@ -567,11 +546,6 @@ static async Task RequireCallbacksReceiveBamlClosures()
     await RequireDispatchIdleAfterCompletion("callbacks receiving BAML closures");
 }
 
-// The engine states a returned container's item type exactly, including types
-// no CLR value has a canonical projection for: an interface (`Shape[]` holding
-// classes that implement it), a function (a list of closures) and `never` (an
-// empty list stated `never[]`). A dynamic value must hold such a container and
-// send it back under the type it arrived with.
 static void RequireEngineTypedContainersRoundTrip()
 {
     var interfaceType = new Wire.BamlTy
@@ -620,8 +594,6 @@ static void RequireEngineTypedContainersRoundTrip()
                 ItemType = FunctionType(Primitive(Wire.BamlTyPrimitiveKind.BamlTyPrimitiveString)),
             },
         })).Type.Arguments[0];
-    // An opaque type keeps its identity: the same type compares equal, any
-    // other (a function type differing only in its throws) does not.
     Require(
         function.Equals(RequireListRoundTrip("function", functionType, BamlTypeDescriptorKind.Opaque))
             && !function.Equals(throwingFunction)
@@ -732,16 +704,12 @@ static async Task RequireDispatchIdleAfterCompletion(string operation)
         $"{operation} left dispatch leases or native results pending");
 }
 
-// A committed host value remains registered until Canary's ordinary heap GC
-// sends its release callback. Managed call completion guarantees that no
-// callback invocation or result is still active; it does not force global GC.
 static bool DispatchIdle() =>
     HostValueRegistry.Shared.InvocationCount == 0
     && NativeCallbacks.PendingCount == 0;
 
 static async Task RequireRegistryIdleAfterCollection(string operation)
 {
-    // A release is delivered at the engine's next safepoint.
     DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
     while (!RegistryIdle())
     {

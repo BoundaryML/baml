@@ -1,14 +1,3 @@
-//! End-to-end WebAssembly corpus tests: runs the shared `baml_src` and
-//! `native_baml_src` test suites (see `common/corpus_suites.rs`) plus
-//! `baml.http` client & SSE primitive suites on the WebAssembly backend.
-//!
-//! Pipeline (mirrors `cranelift_e2e.rs`):
-//! BAML source -> `ProjectDatabase` -> `.bmeta` + `.bcu` bytes -> `drop(db)`
-//! -> `baml_mir_linker::link` + `optimize(Two)` -> `baml_wasm::compile_object`
-//! -> `baml-lld -flavor wasm --gc-sections` against prebuilt `libbex2_wasm_runtime.a`
-//! and `libstd_*.a` -> execute in Node via `loader.mjs` + `run-node.mjs` under
-//! `BAML_GC_STRESS=1`.
-
 #![allow(clippy::print_stderr)]
 
 use std::{
@@ -234,8 +223,6 @@ fn compile_link_and_run_wasm(
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-/// Runs a corpus suite from `crates/baml_tests/<root_dir>` on the WebAssembly
-/// backend under `BAML_GC_STRESS=1` plus `envs`.
 fn run_wasm_baml_test_suite_from_root(
     root_dir: &str,
     suite_name: &str,
@@ -302,7 +289,6 @@ function __wasm_run_tests() -> string {{
     ))
 }
 
-/// Emits one `#[test]` per entry from [`corpus_suites::for_each_corpus_suite`].
 macro_rules! emit_wasm_corpus_suites {
     ($(
         $test:ident:
@@ -333,10 +319,6 @@ macro_rules! emit_wasm_corpus_suites {
 
 corpus_suites::for_each_corpus_suite!(emit_wasm_corpus_suites);
 
-// ============================================================================
-// HTTP client & SSE primitive suites via loopback Rust fixture server
-// ============================================================================
-
 struct HttpLoopbackFixture {
     base_url: String,
     closed_addr: String,
@@ -353,7 +335,6 @@ impl HttpLoopbackFixture {
         let server_addr = listener.local_addr().expect("local_addr").to_string();
         let base_url = format!("http://{server_addr}");
 
-        // Closed port for connection-refused tests.
         let closed_listener = TcpListener::bind("127.0.0.1:0").expect("bind closed port");
         let closed_addr = closed_listener
             .local_addr()
@@ -361,8 +342,6 @@ impl HttpLoopbackFixture {
             .to_string();
         drop(closed_listener);
 
-        // Silent peer that accepts TCP handshakes in the kernel backlog without
-        // ever reading or replying, triggering client request timeouts.
         let silent_listener = TcpListener::bind("127.0.0.1:0").expect("bind silent port");
         let silent_addr = silent_listener
             .local_addr()
@@ -462,13 +441,11 @@ fn handle_http_conn(mut stream: TcpStream) {
         .into_owned();
 
     let (status, reason, content_type, resp_body): (u16, &str, &str, String) = match path {
-        // http_server/http_client.baml routes
         "/data" => (200, "OK", "text/plain", "Hello from HTTP!".to_string()),
         "/test" => (201, "Created", "text/plain", "ok".to_string()),
         "/ok" | "/endpoint" => (200, "OK", "text/plain", String::new()),
         "/not-found" => (404, "Not Found", "text/plain", String::new()),
         "/once" | "/body" => (200, "OK", "text/plain", "body".to_string()),
-        // streaming_sse_primitives/streaming_sse_primitives.baml routes
         "/sse/events" => (
             200,
             "OK",
@@ -553,13 +530,8 @@ fn e2e_baml_suite_http_client() {
         "http_client",
         &["http_server/http_client.baml"],
         &[
-            // Web `fetch()` cannot separately measure TCP/TLS handshake time vs
-            // response-header latency (see `std_http/src/fetch.rs`).
             "*::connect_timeout::*",
-            // Connection-reuse tests bind a `baml.net.TcpListener` directly
-            // (`HostUnavailable` on WASM) and test native reqwest pool keying.
             "*::connection_reuse::*",
-            // These tests bind a `baml.http.Server` to see what the client sends.
             "*::redirects_and_headers::*",
         ],
         &fixture.envs(),

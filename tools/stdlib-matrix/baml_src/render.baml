@@ -1,13 +1,3 @@
-// Markdown view of the matrix — a readable companion to the canonical JSON.
-//
-// The JSON serves both languages' hierarchies from one relation; markdown has
-// no view toggle, so this renders the TypeScript-rooted view — the one the
-// matrix is keyed on and the one a reader arrives wanting — and lists the BAML
-// symbols no judgement named at the end. A reader who wants to browse the BAML
-// side has the web page.
-//
-// Keep the output deterministic: no timestamps, no environment.
-
 function escape_cell(value: string) -> string {
     value.replace_all("\\", "\\\\").replace_all("|", "\\|").replace_all("\r", "").replace_all(
         "\n",
@@ -15,15 +5,10 @@ function escape_cell(value: string) -> string {
     )
 }
 
-/// Stands in for a version the extractor could not determine. Shared with the
-/// ratchet so an absent version reads the same when reported as when rendered.
 function provenance_absent() -> string {
     "absent"
 }
 
-/// Shows the reader which inputs this view was built from. Purely
-/// presentational: `run --check` reads provenance from the canonical JSON, so
-/// this block is free to change shape without breaking the ratchet.
 function render_inputs_section(provenance: MatrixProvenance) -> string {
     [
         `- BAML stdlib surface: \`${provenance.baml_surface_sha256}\` (sha256 of the export)`,
@@ -34,10 +19,6 @@ function render_inputs_section(provenance: MatrixProvenance) -> string {
         .join("\n")
 }
 
-/// One row: the symbol, what was concluded about it, and on what grounds.
-///
-/// The state column distinguishes the three things a reader needs apart: a
-/// counterpart, a considered absence, and a symbol nothing has looked at yet.
 function render_symbol_row(
     symbol: TsSymbol,
     judgements: Judgement[],
@@ -82,18 +63,12 @@ function render_matrix_markdown(matrix: SymbolMatrix) -> string {
     let counts = matrix.counts;
     let baml_matched = counts.baml_symbols - counts.baml_unclaimed;
 
-    // Judgements indexed by the symbol they are about, mirroring the web view.
     let by_ts: map<string, Judgement[]> = {};
     let baml_claimed: map<string, bool> = {};
     for (let judgement in matrix.judgements) {
         let bucket: Judgement[] = by_ts.get(judgement.ts) ?? [];
         bucket.push(judgement);
         let _ = by_ts.set(judgement.ts, bucket);
-        // Every verdict claims what it names, matching `recount` — a symbol
-        // offered as the way to do something BAML makes unnecessary has still
-        // been pointed at. Gating on `judgement_pairs` here made the summary
-        // line and the table thirty lines below it disagree by eight rows,
-        // each listed under "no judgement names" while being counted as named.
         for (let id in judgement.baml) {
             let _ = baml_claimed.set(id, true);
         }
@@ -103,8 +78,6 @@ function render_matrix_markdown(matrix: SymbolMatrix) -> string {
         let _ = baml_by_id.set(symbol.id, symbol);
     }
 
-    // Grouped by module, the way the tree reads: `(globals)`, `(web)`, and one
-    // per node module.
     let groups: map<string, TsSymbol[]> = {};
     let order: string[] = [];
     for (let symbol in matrix.ts) {
@@ -160,9 +133,6 @@ function render_matrix_markdown(matrix: SymbolMatrix) -> string {
         out.push("");
     }
 
-    // Not the same claim as the section above. Nothing asked whether these have
-    // a TypeScript counterpart, so this is what no judgement happened to name —
-    // silence, not a finding.
     out.push("## BAML symbols no judgement names");
     out.push("");
     out.push("| symbol | signature |");

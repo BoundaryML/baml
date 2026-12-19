@@ -1,7 +1,3 @@
-//! `serde_json::Value` and VM values, both ways, for the callers that speak
-//! `serde_json`: `baml.sap` and the prompt renderer. `baml.json` itself reads and
-//! writes text without a `serde_json` tree in between.
-
 use std::sync::Arc;
 
 use bex_heap::TlabHolder;
@@ -14,8 +10,6 @@ use indexmap::IndexMap;
 use super::{CYCLIC_JSON, STRING_MAP_REQUIRED, json_alias_ty, parse_decimal_bigint};
 use crate::BexVm;
 
-/// Run `f` with `seg` appended to `path`, then restore `path` to its prior
-/// length.
 fn with_path_segment<F, R>(path: &mut String, seg: std::fmt::Arguments<'_>, f: F) -> R
 where
     F: FnOnce(&mut String) -> R,
@@ -46,10 +40,6 @@ fn string_map_entries(
         .collect()
 }
 
-/// Convert a `serde_json::Value` into a VM `Value`.
-///
-/// JSON numbers: integers that fit `i64` become ints, larger integral tokens
-/// become bigints, and tokens with a fraction or exponent become floats.
 pub(in crate::package_baml) fn serde_to_value(vm: &mut BexVm, v: &serde_json::Value) -> Value {
     match v {
         serde_json::Value::Null => Value::NULL,
@@ -58,21 +48,16 @@ pub(in crate::package_baml) fn serde_to_value(vm: &mut BexVm, v: &serde_json::Va
             if let Some(i) = n.as_i64() {
                 vm.int_value(i)
             } else if let Some(bigint) = parse_json_bigint(v) {
-                // `parse_json_bigint` already enforces the VM's bit limit.
                 Value::object(vm.tlab.alloc(Object::Bigint(Arc::new(bigint))))
             } else if let Some(f) = n.as_f64() {
                 vm.float_value(f)
             } else {
-                // With `arbitrary_precision`, a non-integral number whose
-                // magnitude cannot fit in an f64 reaches here. NaN preserves
-                // the existing sentinel for a number we cannot represent.
                 vm.float_value(f64::NAN)
             }
         }
         serde_json::Value::String(s) => Value::object(vm.alloc_string(s.clone())),
         serde_json::Value::Array(arr) => {
             let items: Vec<Value> = arr.iter().map(|elem| serde_to_value(vm, elem)).collect();
-            // Untyped JSON: elements are `json` values.
             Value::object(
                 vm.tlab
                     .alloc(Object::Array(Array::new(json_alias_ty(vm), items))),
@@ -88,7 +73,6 @@ pub(in crate::package_baml) fn serde_to_value(vm: &mut BexVm, v: &serde_json::Va
                     )
                 })
                 .collect();
-            // Untyped JSON object: string keys, `json` values.
             Value::object(
                 vm.tlab
                     .alloc_map(RealizedTy::string(), json_alias_ty(vm), entries),
@@ -97,33 +81,21 @@ pub(in crate::package_baml) fn serde_to_value(vm: &mut BexVm, v: &serde_json::Va
     }
 }
 
-/// Convert a VM `Value` into a `serde_json::Value`, ignoring declared types.
-///
-/// Used for `RealizedTy::TypeAlias(BAML_JSON_JSON)` and for class fields whose runtime
-/// field type is intentionally untyped or unavailable.
-/// Non-string maps are rejected at any depth, retaining the failing value's path.
 fn value_to_serde(vm: &BexVm, v: Value) -> Result<serde_json::Value, ValueToSerdeError> {
     value_to_serde_at(vm, v, &mut String::new(), &mut Vec::new())
 }
 
-/// A value the walk met that no `json` value is: the caller's `json` typing
-/// was broken before the value got here.
 const NOT_JSON: &str = "not a json value";
 
 #[derive(Debug)]
 enum ValueToSerdeError {
-    /// A `json` value `serde_json` cannot hold.
     Unrepresentable(Unrepresentable),
-    /// A value that is not `json` at all, at `path`.
     NotJson { message: &'static str, path: String },
 }
 
-/// A `json` value that `serde_json`, like JSON text, cannot hold.
 #[derive(Debug)]
 pub(in crate::package_baml) enum Unrepresentable {
-    /// A float that is NaN or infinite, at `path`.
     NonFinite { value: f64, path: String },
-    /// A list or map that contains itself, met again at `path`.
     Cycle { path: String },
 }
 
@@ -144,9 +116,6 @@ impl std::fmt::Display for Unrepresentable {
     }
 }
 
-/// Convert a statically checked `json` value. Only a value `serde_json`
-/// cannot hold is an error; anything that is not `json` broke the caller's
-/// typing.
 pub(in crate::package_baml) fn json_value_to_serde(
     vm: &BexVm,
     v: Value,
@@ -159,8 +128,6 @@ pub(in crate::package_baml) fn json_value_to_serde(
     })
 }
 
-/// `active` holds the JSON objects and arrays the walk is inside: meeting one
-/// again is a value that contains itself, refused at `path`.
 fn value_to_serde_at(
     vm: &BexVm,
     v: Value,
@@ -201,9 +168,6 @@ fn value_to_serde_at(
     })
 }
 
-/// A float as JSON: a number, or `null` for a non-finite float.
-/// `f` as a JSON number. JSON has no NaN or infinity, and no stand-in for
-/// one is the same value, so a non-finite float is refused.
 fn float_to_serde(f: f64, path: &str) -> Result<serde_json::Value, ValueToSerdeError> {
     serde_json::Number::from_f64(f)
         .map(serde_json::Value::Number)
@@ -215,7 +179,6 @@ fn float_to_serde(f: f64, path: &str) -> Result<serde_json::Value, ValueToSerdeE
         })
 }
 
-/// The heap object at `ptr` as JSON ([`value_to_serde_at`]'s object arm).
 fn object_to_serde_at(
     vm: &BexVm,
     ptr: HeapPtr,
@@ -262,8 +225,6 @@ fn object_to_serde_at(
             serde_json::Value::Object(entries)
         }
         Object::Bigint(bi) => bigint_to_serde(bi),
-        // An enum variant renders as its variant-name string, matching the
-        // structural walker (`render_to_serde`).
         Object::Variant(var) => {
             let (enm, index) = (var.enm, var.index);
             match vm.get_object(enm) {
@@ -277,7 +238,6 @@ fn object_to_serde_at(
                 _ => unreachable!("a variant's enum is not an enum at `{path}`"),
             }
         }
-        // A capture cell stands for the value it holds, as membership reads it.
         Object::Cell(cell) => return value_to_serde_at(vm, cell.load(), path, active),
         Object::Instance
         | Object::Class(_)
@@ -311,8 +271,6 @@ fn object_to_serde_at(
     })
 }
 
-/// Convert a bigint to the arbitrary-precision JSON number representation used
-/// by `serde_json`. `BigInt`'s decimal display is always valid JSON number syntax.
 fn bigint_to_serde(value: &num_bigint::BigInt) -> serde_json::Value {
     match value.to_string().parse::<serde_json::Number>() {
         Ok(number) => serde_json::Value::Number(number),
@@ -320,7 +278,6 @@ fn bigint_to_serde(value: &num_bigint::BigInt) -> serde_json::Value {
     }
 }
 
-/// Decode an integral JSON number token without passing through `f64`.
 fn parse_json_bigint(json: &serde_json::Value) -> Option<num_bigint::BigInt> {
     let serde_json::Value::Number(number) = json else {
         return None;

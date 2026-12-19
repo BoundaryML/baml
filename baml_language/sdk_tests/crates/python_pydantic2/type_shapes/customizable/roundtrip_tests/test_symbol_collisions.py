@@ -1,7 +1,3 @@
-"""Roundtrip coverage for the symbol-collision suite — three distinct
-`Bar` classes at different namespace depths plus the consumers
-(`Ipsum`, `Deep`) that compose all three.
-"""
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
 from baml_sdk.symbol_collisions.foo import make_foo_bar_sync, round_trip_foo_bar_sync

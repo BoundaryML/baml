@@ -1,10 +1,3 @@
-//! The mistakes `@json` attributes make possible, as compile errors.
-//!
-//! The attributes describe how a class reads and writes JSON, so each of these
-//! is a class whose JSON would quietly not be what its declaration says: an
-//! override the attributes never reach, a key held by the wrong field, or a
-//! union whose members can't be told apart by their tags.
-
 use baml_base::{Literal, Name, SourceRoot};
 use baml_compiler2_hir::{
     item_tree::ClassFieldAttrs,
@@ -18,10 +11,6 @@ use text_size::TextRange;
 
 use crate::diagnostics::TirTypeError;
 
-/// The interface each class or enum in `package` overrides, by its name and
-/// sorted by it: `baml.ToJson` or `baml.FromJson`, when an impl provides the
-/// method, for any instantiation. An impl's own package holds it, since the
-/// type's package or the interface's has to.
 #[salsa::tracked(returns(ref))]
 pub fn json_overrides(
     db: &dyn baml_compiler2_hir::Db,
@@ -55,7 +44,6 @@ pub fn json_overrides(
     overrides
 }
 
-/// The interface `head` overrides, in [`json_overrides`]' list.
 pub fn override_of<'a>(
     overrides: &'a [(DeclName, &'static str)],
     head: &DeclName,
@@ -67,8 +55,6 @@ pub fn override_of<'a>(
         .map(|(_, interface)| *interface)
 }
 
-/// The compile errors of `class`'s own `@json` attributes, at the field or
-/// class name they are about.
 pub fn class_errors<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
@@ -182,7 +168,6 @@ fn rest_attribute(attrs: &ClassFieldAttrs) -> &'static str {
     }
 }
 
-/// `ty`, or the type an alias of it resolves to.
 fn resolved(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
     fn go(db: &dyn baml_compiler2_hir::Db, ty: &Ty, active: &mut Vec<DeclName>) -> Ty {
         match ty {
@@ -202,9 +187,6 @@ fn resolved(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
                 if active.contains(head) {
                     return ty.clone();
                 }
-                // Resolve arguments before entering `head` so nested applications
-                // like `Id<Id<"TAG">>` unwrap both layers without tripping the
-                // cycle guard on `head`.
                 let resolved_args: Vec<Ty> = args.iter().map(|arg| go(db, arg, active)).collect();
                 let Some(expanded) =
                     crate::facts::uncached_generic_alias_def(db, head, &resolved_args)
@@ -222,7 +204,6 @@ fn resolved(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
     go(db, ty, &mut Vec::new())
 }
 
-/// Whether `ty` is `map<string, json>`, through any aliases.
 fn is_json_object(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
     match resolved(db, ty) {
         Ty::Map { key, value } => {
@@ -236,7 +217,6 @@ fn is_json(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
     matches!(ty, Ty::TypeAlias(head) if crate::impls::is_json_alias(db, head))
 }
 
-/// The literal `ty` is, through any aliases.
 fn literal_of(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<Literal> {
     match resolved(db, ty) {
         Ty::Literal(literal, _) => Some(literal),
@@ -244,14 +224,10 @@ fn literal_of(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<Literal> {
     }
 }
 
-/// Whether a field of type `ty` is optional: its type has a `null` arm, or it
-/// names an alias that resolves to one. `json` holds `null` as a value.
 pub fn is_optional(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
     matches!(resolved(db, ty), Ty::Union(members) if members.iter().any(|member| matches!(member, Ty::Null)))
 }
 
-/// The first union in `ty` that can't pick a member by tag: it has a
-/// `@json.fallback` member, and a member the tags can't tell apart.
 pub fn union_error(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<TirTypeError> {
     match ty {
         Ty::Union(members) => {
@@ -267,7 +243,6 @@ pub fn union_error(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Option<TirTypeEr
     }
 }
 
-/// The non-alias members of `ty`, unions flattened. `json` stays one member.
 fn members_of(
     db: &dyn baml_compiler2_hir::Db,
     ty: &Ty,
@@ -294,9 +269,6 @@ fn members_of(
             if unfolding.contains(head) {
                 return;
             }
-            // Flatten alias applications inside arguments before pushing `head`
-            // so nested applications like `Id<Id<Fallback>>` or
-            // `Id<Id<Fallback> | Other>` do not trip `head`'s cycle guard.
             let resolved_args: Vec<Ty> = args
                 .iter()
                 .map(|arg| {
@@ -325,8 +297,6 @@ fn members_of(
     }
 }
 
-/// The class `ty` names, with what the union check needs to know about it: a
-/// class from another package is taken at its word.
 fn source_fields(
     db: &dyn baml_compiler2_hir::Db,
     head: &DeclName,
@@ -337,8 +307,6 @@ fn source_fields(
     }
 }
 
-/// Each literal field among `fields`, by its JSON key under declared or
-/// aliased names.
 fn literals(
     db: &dyn baml_compiler2_hir::Db,
     fields: &[(Name, Ty, ClassFieldAttrs)],
@@ -359,8 +327,6 @@ fn literals(
         .collect()
 }
 
-/// Why the union of `members` can't pick by tag, under either naming:
-/// `baml.json` reads aliased names when a call asks it to.
 fn fallback_union_error(db: &dyn baml_compiler2_hir::Db, members: &[Ty]) -> Option<TirTypeError> {
     tag_error(db, members, false).or_else(|| tag_error(db, members, true))
 }
@@ -375,7 +341,6 @@ fn tag_error(
     let mut untagged = Vec::new();
     for member in members {
         match member {
-            // Media reads its own tagged object, with nothing to match on.
             Ty::Class(head, _)
                 if baml_type::compiler_aliases::media_class(
                     baml_compiler2_hir::package::lang_roots(db),
@@ -386,7 +351,6 @@ fn tag_error(
                 untagged.push(member);
             }
             Ty::Class(head, _) => {
-                // A class this check can't see is taken at its word.
                 let Some(fields) = source_fields(db, head) else {
                     continue;
                 };
@@ -399,7 +363,6 @@ fn tag_error(
                     tagged.push((member, literals(db, &fields, aliased)));
                 }
             }
-            // Each reads any object, with nothing to match on.
             Ty::Map { .. } | Ty::Unknown | Ty::Interface(..) | Ty::TypeVar(_) => {
                 untagged.push(member);
             }

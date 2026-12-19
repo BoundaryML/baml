@@ -262,8 +262,6 @@ testset "wrapper telemetry" {
                     self_update: true,
                 };
                 root.harness.require(fixture.run(copy, ["self", "update"]).ok(), "self-update failed");
-                // The replacement is a CLI stub, so use the original wrapper to
-                // deliver its predecessor's durable queue.
                 root.harness.require(
                     fixture.run(candidate, ["__flush-wrapper-telemetry"]).ok(),
                     "predecessor queue drain failed",
@@ -327,8 +325,6 @@ testset "wrapper telemetry" {
                 let line: string => line,
                 baml.iter.Done => "",
             };
-            // No startup-based delay: release immediately after the helper's
-            // actual WouldBlock notification, before its retry budget expires.
             lock.close();
             root.harness.require(
                 notification == "waiting for wrapper telemetry drain lock",
@@ -338,9 +334,6 @@ testset "wrapper telemetry" {
             fixture.await_telemetry(1);
         }
 
-        // Failure intended: Windows x64 and ARM intermittently exceed the non-blocking
-        // deadline despite detached delivery. Once fixed, remove this marker
-        // and assert expected behavior on every run. Other failures stay strict.
         test "stalled posthog delivery does not delay or change the delegated command" with root.harness.failure_intended(
             "command waited for PostHog delivery",
             enabled = baml.sys.host_info().platform == "windows",
@@ -353,10 +346,6 @@ testset "wrapper telemetry" {
             fixture.env["DO_NOT_TRACK"] = "0";
             fixture.env["BAML_WRAPPER_TELEMETRY_HOST"] = fixture.env["BAML_MANIFEST_BASE_URL"];
             fixture.env["CI"] = "true";
-            // Compare healthy and stalled delivery with the same telemetry setup
-            // and helper startup cost, including Windows process/file scanning.
-            // A transport wait still exceeds the one-second allowance.
-            // Warm the executable and wait for the healthy helper to finish.
             fixture.check(
                 candidate,
                 BASE_VERSION,
@@ -513,8 +502,6 @@ testset "wrapper telemetry" {
                 fixture.env["DO_NOT_TRACK"] = value;
                 fixture.manage(candidate, ["toolchain", "list"]);
             }
-            // A broken opt-out may dispatch after the command exits. Observe
-            // the helper's bounded request interval before accepting silence.
             let deadline = baml.time.Instant.now();
             while (
                 deadline.elapsed().to_milliseconds()
@@ -782,8 +769,6 @@ testset "wrapper telemetry" {
             fixture.seed_telemetry();
             fixture.seed_queue("sealed_concurrent.jsonl");
             fixture.write("telemetry.delay", "0.1");
-            // Collect both child results before asserting so an early failure
-            // cannot leave the other spawned drain unobserved.
             let first = spawn { fixture.run(candidate, ["__flush-wrapper-telemetry"]) };
             let second = spawn { fixture.run(candidate, ["__flush-wrapper-telemetry"]) };
             let outputs = [await first, await second];
@@ -1051,7 +1036,6 @@ testset "wrapper telemetry" {
             fixture.env["CI"] = "true";
 
             fixture.seed_telemetry();
-            // Warm the packed host before timing network work.
             fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
             fixture.seed_queue("sealed_timeout.jsonl");
             fixture.write("telemetry.delay", "6");
@@ -1076,8 +1060,6 @@ testset "wrapper telemetry" {
             fixture.env["CI"] = "true";
 
             fixture.seed_telemetry();
-            // Warm the packed host before timing network work; its first process
-            // startup can include loading and verifying the entire embedded runtime.
             fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
             for (let name in ["sealed_one.jsonl", "sealed_two.jsonl", "sealed_three.jsonl"]) {
                 fixture.seed_queue(name);
@@ -1108,8 +1090,6 @@ testset "wrapper telemetry" {
             fixture.env["CI"] = "true";
 
             fixture.seed_telemetry();
-            // Warm the packed host before timing network work; its first process
-            // startup can include loading and verifying the entire embedded runtime.
             fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
             for (let name in ["sealed_one.jsonl", "sealed_two.jsonl", "sealed_three.jsonl"]) {
                 fixture.seed_queue(name);
@@ -1143,8 +1123,6 @@ testset "wrapper telemetry" {
                 fixture.manage(candidate, ["__flush-wrapper-telemetry"]);
                 fixture.seed_queue("sealed_one.jsonl");
                 fixture.seed_queue("sealed_two.jsonl");
-                // Use the filesystem's enumeration order, as the BAML drain does,
-                // so the unreadable item precedes the readable one in the regression.
                 let directory = `${fixture.root}/baml/wrapper-telemetry`;
                 let first = baml.fs.read_dir(directory)[0].name;
                 let unreadable = `baml/wrapper-telemetry/${first}`;

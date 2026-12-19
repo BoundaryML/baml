@@ -111,9 +111,6 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Build CLI and pack host
         run: ${CARGO} build --manifest-path baml_language/Cargo.toml --release --bin baml-cli --bin baml-pack-host --target "${{ matrix.target }}"
-      # `--native` builds link against the prebuilt runtime and stdlib archives
-      # (`lib/<target>/`) and build user `rust` crates against the standalone
-      # Rust SDK (`rust/`). The CLI finds both beside `bin/baml-cli`.
       - name: Build native runtime and stdlib archives
         env:
           TARGET: ${{ matrix.target }}

@@ -1,12 +1,3 @@
-//! The bidirectional value-conversion boundary between Rust and BAML.
-//!
-//! [`BamlValue`] is the single public trait: one bound covers both
-//! directions (host → engine arguments, engine → host results).
-//!
-//! Decode is driven by the *expected static type*: the impl on a declared
-//! return type interprets the wire value, and mismatches are loud
-//! [`DecodeError`]s. There is no runtime typemap in the Rust SDK.
-
 use std::convert::Infallible;
 
 use num_bigint::BigInt;
@@ -18,12 +9,6 @@ use crate::{
     wire::{self, baml_outbound_value::Value as Out, inbound_value::Value as In},
 };
 
-/// Implemented by types that can be converted to and from BAML
-/// across the FFI boundary.
-///
-/// Should only be implemented in the generated SDK and `baml_bridge`;
-/// implementing [`internal::__BamlValuePrivate`] yields this trait via a
-/// blanket impl.
 pub trait BamlValue: internal::__BamlValuePrivate {}
 
 impl<T: internal::__BamlValuePrivate> BamlValue for T {}
@@ -39,36 +24,12 @@ pub mod internal {
         spec::RuntimeInstance,
     };
 
-    /// Public only to allow generated SDK to reference it.
-    /// Do NOT implement it yourself.
-    ///
-    /// The generated wrapper of a class that crosses by reference: the
-    /// engine's instance it holds, which an invocation control (a trace
-    /// selection) hands the runtime as itself.
     pub trait Reference {
         fn reference(&self) -> &RuntimeInstance;
     }
 
-    /// Public only to allow generated SDK to reference it.
-    /// Do NOT implement it yourself.
-    ///
-    /// Carries the actual conversion methods so the wire types stay off
-    /// the public [`BamlValue`](super::BamlValue) trait.
     pub trait __BamlValuePrivate: Sized {
-        /// Encode as an inbound (host → engine) wire value, stated under
-        /// this Rust type's own BAML type ([`Self::baml_ty`]).
         fn to_baml(&self, encoder: &mut Encoder) -> Result<wire::InboundValue, EncodeError>;
-        /// Encode as the value filling a slot declared `slot`, which a
-        /// list, map or class node states as its exact type.
-        ///
-        /// The declared type can be narrower than any Rust type spells: a
-        /// literal or enum-variant element type (`"a"[]`, `Color.Red[]`)
-        /// translates to its base Rust type, and stating that base type
-        /// would describe a value that does not inhabit the slot. Generated
-        /// bindings know the declared type and pass it here; the slot always
-        /// translates to `Self`, so a container finds its children's slots
-        /// inside it. A node whose wire arm implies its type states nothing
-        /// and ignores the slot.
         fn to_baml_in(
             &self,
             _slot: &wire::BamlTy,
@@ -76,11 +37,6 @@ pub mod internal {
         ) -> Result<wire::InboundValue, EncodeError> {
             self.to_baml(encoder)
         }
-        /// How a host callback whose declared throws type is `slot` throws
-        /// this value: a BAML value is thrown as itself, encoded against the
-        /// declared type. Only a host error the runtime transports
-        /// ([`HostCallable`](crate::HostCallable)) is raised instead, as the
-        /// host's own exception.
         fn throw_in(
             &self,
             slot: &wire::BamlTy,
@@ -88,26 +44,10 @@ pub mod internal {
         ) -> Result<HostThrow, EncodeError> {
             self.to_baml_in(slot, encoder).map(HostThrow::Thrown)
         }
-        /// Decode from an outbound (engine → host) wire value.
-        ///
-        /// Implementations must tolerate `union_variant` / `literal`
-        /// envelopes by peeling with [`crate::decode::unwrap`] first —
-        /// the provided impls and generated impls all do.
         fn from_baml(v: wire::BamlOutboundValue) -> Result<Self, DecodeError>;
-        /// The wire `BamlTy` describing this type's BAML counterpart.
-        ///
-        /// Sent as an explicit `TypeVar` binding
-        /// (`CallFunctionArgs.type_args`) when the type instantiates a
-        /// generic parameter: Rust call sites are always fully
-        /// monomorphic, so a generated generic binding sends every one of
-        /// the callee's `TypeVar`s explicitly and never relies on the
-        /// engine's argument-side inference.
         fn baml_ty() -> wire::BamlTy;
     }
 
-    /// Wire `BamlTy` naming a recursive type alias, the one kind of alias
-    /// that exists as a declaration at run time (`baml.json.json`); every
-    /// other alias is spelled by its body.
     pub fn type_alias_ty(fqn: &str) -> wire::BamlTy {
         wire::BamlTy {
             ty: Some(wire::baml_ty::Ty::TypeAlias(wire::BamlTyTypeAlias {
@@ -117,10 +57,6 @@ pub mod internal {
         }
     }
 
-    /// Wire `BamlTy` for a user class instantiation. Generated class impls
-    /// call this from [`__BamlValuePrivate::baml_ty`]. `type_args` holds the
-    /// class's concrete generic arguments in declaration order (empty for a
-    /// non-generic class).
     pub fn class_ty(fqn: &str, type_args: Vec<wire::BamlTy>) -> wire::BamlTy {
         super::wire_ty(wire::baml_ty::Ty::ClassTy(wire::BamlTyClass {
             head: Some(wire::baml_ty_class::Head::Name(fqn.to_string())),
@@ -128,23 +64,16 @@ pub mod internal {
         }))
     }
 
-    /// Wire `BamlTy` for an enum. Generated enum impls call this from
-    /// [`__BamlValuePrivate::baml_ty`].
     pub fn enum_ty(fqn: &str) -> wire::BamlTy {
         super::wire_ty(wire::baml_ty::Ty::Enum(wire::BamlTyEnum {
             head: Some(wire::baml_ty_enum::Head::Name(fqn.to_string())),
         }))
     }
 
-    /// Wire `BamlTy` for a union of the given option types, in arm order.
-    /// Generated synthesized-union impls call this from
-    /// [`__BamlValuePrivate::baml_ty`].
     pub fn union_ty(options: Vec<wire::BamlTy>) -> wire::BamlTy {
         super::wire_ty(wire::baml_ty::Ty::Union(wire::BamlTyUnion { options }))
     }
 
-    /// Wire `BamlTy` for a string-literal type — a string-literal arm of a
-    /// synthesized union.
     pub fn literal_string_ty(value: &str) -> wire::BamlTy {
         super::wire_ty(wire::baml_ty::Ty::Literal(wire::BamlTyLiteral {
             literal: Some(wire::baml_ty_literal::Literal::StringValue(
@@ -153,7 +82,6 @@ pub mod internal {
         }))
     }
 
-    /// The slot of a list's items, from the list's own slot.
     pub fn list_item_slot<T: __BamlValuePrivate>(slot: &wire::BamlTy) -> Cow<'_, wire::BamlTy> {
         use wire::baml_ty::Ty;
         let item = match slot.ty.as_ref() {
@@ -181,7 +109,6 @@ pub mod internal {
         )
     }
 
-    /// The slot of a map's values, from the map's own slot.
     pub fn map_value_slot<V: __BamlValuePrivate>(slot: &wire::BamlTy) -> Cow<'_, wire::BamlTy> {
         use wire::baml_ty::Ty;
         let value = match slot.ty.as_ref() {
@@ -194,8 +121,6 @@ pub mod internal {
         )
     }
 
-    /// The slot a present optional value fills: the declared type without
-    /// its `null`, spelled `T?` or as a union with a `null` member.
     pub fn optional_inner_slot<T: __BamlValuePrivate>(
         slot: &wire::BamlTy,
     ) -> Cow<'_, wire::BamlTy> {
@@ -224,9 +149,6 @@ pub mod internal {
         }
     }
 
-    /// The type arguments a generic class instance is stated with: those of
-    /// its slot, the declared instantiation of the class. `arity` is the
-    /// number of the class's type parameters.
     pub fn class_slot_args<C: __BamlValuePrivate>(
         slot: &wire::BamlTy,
         fqn: &str,
@@ -252,8 +174,6 @@ pub mod internal {
         })
     }
 
-    /// The slots of a union's members, in declared order, from the union's
-    /// own slot. `arity` is the number of the union enum's arms.
     pub fn union_slot_options<U: __BamlValuePrivate>(
         slot: &wire::BamlTy,
         arity: usize,
@@ -278,11 +198,6 @@ pub mod internal {
         }
     }
 
-    /// A slot of another shape than the value filling it. Generated code
-    /// derives the value's Rust type and its slot from the same declared
-    /// type, so this is a generator bug. The container still states the
-    /// slot it was given, which the engine refuses as a statement of the
-    /// wrong shape; its children are encoded under their own types.
     fn mismatched_slot<T>(slot: &wire::BamlTy, own: wire::BamlTy) -> Cow<'_, wire::BamlTy> {
         debug_assert!(
             false,
@@ -292,20 +207,16 @@ pub mod internal {
         Cow::Owned(own)
     }
 
-    /// Wire `BamlTy` for a primitive type.
     pub fn primitive_ty(kind: wire::BamlTyPrimitiveKind) -> wire::BamlTy {
         super::primitive_ty(kind)
     }
 
-    /// Wire `BamlTy` for a literal type.
     pub fn literal_ty(literal: wire::baml_ty_literal::Literal) -> wire::BamlTy {
         super::wire_ty(wire::baml_ty::Ty::Literal(wire::BamlTyLiteral {
             literal: Some(literal),
         }))
     }
 
-    /// Wire `BamlTy` for one variant of an enum used as a type
-    /// (`Color.Red`).
     pub fn enum_variant_ty(fqn: &str, variant: &str) -> wire::BamlTy {
         super::wire_ty(wire::baml_ty::Ty::EnumVariant(wire::BamlTyEnumVariant {
             head: Some(wire::baml_ty_enum_variant::Head::Name(fqn.to_string())),
@@ -313,7 +224,6 @@ pub mod internal {
         }))
     }
 
-    /// Wire `BamlTy` for `item[]`.
     pub fn list_ty(item: wire::BamlTy) -> wire::BamlTy {
         super::wire_ty(wire::baml_ty::Ty::List(Box::new(wire::BamlTyList {
             item: Some(Box::new(item)),
@@ -324,7 +234,6 @@ pub mod internal {
         super::wire_ty(wire::baml_ty::Ty::Tuple(wire::BamlTyTuple { items }))
     }
 
-    /// Wire `BamlTy` for `map<key, value>`.
     pub fn map_ty(key: wire::BamlTy, value: wire::BamlTy) -> wire::BamlTy {
         super::wire_ty(wire::baml_ty::Ty::Map(Box::new(wire::BamlTyMap {
             key: Some(Box::new(key)),
@@ -332,7 +241,6 @@ pub mod internal {
         })))
     }
 
-    /// Wire `BamlTy` for `inner?`.
     pub fn optional_ty(inner: wire::BamlTy) -> wire::BamlTy {
         super::wire_ty(wire::baml_ty::Ty::Optional(Box::new(
             wire::BamlTyOptional {
@@ -341,15 +249,12 @@ pub mod internal {
         )))
     }
 
-    /// Wire `BamlTy` for a media type.
     pub fn media_ty(kind: wire::BamlTyMediaKind) -> wire::BamlTy {
         super::wire_ty(wire::baml_ty::Ty::Media(wire::BamlTyMedia {
             kind: kind as i32,
         }))
     }
 
-    /// Wire `BamlTy` for an interface type, with the associated types it
-    /// pins.
     pub fn interface_ty(
         fqn: &str,
         type_args: Vec<wire::BamlTy>,
@@ -368,9 +273,6 @@ pub mod internal {
         }))
     }
 
-    /// One parameter of a function type. A required parameter is passed by
-    /// position, so only an optional one is named: by the name a caller
-    /// passes it under.
     pub fn function_param(optional: Option<&str>, ty: wire::BamlTy) -> wire::BamlTyFunctionParam {
         wire::BamlTyFunctionParam {
             name: optional.map(str::to_string),
@@ -383,7 +285,6 @@ pub mod internal {
         }
     }
 
-    /// Wire `BamlTy` for a function type.
     pub fn function_ty(
         params: Vec<wire::BamlTyFunctionParam>,
         ret: wire::BamlTy,
@@ -399,8 +300,6 @@ pub mod internal {
         )))
     }
 
-    /// Wire `BamlTy` for a future resolving to `value` or failing with
-    /// `error`.
     pub fn future_ty(value: wire::BamlTy, error: wire::BamlTy) -> wire::BamlTy {
         super::wire_ty(wire::baml_ty::Ty::Future(Box::new(wire::BamlTyFuture {
             value: Some(Box::new(value)),
@@ -408,8 +307,6 @@ pub mod internal {
         })))
     }
 
-    /// Wire `BamlTy` for a type without parts: `unknown`, `never`, the
-    /// `type` metatype, a resource, a prompt AST or native Rust data.
     pub fn leaf_ty(ty: wire::baml_ty::Ty) -> wire::BamlTy {
         super::wire_ty(ty)
     }
@@ -417,7 +314,6 @@ pub mod internal {
 
 use internal::__BamlValuePrivate;
 
-/// Shorthand for building an inbound value from a oneof arm.
 fn inbound(value: In) -> wire::InboundValue {
     wire::InboundValue {
         value_type: None,
@@ -425,19 +321,16 @@ fn inbound(value: In) -> wire::InboundValue {
     }
 }
 
-/// Shorthand for building a wire type from a oneof arm.
 fn wire_ty(ty: wire::baml_ty::Ty) -> wire::BamlTy {
     wire::BamlTy { ty: Some(ty) }
 }
 
-/// Shorthand for a primitive wire type.
 fn primitive_ty(kind: wire::BamlTyPrimitiveKind) -> wire::BamlTy {
     wire_ty(wire::baml_ty::Ty::Primitive(wire::BamlTyPrimitive {
         kind: kind as i32,
     }))
 }
 
-/// The inbound null value (absent oneof = null on the wire).
 fn inbound_null() -> wire::InboundValue {
     wire::InboundValue {
         value_type: None,
@@ -445,7 +338,6 @@ fn inbound_null() -> wire::InboundValue {
     }
 }
 
-/// Bounded name of the wire variant that arrived, for `WrongType` errors.
 pub(crate) fn wire_variant_kind(v: &wire::BamlOutboundValue) -> &'static str {
     match &v.value {
         None => "null",
@@ -600,8 +492,6 @@ impl __BamlValuePrivate for String {
     }
 }
 
-/// BAML `null` and `void` both map to `()`: null rides the wire as an
-/// absent value, and a void function returns null.
 impl __BamlValuePrivate for () {
     fn to_baml(&self, _encoder: &mut Encoder) -> Result<wire::InboundValue, EncodeError> {
         Ok(inbound_null())
@@ -620,8 +510,6 @@ impl __BamlValuePrivate for () {
     }
 }
 
-/// BAML `uint8array`. There is deliberately no `u8: BamlValue` impl, so
-/// this stays coherent with the element-wise `Vec<T>` impl below.
 impl __BamlValuePrivate for Vec<u8> {
     fn to_baml(&self, _encoder: &mut Encoder) -> Result<wire::InboundValue, EncodeError> {
         Ok(inbound(In::Uint8arrayValue(self.clone())))
@@ -640,9 +528,6 @@ impl __BamlValuePrivate for Vec<u8> {
     }
 }
 
-/// BAML `bigint` rides the wire as a sign-preserving base sixteen string
-/// (the engine's own encoding; power-of-two-base parsing is
-/// SIMD-friendly).
 impl __BamlValuePrivate for BigInt {
     fn to_baml(&self, _encoder: &mut Encoder) -> Result<wire::InboundValue, EncodeError> {
         Ok(inbound(In::BigintValue(format!("{self:x}"))))
@@ -662,7 +547,6 @@ impl __BamlValuePrivate for BigInt {
     }
 }
 
-/// BAML `T?`: `None` is the explicit null value.
 impl<T: __BamlValuePrivate> __BamlValuePrivate for Option<T> {
     fn to_baml(&self, encoder: &mut Encoder) -> Result<wire::InboundValue, EncodeError> {
         match self {
@@ -699,7 +583,6 @@ impl<T: __BamlValuePrivate> __BamlValuePrivate for Option<T> {
     }
 }
 
-/// BAML `T[]`.
 impl<T: __BamlValuePrivate> __BamlValuePrivate for Vec<T> {
     fn to_baml(&self, encoder: &mut Encoder) -> Result<wire::InboundValue, EncodeError> {
         self.to_baml_in(&Self::baml_ty(), encoder)
@@ -805,18 +688,9 @@ impl_baml_tuples!([]
     (A30 30 31) (A31 31 32)
 );
 
-/// A key of a BAML `map`. The language currently restricts map keys to
-/// strings (E0067), so [`String`] is the only impl; the trait is the
-/// extension point should richer key types land. Like [`BamlValue`] it is
-/// bidirectional, but keys have their own wire shape: a typed key oneof
-/// inbound, a stringified key outbound.
 pub trait BamlMapKey: Sized + Eq + std::hash::Hash {
-    /// Encode as an inbound map-entry key.
     fn to_baml_key(&self) -> wire::inbound_map_entry::Key;
-    /// Decode from an outbound (stringified) map key.
     fn from_baml_key(key: &str) -> Result<Self, DecodeError>;
-    /// The wire `BamlTy` of this key type — the `key` slot when a map
-    /// type instantiates a generic parameter.
     fn baml_key_ty() -> wire::BamlTy;
 }
 
@@ -834,7 +708,6 @@ impl BamlMapKey for String {
     }
 }
 
-/// A map node: states its slot, each value filling the slot's value type.
 fn encode_map<'a, K: BamlMapKey + 'a, V: __BamlValuePrivate + 'a>(
     entries: impl IntoIterator<Item = (&'a K, &'a V)>,
     slot: &wire::BamlTy,
@@ -858,8 +731,6 @@ fn encode_map<'a, K: BamlMapKey + 'a, V: __BamlValuePrivate + 'a>(
     })
 }
 
-/// BAML `map<K, V>`. [`crate::Map`] (`IndexMap`) is the declared type in
-/// generated signatures — it preserves the engine's entry order.
 impl<K: BamlMapKey, V: __BamlValuePrivate> __BamlValuePrivate for indexmap::IndexMap<K, V> {
     fn to_baml(&self, encoder: &mut Encoder) -> Result<wire::InboundValue, EncodeError> {
         self.to_baml_in(&Self::baml_ty(), encoder)
@@ -889,9 +760,6 @@ impl<K: BamlMapKey, V: __BamlValuePrivate> __BamlValuePrivate for indexmap::Inde
     }
 }
 
-/// `HashMap` convenience: accepted anywhere a BAML `map` is expected, at
-/// the cost of dropping the engine's entry order. Declared types in
-/// generated code are always [`crate::Map`].
 impl<K: BamlMapKey, V: __BamlValuePrivate> __BamlValuePrivate for std::collections::HashMap<K, V> {
     fn to_baml(&self, encoder: &mut Encoder) -> Result<wire::InboundValue, EncodeError> {
         self.to_baml_in(&Self::baml_ty(), encoder)
@@ -921,9 +789,6 @@ impl<K: BamlMapKey, V: __BamlValuePrivate> __BamlValuePrivate for std::collectio
     }
 }
 
-/// Forwarding impl for boxed values: recursive class fields are boxed at
-/// cycle sites by codegen, and the emitted field conversions go through
-/// this impl unchanged.
 impl<T: __BamlValuePrivate> __BamlValuePrivate for Box<T> {
     fn to_baml(&self, encoder: &mut Encoder) -> Result<wire::InboundValue, EncodeError> {
         self.as_ref().to_baml(encoder)
@@ -954,9 +819,6 @@ impl<T: __BamlValuePrivate> __BamlValuePrivate for Box<T> {
     }
 }
 
-/// [`Infallible`] occupies the `throws` slot of contract-free functions;
-/// no value ever decodes as it (that is the point), and encoding one is
-/// statically impossible.
 impl __BamlValuePrivate for Infallible {
     fn to_baml(&self, _encoder: &mut Encoder) -> Result<wire::InboundValue, EncodeError> {
         match *self {}
@@ -971,19 +833,9 @@ impl __BamlValuePrivate for Infallible {
     }
 }
 
-/// Three-state wrapper for arguments with BAML defaults: [`Unset`] omits
-/// the argument entirely so the engine evaluates the default — distinct
-/// from an explicit null (`Set(None)` on an optional-typed parameter).
-///
-/// Generated functions accept `impl Into<OptionalArg<T>>`, so call sites
-/// pass a plain value, `None` for explicit null, or `Unset`.
-///
-/// [`Unset`]: OptionalArg::Unset
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionalArg<T> {
-    /// Omit the argument; the engine applies the BAML default.
     Unset,
-    /// Pass the wrapped value.
     Set(T),
 }
 

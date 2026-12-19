@@ -1,5 +1,3 @@
-//! Fire-and-forget error observation and reporting.
-
 mod common;
 
 use std::sync::{Arc, Mutex};
@@ -42,8 +40,6 @@ async fn wait_for_spawn_completion(engine: &Arc<BexEngine>) {
     .expect("spawn did not settle");
 }
 
-/// A genuinely fire-and-forget error surfaces when GC proves its future is
-/// unreachable, not at an unrelated await.
 #[tokio::test]
 async fn unobserved_child_error_surfaces_after_major_gc() {
     let source = r#"
@@ -159,9 +155,6 @@ async fn error_then_cancel_reports_nonfatal_cancellation_flag() {
     assert!(errors[0].cancelled);
 }
 
-/// An unobserved error from a task that was cancelled is non-fatal whatever
-/// cancelled it, not only `Future.cancel()`: here a linked token. The task's
-/// `defer` throws while it unwinds, so it settles with that error.
 #[tokio::test]
 async fn linked_token_cancellation_reports_nonfatal_cancellation_flag() {
     let source = r#"
@@ -197,8 +190,6 @@ async fn linked_token_cancellation_reports_nonfatal_cancellation_flag() {
     assert!(errors[0].cancelled);
 }
 
-/// ...and here its parent's cancellation, which reaches it through the
-/// cascade.
 #[tokio::test]
 async fn parent_cancellation_reports_nonfatal_cancellation_flag() {
     let source = r#"
@@ -237,9 +228,6 @@ async fn parent_cancellation_reports_nonfatal_cancellation_flag() {
     assert!(errors[0].cancelled);
 }
 
-/// A task that failed on its own stays fatal even if a token linked into it
-/// fires afterwards: only cancellation that reached the task while it ran, or
-/// an explicit `Future.cancel()`, makes its error non-fatal.
 #[tokio::test]
 async fn failure_before_its_linked_token_fires_stays_fatal() {
     let source = r#"

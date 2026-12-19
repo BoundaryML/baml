@@ -11,23 +11,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// BAMLType is the opaque Go representation of a first-class BAML `type` value.
-// Generated union codecs also use it to dispatch selected arms. Its protobuf
-// representation remains private so generated code cannot depend on wire
-// implementation details or parse diagnostic type strings.
-//
-// A declaration the engine created at run time has no name a lookup could
-// resolve, so a type naming one holds a reference to it (a live row) that is
-// released once no BAMLType composed from it remains.
 type BAMLType struct {
 	value *cffi.BamlTy
-	// rows owns the references behind value's live heads; nil when it has none.
 	rows *liveTypeRows
 	err  error
 }
 
-// BAMLTypeMetadata is the ordered metadata row accepted by reflected class
-// fields and enum values. It is data, not another type handle.
 type BAMLTypeMetadata struct {
 	Type        BAMLType
 	Alias       *string
@@ -36,9 +25,6 @@ type BAMLTypeMetadata struct {
 	Other       map[string]string
 }
 
-// MetadataOption applies one schema annotation. The generated reflect facade
-// re-exports these options so the same spelling works for fields, enum values,
-// and BAMLType.Meta.
 type MetadataOption func(*BAMLTypeMetadata)
 
 func WithAlias(value string) MetadataOption {
@@ -62,7 +48,6 @@ func WithOther(value map[string]string) MetadataOption {
 	}
 }
 
-// Meta pairs a type with schema metadata without mutating the opaque type.
 func (value BAMLType) Meta(options ...MetadataOption) BAMLTypeMetadata {
 	metadata := BAMLTypeMetadata{Type: value, Other: map[string]string{}}
 	for _, option := range options {
@@ -73,15 +58,10 @@ func (value BAMLType) Meta(options ...MetadataOption) BAMLTypeMetadata {
 	return metadata
 }
 
-// Array and Optional are the composition operations exposed to hosts. The
-// result shares this type's live rows.
 func (value BAMLType) Array() BAMLType { return ListBAMLType(value) }
 
 func (value BAMLType) Optional() BAMLType { return OptionalBAMLType(value) }
 
-// GobEncode and MarshalJSON deliberately reject persistence. A BAMLType may
-// hold references into this process's engine, which only the BAML wire
-// protocol transports.
 func (BAMLType) GobEncode() ([]byte, error) {
 	return nil, fmt.Errorf("BAMLType values are runtime handles and cannot be serialized")
 }
@@ -141,23 +121,16 @@ func EnumBAMLType(name string) BAMLType {
 	return BAMLType{value: &cffi.BamlTy{Ty: &cffi.BamlTy_Enum{Enum: &cffi.BamlTyEnum{Head: &cffi.BamlTyEnum_Name{Name: name}}}}}
 }
 
-// InterfaceBAMLType is the erased token emitted for an interface which is
-// present in the public generated API.
 func InterfaceBAMLType(name string) BAMLType {
 	return BAMLType{value: &cffi.BamlTy{Ty: &cffi.BamlTy_Interface{Interface: &cffi.BamlTyInterface{Head: &cffi.BamlTyInterface_Name{Name: name}}}}}
 }
 
-// EnumVariantBAMLType describes one narrowed enum variant while the Go value
-// continues to use the owning generated enum type.
 func EnumVariantBAMLType(name, variant string) BAMLType {
 	return BAMLType{value: &cffi.BamlTy{Ty: &cffi.BamlTy_EnumVariant{EnumVariant: &cffi.BamlTyEnumVariant{
 		Head: &cffi.BamlTyEnumVariant_Name{Name: name}, Variant: variant,
 	}}}}
 }
 
-// TypeAliasBAMLType describes a named BAML type alias. Generated union
-// codecs use this when an alias is itself a selected arm; the native runtime
-// remains authoritative for resolving and validating the alias body.
 func TypeAliasBAMLType(name string) BAMLType {
 	return BAMLType{value: &cffi.BamlTy{Ty: &cffi.BamlTy_TypeAlias{TypeAlias: &cffi.BamlTyTypeAlias{Head: &cffi.BamlTyTypeAlias_Name{Name: name}}}}}
 }
@@ -202,23 +175,16 @@ func BoolLiteralBAMLType(value bool) BAMLType {
 	return BAMLType{value: &cffi.BamlTy{Ty: &cffi.BamlTy_Literal{Literal: &cffi.BamlTyLiteral{Literal: &cffi.BamlTyLiteral_BoolValue{BoolValue: value}}}}}
 }
 
-// MetaTypeBAMLType describes BAML's `type` metatype. A BAMLType value itself
-// is a runtime instance of this metatype.
 func MetaTypeBAMLType() BAMLType {
 	return BAMLType{value: &cffi.BamlTy{Ty: &cffi.BamlTy_MetaType{MetaType: &cffi.BamlTyMetaType{}}}}
 }
 
-// FunctionParamBAMLType is one parameter of a FunctionBAMLType. An optional
-// (by-name) parameter carries its wire name; a positional one has none.
 type FunctionParamBAMLType struct {
 	Name     string
 	Type     BAMLType
 	Optional bool
 }
 
-// FunctionBAMLType is the type of a callable: its parameters, return type and
-// throws type. A host callable has no type of its own, so the generated code
-// states the one its slot declares beside the callable's handle.
 func FunctionBAMLType(params []FunctionParamBAMLType, ret, throws BAMLType) BAMLType {
 	encoded := make([]*cffi.BamlTyFunctionParam, len(params))
 	parts := make([]BAMLType, 0, len(params)+2)
@@ -238,22 +204,14 @@ func FunctionBAMLType(params []FunctionParamBAMLType, ret, throws BAMLType) BAML
 	}}}, append(parts, ret, throws)...)
 }
 
-// NeverBAMLType is `never`, the type with no values: the throws type of a
-// callable that cannot fail.
 func NeverBAMLType() BAMLType {
 	return BAMLType{value: &cffi.BamlTy{Ty: &cffi.BamlTy_Never{Never: &cffi.BamlTyNever{}}}}
 }
 
-// UnknownBAMLType describes BAML's top type `unknown`. A dynamic Go container
-// whose elements are `any` is a container of it; each element states its own
-// type. It is also the throws type of a callback whose slot leaves `throws`
-// open: a Go failure then stays a catchable BAML error.
 func UnknownBAMLType() BAMLType {
 	return BAMLType{value: &cffi.BamlTy{Ty: &cffi.BamlTy_Unknown{Unknown: &cffi.BamlTyUnknown{}}}}
 }
 
-// Equal compares complete BAML type descriptors. Optionality is significant
-// at every level, while union member order is not.
 func (value BAMLType) Equal(other BAMLType) bool {
 	if value.err != nil || other.err != nil {
 		return false
@@ -261,14 +219,10 @@ func (value BAMLType) Equal(other BAMLType) bool {
 	return equalBAMLType(value.value, other.value, false)
 }
 
-// MatchesUnionArm implements the native runtime's legacy selected-arm rule:
-// a single Optional wrapper at the selected arm's root is ignored. Generated
-// union decoders use this method; application code normally wants Equal.
 func (value BAMLType) MatchesUnionArm(other BAMLType) bool {
 	return equalBAMLType(value.value, other.value, true)
 }
 
-// validateBAMLTypeValue checks a held type before it is used at position.
 func validateBAMLTypeValue(value BAMLType, position typePosition) error {
 	if value.err != nil {
 		return value.err
@@ -280,10 +234,6 @@ func equalBAMLType(left, right *cffi.BamlTy, allowTopLevelOptional bool) bool {
 	if left == nil || right == nil {
 		return left == right
 	}
-	// RuntimeTy serializes a selected non-null arm from a flattened nullable
-	// union as Optional<T> in a few legacy paths. Tolerate that wrapper only at
-	// the selected arm's root. Recursive calls deliberately pass false so
-	// list<int> remains distinct from list<int?>.
 	if allowTopLevelOptional {
 		leftInner, leftIsOptional := soleNonNullBAMLType(left)
 		rightInner, rightIsOptional := soleNonNullBAMLType(right)
@@ -338,13 +288,6 @@ func equalBAMLType(left, right *cffi.BamlTy, allowTopLevelOptional bool) bool {
 		}
 		return true
 	default:
-		// Optionality is semantically significant at every nested position:
-		// list<int> must not compare equal to list<int?>. Selected union arms
-		// arrive in canonical non-optional form, so no wrapper erasure is
-		// needed here.
-		// Live heads compare by key. The engine keeps one row per
-		// declaration and a clone of it keeps its key, so heads naming one
-		// declaration carry one key while any reference to the row lives.
 		return proto.Equal(left, right)
 	}
 }
@@ -417,8 +360,6 @@ func soleNonNullBAMLType(value *cffi.BamlTy) (*cffi.BamlTy, bool) {
 	return nonNull, seenNull && nonNull != nil
 }
 
-// validateBAMLType checks a descriptor before it is read or sent: its shape,
-// and that every nominal head names its declaration as position admits.
 func validateBAMLType(value *cffi.BamlTy, position typePosition) error {
 	return validateBAMLTypeAt(value, position, 0)
 }
@@ -634,8 +575,6 @@ func validateBAMLTypeAt(value *cffi.BamlTy, position typePosition, depth int) er
 	return nil
 }
 
-// UnionVariant returns the typed selected arm and its payload without guessing
-// from the payload shape.
 func (value Value) UnionVariant() (BAMLType, Value, error) {
 	if value.value == nil {
 		return BAMLType{}, Value{}, fmt.Errorf("BAML value is uninitialized")
@@ -649,9 +588,6 @@ func (value Value) UnionVariant() (BAMLType, Value, error) {
 	return selected, payload, err
 }
 
-// validateUnionVariant treats outbound union metadata as untrusted ABI input.
-// The selected arm is derived exclusively from the canonical index into the
-// full self type.
 func validateUnionVariant(variant *cffi.BamlValueUnionVariant) (BAMLType, Value, error) {
 	if variant == nil {
 		return BAMLType{}, Value{}, fmt.Errorf("BAML union variant metadata is missing")
@@ -692,8 +628,6 @@ func unionTypeOptions(selfType *cffi.BamlTy) ([]*cffi.BamlTy, error) {
 		if union.Optional == nil || union.Optional.Inner == nil || union.Optional.Inner.Ty == nil {
 			return nil, fmt.Errorf("BAML union variant optional self type is missing its inner type")
 		}
-		// RuntimeTy's canonical nullable order is [inner, null]. This is also
-		// the order used by selected_option_index in the Rust encoder.
 		return []*cffi.BamlTy{
 			union.Optional.Inner,
 			PrimitiveBAMLType(NullType).value,
@@ -720,8 +654,6 @@ func (value Value) isNull() (bool, error) {
 	if value.value == nil {
 		return false, fmt.Errorf("BAML value is uninitialized")
 	}
-	// The CFFI ABI encodes BAML null as an absent oneof. The explicit
-	// null_value arm is also accepted for forward compatibility.
 	if value.value.Value == nil {
 		return true, nil
 	}
@@ -892,9 +824,6 @@ func (value Value) Uint8Array() ([]byte, error) {
 	return append([]byte(nil), item.Uint8ArrayValue...), nil
 }
 
-// Type decodes a reflected BAML type value. The returned descriptor holds its
-// own reference to every runtime declaration it names, so it outlives this
-// result and may be compared or sent back through another BAML call.
 func (value Value) Type() (BAMLType, error) {
 	unwrapped, err := value.unwrapUnionVariants()
 	if err != nil {
@@ -916,11 +845,6 @@ func (value Value) Type() (BAMLType, error) {
 	return adopted, err
 }
 
-// unwrapUnionVariants removes the ABI's descriptive union envelopes before a
-// generated concrete decoder reads the chosen value. This is required even
-// for unions normalized by the compiler to a single host-language type (for
-// example `int | int`), while preserving general-union metadata for the
-// future generated union representation at the boundary above Value.
 func (value Value) unwrapUnionVariants() (Value, error) {
 	for depth := 0; depth < 64; depth++ {
 		if value.value == nil {

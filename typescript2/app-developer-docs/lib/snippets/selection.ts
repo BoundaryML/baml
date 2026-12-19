@@ -1,6 +1,5 @@
 import type { ProjectSnippet, ProjectSnippetFile } from './discovery';
 
-/** Display excerpts from the same complete project that the compiler checks. */
 export function selectProjectFiles(
   project: ProjectSnippet,
   file?: string,

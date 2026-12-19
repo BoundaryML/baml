@@ -1,5 +1,3 @@
-// Structured status resolves toolchains without launching them.
-
 testset "toolchain status" {
     let candidate = root.harness.Candidate.from_environment();
 
@@ -44,7 +42,6 @@ testset "toolchain status" {
                 `${args.join(" ")} did not report the selection as JSON`,
             );
         }
-        // A command with no output accepts the option and has nothing to apply it to.
         fixture.manage(candidate, ["self", "update", "--output-format", "json", "--help"]);
         let text = fixture.manage(candidate, ["toolchain", "status", "--output-format", "text"]);
         root.harness.require(

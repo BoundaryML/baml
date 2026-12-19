@@ -1,19 +1,3 @@
-//! The lexer, built on [`logos`].
-//!
-//! [`enum@TokenKind`] is itself the Logos token enum: its `#[token]`/`#[regex]`
-//! attributes are the code-mode rules, and the callbacks in this module scan
-//! the bodies whose extent is not regular (strings, comments, hash strings).
-//! A driver keeps the mode stack — a backtick opener switches to template
-//! text, `${` switches back to code until its matching `}` — and `morph`s the
-//! lexer into the private `Template` scanner and back at each switch, so no
-//! token is ever lexed twice (a body callback may look ahead inside its own
-//! literal, as the hash string's closer search does).
-//!
-//! The lexer has no diagnostics. Every byte of the input lands in exactly one
-//! token, so `concat(tokens) == text` always holds, and what could not be
-//! lexed as intended is visible in the kinds (`Error`, `Unclosed*`, a template
-//! with no `BacktickEnd`); the parser reports them.
-
 use logos::{Lexer, Logos};
 use text_size::TextSize;
 
@@ -30,12 +14,6 @@ fn char_len(text: &str, at: usize) -> usize {
     text[at..].chars().next().map_or(1, char::len_utf8)
 }
 
-// ---------------------------------------------------------------------------
-// Callbacks: bodies whose extent is not a regular expression
-// ---------------------------------------------------------------------------
-
-/// The rest of the line after a comment opener, not including the newline
-/// (nor the `\r` of a CRLF).
 fn to_line_end(lex: &mut Lexer<TokenKind>) {
     let rest = lex.remainder();
     let end = rest.find('\n').map_or(rest.len(), |nl| {
@@ -44,13 +22,6 @@ fn to_line_end(lex: &mut Lexer<TokenKind>) {
     lex.bump(end);
 }
 
-/// A `//` comment, classified by what follows the slashes: `///` doc (a
-/// fourth slash makes it a plain comment, as in Rust: `////` banners document
-/// nothing), `//#` header, `//baml:` or `//rust:` directive, anything else a plain line
-/// comment. One rule
-/// with a callback instead of four `#[token]`s: Logos 0.15 miscompiles the
-/// chain `/` < `//` < `///` beside `//baml:` (a `//bam…` that fails the
-/// directive backtracks to `//` but reports `/`).
 pub(crate) fn line_comment(lex: &mut Lexer<TokenKind>) -> TokenKind {
     let rest = lex.remainder();
     let kind = if rest.starts_with('/') && !rest.starts_with("//") {
@@ -66,8 +37,6 @@ pub(crate) fn line_comment(lex: &mut Lexer<TokenKind>) -> TokenKind {
     kind
 }
 
-/// Not nested; closes at the first `*/`. Unterminated, it runs to the end of
-/// the text as `UnclosedBlockComment`.
 pub(crate) fn block_comment(lex: &mut Lexer<TokenKind>) -> Result<(), TokenKind> {
     let rest = lex.remainder();
     match rest.find("*/") {
@@ -82,10 +51,6 @@ pub(crate) fn block_comment(lex: &mut Lexer<TokenKind>) -> Result<(), TokenKind>
     }
 }
 
-/// The body of `"…"`, `r"…"` or `b"…"` after its opener: `\` escapes the next
-/// character, where a CRLF or a run of blanks counts as one. Unterminated: the token ends after the last
-/// non-blank character so trailing whitespace stays trivia, and the token's
-/// kind becomes the matching `Unclosed*` (Logos's error value).
 pub(crate) fn quoted_body(lex: &mut Lexer<TokenKind>) -> Result<(), TokenKind> {
     let unclosed = match lex.slice() {
         "\"" => TokenKind::UnclosedString,
@@ -131,8 +96,6 @@ pub(crate) fn quoted_body(lex: &mut Lexer<TokenKind>) -> Result<(), TokenKind> {
     Err(unclosed)
 }
 
-/// A `#`: a `#!` shebang line, the opener of a legacy `#"…"#` string (more
-/// `#`s separated by blanks, then `"`), or a stray [`TokenKind::Hash`].
 pub(crate) fn hash(lex: &mut Lexer<TokenKind>) -> TokenKind {
     let rest = lex.remainder();
     if rest.starts_with('!') {
@@ -157,9 +120,6 @@ pub(crate) fn hash(lex: &mut Lexer<TokenKind>) -> TokenKind {
     TokenKind::Hash
 }
 
-/// The body of a legacy `#…#"…"#…#` string after its opener: raw (no
-/// escapes), closing at a `"` followed by exactly as many `#` as the opener,
-/// blanks and newlines allowed between them.
 fn hash_body(lex: &mut Lexer<TokenKind>) -> Result<(), TokenKind> {
     let hashes = lex.slice().bytes().filter(|&b| b == b'#').count();
     let rest = lex.remainder();
@@ -203,46 +163,26 @@ fn hash_body(lex: &mut Lexer<TokenKind>) -> Result<(), TokenKind> {
     Err(TokenKind::UnclosedHashString)
 }
 
-// ---------------------------------------------------------------------------
-// Template text
-// ---------------------------------------------------------------------------
-
-/// The scanner for the text inside a backtick string. Not vocabulary: the
-/// driver folds its matches into [`TokenKind::TemplateChunk`],
-/// [`TokenKind::DollarLBrace`] and [`TokenKind::BacktickEnd`].
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
 enum Template {
     #[regex("`+")]
     Backticks,
-    /// `$` immediately followed by `{` — nothing between.
     #[token("${")]
     Interpolation,
-    /// `\` and the one character it escapes (a CRLF counts as one), or a
-    /// trailing `\` at the end of the input.
     #[regex(r"\\(\r\n|\n|.)")]
     #[token("\\")]
     Escape,
-    /// A lone `$`, or a run of anything that is not a tick, `$` or `\`.
     #[token("$")]
     #[regex(r"[^`$\\]+")]
     Text,
 }
 
-// ---------------------------------------------------------------------------
-// Driver
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy)]
 enum Mode {
-    /// Ordinary code. `depth` counts unmatched `{`; at depth 0 inside an
-    /// interpolation, `}` ends the interpolation.
     Code { depth: u32 },
-    /// Inside a backtick template opened by `ticks` backticks.
     Template { ticks: usize },
 }
 
-/// The token arrays under construction. Kinds and starts grow together and
-/// become a [`Tokens`] in one step once the sentinel is known.
 struct Out {
     kinds: Vec<TokenKind>,
     starts: Vec<TextSize>,
@@ -260,7 +200,6 @@ impl Out {
     }
 }
 
-/// Lex `text` completely.
 pub fn lex(text: &str) -> Tokens {
     let mut out = Out {
         kinds: Vec::with_capacity(text.len() / 4),
@@ -270,7 +209,6 @@ pub fn lex(text: &str) -> Tokens {
     let mut code = TokenKind::lexer(text);
     'code: while let Some(step) = code.next() {
         let start = code.span().start;
-        // A failed match is `Err(Error)`; an unclosed literal is `Err(Unclosed*)`.
         let kind = match step {
             Ok(kind) | Err(kind) => kind,
         };
@@ -280,7 +218,6 @@ pub fn lex(text: &str) -> Tokens {
                 modes.push(Mode::Template {
                     ticks: code.span().len(),
                 });
-                // Switch to template text; `morph` keeps the position.
                 let mut template: Lexer<Template> = code.morph();
                 let resume = run_template(&mut template, &mut modes, &mut out);
                 code = template.morph();
@@ -303,7 +240,6 @@ pub fn lex(text: &str) -> Tokens {
                 if *depth > 0 {
                     *depth -= 1;
                 } else if modes.len() > 1 {
-                    // The `}` closing a `${…}` interpolation: back to template text.
                     modes.pop();
                     let mut template: Lexer<Template> = code.morph();
                     let resume = run_template(&mut template, &mut modes, &mut out);
@@ -319,17 +255,11 @@ pub fn lex(text: &str) -> Tokens {
     out.finish(text.len())
 }
 
-/// Why `run_template` handed control back.
 enum Resume {
-    /// Code resumes: an interpolation opened, or the template closed.
     Code,
-    /// The input ended inside the template.
     End,
 }
 
-/// Lex template text until `${` (push a code mode and return), the closing
-/// run (pop and return) or the end of input. Consecutive text matches become
-/// one `TemplateChunk`.
 fn run_template(lexer: &mut Lexer<Template>, modes: &mut Vec<Mode>, out: &mut Out) -> Resume {
     let Some(Mode::Template { ticks }) = modes.last().copied() else {
         unreachable!("run_template is entered in template mode")
@@ -360,7 +290,6 @@ fn run_template(lexer: &mut Lexer<Template>, modes: &mut Vec<Mode>, out: &mut Ou
                     chunk_start.get_or_insert(span.start);
                     continue;
                 }
-                // Anchored close: the excess leading ticks are content.
                 let close_start = span.end - ticks;
                 if close_start > span.start {
                     chunk_start.get_or_insert(span.start);
@@ -376,11 +305,6 @@ fn run_template(lexer: &mut Lexer<Template>, modes: &mut Vec<Mode>, out: &mut Ou
     }
 }
 
-/// Whether `text` is one name as the grammar accepts it for a declaration: a
-/// single token in [`Ident`](crate::token::Ident) — a word or a contextual
-/// keyword (`prompt`, `type`, `_`, …), which a class, field, enum or variant
-/// may be called. A reserved keyword (`class`, `function`) is refused; the
-/// grammar admits those only in a few member positions.
 pub fn is_identifier(text: &str) -> bool {
     use crate::token::{Ident, TokenIdx, TokenSet as _};
     let tokens = lex(text);

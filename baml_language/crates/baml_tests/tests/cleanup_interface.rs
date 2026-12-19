@@ -1,17 +1,3 @@
-//! Cross-package and `rust class` validation for `baml.Cleanup` (BEP-093 Part 3).
-//!
-//! Covers:
-//! 4. Cross-package `.bmeta` / `.bcu` compilation, `in_class_only` enforcement,
-//!    reflection, and GC finalization.
-//! 5. A `rust class` cannot implement `baml.Cleanup` directly (E0196).
-//!
-//! Single-package declaration checks (`in_class_only` enforcement, `cleanup`
-//! signature conformance, the explicit-call ban) live in
-//! `projects/diagnostic_errors/cleanup_interface_*` and
-//! `baml_src/cleanup/cleanup_signatures.baml`. Run-time finalizer semantics (GC
-//! finalization, generic implementors, unrelated `cleanup` methods) and
-//! reflection live in `baml_src/cleanup/`.
-
 use std::path::Path;
 
 use baml_compiler_diagnostics::{Diagnostic, DiagnosticId, Severity};
@@ -51,10 +37,6 @@ fn assert_has_code(source: &str, id: DiagnosticId) {
         id.code()
     );
 }
-
-// ============================================================================
-// 4. Cross-Package `.bmeta` / `.bcu` End-to-End Validation
-// ============================================================================
 
 struct ServedLib {
     root: baml_db::SourceRoot,
@@ -104,7 +86,6 @@ function make_resource(log: string[], tag: string) -> LibResource throws never {
 }
 "#;
 
-    // 1. Compile upstream `lib` independently and serialize `.bmeta` + `EmittedPackage`.
     let (meta_blob, emitted_lib) = {
         let mut db = ProjectDatabase::new();
         db.workspace(Path::new("/cross-pkg-cleanup-lib"));
@@ -121,9 +102,6 @@ function make_resource(log: string[], tag: string) -> LibResource throws never {
         (blob, emitted)
     };
 
-    // 2. Downstream `app` mounts `lib` strictly via `.bmeta`:
-    //    - out-of-body `implement baml.Cleanup for lib.LibPlain` is rejected with E0126.
-    //    - invalid signature inside `implements baml.Cleanup` is rejected with E0120.
     {
         let mut db = ProjectDatabase::new();
         db.workspace(Path::new("/cross-pkg-cleanup-app-bad"));
@@ -171,8 +149,6 @@ function bad_cross_pkg_cleanup(r: lib.LibResource) -> void throws never {
         );
     }
 
-    // 3. Downstream `app` mounts `lib` strictly via `.bmeta` + served package:
-    //    GC finalization and reflection work across the package boundary.
     {
         let mut db = ProjectDatabase::new();
         db.workspace(Path::new("/cross-pkg-cleanup-app-ok"));
@@ -218,13 +194,8 @@ function main() -> string throws never {
     }
 }
 
-// ============================================================================
-// 5. `rust class` Cannot Implement `baml.Cleanup` Directly (E0196)
-// ============================================================================
-
 #[test]
 fn rust_class_cannot_implement_cleanup_directly() {
-    // Directly implementing `baml.Cleanup` on a `rust class` is rejected with E0196.
     let errs = error_diagnostics_for(
         r#"
 rust class Foo {
@@ -251,7 +222,6 @@ rust class Foo {
         diag.message
     );
 
-    // Out-of-body `implement baml.Cleanup for Foo` is already rejected with E0126.
     assert_has_code(
         r#"
 rust class Foo {}
@@ -262,7 +232,6 @@ implement baml.Cleanup for Foo {
         DiagnosticId::OutOfBodyImplementsInClassOnlyInterface,
     );
 
-    // Wrapping a `rust class` in an ordinary `class` that implements `baml.Cleanup` compiles cleanly.
     assert_clean(
         r#"
 rust class Foo {

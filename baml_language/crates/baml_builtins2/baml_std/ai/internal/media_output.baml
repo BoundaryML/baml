@@ -1,19 +1,3 @@
-// Internal helpers for MEDIA-SHAPED OUTPUTS, used by `ai.Agent`. Nothing here
-// is part of the public ai surface.
-//
-// A declared output type made of media is produced from the turn's content
-// blocks, never from SAP-parsing the terminal text (SAP refuses media). This
-// is a port of sys_llm's `parse_llm_output_for_target`
-// (crates/sys_llm/src/lib.rs), error messages included: they are the
-// documented UX for "you asked for an image and the model also talked".
-// Like that port, only `image` has list and text-union forms — `audio[]` and
-// friends were never supported and still fall through to the text parse.
-
-/// (internal) Classify a declared output type as `"<form>:<kind>"`, or `""` when it holds
-/// no media and the ordinary SAP path applies. `type` values only compare
-/// structurally (there is no reflection into a type's shape), so the supported
-/// shapes are enumerated. The nullable list/union forms behave exactly like
-/// their non-null counterparts once decoded, so they share a form.
 function _media_shape(t: reflect.Type) -> string {
     if (t == image.type()) {
         return "one:image";
@@ -51,8 +35,6 @@ function _media_shape(t: reflect.Type) -> string {
     ""
 }
 
-/// (internal) A media block's payload as its BEP-038 `{kind, source, value, mime}`
-/// envelope — the form `baml.json.to<Out>` decodes media back from.
 function _media_envelope(m: root.content.Media) -> baml.json.json {
     baml.json.from(m.media) catch_all (e) {
         _ => {
@@ -64,7 +46,6 @@ function _media_envelope(m: root.content.Media) -> baml.json.json {
     }
 }
 
-/// (internal) The turn's media payloads of `kind`, in order (sys_llm's `media_parts`).
 function _media_of_kind(turn: root.ModelTurn, kind: string) -> baml.json.json[] {
     let out: baml.json.json[] = [];
     for (let b in turn.content) {
@@ -77,9 +58,6 @@ function _media_of_kind(turn: root.ModelTurn, kind: string) -> baml.json.json[] 
     out
 }
 
-/// (internal) The turn's non-blank text and image payloads, in document order
-/// (sys_llm's `mixed_text_image_parts`). Blank text is dropped, as are
-/// reasoning and tool-use blocks, which were never output parts.
 function _media_mixed_parts(turn: root.ModelTurn) -> baml.json.json[] {
     let items: baml.json.json[] = [];
     for (let b in turn.content) {
@@ -121,8 +99,6 @@ function _media_join_text(items: baml.json.json[]) -> baml.json.json {
     out
 }
 
-/// (internal) sys_llm's `reject_mixed_media_only_output`: a media-only output type refuses
-/// to silently drop whatever else the model said.
 function _media_reject_mixed(turn: root.ModelTurn, kind: string, provider: string) -> void {
     let unexpected = 0;
     for (let b in turn.content) {

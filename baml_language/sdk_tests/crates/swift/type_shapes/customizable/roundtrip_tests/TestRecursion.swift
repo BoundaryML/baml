@@ -1,10 +1,3 @@
-// Roundtrip coverage for `Baml.recursion` — port of python_pydantic2
-// `roundtrip_tests/test_recursion.py`.
-//
-// All recursive child fields are optional, so finite values terminate
-// with `nil`. On the Swift side every cycle-forming field is
-// `@BamlIndirect`-boxed by codegen (structs can't contain themselves);
-// the API shape is unchanged.
 import XCTest
 import Baml
 import BamlBridge
@@ -20,12 +13,6 @@ final class TestRecursion: XCTestCase {
     }
 
     func test_recursion_int_binary_tree_deeper_than_the_wire_is_refused() throws {
-        // A class level costs the wire three of the 100 nested messages it
-        // carries (the class, its field's entry, the field's value), and an
-        // argument sits two messages below the call: a chain of 32 trees
-        // crosses. One more, or far more, is refused before the call with the
-        // error the engine raises for an argument it cannot read, never a
-        // panic.
         let atTheLimit = leftChain(32)
         XCTAssertEqual(try Baml.recursion.round_trip_int_binary_tree_sync(t: atTheLimit), atTheLimit)
         for nodes in [33, 1000] {
@@ -65,7 +52,6 @@ final class TestRecursion: XCTestCase {
     }
 }
 
-/// A tree of `nodes` nodes, each the left child of the next.
 private func leftChain(_ nodes: Int) -> Baml.recursion.IntBinaryTree {
     (1..<nodes).reduce(Baml.recursion.IntBinaryTree(value: 0, left: nil, right: nil)) { tree, value in
         Baml.recursion.IntBinaryTree(value: value, left: tree, right: nil)

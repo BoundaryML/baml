@@ -1,22 +1,5 @@
 name: Publish Gradle Plugin (manual)
 
-# Manual, standalone path to publish com.boundaryml.baml to the Gradle Plugin
-# Portal at an arbitrary version WITHOUT cutting a release.
-#
-# Its reason to exist is the FIRST publish: a brand-new Portal plugin id
-# (namespace) requires a one-time human approval by the Gradle team before it
-# goes live, and the approval is warmed by an initial submission. This lets the
-# owner fire that first submission (and any later ad-hoc republish) on demand,
-# independently of release-baml-language.yml's channel gating. Steady-state
-# canary/stable publishing is automated by the publish-gradle-plugin job there;
-# nightlies ride Maven Central instead (the Portal is stable-channels-only).
-#
-# Requires GRADLE_PUBLISH_KEY / GRADLE_PUBLISH_SECRET (the Portal API key +
-# secret), which com.gradle.plugin-publish reads natively. They live in
-# Infisical (boundary-tools → gh-baml-language-release) and are synced into the
-# infisical-github-baml-language-release GitHub Environment, so the job binds
-# to that Environment rather than reading repository secrets.
-
 on:
   workflow_dispatch:
     inputs:

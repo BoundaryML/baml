@@ -24,7 +24,6 @@ export type BamlJsMedia = {
   mime_type?: string;
 } & (
   | { content_type: 'url'; url: string }
-  // `name` is the base name of the file the content was read from.
   | { content_type: 'base64'; base64: string; name?: string }
 );
 

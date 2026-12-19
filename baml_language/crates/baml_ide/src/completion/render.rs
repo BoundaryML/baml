@@ -1,30 +1,15 @@
-//! Rendering a completion's columns (rust-analyzer's `render/`): the detail
-//! string and the documentation for each shape of thing offered.
-//!
-//! This is the completion-side face of the crate-level type renderer
-//! ([`crate::render`]) and the signature engine ([`crate::info`]): a member
-//! here reads identically to the same member on hover, because both go
-//! through `resolved_function_sig_parts`.
-
 use baml_base::SourceFile;
 use baml_compiler2_hir::contributions::Definition;
 use baml_compiler2_hir_ty::method_resolution::MemberDecl;
 
 use crate::info;
 
-/// How a member is being reached, which decides how its signature reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MemberForm {
-    /// Through a value: the `self` receiver is the value already written,
-    /// so the signature hides it.
     Instance,
-    /// Through the type (UFCS): every parameter is passed, `self` included,
-    /// so the signature shows it.
     Qualified,
 }
 
-/// The right-hand column and the tooltip for a member, rendered from the
-/// DECLARATION the enumeration handed back.
 pub(super) fn member(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -45,8 +30,6 @@ pub(super) fn member(
                 info::resolved_function_sig_parts(db, *function, None).render(db, file, style);
             (Some(signature), data.docstring.clone())
         }
-        // A served package's row: its resolved signature, exactly as hover
-        // renders it. A callable row carries no docstring.
         MemberDecl::Method(DeclRef::External(function)) => {
             let signature =
                 crate::render::FnSigParts::of_exported(extern_function_row(db, *function))
@@ -84,7 +67,6 @@ pub(super) fn member(
                     .and_then(|field| field.docstring.clone()),
             )
         }
-        // A field row carries its declaration's docstring (`ExportedFieldAttrs`).
         MemberDecl::ClassField {
             class: DeclRef::External(class),
             index,
@@ -120,8 +102,6 @@ pub(super) fn member(
     }
 }
 
-/// The right-hand column and tooltip for a top-level item — a function's
-/// signature comes from the same engine hover uses.
 pub(super) fn definition(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,

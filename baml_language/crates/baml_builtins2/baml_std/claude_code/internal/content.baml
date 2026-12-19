@@ -1,12 +1,3 @@
-// Claude Code CLI internals: how one turn's prompt reaches the process.
-
-/// (internal) One CLI run's whole input as the single stream-json user
-/// message the CLI reads on stdin (`--input-format stream-json`), newline
-/// terminated. Every prompt takes this path, text-only or not: argv cannot
-/// carry media, Linux caps one argument at 128 KiB and macOS the whole argv
-/// at 1 MiB, and an argv prompt that starts with `-` parses as an option.
-/// Exactly one message: the CLI runs one turn, and emits one result, per
-/// stdin message.
 function stdin_message(parts: ai.internal.HarnessPart[]) -> string {
     let message: json = {
         "type": "user",
@@ -15,8 +6,6 @@ function stdin_message(parts: ai.internal.HarnessPart[]) -> string {
     `${baml.json.stringify(message)}\n`
 }
 
-/// (internal) The turn's input as Messages API content blocks: consecutive
-/// text joins into one text block, and each media part lowers in place.
 function content_blocks(parts: ai.internal.HarnessPart[]) -> json[] {
     let blocks: json[] = [];
     let pending = "";
@@ -38,18 +27,12 @@ function content_blocks(parts: ai.internal.HarnessPart[]) -> json[] {
     blocks
 }
 
-/// (internal) The API rejects empty and whitespace-only text blocks, and a
-/// rendered prompt routinely produces them around media parts.
 function _push_text(blocks: json[], text: string) -> void {
     if (text.trim() != "") {
         blocks.push({ "type": "text", "text": text });
     }
 }
 
-/// (internal) One media part as a content block, shaped as the Messages API
-/// takes it: a URL source passes through, anything else is base64. The CLI
-/// has no audio or video input, so those are a typed error, never a silent
-/// placeholder.
 function _media_block(media: ai.MediaPart) -> json {
     let modality = ai.internal.modality(media);
     let block_type = match (modality) {
@@ -64,7 +47,6 @@ function _media_block(media: ai.MediaPart) -> json {
         return { "type": block_type, "source": { "type": "url", "url": url } };
     }
     let media_type = if (block_type == "image") {
-        // the check is case-insensitive; send the lowercase form the API documents
         let lower = resolved.mime_type.to_lower_case();
         if (!_supported_image_mime(lower)) {
             throw _reject(
@@ -85,8 +67,6 @@ function _media_block(media: ai.MediaPart) -> json {
     }
 }
 
-/// (internal) The four image media types the Messages API accepts on a
-/// base64 source; anything else is a 400 once the CLI sends it.
 function _supported_image_mime(mime: string) -> bool {
     let m = mime.to_lower_case();
     m == "image/jpeg" || m == "image/png" || m == "image/gif" || m == "image/webp"

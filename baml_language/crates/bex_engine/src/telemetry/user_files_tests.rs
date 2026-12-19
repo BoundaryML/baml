@@ -74,8 +74,6 @@ fn no_project_uses_home() {
     );
 }
 
-/// Starts real recordings in child processes whose working directory is a
-/// project, since the destination depends on process-wide state.
 #[test]
 fn recording_starts_in_cwd_project() {
     const EXPECTED: &str = "BAML_USER_FILES_TEST_EXPECTED";
@@ -136,10 +134,8 @@ fn recording_starts_in_cwd_project() {
     std::fs::create_dir_all(&recordings).unwrap();
     std::fs::create_dir_all(&fallback).unwrap();
     run(&recordings, false);
-    // Packed programs keep recording to the user store.
     run(&fallback, true);
 
-    // An unwritable project store falls back to the user store.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -151,7 +147,6 @@ fn recording_starts_in_cwd_project() {
         }
         std::fs::set_permissions(&recordings, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        // So does a writable project store whose CAS is not.
         let cas = root.join(".baml/btel/cas");
         std::fs::create_dir_all(&cas).unwrap();
         std::fs::set_permissions(&cas, std::fs::Permissions::from_mode(0o555)).unwrap();

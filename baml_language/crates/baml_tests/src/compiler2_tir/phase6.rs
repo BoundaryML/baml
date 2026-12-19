@@ -1,16 +1,8 @@
-//! Phase 6 tests: generic type-variable binding and builtin member resolution.
-//!
-//! The four leading matrices consolidate builtin/media return types and
-//! receiver-specific missing-member diagnostics. The remaining tests retain
-//! their focused optional-call, container-establishment, and inference cases.
-
 use super::support::{expr_type_in_function, make_db, render_tir};
 use crate::engine::TestDbExt;
 
 #[test]
 fn nested_nullable_structure() {
-    // Pin the inferred types as well as diagnostics: an Error result can
-    // otherwise suppress the return mismatch and make a broken lookup pass.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -52,8 +44,6 @@ function capture(text: string) -> string {
 "#,
     );
     let tir = render_tir(&db, file);
-    // Only the deliberately non-null `plain_alias` has a needless-chain
-    // diagnostic; an alias to null must count as nullable too.
     assert_eq!(
         tir.matches("!!").count(),
         1,
@@ -84,7 +74,6 @@ function capture(text: string) -> string {
         expr_type_in_function(&db, file, "coalesce", "g ?? G { text: \"\" }"),
         "user.G"
     );
-    // Optional-chain boundary and link nodes share their display spelling.
     assert!(tir.contains("g?.text : string\n"), "{tir}");
     assert!(tir.contains("xs?.[key] : int\n"), "{tir}");
     assert!(tir.contains("xs?.length() : int | null\n"), "{tir}");
@@ -274,8 +263,6 @@ function f(xs: int[]) -> int {
         "expected nominal user.Array<T> to stay distinct from builtin int[], got:\n{tir}"
     );
 }
-
-// ── Optional call (?.()) type inference ──────────────────────────────────────
 
 #[test]
 fn optional_call_basic() {
@@ -595,10 +582,6 @@ function f() -> null {
 
 #[test]
 fn empty_array_reassignment_keeps_declared_element_type() {
-    // Regression: `x = []` must not drop `x`'s declared `int[]`. The assigned
-    // empty would otherwise become an adoptable evolving-never local, and a
-    // later `push` would establish a wrong element type under the declared one
-    // (unsound). `push("hello")` must be rejected against the retained `int[]`.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -612,7 +595,6 @@ function f() -> null {
 "#,
     );
     let tir = render_tir(&db, file);
-    // hir_ty keeps literal grain in mismatch payloads (ruled render family).
     assert!(
         tir.contains("type mismatch: expected int, got \"hello\""),
         "expected `x.push(\"hello\")` to be rejected after `x = []`; got:\n{tir}"
@@ -621,12 +603,6 @@ function f() -> null {
 
 #[test]
 fn generic_construction_cannot_infer_param_from_empty_field() {
-    // Regression (F6): constructing a generic class whose parameter no field
-    // determines — here `T` from `Box { items: [] }` — must report `cannot infer
-    // type parameter`, not silently produce an unspecialized `Box`. The
-    // unspecialized form would otherwise reach MIR lowering carrying a bare type
-    // variable and trip `tir2_to_template`'s `unreachable!`; the diagnostic keeps
-    // the program out of lowering (which only runs error-free).
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -649,9 +625,6 @@ function f() -> int {
 
 #[test]
 fn container_param_default_element_error_reported_once() {
-    // Regression (H1): a container-literal param default with a mismatched
-    // element must report the element error exactly once. The default was
-    // previously typed twice (infer then check), duplicating the diagnostic.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -670,11 +643,6 @@ function pay(items: Money[] = [Money { cents: 1 }]) -> int { 0 }
 
 #[test]
 fn generic_construction_reports_phantom_param() {
-    // A class type parameter used by no field is a phantom that construction
-    // cannot determine: the slot is unsolved at finalize, and an unsolved
-    // instantiation slot is E0002 wherever it was minted (a written argument
-    // or an annotation is what determines it). A field-constrained param
-    // infers from its field and is not reported.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -701,9 +669,6 @@ function f() -> int {
 
 #[test]
 fn assignment_nested_empty_container_adopts_declared_type() {
-    // Regression (M2): reassigning a nested empty literal to a declared
-    // nested-container local adopts the declared element types *recursively* —
-    // the inner `[]` must not leak an unresolved element type under `int[][]`.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -716,8 +681,6 @@ function f() -> null {
 "#,
     );
     let tir = render_tir(&db, file);
-    // The outer renders `int[][]` only if the inner `[]` adopted `int[]`;
-    // without recursive adoption it would render the evolving-never `_[][]`.
     assert!(
         tir.contains("x = [[]] : int[][]"),
         "`x = [[]]` should adopt the declared `int[][]` recursively; got:\n{tir}"
@@ -726,9 +689,6 @@ function f() -> null {
 
 #[test]
 fn catch_handler_empty_array_adopts_expected_type() {
-    // Regression (M1): in a checking position a catch handler body adopts the
-    // expected type — an empty `[]` handler becomes the declared element type,
-    // not `unknown`.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -845,8 +805,6 @@ function f(xs: int[]?) -> int? {
     );
     assert_eq!(
         expr_type_in_function(&db, file, "f", "xs?.push"),
-        // hir_ty peels the chain null and binds the receiver on the callee
-        // value (the ruled chain-callee-peel family).
         "(item: int) -> int throws never"
     );
 }
@@ -870,9 +828,6 @@ function f() -> null {
     );
     assert_eq!(
         expr_type_in_function(&db, file, "f", "g"),
-        // hir_ty instantiates value-refs at the reference (the S16 ruled
-        // "tir-uninstantiated" render family): the unused effect param
-        // solves to `never`.
         "(cb: (x: int) -> string throws never) -> string throws never"
     );
 }
@@ -896,7 +851,6 @@ function f() -> null {
     );
     assert_eq!(
         expr_type_in_function(&db, file, "f", "g"),
-        // hir_ty instantiates the effect param at the value ref (ruled family).
         "(cb: (x: int) -> string throws never) -> string throws never"
     );
 }
@@ -949,8 +903,6 @@ function f() -> null {
     );
     assert_eq!(
         expr_type_in_function(&db, file, "f", "g"),
-        // The catch-all discharges every fact, so the instantiated surface
-        // is `throws never` (hir_ty; more precise than TIR's symbolic form).
         "(cb: () -> int throws string) -> int throws never"
     );
 }
@@ -1022,10 +974,6 @@ function f(xs: int[]) -> null {
     );
     assert_eq!(
         expr_type_in_function(&db, file, "f", "m"),
-        // A standalone generic-method value has no call to solve `U`/`E`:
-        // the value slot `U` stays the error sentinel (the unspecialized
-        // value report owns it), while `E` occurs only in `throws`
-        // positions, so it is an effect and its empty default is `never`.
         "(f: (int) -> !error throws never) -> !error[] throws never"
     );
 }
@@ -1049,7 +997,6 @@ function f() -> null {
     );
     assert_eq!(
         expr_type_in_function(&db, file, "f", "g"),
-        // Effect param instantiated at the value ref (ruled family).
         "(cb: (value: int) -> int throws never, values: int[]) -> int[] throws never"
     );
 }
@@ -1078,11 +1025,6 @@ function f() -> null {
 
 #[test]
 fn stored_lambda_with_omitted_throws_infers_throws_in_expr_type() {
-    // An UNANNOTATED lambda infers its throws surface from its body — a
-    // lambda throws what it throws (BEP-034 middleware relies on this for
-    // body wraps like `() -> { original() }` where the throws is the
-    // enclosing fn's generic `E`). The stored value's type carries the
-    // inferred, concrete surface instead of a blanket `never`.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -1096,9 +1038,6 @@ function f() -> null {
 }
 "#,
     );
-    // FLIPPED: an INFERRED throws surface keeps literal grain (the
-    // spec's callback_effect_param_flows_through fixture pins it; TIR
-    // diverged by widening thrown literals at the surface).
     assert_eq!(
         expr_type_in_function(&db, file, "f", "risky"),
         "(x: int) -> int throws \"boom\""
@@ -1387,8 +1326,6 @@ function f(u: User?) -> string {
 "#,
     );
     let output = render_tir(&db, file);
-    // hir_ty types the failed call with the error sentinel
-    // (replace-with-error; TIR used `unknown`).
     assert!(
         output.contains("}() : !error"),
         "Expected broken-chain call result in output, got:\n{output}"
@@ -1435,8 +1372,6 @@ function f() -> int {
     );
     let output = render_tir(&db, file);
 
-    // hir_ty types the evolving empty through inference vars - the binding
-    // solves straight to `int[]` (no separate evolving display).
     assert!(
         output.contains("let xs = [] : int[]"),
         "expected indexed assignment to sync the let binding type, got:\n{output}"
@@ -1467,7 +1402,6 @@ function f() -> int {
     );
     let output = render_tir(&db, file);
 
-    // hir_ty solves the parent's evolving empty to `int[]` directly.
     assert!(
         output.contains("let xs = [] : int[]"),
         "expected parent xs binding to be established by parent push, got:\n{output}"
@@ -1496,8 +1430,6 @@ function f() -> int {
     );
     let output = render_tir(&db, file);
 
-    // hir_ty solves the element from the FIRST establishment (string) and
-    // re-judges the later push at finalize with literal grain.
     assert!(
         output.contains("let xs = [] : string[]"),
         "expected xs to be established by the first push in the loop body, got:\n{output}"
@@ -1624,7 +1556,6 @@ function f(p: Point) -> string {
     );
 }
 
-/// Ensures an unknown-field arm suppresses usefulness diagnostics.
 #[test]
 fn class_destructure_unknown_field_arm_does_not_emit_non_exhaustive_match() {
     let mut db = make_db();
@@ -1715,7 +1646,6 @@ function f() -> int {
     );
     let output = render_tir(&db, file);
 
-    // hir_ty's dump renders the call as written (no synthetic turbofish).
     assert!(
         output.contains("produce() : user.A"),
         "mixed OR should preserve the informative class branch as a partial expected type for generic return inference, got:\n{output}"
@@ -1724,11 +1654,6 @@ function f() -> int {
 
 #[test]
 fn projection_typed_field_access_reduces_through_the_class_argument() {
-    // A field typed by a projection on the class's own bounded parameter
-    // (`v T.Out` under `T extends HasOut`) reads back through a realized
-    // instantiation as the projection's reduction, never the error
-    // sentinel: the field's declaring interface comes from the class's
-    // bounds, which every lowering of the field type must carry.
     let mut db = make_db();
     let file = db.file(
         "test.baml",

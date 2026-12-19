@@ -1,6 +1,3 @@
-//! Opt-in release-mode diagnostics, not timing assertions in CI.
-//! Each scenario runs in a fresh process so telemetry environment settings never
-//! change underneath VM, processor, or HTTP threads.
 #![cfg(not(target_arch = "wasm32"))]
 #![expect(clippy::print_stdout, reason = "machine-readable benchmark results")]
 
@@ -125,7 +122,6 @@ async fn telemetry_performance_child() {
             prepare_count.fetch_add(1, Ordering::Relaxed);
             let response = cloud_protocol::response(request, &base, &[]);
             candidate_count.fetch_add(response.cas.len(), Ordering::Relaxed);
-            // A slow server is slow to plan as well as to store.
             ResponseTemplate::new(200)
                 .set_body_json(response)
                 .set_delay(delay)
@@ -206,7 +202,6 @@ async fn telemetry_performance_child() {
                 active_samples.push(elapsed);
             }
         }
-        // Do not catch up a missed deadline with an artificial burst.
         let interval = if index + 1 < WARMUP {
             warmup_pace
         } else {

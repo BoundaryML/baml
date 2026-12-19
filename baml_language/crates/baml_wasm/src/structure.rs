@@ -1,23 +1,3 @@
-//! Control-flow structuring: from a planned CFG to nested wasm `block`,
-//! `loop`, `if`, and `br*` instructions.
-//!
-//! 1. Unreachable blocks are dropped.
-//! 2. The graph is made reducible. Every strongly connected region with more
-//!    than one entry gets a dispatch block that becomes its only header: each
-//!    edge into an entry is redirected through a new block that stores the
-//!    entry's number in a label local and jumps to the dispatch block, which
-//!    `br_table`s on the label. The pass recurses into each region's body.
-//!    This is the transformation of LLVM's
-//!    `WebAssemblyFixIrreducibleControlFlow`.
-//! 3. The reducible graph is translated with the dominator-tree algorithm of
-//!    Ramsey, "Beyond Relooper: Recursive Translation of Unstructured Control
-//!    Flow to Structured Control Flow" (ICFP 2022). Loop headers become
-//!    `loop`s; each merge node (two or more forward in-edges) becomes the code
-//!    after a `block` placed inside its immediate dominator, ordered by
-//!    reverse postorder. No block is duplicated.
-//! 4. A peephole pass removes `br 0` immediately before the `end` (or
-//!    `else`) of a `block` or `if`, where falling through has the same effect.
-
 use rustc_hash::FxHashMap;
 use wasm_encoder::{BlockType, Instruction, ValType};
 
@@ -28,8 +8,6 @@ use crate::{
     util::to_u32,
 };
 
-/// Structures a planned function. Returns the function body (without the
-/// final `end`) and adds any label local to `pf.local_types`.
 pub(crate) fn structure(pf: &mut PlannedFunction) -> Result<Vec<Inst>, EmitError> {
     let internal = |m: &str| EmitError::Internal {
         function: pf.name.clone(),
@@ -73,8 +51,6 @@ fn ends_in_transfer(out: &[Inst]) -> bool {
     )
 }
 
-/// Keeps the blocks reachable from `entry`, renumbered in their original
-/// order.
 fn prune_unreachable(blocks: &[PBlock], entry: usize) -> (Vec<PBlock>, usize) {
     let mut seen = vec![false; blocks.len()];
     let mut stack = vec![entry];
@@ -117,8 +93,6 @@ fn predecessors(blocks: &[PBlock]) -> Vec<Vec<usize>> {
     preds
 }
 
-/// Strongly connected components of the subgraph induced by `region`
-/// (iterative Tarjan). Each component is sorted.
 fn sccs(blocks: &[PBlock], region: &[bool]) -> Vec<Vec<usize>> {
     let n = blocks.len();
     let mut index = vec![usize::MAX; n];
@@ -145,7 +119,6 @@ fn sccs(blocks: &[PBlock], region: &[bool]) -> Vec<Vec<usize>> {
         if !region[root] || index[root] != usize::MAX {
             continue;
         }
-        // (node, next successor position)
         let mut call: Vec<(usize, usize)> = vec![(root, 0)];
         index[root] = next;
         low[root] = next;
@@ -191,7 +164,6 @@ fn sccs(blocks: &[PBlock], region: &[bool]) -> Vec<Vec<usize>> {
     out
 }
 
-/// Makes the CFG reducible by adding dispatch blocks (see the module doc).
 fn fix_irreducible(
     blocks: &mut Vec<PBlock>,
     entry: usize,
@@ -199,10 +171,8 @@ fn fix_irreducible(
     label_local: &mut Option<u32>,
 ) {
     let mut region = vec![true; blocks.len()];
-    // Work list of regions (as membership vectors) to process.
     let mut work = vec![std::mem::take(&mut region)];
     while let Some(mut region) = work.pop() {
-        // Blocks added since the region was recorded are outside it.
         region.resize(blocks.len(), false);
         let preds = predecessors(blocks);
         for comp in sccs(blocks, &region) {
@@ -264,10 +234,8 @@ fn fix_irreducible(
     }
 }
 
-/// RPO numbering and dominators of a reducible-or-not CFG.
 struct Analysis {
     rpo: Vec<usize>,
-    /// Position of each block in `rpo`.
     rpo_num: Vec<usize>,
     idom: Vec<usize>,
     dom_children: Vec<Vec<usize>>,
@@ -282,7 +250,6 @@ impl Analysis {
             .iter()
             .map(|b| distinct_successors(&b.term))
             .collect();
-        // Iterative DFS postorder.
         let mut post = Vec::with_capacity(n);
         let mut seen = vec![false; n];
         let mut stack: Vec<(usize, usize)> = vec![(entry, 0)];
@@ -311,7 +278,6 @@ impl Analysis {
                 preds[t].push(i);
             }
         }
-        // Cooper, Harvey, Kennedy: "A Simple, Fast Dominance Algorithm".
         let mut idom = vec![usize::MAX; n];
         idom[entry] = entry;
         let mut changed = true;
@@ -385,7 +351,6 @@ impl Analysis {
         }
     }
 
-    /// Every retreating edge must go to a dominator of its source.
     fn check_reducible(&self, blocks: &[PBlock]) -> Result<(), String> {
         for &b in &self.rpo {
             for t in distinct_successors(&blocks[b].term) {
@@ -410,7 +375,6 @@ struct Emitter<'a> {
     blocks: &'a [PBlock],
     g: &'a Analysis,
     out: Vec<Inst>,
-    /// Enclosing constructs, innermost last.
     ctx: Vec<Ctx>,
     failed: Option<String>,
 }
@@ -420,16 +384,6 @@ impl Emitter<'_> {
         self.out.push(Inst::Wasm(i));
     }
 
-    /// Translates the dominator subtree rooted at `x`.
-    ///
-    /// The translation is the recursive one of Ramsey's paper, run with an
-    /// explicit stack of pending [`Task`]s so that its depth (the depth of
-    /// the dominator tree, which grows with the number of sites in a
-    /// function) does not consume the compiler's own stack. A handler that
-    /// would make several recursive calls in sequence pushes them in
-    /// reverse order, and a call in tail position is pushed instead of made;
-    /// state that the recursive version computes before a call (`self.ctx`,
-    /// emitted code) is updated at the same point.
     fn do_tree(&mut self, x: usize) {
         let mut stack = vec![Task::Tree(x)];
         while let Some(t) = stack.pop() {
@@ -453,8 +407,6 @@ impl Emitter<'_> {
             .copied()
             .filter(|&c| self.g.is_merge[c])
             .collect();
-        // Highest RPO number first: its block is outermost, so its code comes
-        // last.
         merges.sort_by_key(|&c| std::cmp::Reverse(self.g.rpo_num[c]));
         if self.g.is_loop_header[x] {
             self.emit(Instruction::Loop(BlockType::Empty));
@@ -469,7 +421,6 @@ impl Emitter<'_> {
         }
     }
 
-    /// `merges` is consumed from the front.
     fn node_within(&mut self, x: usize, mut merges: Vec<usize>, stack: &mut Vec<Task>) {
         if merges.is_empty() {
             self.out.extend(self.blocks[x].insts.iter().cloned());
@@ -498,9 +449,6 @@ impl Emitter<'_> {
         }
     }
 
-    /// The label depth a branch from `src` to `tgt` uses, if it is a label
-    /// branch (backward edge or merge target); `None` if `tgt` is placed
-    /// inline.
     fn label_for(&mut self, src: usize, tgt: usize) -> Option<u32> {
         if self.g.rpo_num[tgt] <= self.g.rpo_num[src] {
             Some(self.depth_of(Ctx::LoopHeadedBy(tgt)))
@@ -556,7 +504,6 @@ impl Emitter<'_> {
                 let index = *index;
                 let mut all = targets.clone();
                 all.push(*default);
-                // Distinct targets in order of first appearance.
                 let mut distinct: Vec<usize> = Vec::new();
                 let mut seen_targets = rustc_hash::FxHashSet::default();
                 seen_targets.reserve(all.len());
@@ -565,8 +512,6 @@ impl Emitter<'_> {
                         distinct.push(t);
                     }
                 }
-                // Targets placed inline get a block each; the innermost block
-                // is followed by the first inline target.
                 let inline: Vec<usize> = distinct
                     .iter()
                     .copied()
@@ -596,9 +541,6 @@ impl Emitter<'_> {
                 let def = depth_of_target[default];
                 self.emit(Instruction::LocalGet(index));
                 self.emit(Instruction::BrTable(table.into(), def));
-                // Close blocks from the innermost; after closing block i the
-                // code for inline target i runs inside the remaining blocks.
-                // Pushed in reverse so that target 0 runs first.
                 for (i, &u) in inline.iter().enumerate().rev() {
                     let remaining = k - i - 1;
                     stack.extend([
@@ -613,22 +555,15 @@ impl Emitter<'_> {
     }
 }
 
-/// A pending step of [`Emitter::do_tree`].
 enum Task {
-    /// Translate the dominator subtree rooted at a block.
     Tree(usize),
-    /// `node_within(x, merges)` of the paper.
     Within(usize, Vec<usize>),
-    /// A branch from the first block to the second.
     Branch(usize, usize),
     Emit(Instruction<'static>),
-    /// Push `n` copies of a context entry.
     PushCtx(Ctx, usize),
-    /// Pop `n` context entries.
     PopCtx(usize),
 }
 
-/// Removes `br 0` directly before the `end` or `else` of a `block` or `if`.
 fn peephole(insts: Vec<Inst>) -> Vec<Inst> {
     #[derive(Clone, Copy, PartialEq)]
     enum K {

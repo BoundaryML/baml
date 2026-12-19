@@ -28,7 +28,6 @@ func drainTupleStream[T any](t *testing.T, ctx context.Context, stream baml_go.S
 	}
 }
 
-// SDK_PARITY_LINT(skip): C# streams tuples from its own tuples fixture
 func Test_tuples_stream_items(t *testing.T) {
 	ctx := context.Background()
 	stream, err := baml_sdk.TupleStreamsStreamTupleItemsStream(ctx, "x")
@@ -53,7 +52,6 @@ func Test_tuples_stream_items(t *testing.T) {
 	}
 }
 
-// SDK_PARITY_LINT(skip): C# streams tuples from its own tuples fixture
 func Test_tuples_stream_final(t *testing.T) {
 	ctx := context.Background()
 	stream, err := baml_sdk.TupleStreamsStreamTupleFinalStream(ctx, "x")

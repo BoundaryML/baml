@@ -1,6 +1,4 @@
 #!/usr/bin/env -S uv run --script
-# Run from the repository root. Use `upload FILE` to create a campaign, or `download` to fetch every Sheep Council campaign.
-# Add --campaign-id ID and optionally --email-message-id ID to update an existing campaign.
 # /// script
 # requires-python = ">=3.11"
 # dependencies = []

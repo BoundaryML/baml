@@ -50,7 +50,6 @@ export function IssueForm({
   const createFromComment = useMutation(api.issues.createFromComment);
   const attachComment = useMutation(api.issues.attachComment);
 
-  // Filter out the source comment and only show unresolved top-level comments
   const availableComments = comments?.filter(
     (c) => c._id !== sourceCommentId && !c.parentId && !c.resolved
   ) ?? [];
@@ -86,7 +85,6 @@ export function IssueForm({
         });
       }
 
-      // Attach selected comments
       for (const commentId of selectedCommentIds) {
         await attachComment({ id: issueId, commentId });
       }
@@ -152,7 +150,6 @@ export function IssueForm({
             </div>
           )}
 
-          {/* Attach Comments Section */}
           {availableComments.length > 0 && (
             <Collapsible open={showComments} onOpenChange={setShowComments}>
               <CollapsibleTrigger asChild>

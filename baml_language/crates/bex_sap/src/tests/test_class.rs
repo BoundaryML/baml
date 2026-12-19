@@ -1,10 +1,6 @@
 use super::*;
 use crate::{baml_db, baml_ty};
 
-// --- Foo: class with string list ---
-// class Foo { hi string[] }
-// class Bar { foo string }
-
 test_deserializer!(
     test_foo,
     r#"{"hi": ["a", "b"]}"#,
@@ -105,9 +101,6 @@ test_deserializer!(
     {"foo": "Here is how you can build the API call:\n```json\n{\n  \"foo\": {\n    \"world\": [\n      \"bar\"\n    ]\n  }\n}\n```"}
 );
 
-// --- Optional Foo ---
-// class Foo { foo string? }
-
 test_deserializer!(
     test_optional_foo,
     r#"{}"#,
@@ -131,9 +124,6 @@ test_deserializer!(
     },
     { "foo": "" }
 );
-
-// --- Multi-fielded Foo ---
-// class Foo { one string, two string? }
 
 test_deserializer!(
     test_multi_fielded_foo,
@@ -161,9 +151,6 @@ test_deserializer!(
     { "one": "a", "two": "b" }
 );
 
-// Regression for #4589: a valid optional class must not lose to its null arm
-// merely because the class contains omitted optional fields. This keeps the
-// reported required/present/explicit-null comparison in one coercion.
 test_deserializer!(
     test_optional_class_with_omitted_nested_optional_class,
     r#"{
@@ -279,9 +266,6 @@ test_deserializer!(
     { "one": "hi", "two": "hello" }
 );
 
-// --- Multi-fielded Foo with list ---
-// class Foo { a int, b string, c string[] }
-
 test_deserializer!(
     test_multi_fielded_foo_with_list,
     r#"{"a": 1, "b": "hi", "c": ["a", "b"]}"#,
@@ -295,10 +279,6 @@ test_deserializer!(
     },
     { "a": 1, "b": "hi", "c": ["a", "b"] }
 );
-
-// --- Nested class ---
-// class Foo { a string }
-// class Bar { foo Foo }
 
 test_deserializer!(
     test_nested_class,
@@ -372,9 +352,6 @@ test_deserializer!(
     },
     { "foo": { "a": "hi" } }
 );
-
-// --- Resume ---
-// class Resume { name string, email string?, phone string?, experience string[], education string[], skills string[] }
 
 test_deserializer!(
     test_resume,
@@ -482,15 +459,6 @@ test_partial_deserializer!(
     }
 );
 
-// --- Class with aliases ---
-// class TestClassAlias {
-//     key string @alias("key-dash")
-//     key2 string @alias("key21")
-//     key3 string @alias("key with space")
-//     key4 string //unaliased
-//     key5 string @alias("key.with.punctuation/123")
-// }
-
 test_deserializer!(
     test_aliases,
     r#"{
@@ -519,10 +487,6 @@ test_deserializer!(
     }
 );
 
-// --- Simple class with nested class ---
-// class SimpleTest { answer Answer }
-// class Answer { content float }
-
 test_deserializer!(
     test_class_with_whitespace_keys,
     r#"{" answer ": {" content ": 78.54}}"#,
@@ -541,10 +505,6 @@ test_deserializer!(
         }
     }
 );
-
-// --- Class with nested class list ---
-// class Resume { name string, education Education[], skills string[] }
-// class Education { school string, degree string, year int }
 
 test_deserializer!(
     test_class_with_nested_list,
@@ -637,12 +597,6 @@ test_deserializer!(
         }
     ]
 );
-
-// --- Function classes with union ---
-// class Function { selected (Function1 | Function2 | Function3) }
-// class Function1 { function_name string, radius int }
-// class Function2 { function_name string, diameter int }
-// class Function3 { function_name string, length int, breadth int }
 
 fn make_function_db() -> TypeRefDb<'static, &'static str> {
     crate::baml_db! {
@@ -743,10 +697,6 @@ test_deserializer!(
     }
 );
 
-// --- Nested obj from string fails ---
-// class Foo { foo Bar }
-// class Bar { bar string, option int? }
-
 test_failing_deserializer!(
     test_nested_obj_from_string_fails_0,
     r#"My inner string"#,
@@ -823,11 +773,6 @@ test_deserializer!(
     { "foo": true }
 );
 
-// --- Nested classes with aliases ---
-// class Nested { prop3 string|null, prop4 string|null @alias("blah"), prop20 Nested2 }
-// class Nested2 { prop11 string|null, prop12 string|null @alias("blah") }
-// class Schema { prop1 string|null, prop2 Nested|string, prop5 (string|null)[], prop6 string|Nested[] @alias("blah"), nested_attrs (string|null|Nested)[], parens (string|null), other_group (string|(int|string)) @alias(other) }
-
 test_deserializer!(
     test_nested_classes_with_aliases,
     r#"
@@ -888,9 +833,6 @@ test_deserializer!(
         "other_group": "other"
     }
 );
-
-// --- Notion Page test (test_ekinsdrow) ---
-// This is a large test with many interconnected types for Notion blocks.
 
 test_deserializer!(
     test_ekinsdrow,
@@ -1110,11 +1052,6 @@ test_deserializer!(
     }
 );
 
-// --- Escaped quotes test ---
-// class DoCommandACReturnType { sections (TextSection | CodeSection)[] }
-// class TextSection { text string }
-// class CodeSection { code_language string, code string }
-
 test_deserializer!(
     test_escaped_quotes,
     r#"
@@ -1168,9 +1105,6 @@ Here's the redesigned code with these changes:
     }
 );
 
-// --- Object stream test ---
-// class Foo { a int, c int, b int }
-
 test_partial_deserializer!(
     test_object_finished_ints,
     r#"{"a": 1234,"b": 1234, "c": 1234}"#,
@@ -1184,8 +1118,6 @@ test_partial_deserializer!(
     },
     {"a": 1234, "b": 1234, "c": 1234}
 );
-
-// --- Empty string value ---
 
 test_deserializer!(
     test_empty_string_value,
@@ -1253,9 +1185,6 @@ test_deserializer!(
     }
 );
 
-// --- Recursive type ---
-// class Foo { pointer Foo? }
-
 test_deserializer!(
     test_recursive_type,
     r#"
@@ -1304,9 +1233,6 @@ test_deserializer!(
     }
 );
 
-// --- Recursive type with union ---
-// class Foo { pointer Foo | int }
-
 test_deserializer!(
     test_recursive_type_with_union,
     r#"
@@ -1331,10 +1257,6 @@ test_deserializer!(
         },
     }
 );
-
-// --- Mutually recursive ---
-// class Foo { b Bar | int }
-// class Bar { f Foo | int }
 
 test_deserializer!(
     test_mutually_recursive_with_union,
@@ -1391,9 +1313,6 @@ test_deserializer!(
         },
     }
 );
-
-// --- Recursive union on multiple fields ---
-// class Foo { rec_one Foo | int, rec_two Foo | int }
 
 test_deserializer!(
     test_recursive_union_on_multiple_fields_single_line,
@@ -1473,9 +1392,6 @@ test_deserializer!(
     }
 );
 
-// --- Recursive single line with bool ---
-// class Foo { rec_one Foo | int | bool, rec_two Foo | int | bool }
-
 test_deserializer!(
     test_recursive_single_line,
     r#"
@@ -1496,9 +1412,6 @@ test_deserializer!(
         "rec_two": false
     }
 );
-
-// --- Complex recursive union ---
-// class Foo { rec_one Foo | int | bool, rec_two Foo | int | bool | null }
 
 test_deserializer!(
     test_recursive_union_on_multiple_fields_single_line_without_quotes_complex,
@@ -1545,8 +1458,6 @@ test_deserializer!(
     }
 );
 
-// --- String in object with unescaped quotes ---
-
 test_deserializer!(
     test_string_in_object_with_unescaped_quotes,
     r#"
@@ -1570,8 +1481,6 @@ test_deserializer!(
     }
 );
 
-// --- Array in object ---
-
 test_deserializer!(
     test_array_in_object,
     r#"
@@ -1590,10 +1499,6 @@ test_deserializer!(
         "rec_two": vec!["third", "fourth"]
     }
 );
-
-// --- Enum without leading newline ---
-// class WithFoo { foo Foo, name string }
-// enum Foo { FOO, BAR }
 
 test_deserializer!(
     test_enum_without_leading_newline,
@@ -1614,11 +1519,8 @@ test_deserializer!(
     }
 );
 
-// --- Aliases with capitalized key ---
-
 test_deserializer!(
     test_aliases_with_capitalized_key,
-    // Key21 is now capitalized, but we should still be able to parse it.
     r#"{
       "key-dash": "This is a value with a dash",
       "Key21": "This is a value for key21",
@@ -1645,8 +1547,6 @@ test_deserializer!(
     }
 );
 
-// --- Class with capitalization ---
-
 test_deserializer!(
     test_class_with_capitalization,
     r#"{"Answer": {" content ": 78.54}}"#,
@@ -1666,10 +1566,6 @@ test_deserializer!(
     }
 );
 
-// --- Skip field ---
-// class SkipField { dont_skip string, skip_this_one string? @skip }
-// @skip doesn't map to sap_model, so we model it as optional_field
-
 test_deserializer!(
     test_skip_field,
     r#"{"dont_skip": "ok"}"#,
@@ -1686,7 +1582,6 @@ test_deserializer!(
     }
 );
 
-// Test case courtesy of https://discord.com/channels/1119368998161752075/1486485390599913514
 test_deserializer!(
     test_class_with_braces_in_string_value,
     r#"I'll analyze the parser systematically, tracing each literal string used in matching/validation logic.
@@ -1770,10 +1665,3 @@ These are validated only for being non-empty strings — **no literal content re
     }
 );
 
-// Skipped tests:
-// - test_optional_list (uses test_partial_deserializer_streaming! which doesn't exist)
-// - test_integ_test_failure (uses test_partial_deserializer_streaming!)
-// - test_string_in_object_with_unescaped_quotes_2 (uses test_partial_deserializer_streaming!)
-// - test_string_in_object_with_unescaped_quotes_3 (uses test_partial_deserializer_streaming!)
-// - test_partial_array_in_object (uses test_partial_deserializer_streaming!)
-// - test_array_with_unescaped_quotes (uses test_partial_deserializer_streaming!)

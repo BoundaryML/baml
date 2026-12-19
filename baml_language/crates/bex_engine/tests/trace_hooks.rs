@@ -1,4 +1,3 @@
-//! Host entry, moving GC and cancellation are observable only from the embedder.
 mod common;
 
 use std::{sync::Arc, time::Duration};
@@ -290,8 +289,6 @@ async fn cancelling_a_hook_propagates_and_does_not_suppress_later_sdk_calls() {
 
 #[tokio::test]
 async fn linked_hooked_callee_cannot_enter_through_call_exact_args() {
-    // A call emitted against an external package has no source hook metadata.
-    // Reproduce that call site before the engine classifies the linked image.
     let mut program = common::compile_for_engine(
         r#"
         function hook() -> trace.Options throws never { trace.context(metadata = { "executed": true }) }
@@ -302,10 +299,6 @@ async fn linked_hooked_callee_cannot_enter_through_call_exact_args() {
     );
     let mut rewritten = 0;
     for object in &mut program.objects.0 {
-        // Reproduce only main's externally emitted call to target. Stdlib
-        // helpers also have declared hooks and must keep their own call sites.
-        // A pooled function carries no name, only its identity; before the
-        // program is loaded nothing owns it, so match the declaration.
         if let bex_vm_types::Object::Function(function) = object
             && function
                 .identity
@@ -342,8 +335,6 @@ async fn linked_hooked_callee_cannot_enter_through_call_exact_args() {
 
 #[tokio::test]
 async fn internal_vm_failure_in_a_hook_is_not_treated_as_a_null_decision() {
-    // The compiler never emits a non-callable indirect callee. Deliberately
-    // break that invariant to test the host-visible internal-error boundary.
     let mut program = common::compile_for_engine(SOURCE);
     let mut replaced = false;
     for object in &mut program.objects.0 {
@@ -361,8 +352,6 @@ async fn internal_vm_failure_in_a_hook_is_not_treated_as_a_null_decision() {
                         bex_vm_types::Instruction::Return,
                     ],
                     constants: vec![bex_vm_types::ConstValue::Int(1)],
-                    // A zero-argument call, so the code passes the load-time
-                    // stack check and fails only when it runs.
                     call_layouts: std::collections::BTreeMap::from([(
                         1,
                         baml_type::CallLayout(Vec::new()),
@@ -423,8 +412,6 @@ async fn telemetry_off_selects_ordinary_bytecode_and_never_executes_hooks() {
     );
     for index in [main_index, target_index, builtin_index] {
         let pointer = engine.heap().compile_time_ptr(index);
-        // SAFETY: this immutable compile-time object is owned by the engine
-        // for the full test and never moves during garbage collection.
         #[allow(unsafe_code)]
         let bex_vm_types::Object::Function(function) = (unsafe { pointer.get() }) else {
             panic!("function")
@@ -616,7 +603,6 @@ function main() -> int {
         if let bex_vm_types::Object::Function(function) = object
             && matches!(function.name().as_str(), "entry" | "creator")
         {
-            // Test the internal strategy without allowing user source to opt in.
             function.trace_passthrough = true;
         }
     }

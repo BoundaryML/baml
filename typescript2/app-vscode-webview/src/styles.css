@@ -1,12 +1,9 @@
-/* Tailwind v4 layers (no preflight — the shared file has a scoped reset) */
 @layer base, theme, components, utilities;
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
 
-/* Shared playground tokens + scoped reset */
 @import "../../pkg-playground/src/styles/playground.css";
 
-/* ── Webview shell ─────────────────────────────────────────────────── */
 html,
 body,
 #root {

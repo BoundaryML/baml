@@ -1,12 +1,6 @@
 #ifndef BAML_TEST_H_
 #define BAML_TEST_H_
 
-// Minimal, dependency-free test harness for the C++ sdk-test fixtures.
-// Each customizable/tests/*.cc registers cases with BAML_TEST(name);
-// exactly one file per fixture invokes BAML_TEST_MAIN(). The runner prints
-// one line per case and exits non-zero on any failure, which is all
-// test.sh / run_test_cmd need.
-
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -78,7 +72,7 @@ inline int run_all() {
   return failed == 0 ? 0 : 1;
 }
 
-}  // namespace baml_test
+}
 
 #define BAML_TEST(name)                                                       \
   static void baml_test_case_##name();                                        \
@@ -114,4 +108,4 @@ inline int run_all() {
     return ::baml_test::run_all();                    \
   }
 
-#endif  // BAML_TEST_H_
+#endif

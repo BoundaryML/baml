@@ -1,10 +1,14 @@
 # baml_bridge
 
-Python bindings for the BAML runtime (powered by `bex_engine`).
+Python runtime bindings for BAML, powered by `bex_engine`.
 
-`baml_bridge` is the bridge layer that generated `baml_sdk` packages
-import at runtime: it provides the `BamlRuntime` singleton, the
-protobuf encoder/decoder and the function/method factories.
+`baml_bridge` is the runtime layer imported by Python SDK packages generated with
+`baml bridge build`. It provides the `BamlRuntime` singleton, protobuf value
+encoding/decoding, stream and handle wrappers, and function/method factories.
+
+Most applications consume `baml_bridge` indirectly through a generated SDK
+(default package `baml_sdk`). Direct use is primarily for runtime authors and
+bridge tests:
 
 ```python
 from baml_bridge import BamlRuntime
@@ -15,35 +19,35 @@ rt = BamlRuntime.initialize_runtime(
 )
 ```
 
-This package is generally consumed indirectly via the code generated
-by `baml-cli generate --target python` — direct use is reserved for
-runtime authors and bridge tests.
-
 ## Package name and location
 
-The generated SDK never names its own package, so it imports under whatever
-name and location it is installed at. `package_name` in the generator section
-picks both: by default the SDK is `baml_sdk` in `output_dir`. A library that
-ships a generated SDK can nest it inside its own package, so it does not
-install a top-level `baml_sdk` that another library's SDK would overwrite:
+Configure a Python bridge in `baml.toml` under `[bridge.<name>]` (or add one
+with `baml bridge add --language python`) and build it with `baml bridge build`.
+
+The generated SDK never hardcodes its own package name, so it imports under
+whatever name and location it is installed at. By default, the SDK is written as
+`baml_sdk` inside `destination` (which defaults to `.`). Setting `package_name`
+lets a library nest its generated SDK inside its own package instead of claiming
+top-level `baml_sdk`:
 
 ```toml
-[generator.python]
-output_type = "python/pydantic"
+# baml.toml
+[bridge.python]
+language = "python/pydantic"
 naming_convention = "language"
-output_dir = "src"                     # the import root
+destination = "src"                    # the import root
 package_name = "my_app._generated"     # written to src/my_app/_generated
 ```
 
-BAML creates missing parent directories but never writes or edits `my_app/__init__.py`. One process still holds one
-BAML program: two generated SDKs imported into the same process replace each
-other's program.
+BAML creates missing parent directories but never writes or edits
+`my_app/__init__.py`. One process still holds one BAML program: importing two
+generated SDKs into the same process replaces the active runtime program.
 
 ## Python callback execution
 
-Passing a Python callable to BAML uses the environment of the call that
-invokes it. Reusing a callback across threads, event loops, or requests does
-not retain its registration environment.
+Passing a Python callable to BAML uses the environment of the call that invokes
+it. Reusing a callback across threads, event loops, or requests does not retain
+its registration environment.
 
 | BAML entry | Python callback | Execution environment |
 | --- | --- | --- |
@@ -53,47 +57,43 @@ not retain its registration environment.
 
 The generated type of a callback parameter or class field accepts both forms:
 `typing.Callable[[...], typing.Union[R, typing.Coroutine[typing.Any, typing.Any, R]]]`,
-so a type checker takes a plain function and an `async def` for it.
+so type checkers accept both plain functions and `async def` callables.
 
-A class has one type for a field, whoever built the instance. A call of a
-function-typed field therefore has the type `R | Coroutine[Any, Any, R]` also
-on an instance that BAML returned, where the callable is a BAML closure and
-the call returns a coroutine of `R`. A function that BAML returns directly,
-and a callable that BAML passes to a callback, is typed as the BAML closure it
-is: like a generated function, `await closure(...)` gives `R`, optional
-parameters are keyword-only, and the blocking `closure.call_sync(...)` returns
-`R` directly.
+Because a class has one field type regardless of who constructed the instance,
+calling a function-typed field on a BAML-returned instance has the same
+`R | Coroutine[Any, Any, R]` type even though the runtime callable is a BAML
+closure returning a coroutine of `R`. A function that BAML returns directly, or
+a BAML closure passed as an argument to a callback, is typed as a BAML closure:
+like a generated function, `await closure(...)` returns `R`, optional parameters
+are keyword-only, and blocking `closure.call_sync(...)` returns `R` directly.
 
-Each dispatch of an async entry receives a separate copy of its application
-`ContextVars`. Callback writes do not change the awaiting task's context or
-another dispatch's context. An async callback need not run in the caller's
-exact `asyncio.Task`.
-
-A synchronous entry blocks its calling thread, including any application loop
-running there. Coroutine callbacks of that entry must use resources of their
-executing worker loop. Awaiting resources owned by the blocked loop is unsupported.
-
-Returned BAML closures support `await closure(...)` and the blocking
-`closure.call_sync(...)`. Passing a closure back into BAML preserves
-its native function handle. Each new invocation selects its own environment.
-
-Cancelling a BAML call cancels executing coroutine callbacks on their owning
-loops. Callback tasks retain their arguments and context until their bodies
-and async cleanup finish. Cancellation does not interrupt a synchronous Python
-body. A callback that suppresses cancellation may finish later; its result
-does not revive the cancelled BAML call.
+- **Context isolation**: Each dispatch of an async entry receives a separate
+  copy of the entry's `ContextVars`. Mutations inside a callback do not affect
+  the awaiting task's context or other dispatches. An async callback does not
+  necessarily run in the caller's exact `asyncio.Task`.
+- **Synchronous entries**: A synchronous entry blocks its calling thread,
+  including any event loop running on that thread. Coroutine callbacks invoked
+  from a synchronous entry run on a bridge-owned worker loop and must not await
+  resources bound to the blocked thread's loop.
+- **Closure round-tripping**: Returned BAML closures support `await closure(...)`
+  and `closure.call_sync(...)`. Passing a closure back into BAML preserves its
+  native function handle, and each invocation selects its own environment.
+- **Cancellation**: Cancelling a BAML call cancels executing coroutine callbacks
+  on their owning loops. Callback tasks retain their arguments and context until
+  their bodies and async cleanup finish. Cancellation does not interrupt a
+  synchronous Python body. A callback that suppresses cancellation may finish
+  later, but its result does not revive the cancelled BAML call.
 
 ## Unobserved errors of spawned tasks
 
-A BAML `spawn { ... }` task can end with an error that no code awaits. The
-runtime finds such a task at a later garbage collection or at shutdown, and
-reports its error one time to one handler for the process. The default handler
-prints the traceback and ends the process, as an uncaught exception ends a
-script (exit status 1; on Windows the process terminates itself with
-`SIGTERM`). If the task was cancelled, the default only prints.
+A BAML `spawn { ... }` task can fail with an error that no code awaits. The
+runtime detects such a task during a later garbage collection or at shutdown and
+reports its error once to a process-wide handler. The default handler prints the
+traceback and terminates the process with exit status `1` (or `SIGTERM` on
+Windows); if the task was cancelled, the default handler only prints.
 
-A server must usually not end because of one stray task. It installs a
-handler that reports the error and returns:
+Long-running servers should usually install a handler that logs or reports the
+error and returns:
 
 ```python
 import logging
@@ -108,45 +108,52 @@ def report(error: BaseException, cancelled: bool) -> None:
 baml_bridge.set_unhandled_spawn_error_handler(report)
 ```
 
-- `error` is the exception that a call raises for the same failure (a
-  `BamlError`, a `BamlPanic`, or the exception a Python callback raised). Its
-  traceback has the BAML frames. `cancelled` is `True` when the task was
-  cancelled: its cancellation fired before it failed, or `cancel()` was called
-  on it at any time, also after it failed.
-- The handler runs on a thread of the BAML runtime, not on the thread or the
-  event loop that made the call, and no event loop runs on that thread. It must
-  return soon and must not call BAML. To reach the application, use
-  `loop.call_soon_threadsafe` or a queue.
-- If the handler raises, the bridge prints the error of the task, gives the
-  exception of the handler to `sys.unraisablehook`, and the process continues.
-- `set_unhandled_spawn_error_handler` returns the handler that it replaces.
-  `None` restores `default_unhandled_spawn_error_handler`. A handler can call
-  the default for the errors that must end the process.
+- `error` is the exception a direct call would raise for the same failure (a
+  `BamlError`, a `BamlPanic`, or the exception raised by a Python callback),
+  with BAML frames attached to its traceback. `cancelled` is `True` when the
+  task was cancelled (either before failing or via `cancel()` at any time,
+  including after failure).
+- The handler runs on a BAML runtime thread with no running event loop, not on
+  the caller's thread or event loop. It must return promptly and must not call
+  back into BAML. To hand off work to application code, use
+  `loop.call_soon_threadsafe` or a thread-safe queue.
+- If the handler itself raises, the bridge prints the task's original error,
+  forwards the handler's exception to `sys.unraisablehook`, and the process
+  continues.
+- `set_unhandled_spawn_error_handler` returns the previously installed handler.
+  Passing `None` restores `default_unhandled_spawn_error_handler`, which a
+  custom handler may also call directly for fatal errors.
 
 ## Thrown values with no Python class
 
-A `BamlError` or `BamlPanic` carries the thrown BAML value as `.value`. Where
-the generated SDK has a class for it, `.value` is an instance of that class.
-A thrown value can also be of a class that has no Python class: a process that
-uses `baml_bridge` with no generated SDK has none, and a program can make a
-class at run time. Such an instance is a `baml_bridge.BamlClassInstance`:
+A `BamlError` or `BamlPanic` carries the thrown BAML value as `.value`. When the
+generated SDK defines a Python class for that BAML type, `.value` is an instance
+of that class. When no Python class exists (for example, when using
+`baml_bridge` without a generated SDK, or for a class created at runtime), the
+thrown value is decoded as a `baml_bridge.BamlClassInstance`:
 
 ```python
+from baml_bridge import BamlError, call_function_sync
+
 try:
-    call_function_sync(runtime, "missing", {}).result()
+    # Calling a function while omitting a required argument
+    call_function_sync(runtime, "Greet", {})
 except BamlError as error:
     error.class_name                # "baml.errors.InvalidArgument"
-    error.value.class_name          # the same name, also on a nested instance
-    error.value.fields["message"]   # fields under their BAML names
+    error.value.class_name          # the same name, also on nested instances
+    error.value.fields["message"]   # fields keyed by their BAML names
 ```
 
-A returned value is different: it has a declared type that a typed caller
-relies on, so a returned instance of a class with no Python class is an error.
+Returned values differ from thrown values: a typed caller relies on the declared
+return type, so returning an instance of a class with no generated Python class
+raises an error.
 
 ## Requirements
 
 - Python 3.10+
 - `protobuf >= 6.31.1`
+- `pydantic >= 2`
+- `typing-extensions >= 4.14.0`
 
 ## License
 

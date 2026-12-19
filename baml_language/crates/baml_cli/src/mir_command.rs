@@ -1,8 +1,3 @@
-//! `baml mir`: print the MIR of a project, a file, a package or a snippet.
-//!
-//! A debugging aid for compiler work, hidden from `--help`. Its text is not a
-//! stable format: it changes whenever MIR or its printer does.
-
 use std::{
     collections::BTreeMap,
     fmt::Write as _,
@@ -28,7 +23,6 @@ use crate::{
     output::{Command, CommandContext, Outcome, Report, Style},
 };
 
-/// Print the MIR of BAML code.
 #[derive(Args, Debug)]
 #[command(after_long_help = "\
 The output is a debugging aid, not a stable format.
@@ -46,40 +40,30 @@ Examples:
   Count the sites that break each MIR contract rule:
     baml mir --all-packages --verify --opt O0")]
 pub struct MirArgs {
-    /// A project directory or one `.baml` file. Defaults to the nearest project.
     #[arg(value_name = "PATH")]
     pub path: Option<PathBuf>,
 
-    /// A snippet instead of a path, wrapped the way `baml run -e` wraps one.
     #[arg(short = 'e', long = "expression", allow_hyphen_values = true)]
     pub expression: Option<String>,
 
-    /// Only these functions and globals: a qualified name, or a suffix of one.
     #[arg(long = "function", value_name = "NAME")]
     pub functions: Vec<String>,
 
-    /// Only this package; `baml` for the standard library's core.
     #[arg(long, value_name = "NAME", conflicts_with = "all_packages")]
     pub package: Option<String>,
 
-    /// Every package of the program, the standard library included.
     #[arg(long)]
     pub all_packages: bool,
 
-    /// The optimization level to lower at.
     #[arg(long, value_enum, default_value_t = MirOpt::O2)]
     pub opt: MirOpt,
 
-    /// Print counts of MIR constructs instead of bodies.
     #[arg(long)]
     pub stats: bool,
 
-    /// Run the MIR verifier and print, per rule, how many sites break it
-    /// (and which, unless a whole standard library package is counted).
     #[arg(long, conflicts_with = "stats")]
     pub verify: bool,
 
-    /// With `--verify`, also list every site a rule cannot judge.
     #[arg(long, requires = "verify")]
     pub unjudged: bool,
 }
@@ -104,18 +88,14 @@ impl From<MirOpt> for OptLevel {
     }
 }
 
-/// What a run of the command produced.
 enum Dump {
-    /// The source has errors: their rendering, for stderr.
     Refused(String),
-    /// The MIR text, and one message per body lowering failed on.
     Printed {
         text: String,
         compiler_bugs: Vec<String>,
     },
 }
 
-/// The printed MIR or counts. JSON is the text as one string.
 #[derive(Debug, serde::Serialize)]
 #[serde(transparent)]
 pub(crate) struct MirText(String);
@@ -163,7 +143,6 @@ impl Command for MirArgs {
 
 impl MirArgs {
     fn dump(&self, project_dir: Option<&Path>) -> Result<Dump> {
-        // Wrong MIR is what this is most needed for.
         baml_env::set_unsafe_compilation();
         let (db, package) = self.load(project_dir)?;
         let diagnostics = ProjectDiagnostics::collect(&db);
@@ -211,8 +190,6 @@ impl MirArgs {
             text = stats.render();
         }
         if let Some(verification) = verification {
-            // A whole standard library package breaks rules at thousands
-            // of sites; its counts are the point there, not the list.
             let whole_standard_library = self.functions.is_empty()
                 && roots
                     .iter()
@@ -225,8 +202,6 @@ impl MirArgs {
         })
     }
 
-    /// The database and the package the command is about, loaded the way
-    /// `run` loads a project, a standalone file or an `-e` expression.
     fn load(&self, project_dir: Option<&Path>) -> Result<(ProjectDatabase, SourceRoot)> {
         if self.path.is_some() && project_dir.is_some() {
             crate::usage_bail!("`PATH` and `--project-dir` both name the sources; pass one.");
@@ -234,8 +209,6 @@ impl MirArgs {
         let file = self
             .path
             .as_deref()
-            // A directory is a project whatever it is named; a missing
-            // `.baml` path is reported as a missing file.
             .filter(|path| {
                 path.is_file()
                     || (!path.is_dir() && path.extension().is_some_and(|ext| ext == "baml"))
@@ -253,8 +226,6 @@ impl MirArgs {
             let source = crate::run_command::load_standalone_source(file)?;
             return Ok((source.db, source.package));
         }
-        // Outside any project the standard library is still a program to
-        // print with `--package` or `--all-packages`.
         let project =
             crate::project_session::ProjectSession::open_lenient(project_dir, None, "baml mir")?;
         if project.resolved.package.files.is_empty() && self.package.is_none() && !self.all_packages
@@ -264,7 +235,6 @@ impl MirArgs {
         Ok((project.db, project.package))
     }
 
-    /// The packages to print, in the program's own order.
     fn roots(&self, db: &ProjectDatabase, package: SourceRoot) -> Result<Vec<SourceRoot>> {
         let world = world_roots(db, package);
         if self.all_packages {
@@ -289,7 +259,6 @@ impl MirArgs {
                 names.join(", ")
             );
         }
-        // A display label does not identify a package: two may share one.
         if chosen.len() > 1 {
             crate::usage_bail!(
                 "{} packages are named `{name}`; `--package` cannot tell them apart",
@@ -299,7 +268,6 @@ impl MirArgs {
         Ok(chosen)
     }
 
-    /// Whether `--function` lets the item named `name` through.
     fn selects(&self, name: &str) -> bool {
         self.functions.is_empty()
             || self.functions.iter().any(|wanted| {
@@ -417,8 +385,6 @@ impl Printer<'_> {
         }
     }
 
-    /// Records a package lowering failure or panic. Lowering runs only
-    /// on checked code, so either is a compiler bug.
     fn report(&mut self, name: &str, lowered: std::thread::Result<Result<(), String>>) {
         let message = match lowered {
             Ok(Ok(())) => return,
@@ -446,7 +412,6 @@ enum ItemKind {
     PackageInit,
 }
 
-/// A caught panic's message.
 fn panic_message(panic: &(dyn std::any::Any + Send)) -> Option<String> {
     panic
         .downcast_ref::<String>()
@@ -454,16 +419,12 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> Option<String> {
         .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_string()))
 }
 
-/// The most sites listed per rule.
 const SITES_PER_RULE: usize = 20;
 
-/// What `--verify` found: per contract rule, the sites that break it and
-/// those it cannot judge, and the bodies the structural verifier rejects.
 #[derive(Default)]
 struct Verification {
     bodies: usize,
     lowering_failures: usize,
-    /// Bodies the structural verifier panicked on, not yet reported.
     structural: Vec<(String, String)>,
     structural_failures: usize,
     violations: BTreeMap<Rule, Vec<(String, Violation)>>,
@@ -489,14 +450,10 @@ impl Verification {
 
     fn check<'db>(&mut self, lookup: &dyn BcuLookup<'db>, subject: Subject<'_>) {
         let Subject::Function { callee, function } = subject;
-        // A function written in Rust is checked as a declaration: it has no
-        // body to count.
         match &function.kind {
             MirFunctionKind::Bytecode(_) => self.bodies += 1,
             MirFunctionKind::Builtin { .. } => {}
         }
-        // The structural rules assert; a failure is a compiler bug, reported
-        // with the function's name once the body is done.
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             baml_db::baml_compiler2_mir::verify(lookup, subject);
         })) {
@@ -505,8 +462,6 @@ impl Verification {
                 name,
                 panic_message(&*panic).unwrap_or_else(|| "panicked".to_string()),
             ));
-            // The contract rules assume well-formed MIR: counting them over a
-            // body the structural rules reject could panic too.
             return;
         }
         let report = count_violations(lookup, subject);
@@ -590,8 +545,6 @@ impl Verification {
     }
 }
 
-/// Counts of the MIR constructs the compiler work is measured by, taken
-/// from the lowered bodies and their declared local types.
 #[derive(Default)]
 struct Stats {
     functions: usize,
@@ -862,7 +815,6 @@ impl Stats {
     }
 }
 
-/// The kinds a virtual call's dispatch operand can be declared as.
 const DISPATCH_KINDS: [&str; 8] = [
     "class",
     "interface",
@@ -874,7 +826,6 @@ const DISPATCH_KINDS: [&str; 8] = [
     "other",
 ];
 
-/// A map's entries, largest count first, then by key.
 fn sorted_by_count<K: Clone + Ord>(counts: &BTreeMap<K, usize>) -> Vec<(K, usize)> {
     let mut entries: Vec<(K, usize)> = counts.iter().map(|(k, v)| (k.clone(), *v)).collect();
     entries.sort_by(|(left_key, left), (right_key, right)| {
@@ -896,7 +847,6 @@ fn intrinsic_name(op: IntrinsicOp) -> &'static str {
     }
 }
 
-/// The declared type of the local an operand reads, when it reads one.
 fn operand_ty<'b>(body: &'b MirFunctionBody, operand: &Operand) -> Option<&'b RuntimeTy> {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => match place {
@@ -909,7 +859,6 @@ fn operand_ty<'b>(body: &'b MirFunctionBody, operand: &Operand) -> Option<&'b Ru
     }
 }
 
-/// The kind of type a virtual call's dispatch operand is declared as.
 fn dispatch_kind(body: &MirFunctionBody, operand: &Operand) -> &'static str {
     if let Operand::Constant(constant) = operand {
         return match constant {
@@ -1096,12 +1045,9 @@ mod tests {
                 .and_then(|count| count.parse::<usize>().ok())
                 .unwrap_or_else(|| panic!("no row for {}:\n{text}", rule.name()))
         };
-        // `a ?? b` tests `a` with `is_type(_, null)`, never `== null`: every
-        // rule has its row, and none has a site.
         for rule in Rule::ALL {
             assert_eq!(row(rule), 0, "{text}");
         }
-        // The rows are printed whatever was verified: `f` was.
         assert!(
             text.lines().any(|line| {
                 line.split_whitespace().collect::<Vec<_>>() == ["bodies", "verified", "1"]

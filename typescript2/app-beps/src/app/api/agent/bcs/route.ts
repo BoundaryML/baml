@@ -1,4 +1,3 @@
-// The `bep bcs` CLI's routes: list every proposal, and create one.
 import { NextRequest } from "next/server";
 import { api } from "../../../../../convex/_generated/api";
 import { bcsCall } from "@/lib/bcs-convex";
@@ -7,10 +6,6 @@ import { authenticate, json, pages, refused, status } from "./shared";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/**
- * Every proposal's metadata, for `bep bcs pull`, which then reads each page with
- * GET /api/agent/bcs/{number}: all pages in one answer could pass Vercel's 4.5 MB limit.
- */
 export async function GET(request: NextRequest) {
   const viewer = authenticate(request);
   if (!("login" in viewer)) return viewer;
@@ -29,10 +24,6 @@ export async function GET(request: NextRequest) {
   });
 }
 
-/**
- * Creates a proposal: `{ title, pages, status? }`, where pages holds the main page (slug "") and
- * any sub-pages; `{ title, html }` (an HTML main page) still works for older `bep` scripts.
- */
 export async function POST(request: NextRequest) {
   const viewer = authenticate(request);
   if (!("login" in viewer)) return viewer;

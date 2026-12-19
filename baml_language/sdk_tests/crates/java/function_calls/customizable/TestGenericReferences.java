@@ -1,8 +1,3 @@
-// A generic class the runtime keeps to itself (`baml.sap._ParseCache<T>`): an
-// instance crosses as a reference that carries its type arguments, so its
-// methods bind `T` from the receiver, and two references to one engine
-// instance are equal.
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
@@ -20,16 +15,12 @@ class TestGenericReferences {
         _ParseCache<Long> ints = Fns._new_parse_cache(BamlTypes.of("T", BamlType.INT));
         assertEquals(41L, ints._parse_final("41"));
         assertEquals(41L, ints._parse_final_async("41").get());
-        // The same text read at another type argument: the binding is the
-        // receiver's, not a default.
         _ParseCache<String> strings = Fns._new_parse_cache(BamlTypes.of("T", BamlType.STRING));
         assertEquals("41", strings._parse_final("41"));
     }
 
     @Test
     void test_generic_references_reference_carries_its_type_arguments() {
-        // The type argument a reference came with binds another call: a cache
-        // built at the strings cache's `T` reads text as a string.
         _ParseCache<String> strings = Fns._new_parse_cache(BamlTypes.of("T", BamlType.STRING));
         assertEquals(List.of(BamlType.STRING), strings.bamlTypeArgs());
         _ParseCache<Object> rebuilt =

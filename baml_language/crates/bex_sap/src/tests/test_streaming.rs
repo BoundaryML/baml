@@ -1,14 +1,4 @@
-//! Streaming (partial parse) behaviour per BEP-075 "Simplified Streaming".
-//!
-//! There are no stream types and no type attributes: the partial parse uses the declared
-//! type, every class field has a default derived from its type, and the only knobs are the
-//! declaration attributes `@stream.done`, `@stream.must_exist`, and `@@stream.done`.
-
 use super::*;
-
-// ============================================================================
-// Section 1: field defaults while a field is pending (the BEP-075 table)
-// ============================================================================
 
 fn table_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
@@ -24,7 +14,6 @@ fn table_db() -> TypeRefDb<'static, &'static str> {
     }
 }
 
-// Nothing has arrived yet: every field shows its default.
 test_partial_deserializer!(
     test_defaults_fill_pending_fields,
     r#"{"#,
@@ -33,7 +22,6 @@ test_partial_deserializer!(
     {"text": "", "list": [], "dict": {}, "maybe": null, "literal": "fixed", "one": "Only"}
 );
 
-// Fields fill in as they arrive; the rest keep their defaults.
 test_partial_deserializer!(
     test_defaults_replaced_as_fields_arrive,
     r#"{"text": "hi", "list": [1, 2], "dict": {"a": 1}, "maybe": 3, "literal": "fixed", "one": "Only""#,
@@ -41,10 +29,6 @@ test_partial_deserializer!(
     table_db(),
     {"text": "hi", "list": [1, 2], "dict": {"a": 1}, "maybe": 3, "literal": "fixed", "one": "Only"}
 );
-
-// ============================================================================
-// Section 2: a field without a default (`never`) blocks the partial parse
-// ============================================================================
 
 fn label_count_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
@@ -55,7 +39,6 @@ fn label_count_db() -> TypeRefDb<'static, &'static str> {
     }
 }
 
-// `count` is pending and `int` has no default: no partial parse yet.
 test_partial_none_deserializer!(
     test_never_default_pending_blocks_class,
     r#"{"label": "hi""#,
@@ -63,7 +46,6 @@ test_partial_none_deserializer!(
     label_count_db()
 );
 
-// `count` is incomplete and `int` has no partial parse: still nothing.
 test_partial_none_deserializer!(
     test_never_default_incomplete_blocks_class,
     r#"{"label": "hi", "count": 1"#,
@@ -71,7 +53,6 @@ test_partial_none_deserializer!(
     label_count_db()
 );
 
-// Once `count` completes the class streams even though the object is still open.
 test_partial_deserializer!(
     test_never_default_complete_value_unblocks_class,
     r#"{"count": 12, "label": "h"#,
@@ -88,10 +69,6 @@ test_deserializer!(
     {"label": "hi", "count": 12}
 );
 
-// ============================================================================
-// Section 3: incomplete values with and without a partial parse
-// ============================================================================
-
 fn partial_kinds_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
         class Kinds {
@@ -103,7 +80,6 @@ fn partial_kinds_db() -> TypeRefDb<'static, &'static str> {
     }
 }
 
-// A string streams its prefix.
 test_partial_deserializer!(
     test_string_streams_its_prefix,
     r#"{"text": "hel"#,
@@ -112,7 +88,6 @@ test_partial_deserializer!(
     {"text": "hel", "maybe": null, "nums": [], "words": []}
 );
 
-// An incomplete number has no partial parse; the nullable field falls back to `null`.
 test_partial_deserializer!(
     test_incomplete_number_falls_back_to_null,
     r#"{"text": "hi", "maybe": 1"#,
@@ -121,7 +96,6 @@ test_partial_deserializer!(
     {"text": "hi", "maybe": null, "nums": [], "words": []}
 );
 
-// A list streams its complete items; the incomplete tail number is dropped.
 test_partial_deserializer!(
     test_list_drops_incomplete_number,
     r#"{"text": "hi", "nums": [1, 2"#,
@@ -130,7 +104,6 @@ test_partial_deserializer!(
     {"text": "hi", "maybe": null, "nums": [1], "words": []}
 );
 
-// A list of strings keeps the partial tail string.
 test_partial_deserializer!(
     test_list_keeps_partial_string,
     r#"{"text": "hi", "nums": [1, 2], "words": ["a", "b"#,
@@ -139,7 +112,6 @@ test_partial_deserializer!(
     {"text": "hi", "maybe": null, "nums": [1, 2], "words": ["a", "b"]}
 );
 
-// Top-level values follow the same column: a bare number has no partial parse...
 test_partial_none_deserializer!(
     test_top_level_int_has_no_partial,
     r#"4"#,
@@ -147,7 +119,6 @@ test_partial_none_deserializer!(
     baml_db! {}
 );
 
-// ...and neither does `int | null` (`null` is not a partial parse of `4`).
 test_partial_none_deserializer!(
     test_top_level_nullable_int_has_no_partial,
     r#"4"#,
@@ -163,10 +134,6 @@ test_partial_deserializer!(
     "hello wor"
 );
 
-// ============================================================================
-// Section 4: `@stream.done` on a field
-// ============================================================================
-
 fn stream_done_field_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
         class Note {
@@ -176,7 +143,6 @@ fn stream_done_field_db() -> TypeRefDb<'static, &'static str> {
     }
 }
 
-// The incomplete body is held at its default even though a string could stream.
 test_partial_deserializer!(
     test_stream_done_field_holds_default_while_incomplete,
     r#"{"title": "T", "body": "hel"#,
@@ -185,7 +151,6 @@ test_partial_deserializer!(
     {"title": "T", "body": ""}
 );
 
-// The body is complete even though the object is not.
 test_partial_deserializer!(
     test_stream_done_field_shows_complete_value,
     r#"{"title": "T", "body": "hello""#,
@@ -210,7 +175,6 @@ test_deserializer!(
     {"title": "T", "body": "hello"}
 );
 
-// `@stream.done` on a list holds the whole list until it closes.
 test_partial_deserializer!(
     test_stream_done_list_holds_until_closed,
     r#"{"names": ["a", "b""#,
@@ -223,10 +187,6 @@ test_partial_deserializer!(
     {"names": []}
 );
 
-// ============================================================================
-// Section 5: `@stream.must_exist` on a field
-// ============================================================================
-
 fn must_exist_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
         class Tagged {
@@ -236,7 +196,6 @@ fn must_exist_db() -> TypeRefDb<'static, &'static str> {
     }
 }
 
-// The class has no partial parse until `kind` appears.
 test_partial_none_deserializer!(
     test_must_exist_pending_blocks_class,
     r#"{"message": "hel"#,
@@ -252,7 +211,6 @@ test_partial_deserializer!(
     {"kind": "greeting", "message": "hel"}
 );
 
-// `@stream.must_exist` removes the default; an incomplete string still has a partial parse.
 test_partial_deserializer!(
     test_must_exist_partial_value_counts_as_present,
     r#"{"kind": "gre"#,
@@ -261,7 +219,6 @@ test_partial_deserializer!(
     {"kind": "gre", "message": ""}
 );
 
-// A complete object must supply the field.
 test_failing_deserializer!(
     test_must_exist_missing_from_complete_object_errors,
     r#"{"message": "hello"}"#,
@@ -269,7 +226,6 @@ test_failing_deserializer!(
     must_exist_db()
 );
 
-// In a list, items without the field drop out.
 test_partial_deserializer!(
     test_must_exist_filters_list_items,
     r#"[{"kind": "a", "message": "hi"}, {"message": "wo"#,
@@ -277,10 +233,6 @@ test_partial_deserializer!(
     must_exist_db(),
     [{"kind": "a", "message": "hi"}]
 );
-
-// ============================================================================
-// Section 6: `@@stream.done` on a class
-// ============================================================================
 
 fn class_done_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
@@ -311,7 +263,6 @@ test_deserializer!(
     {"name": "test", "value": 42}
 );
 
-// Incomplete items drop out of a list.
 test_partial_deserializer!(
     test_class_done_filters_list_items,
     r#"[{"name": "a", "value": 1}, {"name": "b""#,
@@ -320,7 +271,6 @@ test_partial_deserializer!(
     [{"name": "a", "value": 1}]
 );
 
-// An incomplete nested object holds its field's default.
 test_partial_deserializer!(
     test_class_done_nested_holds_default,
     r#"{"items": [{"name": "a", "value": 1}, {"name": "b""#,
@@ -336,10 +286,6 @@ test_partial_deserializer!(
     class_done_db(),
     {"items": [], "current": null}
 );
-
-// ============================================================================
-// Section 7: class-typed fields default to their fields' defaults
-// ============================================================================
 
 fn nested_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
@@ -362,7 +308,6 @@ fn nested_db() -> TypeRefDb<'static, &'static str> {
     }
 }
 
-// A pending class field is an object of defaults.
 test_partial_deserializer!(
     test_nested_pending_class_is_object_of_defaults,
     r#"{"title": "hel"#,
@@ -379,7 +324,6 @@ test_partial_deserializer!(
     {"title": "hello", "inner": {"data": "tes", "tags": []}}
 );
 
-// A nested class with a `never` field has no default, so its holder has none either.
 test_partial_none_deserializer!(
     test_nested_never_default_blocks_holder,
     r#"{"title": "hel"#,
@@ -395,17 +339,12 @@ test_partial_deserializer!(
     {"title": "hi", "counted": {"id": 1, "data": "x"}}
 );
 
-// The nested object is incomplete and its `id` is pending: nothing to show yet.
 test_partial_none_deserializer!(
     test_nested_never_default_pending_inside_blocks_holder,
     r#"{"title": "hi", "counted": {"data": "x"#,
     baml_ty!(Holder),
     nested_db()
 );
-
-// ============================================================================
-// Section 8: unions
-// ============================================================================
 
 fn union_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
@@ -436,7 +375,6 @@ test_partial_deserializer!(
     {"role": "assistant", "content": "hel"}
 );
 
-// Neither member has its `@stream.must_exist` field yet.
 test_partial_none_deserializer!(
     test_union_no_member_has_partial,
     r#"{"parameters": "{"#,
@@ -452,7 +390,6 @@ test_deserializer!(
     {"name": "get_weather", "parameters": "{}"}
 );
 
-// A union of types without partial parses has none.
 test_partial_none_deserializer!(
     test_union_of_atoms_has_no_partial,
     r#"1"#,
@@ -460,7 +397,6 @@ test_partial_none_deserializer!(
     baml_db! {}
 );
 
-// A union is partial when its matching member is.
 test_partial_deserializer!(
     test_union_streams_through_string_member,
     r#""hel"#,
@@ -468,10 +404,6 @@ test_partial_deserializer!(
     baml_db! {},
     "hel"
 );
-
-// ============================================================================
-// Section 9: lists drop items without a partial parse
-// ============================================================================
 
 fn scored_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
@@ -514,10 +446,6 @@ test_partial_deserializer!(
     [[1, 2], []]
 );
 
-// ============================================================================
-// Section 10: maps drop entries without a partial parse
-// ============================================================================
-
 test_partial_deserializer!(
     test_map_drops_entry_without_partial,
     r#"{"a": 1, "b": 2"#,
@@ -533,12 +461,6 @@ test_partial_deserializer!(
     baml_db! {},
     {"a": "x", "b": "y"}
 );
-
-// ============================================================================
-// Section 11: `StreamState`
-//
-// `StreamState` wraps a value with {"value": ..., "state": "Pending"/"Incomplete"/"Complete"}.
-// ============================================================================
 
 fn stream_state_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
@@ -594,7 +516,6 @@ test_deserializer!(
     {"value": 42, "state": "Complete"}
 );
 
-// The inner type has no partial parse, so neither does the wrapper.
 test_partial_none_deserializer!(
     test_stream_state_int_incomplete,
     r#"4"#,
@@ -602,7 +523,6 @@ test_partial_none_deserializer!(
     baml_db! {}
 );
 
-// A pending `StreamState` field is `Pending` around the inner default.
 test_partial_deserializer!(
     test_stream_state_fields_partial,
     r#"{"name": "hel"#,
@@ -627,7 +547,6 @@ test_deserializer!(
     }
 );
 
-// A `StreamState` around a type without a default has none either.
 test_partial_none_deserializer!(
     test_stream_state_never_inner_blocks_class,
     r#"{"label": "x"#,
@@ -639,13 +558,6 @@ test_partial_none_deserializer!(
         }
     }
 );
-
-// ============================================================================
-// Section 12: AnyOf regression tests
-//
-// Ensure that partial JSON with markdown doesn't leak internal AnyOf
-// representations into string output.
-// ============================================================================
 
 fn anyof_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
@@ -692,10 +604,6 @@ test_partial_deserializer!(
     {"content": "test value with {"}
 );
 
-// ============================================================================
-// Section 13: complete objects and missing fields
-// ============================================================================
-
 fn missing_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
         class Containers {
@@ -710,7 +618,6 @@ fn missing_db() -> TypeRefDb<'static, &'static str> {
     }
 }
 
-// Arrays, maps, and nullable fields may be omitted from a complete object.
 test_deserializer!(
     test_complete_missing_containers_default,
     r#"{}"#,
@@ -719,7 +626,6 @@ test_deserializer!(
     {"items": [], "data": {}, "opt": null}
 );
 
-// Anything else is required.
 test_failing_deserializer!(
     test_complete_missing_required_field_errors,
     r#"{"id": 1}"#,
@@ -735,7 +641,6 @@ test_deserializer!(
     {"id": 1, "name": "test"}
 );
 
-// While streaming, the same missing field takes its default instead.
 test_partial_deserializer!(
     test_partial_uses_default_where_complete_would_error,
     r#"{"id": 1, "#,
@@ -743,10 +648,6 @@ test_partial_deserializer!(
     missing_db(),
     {"id": 1, "name": ""}
 );
-
-// ============================================================================
-// Section 14: edge cases - empty objects, deeply nested, etc.
-// ============================================================================
 
 fn edge_case_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
@@ -760,7 +661,6 @@ fn edge_case_db() -> TypeRefDb<'static, &'static str> {
     }
 }
 
-// Empty incomplete object
 test_partial_deserializer!(
     test_edge_empty_incomplete_object,
     r#"{"#,
@@ -769,7 +669,6 @@ test_partial_deserializer!(
     {"leaf": null, "children": []}
 );
 
-// Deeply nested partial
 test_partial_deserializer!(
     test_edge_deeply_nested_partial,
     r#"{"leaf": {"value": "root"}, "children": [{"leaf": {"value": "child"}, "children": [{"leaf": {"value": "grandch"#,
@@ -791,7 +690,6 @@ test_partial_deserializer!(
     }
 );
 
-// Complete deeply nested
 test_deserializer!(
     test_edge_deeply_nested_complete,
     r#"{"leaf": {"value": "root"}, "children": [{"leaf": {"value": "child"}, "children": []}]}"#,
@@ -807,14 +705,6 @@ test_deserializer!(
         ]
     }
 );
-
-// ============================================================================
-// Section 15: `json`-typed stream
-//
-// `baml.json.json` is modeled via the same `JsonValue` recursive alias used in
-// `test_aliases.rs`. With no type attributes there is nothing to hold a json
-// value back: it streams structurally, like any other type.
-// ============================================================================
 
 fn json_value_db_for_streaming() -> TypeRefDb<'static, &'static str> {
     baml_db! {

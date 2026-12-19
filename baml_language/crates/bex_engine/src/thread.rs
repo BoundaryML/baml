@@ -1,11 +1,3 @@
-//! `BexThread`: a `BexVm` plus the metadata needed to participate in
-//! BEP-034 spawn / await scheduling.
-//!
-//! Phase A only introduces the wrapper. The engine still runs a single
-//! root thread per `call_function` and there is no behavior change. Phase
-//! B adds child threads and routes child completions through
-//! `settles_future`.
-
 use std::sync::Arc;
 
 use ::bex_heap::{Tlab, TlabHolder};
@@ -14,15 +6,6 @@ use bex_vm::BexVm;
 use bex_vm_types::cancellation::{CancellationObserver, CancellationSource};
 use tokio_util::sync::CancellationToken;
 
-/// What cancels a task: its own token, and every token linked into it.
-///
-/// `own` is what the task's future cancels, what its parent's cancellation
-/// reaches (it is a child token of the parent's), and what the task fires when
-/// it fails or is cancelled, so the cancellation cascades to its children.
-/// `linked` holds the tokens its plan links in (`spawn with token`) and those
-/// it inherits from its parent, so a linked token reaches every descendant for
-/// as long as that descendant runs, including after the task that linked it
-/// has finished. The task is cancelled once any of them has fired.
 #[derive(Clone)]
 pub struct TaskCancel {
     own: CancellationToken,
@@ -31,7 +14,6 @@ pub struct TaskCancel {
 }
 
 impl TaskCancel {
-    /// A root VM's private cancellation authority, before inputs are attached.
     pub fn root(own: CancellationToken) -> Self {
         Self {
             own,
@@ -40,8 +22,6 @@ impl TaskCancel {
         }
     }
 
-    /// A task with no cancellation parent (a rooted spawn, or one started by
-    /// cleanup code): a fresh token, and `linked`.
     pub fn detached(linked: impl IntoIterator<Item = CancellationSource>) -> Self {
         Self {
             own: CancellationToken::new(),
@@ -50,7 +30,6 @@ impl TaskCancel {
         }
     }
 
-    /// A child task's: cancelled with this task, and by `linked` too.
     #[must_use]
     pub fn child(&self, linked: impl IntoIterator<Item = CancellationSource>) -> Self {
         Self {
@@ -60,12 +39,10 @@ impl TaskCancel {
         }
     }
 
-    /// The task's own token: what its future's `cancel()` fires.
     pub fn own(&self) -> &CancellationToken {
         &self.own
     }
 
-    /// Every token whose firing cancels the task.
     pub fn sources(&self) -> impl Iterator<Item = CancellationSource> + '_ {
         std::iter::once(self.own.clone().into()).chain(self.linked.iter().cloned())
     }
@@ -89,7 +66,6 @@ impl TaskCancel {
         self.deadline
     }
 
-    /// Completes once any token that cancels the task has fired.
     pub async fn cancelled(&self) {
         let sources = async {
             if self.linked.is_empty() {
@@ -110,7 +86,6 @@ impl TaskCancel {
         }
     }
 
-    /// Cancel the task and, through its own token, its descendants.
     pub fn cancel(&self) {
         self.own.cancel();
     }
@@ -125,36 +100,21 @@ impl CancellationObserver for TaskCancel {
     }
 }
 
-/// A BEX virtual-machine instance plus the scheduling metadata that
-/// distinguishes a root call from a spawned child.
 pub struct BexThread {
     pub vm: BexVm,
     pub name: Option<String>,
     pub cancel: TaskCancel,
     pub(crate) host_environment: u64,
-    /// Active BEP-042 finalizer sequence ID owning this thread (or its spawn
-    /// ancestor); `0` outside finalizer execution.
     pub(crate) finalizer_id: u64,
     pub(crate) entry_reservation: Option<Arc<bex_vm_types::trace::ReservedSpanData>>,
-    /// The token the thread's in-flight sys-op observes — never `cancel`
-    /// itself: whether the thread is shielded is read only once `cancel`
-    /// fires, and a shielded thread's cleanup runs its sys-ops to
-    /// completion. Fired, and replaced, when cancellation is delivered to
-    /// an op in flight, so the abandoned op stops and later ops start clean.
     pub sysop_cancel: CancellationToken,
     pub settles_future: Option<FutureId>,
-    /// How the error that escaped this root thread ends it, for telemetry.
     pub escaped_outcome: Option<bex_vm::telemetry::InvocationOutcome>,
-    /// The network span the failing sys-op ends: closed with the thrown
-    /// value once the engine has built it.
     pub(crate) network_close: Option<crate::telemetry_network::NetworkClose>,
-    /// Why the thread is parked, for the stuck-task report; `None` while it
-    /// runs.
     pub(crate) parked: Option<crate::task_report::Parked>,
 }
 
 impl BexThread {
-    /// Build a root thread with no future to settle.
     pub fn new_root(vm: BexVm, cancel: TaskCancel) -> Self {
         Self {
             vm,
@@ -171,7 +131,6 @@ impl BexThread {
         }
     }
 
-    /// Build a child thread that will settle `future_id` when its body terminates.
     pub fn new_child(
         vm: BexVm,
         cancel: TaskCancel,
@@ -189,38 +148,22 @@ impl BexThread {
             settles_future: Some(settles_future),
             escaped_outcome: None,
             network_close: None,
-            // Until it is admitted and starts running.
             parked: Some(crate::task_report::Parked::Starting),
         }
     }
 
-    /// The future this thread settles on termination, if it is a spawned
-    /// child. Named with the `vm_thread_` prefix so the call site reads
-    /// clearly through an `ActiveHeapPermit<BexThread>` deref.
     pub fn vm_thread_settles_future(&self) -> Option<FutureId> {
         self.settles_future
     }
 
-    /// Deliver cancellation to the sys-op in flight: fire its token so the
-    /// abandoned op stops, and give the ops that follow a fresh one.
     pub fn vm_thread_abort_sysop(&mut self) {
         std::mem::replace(&mut self.sysop_cancel, CancellationToken::new()).cancel();
     }
 
-    /// What cancels this thread.
     pub fn vm_thread_cancel(&self) -> &TaskCancel {
         &self.cancel
     }
 
-    /// Whether the VM is inside a `defer` body, at any depth of the call
-    /// stack. Each frame's function carries the PC ranges of its
-    /// `defer` bodies (`Bytecode::shield_table`); the innermost frame is
-    /// at `cur_pc`, and an outer frame is at its call instruction (see
-    /// `BexVm::frame_pc`): the block the call continues to may already lie
-    /// outside the body (`defer { f() }` continues after it), so the call
-    /// itself decides.
-    /// A callee is shielded through its caller, so unwinding needs no
-    /// bookkeeping.
     pub fn vm_thread_is_shielded(&self) -> bool {
         self.vm.any_frame_position(|function, pc| {
             let function = self.frame_function(function);
@@ -231,9 +174,6 @@ impl BexThread {
         })
     }
 
-    /// The function a bytecode frame runs, resolved as the VM resolves it: a
-    /// function, a closure's or bound method's function, or the authored
-    /// function behind a generic-function value.
     fn frame_function(&self, function: HeapPtr) -> &::bex_vm_types::types::Function {
         use bex_vm::types::ObjectTrait as _;
 

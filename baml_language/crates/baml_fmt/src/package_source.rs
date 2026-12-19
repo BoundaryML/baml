@@ -1,7 +1,3 @@
-//! A package's source as it is recorded and hashed (BEP-088): every file
-//! formatted and normalized, so the same code is the same bytes, and the
-//! same hash, on every machine and under every checkout style.
-
 use std::collections::BTreeMap;
 
 use baml_db::SourceRoot;
@@ -11,36 +7,17 @@ use crate::{FormatOptions, format_salsa};
 
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
-/// A package's formatted, normalized source text: what its source hash is
-/// taken over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageSource {
-    /// Normalized path (package-relative, `/`-separated, NFC, case-folded) to
-    /// normalized text.
     pub files: BTreeMap<String, String>,
 }
 
-/// Why a package's source has no normalized form.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PackageSourceError {
-    /// Two files have one normalized path: they differ only by letter case
-    /// or by Unicode composition, and a case-insensitive filesystem holds
-    /// only one of them.
     #[error("`{first}` and `{second}` are the same path once case and Unicode form are normalized")]
     PathCollision { first: String, second: String },
 }
 
-/// `root`'s source, formatted and normalized.
-///
-/// Each file is formatted with the canonical options as the database holds
-/// it; nothing on disk changes. A file the formatter leaves alone (one that
-/// opts out with `baml-format: ignore`, or does not parse) is taken as
-/// written. The database already holds text with `\n` line breaks; a leading
-/// byte-order mark is dropped.
-///
-/// # Errors
-///
-/// [`PackageSourceError`]: two files share a normalized path.
 pub fn package_source(
     db: &dyn salsa::Database,
     root: SourceRoot,
@@ -64,15 +41,12 @@ pub fn package_source(
     Ok(PackageSource { files })
 }
 
-/// A package-relative path as it is recorded: in Unicode NFC form,
-/// case-folded.
 fn normalize_path(path: &str) -> String {
     caseless::default_case_fold_str(&path.nfc().collect::<String>())
         .nfc()
         .collect()
 }
 
-/// Formatted text as it is recorded: `\n` line breaks and no byte-order mark.
 fn normalize_text(text: &str) -> String {
     let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
     if text.contains('\r') {
@@ -146,7 +120,6 @@ mod tests {
 
     #[test]
     fn paths_are_relative_slashed_nfc_and_case_folded() {
-        // "É" precomposed, and as "E" with a combining acute accent.
         let composed = package(&[("Caf\u{c9}/Main.baml", FORMATTED)]).unwrap();
         let decomposed = package(&[("CafE\u{301}/Main.baml", FORMATTED)]).unwrap();
         assert_eq!(

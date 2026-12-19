@@ -122,11 +122,6 @@ describe("builtin typemap decoding", () => {
     expect(raw._testHandleTableEntryCount()).toBe(initialCount);
   });
 
-  // Real stateful next/final success requires the deliberately
-  // unsupported Web HTTP-streaming SysOp. The Node replay fixture covers that
-  // provider path, and web_sysops.test.ts proves async stream creation rejects.
-  // This synthetic handle specifically guards the sync wrapper from entering
-  // WASM and deadlocking the JavaScript event loop.
   it("fails synthetic sync stream pulls before entering WASM", { timeout: 2_000 }, () => {
     const initialCount = raw._testHandleTableEntryCount();
     const originalKey = raw.seedMediaHandle();

@@ -3,11 +3,6 @@ import XCTest
 import Baml
 import BamlBridge
 
-/// How long the child may take to die of its trap. Where the trap is
-/// delivered the child is gone in a few seconds. In a sandbox that withholds
-/// it (seen under an agent's sandbox, where even a three-line `fatalError`
-/// program spins in the kernel and never exits) the child has still run the
-/// host default, which is what its stderr shows, and is stopped here.
 private let childExitDeadline: TimeInterval = 30
 
 final class TestUnhandledSpawnErrors: XCTestCase {
@@ -34,8 +29,6 @@ final class TestUnhandledSpawnErrors: XCTestCase {
         process.standardError = stderr
 
         try process.run()
-        // Drain the pipe while the child runs: a child that writes more than
-        // the pipe buffers blocks on the write and never exits.
         let output = OutputBox()
         let drained = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
@@ -60,7 +53,6 @@ final class TestUnhandledSpawnErrors: XCTestCase {
     }
 }
 
-/// The child's stderr, handed from the draining thread to the test.
 private final class OutputBox: @unchecked Sendable {
     private let lock = NSLock()
     private var data = Data()

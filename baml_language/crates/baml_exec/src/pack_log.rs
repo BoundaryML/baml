@@ -1,14 +1,3 @@
-//! The variable a packed program reads its `log.*` filter from.
-//!
-//! ```toml
-//! [pack.env_var_names]  # optional: the name the program reads instead
-//! BAML_LOG = "ACME_LOG"
-//! ```
-//!
-//! The program always reads the variable it carries, standard or renamed, as
-//! with the GC variables: the publisher chooses the name, the operator the
-//! filter.
-
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::{
@@ -16,11 +5,8 @@ use crate::{
     pack_env::{taken_names, valid_env_var},
 };
 
-/// Serialized in [`crate::PackEnvelope`].
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PackLog {
-    /// Checked again by [`Self::env_var`], since a decoded artifact can
-    /// bypass [`Self::from_manifest`].
     env_var: String,
 }
 
@@ -37,7 +23,6 @@ impl Default for PackLog {
 pub struct PackLogError(pub String);
 
 impl PackLog {
-    /// Read the `BAML_LOG` entry of `[build.env_var_names]`.
     pub fn from_manifest(manifest: &toml::Value) -> Result<Self, PackLogError> {
         let names = manifest
             .get("build")
@@ -54,8 +39,6 @@ impl PackLog {
                     ))
                 })?,
         };
-        // Checked even when not renamed: another binding may be renamed to
-        // the standard name.
         if taken_names(manifest, &[LOG_ENV])
             .iter()
             .any(|taken| taken.eq_ignore_ascii_case(env_var))
@@ -69,7 +52,6 @@ impl PackLog {
         })
     }
 
-    /// The variable to read. Fails on a name no manifest could have produced.
     pub fn env_var(&self) -> Result<&str, PackLogError> {
         if valid_env_var(&self.env_var) {
             Ok(&self.env_var)
@@ -122,7 +104,6 @@ mod tests {
     #[test]
     fn a_name_no_other_binding_uses() {
         for (manifest, taken) in [
-            // Another binding's standard name, ignoring case.
             (
                 "[build.env_var_names]\nBAML_LOG = \"BAML_TELEMETRY\"",
                 "BAML_TELEMETRY",
@@ -131,7 +112,6 @@ mod tests {
                 "[build.env_var_names]\nBAML_LOG = \"baml_gc_growth\"",
                 "baml_gc_growth",
             ),
-            // A variable the host reads under a fixed name.
             (
                 "[build.env_var_names]\nBAML_LOG = \"BOUNDARY_API_URL\"",
                 "BOUNDARY_API_URL",
@@ -144,12 +124,10 @@ mod tests {
                 "[build.env_var_names]\nBAML_LOG = \"baml_home\"",
                 "baml_home",
             ),
-            // Another binding renamed to this one's name.
             (
                 "[build.env_var_names]\nBAML_LOG = \"ACME_LOG\"\n[telemetry.build.env_var_names]\nBAML_TELEMETRY = \"ACME_LOG\"",
                 "ACME_LOG",
             ),
-            // Another binding renamed to this one's standard name.
             (
                 "[telemetry.build.env_var_names]\nBAML_TELEMETRY = \"BAML_LOG\"",
                 "BAML_LOG",

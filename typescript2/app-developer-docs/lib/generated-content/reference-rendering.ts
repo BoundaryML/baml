@@ -213,8 +213,6 @@ export function referenceHref(
   return `/baml/packages/${routeVersion}/${reference.route_path}${anchor}`;
 }
 
-// Preserve published member links when a field is named "signature", "fields",
-// or another section label. Only the presentation section gets a new anchor.
 export function referenceSectionId(
   page: ReferencePageData,
   section: string,

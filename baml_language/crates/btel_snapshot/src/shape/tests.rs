@@ -26,7 +26,6 @@ fn text(b: &mut Builder, content: &str) -> V {
     b.leaves().string_value(&content.into())
 }
 
-/// An object whose content is known when it is made.
 fn object(b: &mut Builder, object: O) -> V {
     V::Object(b.leaves().object(object).unwrap())
 }
@@ -162,8 +161,6 @@ fn bytes(b: &mut Builder, content: &[u8]) -> V {
     object(b, bytes)
 }
 
-/// Every blob's bytes, children first, each checked against what shaping
-/// recorded and against the reader.
 fn written(snapshot: &Snapshot) -> Vec<(Vec<u8>, DecodedBlob)> {
     let mut scratch = BlobScratch::default();
     let mut seen = Vec::new();
@@ -212,7 +209,6 @@ fn the_default_policy_cuts_at_the_configured_sizes() {
         let large = text(b, &"x".repeat(1 << 20));
         list(b, &[large, large])
     };
-    // The string once, and the list that names it twice.
     assert_eq!(written(&capture(&mut Shaper::default(), large)).len(), 2);
     assert_eq!(
         written(&capture(&mut Shaper::new(ShapePolicy::Whole), large)).len(),
@@ -220,7 +216,6 @@ fn the_default_policy_cuts_at_the_configured_sizes() {
     );
 }
 
-/// A map over the unit threshold that holds a string over the leaf threshold.
 fn order(b: &mut Builder) -> V {
     let note = text(b, &"n".repeat(300));
     let sku = text(b, &"s".repeat(60));
@@ -236,7 +231,6 @@ fn a_cut_value_is_the_blob_that_capturing_it_alone_produces() {
         list(b, &[small, order, V::Int(7)])
     });
     let blobs = written(&whole);
-    // The note, the order that names it, and the list that names the order.
     assert_eq!(blobs.len(), 3);
     let root = &blobs[2].1;
     assert_eq!(
@@ -263,7 +257,6 @@ fn a_cut_value_is_the_blob_that_capturing_it_alone_produces() {
     assert_eq!(note[0].0, blobs[0].0);
 }
 
-/// Two lists that hold each other, each with text of its own.
 fn ring(b: &mut Builder) -> (V, V) {
     let first_slot = b.leaves().reserve().unwrap();
     let second_slot = b.leaves().reserve().unwrap();
@@ -298,7 +291,6 @@ fn a_cycle_is_one_blob_and_other_blobs_name_its_members() {
         cycle.root,
         DecodedRoot::Value(DecodedValue::Object(NodeId(0)))
     );
-    // Each member names the other by its number in the shared blob.
     assert_eq!(items(cycle, 0)[0], DecodedValue::Object(NodeId(1)));
     assert_eq!(items(cycle, 1)[0], DecodedValue::Object(NodeId(0)));
     let starts_at_first = items(cycle, 0)[1] == DecodedValue::String("a".repeat(30).into());
@@ -315,7 +307,6 @@ fn a_cycle_is_one_blob_and_other_blobs_name_its_members() {
     };
     assert_eq!(items(root, 0), expected);
 
-    // The cycle's blob does not depend on which member is met first.
     let swapped = written(&holder(true, &mut shaper));
     assert_eq!(swapped[0].0, blobs[0].0);
     assert_eq!(
@@ -323,7 +314,6 @@ fn a_cycle_is_one_blob_and_other_blobs_name_its_members() {
         [expected[1].clone(), expected[0].clone()]
     );
 
-    // A capture of one member is a single blob that starts at that member.
     let from = |second: bool, shaper: &mut Shaper| {
         written(&capture(shaper, |b| {
             let (first, other) = ring(b);
@@ -355,7 +345,6 @@ fn a_chain_is_cut_into_blobs_of_bounded_size() {
     assert!(blobs.len() > 20, "{} blobs", blobs.len());
     let mut objects = 0;
     for (encoded, decoded) in &blobs {
-        // A blob ends at the first link that brings it to the threshold.
         assert!(encoded.len() < 256 + 128, "{} bytes", encoded.len());
         assert!(decoded.children.len() <= 1);
         objects += decoded.objects.len();
@@ -405,8 +394,6 @@ impl std::io::Write for Counter {
 
 #[test]
 fn a_value_reached_many_ways_weighs_once() {
-    // Each level holds the next twice: forty levels reach the last one along
-    // 2^40 paths, and together they are a few hundred bytes.
     let levels = 40;
     let snapshot = capture(&mut split(4096, 4096), |b| {
         let mut next = text(b, &"leaf".repeat(25));
@@ -421,7 +408,6 @@ fn a_value_reached_many_ways_weighs_once() {
     assert!(blobs[0].0.len() < 4096, "{} bytes", blobs[0].0.len());
 }
 
-/// A map large enough for a blob of its own, holding `extra`.
 fn parcel(b: &mut Builder, letter: &str, extra: V) -> V {
     let body = text(b, &letter.repeat(300));
     map(b, &[("body", body), ("extra", extra)])
@@ -440,16 +426,12 @@ fn a_value_that_shares_a_part_with_the_capture_is_not_cut() {
             list(b, &parcels)
         }))
     };
-    // Alone, each parcel is cut.
     assert_eq!(parcels(&mut shaper, None).len(), 4);
 
-    // A note they all hold belongs to no one of them, so they stay with the
-    // list that holds them all, and the note is stored once.
     let together = parcels(&mut shaper, Some(8));
     assert_eq!(together.len(), 1);
     assert_eq!(together[0].1.objects.len(), 5);
 
-    // A note large enough for a blob of its own leaves each parcel closed.
     let apart = parcels(&mut shaper, Some(300));
     assert_eq!(apart.len(), 5);
     let (note, root) = (&apart[0].1, &apart[4].1);
@@ -489,8 +471,6 @@ fn what_the_root_names_twice_is_cut_and_what_it_names_inside_a_value_is_not() {
     assert_eq!(inside[0].1.objects.len(), 2);
 }
 
-/// Lists that hold a label and each other as `links` says, the capture
-/// starting at `root`.
 fn graph(shaper: &mut Shaper, labels: &[String], links: &[Vec<usize>], root: usize) -> Snapshot {
     capture(shaper, |b| {
         let slots: Vec<_> = labels
@@ -510,7 +490,6 @@ fn graph(shaper: &mut Shaper, labels: &[String], links: &[Vec<usize>], root: usi
 
 #[test]
 fn every_blob_is_what_capturing_its_value_alone_produces_and_holds_nothing_another_does() {
-    // A small generator: the test must not depend on what a library draws.
     let mut state = 0x9E37_79B9_7F4A_7C15_u64;
     let mut draw = |below: usize| {
         state = state
@@ -525,8 +504,6 @@ fn every_blob_is_what_capturing_its_value_alone_produces_and_holds_nothing_anoth
         let labels: Vec<String> = (0..count)
             .map(|at| format!("value {at:>3} {}", "x".repeat(draw(120))))
             .collect();
-        // Mostly later values, so that most graphs are deep, with a few
-        // references back for sharing and cycles.
         let links: Vec<Vec<usize>> = (0..count)
             .map(|at| {
                 (0..draw(4))
@@ -598,7 +575,6 @@ fn keys_split_as_values_while_names_and_declarations_stay_inline() {
         )
     });
     let blobs = written(&snapshot);
-    // The key and value share one external string blob.
     assert_eq!(blobs.len(), 2);
     assert_eq!(
         blobs[0].1.root,
@@ -664,7 +640,6 @@ fn equal_values_share_one_blob_and_one_child_slot() {
             DecodedValue::External(array),
             DecodedValue::External(string),
             DecodedValue::External(array),
-            // Below the threshold, each array keeps its own identity.
             DecodedValue::Object(NodeId(1)),
             DecodedValue::Object(NodeId(2)),
         ]
@@ -692,7 +667,6 @@ fn argument_slots_name_cut_values_and_scratch_is_clean_between_captures() {
         b.finish(root, shaper)
     };
     let first = written(&arguments(&mut shaper));
-    // Another capture in between must leave nothing behind.
     written(&capture(&mut shaper, |b| {
         let (first, second) = ring(b);
         list(b, &[first, second])
@@ -754,7 +728,6 @@ fn media_content_past_the_leaf_size_is_one_blob_its_media_objects_name() {
         list(b, &[inline, fetched])
     });
     let blobs = written(&snapshot);
-    // The content once, and the list whose media objects name it.
     assert_eq!(blobs.len(), 2);
     let alone = capture(&mut split(1 << 20, 32), |b| text(b, &content));
     assert_eq!(blobs[0].1.id, alone.root_id());
@@ -787,9 +760,6 @@ fn media_content_past_the_leaf_size_is_one_blob_its_media_objects_name() {
     }
 }
 
-/// A blob whose hash input passes what shaping gathers before it streams
-/// (a field name longer than the bound, then many small pieces) has the ID
-/// that the reader's streaming hash recomputes.
 #[test]
 fn a_blob_hashed_past_the_gathered_bound_reads_back_with_its_id() {
     let long = "k".repeat(btel_settings::snapshot::GATHERED_HASH_BYTES + 100);

@@ -1,10 +1,3 @@
-"""Outbound class/enum decode goes through the typemap (25a2 §4.1).
-
-These directly assert the new code path. They build a `BamlTypeMap`
-from lazy entries pointing at a test-local Pydantic model, hand-build
-a `class_value` proto, and call `decode_value(holder, type_map)`. No
-runtime, no sdk_root.
-"""
 
 from __future__ import annotations
 
@@ -104,12 +97,6 @@ def test_rehydrate_host_value_reads_projected_handle_alias(monkeypatch):
     assert _try_rehydrate_host_value(decoded) is original
 
 
-# A thrown value has no declared Python type, and its class may have no Python
-# class: a process with no generated SDK has none, and a program can make a
-# class at run time. `BamlTypeMap.where_generated` is the lookup such a value
-# decodes with.
-
-
 def test_rehydrate_host_value_reads_the_handle_of_a_class_instance(monkeypatch):
     handle = object()
     original = ValueError("original")
@@ -127,8 +114,6 @@ def test_rehydrate_host_value_reads_the_handle_of_a_class_instance(monkeypatch):
 
 
 def _failure_value(holder):
-    """`Failure { reason, severity, details: Detail[], by_name: map<string, Detail> }`
-    of a program whose classes have no Python class."""
     failure = holder.class_value
     failure.name = "user.Failure"
     reason = failure.fields.add()
@@ -171,7 +156,6 @@ def test_class_with_no_python_class_keeps_its_name_at_every_depth():
     _failure_value(holder)
 
     assert decode_value(holder, BamlTypeMap().where_generated()) == FAILURE
-    # A map and a class instance with the same entries stay different values.
     assert FAILURE.fields["by_name"]["first"] != {"code": 8}
     with pytest.raises(BamlError, match="Unknown class FQN 'user.Detail'"):
         decode_value(holder, BamlTypeMap())
@@ -203,8 +187,6 @@ class _Wrapped(pydantic.BaseModel):
 
 
 def test_type_argument_with_no_python_type_is_a_wildcard():
-    # A generated generic class whose type argument is a class or an enum that
-    # the program made at run time.
     for unknown in ("class_ty", "enum", "type_alias"):
         ty = baml_type_pb2.BamlTy()
         getattr(ty, unknown).name = "user.MadeAtRunTime"
@@ -228,8 +210,6 @@ def test_prompt_with_no_python_class_is_a_class_instance():
 
 
 def test_thrown_value_of_a_class_with_no_python_class_reaches_the_caller():
-    """The caller gets the error that the function threw, with the name of its
-    BAML class, and not an error of the decode."""
     envelope = baml_outbound_pb2.BamlOutboundResult()
     _failure_value(envelope.error.value)
 
@@ -252,8 +232,6 @@ def test_panic_value_of_a_class_with_no_python_class_reaches_the_caller():
 
 
 def test_returned_value_of_a_class_with_no_python_class_is_an_error():
-    """A return value has a declared type that a typed caller relies on, so a
-    class that codegen did not emit stays an error there."""
     envelope = baml_outbound_pb2.BamlOutboundResult()
     _failure_value(envelope.ok)
 

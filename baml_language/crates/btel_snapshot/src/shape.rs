@@ -1,57 +1,3 @@
-//! Shaping a finished capture into content-addressed blobs.
-//!
-//! A blob's objects are numbered in first-reference order: walking the blob in
-//! encoding order from its root, each object takes the next number the first
-//! time a reference to it is met. The same walk hashes the root and every
-//! object definition with those numbers and adds up the encoded length, so
-//! numbering, hashing and size cannot disagree, and a blob's bytes and
-//! identity never depend on the order in which capture discovered its
-//! objects. Objects the root cannot reach are not part of the blob.
-//!
-//! # Where a capture is cut
-//!
-//! The blob for a value is what capturing that value alone would produce, and
-//! no object is stored in two blobs of one capture:
-//!
-//! - Objects that reach each other (a cycle) are one unit and never separate.
-//! - A unit's region is what it reaches without entering a cut unit, and its
-//!   weight is the encoded size of that region, each object once, plus
-//!   [`REFERENCE_WEIGHT`] for every reference to a cut unit.
-//! - A unit is closed when no object of its region, other than its own, is
-//!   referenced from outside the region. Only a closed unit is cut, and it is
-//!   when its weight reaches the policy's unit size. Its blob is its region,
-//!   and no other blob holds any of it.
-//! - A string, bigint or `uint8array` is cut when its content reaches the
-//!   leaf size; a `uint8array` never by its weight.
-//! - Declarations are never cut, and an instance or enum value naming one adds
-//!   nothing to the weight: every blob carries the declarations it names.
-//!
-//! So a value that shares an object with the rest of the capture stays in
-//! the blob of whatever holds both, however large the value is: sharing costs
-//! a cut, never a copy. Whether a value is cut therefore depends on the
-//! capture. What its blob holds does not: every reference to the inside of a
-//! cut unit comes from its own region, in any capture that reaches it.
-//!
-//! Finding the units costs a pass over every object, which most captures do
-//! not need: with nothing cut, no unit weighs more than the capture encodes
-//! to, so a capture whose size bound is under the unit size and whose largest
-//! leaf is under the leaf size is one blob without the pass.
-//!
-//! A cut cycle's blob starts at the member with the smallest
-//! [`HashDomain::CycleRoot`] digest, so captures that reach the cycle from
-//! outside produce the same blob, unless several members share that digest:
-//! the first visited then starts it, and the blob can differ between
-//! captures. Other blobs name its other members by blob and local number. A
-//! capture's own root blob always starts at the captured value.
-//!
-//! # Definitions
-//!
-//! A blob's child table lists the blobs its values continue in, in first-use
-//! order, then the definition groups its type heads and declarations name
-//! ([`crate::definition`]), in first-use order, by ID alone. The groups a
-//! capture carries ([`crate::Carried`]) are blobs of the capture too, made
-//! once and shared: they come first in the blob table, each after the groups
-//! it names.
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
@@ -66,8 +12,6 @@ use crate::{
     walk::{self, Both, Length, Reference, Resolver, bigint_limb_bytes, infallible},
 };
 
-/// Position of a blob in its snapshot's blob table. Meaningless for any other
-/// snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlobIndex(pub(crate) u32);
 #[derive(Clone, Copy, Debug)]
@@ -75,19 +19,12 @@ pub(crate) struct BlobEntry {
     pub(crate) id: CasId,
     pub(crate) content: Content,
     pub(crate) members: Range<ObjectId>,
-    /// The blobs its values continue in.
     pub(crate) children: Range<BlobIndex>,
-    /// The definition groups it names, which follow `children` in its child
-    /// table.
     pub(crate) named: Range<CasId>,
     pub(crate) encoded_len: u64,
-    /// Unmeasured, or measured before delivery releases leaves. A measured
-    /// None is an expanded total that cannot fit in u64.
     pub(crate) logical_bytes_approx_v1: LogicalBytesApproxV1,
 }
 impl BlobEntry {
-    /// The root of a blob of the capture's own content: never a definition
-    /// group, which a capture's root blob is not.
     pub(crate) fn capture_root(&self) -> &SnapshotRoot {
         match &self.content {
             Content::Capture(root) => root,
@@ -95,13 +32,9 @@ impl BlobEntry {
         }
     }
 }
-/// What a blob holds.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Content {
-    /// Part of the capture, from this root.
     Capture(SnapshotRoot),
-    /// The definition group at this index of the capture's definitions,
-    /// encoded already.
     Definition(u32),
 }
 #[derive(Clone, Copy, Debug)]
@@ -110,29 +43,19 @@ pub(crate) enum LogicalBytesApproxV1 {
     Measured(Option<u64>),
 }
 
-/// Where other blobs find an object stored in a blob of its own.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Home {
     pub(crate) blob: BlobIndex,
-    /// The object's local number there; zero is that blob's root.
     pub(crate) node: u32,
 }
 
-/// The blobs a capture was shaped into.
 #[derive(Default)]
 pub(crate) struct Shape {
-    /// Children before parents; the last is the capture's root.
     pub(crate) blobs: Arena<BlobEntry>,
-    /// Each blob's objects in blob-local order, concatenated.
     pub(crate) members: Arena<ObjectId>,
-    /// Each blob's children in first-use order, concatenated.
     pub(crate) children: Arena<BlobIndex>,
-    /// Each blob's named definition groups in first-use order, concatenated.
     pub(crate) named: Arena<CasId>,
-    /// Per-object strongly connected component, populated only for delivery.
     pub(crate) logical_units: Arena<u32>,
-    /// Per object, string and bigint: the blob other blobs find it in. Empty
-    /// when the capture is one blob.
     object_homes: Arena<Option<Home>>,
     string_homes: Arena<Option<BlobIndex>>,
     bigint_homes: Arena<Option<BlobIndex>>,
@@ -147,8 +70,6 @@ impl Shape {
     pub(crate) fn bigint_home(&self, id: BigintId) -> Option<BlobIndex> {
         self.bigint_homes.get(id.0 as usize).copied().flatten()
     }
-    /// Drop the shape and keep the capacity. Every arena is named, so none
-    /// can keep a previous capture's blobs.
     pub(crate) fn clear(&mut self) {
         let Self {
             blobs,
@@ -169,7 +90,6 @@ impl Shape {
         string_homes.clear();
         bigint_homes.clear();
     }
-    /// Bytes its items occupy, without spare capacity.
     pub(crate) fn live_bytes(&self) -> usize {
         let Self {
             blobs,
@@ -216,25 +136,16 @@ impl Shape {
     }
 }
 
-/// Where a capture is cut into blobs. The policy decides blob IDs, never
-/// whether a blob can be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShapePolicy {
-    /// One blob per capture.
     Whole,
-    /// Cut values that reach these encoded sizes into blobs of their own.
     Split {
-        /// Weight at which an object and what it reaches is cut.
         unit_bytes: u64,
-        /// Content length at which a string, bigint or `uint8array` is cut.
         leaf_bytes: u64,
     },
 }
 
 impl Default for ShapePolicy {
-    /// The policy captures are shaped with:
-    /// [`SPLIT_UNIT_BYTES`](btel_settings::snapshot::SPLIT_UNIT_BYTES) and
-    /// [`SPLIT_LEAF_BYTES`](btel_settings::snapshot::SPLIT_LEAF_BYTES).
     fn default() -> Self {
         Self::Split {
             unit_bytes: btel_settings::snapshot::SPLIT_UNIT_BYTES,
@@ -243,42 +154,25 @@ impl Default for ShapePolicy {
     }
 }
 
-/// Weight of a reference to a cut unit: its entry in the child table. A
-/// reference to a cut string or bigint weighs its encoded reference.
 pub const REFERENCE_WEIGHT: u64 = 16;
 
-/// Bytes of a blob before its child table: magic, version and ID.
 pub(crate) const HEADER_BYTES: u64 = 8 + 4 + 16;
 
-/// Reusable shaping scratch. Holds no capture data between captures; keep one
-/// per capturing thread.
 #[derive(Default)]
 pub struct Shaper {
     policy: ShapePolicy,
-    /// Capture `ObjectId` to local number in the blob being shaped,
-    /// [`UNNUMBERED`] for every other object and between blobs.
     local: Vec<u32>,
-    /// Members of the blob being shaped, in local order.
     order: Vec<ObjectId>,
-    /// Child table of the blob being shaped, in first-use order.
     children: Vec<BlobIndex>,
-    /// Blob index to its slot in `children`, [`UNNUMBERED`] for every other
-    /// blob and between blobs.
     slots: Vec<u32>,
-    /// Definition groups the blob being shaped names, in first-use order.
     named: Vec<CasId>,
-    /// `named`, once it is too long to search.
     named_set: FxHashSet<CasId>,
-    /// This capture's blobs by ID: equal content is stored once.
     ids: FxHashMap<CasId, BlobIndex>,
     cuts: Cuts,
-    /// Hash input of the blob being shaped ([`BlobHasher`]).
     hash_input: Vec<u8>,
 }
 
-/// Local number of an object outside the blob being shaped or written.
 pub(crate) const UNNUMBERED: u32 = u32::MAX;
-/// Named groups searched in place; past this a set is kept.
 const NAMED_SEARCH: usize = 32;
 
 impl Shaper {
@@ -293,7 +187,6 @@ impl Shaper {
         self.policy
     }
 
-    /// Shape a finished capture into blobs, the root blob last.
     pub(crate) fn shape(&mut self, storage: &mut Storage, root: SnapshotRoot) {
         let Storage {
             graph,
@@ -332,14 +225,9 @@ impl Shaper {
         check_nothing_copied(graph, shape);
     }
 
-    /// Make a blob of each definition group the capture carries, encoded
-    /// already. Each comes after the groups it names.
     fn add_definitions(&mut self, graph: &Graph, shape: &mut Shape, meter: &Meter) {
         for (at, group) in graph.definitions.iter().enumerate() {
             let id = CasId::from_bytes(group.id());
-            // A group carried twice in one capture (two classes with one
-            // definition, between which the stream's set forgot it) is one
-            // blob: an upload must not repeat an ID.
             if self.ids.contains_key(&id) {
                 continue;
             }
@@ -352,7 +240,6 @@ impl Shaper {
                     children: Range::empty(),
                     named: Range::empty(),
                     encoded_len: group.bytes().len() as u64,
-                    // Schema, not captured content.
                     logical_bytes_approx_v1: LogicalBytesApproxV1::Measured(Some(0)),
                 },
                 meter,
@@ -361,7 +248,6 @@ impl Shaper {
         }
     }
 
-    /// The pass a capture under both thresholds skips would have cut nothing.
     #[cfg(debug_assertions)]
     fn check_nothing_to_cut(
         &mut self,
@@ -379,7 +265,6 @@ impl Shaper {
         );
     }
 
-    /// Shape every blob below the capture's root blob, children first.
     fn cut(
         &mut self,
         graph: &Graph,
@@ -390,7 +275,6 @@ impl Shaper {
         leaf_bytes: u64,
     ) {
         self.cuts.find(graph, root, unit_bytes, leaf_bytes);
-        // The root's own unit is the root blob, wherever its weight falls.
         let root_unit = match root {
             SnapshotRoot::Value(SnapshotValue::Object(id)) => {
                 Some(self.cuts.nodes[id.0 as usize].unit)
@@ -423,7 +307,6 @@ impl Shaper {
         shape.string_homes.fill_to(graph.strings.len(), None, meter);
         shape.bigint_homes.fill_to(graph.bigints.len(), None, meter);
 
-        // Leaves reference nothing, so their blobs can come first.
         for index in 0..graph.strings.len() {
             if self.cuts.strings[index] {
                 let id = StringId(u32::try_from(index).expect("bounded strings"));
@@ -440,7 +323,6 @@ impl Shaper {
                 shape.bigint_homes[index] = Some(home);
             }
         }
-        // Units complete after every unit they reference.
         for unit in 0..self.cuts.units.len() {
             let Unit { members, cut, .. } = self.cuts.units[unit].clone();
             if cut {
@@ -451,9 +333,6 @@ impl Shaper {
         }
     }
 
-    /// Shape the blob rooted at `root` and return its place in the blob
-    /// table. `unit` is the range of [`Cuts::members`] that other blobs reach
-    /// through this one.
     fn blob(
         &mut self,
         graph: &Graph,
@@ -491,8 +370,6 @@ impl Shaper {
             };
             let mut visitor = Both(BlobHasher::new(hash_input), Length::default());
             infallible(walk::root(&mut visitor, &mut numbering, graph, root));
-            // Hashing a definition numbers its new references, which extends
-            // `order` with the objects to hash next.
             let mut next = 0;
             while let Some(&id) = numbering.order.get(next) {
                 let object = &graph.objects[id.0 as usize];
@@ -502,8 +379,6 @@ impl Shaper {
             let Both(h, Length(content_bytes)) = visitor;
             (h, content_bytes)
         };
-        // The child table is complete only now; the ID covers it last. The
-        // groups the blob names follow the children its values use.
         h.size(children.len() + named.len());
         for child in children.iter() {
             h.absorb(shape.blobs[child.0 as usize].id.as_bytes());
@@ -513,7 +388,6 @@ impl Shaper {
         }
         h.size(order.len());
         let id = CasId::from_bytes(h.finish().0);
-        // Header, child count and IDs, object count, then the content.
         let encoded_len = HEADER_BYTES
             .saturating_add(4)
             .saturating_add(((children.len() + named.len()) as u64).saturating_mul(16))
@@ -562,10 +436,6 @@ impl Shaper {
     }
 }
 
-/// Whether anything in the capture can reach a cut: a leaf at the leaf size,
-/// or content that as one blob reaches the unit size. No unit weighs more
-/// than the capture encodes to, so a capture under both is one blob without
-/// the pass that finds the units. Measuring stops at the unit size.
 fn may_cut(graph: &Graph, root: SnapshotRoot, unit_bytes: u64, leaf_bytes: u64) -> bool {
     let large = |bytes: usize| bytes as u64 >= leaf_bytes;
     if graph.strings.iter().any(|text| large(text.byte_len()))
@@ -576,7 +446,6 @@ fn may_cut(graph: &Graph, root: SnapshotRoot, unit_bytes: u64, leaf_bytes: u64) 
     {
         return true;
     }
-    // Header, child and object counts, then the content.
     let mut length = Length(HEADER_BYTES + 4 + 4);
     infallible(walk::root(&mut length, &mut Unresolved, graph, root));
     for object in graph.objects.iter() {
@@ -593,8 +462,6 @@ fn may_cut(graph: &Graph, root: SnapshotRoot, unit_bytes: u64, leaf_bytes: u64) 
     length.0 >= unit_bytes
 }
 
-/// Only closed units are cut, so no object is in two blobs. Declarations
-/// are, in every blob that names them.
 #[cfg(debug_assertions)]
 fn check_nothing_copied(graph: &Graph, shape: &Shape) {
     let mut held = vec![false; graph.objects.len()];
@@ -609,7 +476,6 @@ fn check_nothing_copied(graph: &Graph, shape: &Shape) {
     }
 }
 
-/// Numbers the members and children of the blob being shaped.
 struct Numbering<'a> {
     shape: &'a Shape,
     local: &'a mut [u32],
@@ -674,7 +540,6 @@ impl Resolver for Numbering<'_> {
     }
 }
 
-/// Every reference the same: what an object holds without what it points at.
 struct Unresolved;
 impl Resolver for Unresolved {
     fn member(&mut self, _: ObjectId) -> u32 {
@@ -691,32 +556,23 @@ impl Resolver for Unresolved {
     }
 }
 
-/// Objects that reach each other, found together.
 #[derive(Clone, Debug)]
 struct Unit {
-    /// Range of [`Cuts::members`]. The first visited is the last listed.
     members: std::ops::Range<usize>,
-    /// The encoded size of its region.
     weight: u64,
     cut: bool,
-    /// What the uncut units discovered from its objects bring to its region.
     inner: Bounds,
 }
 
 const UNVISITED: u32 = u32::MAX;
 const NO_UNIT: u32 = u32::MAX;
 const NO_PARENT: u32 = u32::MAX;
-/// As the last referrer: the capture's root references the object.
 const OUTSIDE: u32 = u32::MAX;
 
-/// The discovery numbers that decide whether part of a capture is closed.
 #[derive(Clone, Copy, Debug)]
 struct Bounds {
-    /// The least and the greatest number of an object that references one of
-    /// the part's objects, [`OUTSIDE`] as the greatest when the root does.
     first_referrer: u32,
     last_referrer: u32,
-    /// The least number of an uncut object the part references.
     first_target: u32,
 }
 impl Bounds {
@@ -732,34 +588,22 @@ impl Bounds {
         self.first_target = self.first_target.min(other.first_target);
     }
 
-    /// Whether every referrer and target was discovered by the visit that
-    /// took the numbers `first..=last`.
     fn within(self, first: u32, last: u32) -> bool {
         self.first_referrer >= first && self.last_referrer <= last && self.first_target >= first
     }
 }
 
-/// One object's state during the search, kept together for locality.
 #[derive(Clone, Copy)]
 struct Node {
-    /// Discovery number, [`UNVISITED`] before its visit.
     index: u32,
     lowlink: u32,
-    /// Its unit, [`NO_UNIT`] until that completes.
     unit: u32,
-    /// The last number its visit gave out: it discovered `index..=last`.
     last: u32,
-    /// The object whose reference discovered it, [`NO_PARENT`] when the
-    /// capture's root did.
     parent: u32,
-    /// The least and the greatest number of an object that references it,
-    /// [`OUTSIDE`] as the greatest when the root does.
     first_referrer: u32,
     last_referrer: u32,
-    /// Its range of [`Cuts::edges`].
     first_edge: u32,
     edge_count: u32,
-    /// Its encoded size.
     size: u64,
 }
 const FRESH: Node = Node {
@@ -775,34 +619,18 @@ const FRESH: Node = Node {
     size: 0,
 };
 
-/// Which values of one capture get blobs of their own.
-///
-/// One depth-first pass (Tarjan's algorithm, without recursion) finds the
-/// units in an order where each follows every unit it references, and numbers
-/// the objects in the order it discovers them. An object's visit discovers a
-/// run of numbers, and a closed unit's region is exactly what its first
-/// object's visit discovered outside cut units. So a unit is closed when
-/// nothing in that run references an uncut object numbered before it, and
-/// nothing numbered outside it references an object of the run. Both need
-/// every reference, so the cuts are decided once the pass is done.
 #[derive(Default)]
 struct Cuts {
     nodes: Vec<Node>,
-    /// Every reference to an object, in encoding order.
     edges: Vec<ObjectId>,
-    /// Visited objects whose unit is incomplete.
     stack: Vec<ObjectId>,
-    /// The path being explored: an object and its next edge.
     path: Vec<(ObjectId, u32)>,
     units: Vec<Unit>,
-    /// Each unit's objects, concatenated.
     members: Vec<ObjectId>,
-    /// Per string and bigint: whether a value that holds it is cut there.
     strings: Vec<bool>,
     bigints: Vec<bool>,
 }
 
-/// Reuse the shaper's iterative SCC search without changing storage policy.
 pub(crate) fn logical_units(graph: &Graph, root: SnapshotRoot) -> Vec<u32> {
     if graph.objects.is_empty() {
         return Vec::new();
@@ -826,7 +654,6 @@ impl Cuts {
         self.bigints.clear();
         self.bigints.resize(s.bigints.len(), false);
 
-        // The root's references start every search.
         if let SnapshotRoot::Value(SnapshotValue::Object(id)) = root {
             self.edges.push(id);
         }
@@ -852,8 +679,6 @@ impl Cuts {
         self.decide(s, unit_bytes, leaf_bytes);
     }
 
-    /// First visit: number the object, measure it and list its references.
-    /// `from` references it, or the capture's root does.
     fn enter(
         &mut self,
         s: &Graph,
@@ -919,7 +744,6 @@ impl Cuts {
                 to.first_referrer = to.first_referrer.min(index);
                 to.last_referrer = to.last_referrer.max(index);
                 if to.unit == NO_UNIT {
-                    // Still on the stack: part of this object's unit.
                     let reached = to.index;
                     let node = &mut self.nodes[at];
                     node.lowlink = node.lowlink.min(reached);
@@ -939,8 +763,6 @@ impl Cuts {
         }
     }
 
-    /// `first` was the first of its unit to be visited, and the unit's other
-    /// objects are above it on the stack.
     fn complete(&mut self, first: ObjectId) {
         let unit = u32::try_from(self.units.len()).expect("bounded objects");
         let start = self.members.len();
@@ -963,9 +785,6 @@ impl Cuts {
         });
     }
 
-    /// Weigh every unit and cut the closed ones that reach the unit size. In
-    /// the order the units completed, each follows the units it references,
-    /// and an uncut one hands its region to the unit that discovered it.
     fn decide(&mut self, s: &Graph, unit_bytes: u64, leaf_bytes: u64) {
         for unit in 0..self.units.len() {
             let Unit {
@@ -981,8 +800,6 @@ impl Cuts {
                 parent,
                 ..
             } = self.nodes[first.0 as usize];
-            // The unit's own objects may be referenced from anywhere. What
-            // references them matters to the region that holds the unit.
             let mut region = inner;
             let mut own = Bounds::NONE;
             for member in &self.members[members] {
@@ -1006,7 +823,6 @@ impl Cuts {
             let closed = region.within(index, last);
             let cut = closed
                 && match &s.objects[first.0 as usize] {
-                    // It holds no content to store apart.
                     SnapshotObject::Declaration { .. }
                     | SnapshotObject::Uint8ArrayTruncated { .. } => false,
                     SnapshotObject::Uint8Array { data } => data.len() as u64 >= leaf_bytes,
@@ -1033,8 +849,6 @@ impl Cuts {
         }
     }
 
-    /// The object a cut unit's blob starts at: the one with the smallest
-    /// digest of its own content, the first visited among equals.
     fn start(&self, s: &Graph, members: std::ops::Range<usize>) -> ObjectId {
         if let [only] = &self.members[members.clone()] {
             return *only;
@@ -1055,8 +869,6 @@ impl Cuts {
     }
 }
 
-/// Lists an object's references and marks the leaves cut where it holds them.
-/// Declarations are named, never referenced: they belong to no unit.
 struct Edges<'a> {
     s: &'a Graph,
     leaf_bytes: u64,

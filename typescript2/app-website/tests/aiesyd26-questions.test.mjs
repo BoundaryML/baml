@@ -77,9 +77,6 @@ describe('sortQuestions', () => {
   });
 });
 
-// Round trips through a real Redis. Set AIESYD26_TEST_REDIS_URL and AIESYD26_TEST_REDIS_TOKEN to
-// an Upstash-compatible endpoint, such as serverless-redis-http in front of a local Redis. The
-// tests clear the board's keys, so never point them at the production database.
 const url = process.env.AIESYD26_TEST_REDIS_URL;
 const token = process.env.AIESYD26_TEST_REDIS_TOKEN;
 

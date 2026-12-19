@@ -1,5 +1,3 @@
-//! Shared HTTP/WebSocket proxy resolution (`hyper-util`), URL Basic auth, and HTTP/1.1 `CONNECT`.
-
 use std::{future::poll_fn, pin::Pin, task::Poll};
 
 use base64::Engine as _;
@@ -12,7 +10,6 @@ fn has_wildcard_no_proxy(raw: &str) -> bool {
     raw.split(',').any(|p| p.trim() == "*")
 }
 
-/// Wrapper around `hyper-util`'s proxy `Matcher` that also honors `NO_PROXY=*` for IP literals.
 #[derive(Debug)]
 pub struct ProxyMatcher {
     inner: hyper_util::client::proxy::matcher::Matcher,
@@ -49,7 +46,6 @@ impl ProxyMatcher {
     }
 }
 
-/// Builder for [`ProxyMatcher`].
 pub struct ProxyMatcherBuilder {
     inner: hyper_util::client::proxy::matcher::Builder,
     bypass_all: bool,
@@ -91,7 +87,6 @@ impl ProxyMatcherBuilder {
     }
 }
 
-/// Resolved HTTP/HTTPS proxy target returned by [`resolve_proxy`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProxyTarget {
     pub host: String,
@@ -100,7 +95,6 @@ pub struct ProxyTarget {
     pub basic_auth: Option<String>,
 }
 
-/// Formats `host` and `port` as `host:port`, bracketing bare IPv6 literals.
 #[must_use]
 pub fn format_host_port(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
@@ -110,7 +104,6 @@ pub fn format_host_port(host: &str, port: u16) -> String {
     }
 }
 
-/// Returns `parsed` serialized with URL userinfo and `#fragment` stripped.
 #[must_use]
 pub fn sanitize_url(parsed: &url::Url) -> String {
     let mut clean = parsed.clone();
@@ -120,7 +113,6 @@ pub fn sanitize_url(parsed: &url::Url) -> String {
     clean.into()
 }
 
-/// Synthesizes `Basic <base64>` from percent-decoded URL userinfo, or `None` if absent.
 #[must_use]
 pub fn basic_auth_from_url(parsed: &url::Url) -> Option<String> {
     let (raw_user, raw_pass) = (parsed.username(), parsed.password());
@@ -141,10 +133,6 @@ pub fn basic_auth_from_url(parsed: &url::Url) -> Option<String> {
     ))
 }
 
-/// Resolves an HTTP/HTTPS proxy for `parsed` (`ws`→`http`, `wss`→`https`).
-///
-/// # Errors
-/// Returns an error (without proxy URLs or credentials) on unsupported proxy scheme or missing host.
 pub fn resolve_proxy(
     parsed: &url::Url,
     matcher: &ProxyMatcher,
@@ -218,12 +206,6 @@ pub fn resolve_proxy(
     }))
 }
 
-/// Performs an HTTP/1.1 `CONNECT` tunnel handshake over `io`, skipping `1xx` interim responses
-/// (RFC 9110 §15.2) within a cumulative size cap without reading past the final `\r\n\r\n`.
-///
-/// # Errors
-/// Returns an error on CRLF injection, I/O failure, premature EOF, oversized/malformed headers,
-/// or a non-2xx final status.
 pub async fn establish_http_proxy_tunnel<S: HyperRead + HyperWrite + Unpin>(
     io: &mut S,
     target_authority: &str,
@@ -411,7 +393,6 @@ mod tests {
         }
         assert!(res("https://notinternal.test/", &m).unwrap().is_some());
 
-        // ALL_PROXY fallback + NO_PROXY=* bypasses DNS, IPv4, and IPv6 literals.
         let all = ProxyMatcher::builder().all("http://all.proxy:3128").build();
         assert_eq!(
             res("https://example.com/", &all)
@@ -434,7 +415,6 @@ mod tests {
                 "NO_PROXY=* must bypass {u}"
             );
         }
-        // Non-wildcard NO_PROXY (including `~`) must not bypass unrelated IP literals.
         let tilde = ProxyMatcher::builder()
             .all("http://all.proxy:3128")
             .no("~")
@@ -446,7 +426,6 @@ mod tests {
             );
         }
 
-        // Unsupported proxy scheme and invalid explicit port errors omit credentials.
         let socks = ProxyMatcher::builder()
             .http("socks5://suser:spass@socks.local:1080")
             .build();
@@ -459,7 +438,6 @@ mod tests {
         let err = res("http://example.com/", &bad_port).unwrap_err();
         assert!(!err.contains("suser") && !err.contains("spass"));
 
-        // Basic auth synthesis and URL sanitization.
         let u = url::Url::parse("http://alice:s%3Aecret@example.com:8080/p?q=1#frag").unwrap();
         assert_eq!(
             basic_auth_from_url(&u).as_deref(),

@@ -1,10 +1,5 @@
 name: Website
 
-# Builds boundaryml.com (typescript2/app-website) on pull requests that touch it. Vercel builds this
-# site only after a merge to canary, so without this job a broken build, such as a blog preview keyed
-# by a slug no post has, is first caught by the production deploy. The steps mirror
-# app-website/scripts/vercel-build.sh.
-
 on:
   pull_request:
   merge_group:
@@ -94,8 +89,6 @@ jobs:
         uses: actions/checkout@v5
         with:
           persist-credentials: false
-      # The fonts, share-card images, and post data the build imports are stored in Git LFS. Only
-      # those are pulled: public/ is copied into the build as is, and is most of the LFS weight.
       - name: List the LFS files the build reads
         id: lfs
         run: |

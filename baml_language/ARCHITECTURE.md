@@ -2,7 +2,7 @@
 
 > **Audience:** All engineers on the BAML team and coding agents operating in the `baml_language/` workspace.
 >
-> **Purpose:** This document explains the design, pipeline stages, invariants, and decision framework of the compiler2 system. It is the authoritative reference for understanding where new features should be implemented, what each layer is responsible for, and why specific boundaries exist.
+> **Purpose:** This document explains the design, pipeline stages, invariants, and decision framework of the BAML compiler (`compiler2`). It is the authoritative reference for understanding where features belong, what each layer owns, and why specific boundaries exist.
 
 ---
 
@@ -12,74 +12,77 @@
 2. [The Cardinal Rule: Upstream Over Downstream](#the-cardinal-rule-upstream-over-downstream)
 3. [Layer-by-Layer Reference](#layer-by-layer-reference)
    - [Parser (Lexer + Syntax Tree)](#parser-lexer--syntax-tree)
-not   - [AST (Abstract Syntax Tree)](#ast-abstract-syntax-tree)
+   - [AST (Abstract Syntax Tree)](#ast-abstract-syntax-tree)
    - [HIR (High-level Intermediate Representation)](#hir-high-level-intermediate-representation)
-   - [TIR (Typed Intermediate Representation)](#tir-typed-intermediate-representation)
-   - [MIR (Mid-level Intermediate Representation)](#mir-mid-level-intermediate-representation)
-   - [Emit (Bytecode Generation)](#emit-bytecode-generation)
+   - [Type System / TIR (`baml_type` + `baml_compiler2_hir_ty`)](#type-system--tir-baml_type--baml_compiler2_hir_ty)
+   - [MIR & BCU (`baml_compiler2_mir` + `baml_bcu`)](#mir--bcu-baml_compiler2_mir--baml_bcu)
+   - [Linking & Backends (VM Bytecode, Cranelift Native, WebAssembly)](#linking--backends-vm-bytecode-cranelift-native-webassembly)
 4. [Query-Based Architecture (Salsa)](#query-based-architecture-salsa)
-5. [Packages and Name Resolution](#packages-and-name-resolution)
+5. [Packages, Source Roots, and Name Resolution](#packages-source-roots-and-name-resolution)
 6. [Scopes](#scopes)
 7. [Syntax-to-AST Desugaring: Detailed Examples](#syntax-to-ast-desugaring-detailed-examples)
    - [Companion Functions](#companion-functions)
    - [Lambda Expression Bodies](#lambda-expression-bodies)
-8. [Global Let Bindings and Initialization Order](#global-let-bindings-and-initialization-order)
+8. [Global Variables and Initialization Order](#global-variables-and-initialization-order)
 9. [The Type System: Key Concepts](#the-type-system-key-concepts)
+   - [The `baml_type` Type Family](#the-baml_type-type-family)
    - [Freshness and Widening](#freshness-and-widening)
-   - [Unknown, Missing, and Error Types](#unknown-missing-and-error-types)
-10. [Loop Desugaring and Diagnostic Preservation](#loop-desugaring-and-diagnostic-preservation)
-11. [Span Preservation](#span-preservation)
-12. [The Standard Library](#the-standard-library)
-13. [Debugging and Snapshot Tests](#debugging-and-snapshot-tests)
-14. [Rules for Adding Spans to Data Structures](#rules-for-adding-spans-to-data-structures)
-15. [Mutability](#mutability)
-16. [Bidirectional Type Checking](#bidirectional-type-checking)
-17. [Unions in Type Checking](#unions-in-type-checking)
-18. [Recursive Types](#recursive-types)
-19. [Salsa Early Cutoff: How Edits Stay Local](#salsa-early-cutoff-how-edits-stay-local)
-20. [The Standard Library: Dual Pipeline](#the-standard-library-dual-pipeline)
-21. [Testing Infrastructure: Phases and Incrementality](#testing-infrastructure-phases-and-incrementality)
-22. [Decision Framework Summary](#decision-framework-summary)
+   - [`Unknown`, `Error`, and `Infer`](#unknown-error-and-infer)
+   - [Bidirectional Type Checking and Narrowing](#bidirectional-type-checking-and-narrowing)
+   - [Unions and Optionality](#unions-and-optionality)
+   - [Recursive Types](#recursive-types)
+   - [Interfaces, Implementations, and Effects](#interfaces-implementations-and-effects)
+10. [Loop Representation and Diagnostic Preservation](#loop-representation-and-diagnostic-preservation)
+11. [Span Preservation and Rules for Adding Spans](#span-preservation-and-rules-for-adding-spans)
+12. [Mutability](#mutability)
+13. [Salsa Early Cutoff: How Edits Stay Local](#salsa-early-cutoff-how-edits-stay-local)
+14. [The Standard Library](#the-standard-library)
+15. [Testing and Debugging Infrastructure](#testing-and-debugging-infrastructure)
+16. [Decision Framework Summary](#decision-framework-summary)
+17. [Quick Reference: Layer Properties](#quick-reference-layer-properties)
 
 ---
 
 ## Pipeline Overview
 
-The compiler2 pipeline processes BAML source through a series of representations. There are exactly **three transformations** that produce new data structures, and several **query layers** that answer questions about those structures without transforming them:
+The compiler processes BAML source through a sequence of representations split cleanly between **tree-producing transformations** and **query layers** over the AST:
 
 ```
 Source Text
     |
     v
- [Lexer] ──> Tokens
-    |
-    v
- [Parser] ──> Syntax tree (typed, lossless)
+ [Lexer + Parser]     baml_syntax, baml_syntax_macros, baml_parser
+    |                 ──> Typed lossless syntax tree (FileTree)
     |
     |  ← transformation: syntax tree → AST
     v
-  AST (Abstract Syntax Tree)
+ [AST]                baml_compiler2_ast (pure structural lowering + companions)
     |
-    |  ← query layer (no transformation)
+    |  ← query layer (no AST rewriting)
     v
-  HIR (names, scopes)
+ [HIR]                baml_compiler2_hir (scopes, names, ItemTree, firewall queries)
     |
-    |  ← query layer (no transformation)
+    |  ← query layer (no AST rewriting)
     v
-  TIR (types)
+ [Type System / TIR]  baml_type + baml_compiler2_hir_ty
+    |                 (types, interfaces/coherence, throws effects, PackageInterface)
     |
-    |  ← transformation: AST → MIR
+    |  ← transformation: AST + checked types → per-package MIR (BcuModule)
     v
-  MIR (control flow graph)
+ [MIR + BCU]          baml_compiler2_mir + baml_bcu
+    |                 (CFG construction, escape/dispatch/inline optimization)
     |
-    |  ← transformation: MIR → bytecode
+    |  ← linking: multi-package BcuModules → LinkedMirProgram
     v
-  Emit (bytecode for BexVM)
+ [MIR Linker]         baml_mir_linker
+    |
+    ├──> [Bytecode Emit]  baml_compiler2_emit (→ bex_vm_types::Program → bex_vm / bex_engine)
+    │                     (also supports cached per-package EmittedPackage via baml_linker)
+    ├──> [Native Backend] baml_native_plan + baml_cranelift (→ native object → baml_native_rt / bex2_*)
+    └──> [WASM Backend]   baml_native_plan + baml_wasm (→ WebAssembly → bex2_wasm)
 ```
 
-**Critical distinction:** The stages above the AST (Parser, syntax-tree→AST lowering) are about *producing* the AST. The stages below it (HIR, TIR) are about *answering questions* about the AST. They do not produce new syntax trees. The MIR is the second transformation — it converts human-friendly BAML into a machine-friendly control flow graph. The Emit stage is the third transformation — it compiles MIR to bytecode.
-
-This is fundamentally different from the compiler1 architecture, which was a strict linear pipeline where each layer copied and enriched the previous layer's data. In compiler2, each layer is a **query on top of the AST** (at least until MIR), which gives us Salsa-powered incremental compilation for free.
+**Critical distinction:** Everything up to AST (parsing and syntax-tree → AST lowering) is about *producing* the AST. HIR and `baml_compiler2_hir_ty` are *query layers* that answer questions about the AST without rewriting it. MIR is the first full-program lowering into a machine-oriented control flow graph (`BcuModule`), which is linked into a `LinkedMirProgram` and consumed by all downstream execution backends (BexVM bytecode, Cranelift native, and WebAssembly).
 
 ---
 
@@ -89,14 +92,14 @@ When deciding where to implement a feature, always ask: **what is the earliest l
 
 | Situation | Rule |
 |---|---|
-| Adding a feature | Put it in the **highest** (earliest) layer possible. Most features belong in the **AST** layer. |
-| Changing AST | Relatively forgiving — this is where most work happens. |
-| Changing HIR | Discuss with at least one person who works in HIR. |
-| Changing TIR | Discuss with at least one person who works in TIR. |
-| Changing MIR or Emit | Discuss with at least two people. You are almost certainly making a mistake unless you have a very specific reason. |
-| Adding a new layer | Requires explicit approval from the tech lead and a senior contributor. No new layers without significant deliberation. |
+| Adding a feature | Put it in the **highest** (earliest) layer possible. Most language features belong in the **AST** layer or the **standard library**. |
+| Changing AST | Relatively forgiving — this is where structural desugaring lives. |
+| Changing HIR | Discuss with someone working in HIR; preserve firewall & span-free invariants. |
+| Changing `baml_type` / `baml_compiler2_hir_ty` | Discuss with someone working in the type system. |
+| Changing MIR, BCU, or any backend (`emit`, `cranelift`, `wasm`) | High N × M cost across optimizers and backends — require strong justification and review. |
+| Adding a new layer | Requires explicit deliberation and architectural approval. |
 
-**The lower you go, the more scrutiny is required.** Changes to downstream layers cascade into every code path on the team's surface area. Keeping boundaries clean means fewer bugs and fewer accidental coupling problems.
+Keeping downstream IRs (`BcuModule` / MIR) small and canonical minimizes N × M maintenance across the VM, Cranelift, and WASM backends.
 
 ---
 
@@ -104,25 +107,25 @@ When deciding where to implement a feature, always ask: **what is the earliest l
 
 ### Parser (Lexer + Syntax Tree)
 
-**Crate:** `baml_syntax` (token table, lexer, node definitions, tree storage), `baml_syntax_macros` (the derives behind them), `baml_parser` (the hand-written parser and its Salsa queries)
+**Crates:** `baml_syntax` (token table, Logos lexer, node definitions, `FileTree` storage, `TreeIndex`), `baml_syntax_macros` (derives behind the node/union definitions), `baml_parser` (hand-written parser and Salsa queries).
 
-**Responsibility:** Grammar only. The parser answers the question *"is this syntactically valid BAML?"* It knows about keywords, punctuation, delimiters, and the structural grammar of the language. It makes no semantic decisions.
+**Responsibility:** Grammar only. Answers *"is this syntactically valid BAML?"* without semantic decisions.
 
 **What lives here:**
-- The token table: one `TokenKind` enum that is both the Logos lexer and the vocabulary every other layer names tokens by
-- Node definitions: one Rust struct per construct (`FunctionDef`, `BinaryExpr`, …) and one `Any*` enum per choice point (`AnyExpr`, `AnyItem`, …); a node's fields are its children, in source order
-- Grammar rules for all syntactic constructs, including the structure of backtick templates and the distinction between LLM function bodies and expression bodies
-- Error-tolerant parsing: a required child that is absent is `Err(Missing)`, text the grammar cannot place is a `Bogus` variant of the enclosing `Any*` union, and both always come with a diagnostic
-- Late syntax checks that need no names or types (string escapes, directive placement, `test` outside a `testset`)
+- One `TokenKind` enum that drives both the Logos lexer and downstream token matching.
+- Typed node definitions: one Rust struct per construct (`FunctionDef`, `BinaryExpr`, …) and one `Any*` enum per choice point (`AnyExpr`, `AnyItem`, …), storing child token indices and node IDs in source order.
+- Error-tolerant parsing: absent required children produce `Err(Missing)`, unplaceable tokens produce a `Bogus` variant in the enclosing `Any*` union, always paired with a `ParseError`.
+- Late syntax checks that need no names or types (string escapes, directive placement, `test` outside `testset`, header comment placement, etc.).
 
-**What does NOT live here:**
-- Any understanding of what names mean
-- Any understanding of types
-- Any semantic validation
+**What does NOT live here:** Name resolution, type information, or semantic validation.
 
-The parser produces a **typed syntax tree** (`baml_syntax::FileTree`): the canonical token array (trivia included, so the text is recoverable byte for byte) plus one arena per node type, indexed by `Id<T>`. Nodes hold token indices and child ids, never text; comments and whitespace are never node fields. `///` doc lines and `//baml:` directives *are* syntax, owned by the declaration they precede. In an error-free parse every token is owned by exactly one node and no `Missing`/`Bogus` exists. The formatter prints this tree directly.
+The parser produces a **typed lossless syntax tree** (`baml_syntax::nodes::FileTree`): a canonical token array (trivia included, so source text is recoverable byte-for-byte) plus one arena per node type indexed by `Id<T>`. Comments and whitespace are never node fields; `///` doc comments and `//baml:` directives *are* syntax attached to their declaration. The formatter (`baml_fmt`) prints `FileTree` directly.
 
-**Key Salsa queries:** `typed_tree(db, file) -> Arc<FileTree>`, `typed_parse_errors(db, file) -> Arc<[ParseError]>`; `tree_index(db, file)` adds parent and token-owner links for IDE navigation.
+**Key Salsa queries** (`baml_parser/src/queries.rs`, taking `&dyn salsa::Database`):
+- `parse_typed(db, file) -> TypedParse<'_>` (internal tracked bundle)
+- `typed_tree(db, file) -> Arc<FileTree>`
+- `typed_parse_errors(db, file) -> Arc<[ParseError]>`
+- `tree_index(db, file) -> Arc<TreeIndex>` (parent and token-owner links for IDE navigation)
 
 ---
 
@@ -130,23 +133,17 @@ The parser produces a **typed syntax tree** (`baml_syntax::FileTree`): the canon
 
 **Crate:** `baml_compiler2_ast`
 
-**Responsibility:** Desugaring. The AST takes the syntax tree and produces a well-formed, semantically-oriented tree. This is where most features live.
+**Responsibility:** Pure structural lowering and desugaring from `FileTree` into semantically-oriented AST items (`Item`, `ExprBody`, `AstSourceMap`, `TypeExpr`, `LoweringDiagnostic`).
 
 **What lives here:**
-- **Companion function expansion** — LLM functions are expanded into the base function plus generated companions (`@spec`, `@render_prompt`, `@build_request`, `@parse`, `@stream`).
-- **Lambda expression bodies** — A lambda's body is lowered into the enclosing function's arena and referenced by `ExprId`; the lambda gets its own scope, not its own arena.
-- **LLM function normalization** — There is no concept of "LLM function" downstream. LLM functions become regular functions with declarative metadata attached.
-- **Type expression lowering** — Source-level type syntax is converted to `TypeExpr` nodes.
-- **Config item lowering** — The parser preserves removed configuration items so lowering can report migration diagnostics.
+- **Exhaustive `FileTree` → AST lowering** (`lower_tree/`): matching exhaustively over `Any*` unions so new syntax nodes are compile errors until lowered.
+- **Companion function expansion** (`companions.rs`): LLM functions expand into the base function plus up to five generated companions (`@spec`, `@render_prompt`, `@build_request`, `@parse`, `@stream`).
+- **LLM function normalization:** Downstream layers do not have a separate "LLM function" execution model; LLM bodies lower to regular `ExprBody` code plus declarative metadata.
+- **Lambda expression bodies:** Lowered into the enclosing function's (or top-level `const`'s) `ExprBody` arena and referenced by `ExprId`.
+- **Test file synthesis helpers:** Top-level `test`/`testset` registration items (assembled per package in `baml_compiler2_hir::file_ast`).
+- **Removed-item / migration diagnostics:** e.g. top-level `let` (`TopLevelLetIntroducer`) and legacy config blocks.
 
-**What does NOT live here:**
-- Anything that requires knowing the *name* of something (that's HIR).
-- Anything that requires knowing the *type* of something (that's TIR).
-- Anything that requires knowing whether something is a class, enum, or alias (that's TIR).
-
-A single LLM function can lower to the function and its generated companions. The AST is the final syntactic form of the program.
-
-**The AST is a pure structural lowering.** It uses no Salsa queries. It does not validate names or detect duplicates. It simply converts syntax-tree shapes into AST shapes, matching exhaustively over the `Any*` unions so a new node kind is a compile error until it is lowered.
+**What does NOT live here:** Salsa queries, name resolution, duplicate detection, or type knowledge.
 
 ---
 
@@ -154,206 +151,153 @@ A single LLM function can lower to the function and its generated companions. Th
 
 **Crate:** `baml_compiler2_hir`
 
-**Responsibility:** Names and scopes. The HIR's sole job is to answer the question *"what are the names of things, and where are they declared?"*
+**Responsibility:** Names, scopes, item identities, and incremental firewall boundaries. Answers *"what are the names of things, what scopes exist, and where are items declared?"*
 
 **What lives here:**
-- **Scope tree construction** — Every block of code gets a scope. Scopes are allocated in DFS pre-order and form a tree.
-- **Name resolution** — Given a name at a position, the HIR walks up the scope tree to find where that name was declared.
-- **Duplicate name detection** — Names are checked for conflicts within their scope.
-- **Shadowing rules** — The HIR decides where shadowing is allowed (e.g., a match arm variable may shadow a function parameter).
-- **Lambda capture analysis** — Which variables a lambda captures is determined here. You don't need to know the type to know *what* is captured, only what names are in scope.
-- **Package and namespace aggregation** — Cross-file symbol merging happens here.
-- **Item tree + type-reference arena** — A span-free `ItemTree` (items keyed by position-independent `LocalItemId`) with a parallel `ItemTreeSourceMap`, plus a flat span-free `TypeRef` arena that replaces inline `ast::TypeExpr`. `ItemTreeBuilder` constructs both together and records the item↔scope and method→owner indices. This is the substrate the firewall queries front.
-- **The canonical item layer** — the per-item **firewall queries** (`item_data`: enumeration + `*_data` + `*_source_map`) that front the item tree. Downstream layers read items **only** through them: `file_item_tree` is `pub(crate)`, so no downstream crate can reach the raw tree (see [Salsa Early Cutoff](#salsa-early-cutoff-how-edits-stay-local)).
+- **`file_ast(db, file)`:** Tracked wrapper invoking `baml_compiler2_ast::lower_tree::lower_file_with_stdlib` and attaching test-list synthesis when applicable.
+- **Scope tree construction (`SemanticIndexBuilder` → `FileSemanticIndex`):** DFS pre-order scopes, local bindings, shadowing rules, and lambda capture analysis (name-only; direct vs. transitive capture and mutable-cell boxing are MIR concerns).
+- **Span-free `ItemTree` + `TypeRef` arena:** Position-independent `LocalItemId`s (hashed from item name + collision index) with a parallel `ItemTreeSourceMap`, plus a flat span-free `TypeRefStore` replacing inline `ast::TypeExpr`.
+- **Canonical firewall queries (`item_data`, `body`, `signature`, `body_type_refs`):**
+  - Enumeration: `file_classes`, `file_functions`, `file_enums`, `file_interfaces`, `file_type_aliases`, `file_lets`, `file_impls`, `class_impls`
+  - Span-free semantic data: `class_data`, `function_data`, `enum_data`, `interface_data`, `type_alias_data`, `let_data`, `impl_data`, `function_signature`, `function_body`, `let_body`
+  - Parallel spans: `*_source_map` (e.g. `class_source_map`, `function_body_source_map`)
+  - Scope/owner links: `scope_owner`, `function_scope`, `class_scope`, etc.
+  - Raw `file_item_tree` and `file_item_tree_source_map` are `pub(crate)` so downstream crates must go through the firewall queries.
+- **Name resolution & cross-file aggregation:** `namespace_items`, `namespace_item_names`, `package_items`, `edge_table`, `visible_packages`, `world_roots`, `world_files`, and `resolve::resolve_name_at`.
 
-**What does NOT live here:**
-- Node transformations. The HIR should NOT construct new AST nodes. If you find yourself doing that, the work belongs in the AST layer.
-- Type information of any kind. If you need to know whether something is a class or an enum, that is a downstream concern.
-
-**Key design decision — Lambda captures:** Captures are determined in HIR because you only need name information, not type information, to decide what is captured. The HIR records that a lambda captures variable `a` from the enclosing scope. It does *not* determine whether `a` is a direct capture or a transitive capture — that distinction only matters for the MIR (which builds the control flow graph and needs to understand transitive dependencies). The concept of a "cell" (an indirection pointer for mutable captured variables) also does NOT belong in HIR or TIR. From the TIR's perspective, a captured `int` is still an `int` — the indirection is purely a MIR/VM implementation detail.
-
-**Key Salsa queries:**
-- `file_semantic_index(db, file)` — Per-file scope tree with all bindings
-- `namespace_items(db, namespace_id)` — Items contributed to a namespace
-- `package_items(db, package_id)` — Package-level symbol table (merges all namespaces)
-- Firewall queries (`item_data`) — enumeration (`file_classes` / `file_functions` / …), lookup (`class_data` / `function_data` / …), and spans (`class_source_map` / …)
+**What does NOT live here:** AST node rewriting or type checking.
 
 ---
 
-### TIR (Typed Intermediate Representation)
+### Type System / TIR (`baml_type` + `baml_compiler2_hir_ty`)
 
-**Crate:** `baml_compiler2_tir`
+**Crates:**
+- `baml_type` — Core type representations (`Ty`, `LoweringTy`, `RuntimeTy`, `RealizedTy`, `ConcreteTy`, `NormalTy`), normalization, equirecursive subtyping, unification helpers, call-layout matching, and declaration cycle checking (`decl_cycles`).
+- `baml_compiler2_hir_ty` — Salsa-tracked type checking, inference, interface resolution, coherence, effect analysis, globals ordering, and package interface export.
 
-**Responsibility:** Types only. The TIR answers the question *"what is the type of this expression?"* and validates type correctness.
+**Responsibility:** Types, interfaces, effects, and semantic validation. Answers *"what is the type/effect of every declaration and expression, and is the program well-typed?"*
 
 **What lives here:**
-- **Type inference** — Per-scope expression type maps.
-- **Type checking** — Is this assignment valid? Is this function call well-typed?
-- **Type narrowing** — After a type guard (e.g., `match`, `instanceof`), the type is narrowed.
-- **Exhaustiveness checking** — Are all match arms covered?
-- **Generic instantiation** — Resolving type parameters.
-- **Type normalization** — Simplifying complex types.
-- **Cycle detection** — Detecting recursive types.
-- **Package interface generation** — Producing the fully-resolved type interface for each package.
+- **Signature & type-reference lowering (`lower.rs`):** Lowers HIR `TypeRef`s into `baml_type::Ty`, checks generic bounds and declaration cycles (`package_decl_cycles`).
+- **Per-body bidirectional type inference (`infer.rs`):**
+  - `infer_body(db, owner)` dispatches to `infer_function_body`, `infer_let_body`, and `infer_parameter_defaults`, returning `&InferenceResult<'db>`.
+  - `checked_body(db, owner)` returns `Result<&CheckedInferenceResult<'db>, &UncheckedBody>`, guaranteeing that neither error diagnostics nor `Ty::Error` sentinels reach MIR/codegen.
+- **Control-flow narrowing & exhaustiveness (`infer/`, `exhaustiveness.rs`):** Nullability/union narrowing, guard clauses, and match exhaustiveness with witness generation.
+- **Interfaces, `implement ... for ...`, and coherence (`interfaces.rs`, `interfaces/impl_rules.rs`, `impls.rs`, `coherence.rs`, `method_resolution.rs`):** Method lookup, associated types, orphan/overlap checks.
+- **Static effect (`throws`) & init-IO analysis (`effects.rs`, `callable.rs`, `throw_facts.rs`, `init_io.rs`):** Per-function and SCC cycle analysis of thrown error sets and forbidden startup operations.
+- **Global variable typing & initialization order (`globals.rs`):** Type inference and dependency cycle detection for top-level `const` bindings.
+- **Package interface & resolution context (`package_interface.rs`):** Produces `PackageInterface` / `BcuMeta` and `PackageResolutionContext`.
 
-**What does NOT live here:**
-- Constructing new statements or expressions. The TIR is purely **informative** — it annotates existing AST nodes with type information.
-- Syntax transformations of any kind.
-
-**How type resolution works for local variables:** When you ask "what is the type of `x` on line 10?":
-
-1. The TIR takes the expression ID from the current scope.
-2. It asks the HIR: "where was this expression declared?" (This is an HIR question — the HIR knows where every expression is declared.)
-3. The HIR returns the declaration site (e.g., line 5).
-4. The TIR then asks: "what is the type of the expression at line 5 in that scope?"
-5. This recursively resolves until a leaf type is reached.
-
-**Key Salsa queries:**
-- `infer_scope_types(db, scope_id)` — Per-scope type inference. This is the main query. It returns types for a single scope, NOT a monolithic per-function result. Note that a lambda body is *not* independently incremental: it lives in the enclosing function's `ExprBody`, so editing it invalidates that function's body query and hence its inference.
-- `resolve_name_at(db, file, offset, name)` — On-demand name resolution with type information.
+**What does NOT live here:** Constructing new AST nodes or mutating syntax.
 
 ---
 
-### MIR (Mid-level Intermediate Representation)
+### MIR & BCU (`baml_compiler2_mir` + `baml_bcu`)
 
-**Crate:** `baml_compiler2_mir`
+**Crates:**
+- `baml_bcu` — Serializable compilation unit (`BcuModule`), package metadata (`BcuMeta`, `PackageInterface`), canonical MIR IR (`MirFunction`, `MirFunctionBody`, `BasicBlock`, `Statement`, `Terminator`, `MirFunctionKind`), deterministic ordering, and integrity-checked artifact encoding (`baml_artifact`).
+- `baml_compiler2_mir` — AST + checked types → MIR lowering, MIR optimization passes, escape analysis, dispatch resolution, and pretty-printing (`pretty.rs`).
 
-**Responsibility:** Control flow graph construction. The MIR is the **first layer that performs a full walk of the AST** and produces a fundamentally different representation. It converts human-friendly BAML code into machine-friendly control flow graphs.
+**Responsibility:** First transformation after AST. Lowers human-oriented BAML bodies into a machine-oriented control flow graph (CFG) packaged per-package as a `BcuModule`.
 
 **What lives here:**
-- **CFG (Control Flow Graph) construction** — Basic blocks, terminators, branching.
-- **Loop unification** — All loop variants (C-style `for`, iterator `for`, `while`) become a single loop construct in MIR. The three source-level forms exist in the AST only for diagnostic quality (see [Loop Desugaring and Diagnostic Preservation](#loop-desugaring-and-diagnostic-preservation)).
-- **Transitive capture analysis** — The MIR determines whether a capture is direct or transitive (does the outer lambda also need to capture `a` because the inner lambda captures it?).
-- **Cell (indirection) introduction** — Mutable captured variables become cells (indirect references) in MIR.
-- **Lambda naming** — Lambdas get debug names based on their definition order and nesting depth (e.g., `anonymous_function_0`, `anonymous_function_0_1` for a lambda inside a lambda).
+- **Per-package MIR lowering (`bcu/lower.rs`, `lower.rs`):**
+  - `lower_package_local(db, root, opt)` produces a validated `BcuModule` for a single package.
+  - `lower_package(db, root, opt)` runs package-level inlining at `OptLevel::Two` on top of `lower_package_local`.
+- **CFG construction:** Basic blocks (`BasicBlock`), terminators, exception unwind landings (`Landing`), `defer` lowering, and loop unification (all loop forms lower to basic-block loops).
+- **Closure lowering:** Transitive capture analysis, mutable captured variable boxing into cells (`memory::CellId`), and deterministic synthetic lambda naming.
+- **Builtin representation:** `MirFunctionKind::Bytecode(MirFunctionBody)` vs. `MirFunctionKind::Builtin { kind, native_key__vm_only, rust: Option<RustFnMeta> }`.
+- **MIR optimization & verification (`optimize.rs`, `optimize/`, `escape.rs`, `dispatch/`):** Constant/value propagation, redundancy elimination, loop optimization, narrowing, scalar replacement, devirtualization, dispatch resolution, inlining, escape analysis (`escape_summary`), and post-optimization contract verification (`optimize::verify`).
 
-**Data structures:**
-- `MirFunctionBody` — Basic blocks, entry block, local declarations, unwind handlers.
-- `BasicBlock` — A sequence of statements plus a terminator.
-- `MirFunctionKind::Bytecode(body)` — Functions with BAML code.
-- `MirFunctionKind::Builtin(kind)` — Rust-bound builtins (SysOp for I/O, NativeUnresolved for VM intrinsics).
-
-**Readability:** The MIR pretty-printer (`pretty.rs`) has been carefully designed to be readable for debugging. If you add a feature that touches MIR, you are responsible for maintaining the same level of readability. This is critical because MIR is the most bug-prone layer due to the complexity of the CFG transformation.
-
-**Key Salsa queries:**
-- `lower_function(db, ...)` — Lower a function to MIR.
-- `lower_let_body(db, ...)` — Lower a let binding's initializer to MIR.
+**Readability:** `pretty.rs` renders human- and LLM-readable CFGs for debugging and snapshots. Maintain its clarity whenever modifying MIR.
 
 ---
 
-### Emit (Bytecode Generation)
+### Linking & Backends (VM Bytecode, Cranelift Native, WebAssembly)
 
-**Crate:** `baml_compiler2_emit`
+Compilation from checked packages is orchestrated by `baml_db::CheckedWorld` (`baml_db/src/program.rs`), which prevents errored worlds from reaching codegen:
 
-**Responsibility:** Compiles MIR to bytecode for the BexVM using stackification.
-
-**You should almost never need to touch this layer.** Changes here should be very small and very well justified. The emit layer is straightforward in concept — it walks the MIR CFG and emits VM instructions — and bugs here are relatively rare compared to the MIR layer.
-
-**What lives here:**
-- Bytecode emission from MIR basic blocks
-- Global slot allocation
-- Package init function compilation (see [Global Let Bindings](#global-let-bindings-and-initialization-order))
-- Optimization levels (`OptLevel`)
-- Bytecode verification
+1. **MIR Linking (`baml_mir_linker::link`):**
+   - Binds package dependencies and `BcuMeta` digests, computes topological `$init` order, relocates `FuncId`/`TypeDefId`/`GlobalId` across packages, and produces a validated `LinkedMirProgram` (with optional cross-package optimization via `baml_mir_linker::optimize`).
+2. **Backend 1 — BexVM Bytecode (`baml_compiler2_emit`, `baml_linker`, `bex_vm`, `bex_engine`):**
+   - `baml_compiler2_emit::emit_linked_program(&linked, opt)` stackifies MIR CFGs into VM bytecode (`bex_vm_types::Program`), allocating globals, compiling `$init`, and running bytecode verification in debug/test builds.
+   - `baml_compiler2_emit::emit_package(db, root, opt)` + `baml_linker::link` supports per-package `EmittedPackage` caching (`PackageCache`) and bytecode-level linking.
+   - Executed by `bex_vm` and `bex_engine` (with `bex_heap`, `bex_external_types`, `sys_native` / `sys_wasm`).
+3. **Backend 2 — Native AOT/JIT (`baml_native_plan`, `baml_cranelift`, `baml_native_rt`, `bex2_*`):**
+   - `baml_native_plan` computes reachable roots (`CompileRoots`), heap-op lowering plans, safepoints, runtime imports, and required Rust crates (`NeededRustCrate`).
+   - `baml_cranelift::compile` compiles `LinkedMirProgram` to a relocatable `NativeObject` linked against `baml_native_rt`, the `bex2_*` runtime (`bex2_runtime`, `bex2_heap`, `bex2_scheduler`, `bex2_async_io`, …), and only the reachable `std_*` / user Rust crates.
+4. **Backend 3 — WebAssembly (`baml_native_plan`, `baml_wasm`, `baml_wasm_compiler`, `bex2_wasm`):**
+   - `baml_wasm::compile` / `compile_object` / `compile_dynamic` lowers `LinkedMirProgram` into WebAssembly modules and site tables targeting `bex2_wasm`.
 
 ---
 
 ## Query-Based Architecture (Salsa)
 
-The compiler2 uses the [Salsa](https://salsa-rs.github.io/salsa/) incremental computation framework. The key idea is that each layer is defined as a set of **tracked queries** that depend on other queries. When a source file changes, Salsa automatically recomputes only the queries whose inputs changed.
+Compiler2 uses [Salsa](https://salsa-rs.github.io/salsa/) for incremental, demand-driven computation.
 
-**Database hierarchy (each layer extends the previous):**
+**Actual `Db` trait hierarchy:**
 
 ```
 salsa::Database
-  └─ baml_base                 (source roots: path, package, kind, files)
-      └─ baml_parser::Db            (typed_tree, typed_parse_errors)
-          └─ baml_compiler2_hir::Db  (file_semantic_index, namespace_items, package_items, item_data)
-              └─ baml_compiler2_tir::Db  (infer_scope_types, resolve_name_at)
-                  └─ baml_compiler2_mir::Db
-                      └─ baml_compiler2_emit::Db
+  ├── baml_parser queries           (take &dyn salsa::Database directly; no separate Db trait)
+  └── baml_compiler2_hir::Db        (source_roots, seeded stdlib/throw hooks)
+        ├── baml_compiler2_hir_ty   (takes &dyn baml_compiler2_hir::Db directly; no separate Db trait)
+        ├── baml_db::LocatedDb      (adds file/path lookups; implemented by ProjectDatabase)
+        └── baml_compiler2_mir::Db  (adds optional parallel_mir_db_handle)
+              └── baml_compiler2_emit::Db (adds optional parallel_db_handle)
 ```
 
-The design goal: **before the AST, produce the AST. After the AST, answer questions about the AST.** The only layers that do production (create new data structures) are:
-1. Parser → syntax tree
-2. Syntax tree → AST (including companion synthesis)
-3. AST → MIR
-4. MIR → bytecode
-
-Everything else is a query.
+`baml_db::ProjectDatabase` is the concrete Salsa database implementing the full stack, storing `baml_base::SourceRootTable` and exposing `ProjectDiagnostics::collect` and `CheckedWorld` to the CLI, LSP, runtime, and tests.
 
 ---
 
-## Packages and Name Resolution
+## Packages, Source Roots, and Name Resolution
 
-### Package Resolution Order
+### Source Roots and Dependency Order
 
-Packages are resolved in **topological order** based on their dependency graph. The resolution order is inferred from declared dependencies, not hardcoded.
+All source files live in `baml_base::SourceRoot`s registered in `SourceRootTable`, ordered by `SourceRootKind`:
 
 ```
-baml (standard library) ← resolved first, no dependencies
-    |
-    v
-testing, insert, etc.   ← depend on baml, resolved next
-    |
-    v
-user                     ← depends on baml (and possibly others), resolved last
+Stdlib < Dependency < Workspace < Dynamic
 ```
 
-**Packages must form an acyclic DAG.** Recursive package dependencies are not allowed.
+Packages declare explicit dependencies (via `baml.toml` / `SourceRoot::dependencies`), forming an **acyclic DAG**. Language packages (`baml_base::LangPackage`, e.g. `baml`, `ai`, `testing`, `reflect`, `trace`, …) are resolved via `edge_table(db, root)` and `package_dependency_closure(db, root)`. Because stdlib and dependency packages are separate `SourceRoot`s (and stdlib interfaces can also be pre-seeded via `seeded_stdlib_interface`), editing workspace files does not recompute stdlib or untouched dependency packages.
 
-**Why this matters for incremental compilation:** The standard library, testing, and other non-user packages are resolved once and cached. Only the user's package changes during editing, so only it needs to be recomputed in the editor.
+### `PackageResolutionContext` and `PackageInterface`
 
-### Package Resolution Context
-
-The `PackageResolutionContext` is the **single point of entry** for all name resolution from the TIR. It handles three cases:
+`baml_compiler2_hir_ty::package_interface::PackageResolutionContext<'db>` bundles a package's own `PackageItems` with the exported `PackageInterface` of each dependency edge:
 
 | Syntax | Resolution Strategy |
 |---|---|
-| `root.SomeName` | Look in the current package's root namespace |
-| `SomeName` (unqualified) | Look in the current local scope, then walk up scopes |
-| `some_package.SomeName` | Look in the external package's interface |
+| `root.SomeName` | Look in the current package's root namespace (`own_items`) |
+| `SomeName` (unqualified) | Walk local lexical scopes upward to file scope, then file's namespace, then implicit prelude/builtins |
+| `dep.SomeName` | Look in the dependency edge's `PackageInterface` (`dep_interfaces`) |
 
-**Important invariant:** If you find code that accesses type system information outside of the package resolution context, that is a bug. Fix it and route through the resolution context to maintain a single point of entry.
-
-### Package Interface
-
-Every package exposes a `PackageInterface` — a fully resolved type interface that lists every name, every type, and full structural information. This is what other packages consume when they depend on you.
+Every package exports a `baml_bcu::PackageInterface` (re-exported by `baml_compiler2_hir_ty::package_interface`) listing its exported types, functions, values (globals), impls, and re-exports. Cross-package type checking reads external packages through their `PackageInterface` rather than reaching into their internal ASTs.
 
 ---
 
 ## Scopes
 
-Scopes are constructed at **HIR time** (not AST time) because you cannot determine scope boundaries without name resolution. Consider: `Foo.Bar.baz` — is `Foo` a namespace, a class, or a variable? You need name resolution to answer that, so scopes and name resolution are co-determined in the HIR.
+Scopes are built in HIR (`baml_compiler2_hir::scope`) because scope boundaries and lexical bindings are co-determined during semantic indexing.
 
-### Scope Hierarchy
+### `ScopeKind` Hierarchy
 
 ```
-Project (root)
+Project
   └─ Package
-      └─ Namespace (can be nested, can span multiple files)
+      └─ Namespace (nested folders; may span multiple files)
           └─ File
-              └─ Top-level items: Function, Class, Enum, TypeAlias, Item (test/etc.), Let
-                  └─ Block (curly-brace blocks with let bindings)
-                      └─ Lambda
-                      └─ MatchArm (pattern bindings visible to arm body and guard)
+              └─ Top-level items: Function, Class, Enum, TypeAlias, Let
+                  └─ Block (curly-brace blocks with local let bindings)
+                      ├─ Lambda
+                      ├─ MatchArm (pattern bindings visible to arm body and guard)
                       └─ CatchClause → CatchArm
 ```
 
-### How Name Resolution Works
+`ScopeId<'db>` is a Salsa tracked struct pairing a `SourceFile` with a DFS pre-order `FileScopeId`. Item scopes record their `ItemScopeOwner` (`Function`, `Class`, `Enum`, `Interface`, `TypeAlias`, `Let`, `Impl`), enabling O(1) lookups via `scope_owner` and `function_scope`/`class_scope`/etc.
 
-When resolving a name, the system walks **up** the scope tree:
-
-1. Check the current scope's bindings (let bindings, parameters).
-2. Check parent scopes, walking up until the file scope.
-3. Check the package's namespace items.
-4. Check the `baml` builtin package.
-
-Shadowing rules are scope-kind-dependent. For example, a match arm can shadow a function parameter, but two parameters in the same function cannot shadow each other. The HIR decides where shadowing is allowed.
-
-### Scope IDs
-
-`ScopeId<'db>` is a Salsa tracked struct pairing a `SourceFile` with a `FileScopeId`. It is the key for per-scope queries like `infer_scope_types(db, scope_id)`. Scopes are allocated in DFS pre-order within each file.
+Shadowing rules are scope-kind-dependent (for example, a match arm binding may shadow an enclosing parameter, whereas duplicate parameters in the same signature are rejected).
 
 ---
 
@@ -361,501 +305,263 @@ Shadowing rules are scope-kind-dependent. For example, a match arm can shadow a 
 
 ### Companion Functions
 
-When the AST layer encounters an LLM function, it expands it into the original function plus up to five **companion functions**:
+When `baml_compiler2_ast/src/companions.rs` (`expand_companions`) lowers an LLM function whose `declarative_meta` carries a `spec` companion body, it synthesizes up to five self-contained `FunctionDef` items:
 
 | Companion | Name Pattern | Parameters | Return Type | Purpose |
 |---|---|---|---|---|
-| `spec` | `FuncName@spec` | Same as parent | `ai.FunctionSpec<Out>` | The bound, unrun spec |
-| `render_prompt` | `FuncName@render_prompt` | Same as parent | `ai.Prompt` | Renders the prompt |
-| `build_request` | `FuncName@build_request` | Parent's, plus its `client` override | `baml.http.Request` | Builds the provider request without sending it |
-| `parse` | `FuncName@parse` | `json: string` | Same as parent | Parses an existing reply |
-| `stream` | `FuncName@stream` | Parent's, with `client` narrowed to `ai.stream.StreamingClient?` | `ai.stream.Stream<Out>` | One-turn streaming; not generated for functions that can hold tools |
+| `spec` | `FuncName@spec` | Parent's own params (excluding injected `client`/`on_event`) | `ai.FunctionSpec<Out>` | The bound, unrun spec |
+| `render_prompt` | `FuncName@render_prompt` | Parent's own params | `ai.Prompt` | Renders the prompt |
+| `build_request` | `FuncName@build_request` | Parent's params excluding `on_event` (includes `client`) | `baml.http.Request` | Builds the provider request without sending it |
+| `parse` | `FuncName@parse` | `json: string` | `Out` (parent's return type) | Parses a reply string |
+| `stream` | `FuncName@stream` | Parent's params, with `client` narrowed to `ai.stream.StreamingClient?` | `ai.stream.Stream<Out>` | One-turn streaming; omitted when `llm.has_tools` is true |
 
-**Implementation** (`baml_compiler2_ast/src/companions.rs`):
-
-Companion expanders are pure functions that return `Option<FunctionDef>`, run by `expand_companions`. Each expander inspects the function's `declarative_meta` — if it's an LLM function, it produces a companion; otherwise, it returns `None`.
-
-Companion functions are **complete, self-contained AST items**. They flow through HIR → TIR → MIR → emit with zero special-casing. Downstream layers have no idea they were generated.
-
-**Implication for duplicate name detection:** If you have two LLM functions `Foo` and `Foo` (a duplicate), each produces six AST items (itself + five companions). All twelve items will trigger duplicate-name errors in the HIR. To prevent cascading duplicate errors, the HIR must be aware that companion-derived errors should not produce additional diagnostics beyond the root duplicate.
+Companion functions are complete AST items marked `FunctionOrigin::Companion`. They flow through HIR → type checking → MIR → backends like ordinary functions. Duplicate-name diagnostics suppress cascading companion duplicates so a duplicated LLM function is reported once at the root name.
 
 ### Lambda Expression Bodies
 
-A lambda's body is lowered into the **enclosing function's** `ExprBody`, and the
-lambda holds an `ExprId` pointing at it — the same shape as rust-analyzer's
-`Expr::Closure { body: ExprId }`. One arena per function (or top-level `let`),
-never one per lambda.
+A lambda's body is lowered into the **enclosing function's** (or top-level `const`'s) `ExprBody`, and the lambda holds an `ExprId` pointing to its root expression — one arena per body owner, never one per lambda.
 
-Lambdas still get their own `ScopeKind::Lambda` scope, because both of the
-reasons they need one are about *scopes*, not arenas:
-- per-scope incremental inference,
-- capture analysis in HIR, which needs each lambda to be a distinct scope.
-
-Scopes and arenas are therefore orthogonal. Two consequences worth knowing:
-- An `ExprId` is unambiguous within a function but **not** within a file, so
-  file-level maps key on `ExprMetadataKey` (arena owner + id), which is rustc's
-  `HirId { owner, local_id }`.
-- Analyses that must not attribute a lambda's behaviour to its definer — effect
-  (`throws`) inference, call-graph edges — cannot scan the arena flatly, because
-  a lambda's expressions are siblings of the function's own. They walk
-  structurally via `ExprBody::reachable_excluding_lambdas`.
+Lambdas still receive their own `ScopeKind::Lambda` scope for lexical scoping and HIR capture analysis. Because scopes and arenas are orthogonal:
+- File-level maps key on `ExprMetadataKey` (`ExprMetadataScope` + `ExprId`), since `ExprId` is unique only within its owning `ExprBody`.
+- Analyses that must not attribute a lambda's effects or calls to its enclosing definer (such as `throws` inference, `init_io` checks, and call-graph metrics) traverse via `ExprBody::reachable_excluding_lambdas` rather than scanning the arena flatly.
 
 ---
 
 ## Global Variables and Initialization Order
 
-A top-level `const` is a **global variable**: `const NAME = value;` or
-`const NAME: Type = value;` at file scope. A top-level `let` is an error
-(`TopLevelLetIntroducer`): `let` declares a reassignable binding, which only a
-body has. It still lowers as the global it names, so its readers resolve
-instead of cascading errors. A client value can be initialized in a `const` and
-used by an LLM function’s `client:` field.
+A top-level `const` declares a **global variable**: `const NAME = value;` or `const NAME: Type = value;` at file scope. A top-level `let` is a diagnostic error (`TopLevelLetIntroducer`), though it still lowers as the global it names so readers resolve without cascading errors.
 
 ### Semantics
 
-- **One name, optionally annotated.** Destructuring, `_`, alias chains, and
-  `const … else` are refused at file scope (`InvalidTopLevelLet`). The
-  binding's type is its annotation, which the initializer is checked against;
-  without one it is the initializer's type, widened like any binding site
-  (`baml_compiler2_hir_ty::globals::global_value_type`).
-- **Scoping.** Globals live in the value namespace of their file's namespace,
-  alongside functions (E0011 on a duplicate). A bare name reaches
-  the file's own namespace; elsewhere it is written in full, like any item:
-  `root.ns.NAME`, or `dep.ns.NAME` from another package. Locals, parameters,
-  and lambda parameters shadow globals. A type's statics and enum variants win
-  over a global root (`float.nan` stays the static even beside a global named
-  `float`). A global named like a package is an item of its namespace, so it
-  shadows that package there, as any item does (#4543). `root` cannot name a
-  global (E0176).
-- **Immutable binding, shared contents.** `$init` writes each global once; the
-  binding cannot be reassigned (E0179), but what it holds is an ordinary heap
-  value shared by every call in the engine — `G.field = v` and `G.push(x)`
-  are visible to every later reader.
-- **Evaluated once, at startup.** Initializers run in the package's `$init`,
-  on a path that cannot suspend. io (E0163), `spawn`/`await` (E0182), and
-  `return` (E0180) are refused where the initializer is written; a throw
-  nothing catches is a warning (E0183), since it stops the program from
-  starting.
+- **One name, optionally annotated.** Destructuring, `_`, alias chains, and `const … else` are rejected at file scope (`InvalidTopLevelLet`). If annotated, the initializer is checked against the annotation; otherwise its type is inferred and widened (`baml_compiler2_hir_ty::globals::global_value_type`).
+- **Scoping.** Globals live in the value namespace of their file's namespace alongside functions (`E0011` on duplicate). Bare names resolve in the file's namespace; cross-namespace/package references use `root.ns.NAME` or `dep.ns.NAME`. Locals and parameters shadow globals, type statics/enum variants win over a global root, and `root` cannot name a global (`E0176`).
+- **Immutable binding, shared contents.** `$init` writes each global once; reassigning the binding is rejected (`E0179`), while heap values held by a global are shared across calls in the engine.
+- **Evaluated once at startup without suspending.** Initializers run in the package's `$init`. I/O (`E0163`), `spawn`/`await` (`E0182`), and `return` (`E0180`) are refused in initializers; uncaught throws warn (`E0183`).
 
-### Initialization order
+### Initialization Order
 
-1. **Packages:** the linker orders packages by their dependency graph (`baml`
-   before `user`); `Program::init_order` lists the packages with an `$init`,
-   and the engine runs them in that order at startup.
-2. **Globals within a package:** Go's rule. A global depends on another of the
-   same package when its initializer refers to it — lexically, lambda bodies
-   included — or refers to a function (or method, or parameter default) whose
-   body does, transitively. References come from inference's resolution
-   tables (`InferenceResult::global_roots`, member resolutions), never from
-   spellings, so a shadowing local is not an edge and a qualified `root.ns.x`
-   is.
-   Independent globals run in source order (file path, then position). A
-   cycle is E0181, reported once at its first global. See
-   `baml_compiler2_hir_ty::globals`.
-3. **`$init`:** one helper per global, named
-   `$init_let.<package>.<namespace…>.<name>`, then
-   a `StoreGlobal` into its slot; after every package's `$init` the engine
-   freezes the slots into `SharedGlobals`.
+1. **Across packages:** The linker orders packages topologically by their dependency DAG (`baml` before dependents); `Program::init_order` lists packages with an `$init`, and the runtime runs them in order at startup.
+2. **Within a package (`baml_compiler2_hir_ty::globals`):** Follows Go's initialization rule. A global depends on another in the same package when its initializer refers to it (directly, inside a lambda, or transitively through a called function/method/default). Dependencies come from inference resolution tables (`InferenceResult::global_roots` and member resolutions), never raw spellings. Independent globals run in deterministic source order; cycles report `E0181` once at the cycle's first global.
+3. **`$init` & runtime guards:** Each global lowers to an init helper (`$init_let.<package>.<namespace…>.<name>`) whose result is stored into its global slot; after all `$init`s finish, slots freeze into `SharedGlobals`. Dynamic reads through indirect calls during `$init` are caught at runtime via `BexVm::pending_globals` (`GlobalReadBeforeInit`).
 
-What the static analysis cannot see — a global read through a virtual call or
-a function value — is caught at runtime: during `$init` the VM tracks the
-global slots still pending (`BexVm::pending_globals`) and reports a read of
-one by name instead of reading the placeholder.
+### Across Packages and Reflection
 
-### Across packages
-
-A package's interface exports its globals with their types
-(`PackageInterface::values`), so a consumer of a package served from its
-interface — a mounted package — reads
-`dep.NAME` as an import of the slot the defining package's `$init` filled.
-
-### Reflection
-
-`reflect.Package.globals()` lists a package's global variables by package-local name with their
-current values, read from the package's own slot table (`Package::globals`'
-`DeclPath::Let` entries). `get_global<T>` / `find_global<T>` look one up by
-name and check the value against `T` as `reflect.Class.get<T>` checks a field.
-A lookup reads a global as `LoadGlobal` does: during `$init`, one whose
-initializer has not run is `GlobalReadBeforeInit` (`BexVm::global_is_pending`),
-and `globals()` leaves it out.
+`PackageInterface::values` exports globals with their types so dependent packages read `dep.NAME` from the defining package's initialized slot. `reflect.Package.globals()`, `get_global<T>`, and `find_global<T>` inspect package globals while honoring `BexVm::global_is_pending`.
 
 ---
 
 ## The Type System: Key Concepts
 
+### The `baml_type` Type Family
+
+`baml_type/src/family.rs` defines a single canonical type enum `Ty<N>` with axis-restricted views enforced by the Rust type system:
+
+- `Ty<N>` — Full compiler type (primitives, `Bigint`, `Uint8Array`, `Media`, `Literal(Literal, Freshness)`, `Class`, `Interface`, `Enum`, `EnumVariant`, `List`, `Map`, `Tuple`, `Union`, `Function` with `throws`, `Future`, `Type`, `Resource`, `PromptAst`, `TypeAlias`, `GenericTypeAlias`, `TypeVar`, `AssociatedTypeProjection`, `Unknown`, `Never`, `Error`, `Infer`, `InferVar`, `TypeArgRef`).
+- `LoweringTy<N>` — Output of type-expression lowering (no inference variables).
+- `RuntimeTy<N>` — Checked runtime type: statically excludes `Ty::Error`, `Ty::Infer`, and `Ty::InferVar`. Used by MIR (`DeclRuntimeTy = RuntimeTy<DeclName>`) and `CheckedInferenceResult`.
+- `RealizedTy<N>` / `ConcreteTy<N>` / `CodegenTy` — Progressively narrower views for specialization and codegen.
+- `NormalTy<N>` (`baml_type::normalize`) — Canonicalized form used for structural subtyping, disjointness, and equirecursive `NormalTy::Mu` handling.
+
 ### Freshness and Widening
 
-When you write `let x = 42`, you don't want `x` to have type `literal 42` — you want it to have type `int`. This is handled through **freshness** and **widening**, a concept borrowed from TypeScript:
-
-- A literal on the right-hand side of an assignment is considered **fresh**.
-- When a fresh literal is **assigned** to a variable (bound), it is **widened** to its base type: `literal 42` → `int`, `literal "hello"` → `string`.
-- If a variable is explicitly typed as a literal type (e.g., `let x: 42 = 42`), the literal is already bound to a regular literal type and does not widen.
-- Widening also applies when collecting into containers: an array of fresh literals becomes an array of the widened type.
+Borrowed from TypeScript:
+- A literal expression (e.g. `42`, `"hello"`) starts as **fresh** (`Ty::Literal(lit, Freshness::Fresh)`).
+- When bound without a literal expectation (`let x = 42`), a fresh literal **widens** to its base primitive (`int`, `string`, `bool`).
+- When checked against an explicit literal or union-of-literals type (`let x: 42 = 42`), the literal remains un-widened (`Freshness::Regular`).
 
 ### `Unknown`, `Error`, and `Infer`
 
-Three `Ty` variants are easy to confuse. Only two of them are failure states:
-
-| Type | Meaning |
+| Variant | Meaning |
 |---|---|
-| `Unknown` | The **top type** — the user-denotable `unknown` keyword, `T <: unknown` for all `T`. Not a failure: a parameter typed `unknown` is well-typed. |
-| `Error` | The error-recovery sentinel: a hard type error was already reported here, so downstream checks suppress rather than cascade. Compiler-only — it has no `RuntimeTy`, and reaching runtime lowering with one is a compiler bug. |
-| `Infer` | An inference hole (written `_`) or an inference variable. Compiler-only; every one must be filled or reported before finalize. |
+| `Ty::Unknown` | The **top type** (`unknown`), `T <: unknown` for all `T`. Valid in user code. |
+| `Ty::Error` | Error-recovery sentinel after a diagnostic has been reported, suppressing cascading errors. Compiler-only — rejected by `RuntimeTy::try_from` and `checked_body`. |
+| `Ty::Infer` / `Ty::InferVar` | Inference hole (`_`) or unification variable. Compiler-only — must be resolved or reported before finalizing a body. |
 
-**Debugging heuristic:** a program with no compile errors carries no `Error`: the checked world is the only road to emit, code generation probes what it lowers in debug builds, and the runtime conversion refuses the sentinel, so an `Error` past the checker is a checker bug surfacing loudly, never a silent `unknown`. Every `unknown` in a clean program's MIR is a real top type, or a callback's implicit effect parameter, which MIR still erases to `unknown` (`runtime_ready_ty`).
+**Invariant:** `checked_body` refuses any body with error diagnostics or surviving `Ty::Error` sentinels before MIR lowering. Every `unknown` appearing in MIR of a clean program is either a genuine user `unknown` type or an erased callback effect parameter (`runtime_ready_ty`).
 
----
+### Bidirectional Type Checking and Narrowing
 
-## Loop Desugaring and Diagnostic Preservation
+`baml_compiler2_hir_ty/src/infer.rs` implements bidirectional type checking:
+- **Synthesis (bottom-up):** Computes a type from expression structure alone (literals, locals, field access, unannotated `let` initializers).
+- **Checking (top-down / contextual typing):** Propagates an expected type into `let x: T = init`, `return expr`, concrete function arguments, array/map/object literals, and lambdas.
 
-BAML has three loop forms: C-style `for`, iterator-style `for`, and `while`. In the MIR, all three become a single loop construct — there is no difference at the CFG level.
+**Control-flow narrowing** (`infer/flow.rs`, `infer/truthy.rs`, `infer/reachability.rs`) tracks type refinements across `x != null`, `x == null`, `instanceof`, `match` arms, `!expr`, truthiness checks, and diverging guard clauses (e.g. `if (x == null) { return; }` narrows `x` for the remainder of the block).
 
-**Why they remain separate in the AST:** Consider what happens if you desugar a C-style `for (let i = 0; i < arr.length(); i++)` into an iterator-style `for (let item in arr)` at the AST level. You would synthesize an imaginary iterator variable. If the iteration target is non-iterable, the type error would reference this synthesized variable that the user never wrote. The error message would be confusing and unhelpful.
+### Unions and Optionality
 
-By keeping three distinct AST forms, each loop variant can produce type errors that reference the actual user-written syntax. The MIR then unifies them after diagnostics have been emitted.
+- Unions are stored as `Ty::Union(Box<[Ty<N>]>)`.
+- **There is no separate `Ty::Optional` variant in `baml_type::Ty`.** Source-level `T?` (`TypeRefKind::Optional`) lowers via `LoweringTy::optional` directly into a union containing `Ty::Null` (`T | null`).
+- Subtyping normalizes both sides into `NormalTy` (`baml_type::normalize`), where `T <: Union(A, B)` if `T` is a subtype of any member, `Union(A, B) <: U` if every member is a subtype of `U`, `never` is bottom, `unknown` is top, `int <: float`, enum variants are subtypes of their enum, and function types are contravariant in parameters and covariant in return/throws types.
+- Match exhaustiveness (`baml_compiler2_hir_ty/src/exhaustiveness.rs`) decomposes scrutinee types (booleans, enums, literals, classes, tuples, unions, `null`) and reports missing patterns with concrete witnesses.
 
-**General principle:** Before desugaring any construct, ask yourself: *"What error messages does each form produce? Do those error messages still make sense after desugaring?"* If desugaring would produce confusing diagnostics, keep the forms separate in the AST and unify in the MIR.
+### Recursive Types
 
----
+- **HIR:** Type aliases store span-free `TypeRef`s without expanding cycles.
+- **Cycle checking (`baml_type::decl_cycles`, invoked by `package_decl_cycles`):**
+  - Uses Tarjan SCCs plus a productivity check (`productive_aliases`).
+  - Non-generic alias cycles are valid when guarded by a productive constructor (e.g. `List`, `Map`, `Class`, `Function`); unguarded cycles (`type A = A`, `type A = A?`, `type A = A | string`) and cyclic generic aliases are rejected.
+  - Class cycles are rejected when fields form a cycle not guarded by optionality/containers.
+- **Equirecursive subtyping (`baml_type::normalize` + `normalize/mu.rs`):** Recursive aliases normalize to `NormalTy::Mu { binder, body }`. Subtyping and disjointness unfold `Mu` on demand using co-inductive assumption sets so cyclic checks always terminate without requiring explicit fold/unfold coercions in user code.
 
-## Span Preservation
+### Interfaces, Implementations, and Effects
 
-When performing syntax-to-AST desugaring, **you must preserve span information** on every generated node. Every synthesized AST node must carry the source span of the syntax construct it was derived from. Node spans in the syntax tree cover significant tokens only, so they are already trimmed of surrounding comments and whitespace.
-
-If you fail to do this:
-- Error messages will point to the wrong location (or no location).
-- Users will see confusing diagnostics.
-- Coding agents will have difficulty diagnosing issues from snapshot output.
-
-**If you find yourself hacking in incorrect spans** (e.g., using a dummy span or the wrong source location), stop and ask another team member whether the approach is correct. Incorrect spans are a persistent source of subtle bugs.
-
----
-
-## The Standard Library
-
-**Crate:** `baml_builtins2`
-**Source:** `baml_builtins2/baml_std/baml/`
-
-The BAML standard library is written in BAML itself (with Rust-backed classes tagged `@@rust_type` and Rust-backed functions marked `$rust_function` or `$rust_io_function`). It defines core types, container types, LLM infrastructure, HTTP types, error types, math/string/net utilities, and more.
-
-**Key files:**
-- `core.baml` — Core types
-- `containers.baml` — Generic `Array<T>`, `Map<K,V>`, etc.
-- `llm/llm.baml` — LLM types and client infrastructure
-- `llm/llm_types.baml` — `Client`, `PrimitiveClient`, `PrimitiveClientOptions`, `RetryPolicy`, etc.
-- `http/http.baml` — `Request`, `Response`
-- `errors/errors.baml` — Error types
-
-**Adding to the standard library:** If you want to make new functions or types available to users, the standard library is the primary mechanism. You add BAML source files, and they compile through the normal pipeline. The standard library package (`baml`) is resolved first and is available to all other packages.
-
-**Caution:** Standard library additions pollute the user's namespace. Be deliberate about what you add. Prefer putting things in sub-namespaces (e.g., `baml.llm`, `baml.http`) rather than at the root.
-
-**For agents:** When implementing new language features, prefer adding new types and functions to the standard library rather than introducing new compiler-internal types. The type system should not be impacted unless something is truly unrepresentable with existing types.
+- **Interfaces & Coherence (`interfaces.rs`, `impls.rs`, `coherence.rs`):** Supports `interface` declarations (with required/default methods, fields, associated types, and `requires` super-interfaces) and `implement Interface for Type` blocks, with orphan and overlap coherence checking.
+- **Static `throws` Effects (`effects.rs`, `callable.rs`, `throw_facts.rs`):** Computes per-function thrown error sets and fixed-point SCC cycle analysis (`cycle_analysis`) so callers know exact thrown union types (`throws E` / `throws never`).
 
 ---
 
-## Debugging and Snapshot Tests
+## Loop Representation and Diagnostic Preservation
 
-**Crate:** `baml_tests`
+BAML has four source-level loop forms: `while`, `while let`, C-style `for (init; cond; step)`, and iterator `for (let x in col)`.
 
-The snapshot test infrastructure is the primary debugging tool for the compiler2 pipeline. Each pipeline stage has its own snapshot format:
+In `baml_compiler2_ast::Stmt`:
+- `Stmt::While { condition, body, after, origin: LoopOrigin }` represents both `while` (`LoopOrigin::While`, `after: None`) and C-style `for` (`LoopOrigin::For { init }`, `after: Some(step)`), preserving the loop origin so diagnostics and control-flow analysis report accurate source-level errors.
+- `Stmt::WhileLet { pattern, scrutinee, body }` and `Stmt::For { binding, collection, body }` remain distinct AST statements so pattern/iterable type errors point directly to user-written syntax rather than synthesized temporaries.
 
-| Stage | What the snapshot shows |
-|---|---|
-| HIR | Scope tree, name bindings, declarations, capture information, lambda definitions |
-| TIR | Every expression annotated with its inferred type (similar to IDE inlay hints) |
-| MIR | Control flow graph with basic blocks, statements, terminators, local declarations |
-| Emit | Bytecode disassembly |
+MIR lowers all loop forms uniformly into basic-block CFG loops after type checking and diagnostics are complete.
 
-**How to use snapshots for debugging:**
-
-1. Write a BAML test case using the `baml_test!` macro.
-2. Run `cargo test` — the snapshot is generated/updated.
-3. Read the snapshot output for the relevant layer.
-4. For TIR: search for `unknown` — any unexpected `unknown` is a bug.
-5. For MIR: read the pretty-printed CFG — it shows basic blocks, terminators, and local types.
-
-**This debugging loop is highly effective for coding agents.** Agents can write test cases, read snapshot output, identify issues, and iterate. The snapshot format was designed specifically to be readable by both humans and LLMs.
-
-**Test macro:**
-```rust
-baml_test!("baml source code here")
-
-// Or with options:
-baml_test! {
-    baml: "source",
-    entry: "func_name",
-    args: { "x" => val },
-    opt: OptLevel::Zero,
-}
-```
+**General principle:** Before desugaring any construct in AST, check whether type/semantic diagnostics would end up pointing at synthesized nodes the user never wrote. If so, keep distinct AST variants and unify in MIR.
 
 ---
 
-## Rules for Adding Spans to Data Structures
+## Span Preservation and Rules for Adding Spans
 
-**The load-bearing invariant: anything a memoized, `PartialEq`-compared query *returns* must be span-free.** Salsa only overwrites a memoized value when the new one is *not* `Eq` to the old, so a span inside a query result is a trap either way:
-
-- If the span is inside `PartialEq`, a whitespace edit makes the value compare unequal and **destroys early cutoff** for everything downstream.
-- If the span is *ignored* by `PartialEq` (as `ast::TypeExpr` does with its own `span`), the value compares equal, Salsa keeps the old memo, and the query **serves a stale span forever**.
-
-Concretely:
-
-- **Do not add `TextRange`/span fields to data that flows out of a tracked query.** Type references use the span-free `TypeRef` arena (ids into a per-item store), not `ast::TypeExpr`. Attributes use the span-free `item_tree::Attribute`, not `ast::RawAttribute` (whose `PartialEq` *includes* its span — a subtle transitive leak through any `TypeExpr`).
-- **Spans live in a parallel `*_source_map` query**, keyed by the same id (`LocalItemId` / `TypeRefId`), never inline with the data.
-- The one place spans may remain inline is the coarse `no_eq` index (`file_semantic_index` and its `ItemTree`): because that query is `no_eq` it is always recomputed, so its spans are always fresh — never stale. Everything *fronting* it (the firewall `*_data` queries) must be span-free.
-
-If you're unsure how to associate span information with a new construct, ask before implementing.
+1. **Preserve real spans during AST lowering:** Every synthesized AST node (companions, desugared loops, etc.) must carry the source span of the syntax construct it originated from. Never invent dummy spans.
+2. **Never put spans inside `PartialEq`-compared Salsa query outputs.** Salsa only updates a memoized value when `new != old`:
+   - If a span participates in `PartialEq`, any whitespace/comment edit breaks early cutoff for all downstream queries.
+   - If a span is ignored by `PartialEq`, Salsa keeps the old memo and serves stale spans forever.
+3. **Follow the split-query pattern:**
+   - Semantic query results (`*_data`, `function_signature`, `function_body`, `TypeRefStore`, `item_tree::Attribute`) must be **span-free**.
+   - Spans live in parallel `*_source_map` queries (`class_source_map`, `function_body_source_map`, …) keyed by the same `*Loc` / ID, read only when rendering diagnostics or IDE positions.
+   - Inline spans are only safe inside the coarse `#[salsa::tracked(no_eq)]` `file_semantic_index` query, which always recomputes on file changes and is fronted by the span-free firewall queries.
 
 ---
 
 ## Mutability
 
-BAML supports mutable variables. You can reassign variables (`x = newValue`), use compound assignment operators (`i += 1`, `x -= 1`, etc.), and mutate data structures via methods like `.push()`. The MIR models this through `Assign` and `AssignOp` statements, and mutable variables captured by lambdas are wrapped in cells (indirection pointers) so that inner and outer scopes can mutate the same value.
-
----
-
-## Bidirectional Type Checking
-
-The TIR implements **bidirectional type checking**, which means it switches between two modes at well-defined boundaries.
-
-### Synthesis (bottom-up)
-
-No expectation from the caller. The type is computed purely from the expression's structure. Used for: literals, variable references, field access, untyped calls. You give the type checker an expression and it tells you what type it is.
-
-### Checking (top-down)
-
-The caller knows what type it wants and passes that expectation down. For most expression forms, checking falls through to synthesis plus a subtype assertion. But for specific forms, the expected type changes the result — this is called **contextual typing**.
-
-### When modes switch
-
-| Site | What happens |
-|---|---|
-| `let x: Foo = <init>` | Annotation provides expected type → check `init` against `Foo` (top-down) |
-| `let x = <init>` (no annotation) | Synthesize the type of `init`, then widen fresh literals (bottom-up) |
-| Function call arguments | If param type is fully concrete → check arg against it. If param has unresolved type vars → synthesize |
-| `return <expr>` | If declared return type exists → check `expr` against it |
-| Array literal where expected = `T[]` | Each element is checked against `T` |
-| Map literal where expected = `map<K,V>` | Each key checked against `K`, each value against `V` |
-| Object literal where expected = `SomeClass` | Expression gets `SomeClass` type directly; field values use synthesis |
-
-**Concrete example:** `let x: Foo = { field: 42 }`
-
-1. The `let` statement sees an annotation → expected type is `Foo`.
-2. The initializer is checked against `Foo` (top-down).
-3. The object literal matches in checking mode → typed as `Foo` directly.
-4. The integer `42` inside the field is *synthesized* bottom-up → starts as `Literal(42, Fresh)`.
-
-### Narrowing
-
-TypeScript-style control-flow narrowing. The type checker recognizes patterns like `x != null`, `x == null`, `!expr`, and truthiness on nullable types.
-
-For `if (x != null) { ... } else { ... }`:
-1. In the then-branch, `x` is narrowed to remove `null`.
-2. In the else-branch, `x` is narrowed to `null`.
-3. After the if-expression, the original type is restored.
-
-**Guard clause pattern:** After `if (x == null) { return; }`, the then-branch diverges (type `never`). The type checker permanently applies the else narrowing for the rest of the block — so `x` is non-nullable from that point forward.
-
-### TypeScript features present vs absent
-
-**Present:** fresh/regular literal types, `never` as bottom, `unknown` as top, structural typing, union types, `void` (a spelling of the unit type `null`, not a distinct type), equirecursive recursive types, control-flow narrowing, bidirectional checking.
-
-**Absent:** intersection types, conditional types (`T extends U ? A : B`), mapped types, `infer` keyword, discriminated union contextual decomposition (checking against a union doesn't pick a member to check against — it synthesizes and subtype-checks).
-
----
-
-## Unions in Type Checking
-
-### Representation
-
-Unions are represented as `Ty::Union(Vec<Ty>)` — a plain vector with no deduplication or sorting at construction.
-
-`Ty::Optional(Box<Ty>)` is a **separate variant** from `Union`. They are not auto-rewritten into each other. The relationship is defined only at the subtype level.
-
-### Subtype rules
-
-Both types are first normalized (all aliases expanded), then structural subtyping runs:
-
-- **`T <: Union(A, B, ...)`** (the "right union" rule): A type is a subtype of a union if it's a subtype of **any** member.
-- **`Union(T1, T2) <: U`** (the "left union" rule): A union is a subtype of something if **all** members are subtypes of it.
-- **`Optional(T) <: Union(types)`**: Requires `null` to be in the union AND `T` to be a subtype of some member.
-- Other rules: `null <: Optional(T)`, `T <: Optional(T)`, `never` is bottom, `unknown` is top, `int <: float`, enum variants are subtypes of their enum, list/map are covariant, functions are contravariant in parameters.
-
-### Unions are never simplified automatically
-
-When combining branch types (e.g., if/else), the type checker does flat deduplication only. No simplification of `Union(T, never)`, no removal of subtypes (e.g., `Union(int, float)` stays as-is). Normalization happens on-demand at subtype-check time and does not write back.
-
-### Match exhaustiveness with unions
-
-When type-checking a `match` expression:
-
-1. The type checker computes the set of **required cases** from the scrutinee type: booleans require `true`/`false`, enums require all variants, optionals require the inner type's cases plus `null`, unions require the union of all members' required cases.
-2. Each arm covers some cases. After all arms, the uncovered set is computed.
-3. Non-empty uncovered set → `NonExhaustiveMatch` error. Full coverage → the match is marked as exhaustive.
-4. Per-arm narrowing: inside each arm body, the scrutinee variable is temporarily set to the narrowed type.
-
----
-
-## Recursive Types
-
-### The problem
-
-A user writes `type JSON = string | int | bool | null | JSON[] | map<string, JSON>`. The type's body references itself. The compiler must detect the cycle, decide if it's valid, and perform subtype checking without infinite loops.
-
-### How it works
-
-**At HIR time**, type aliases store raw name references. `type JSON = ... | JSON[]` stores a `TypeExpr` with a path reference to `"JSON"`. No attempt to resolve or detect cycles.
-
-**At TIR time**, the path reference becomes an opaque `Ty::TypeAlias` — never automatically expanded. The alias body still references itself via this opaque handle.
-
-### Cycle detection: structural vs non-structural edges
-
-The type checker runs two passes:
-
-**Pass 1 — Which aliases are recursive?** A DFS walks through the alias map, following all type constructors. Any alias found in a cycle is marked recursive.
-
-**Pass 2 — Which cycles are valid?** The dependency graph is analyzed where edges are classified as **structural** (through `List` or `Map`) or **non-structural** (through `Optional`, `Union`, or direct reference). For each strongly connected component, if any intra-SCC edge is structural, the cycle is valid. If no structural edges exist, the cycle is invalid.
-
-The intuition: `List` and `Map` provide a construction base case (an empty container). `Optional` does not — `type A = A?` expands to `A | null`, and `A` still needs to be constructed.
-
-| Definition | Valid? | Why |
-|---|---|---|
-| `type A = A` | Invalid | Direct self-reference, no structural edge |
-| `type A = A?` | Invalid | Optional is not structural |
-| `type A = A \| string` | Invalid | Union is not structural |
-| `type A = A[]` | Valid | Goes through List (structural) |
-| `type JSON = string \| int \| JSON[] \| map<string, JSON>` | Valid | Both back-edges go through List and Map |
-| `type A = B[], type B = A` | Valid | `A→B` goes through List (structural) |
-| `type A = B?, type B = A` | Invalid | `A→B` goes through Optional (not structural) |
-
-Class cycles use the same approach: a dependency edge is added when a field is **not** behind Optional/List/Map. Any SCC found is unconditionally invalid.
-
-### Mu types and equirecursive subtyping
-
-When subtype checking encounters a recursive alias, the normalizer produces a **mu type**: `Mu { var: "JSON", body: Union([String, Int, ..., List(TyVar("JSON"))]) }`. This is the standard type-theory mu-binder — "the type where `var` in `body` stands for this whole type."
-
-Subtype checking uses **equirecursive co-induction**: before recursing into a pair `(sub, sup)`, the pair is inserted into an assumptions set. If the same pair is encountered again during recursive checking, it returns `true` immediately (the co-inductive assumption). If the overall check succeeds, the assumption is validated. Mu types are unfolded by substituting every `TyVar(var)` with the full Mu type, then continuing the check.
-
-**Why equirecursive (not isorecursive)?** In isorecursive typing, `mu X.T` and its unfolding are different types requiring explicit fold/unfold coercions. Since BAML users write types naturally and expect transparent alias expansion, equirecursive is the practical choice.
+BAML supports mutable local variables (`let x = ...; x = newValue;`, compound assignments `+=`, `-=`, …) and in-place container/object mutation (`.push()`, field assignment). MIR models these with `Assign` / `AssignOp` statements and typed heap ops (`InPlaceMut`), wrapping mutable variables captured by closures in `CellId` indirection cells so inner and outer scopes observe the same mutation. Top-level `const` bindings cannot be reassigned, though heap objects they point to remain mutable.
 
 ---
 
 ## Salsa Early Cutoff: How Edits Stay Local
 
-The Salsa query model has one critical optimization beyond basic memoization: **early cutoff**. When a tracked query re-runs but produces the same result as before, Salsa stops propagating invalidation to downstream dependents.
+Salsa's **early cutoff** stops invalidation propagation whenever a re-executed tracked query returns a value equal (`PartialEq`) to its previous memo.
 
-### How it works in practice
+### How the Firewall Works
 
-The item tree is produced by a single coarse query, `file_semantic_index`, marked `no_eq` — it always reports "changed", so its spans are always fresh but it provides no cutoff itself. In front of it sit fine-grained **firewall queries** (in `baml_compiler2_hir::item_data`), one family per item kind:
+1. `file_semantic_index(db, file)` is marked `no_eq`: it always reports changed on any edit to `file`, keeping its spans fresh.
+2. Fine-grained **firewall queries** in `baml_compiler2_hir::{item_data, body, signature}` sit in front of it:
+   - **Enumeration:** `file_classes`, `file_functions`, … return interned `*Loc` handles backed by position-independent `LocalItemId`s (hashed from item name + collision index, not byte offset).
+   - **Semantic data:** `class_data`, `function_data`, `function_signature`, `function_body`, `let_body`, … return **span-free** values compared by `PartialEq`.
+   - **Spans:** `*_source_map` queries return spans separately and are only queried by diagnostics/IDE features.
+3. Editing a function body leaves `function_signature` and sibling items unchanged, so callers in other files do **not** re-run `infer_function_body` (pinned by `hir_ty_body_edit_with_stable_signature_does_not_reinfer_callers` in `baml_tests/src/incremental/scenarios.rs`).
+4. Editing one file does not re-parse or re-infer untouched files (`hir_ty_editing_one_file_preserves_other_files_inference`), and editing a function outside an effect cycle does not re-run `cycle_analysis` (`editing_a_function_outside_a_cycle_does_not_resolve_the_cycle`).
 
-- *Enumeration* — `file_classes(file)` / `file_functions(file)` / … return a `Vec` of interned `*Loc` handles (a `ClassLoc` carries its own file plus a position-independent `LocalItemId`).
-- *Lookup* — `class_data(ClassLoc)` / `function_data(FunctionLoc)` / … return **span-free** semantic data. Type references inside them are ids into a per-item `TypeRef` arena — a flat, span-free replacement for `ast::TypeExpr` — never `TextRange`s.
-- *Spans* — `class_source_map(ClassLoc)` / `function_source_map(FunctionLoc)` / … are separate queries holding the spans, keyed by the same `*Loc`. The type checker reads the data query; only diagnostics read the source-map query.
+### Known Gaps Today
 
-Because the `*_data` queries are tracked and `PartialEq`-compared, a whitespace or comment edit that shifts spans but not semantics leaves them **byte-identical** → `PartialEq` returns `true` → anything depending on a `*_data` query cuts off. **This is why the data must be span-free** (see [Rules for Adding Spans](#rules-for-adding-spans-to-data-structures)): a span inside a `PartialEq`-compared result would either destroy the cutoff or, if `PartialEq` ignored it, serve a *stale* span forever.
-
-Items are keyed by **position-independent IDs** — `LocalItemId` is a hash of the item's name plus a collision index, not its position in the file. Adding a blank line before `function Greet(...)` doesn't change the hash of `"Greet"`, so the `FunctionLoc` key stays the same and cached results survive.
-
-### Concrete trace: adding a comment to a file
-
-User adds `// comment` to `file_a.baml`. File B is untouched.
-
-1. `file_a.text` is marked changed.
-2. `file_semantic_index(file_a)` re-runs (`no_eq` — always "changed"); its spans are refreshed.
-3. Each per-item firewall query for `file_a` (`class_data`, `function_data`, …) re-runs but **early-cuts**: the semantic data is identical, so its `PartialEq` returns `true`. Its `*_source_map` twin re-runs and *does* change (new spans) — correctly, since positions moved.
-4. `namespace_items(user_root)` re-runs and early-cuts when the name set is unchanged. (Exception: a file already holding a *duplicate-name* conflict currently carries a `name_span` in the conflict record, so a cosmetic edit there loses cutoff — a known gap being closed.)
-5. `file_semantic_index(file_b)` — NOT re-run (its input `file_b.text` is unchanged), so nothing about file B recomputes.
-
-**Status / caveat.** The **item layer** is fully behind the firewall: every consumer (TIR, MIR, emit, LSP, project, CLI, tests) reads items through the `item_data` queries, and the raw door (`file_item_tree`) is `pub(crate)`. The remaining red edge is the **scope tree**: `infer_scope_types` (and the LSP scope walkers) still read the coarse `no_eq` `file_semantic_index` directly for scopes/bindings, and therefore re-run on *any* edit to their file today. Realizing end-to-end cutoff (a comment edit not re-running type inference) requires fronting the scope tree with the same kind of fine-grained queries (`scope_owner`/`function_scope` exist; the per-scope data queries do not yet). The incremental tests in `baml_tests` pin what actually holds today, and one of them (`comment_edit_does_not_reexecute_type_inference`) is deliberately `#[ignore]`d precisely because inference still reads the coarse index.
+- **Scope tree reads in `baml_compiler2_hir_ty`:** `infer.rs`, `effects.rs`, `init_io.rs`, and `ide.rs` still read the coarse `no_eq` `file_semantic_index(db, owner_file)` directly for lexical scopes/bindings, so an edit inside a file currently re-executes inference for bodies in that same file even on a cosmetic edit. Fronting scope/binding tables behind per-body firewall queries will close this gap.
+- **Duplicate-name conflicts:** `ConflictEntry` in `baml_compiler2_hir::namespace` still carries `name_span: TextRange`, so files containing an active duplicate-name error lose cutoff on cosmetic edits until conflict spans move to a source-map query.
 
 ---
 
-## The Standard Library: Dual Pipeline
+## The Standard Library
 
-The standard library (`baml_std`) uses two separate paths: one for the compiler and one for runtime. Understanding both is important because they share source files but consume them differently.
+**Crates:** `baml_builtins2` (BAML sources in `baml_std/`), `baml_builtins2_codegen` (VM trait/SysOp codegen), `std_*` (`std_core`, `std_http`, `std_fs`, `std_json`, `std_crypto`, `std_regex`, `std_time`, …).
 
-### Compiler path
+The standard library is organized into **15 stdlib packages** (`baml_builtins2::STDLIB_PACKAGE_NAMES`):
+`baml`, `reflect`, `trace`, `testing`, `assert`, `log`, `ai`, `openai`, `anthropic`, `typesafeai`, `google`, `aws`, `vercel`, `claude_code`, and `codex`.
 
-The `.baml` stub files in `baml_builtins2/baml_std/baml/` are embedded at compile time via `include_str!`. They are injected into the compiler as a Salsa input (`Compiler2ExtraFiles`), separate from the `Project` input that carries user files. The HIR query `compiler2_all_files` unions user files with builtin files. From that point on, builtin functions are type-checked, lowered, and compiled exactly like user-written functions — no special-casing.
+### Compiler Path
 
-### Runtime path
+All `.baml` files and `baml.toml` manifests under `baml_builtins2/baml_std/` are embedded at compile time via `include_str!` (`baml_builtins2::ALL`, `MANIFESTS`) and loaded into `SourceRootTable` as `SourceRootKind::Stdlib` roots. They flow through the normal compiler pipeline (with optional pre-seeded stdlib interfaces/throws for fast startup).
 
-At Rust build time (`build.rs`), the same `.baml` stub files are lexed, parsed, and lowered to AST. Every function with a `$rust_function` or `$rust_io_function` body is collected into a record. From these records, three things are generated:
+### Runtime Path & Implementation Tiers
 
-- **Trait hierarchies** — One trait per class/namespace (e.g., `BamlClassArray` with a method per array builtin). These mirror the namespace structure.
-- **A `SysOp` enum** — One variant per I/O builtin, used for async dispatch.
-- **I/O traits** — For builtins that do async I/O.
+See [`crates/baml_builtins2/STDLIB_RUBRIC.md`](crates/baml_builtins2/STDLIB_RUBRIC.md) for the full decision rubric. Standard library functions use one of four tiers (prefer the lowest tier that fits):
 
-A concrete struct (`PackageBamlImpl`) implements all generated traits. At program load time, the VM walks all functions in the compiled program. For each `NativeUnresolved` function, it calls `get_native_fn(name)` to look up the Rust function pointer. At call time, the VM invokes the function pointer directly.
+1. **Tier 1 — Pure BAML (default):** Written directly in `.baml` files; automatically gets inlining, MIR optimization, and zero backend work.
+2. **Tier 2 — `builtin function`:** Call-site compiler intrinsics needing lexical/call-site metadata (e.g. `log.*`, `baml.spawn.__spawn`, `reflect.Package.current`).
+3. **Tier 3 — `//baml:trust_me_bro`:** Inline MIR scalar ops (`UnaryOp`) or typed heap/scheduler ops (`InlineHeapOp`, `FallibleHeapOp`, `SuspendHeapOp`) reserved for 1:1 CPU instructions, raw heap layouts, and Tokio-free scheduler primitives.
+4. **Tier 4 — `rust function` / `rust "<crate>" function` (and `rust class`):** The default for native OS/IO, math, parsers, codecs, crypto, regex, `reflect.*`, `trace.*`, and `baml.sap.*`:
+   - Implemented in modular `std_*` crates (linked selectively per `NeededRustCrate` in native/WASM builds so unused stdlib crates are dead-stripped).
+   - For the BexVM bytecode runtime, `baml_builtins2_codegen` also parses stdlib declarations at Rust build time to generate native trait hierarchies (`PackageBamlImpl`, `get_native_fn`), `SysOp` async I/O dispatch enums, and error/panic enums used when binding `NativeUnresolved` functions at load time.
 
-### Why this matters
-
-When you add a new builtin function to the standard library, you are touching both paths. The `.baml` file defines the signature and body marker. The compiler path type-checks it. The `build.rs` codegen path generates a trait method for it. And you must implement that trait method in Rust. The two paths share the same source of truth (the `.baml` files) but consume it independently.
+**For agents:** Prefer adding user-facing types and helpers to the standard library (in appropriate sub-namespaces like `baml.http` or `ai.*`) rather than adding compiler-internal types or MIR instructions.
 
 ---
 
-## Testing Infrastructure: Phases and Incrementality
+## Testing and Debugging Infrastructure
 
-### Snapshot test phases
+**Crate:** `baml_tests` (see [`crates/baml_tests/README.md`](crates/baml_tests/README.md) for full details).
 
-The test infrastructure generates one snapshot per pipeline phase per test project. Each phase captures a different layer's output:
+### Test Suites
 
-| Phase | Name | What it snapshots |
-|---|---|---|
-| `01` | lexer | Token stream |
-| `02` | parser | Syntax tree dump + parse errors |
-| `03` | hir | Scope tree, item tree, symbol contributions |
-| `04` | tir | Typed expressions, resolved names |
-| `04_5` | mir | Control flow graphs |
-| `05` | diagnostics | All diagnostics aggregated across phases |
-| `06` | codegen | Bytecode |
-| `10` | formatter | Formatter idempotency (format twice, assert identical) |
+1. **Clean single-compile corpus (`baml_tests/baml_src/`):**
+   - `<name>/` namespaces contain executable `test`/`testset` suites run via `baml test` (`cargo nextest run -p baml_cli --test baml_corpus`).
+   - `fixtures/<name>/` namespaces are compile-only compiler-phase fixtures checked and emitted together by `baml_tests/src/corpus.rs` (zero compile errors required; every file also passes formatter idempotency).
+   - Textual goldens (HIR, MIR, bytecode, formatter) are deliberately sparse and governed by `baml_tests/src/corpus_snapshot_policy.rs`; nonempty diagnostic groups are snapshotted exhaustively.
+2. **Failing-tier isolated projects (`baml_tests/projects/{broken_syntax,diagnostic_errors}/`):**
+   - Projects expected to fail parsing or semantic checking; `baml_tests/build.rs` generates an isolated test module per project directory automatically.
+3. **Type-system spec fixtures (`baml_tests/src/type_spec/`):**
+   - Caret-annotated type and diagnostic expectation fixtures.
+4. **End-to-end execution tests (`baml_test!` macro in `baml_tests/src/lib.rs`):**
+   - Async macro compiling and executing BAML snippets through the VM engine (default entry `"main"`, default `OptLevel::One`):
+   ```rust
+   let out = baml_test!("function main() -> int { 1 + 2 }");
 
-Phases 01 and 02 run per-file. Phases 03–06 run per-project (loading all files together). Snapshots are stored alongside the test projects.
+   let out = baml_test! {
+       baml: "function add(x: int) -> int { x + 1 }",
+       entry: "add",
+       args: { "x" => 41.into() },
+       opt: OptLevel::Zero,
+   };
+   ```
+   - Dedicated E2E suites also cover BCU linking (`tests/bcu_e2e.rs`), Cranelift native execution (`tests/cranelift_e2e.rs`), and WASM execution.
+5. **Incremental cutoff tests (`baml_tests/src/incremental/scenarios.rs`):**
+   - Wrap `ProjectDatabase` with a Salsa event log (`IncrementalTestDb`) and assert exact query execution counts (`assert_executed` / `assert_not_executed`) for firewall cutoffs, cross-file isolation, body-only edits, and effect cycle caching.
 
-### Adding a test case
+### Common Commands
 
-1. Create a directory with `.baml` files in the test projects area.
-2. Run `cargo test` — the build script picks up new directories automatically.
-3. Run `cargo insta accept --all` to commit initial snapshots.
+```bash
+# Run compiler test suite
+cargo nextest run -p baml_tests
 
-### Incremental tests
+# Run only the corpus snapshot pass
+cargo nextest run -p baml_tests --lib -E 'test(/corpus_/)'
 
-Separate from snapshot tests, there are targeted incremental tests that verify Salsa's early-cutoff behavior. These wrap the project database with an event log that records `WillExecute` events, then assert exact execution counts. They verify things like:
+# Update snapshots
+cargo insta test --test-runner=nextest --accept -p baml_tests
 
-- A body edit forces re-lex but not cross-file invalidation.
-- A rename forces item tree rebuild.
-- A comment change re-runs the lexer then stops.
-- Editing one file doesn't affect another file's cached queries.
-- Repeated identical queries hit zero re-executions.
+# Run the BAML runtime corpus via the CLI
+cargo nextest run -p baml_cli --test baml_corpus
+```
 
 ---
 
 ## Decision Framework Summary
 
-When implementing a new feature, walk through these questions in order:
+When implementing a new feature, ask in order:
 
-1. **Does it change the grammar?** → Parser (token table, node definitions, grammar).
-2. **Does it introduce a new syntactic form that desugars to existing constructs?** → AST layer.
-3. **Does it need to know the name of something?** → It needs HIR, but the *implementation* might still live in the AST with the HIR providing the answer via queries.
-4. **Does it need to know the type of something?** → TIR.
-5. **Does it change the control flow representation?** → MIR (with strong justification).
-6. **Does it change bytecode emission?** → Emit (very rare).
+1. **Can it live in the standard library (pure BAML or `rust function`)?** → `baml_builtins2/baml_std/` (+ `std_*` crate if native).
+2. **Does it change the grammar?** → `baml_syntax` + `baml_parser` (token table, node defs, grammar).
+3. **Is it a syntactic form that desugars structurally?** → `baml_compiler2_ast` (preserving spans and diagnostic quality).
+4. **Does it introduce new names, scopes, or item metadata?** → `baml_compiler2_hir` (keeping firewall data span-free).
+5. **Does it affect type checking, narrowing, interfaces, or `throws` effects?** → `baml_type` / `baml_compiler2_hir_ty`.
+6. **Does it require new control-flow or runtime semantics?** → `baml_compiler2_mir` + `baml_bcu` (requires updating optimizers and all backends).
+7. **Does it change machine/VM lowering?** → `baml_compiler2_emit`, `baml_cranelift`, and/or `baml_wasm` (rare; verify parity across backends).
 
-**When in doubt:** put it in the AST layer. Most features live there. The AST is the workhorse of the compiler.
-
-**When talking to coding agents:** Tell the agent which layer to operate in. This dramatically improves one-shot accuracy. Agents that understand the layer boundaries produce correct code more reliably than agents given free rein to modify any layer.
+When briefing engineers or coding agents, name the exact target layer and crate(s) up front.
 
 ---
 
 ## Quick Reference: Layer Properties
 
-| Layer | Crate | Transforms? | Salsa Queries? | Can construct new nodes? |
+| Layer | Crate(s) | Transforms Data? | Key Salsa Queries | Constructs New AST Nodes? |
 |---|---|---|---|---|
-| Parser | `baml_syntax`, `baml_parser` | Yes (text → syntax tree) | `typed_tree`, `typed_parse_errors` | Yes |
-| AST | `baml_compiler2_ast` | Yes (syntax tree → AST) | No (pure function) | Yes |
-| HIR | `baml_compiler2_hir` | No | `file_semantic_index`, `namespace_items`, `package_items` | No |
-| TIR | `baml_compiler2_tir` | No | `infer_scope_types`, `resolve_name_at` | No |
-| MIR | `baml_compiler2_mir` | Yes (AST → CFG) | `lower_function`, `lower_let_body` | Yes |
-| Emit | `baml_compiler2_emit` | Yes (MIR → bytecode) | `emit_package` | Yes (bytecode) |
+| Parser | `baml_syntax`, `baml_syntax_macros`, `baml_parser` | Yes (text → `FileTree`) | `typed_tree`, `typed_parse_errors`, `tree_index` | Yes (`FileTree`) |
+| AST | `baml_compiler2_ast` | Yes (`FileTree` → AST + companions) | None (pure lowering; called by `file_ast`) | Yes |
+| HIR | `baml_compiler2_hir` | No (indexes & fronts AST) | `file_ast`, `file_semantic_index`, `item_data::*`, `function_body`, `namespace_items`, `package_items` | No |
+| Type System / TIR | `baml_type`, `baml_compiler2_hir_ty` | No (annotates & validates) | `infer_body`, `checked_body`, `function_signature`, `function_effects`, `package_interface`, `package_decl_cycles` | No |
+| MIR & BCU | `baml_compiler2_mir`, `baml_bcu` | Yes (AST + types → `BcuModule` CFG) | `lower_package_local`, `lower_package`, `escape_summary`, `resolved_aliases_for_package` | Yes (MIR CFG) |
+| Linking | `baml_mir_linker`, `baml_linker` | Yes (`BcuModule`s → `LinkedMirProgram` / `Program`) | None (links compiled units) | Yes |
+| Backends | `baml_compiler2_emit`, `baml_native_plan`, `baml_cranelift`, `baml_wasm` | Yes (`LinkedMirProgram` → VM bytecode / native object / WASM) | None (consumes linked MIR / `EmittedPackage`) | Yes (target code) |

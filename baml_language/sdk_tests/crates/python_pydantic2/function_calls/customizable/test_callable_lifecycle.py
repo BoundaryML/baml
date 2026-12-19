@@ -1,8 +1,3 @@
-"""Shared retained-callable and cancelled-waiter contracts.
-
-No specific async closure method or callback cancellation mechanism is part
-of the shared contract. Callbacks may finish after their BAML waiter is gone.
-"""
 
 import asyncio
 
@@ -52,8 +47,6 @@ async def test_cancelled_waiter_stays_cancelled_when_callback_returns_late():
         try:
             await release.wait()
         except asyncio.CancelledError:
-            # Application elects to finish later; automatic cancellation
-            # delivery is tested only in the Python-specific suite.
             await release.wait()
         exited.set()
         return value

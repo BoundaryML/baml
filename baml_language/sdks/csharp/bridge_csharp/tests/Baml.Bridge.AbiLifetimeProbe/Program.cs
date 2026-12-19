@@ -383,7 +383,7 @@ internal static unsafe partial class Program
     {
         var value = new List<byte>();
         WriteTag(value, 3, 0);
-        WriteVarint(value, 10_000); // InboundValue.int_value: milliseconds.
+        WriteVarint(value, 10_000);
         var argument = new List<byte>();
         WriteLengthDelimited(argument, 1, Encoding.UTF8.GetBytes("ms"));
         WriteLengthDelimited(argument, 6, value);
@@ -420,7 +420,6 @@ internal static unsafe partial class Program
 
         WriteTag(output, 2, 0);
         WriteVarint(output, callId);
-        // An explicit default InvocationOptions is required; omission is a legacy call.
         WriteLengthDelimited(output, 6, []);
         return [.. output];
     }
@@ -714,8 +713,6 @@ internal static unsafe partial class Program
             Require(
                 api->HandleClone(original, &clone) == StatusOk,
                 "media handle clone failed");
-            // The clone is one more reference, possibly under the same key:
-            // the engine keeps one key per heap object.
             Require(clone != 0, "media handle clone returned key zero");
             Require(
                 ReadMedia(api, api->MediaUrl, clone, 0) == expectedUrl,

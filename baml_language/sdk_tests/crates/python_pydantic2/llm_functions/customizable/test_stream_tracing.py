@@ -1,4 +1,3 @@
-"""Python streams retain their creating invocation across host pulls."""
 
 import asyncio
 
@@ -19,7 +18,6 @@ ALLOWED_SYSTEM_CTX_KEYS = {
 
 
 def assert_metadata(actual, expected):
-    """Require native identity and env metadata while comparing authored context."""
     version = actual.get("baml.ctx.baml_version")
     assert isinstance(version, str) and version
     assert isinstance(actual.get("baml.ctx.os"), str) and actual["baml.ctx.os"]
@@ -34,7 +32,6 @@ def assert_metadata(actual, expected):
     assert authored == expected
 
 
-# SDK_PARITY_LINT(skip): Python stream lifetime/context regression
 @replay_server(recording_path="replay_extract_string")
 async def test_stream_async_for_keeps_context_after_creator_returns():
     from baml_sdk import trace
@@ -65,7 +62,6 @@ async def test_stream_async_for_keeps_context_after_creator_returns():
     assert trace.current_context_sync().metadata == {}
 
 
-# SDK_PARITY_LINT(skip): Python concurrent stream context isolation
 @replay_server(recording_path="replay_extract_string")
 async def test_stream_contexts_are_isolated_during_concurrent_iteration():
     from baml_sdk import trace
@@ -93,7 +89,6 @@ async def test_stream_contexts_are_isolated_during_concurrent_iteration():
     assert trace.current_context_sync().metadata == {}
 
 
-# SDK_PARITY_LINT(skip): Python sync stream defaults and explicit step patches
 @replay_server(recording_path="replay_extract_string")
 def test_stream_final_keeps_context_and_allows_a_step_patch():
     from baml_sdk import trace
@@ -117,7 +112,6 @@ def test_stream_final_keeps_context_and_allows_a_step_patch():
     assert trace.current_context_sync().metadata == {}
 
 
-# SDK_PARITY_LINT(skip): Python EOF settlement retains final parse errors
 @replay_server(recording_path="replay_extract_string")
 async def test_stream_final_parse_failure_is_preserved_after_eof():
     from baml_bridge import BamlError
@@ -146,7 +140,6 @@ async def test_stream_final_parse_failure_is_preserved_after_eof():
         ("panic", True),
     ],
 )
-# SDK_PARITY_LINT(skip): Python final caching must distinguish results from control flow
 def test_stream_final_caches_only_settled_errors(monkeypatch, kind, cache):
     from baml_bridge import BamlCancelledError, BamlError, BamlPanic
     from baml_bridge._stream import BamlStream
@@ -192,7 +185,6 @@ def test_stream_final_caches_only_settled_errors(monkeypatch, kind, cache):
         assert len(calls) == 2
 
 
-# SDK_PARITY_LINT(skip): Python task cancellation must not poison later final awaits
 async def test_stream_final_timeout_is_not_cached(monkeypatch):
     from baml_bridge._stream import BamlStream
 
@@ -222,7 +214,6 @@ async def test_stream_final_timeout_is_not_cached(monkeypatch):
     assert len(calls) == 2
 
 
-# SDK_PARITY_LINT(skip): Python stream cancellation survives constructor return
 @replay_server(recording_path="replay_extract_string")
 async def test_stream_keeps_creation_cancel_token():
     from baml_sdk.baml.spawn import CancelToken
@@ -235,7 +226,6 @@ async def test_stream_keeps_creation_cancel_token():
         await stream.next()
 
 
-# SDK_PARITY_LINT(skip): Python stream reservations must survive rejected admission
 @replay_server(recording_path="replay_extract_string")
 async def test_stream_precancelled_admission_preserves_reservation():
     from baml_sdk import trace
@@ -253,8 +243,6 @@ async def test_stream_precancelled_admission_preserves_reservation():
     assert isinstance(await stream.final(), str)
 
 
-# The ordinary SDK CI does not build the query CLI. Run these audits wherever
-# baml-cli is built, or set BAML_AUDIT_CLI to a CLI from the same checkout.
 def _audit_cli():
     import os
     from pathlib import Path
@@ -266,8 +254,6 @@ def _audit_cli():
     cli = Path(os.environ.get("BAML_AUDIT_CLI", workspace / "target/debug/baml-cli"))
     if not cli.is_file():
         pytest.skip("Build baml_cli to run the native stream recording audit")
-    # A CLI older than this checkout's blob format can't read what the SDK
-    # records here: one left over from another checkout skips, not fails.
     blob_format = workspace / "crates/btel_settings/src/snapshot.rs"
     if (
         "BAML_AUDIT_CLI" not in os.environ
@@ -280,7 +266,6 @@ def _audit_cli():
     return cli
 
 
-# SDK_PARITY_LINT(skip): native Python recording lands where `baml query --local` reads
 def test_recording_lands_in_cwd_project(tmp_path):
     import json
     import os
@@ -344,7 +329,6 @@ def test_recording_lands_in_cwd_project(tmp_path):
     assert json.loads(result.stdout)["rows"][0][0] > 0
 
 
-# SDK_PARITY_LINT(skip): native Python recording ancestry, duration, values and step-count audit
 def test_stream_recording_parent_chain(tmp_path):
     import json
     import os
@@ -358,8 +342,6 @@ def test_stream_recording_parent_chain(tmp_path):
     import baml_sdk
 
     marker = "stream-audit-" + uuid.uuid4().hex
-    # Local queries are project-relative: the child records beneath
-    # `<query_root>/.baml`, its BAML_HOME, and the query reads from there.
     query_root = tmp_path / "config"
     env = {
         key: value

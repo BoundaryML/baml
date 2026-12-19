@@ -63,19 +63,10 @@ toml = { workspace = true }
 toml_edit = { workspace = true }
 zmij = { workspace = true }
 
-# Native-only: tokio runtime so CancelToken.any can `tokio::spawn` its watcher,
-# and the Google credential classifier `_describe_unreadable_credential_file`
-# describes a setting with (Google auth is native-only, so wasm never needs it).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 google-cloud-auth = { workspace = true }
 tokio = { workspace = true, features = [ "rt", "macros" ] }
 
-# WASM-only: wasm-bindgen-futures for spawning the watcher.
-# `getrandom/js` is required for the `getrandom::getrandom` calls in
-# `package_baml/{bigint,float}.rs` to build for wasm at all (getrandom 0.2
-# hard-errors on wasm*-unknown-unknown otherwise). The feature used to arrive
-# by unification through `sys_llm`; that crate is gone, so enable it on the
-# crate that actually calls getrandom.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { workspace = true, features = [ "js" ] }
 wasm-bindgen-futures = { workspace = true }
@@ -90,6 +81,4 @@ indexmap = { workspace = true }
 [features]
 default = [  ]
 heap_debug = [ "bex_heap/heap_debug", "bex_vm_types/heap_debug" ]
-# Enables the per-op VM counter for the `kperf` profiler's instructions/op
-# breakdown. Off by default — pure measurement scaffolding on the hot path.
 kperf = [  ]

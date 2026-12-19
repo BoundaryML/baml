@@ -9,11 +9,6 @@ mod platform;
 #[path = "native/windows.rs"]
 mod platform;
 
-/// An absolute, normalized path in the current host operating system's native
-/// path domain.
-///
-/// This type deliberately does not exist on WASM targets: browser/WASM paths
-/// belong to the VFS domain regardless of the client operating system.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativePathBuf(PathBuf);
 
@@ -23,8 +18,6 @@ impl NativePathBuf {
             return Err(FsPathError::NotAbsolute(path));
         }
 
-        // Round-trip through the VFS codec so every value has one normalized,
-        // reversible native spelling.
         let vfs_path = platform::vfs_path_from_native_path(&path)?;
         Ok(Self(platform::native_path_from_vfs_path(&vfs_path)?))
     }

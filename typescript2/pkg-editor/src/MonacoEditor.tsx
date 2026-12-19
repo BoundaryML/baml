@@ -1,23 +1,5 @@
 // biome-ignore-all lint/style/useFilenamingConvention: Keep the existing public module path.
 // biome-ignore-all lint/suspicious/noExplicitAny: Monaco's dynamic editor and filesystem internals are not publicly typed.
-/**
- * MonacoEditor — BAML editor with file tree (explorer) and LSP.
- *
- * Initialization is split into two phases so the editor is visible immediately:
- *
- *   Workbench (fast): Init VS Code API wrapper + create editor with text.
- *                     The user sees the editor with their code right away.
- *
- *   Backend (async): Connect the injected {@link EditorBackend} — start the
- *                    language client and open the Playground pane. Language
- *                    features (hover, diagnostics, completions) light up once
- *                    the backend is connected.
- *
- * The backend is the only thing that differs between deployments:
- *   - app-promptfiddle injects a WASM-worker backend (LSP + runtime in-browser).
- *   - baml-cli playground injects a remote backend (LSP + runtime over a
- *     WebSocket to a real server). See `@b/pkg-editor/remote`.
- */
 
 import {
   STDLIB_SOURCE_METHOD,
@@ -49,61 +31,21 @@ function isDevelopmentBuild(): boolean {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Props
-// ---------------------------------------------------------------------------
-
 export interface MonacoEditorProps {
-  /**
-   * Unified file map: filename → content.
-   * Text files (.baml, .toml, .json) have raw content strings.
-   * Media files (.png, .jpg, etc.) have data-URL strings.
-   */
   files: Record<string, string>;
-  /** Called whenever any file changes, is created, or deleted. */
   onFilesChange: (files: Record<string, string>) => void;
-  /** Provides the LSP transport + runtime (worker or remote). */
   backend: EditorBackend;
-  /**
-   * Absolute path the in-memory workspace is rooted at. Defaults to
-   * '/workspace' (synthetic, for the WASM worker). For a remote server that
-   * operates on real on-disk files, pass the real project root so the editor's
-   * file URIs (`file://<root>/<rel>`) match the URIs the server emits in
-   * diagnostics — no URI translation required.
-   */
   workspaceRoot?: string;
-  /** CSS height for the container. Defaults to '100%'. */
   height?: string;
-  /** Notified with the latest map of media filename → blob: URL. */
   onBlobUrlsChange?: (urls: Record<string, string>) => void;
-  /**
-   * If set, enables VS Code's `afterDelay` auto-save with this debounce (ms),
-   * so edits persist without an explicit Cmd+S. The remote backend uses this so
-   * edits flow to the server (and through to disk) automatically. Omit to keep
-   * manual-save semantics (the worker backend persists via onFilesChange).
-   */
   autoSaveDelayMs?: number;
-  /**
-   * Track unsaved-edit state (for save-on-disk backends). When enabled, the
-   * editor watches edit/save events and reports whether any file has edits not
-   * yet written to disk via {@link onUnsavedChange}. (monaco's own dirty-dot
-   * isn't reliably surfaced in this workbench's layout, so the host renders the
-   * indicator itself — e.g. in a toolbar.)
-   */
   showSaveHint?: boolean;
-  /** Called with true/false as the unsaved-edits state changes (needs showSaveHint). */
   onUnsavedChange?: (hasUnsaved: boolean) => void;
 }
 
 function createWorkspaceContent(workspacePath: string): string {
   return JSON.stringify({ folders: [{ path: workspacePath }] }, null, 2);
 }
-
-// ---------------------------------------------------------------------------
-// Loading skeleton matches Monospace Dark so the transition is smooth.
-// Token colors are inline because they're hardcoded to the pre-workbench theme;
-// structural layout is package-owned CSS.
-// ---------------------------------------------------------------------------
 
 const sk = {
   accent: '#a87ffb',
@@ -293,10 +235,6 @@ const EditorSkeleton: FC<{ height: string }> = ({ height }) => (
   </>
 );
 
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
-
 export const MonacoEditor: FC<MonacoEditorProps> = ({
   files,
   onFilesChange,
@@ -308,10 +246,7 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
   showSaveHint,
   onUnsavedChange,
 }) => {
-  /** Marks a file (by uri string) as saved/clean — set by the save-hint setup so
-   *  the disk-change handler can clear externally-applied edits from the hint. */
   const markFileSavedRef = useRef<(uriString: string) => void>(() => {});
-  /** Set of file uris with edits not yet saved to disk. */
   const unsavedFilesRef = useRef<Set<string>>(new Set());
   const onUnsavedChangeRef = useRef(onUnsavedChange);
   onUnsavedChangeRef.current = onUnsavedChange;
@@ -324,15 +259,11 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
   const [ready, setReady] = useState(false);
   const [connectionCount, setConnectionCount] = useState(0);
   const [mounted, setMounted] = useState(false);
-  /** Active backend connection (LSP transport + runtime). */
   const currentConnRef = useRef<EditorConnection | null>(null);
-  /** Disposables tied to the current connection (language client + connection). */
   const connDisposablesRef = useRef<
     Array<{ dispose: () => void | Promise<void> }>
   >([]);
-  /** Increments each time we connect; used as React key to force ExecutionPanel remount. */
   const connectionVersionRef = useRef(0);
-  /** Callback to restart the connection; set once `connect` is defined. */
   const restartRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -352,11 +283,7 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
     const disposables: Array<{ dispose: () => void }> = [];
 
     (async () => {
-      // ════════════════════════════════════════════════════════════════
-      // Workbench — Show the editor with text ASAP
-      // ════════════════════════════════════════════════════════════════
 
-      // Parallel-import: VS Code API shim + service overrides together
       const [
         {
           MonacoVscodeApiWrapper,
@@ -403,8 +330,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
 
       if (disposed || !containerRef.current) return;
 
-      // Convert the host-native root once. Everything inside Monaco uses the
-      // resulting URI identity, never the raw path spelling.
       const workspacePaths = createWorkspacePathModel(
         vscode.Uri,
         workspaceRoot,
@@ -426,7 +351,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
         unlock: false,
       };
 
-      /** Throws if the path is outside the sandbox. */
       const assertAllowed = (uri: import('vscode').Uri, op: string): void => {
         if (!workspacePaths.isAllowedUri(uri)) {
           throw new Error(
@@ -435,7 +359,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
         }
       };
 
-      // Wrap the raw FS provider with sandbox checks via Proxy.
       const fileSystemProvider = new Proxy(rawFs, {
         get(target, prop, receiver) {
           const val = Reflect.get(target, prop, receiver);
@@ -472,18 +395,13 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
         },
       });
 
-      // Create the workspace directory and all of its URI ancestors. Real
-      // on-disk roots can have ancestors outside the sandbox, so use rawFs.
       for (const directoryUri of workspacePaths.rootAncestorUris()) {
         try {
           await rawFs.mkdir(directoryUri);
         } catch {
-          /* already exists */
         }
       }
 
-      // Write ALL persisted files to the in-memory FS.
-      // Media files (images, etc.) are decoded from data URLs and also get blob URLs.
       const allFiles = Object.create(null) as Record<string, string>;
       for (const [filename, content] of Object.entries(filesRef.current)) {
         const normalizedFilename = workspacePaths.normalizeFilename(filename);
@@ -505,7 +423,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
           try {
             await fileSystemProvider.mkdir(directoryUri);
           } catch {
-            /* already exists */
           }
         }
 
@@ -526,7 +443,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
       }
       onBlobUrlsChangeRef.current?.({ ...blobUrlMap });
 
-      // Write workspace config
       await fileSystemProvider.writeFile(
         workspaceFileUri,
         encoder.encode(createWorkspaceContent(workspacePaths.rootPath)),
@@ -536,7 +452,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
 
       const windowLabel = backendRef.current.windowLabel;
 
-      // Init VS Code API wrapper and start the workbench
       const apiWrapper = new MonacoVscodeApiWrapper({
         $type: 'extended',
         extensions: [
@@ -620,9 +535,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
           },
         ],
         monacoWorkerFactory: () => {
-          // Custom worker factory: the `new URL(..., import.meta.url)` patterns
-          // must be in OUR source code (the consuming app transpiles pkg-editor)
-          // so the bundler can resolve them at build time into proper asset URLs.
           // eslint-disable-next-line react-hooks/rules-of-hooks -- not a React hook
           configureWorkerFactory({
             workerLoaders: {
@@ -727,21 +639,11 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
       await apiWrapper.start();
       if (disposed) return;
 
-      // Register the ExecutionPanel as a custom editor pane in the workbench.
-      // This must happen after start() so the workbench services are available.
       const { registerExecutionPanelPane } = await import(
         './ExecutionPanelPane'
       );
       await registerExecutionPanelPane();
 
-      // ── Image preview pane ─────────────────────────────────────────
-      // IEditorResolverService is not wired into MonacoEditorService in
-      // this monaco-vscode-api setup, so we decorate openEditor to route
-      // image files to our SimpleEditorPane instead of the text editor.
-      //
-      // initialize() creates the container once; renderInput() is called
-      // every time a new image is opened and loads content from liveFiles
-      // (media files are stored as data URLs) or falls back to rawFs.
       {
         const {
           SimpleEditorPane,
@@ -910,9 +812,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
         });
       }
 
-      // Register the code block renderer for hover markdown.
-      // Without this, MarkdownRendererService._defaultCodeBlockRenderer is undefined
-      // and all code fences in hover widgets render as empty <span> elements.
       {
         const { StandaloneServices } = await import(
           '@codingame/monaco-vscode-api'
@@ -940,16 +839,12 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
         markdownService.setDefaultCodeBlockRenderer(codeBlockRenderer);
       }
 
-      // Give the workbench a tick to finish restoring its session from IndexedDB.
-      // Without this, the restored session can overwrite our showTextDocument call.
       await new Promise((r) => setTimeout(r, 150));
       if (disposed) return;
 
-      // Close stale editors and collapse restored groups so the initial split is deterministic.
       await vscode.commands.executeCommand('workbench.action.closeAllGroups');
       if (disposed) return;
 
-      // Determine which file to show — prefer main.baml, fall back to first text file
       const fileNames = Object.keys(allFiles).filter((f) => !isMediaPath(f));
       const firstFile =
         fileNames.find((path) => path.endsWith('main.baml')) ?? fileNames[0];
@@ -965,21 +860,13 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
       await vscode.commands.executeCommand('baml.openPlayground');
       if (disposed) return;
 
-      // Focus Explorer so file tree shows
       vscode.commands.executeCommand('workbench.view.explorer').then(
         () => {},
         () => {},
       );
 
-      // Workbench ready — editor is visible, hide skeleton
       setReady(true);
 
-      // ── Unsaved-changes indicator ────────────────────────────────────
-      // For save-on-disk backends, drive a React-rendered badge (below) while
-      // there are edits not yet written to disk. We track this from edit/save
-      // events — monaco's own dirty-dot isn't surfaced in this workbench's
-      // layout (no visible status bar). Externally-applied edits (pushed from
-      // disk) are cleared via markFileSavedRef so they don't read as "unsaved".
       if (showSaveHint) {
         const refresh = () =>
           onUnsavedChangeRef.current?.(unsavedFilesRef.current.size > 0);
@@ -1005,19 +892,14 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
         });
       }
 
-      // ── Track live file state ────────────────────────────────────────
-      // Single mutable map for all files (text + media).
-      // Text files store raw content, media files store data URLs.
       const liveFiles: Record<string, string> = { ...allFiles };
 
-      /** Notify parent of the latest file state and push to the active backend. */
       const pushUpdate = () => {
         const snapshot = { ...liveFiles };
         onFilesChangeRef.current(snapshot);
         currentConnRef.current?.onFilesChanged?.(snapshot);
       };
 
-      /** Create a blob URL for a media file and notify the host. */
       const updateBlobUrl = (filename: string, bytes: Uint8Array) => {
         if (blobUrlMap[filename]) {
           URL.revokeObjectURL(blobUrlMap[filename]);
@@ -1029,7 +911,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
         onBlobUrlsChangeRef.current?.({ ...blobUrlMap });
       };
 
-      /** Remove a blob URL for a deleted media file. */
       const removeBlobUrl = (filename: string) => {
         if (blobUrlMap[filename]) {
           URL.revokeObjectURL(blobUrlMap[filename]);
@@ -1038,7 +919,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
         }
       };
 
-      // Listen for text changes from the editor (any .baml file)
       const changeSubscription = vscode.workspace.onDidChangeTextDocument(
         (e) => {
           const filename = workspacePaths.relativeFilename(e.document.uri);
@@ -1050,7 +930,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
       );
       disposables.push({ dispose: () => changeSubscription.dispose() });
 
-      // Cursor position tracking for playground navigation
       let cursorDebounceTimer: ReturnType<typeof setTimeout> | undefined;
       const cursorSubscription = vscode.window.onDidChangeTextEditorSelection(
         (e: import('vscode').TextEditorSelectionChangeEvent) => {
@@ -1063,7 +942,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
           cursorDebounceTimer = setTimeout(() => {
             const pos = e.selections[0]?.active;
             if (!pos) return;
-            // VS Code API positions are 0-indexed, matching lsp_types::Position.
             currentConnRef.current?.onCursorMoved?.(
               filename,
               pos.line,
@@ -1079,7 +957,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
         },
       });
 
-      // Listen for file creation/deletion at the FS level
       const fsWatcher = fileSystemProvider.onDidChangeFile((events) => {
         for (const event of events) {
           const filename = workspacePaths.relativeFilename(event.resource);
@@ -1089,7 +966,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
           const isMedia = isMediaPath(filename);
           if (!isBaml && !isMedia) continue;
 
-          // FileChangeType: 1=Updated, 2=Added, 3=Deleted
           if (event.type === FileChangeType.DELETED) {
             delete liveFiles[filename];
             if (isMedia) removeBlobUrl(filename);
@@ -1115,20 +991,12 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
                 pushUpdate();
               })
               .catch(() => {
-                /* file may not be readable yet */
               });
           }
         }
       });
       disposables.push({ dispose: () => fsWatcher.dispose() });
 
-      // ── Drag & drop handler ────────────────────────────────────────
-      // The explorer's built-in upload handles drops and calls openEditor.
-      // Our openEditor decorator (above) routes image files to the image
-      // preview pane, so both drag-drop and the Upload button just work.
-
-      // Handle given to backends so they can reflect server/worker-side
-      // changes back into the editor without re-running workbench setup.
       const handle: WorkbenchHandle = {
         decoder,
         encoder,
@@ -1141,10 +1009,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
         updateBlobUrl,
         vscode,
       };
-
-      // ════════════════════════════════════════════════════════════════
-      // Backend — connect LSP transport + runtime (re-run on reload)
-      // ════════════════════════════════════════════════════════════════
 
       const stdlibDocuments = new StdlibDocuments(vscode);
       disposables.push(stdlibDocuments);
@@ -1183,11 +1047,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
           { dispose: () => conn.dispose() },
         );
 
-        // Live-apply external on-disk edits the server pushes (remote backend
-        // only — the worker backend's in-browser LSP never sends this), so the
-        // editor stays in sync when files change underneath it (e.g. edited in
-        // VS Code). The server already does echo-avoidance, so this won't fire
-        // for the browser's own write-throughs.
         const lspClient = lcWrapper.getLanguageClient();
         if (lspClient) {
           connDisposablesRef.current.push(
@@ -1210,7 +1069,7 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
                   (d) => d.uri.toString() === target,
                 );
                 if (openDoc) {
-                  if (openDoc.getText() === params.text) return; // already current
+                  if (openDoc.getText() === params.text) return;
                   const lastLine = Math.max(openDoc.lineCount - 1, 0);
                   const end = openDoc.lineAt(lastLine).range.end;
                   const edit = new vscode.WorkspaceEdit();
@@ -1221,8 +1080,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
                   );
                   await vscode.workspace.applyEdit(edit);
                 } else {
-                  // Not open: refresh the in-memory FS so the file tree and the
-                  // next open show the current content.
                   await fileSystemProvider.writeFile(
                     fileUri,
                     encoder.encode(params.text),
@@ -1234,8 +1091,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
                     },
                   );
                 }
-                // The applyEdit above counts as a text change; clear it from the
-                // unsaved indicator since this content came FROM disk.
                 markFileSavedRef.current(target);
               } catch (err) {
                 console.error(
@@ -1262,10 +1117,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
             return;
           }
 
-          // `source.filePath` comes from the language server's
-          // `controlFlowGraphResult.graph.nodes[nodeId].sourceSpan`. Do not infer the
-          // target from the active editor: an inlined graph node may live in another
-          // BAML file.
           const targetUri = vscode.Uri.file(source.filePath);
           const visibleEditor = vscode.window.visibleTextEditors.find(
             (editor) => editor.document.uri.toString() === targetUri.toString(),
@@ -1287,18 +1138,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
             viewColumn: sourceViewColumn,
           });
 
-          // The language server also sends line/column/endLine/endColumn unchanged in
-          // `sourceSpan`. All four are zero-indexed LSP positions, and the end is
-          // exclusive. For example, given this source as displayed to a human:
-          //
-          //   1 | function demo() {
-          //   2 |   call()
-          //   3 | }
-          //
-          // the `call()` node arrives as:
-          // `{ line: 1, column: 2, endLine: 1, endColumn: 8 }`.
-          // VS Code's Position uses that same zero-indexed convention, so no +/- 1
-          // conversion belongs here.
           const start = new vscode.Position(source.line, source.column);
           const end =
             source.endLine != null && source.endColumn != null
@@ -1316,7 +1155,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
 
       restartRef.current = () => {
         void (async () => {
-          // Dispose the current connection (language client + transports), then reconnect.
           const toDispose = connDisposablesRef.current;
           connDisposablesRef.current = [];
           currentConnRef.current = null;
@@ -1330,10 +1168,8 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
                 await (r as Promise<unknown>);
               }
             } catch {
-              /* no-op */
             }
           }
-          // Yield before reconnecting so disposal side-effects settle.
           await new Promise((resolve) => setTimeout(resolve, 0));
           try {
             await connect();
@@ -1347,7 +1183,6 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
       console.error('[MonacoEditor] Init failed:', err);
     });
 
-    // ── Cleanup (unmount only) ──────────────────────────────────────
     return () => {
       restartRef.current = null;
       disposed = true;
@@ -1363,14 +1198,12 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
         try {
           void d.dispose();
         } catch {
-          /* no-op */
         }
       }
       for (const d of disposables) {
         try {
           d.dispose();
         } catch {
-          /* no-op */
         }
       }
     };
@@ -1381,18 +1214,15 @@ export const MonacoEditor: FC<MonacoEditorProps> = ({
 
   return (
     <div className="w-full relative overflow-hidden" style={{ height }}>
-      {/* Skeleton shown until workbench is ready */}
       {!ready && (
         <div className="absolute inset-0 z-1">
           <EditorSkeleton height="100%" />
         </div>
       )}
-      {/* Actual workbench mounts here */}
       <div
         className="nokey w-full h-full relative overflow-hidden"
         ref={containerRef}
       />
-      {/* Dev-only: reload button (client-only to avoid hydration mismatch) */}
       {mounted && isDev && backend.supportsReload && (
         <button
           className="absolute bottom-2 right-2 z-10 flex items-center gap-2 rounded px-2 py-1 font-mono text-xs text-neutral-400 bg-black/50 border border-neutral-700 text-left cursor-pointer hover:bg-black/70 hover:border-neutral-600 transition-colors"

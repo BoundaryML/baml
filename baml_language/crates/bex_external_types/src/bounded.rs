@@ -1,26 +1,16 @@
-//! Host-chosen text as a message carries it.
-
 use std::fmt;
 
-/// A piece of text a host chose (a field name, a key, a value's rendering, a
-/// type it stated), cut to what a message shows. It can only be built cut, so
-/// no refusal, path or diagnostic echoes a host's value in full.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Bounded(String);
 
 impl Bounded {
-    /// How much of a host's text a message shows: a name, a key, a value.
     const TEXT: usize = 80;
-    /// How much of a type's rendering a message shows: longer than a name,
-    /// as a type carries structure, but never a host-stated union in full.
     const TYPE: usize = 200;
 
-    /// `text` as a message shows it.
     pub fn text(text: impl AsRef<str>) -> Self {
         Self::cut(text.as_ref(), Self::TEXT)
     }
 
-    /// A type's rendering as a message shows it.
     pub fn ty(rendering: impl AsRef<str>) -> Self {
         Self::cut(rendering.as_ref(), Self::TYPE)
     }

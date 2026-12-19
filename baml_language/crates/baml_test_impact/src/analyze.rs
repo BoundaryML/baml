@@ -1,63 +1,3 @@
-//! The impact graph of one package at one revision.
-//!
-//! # Nodes
-//!
-//! One node per top-level declaration of the package: a free function, class,
-//! enum, interface, type alias, global (`const` or `client`), `implements`
-//! block, or top-level `test`/`testset`. Everything nested in a declaration
-//! folds into it: methods and in-body `implements` blocks into their class,
-//! default methods into their interface, LLM companions and auto-derived
-//! methods into what they were derived from. A node owns its declaration's
-//! tokens and the comments and docs before it, back to the end of the previous
-//! declaration.
-//!
-//! A node's fingerprint hashes its tokens without whitespace or plain
-//! comments. Doc comments and `//baml:` directives count: they are syntax.
-//! A run of newlines counts as one.
-//!
-//! # Edges
-//!
-//! An edge `a → b` means running `a` can run, read, construct or dispatch to
-//! something in `b`. Edges come from three places, and over-approximating is
-//! always safe:
-//!
-//! - **Names.** Every identifier of `a` that spells the name of a declaration
-//!   of the package links to every declaration with that name, in any
-//!   namespace. Identifier-shaped parts of string literals and prompt
-//!   templates count too. This is the safety net: whatever `a` names, it
-//!   reaches.
-//! - **Inference.** Every resolution TIR recorded for `a`'s bodies (members,
-//!   paths, globals), and every nominal type in the types of its expressions
-//!   and patterns: a value of class `C` flowing through `a` links `a` to `C`
-//!   even when `a` never spells `C`.
-//! - **Dispatch.** A class or enum links to every `implements` block that
-//!   mentions it, and an interface to every block that mentions it: virtual
-//!   calls, and the runtime's own calls of `ToString`, `Hash` and the
-//!   operators, dispatch on the value's type. A block that mentions no
-//!   declaration of the package (`implements<T> baml.ToString for T[]`) may
-//!   apply to any value, so every root reaches it.
-//!
-//! Every root also reaches each file's *unowned* node: the code outside every
-//! declaration kind above, if any, and the declarations the compiler
-//! synthesizes without a source span.
-//!
-//! # Roots and fingerprints
-//!
-//! The roots are the tests and the global initializers. A root's fingerprint
-//! is a Merkle hash over the strongly connected components of the graph: a
-//! component hashes its nodes (each with its key, its own fingerprint and the
-//! keys it links to) and the hashes of the components it links to. Any change
-//! to anything a root reaches, or to how it reaches it, changes the root's
-//! fingerprint. Two whole-program facts adjust it:
-//!
-//! - A root that reaches `reflect.Package.current()` can look up, call or
-//!   compile against any declaration of the package by name, so its
-//!   fingerprint covers every node.
-//! - A root that reaches the error-context types (`baml.errors.Context`,
-//!   `StackTrace`, `StackFrame`) can read source positions, so its
-//!   fingerprint also covers the exact text and position of every node it
-//!   reaches: a blank line above a function changes a stack frame's line.
-
 use std::collections::BTreeSet;
 
 use baml_base::{LangPackage, Name, SourceFile, SourceRoot, SourceRootKind, line_index::LineIndex};
@@ -92,15 +32,11 @@ use crate::{
     },
 };
 
-/// The analysis of one package at one revision.
 pub struct ImpactGraph {
     nodes: Vec<Node>,
-    /// Nodes every root reaches (see the module docs).
     ambient: Vec<usize>,
-    /// Why the analysis cannot vouch for a narrowed selection.
     incomplete: Vec<String>,
     init_order: Fingerprint,
-    /// A hash of every source file's path and text.
     sources: Fingerprint,
 }
 
@@ -114,7 +50,6 @@ enum NodeKind {
     Global,
     Impl,
     Test,
-    /// A synthesized declaration with no source of its own.
     Synthetic,
 }
 
@@ -138,53 +73,28 @@ struct Node {
     key: String,
     kind: NodeKind,
     display: String,
-    /// Hash of the node's significant tokens.
     text: Fingerprint,
-    /// Hash of the node's exact text, file and position.
     positional: Fingerprint,
     edges: Vec<usize>,
-    /// What the node's bodies do that whole-program rules account for.
     flags: Flags,
-    /// What the calls in the node's code do outside the engine.
     effects: NodeEffects,
-    /// The interface methods the node implements, by name: the node's code
-    /// answers a virtual call to one.
     implements: BTreeSet<String>,
-    /// For a global: whether its value can change after `$init`.
     mutable_global: bool,
-    /// For a class or enum: its index among the package's classes (or enums)
-    /// in declaration order. The engine numbers them this way, and the
-    /// number can show, as in a value's structural hash.
     ordinal: u32,
-    /// For a test: its runtime site key.
     site: Option<String>,
-    /// The declaration's span in its file; empty for the unowned node.
     span: TextRange,
-    /// Its file, for a package node.
     file: Option<SourceFile>,
-    /// Why it links to each of `edges`: a bit per [`EdgeKind`], parallel.
     kinds: Vec<u8>,
-    /// A standard-library declaration the package reaches: part of the
-    /// reach graph, never of a fingerprint (the toolchain covers the
-    /// standard library) or of what the accessors list.
     stdlib: bool,
 }
 
-/// Why a node links to another. Selection ignores kinds (any edge is a
-/// dependency); prioritization weighs them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EdgeKind {
-    /// A call of the target.
     Call = 0,
-    /// The target function named as a value, or a member of it read.
     Value = 1,
-    /// A global the code reads.
     Global = 2,
-    /// An implementation a value of a type can dispatch to.
     Dispatch = 3,
-    /// A type the code mentions.
     Type = 4,
-    /// A name the source spells, matched by text.
     Name = 5,
 }
 
@@ -199,53 +109,39 @@ impl EdgeKind {
     ];
 }
 
-/// One node's out-edges, by kind, while the graph is built.
 type KindedEdges = [FxHashSet<usize>; 6];
 
-/// A declaration of the package, as [`ImpactGraph::package_graph`] shows it.
 pub struct PackageNode {
-    /// `function`, `class`, `test`, …
     pub kind: &'static str,
     pub file: SourceFile,
     pub span: std::ops::Range<u32>,
 }
 
-/// A declaration found in a file, before nodes are numbered.
 struct Segment {
     kind: NodeKind,
     name: String,
     span: TextRange,
-    /// The end of the previous segment: the node also owns the comments and
-    /// docs between that and `span`.
     owned_start: TextSize,
-    /// For an `implements` block: the end of its header (the first `{`).
     header_end: Option<TextSize>,
     site: Option<String>,
 }
 
-/// A file's test registrar (`$init_test`).
 struct Registrar<'db> {
     function: FunctionLoc<'db>,
-    /// The file, for diagnostics.
     rel: String,
-    /// The source range of each test declaration it registers, and that
-    /// test's node, sorted.
     tests: Vec<(TextRange, usize)>,
 }
 
-/// What an `implements` block's header names.
 struct ImplHeader {
     node: usize,
     names: Vec<String>,
 }
 
 impl ImpactGraph {
-    /// Analyze `package`.
     pub fn build(db: &dyn baml_compiler2_hir::Db, package: SourceRoot) -> Self {
         Builder::new(db, package).build()
     }
 
-    /// The snapshot selection compares.
     pub fn snapshot(&self) -> ImpactSnapshot {
         let condensed = Condensed::new(&self.nodes);
         let ambient_hash = {
@@ -272,7 +168,6 @@ impl ImpactGraph {
             for x in hashes {
                 h.update(&x.to_le_bytes());
             }
-            // Reflection lists declarations in declaration order.
             for node in self.nodes.iter().filter(|n| !n.stdlib) {
                 h.update(node.key.as_bytes());
                 h.update(&[0]);
@@ -280,7 +175,6 @@ impl ImpactGraph {
             h.digest128()
         };
 
-        // Per node: its position, keyed by the node, as one value.
         let position: Vec<u128> = self
             .nodes
             .iter()
@@ -311,7 +205,6 @@ impl ImpactGraph {
             };
             let closure = self.closure_of(index);
             let current_package = closure.iter().any(|&n| self.nodes[n].flags.current_package);
-            // What the root can reach: through the current package, anything.
             let local;
             let facts = if current_package {
                 &whole
@@ -351,7 +244,6 @@ impl ImpactGraph {
         }
     }
 
-    /// What the whole-program rules need of the nodes `reach`.
     fn reach_facts(&self, own: &NodeEffects, reach: &[usize], position: &[u128]) -> ReachFacts {
         let position_sensitive = reach
             .iter()
@@ -395,9 +287,6 @@ impl ImpactGraph {
         }
     }
 
-    /// `own`, with its holes filled from the code of `reach`: an untraced
-    /// function value can be anything `reach` holds, and a virtual call can
-    /// land in any implementation `reach` holds, until nothing new is filled.
     fn resolve(&self, own: &NodeEffects, reach: &[usize]) -> NodeEffects {
         let mut out = own.clone();
         let mut filled_indirect = false;
@@ -425,8 +314,6 @@ impl ImpactGraph {
         }
     }
 
-    /// The keys of every node the root keyed `root` reaches, sorted; `None`
-    /// when there is no such node. For diagnostics and tests.
     pub fn closure(&self, root: &str) -> Option<Vec<String>> {
         let index = self.nodes.iter().position(|n| n.key == root)?;
         let mut keys: Vec<String> = self
@@ -439,8 +326,6 @@ impl ImpactGraph {
         Some(keys)
     }
 
-    /// The keys of the nodes every root reaches, sorted. For diagnostics and
-    /// tests.
     pub fn ambient(&self) -> Vec<String> {
         let mut keys: Vec<String> = self
             .ambient
@@ -451,7 +336,6 @@ impl ImpactGraph {
         keys
     }
 
-    /// Every node's key, sorted. For diagnostics and tests.
     pub fn keys(&self) -> Vec<String> {
         let mut keys: Vec<String> = self
             .nodes
@@ -463,8 +347,6 @@ impl ImpactGraph {
         keys
     }
 
-    /// Every declaration node's key and span in its file (the key starts
-    /// with the file's root-relative path). For diagnostics and tests.
     pub fn spans(&self) -> Vec<(String, std::ops::Range<u32>)> {
         self.nodes
             .iter()
@@ -473,8 +355,6 @@ impl ImpactGraph {
             .collect()
     }
 
-    /// Every node's key and the hash of its significant tokens: what an edit
-    /// to the node changes. For diagnostics and tests.
     pub fn text_fingerprints(&self) -> Vec<(String, Fingerprint)> {
         self.nodes
             .iter()
@@ -483,8 +363,6 @@ impl ImpactGraph {
             .collect()
     }
 
-    /// Whether the root keyed `root` reaches `reflect.Package.current()`, and
-    /// so depends on the whole package; `None` when there is no such node.
     pub fn reaches_whole_package(&self, root: &str) -> Option<bool> {
         let index = self.nodes.iter().position(|n| n.key == root)?;
         Some(
@@ -494,10 +372,6 @@ impl ImpactGraph {
         )
     }
 
-    /// The package's declarations and the links among them, for ranking:
-    /// every node of the package but the per-file unowned nodes and the
-    /// nodes every root reaches (which carry no signal), each out-edge with
-    /// why it exists. Indices are into the returned nodes.
     #[allow(clippy::type_complexity)]
     pub fn package_graph(&self) -> (Vec<PackageNode>, Vec<Vec<(usize, Vec<EdgeKind>)>>) {
         let ambient: FxHashSet<usize> = self.ambient.iter().copied().collect();
@@ -530,7 +404,6 @@ impl ImpactGraph {
         (nodes, edges)
     }
 
-    /// Why the analysis cannot vouch for a narrowed selection.
     pub fn incomplete(&self) -> &[String] {
         &self.incomplete
     }
@@ -552,31 +425,17 @@ impl ImpactGraph {
     }
 }
 
-/// What a root's reach means for the whole-program rules.
 struct ReachFacts {
-    /// When the reach handles source positions: a hash of every reached
-    /// node's exact text and position.
     positions: Option<u128>,
-    /// The mutable globals reached, and [`EXTERNAL_STATE`] if reached.
     reads_mutable: Vec<String>,
-    /// What of `reads_mutable` the reach can change: every mutable global
-    /// (a method call on one can do either), and [`EXTERNAL_STATE`] if
-    /// anything reached writes it.
     writes_mutable: Vec<String>,
-    /// The effects reached, by name, sorted, or [`UNKNOWN_EFFECTS`].
     effects: Vec<String>,
 }
 
-/// The toolchain a snapshot belongs to.
 fn toolchain() -> String {
     format!("baml {}", baml_version::CANONICAL_VERSION)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Building
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Where a declaration's location lands.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Target<'db> {
     Function(FunctionLoc<'db>),
@@ -592,34 +451,20 @@ struct Builder<'db> {
     db: &'db dyn baml_compiler2_hir::Db,
     package: SourceRoot,
     nodes: Vec<Node>,
-    /// Every source location of the package, to its node.
     loc_node: FxHashMap<Target<'db>, usize>,
-    /// A declaration's simple name, to every node declaring it.
     by_name: FxHashMap<String, Vec<usize>>,
-    /// A declaration's namespace and name, to every node declaring it.
     by_scope: FxHashMap<(Vec<Name>, Name), Vec<usize>>,
-    /// Each node's namespace.
     namespaces: Vec<Vec<Name>>,
-    /// A nominal type's namespace and name, to its node.
     by_type: FxHashMap<(Vec<Name>, Name), Vec<usize>>,
-    /// The bodies each node owns.
     bodies: Vec<Vec<BodyOwnerId<'db>>>,
-    /// Each file's test registrar.
     registrars: Vec<Registrar<'db>>,
-    /// The paths each node writes: a bare name, or `a.b.c`.
     paths: Vec<Vec<Vec<String>>>,
     impl_headers: Vec<ImplHeader>,
-    /// The locations of the file being read, as they are given nodes.
     placed: Vec<(Target<'db>, usize)>,
     incomplete: BTreeSet<String>,
-    /// Every standard-library impl method, by the type it is for.
-    /// Built on first use.
     stdlib_impls: Option<FxHashMap<DeclName, Vec<FunctionLoc<'db>>>>,
-    /// Each standard-library class or enum the package reaches, to its node.
     stdlib_types: FxHashMap<DeclName, usize>,
-    /// Standard-library nodes whose bodies are not read yet.
     pending: Vec<usize>,
-    /// Edges out of standard-library nodes found while creating them.
     deferred_edges: Vec<(usize, usize)>,
 }
 
@@ -660,7 +505,6 @@ impl<'db> Builder<'db> {
         for (rel, file) in &files {
             self.add_file(rel, *file, &mut key_counts);
         }
-        // Nodes are numbered in file order, then source order.
         let (mut classes, mut enums) = (0, 0);
         for node in &mut self.nodes {
             let counter = match node.kind {
@@ -683,7 +527,6 @@ impl<'db> Builder<'db> {
         };
 
         let mut ambient = Vec::new();
-        // Names.
         let mut edges: Vec<KindedEdges> = (0..self.nodes.len())
             .map(|node| {
                 let mut kinded = KindedEdges::default();
@@ -691,7 +534,6 @@ impl<'db> Builder<'db> {
                 kinded
             })
             .collect();
-        // Inference.
         for node in 0..self.nodes.len() {
             for owner in std::mem::take(&mut self.bodies[node]) {
                 self.add_body_edges(owner, &Route::Node(node), &mut edges)
@@ -722,8 +564,6 @@ impl<'db> Builder<'db> {
                 ));
             }
         }
-        // The standard library the package reaches, as it is reached: each
-        // new node's bodies can reach further.
         loop {
             let pending = std::mem::take(&mut self.pending);
             let deferred = std::mem::take(&mut self.deferred_edges);
@@ -742,7 +582,6 @@ impl<'db> Builder<'db> {
             }
         }
         edges.resize_with(self.nodes.len(), KindedEdges::default);
-        // Dispatch.
         for header in std::mem::take(&mut self.impl_headers) {
             let mut mentioned = false;
             for name in &header.names {
@@ -816,7 +655,6 @@ impl<'db> Builder<'db> {
         let lines = LineIndex::new(text);
         let namespace = file_package(db, file).namespace_path;
 
-        // Top-level declarations, with the locations that fold into them.
         let mut candidates: Vec<(Segment, Vec<Target<'db>>)> = Vec::new();
         let mut nested: Vec<(TextRange, Target<'db>)> = Vec::new();
         let mut synthetic: Vec<Target<'db>> = Vec::new();
@@ -881,9 +719,6 @@ impl<'db> Builder<'db> {
         }
         for &item in file_lets(db, file) {
             let data = let_data(db, item);
-            // The compiler's `$tests_<file>` and `$tests` globals only hand the
-            // registrar to the testing package; like the registrar itself
-            // (handled above), they are not a declaration any test depends on.
             if matches!(
                 data.origin,
                 baml_compiler2_ast::LetOrigin::TestFile | baml_compiler2_ast::LetOrigin::TestList
@@ -929,7 +764,6 @@ impl<'db> Builder<'db> {
             candidates.push((seg, Vec::new()));
         }
 
-        // Outermost spans become nodes; anything inside one folds into it.
         candidates.sort_by(|a, b| {
             a.0.span
                 .start()
@@ -970,8 +804,6 @@ impl<'db> Builder<'db> {
             });
         }
         for (span, target) in nested {
-            // `file_nodes` is sorted and disjoint: the last one starting at or
-            // before `span` is the only one that can contain it.
             let at = file_nodes.partition_point(|(outer, _)| outer.start() <= span.start());
             let node = at
                 .checked_sub(1)
@@ -985,9 +817,6 @@ impl<'db> Builder<'db> {
                 None => synthetic.push(target),
             }
         }
-        // Code outside every declaration this analysis recognizes, and the
-        // declarations the compiler synthesizes, go to one node per file that
-        // every root reaches: a change to either selects every test.
         let unowned = unowned_tokens(&tokens, &file_nodes);
         if !synthetic.is_empty() || !unowned.is_empty() {
             let seg = Segment {
@@ -1008,7 +837,6 @@ impl<'db> Builder<'db> {
             }
         }
 
-        // Bodies, now that every location has a node.
         for (target, node) in std::mem::take(&mut self.placed) {
             match target {
                 Target::Function(function) => {
@@ -1047,10 +875,6 @@ impl<'db> Builder<'db> {
         }
     }
 
-    /// The nodes `node`'s paths can name. A bare name, or the first segment
-    /// of a path, resolves only in the namespace it is written in; any other
-    /// namespace of the package is reachable only as `root.a.b.Item`. No
-    /// `use` brings another namespace's names into scope.
     fn named_by(&self, node: usize) -> FxHashSet<usize> {
         let mut out = FxHashSet::default();
         let namespace = &self.namespaces[node];
@@ -1062,8 +886,6 @@ impl<'db> Builder<'db> {
                 out.extend(nodes.iter().copied());
             }
             if path[0] == "root" {
-                // `root.a.b.X.member`: every split into a namespace and an
-                // item.
                 for i in 1..path.len() {
                     key.0 = path[1..i].iter().map(Name::new).collect();
                     key.1 = Name::new(&path[i]);
@@ -1134,7 +956,6 @@ impl<'db> Builder<'db> {
         self.bodies.push(Vec::new());
         self.paths.push(paths);
         self.namespaces.push(namespace.to_vec());
-        // An `implements` block's header names are recorded for dispatch.
         if let Some(header_end) = seg.header_end {
             let header = TextRange::new(seg.span.start(), header_end);
             let names = identifiers(tokens, text, header);
@@ -1167,9 +988,6 @@ impl<'db> Builder<'db> {
         node
     }
 
-    /// The edges and flags `owner`'s inference gives the nodes `route` sends
-    /// its expressions and patterns to. `Err` with the span of an expression
-    /// or pattern no node owns.
     fn add_body_edges(
         &mut self,
         owner: BodyOwnerId<'db>,
@@ -1179,8 +997,6 @@ impl<'db> Builder<'db> {
         const TYPE: usize = EdgeKind::Type as usize;
         let db = self.db;
         let inference: &InferenceResult<'db> = baml_compiler2_hir_ty::infer::infer_body(db, owner);
-        // The callee expressions: a resolution there is a call, anywhere else
-        // a value.
         let owner_body = baml_compiler2_hir::body::body(db, owner);
         let callees: FxHashSet<baml_compiler2_ast::ExprId> = owner_body
             .expr_body()
@@ -1261,7 +1077,6 @@ impl<'db> Builder<'db> {
                 }
             }
         }
-        // What each call does, attributed to the code it sits in.
         for (&expr, effects) in baml_compiler2_hir_ty::effects::body_call_effects(db, owner) {
             if let Some(node) = sink(route.expr(expr)) {
                 self.nodes[node].effects.absorb(effects);
@@ -1357,9 +1172,7 @@ impl<'db> Builder<'db> {
     ) {
         let db = self.db;
         match func {
-            // Package and standard-library functions are nodes.
             DeclRef::Source(function) => self.add_target(Target::Function(function), edges),
-            // A dependency served from its interface: not analyzed.
             DeclRef::External(function) => self.check_external_root(function.package(db)),
         }
         if is_current_package(db, func) {
@@ -1367,10 +1180,6 @@ impl<'db> Builder<'db> {
         }
     }
 
-    /// The methods of every standard-library `implements` block for the
-    /// class or enum `name`. A virtual call lands in one of them only on a
-    /// value of that type, and whatever produced the value names the type,
-    /// so code that names a type reaches its implementations.
     fn stdlib_type_impls(&mut self, name: &DeclName) -> Vec<FunctionLoc<'db>> {
         let db = self.db;
         let index = self.stdlib_impls.get_or_insert_with(|| {
@@ -1404,8 +1213,6 @@ impl<'db> Builder<'db> {
         let file = target_file(db, target);
         let root = file.source_root(db);
         if root == self.package {
-            // Every location of this package was given a node when its file
-            // was read, and every file is read before edges are built.
             self.incomplete
                 .insert(format!("a declaration in `{}` has no node", file.path(db)));
         } else if root.kind(db) == SourceRootKind::Stdlib {
@@ -1417,9 +1224,6 @@ impl<'db> Builder<'db> {
         }
     }
 
-    /// A node for the standard-library declaration `target`, its bodies to be
-    /// read by `build`'s worklist. `None` for a global: the standard
-    /// library's globals are part of the toolchain, as before.
     fn stdlib_node(&mut self, target: Target<'db>) -> Option<usize> {
         let db = self.db;
         let kind = match target {
@@ -1433,7 +1237,6 @@ impl<'db> Builder<'db> {
         };
         let node = self.push_stdlib_node(kind);
         self.loc_node.insert(target, node);
-        // An interface's default methods answer virtual calls too.
         if let Target::Interface(item) = target {
             for &method in &interface_data(db, item).default_methods {
                 self.bodies[node].push(BodyOwnerId::Function(method));
@@ -1444,7 +1247,6 @@ impl<'db> Builder<'db> {
             self.pending.push(node);
         }
         if let Target::Function(function) = target {
-            // A builtin has no body to read: its effects are its declaration's.
             if baml_compiler2_hir_ty::effects::builtin_effect_tags(db, function).is_some() {
                 let effects = baml_compiler2_hir_ty::effects::function_effects(db, function);
                 self.nodes[node].effects.absorb(effects);
@@ -1489,9 +1291,6 @@ impl<'db> Builder<'db> {
         node
     }
 
-    /// The node of a standard-library class or enum, which reaches the
-    /// methods of every standard-library `implements` block for it: a
-    /// virtual call on a value of the type can land in any of them.
     fn stdlib_type_node(&mut self, name: &DeclName) -> usize {
         if let Some(&node) = self.stdlib_types.get(name) {
             return node;
@@ -1511,8 +1310,6 @@ impl<'db> Builder<'db> {
         node
     }
 
-    /// A reference out of the package: the standard library is part of the
-    /// toolchain; anything else is a dependency the snapshot does not cover.
     fn check_external_root(&mut self, root: SourceRoot) {
         if root == self.package {
             return;
@@ -1550,12 +1347,9 @@ impl<'db> Builder<'db> {
                 {
                     edges.extend(nodes.iter().copied());
                 } else if let Some(nodes) = self.by_name.get(name.name().as_str()) {
-                    // Not where its namespace says: by name, wherever.
                     edges.extend(nodes.iter().copied());
                 }
             } else if lang.is(LangPackage::Baml, name.root()) {
-                // A type alone does nothing outside the engine; the calls
-                // that use it do, and are counted where they are.
                 if is_position_type(lang, name) {
                     flags.position_sensitive = true;
                 }
@@ -1566,9 +1360,6 @@ impl<'db> Builder<'db> {
         for root in external {
             self.check_external_root(root);
         }
-        // A standard-library value's implementations are not nodes; a virtual
-        // call on it can land in one, so their effects count where the type
-        // is named.
         for name in stdlib {
             if name.root().kind(self.db) == SourceRootKind::Stdlib {
                 edges.insert(self.stdlib_type_node(&name));
@@ -1577,13 +1368,8 @@ impl<'db> Builder<'db> {
     }
 }
 
-/// Which node an expression or pattern of a body belongs to.
 enum Route<'a> {
-    /// All of it belongs to one node.
     Node(usize),
-    /// A file's test registrar: each part belongs to the test declaration
-    /// whose source range contains it. Parts with no source (the
-    /// registration glue the compiler synthesizes) belong to none.
     Tests {
         map: &'a AstSourceMap,
         tests: &'a [(TextRange, usize)],
@@ -1618,27 +1404,17 @@ impl Route<'_> {
     }
 }
 
-/// Independent facts about what a function does that are not effects.
 #[derive(Clone, Copy, Default)]
 struct Flags {
-    /// Calls `reflect.Package.current()`.
     current_package: bool,
-    /// Handles error-context values, which carry source positions.
     position_sensitive: bool,
 }
 
-/// What a node's code does outside the engine (BEP-91), as test impact keeps
-/// it: the effects of every call in the node, its holes reduced to what
-/// [`ImpactGraph::resolve`] fills them from.
 #[derive(Clone, Default, PartialEq, Eq)]
 struct NodeEffects {
     tags: EffectTags,
-    /// Code no analysis sees: every flag.
     top: bool,
-    /// A function value the inference lost: anything the root reaches.
     indirect: bool,
-    /// Interface methods called virtually, by name: whatever the root
-    /// reaches that implements one.
     calls: BTreeSet<String>,
 }
 
@@ -1652,8 +1428,6 @@ impl NodeEffects {
                 Hole::InterfaceMethod { method, .. } | Hole::Dispatch(method) => {
                     self.calls.insert(method.to_string());
                 }
-                // The argument is spelled at a caller the root reaches,
-                // whose own calls count it.
                 Hole::Param(_) => {}
             }
         }
@@ -1667,13 +1441,8 @@ impl NodeEffects {
     }
 }
 
-/// The pseudo-global standing for state outside the engine that tests share
-/// within one run: files, subprocesses, sockets, and the named locks of
-/// `baml.sync`. A root that touches any of it shares it with every other.
 pub const EXTERNAL_STATE: &str = "$external-state";
 
-/// A resolved effect's tags by name, sorted, or [`UNKNOWN_EFFECTS`] when the
-/// effect is unknown.
 fn effect_names(effects: &NodeEffects) -> Vec<String> {
     if effects.top {
         return vec![UNKNOWN_EFFECTS.to_string()];
@@ -1695,8 +1464,6 @@ impl Flags {
     }
 }
 
-/// `baml.errors.Context`, `StackTrace` or `StackFrame`: values that carry
-/// source positions.
 fn is_position_type(lang: baml_base::LangRoots, name: &DeclName) -> bool {
     lang.is(LangPackage::Baml, name.root())
         && name.namespace().len() == 1
@@ -1730,8 +1497,6 @@ fn target_file(db: &dyn baml_compiler2_hir::Db, target: Target<'_>) -> SourceFil
     }
 }
 
-/// Whether `func` is `reflect.Package.current` or `reflect.Package.root`.
-/// The analyzed package is the program's root, so both name it.
 fn is_current_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bool {
     matches!(callable_display_name(db, func).as_str(), "current" | "root")
         && callable_owner_type(db, func).is_some_and(|owner| {
@@ -1743,11 +1508,6 @@ fn is_current_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) ->
         })
 }
 
-/// Whether a global's value can change after `$init`: anything but a value
-/// built only of immutable scalars (numbers, strings, booleans, `null` and
-/// enum values). A function value is mutable: a closure can capture a list
-/// or a counter its initializer built, and a bound method carries its
-/// receiver, so tests calling it share whatever it changes.
 fn global_is_mutable(db: &dyn baml_compiler2_hir::Db, binding: LetLoc<'_>) -> bool {
     match baml_compiler2_hir_ty::globals::global_value_type(db, binding) {
         Some(ty) => !is_immutable(&ty),
@@ -1777,9 +1537,6 @@ fn walk_ty(ty: &Ty<DeclName>, f: &mut dyn FnMut(&Ty<DeclName>)) {
     ty.visit_children(&mut |child| walk_ty(child, f));
 }
 
-/// The fingerprint of `range`'s significant tokens, and the paths they
-/// write. Newlines count only from `body_start` on, and a run of them counts
-/// once.
 fn token_fingerprint(
     tokens: &baml_syntax::token::Tokens,
     text: &str,
@@ -1789,12 +1546,7 @@ fn token_fingerprint(
     let mut h = Xxh3::new();
     let mut paths = Paths::default();
     let mut last_newline = true;
-    // Whether a space or comment separates the next token from the previous
-    // one on its line. The parser reads `a\n- 1` and `a\n-1` differently, so
-    // whether tokens touch counts; how much space is between them does not.
     let mut gap = false;
-    // Start at the token containing `range.start()` and stop past
-    // `range.end()`, so a file's declarations do not each scan every token.
     let first = match tokens.token_at_offset(range.start()) {
         baml_syntax::token::TokenAtOffset::Single(idx)
         | baml_syntax::token::TokenAtOffset::Between { left: idx, .. } => idx.index(),
@@ -1809,8 +1561,6 @@ fn token_fingerprint(
             continue;
         }
         let kind = tokens.kind(idx);
-        // The parser counts a block comment that spans lines as a line break
-        // (`a /* c\n */ -1` is two statements), so it hashes as one.
         let breaks_line = matches!(
             kind,
             TokenKind::BlockComment | TokenKind::UnclosedBlockComment
@@ -1844,8 +1594,6 @@ fn token_fingerprint(
                 h.update(s.as_bytes());
                 h.update(&[0xff]);
                 last_newline = false;
-                // A keyword after a dot is a namespace segment:
-                // `root.class.Al` names the alias `Al` in `class/`.
                 let keyword_segment =
                     paths.after_dot && s.chars().all(|c| c.is_alphanumeric() || c == '_');
                 if kind == TokenKind::Word
@@ -1857,9 +1605,6 @@ fn token_fingerprint(
                     paths.dot();
                 } else {
                     paths.end();
-                    // Comments and strings can name declarations too: a
-                    // trace hook (`//baml:$trace=a.b`), a name in a string.
-                    // Every path-shaped part counts.
                     paths.scan(s);
                 }
             }
@@ -1868,7 +1613,6 @@ fn token_fingerprint(
     (Fingerprint(h.digest128()), paths.finish())
 }
 
-/// The paths a run of tokens writes: identifiers joined by dots.
 #[derive(Default)]
 struct Paths {
     done: Vec<Vec<String>>,
@@ -1900,7 +1644,6 @@ impl Paths {
         self.after_dot = false;
     }
 
-    /// The path-shaped parts of free text.
     fn scan(&mut self, text: &str) {
         let mut start = None;
         for (i, c) in text
@@ -1938,9 +1681,6 @@ impl Paths {
     }
 }
 
-/// The significant tokens of a file that no declaration in `spans` (sorted,
-/// disjoint) covers. Comments, doc comments (owned by the declaration they
-/// precede) and separators do not count.
 fn unowned_tokens(
     tokens: &baml_syntax::token::Tokens,
     spans: &[(TextRange, usize)],
@@ -1977,7 +1717,6 @@ fn unowned_tokens(
     out
 }
 
-/// The fingerprint and the path-shaped parts of the tokens `indices`.
 fn tokens_fingerprint(
     tokens: &baml_syntax::token::Tokens,
     text: &str,
@@ -1996,7 +1735,6 @@ fn tokens_fingerprint(
     (Fingerprint(h.digest128()), paths.finish())
 }
 
-/// The identifier tokens in `range`, in order.
 fn identifiers(tokens: &baml_syntax::token::Tokens, text: &str, range: TextRange) -> Vec<String> {
     tokens
         .iter()
@@ -2008,7 +1746,6 @@ fn identifiers(tokens: &baml_syntax::token::Tokens, text: &str, range: TextRange
         .collect()
 }
 
-/// `range`'s significant tokens joined by single spaces.
 fn significant_text(tokens: &baml_syntax::token::Tokens, text: &str, range: TextRange) -> String {
     tokens
         .iter()
@@ -2019,15 +1756,9 @@ fn significant_text(tokens: &baml_syntax::token::Tokens, text: &str, range: Text
         .join(" ")
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Merkle hashing over strongly connected components
-// ─────────────────────────────────────────────────────────────────────────────
-
 struct Condensed {
     scc_of: Vec<usize>,
-    /// Per component: the hash of it and everything it reaches.
     hash: Vec<Fingerprint>,
-    /// Per node: its own key, fingerprint and the keys it links to.
     node_hash: Vec<Fingerprint>,
 }
 
@@ -2036,8 +1767,6 @@ impl Condensed {
         let node_hash: Vec<Fingerprint> = nodes
             .iter()
             .map(|n| {
-                // The standard library is the toolchain's: it takes no part in
-                // a fingerprint, and neither do the package's edges into it.
                 if n.stdlib {
                     return Fingerprint(0);
                 }
@@ -2064,8 +1793,6 @@ impl Condensed {
             })
             .collect();
         let (scc_of, components) = tarjan(nodes);
-        // Tarjan emits components successors-first, so every component a
-        // component links to is hashed before it.
         let mut hash = vec![Fingerprint(0); components.len()];
         for (c, members) in components.iter().enumerate() {
             let mut own: Vec<u128> = members.iter().map(|&n| node_hash[n].0).collect();
@@ -2098,8 +1825,6 @@ impl Condensed {
     }
 }
 
-/// Iterative Tarjan: each node's component, and the components in the order
-/// Tarjan completes them (every component after the ones it links to).
 fn tarjan(nodes: &[Node]) -> (Vec<usize>, Vec<Vec<usize>>) {
     const UNVISITED: usize = usize::MAX;
     let n = nodes.len();

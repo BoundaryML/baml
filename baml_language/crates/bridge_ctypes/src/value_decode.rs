@@ -1,22 +1,3 @@
-//! Decode C FFI / protobuf host values into `BexExternalValue`.
-//!
-//! The wire is the serialization of a concretely typed value graph. A scalar,
-//! `null`, enum variant, media value, rendered prompt, reflected type or
-//! handle implies its own type and carries no `value_type`. A list, map, class
-//! or host callable node states the type it has in `value_type` — `list<E>`,
-//! `map<K, V>`, the class with its type arguments, the callable's function type
-//! — and the decoder writes that statement into the node it builds. A
-//! statement where the type is implied, a missing statement, a statement of
-//! another shape, or one that mentions a type variable is refused here: the
-//! engine builds exactly what the wire says and fills no hole from a slot.
-//!
-//! A handle on the wire is one of two references, decided once from its tag
-//! into a [`WireHandle`]: a host's reference to an engine object (a
-//! [`TableKey`], transferred per occurrence) or the engine's reference to a
-//! host object (a [`HostKey`], one registration however often it occurs). The
-//! two are different types with different owners, and nothing after the tag
-//! is read compares them.
-
 use std::{
     collections::{HashMap, hash_map::Entry},
     sync::Arc,
@@ -41,35 +22,19 @@ use crate::{
     handle_table::{CffiHandleTable, TableKey},
 };
 
-/// A handle as the wire names it, decided once from `(key, handle_type)`.
-///
-/// Engine keys and host keys are references in opposite directions with
-/// different owners (see [`CffiHandleTable`] and `bex_project::host_value`);
-/// a number means nothing without its space, so nothing after this point sees
-/// the bare `u64`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireHandle {
-    /// A host's reference to an engine object. Each occurrence transfers one
-    /// reference, which the decoder drains.
     Engine(TableKey),
-    /// The engine's reference to a host object the host registered. A key is
-    /// one registration however often it occurs; the decoder interns it.
     Host(HostKey, HostValueKind),
 }
 
 impl WireHandle {
-    /// The reference a wire handle's `(key, handle_type)` names.
     pub fn from_parts(key: u64, handle_type: i32) -> Result<Self, CtypesError> {
         let kind = match BamlHandleType::try_from(handle_type) {
             Ok(BamlHandleType::HostValueCallable) => Some(HostValueKind::Callable),
             Ok(BamlHandleType::HostValueOpaque) => Some(HostValueKind::Opaque),
-            // Every other tag, known or not, names an engine object; the
-            // table decides whether the key is live and of a usable kind.
             Ok(_) | Err(_) => None,
         };
-        // Key 0 names no slot in either table. A host handle carrying it
-        // would reach the host as a callback frame whose callable identity
-        // the frame decoder refuses, and the call would never complete.
         match kind {
             Some(kind) => HostKey::new(key).map(|key| Self::Host(key, kind)),
             None => TableKey::new(key).map(Self::Engine),
@@ -96,24 +61,9 @@ impl TryFrom<&crate::baml_bridge::cffi::BamlOutboundHandle> for WireHandle {
     }
 }
 
-/// The transfers a request carries that the engine has not yet taken over.
-///
-/// A request is decoded in two passes: [`Self::collect`] walks every value and
-/// records what decoding will consume, then decoding consumes it. Whatever is
-/// left when the journal drops — after a refusal anywhere in the request,
-/// including a malformed sibling — is released, so a request consumes
-/// everything it carried, on success and on every failure, and nothing is
-/// released twice. Each reference table keeps its own unit: an engine
-/// reference is transferred per occurrence, a host registration once per key
-/// however often the key occurs. One key arriving under two host kinds names
-/// two different things with one identity and is refused before anything is
-/// consumed.
 pub struct InboundOwners<'a> {
     table: &'a CffiHandleTable,
-    /// Engine references not yet drained, counted per occurrence.
     engine: HashMap<TableKey, usize>,
-    /// Host references not yet interned, counted per occurrence: each one the
-    /// host handed the engine, which a refusal gives back.
     host: HashMap<HostKey, usize>,
 }
 
@@ -126,28 +76,18 @@ impl<'a> InboundOwners<'a> {
         }
     }
 
-    /// Record every handle under `value` before anything is decoded. A
-    /// handle that cannot be recorded (key 0, a key under two host kinds) is
-    /// the request's refusal, reported once the whole value has been walked
-    /// so every other transfer is still journaled and released with it.
     pub fn collect(&mut self, value: &InboundValue) -> Result<(), CtypesError> {
         let mut first_fault = None;
         self.walk(value, &mut first_fault);
         first_fault.map_or(Ok(()), Err)
     }
 
-    /// [`Self::collect`] over the values of map entries, class fields or
-    /// keyword arguments.
     pub fn collect_entries(&mut self, entries: &[InboundMapEntry]) -> Result<(), CtypesError> {
         let mut first_fault = None;
         self.walk_entries(entries, &mut first_fault);
         first_fault.map_or(Ok(()), Err)
     }
 
-    /// Record every `live` head under `ty`: each occurrence is one engine
-    /// reference the statement transfers, like a handle's. The keys are read
-    /// off the raw message, so a statement the parse refuses still has every
-    /// reference it transferred journaled and released with the refusal.
     fn walk_ty(&mut self, ty: &BamlTy, first_fault: &mut Option<CtypesError>) {
         crate::ty_decode::live_keys(ty, &mut |key| {
             *self.engine.entry(key).or_insert(0) += 1;
@@ -159,9 +99,6 @@ impl<'a> InboundOwners<'a> {
         }
     }
 
-    /// Record every `live` head in a call's explicit type arguments before
-    /// anything is decoded: each occurrence is one engine reference the
-    /// request transfers, released with the rest if the request is refused.
     pub fn collect_type_args(&mut self, type_args: &[BamlTyArg]) -> Result<(), CtypesError> {
         let mut first_fault = None;
         for arg in type_args {
@@ -221,15 +158,11 @@ impl<'a> InboundOwners<'a> {
     fn record(&mut self, handle: &BamlHandle) -> Result<(), CtypesError> {
         match WireHandle::try_from(handle)? {
             WireHandle::Engine(key) => *self.engine.entry(key).or_insert(0) += 1,
-            // Every occurrence is one reference the host transferred, whatever
-            // its kind: a request that names one key under two kinds is
-            // refused when it is interned, and gives every occurrence back.
             WireHandle::Host(key, _) => *self.host.entry(key).or_insert(0) += 1,
         }
         Ok(())
     }
 
-    /// One occurrence of `key` was drained into a value.
     fn drained(&mut self, key: TableKey) {
         if let Entry::Occupied(mut slot) = self.engine.entry(key) {
             *slot.get_mut() -= 1;
@@ -239,8 +172,6 @@ impl<'a> InboundOwners<'a> {
         }
     }
 
-    /// One occurrence of `key` was interned into a value; the engine's
-    /// identity for it now holds that reference.
     fn interned(&mut self, key: HostKey) {
         if let Entry::Occupied(mut slot) = self.host.entry(key) {
             *slot.get_mut() -= 1;
@@ -250,13 +181,10 @@ impl<'a> InboundOwners<'a> {
         }
     }
 
-    /// Decode one collected value.
     pub fn decode(&mut self, value: InboundValue) -> Result<BexExternalValue, CtypesError> {
         decode_inbound(value, self.table, self)
     }
 
-    /// Decode a collected type statement: every `live` head drains the row it
-    /// references, which must be a reference to an engine object.
     pub fn decode_ty(&mut self, ty: &BamlTy) -> Result<WireTy, CtypesError> {
         crate::ty_decode::proto_ty_to_wire_ty(ty)?.try_map_live(&mut |key: &TableKey| {
             let row = self
@@ -275,7 +203,6 @@ impl<'a> InboundOwners<'a> {
         })
     }
 
-    /// Decode a call's collected type arguments.
     pub fn decode_type_args(
         &mut self,
         type_args: &[BamlTyArg],
@@ -290,7 +217,6 @@ impl<'a> InboundOwners<'a> {
         Ok(decoded)
     }
 
-    /// Decode collected keyword arguments into engine call arguments.
     pub fn decode_entries(
         &mut self,
         entries: Vec<InboundMapEntry>,
@@ -318,19 +244,12 @@ impl Drop for InboundOwners<'_> {
                 self.table.release(key);
             }
         }
-        // An occurrence never interned is a reference the host handed over
-        // that no identity took in: give it back.
         for (key, occurrences) in self.host.drain() {
             bex_project::host_release_dispatch::fire(key, occurrences as u64);
         }
     }
 }
 
-/// Decode a protobuf `InboundValue` into a `BexExternalValue` for use by the BEX engine.
-///
-/// Handles are resolved via `handle_table`; an unknown key returns `InvalidHandleKey`.
-/// A value that is one of several in a request shares the request's
-/// [`InboundOwners`] instead.
 pub fn inbound_to_external(
     value: InboundValue,
     handle_table: &CffiHandleTable,
@@ -364,16 +283,8 @@ fn decode_inbound(
             Ok(BexExternalValue::Int(i))
         }
         InboundValueVariant::BigintValue(s) => {
-            // Pre-allocation cap: stop a multi-megabyte hex blob from
-            // building a multi-megabyte `BigInt` before the VM's own
-            // `MAX_BIGINT_BITS` guard fires. Sized to match that VM cap
-            // (~268M bits ≈ 67M hex digits, +2 for sign and slack).
             const MAX_BIGINT_HEX_LEN: usize = (1 << 28) / 4 + 2;
             implied(stated.as_ref(), "bigint_value")?;
-            // Hex / base sixteen on the wire, parsed strictly: `parse_bytes`
-            // accepts only `[0-9a-fA-F]` plus an optional leading `-`/`+`
-            // (no `0x` prefix, underscores, or surrounding whitespace),
-            // matching the encoders' output and the Python/JS bridges.
             let len = s.len();
             if len > MAX_BIGINT_HEX_LEN {
                 return Err(CtypesError::InvalidBigint { len });
@@ -422,7 +333,6 @@ fn decode_inbound(
             implied(stated.as_ref(), "uint8array_value")?;
             Ok(BexExternalValue::Uint8Array(bytes))
         }
-        // A reflected BAML type passed as an argument value.
         InboundValueVariant::TyValue(ty) => {
             implied(stated.as_ref(), "ty_value")?;
             Ok(BexExternalValue::Adt(BexExternalAdt::WireType(
@@ -443,8 +353,6 @@ fn decode_inbound(
         }
         InboundValueVariant::Handle(handle) => match WireHandle::try_from(&handle)? {
             WireHandle::Host(key, HostValueKind::Callable) => {
-                // A callable has no type of its own on the wire: the host
-                // states the function type it inhabits.
                 let (params, ret, throws) =
                     match required(stated, "handle (callable)", "a function type")? {
                         WireTy::Function {
@@ -474,8 +382,6 @@ fn decode_inbound(
             }
             WireHandle::Engine(key) => {
                 implied(stated.as_ref(), "handle")?;
-                // A capability is control-channel data, not an application
-                // value, even if the host forges its tag.
                 let pinned = handle_table
                     .resolve(key)
                     .ok_or(CtypesError::InvalidHandleKey(key.get()))?;
@@ -494,11 +400,6 @@ fn decode_inbound(
     }
 }
 
-/// The engine's one identity for a host-registered value: repeated decodes of
-/// the same key (the host passes one registration in several requests, or
-/// twice in one) share one `Arc`, so the host is told to release exactly
-/// once, at the last drop anywhere in the process. A key live under another
-/// kind is refused; nothing is minted for it.
 fn intern_host_value(
     key: HostKey,
     kind: HostValueKind,
@@ -510,7 +411,6 @@ fn intern_host_value(
     Ok(arc)
 }
 
-/// A node whose type the wire implies carries no statement.
 fn implied(stated: Option<&WireTy>, node: &'static str) -> Result<(), CtypesError> {
     match stated {
         None => Ok(()),
@@ -518,7 +418,6 @@ fn implied(stated: Option<&WireTy>, node: &'static str) -> Result<(), CtypesErro
     }
 }
 
-/// The statement a list, map, class or callable node has to carry.
 fn required(
     stated: Option<WireTy>,
     node: &'static str,
@@ -527,7 +426,6 @@ fn required(
     stated.ok_or(CtypesError::MissingValueType { node, expected })
 }
 
-/// A statement of another shape than the node it is on.
 fn shape(node: &'static str, expected: &'static str, stated: &WireTy) -> CtypesError {
     CtypesError::ValueTypeShape {
         node,
@@ -689,8 +587,6 @@ fn convert_class(
     handle_table: &CffiHandleTable,
     owners: &mut InboundOwners<'_>,
 ) -> Result<BexExternalValue, CtypesError> {
-    // An instance by fields is an instance of a compiled class; a runtime
-    // class's instances cross by reference.
     let name = match head {
         WireHead::Static(name) => name,
         WireHead::Live(_) | WireHead::Anonymous(_) => {
@@ -716,9 +612,6 @@ fn convert_class(
     })
 }
 
-/// An enum variant, its enum spelled canonically: the host's `Color` or
-/// `user.Color` both name the root package's `Color`, as a stated type's
-/// `name` does, so the engine resolves one spelling and needs no retry.
 fn convert_enum(e: InboundEnumValue) -> BexExternalValue {
     BexExternalValue::Variant {
         enum_name: baml_type::TypeName::from_dotted_path(&e.name).to_string(),
@@ -726,11 +619,6 @@ fn convert_enum(e: InboundEnumValue) -> BexExternalValue {
     }
 }
 
-/// The key of a map entry, class field or keyword argument. The boundary
-/// carries string keys only for now: a key of another kind is refused, never
-/// spelled as a string (which would merge `1` with `"1"`). A typed key
-/// (`map<Color, V>`, `map<int, V>`) is a new arm here when the engine takes
-/// one.
 fn extract_string_key(entry: &InboundMapEntry) -> Result<String, CtypesError> {
     use crate::baml_bridge::cffi::inbound_map_entry::Key;
     match &entry.key {
@@ -742,10 +630,6 @@ fn extract_string_key(entry: &InboundMapEntry) -> Result<String, CtypesError> {
     }
 }
 
-/// Decode protobuf kwargs into a `HashMap<String, BexExternalValue>` for engine call arguments.
-///
-/// Arguments that are part of a larger request share the request's
-/// [`InboundOwners`] instead.
 pub fn kwargs_to_bex_values(
     kwargs: Vec<InboundMapEntry>,
     handle_table: &CffiHandleTable,
@@ -760,7 +644,6 @@ mod tests {
     use super::*;
     use crate::{baml_bridge::cffi::BamlHandle, handle_table::CffiHandleTableEntry};
 
-    /// A stated type on the wire; a test states compiled declarations only.
     fn proto_of(ty: &WireTy) -> crate::baml_bridge::cffi::BamlTy {
         crate::ty_encode::wire_ty_to_proto_ty(ty, &mut |_: &bex_project::Handle| {
             unreachable!("a test states no runtime declaration")
@@ -784,7 +667,6 @@ mod tests {
         }
     }
 
-    /// Any engine row a test can mint without a heap: a media value.
     fn media_row() -> CffiHandleTableEntry {
         CffiHandleTableEntry::Adt(crate::TableAdt::Media(MediaValue::from_url(
             ConcreteMediaKind::Image,
@@ -793,7 +675,6 @@ mod tests {
         )))
     }
 
-    /// A no-op heap for minting real engine-heap handles without a VM.
     struct StubHeap;
 
     impl bex_project::WeakHeapRef for StubHeap {
@@ -826,8 +707,6 @@ mod tests {
         }
     }
 
-    /// The engine table and a host registry number their references
-    /// independently, so one number is routinely two different references.
     #[test]
     fn an_engine_reference_and_a_host_registration_may_share_a_number() {
         let table = CffiHandleTable::new();
@@ -856,8 +735,6 @@ mod tests {
         assert!(table.is_empty(), "the engine reference was drained");
     }
 
-    /// Every occurrence of an engine key is one reference the host added, so
-    /// a refusal releases one per occurrence and a success drains one each.
     #[test]
     fn a_shared_engine_reference_is_released_once_per_occurrence() {
         let table = CffiHandleTable::new();
@@ -901,8 +778,6 @@ mod tests {
         assert!(table.is_empty(), "both occurrences were drained");
     }
 
-    /// A host key's kind is fixed while the engine holds it: a later decode
-    /// under the other kind is refused, and refusing it mints nothing.
     #[test]
     fn a_host_key_live_under_another_kind_is_refused_across_decodes() {
         let table = CffiHandleTable::new();
@@ -1066,9 +941,6 @@ mod tests {
         assert_eq!(table.len(), 0);
     }
 
-    /// A statement the parse refuses (a class with an empty type argument)
-    /// still transferred one reference per `live` head: the refusal releases
-    /// each.
     #[test]
     fn a_refused_statement_releases_the_live_heads_it_carries() {
         use crate::baml_bridge::cffi::{BamlTy, BamlTyClass, baml_ty, baml_ty_class};
@@ -1151,7 +1023,6 @@ mod tests {
             ),
             "{error}"
         );
-        // A literal is a scalar in a type's clothing: no node states one.
         let literal = WireTy::Literal(
             baml_type::Literal::String("draft".to_string()),
             baml_type::Freshness::Regular,
@@ -1206,7 +1077,6 @@ mod tests {
         let media = proto_media_to_bex_media(named).unwrap();
         assert_eq!(media.name().as_deref(), Some("q3.pdf"));
         assert_eq!(media.base64().as_str(), "JVBERi0xLjc=");
-        // Content read from a file infers its MIME type from the name.
         assert_eq!(media.mime_type().as_deref(), Some("application/pdf"));
         assert_eq!(media.url(), None);
 
@@ -1218,8 +1088,6 @@ mod tests {
         let media = proto_media_to_bex_media(plain).unwrap();
         assert_eq!((media.name(), media.mime_type()), (None, None));
 
-        // Field 5 once carried a path. It is reserved: a payload that sets
-        // only that has no content.
         let mut old_wire = Vec::new();
         prost::encoding::int32::encode(1, &(MediaTypeEnum::Image as i32), &mut old_wire);
         prost::encoding::string::encode(5, &"/etc/hosts".to_string(), &mut old_wire);
@@ -1294,7 +1162,6 @@ mod tests {
 
     #[test]
     fn media_without_a_kind_of_its_own_is_refused_at_top_level_and_in_a_prompt() {
-        // 5 is the reserved generic kind; 0 is unspecified; 99 is no member.
         for kind in [5, MediaTypeEnum::MediaTypeUnspecified as i32, 99] {
             let media = BamlValueMedia {
                 media: kind,
@@ -1345,7 +1212,6 @@ mod tests {
                 items: vec![],
             }
         );
-        // A union is a fine component type.
         let either = WireTy::Union(Box::new([WireTy::int(), WireTy::string()]));
         let decoded = inbound_to_external(
             typed_input(
@@ -1462,7 +1328,6 @@ mod tests {
 
     #[test]
     fn a_statement_of_another_shape_is_refused() {
-        // A union, an optional, a scalar: none is the type of a list node.
         for stated in [
             WireTy::Union(Box::new([WireTy::list(WireTy::int()), WireTy::string()])),
             WireTy::optional(WireTy::list(WireTy::int())),
@@ -1587,7 +1452,6 @@ mod tests {
             },
             signature
         );
-        // Key must NOT have been inserted into the handle table.
         assert!(
             table.resolve(TableKey::new(999).unwrap()).is_none(),
             "HOST_VALUE_CALLABLE must not touch HANDLE_TABLE"
@@ -1655,7 +1519,6 @@ mod tests {
             }
             other => panic!("unexpected variant: {other:?}"),
         }
-        // Like callables, opaque handles bypass the HANDLE_TABLE.
         assert!(
             table.resolve(TableKey::new(777).unwrap()).is_none(),
             "HOST_VALUE_OPAQUE must not touch HANDLE_TABLE"
@@ -1698,9 +1561,6 @@ mod tests {
         assert!(matches!(err, CtypesError::InvalidHandleKey(9999)));
     }
 
-    /// Helper: round-trip a `BexExternalValue` through the outbound encoder and
-    /// the inbound decoder by translating the outbound `bigint_value` discriminator
-    /// to the parallel inbound discriminator.
     fn bigint_round_trip(original: &BexExternalValue) -> BexExternalValue {
         use crate::{
             baml_bridge::cffi::baml_outbound_value::Value as OutboundVariant,
@@ -1763,9 +1623,6 @@ mod tests {
 
     #[test]
     fn test_bigint_decode_too_long() {
-        // Build a hex blob just over the FFI cap so the size check fires
-        // before `parse_bytes`. The error must carry only the length, not the
-        // input itself.
         let blob = "f".repeat((1 << 28) / 4 + 3);
         let blob_len = blob.len();
         let inbound = InboundValue {
@@ -1783,12 +1640,9 @@ mod tests {
             message,
             format!("Invalid bigint hex string ({blob_len} bytes)")
         );
-        // Sanity: the error message does not embed the megabyte-scale input.
         assert!(message.len() < 200);
     }
 
-    /// A class node states its class and type arguments once, in `value_type`;
-    /// the node carries only the fields.
     #[test]
     fn a_class_lands_with_its_stated_class_and_arguments() {
         use crate::baml_bridge::cffi::{InboundClassValue, inbound_map_entry::Key};

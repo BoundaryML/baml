@@ -10,9 +10,6 @@ param(
 function Invoke-BamlToolchainUse {
   param([string]$WrapperPath, [string]$Selector)
 
-  # The oldest published wrappers (through 0.2.5) have no `use --help` and
-  # treat it as a version to fetch, so a failed probe means plain use. The
-  # caller's session may make native failures or stderr terminating.
   try {
     $PSNativeCommandUseErrorActionPreference = $false
     $UseHelp = & $WrapperPath toolchain use --help 2>$null | Out-String
@@ -20,8 +17,6 @@ function Invoke-BamlToolchainUse {
   } catch {
     $UseHelp = ""
   }
-  # Negotiate before installing; a network/install failure must not retry with
-  # a different scope. Older published wrappers used --local or plain use.
   $ScopeArgs = @(
     if ($UseHelp.Contains("--global")) { "--global" }
     elseif ($UseHelp.Contains("--local")) { "--local" }

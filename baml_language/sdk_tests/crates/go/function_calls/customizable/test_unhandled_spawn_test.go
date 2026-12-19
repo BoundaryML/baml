@@ -12,7 +12,6 @@ import (
 	"github.com/boundaryml/baml-go"
 )
 
-// SDK_PARITY_LINT(skip): requires subprocess-level SDK harness support
 func Test_unhandled_spawn_error_uses_host_default(t *testing.T) {
 	t.Run("unhandled_spawn_error_uses_host_default", func(t *testing.T) {
 		testUnhandledSpawnErrorUsesHostDefault(t)

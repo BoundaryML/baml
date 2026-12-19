@@ -16,8 +16,6 @@ class ManagedVersion {
     value: string,
 
     function new(value: string) -> Self throws InvalidToolchainVersion {
-        // SemVer, including prerelease identifiers and build metadata, e.g.
-        // 0.22.3-nightly.20261021.a+build.001. Numeric identifiers cannot have leading zeroes.
         let number = "(0|[1-9][0-9]*)";
         let identifier = "(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)";
         let pattern = `^${number}\\.${number}\\.${number}(-${identifier}(\\.${identifier})*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$`;
@@ -48,7 +46,6 @@ class ManagedVersion {
         ManagedVersion { value: value }
     }
 
-    // SemVer precedence ignores build metadata; release versions outrank prereleases.
     function is_newer_than(self, other: ManagedVersion) -> bool {
         let left = self.value.split("+")[0];
         let right = other.value.split("+")[0];
@@ -104,8 +101,6 @@ const SEMVER_COMPONENT_MAX = 18446744073709551615n;
 const SEMVER_COMPONENT_MAX_DIGITS = 20;
 const CHANNEL_NAMES: ChannelName[] = ["canary", "nightly"];
 
-// The behavior lives on each selector, so adding a kind does not add branches
-// to installation, update, and freshness dispatchers.
 interface ToolchainSelector requires baml.ToString {
     function kind(self) -> ToolchainKind throws never;
     function ensure_installed(

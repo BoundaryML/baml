@@ -1,8 +1,3 @@
-//! Scalar constant folding, branch/diamond simplification, dead store
-//! elimination, and infallible operand-prefix materialization.
-//!
-//! Pure, Salsa-free port of `baml_compiler2_mir::optimize::values`.
-
 use baml_bcu::mir::{
     BasicBlock, BinOp, Constant, Local, LocalDecl, MirFunctionBody, Operand, OperandKind, OptLevel,
     Place, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate, TypeTest, UnaryOp,
@@ -20,15 +15,6 @@ fn scalar(constant: &Constant) -> bool {
     )
 }
 
-/// Propagate immutable scalar definitions, including named bindings. Keeping the
-/// definitions until ordinary DCE preserves locals used in projection positions.
-///
-/// A `narrow` is guarded by a type test: it takes a constant only of exactly
-/// its destination's type. The constant need not be a value of the narrower
-/// type (an argument an inlined callee tests, in the arm the test rules
-/// out), and the local would then hold one it is not declared to.
-///
-/// Returns `true` if any statement or terminator was rewritten.
 pub(super) fn fold_constants(body: &mut MirFunctionBody, arity: usize) -> bool {
     let defs = super::count_local_defs(body);
     let mut constants: FxHashMap<Local, Operand> = FxHashMap::default();
@@ -106,12 +92,8 @@ pub(super) fn fold_constants(body: &mut MirFunctionBody, arity: usize) -> bool {
     changed
 }
 
-/// Longest string constant folding builds.
 const MAX_FOLDED_STRING: usize = 4096;
 
-/// Join the adjacent constant parts of a [`Rvalue::ConcatStrings`], as
-/// [`fold`] joins a `+` of two constants. Two parts left are a plain `+`, so
-/// [`fold`] can finish the job; one is the value itself.
 fn fold_concat_parts(value: &mut Rvalue) -> bool {
     let Rvalue::ConcatStrings(parts) = value else {
         return false;
@@ -217,8 +199,6 @@ fn fold(value: &Rvalue) -> Option<Constant> {
             ..
         } => match (left, right) {
             (Constant::Int(a), Constant::Int(b)) => match op {
-                // Int arithmetic wraps; only a zero divisor stays unfolded, so
-                // the runtime raises `DivisionByZero`.
                 BinOp::Add => int(a.wrapping_add(*b)),
                 BinOp::Sub => int(a.wrapping_sub(*b)),
                 BinOp::Mul => int(a.wrapping_mul(*b)),
@@ -342,8 +322,6 @@ fn simplify_boolean_diamonds(body: &mut MirFunctionBody) -> bool {
     changed
 }
 
-/// Backwards liveness removes individual overwritten definitions, rather than
-/// requiring the entire local to be unused. Potentially failing RHSs stay put.
 pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, opt: OptLevel) {
     let n = body.locals.len();
     let mut live_in = vec![vec![false; n]; body.blocks.len()];
@@ -365,9 +343,6 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, op
             break;
         }
     }
-    // Compute `effects::Analysis` lazily only when a dead store has an RHS that
-    // is not unconditionally discardable; keep `body` unmodified until after
-    // the sweep so a lazy `Analysis::new(body)` sees the exact original IR.
     let mut effects: Option<super::effects::Analysis> = None;
     let mut pending_nops: Vec<(usize, usize)> = Vec::new();
     for index in 0..body.blocks.len() {
@@ -496,9 +471,6 @@ fn union(into: &mut [bool], from: &[bool]) {
     }
 }
 
-/// Put infallible constants before the next call producing a consumer operand.
-/// This exposes mixed prefixes like `[f(), 2, g()]` without moving any effectful
-/// evaluation. Stackification may still reject carrying and inline the constant.
 pub(super) fn materialize_operand_prefixes(body: &mut MirFunctionBody) {
     let defs = super::count_local_defs(body);
     let uses = super::count_local_uses(body);

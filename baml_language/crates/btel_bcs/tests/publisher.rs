@@ -128,7 +128,6 @@ async fn windows_cross_batches_deduplicate_and_finish_drains_the_final_partial_f
             .collect::<Vec<_>>(),
         [(1, 3), (2, 3), (3, 1)]
     );
-    // The final partial window is the terminal file; finishing twice adds nothing.
     assert_eq!(
         recording_ends(&requests),
         [(1, false), (2, false), (3, true)]
@@ -164,7 +163,6 @@ async fn one_chunk_can_stage_multiple_windows_without_publishing_while_borrowed(
     assert_eq!(pool.stats().in_use, 0);
     let requests = server.received_requests().await.unwrap();
     let prepares = prepare_requests(&requests);
-    // Every window was already sealed: the terminal file carries only the end.
     assert_eq!(
         prepares
             .iter()
@@ -178,7 +176,6 @@ async fn one_chunk_can_stage_multiple_windows_without_publishing_while_borrowed(
     );
 }
 
-/// `(sequence, carries RecordingEnd)` for each uploaded recording file.
 fn recording_ends(requests: &[Request]) -> Vec<(u64, bool)> {
     let mut ends: Vec<_> = requests
         .iter()
@@ -207,7 +204,6 @@ async fn delivery_failure_clears_the_open_window_and_returns_pool_owners() {
     assert!(publisher.deadline().is_none());
     publisher.finish();
     assert_eq!(finish(delivery).await, Err(DeliveryError::Capacity));
-    // A failed recording is never sealed.
     assert!(recording_ends(&server.received_requests().await.unwrap()).is_empty());
 }
 
@@ -372,7 +368,6 @@ async fn lost_recording_replays_metadata_and_reoffers_cas_without_replaying_even
     assert_eq!(recovered.aggregates.unwrap().entries[0].count, 2);
 }
 
-/// A list of `count` distinct strings, each in a blob of its own.
 fn cut_list(pool: &SnapshotPool, count: usize) -> Snapshot {
     let mut b = pool.try_acquire().unwrap();
     let element_type = b.leaves().ty(btel_snapshot::OwnedType::string());
@@ -395,7 +390,6 @@ async fn a_capture_spanning_plans_delivers_every_blob_once_and_ends_last() {
         ..CloudPublisherConfig::default()
     })
     .await;
-    // `setup` uses the default delivery limits.
     let plan = DeliveryConfig::new(server.uri().parse().unwrap()).max_candidates;
     let snapshot = cut_list(&pool, 2 * plan + 2);
     let expected: std::collections::HashSet<_> = snapshot.blobs().map(|blob| blob.id()).collect();
@@ -424,7 +418,6 @@ async fn a_capture_spanning_plans_delivers_every_blob_once_and_ends_last() {
     );
     let requests = server.received_requests().await.unwrap();
     let prepares = prepare_requests(&requests);
-    // Two full plans, then the end file with the remaining three blobs.
     assert_eq!(
         prepares
             .iter()
@@ -439,8 +432,6 @@ async fn a_capture_spanning_plans_delivers_every_blob_once_and_ends_last() {
         recording_ends(&requests),
         [(1, false), (2, false), (3, true)]
     );
-    // Every blob is offered once; the mock server has the first three of
-    // each plan already, and the rest are uploaded once.
     let mut offered = std::collections::HashSet::new();
     let mut wanted = std::collections::HashSet::new();
     for request in &prepares {
@@ -519,9 +510,6 @@ async fn blobs_a_sealed_file_left_queued_are_delivered_without_another_record() 
         },
     );
     publisher.after_batch(1);
-    // Two files took a plan's worth each. The last three blobs, the root
-    // among them, wait: nothing else is recorded, and the processor only
-    // wakes for the deadline.
     let deadline = publisher.deadline().expect("a deadline for queued blobs");
     tokio::time::sleep(deadline.saturating_duration_since(std::time::Instant::now())).await;
     publisher.after_batch(0);
@@ -529,8 +517,6 @@ async fn blobs_a_sealed_file_left_queued_are_delivered_without_another_record() 
     let delivered = async {
         loop {
             let requests = server.received_requests().await.unwrap();
-            // Releasing the last capture precedes finalizing its recording file.
-            // Observe both before asserting the complete request sequence.
             if pool.stats().in_use == 0 && recording_ends(&requests).len() >= 3 {
                 break requests;
             }
@@ -563,8 +549,6 @@ async fn blobs_a_sealed_file_left_queued_are_delivered_without_another_record() 
     finish(delivery).await.unwrap();
 }
 
-/// Lists of two strings of `length`, distinct per `seed`: two leaf blobs and
-/// a root.
 fn two_strings(pool: &SnapshotPool, seed: usize, length: usize) -> Snapshot {
     let mut b = pool.try_acquire().unwrap();
     let element_type = b.leaves().ty(btel_snapshot::OwnedType::string());
@@ -595,8 +579,6 @@ async fn captures_over_every_byte_budget_are_sent_whole_and_none_is_dropped() {
         .await;
     let delivery = BcsDelivery::new(
         DeliveryConfig {
-            // Less than the strings of any capture below: every plan that
-            // carries them is admitted alone.
             cas_reserved_bytes: 16 * 1024,
             ..DeliveryConfig::new(server.uri().parse().unwrap())
         },
@@ -610,7 +592,6 @@ async fn captures_over_every_byte_budget_are_sent_whole_and_none_is_dropped() {
             ..RecordingConfig::default()
         },
         CloudPublisherConfig {
-            // Less than any capture retains.
             max_retained_bytes: 1,
             retained_bytes_target: 1,
             ..CloudPublisherConfig::default()
@@ -624,7 +605,6 @@ async fn captures_over_every_byte_budget_are_sent_whole_and_none_is_dropped() {
     let mut captures: Vec<_> = (0..3)
         .map(|seed| two_strings(&pool, seed, 64 * 1024))
         .collect();
-    // A bigint's memory is an estimate; its capture is offered all the same.
     let mut b = pool.try_acquire().unwrap();
     let big = b.leaves().bigint(&std::sync::Arc::new(
         num_bigint::BigInt::from(7) << 4096_u32,
@@ -638,8 +618,6 @@ async fn captures_over_every_byte_budget_are_sent_whole_and_none_is_dropped() {
         }
     }
     assert_eq!(expected.len(), 3 * 3 + 1);
-    // As the processor hands over detached records: the publisher may send
-    // what it holds before each.
     publisher.before_batch(captures.len());
     publisher.before_span_chunk(captures.len());
     let thread = allocate_telemetry_id();
@@ -675,8 +653,6 @@ async fn captures_over_every_byte_budget_are_sent_whole_and_none_is_dropped() {
         }
     }
     assert_eq!(uploaded, expected);
-    // A string is sent from where it is held, so its length cuts no
-    // window: each capture went whole, in a plan of its own.
     let mut plans: Vec<_> = prepare_requests(&requests)
         .iter()
         .map(|request| request.candidates.len())
@@ -695,7 +671,6 @@ async fn strings_sent_with_one_plan_are_let_go_while_their_capture_waits_for_the
 
     let server = MockServer::start().await;
     let base = server.uri();
-    // The server has the first sixteen blobs of every plan.
     let skips: Vec<u32> = (0..16).collect();
     Mock::given(method("POST"))
         .respond_with(move |request: &Request| {
@@ -720,8 +695,6 @@ async fn strings_sent_with_one_plan_are_let_go_while_their_capture_waits_for_the
         .await;
     let delivery = BcsDelivery::new(
         DeliveryConfig {
-            // Many short attempts: the upload is retried until released, and
-            // its URL outlives them all.
             max_attempts: 1000,
             request_timeout: Duration::from_millis(200),
             retry_delay: Duration::from_millis(10),
@@ -742,8 +715,6 @@ async fn strings_sent_with_one_plan_are_let_go_while_their_capture_waits_for_the
     )
     .unwrap();
     let pool = SnapshotPool::unbounded(Limits::default());
-    // Forty strings, each a blob of its own, and the list that names them:
-    // more than the thirty-two blobs one plan takes.
     let texts: Vec<_> = (0..40)
         .map(|index| btel_snapshot::BexStr::from(format!("{index}-{}", "x".repeat(200))))
         .collect();
@@ -782,8 +753,6 @@ async fn strings_sent_with_one_plan_are_let_go_while_their_capture_waits_for_the
         },
     );
     publisher.after_batch(1);
-    // The first plan is assembled and its upload is held back. The second
-    // has not been sealed: the capture waits with eight strings and its root.
     tokio::time::timeout(Duration::from_secs(2), entered.notified())
         .await
         .unwrap();

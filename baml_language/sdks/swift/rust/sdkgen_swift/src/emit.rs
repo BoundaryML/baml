@@ -1,8 +1,3 @@
-//! Per-symbol Swift renderers: classes → Equatable/Sendable structs
-//! with generated `BamlEncodable`/`BamlDecodable` conformances, enums →
-//! `String`-raw enums, type aliases → `typealias`, functions →
-//! sync/async body pairs calling `BamlRuntime`.
-
 use std::fmt::Write as _;
 
 use baml_sdkgen_types::{
@@ -26,8 +21,6 @@ pub(crate) fn render_docstring(doc: &str) -> String {
     out
 }
 
-/// Sort key groups: aliases, enums, classes, then functions — each
-/// alphabetical. Keeps generated files stable and readable.
 pub(crate) fn sort_key(symbol: &Symbol, bare: &str) -> String {
     let group = match symbol {
         Symbol::TypeAlias(_) => '0',
@@ -43,8 +36,6 @@ pub(crate) fn render_type_alias(
     key: &Name,
     ctx: &TranslateCtx,
 ) -> Option<String> {
-    // Swift `typealias` cannot be recursive; recursive aliases wait
-    // for a boxed representation (they're all unions today anyway).
     if alias.recursive {
         return None;
     }
@@ -100,28 +91,19 @@ pub(crate) struct RenderedField {
     pub ty: String,
     pub boxed: bool,
     pub doc: Option<String>,
-    /// A handle field: a host's own value, or a media struct's engine handle.
     pub is_handle: bool,
-    /// The field's [`slot_expr`], its type variables spelled as the class
-    /// slot's arguments ([`class_argument_local`]).
     pub slot: String,
     pub equal_slot: Option<String>,
 }
 
-/// The local holding the slot of a class's generic parameter `index` inside
-/// its `_bamlEncode` and `_bamlDecode(_:as:)`.
 pub(crate) fn class_argument_local(index: usize) -> String {
     format!("_bamlArgument{index}")
 }
 
-/// The declarations of the [`class_argument_local`]s some field's slot
-/// reads, each the class slot's argument at its position.
 fn class_argument_locals(class: &Class, fields: &[RenderedField]) -> String {
     let mut locals = String::new();
     for (i, p) in class.generic_params.iter().enumerate() {
         let local = class_argument_local(i);
-        // A local is read where it is followed by anything but a digit
-        // (`_bamlArgument1` is not read by `_bamlArgument10`).
         let read = fields.iter().any(|field| {
             field.slot.match_indices(&local).any(|(at, _)| {
                 !field.slot[at + local.len()..].starts_with(|c: char| c.is_ascii_digit())
@@ -138,9 +120,6 @@ fn class_argument_locals(class: &Class, fields: &[RenderedField]) -> String {
     locals
 }
 
-/// The Swift struct of a class crossing by its fields, or, given `media`,
-/// of the class crossing as that media together with its one field, the
-/// engine's handle to the media.
 pub(crate) fn render_class(
     class: &Class,
     key: &Name,
@@ -156,9 +135,6 @@ pub(crate) fn render_class(
         .map(render_docstring)
         .unwrap_or_default();
 
-    // Generic classes: `class Wrapper<T>` → `struct Wrapper<T:
-    // BamlCodableValue>`. An instance states the class with every type
-    // argument, taken from the slot it fills.
     let generics = if class.generic_params.is_empty() {
         String::new()
     } else {
@@ -172,8 +148,6 @@ pub(crate) fn render_class(
                 .join(", ")
         )
     };
-    // A stdlib media wrapper is the media type itself on the wire: a node
-    // whose payload implies `image`/`audio`/..., never a class value.
     let leaf_conformance = if media.is_some() {
         ", BamlLeafEncodable"
     } else {
@@ -191,8 +165,6 @@ pub(crate) fn render_class(
         let _ = writeln!(out, "\t{wrapper}public var {}: {}", field.name, field.ty);
     }
 
-    // Explicit memberwise init (the synthesized one is internal, and
-    // boxed fields need wrapper construction).
     let params = fields
         .iter()
         .map(|f| format!("{}: {}", f.name, f.ty))
@@ -254,7 +226,6 @@ pub(crate) fn render_class(
         );
     } else {
         let params = &class.generic_params;
-        // `._classType` with no arguments for a non-generic class.
         let mut natural = String::new();
         for p in params {
             let _ = write!(natural, ", {}", own_slot(&escape_ident(p.as_str())));
@@ -264,8 +235,6 @@ pub(crate) fn render_class(
             "\n\tpublic nonisolated static var _bamlSlot: BamlSlot<Self> {{ ._classType(\"{fqn}\"{natural}) }}\n"
         );
         let body = class_argument_locals(class, fields);
-        // `self.` so a field named like a local or the `slot` parameter
-        // still reads the field.
         let mut field_list = String::new();
         for f in fields {
             let _ = writeln!(
@@ -284,9 +253,6 @@ pub(crate) fn render_class(
         );
     }
 
-    // Decode: field-dict walk; missing fields decode as null. Each field
-    // decodes as a node of its declared type, the class's type arguments
-    // taken from the slot the instance fills, as on encode.
     let decode_args = fields
         .iter()
         .map(|f| {
@@ -299,9 +265,6 @@ pub(crate) fn render_class(
         })
         .collect::<Vec<_>>()
         .join(",\n");
-    // Media shape: a class whose ONLY field is a handle
-    // arrives from the engine as a bare tagged handle (ADT_MEDIA_*),
-    // not a class value — decode accepts both forms.
     let media_fallback = if fields.len() == 1 && fields[0].is_handle {
         format!(
             "\t\tif let handle = try? BamlHandle._bamlDecode(v) {{\n\
@@ -322,8 +285,6 @@ pub(crate) fn render_class(
              \t}}\n"
         );
     } else {
-        // A media wrapper's slot is the media type, a leaf with no class
-        // arguments.
         let arguments = if media.is_none() {
             class_argument_locals(class, fields)
         } else {
@@ -341,8 +302,6 @@ pub(crate) fn render_class(
         );
     }
 
-    // Static and instance methods (already rendered by
-    // render_callable with the class-scoped FQN).
     for method in methods {
         out.push('\n');
         out.push_str(&indent_lines(method, 1));
@@ -351,13 +310,6 @@ pub(crate) fn render_class(
     out
 }
 
-/// An opaque class (`reflect.Package`, `sap._ParseCache<T>`, …): the
-/// engine's instance, held by reference. The Swift type stores only the
-/// handle it arrived as and sends that back as itself; a host never builds
-/// one (no public initializer) nor reads its declared fields, which are the
-/// runtime's own. Equal values are the same instance. A generic class's type
-/// parameters say what the instance is: its slot states them, and it decodes
-/// only an instance at exactly those.
 pub(crate) fn render_opaque_class(class: &Class, key: &Name, methods: &[String]) -> String {
     let fqn = key.to_string();
     let name = escape_ident(key.name().as_str());
@@ -378,8 +330,6 @@ pub(crate) fn render_opaque_class(class: &Class, key: &Name, methods: &[String])
                 .join(", ")
         )
     };
-    // The class's type arguments, each its parameter's own type, stated by
-    // the slot.
     let type_arguments = if params.is_empty() {
         String::new()
     } else {
@@ -418,11 +368,6 @@ pub(crate) fn render_opaque_class(class: &Class, key: &Name, methods: &[String])
     out
 }
 
-/// How a callable is bound: a free function in a namespace, a static
-/// method on a class, or an instance method (whose receiver rides as
-/// required kwarg 0 under the name `self`, the cross-bridge
-/// convention Python implements via the descriptor protocol). A method
-/// carries its class's generic parameters, which its Swift struct binds.
 #[derive(Clone, Copy)]
 pub(crate) enum FnKind<'a> {
     Free,
@@ -430,9 +375,6 @@ pub(crate) enum FnKind<'a> {
     Instance { class_params: &'a [baml_base::Name] },
 }
 
-/// Render one callable as an async + `_sync` pair, or `None` if any part
-/// of its signature is outside the supported subset. `fqn` for a
-/// method is `<class FQN>.<method name>`.
 pub(crate) fn render_callable(
     fqn: &str,
     binding_name: &str,
@@ -441,9 +383,6 @@ pub(crate) fn render_callable(
     kind: FnKind<'_>,
     ctx: &TranslateCtx,
 ) -> Option<String> {
-    // Items before statements (clippy::items_after_statements).
-    // `name` is a parameter's Swift spelling, its label and wire name;
-    // `binding` the name the body reads it by (see [`parameter_binding`]).
     enum Param {
         Required {
             name: String,
@@ -457,9 +396,6 @@ pub(crate) fn render_callable(
             inner: String,
             inner_slot: String,
         },
-        /// A host callable: `ty` is the closure type; `wrapper` is a
-        /// body-prelude statement building the erased `BamlHostCallable`
-        /// into the local `local`.
         Callable {
             name: String,
             binding: String,
@@ -469,13 +405,8 @@ pub(crate) fn render_callable(
         },
     }
 
-    // The caller allocates a collision-safe Swift name for this scope.
-    // The wire FQN keeps `@` verbatim; an `@stream` companion remains an
-    // ordinary function returning `ai.stream.Stream<T>` (→ BamlStream).
     let bare = binding_name;
 
-    // A returned closure's Swift type is declared beside the function, outside
-    // the scope of any generic parameter, so it cannot mention one.
     if closure_type_var(&function.return_type).is_some() {
         return None;
     }
@@ -493,14 +424,6 @@ pub(crate) fn render_callable(
                 .join(", ")
         )
     };
-    // A Swift generic always knows its `T`, while the engine binds a type
-    // parameter from the values only where one pins it: not in
-    // `one_type_arg<T>()`, nor in `tag_or_value<T>(x: T | string | null)` with
-    // a `string`. So every type parameter of the callee rides the wire as an
-    // explicit type argument, the one the arguments are encoded under. The
-    // class's come first, the wire's De Bruijn order: all of them for an
-    // instance method, whose receiver is stated with them, and the ones a
-    // static method mentions.
     let class_params: Vec<&baml_base::Name> = match kind {
         FnKind::Free => Vec::new(),
         FnKind::Static { class_params } => class_params
@@ -525,10 +448,6 @@ pub(crate) fn render_callable(
     } else {
         format!(", typeArgs: [{}]", type_args.join(", "))
     };
-    // A type parameter no required argument's Swift type mentions cannot be
-    // inferred by Swift (`parse_as<T>(source: string) -> T`, or a `throws E`
-    // of a callback), so the caller names it with a metatype parameter
-    // labelled like it: `T: Int.self`.
     let explicit_type_params = function
         .generic_params
         .iter()
@@ -544,10 +463,6 @@ pub(crate) fn render_callable(
         })
         .collect::<Vec<_>>();
 
-    // A callable parameter's body locals are named by its position under a
-    // prefix no parameter name starts with: no local shadows a parameter,
-    // and two parameters' locals differ whatever their names (`f` and
-    // `f_returns` included).
     let callable_local_prefix = {
         let mut prefix = "_baml_p".to_string();
         while function
@@ -559,8 +474,6 @@ pub(crate) fn render_callable(
         }
         prefix
     };
-    // The struct of each BAML closure the host receives (a returned one, or one
-    // passed to a callback), declared beside the function.
     let mut closure_types = String::new();
     let mut params = Vec::new();
     for (position, arg) in function.arguments.iter().enumerate() {
@@ -607,12 +520,7 @@ pub(crate) fn render_callable(
         }
     }
 
-    // The result's Swift type and the slot it decodes under: its declared
-    // type, which a Swift type can be coarser than.
     let ret = match &function.return_type {
-        // `never` (diverging: panic/exit) spells as a void function —
-        // the call only ever returns by throwing (Python maps both
-        // void and never to `None` the same way).
         Ty::Never => None,
         ret if ret.is_unit() => None,
         Ty::Function {
@@ -669,16 +577,12 @@ pub(crate) fn render_callable(
         name
     };
     let control_name = unused_name("baml");
-    // The kwargs local must not shadow a parameter of the same name.
     let args_name = unused_name("args");
     let param_list = if application_param_list.is_empty() {
         format!("{control_name}: Baml.BamlOptions = .init()")
     } else {
         format!("{application_param_list}, {control_name}: Baml.BamlOptions = .init()")
     };
-    // Required args inline into the array literal; optional slots
-    // append conditionally (`.unset` omits the kwarg, Python-style).
-    // Instance methods pass the receiver as required kwarg 0.
     let mut required_pair_list: Vec<String> = Vec::new();
     if matches!(kind, FnKind::Instance { .. }) {
         required_pair_list.push("BamlArgument(\"self\", self, as: BamlSlot<Self>.own)".to_string());
@@ -737,7 +641,6 @@ pub(crate) fn render_callable(
         args_setup.push('\n');
     }
 
-    // The plain name is the async binding; its blocking twin is `_sync`.
     let async_name = escape_ident(bare);
     let sync_name = escape_ident(sync_binding_name);
     let mut doc = function
@@ -745,9 +648,6 @@ pub(crate) fn render_callable(
         .as_deref()
         .map(render_docstring)
         .unwrap_or_default();
-    // Thrown types are documented, never in the signature — the Swift
-    // analog of Python's `Raises:` docstring block (declared `throws`
-    // clauses and inferred contracts both land here).
     if let Some(thrown) = &function.throws {
         let names = thrown_leaf_names(thrown);
         if !names.is_empty() {
@@ -798,11 +698,6 @@ pub(crate) fn render_callable(
     Some(out)
 }
 
-/// The name a generated body reads the parameter `raw` by. The body names
-/// the bridge's types (`BamlRuntime`, `BamlSlot`, …), the generated root
-/// `Baml`, the `Swift` module and its own `_baml` locals unqualified, so a
-/// parameter spelled like one of them is read by a name of its own; its
-/// label, which callers write, stays its BAML name.
 fn parameter_binding(raw: &str) -> String {
     let shadows = raw.starts_with("Baml")
         || raw.starts_with("_baml")
@@ -814,7 +709,6 @@ fn parameter_binding(raw: &str) -> String {
     }
 }
 
-/// A parameter's declaration: its label, and its binding where that differs.
 fn parameter_declaration(name: &str, binding: &str) -> String {
     if name == binding {
         name.to_string()
@@ -823,8 +717,6 @@ fn parameter_declaration(name: &str, binding: &str) -> String {
     }
 }
 
-/// Does `ty` mention the type variable `name` anywhere, a callable's
-/// signature included?
 pub(crate) fn mentions_type_var(ty: &Ty, name: &str) -> bool {
     match ty {
         Ty::TypeVar(v) => v.as_str() == name,
@@ -832,10 +724,6 @@ pub(crate) fn mentions_type_var(ty: &Ty, name: &str) -> bool {
     }
 }
 
-/// Does the Swift type of a value of `ty` mention the type variable `name`?
-/// A closure's Swift type has its parameters and result but no throws type,
-/// so a variable only a callable's throws type mentions is not inferable by
-/// Swift.
 fn swift_type_mentions(ty: &Ty, name: &str) -> bool {
     match ty {
         Ty::TypeVar(v) => v.as_str() == name,
@@ -849,10 +737,6 @@ fn swift_type_mentions(ty: &Ty, name: &str) -> bool {
     }
 }
 
-/// The first generic parameter the Swift type of a BAML closure of type
-/// `closure` (its parameters and result) mentions, or `None` when `closure`
-/// is not a callable or mentions none. The throws type is not part of the
-/// Swift type, and a synthetic effect parameter is no Swift generic parameter.
 pub(crate) fn closure_type_var(closure: &Ty) -> Option<String> {
     fn first(ty: &Ty) -> Option<String> {
         if let Ty::TypeVar(param) = ty
@@ -877,8 +761,6 @@ pub(crate) fn closure_type_var(closure: &Ty) -> Option<String> {
         .find_map(first)
 }
 
-/// Does `function`'s signature (its arguments, return type or throws type)
-/// mention the type variable `name`?
 fn callable_mentions_type_var(function: &Function, name: &str) -> bool {
     function
         .arguments
@@ -902,17 +784,6 @@ pub(crate) fn indent_lines(block: &str, depth: usize) -> String {
     out
 }
 
-/// A recursive union alias (`type RecList = int | RecList[]`) can't be
-/// a `typealias` (no self-reference), so it becomes a nominal
-/// `indirect enum` under the USER'S name with the exact `BamlUnionN`
-/// surface: positional cases, type-directed inits, accessors, `match`,
-/// `value(as:)`/`holds`/`anyValue`, and the same metadata-first codec.
-///
-/// Its slot is the alias by name, the one alias that exists at run time:
-/// a `RecList[]` states `RecList[]`. Each case encodes under its arm's slot,
-/// which the alias's declaration fixes. A null-bearing alias (stdlib
-/// `json`) is referenced as `Name?`, whose `nil` is the alias's own null, so
-/// `Name?` states the alias too.
 pub(crate) fn render_recursive_union_alias(
     key: &Name,
     arms: &[Ty],
@@ -941,8 +812,6 @@ pub(crate) fn render_recursive_union_alias(
         let _ = writeln!(out, "\tcase t{i}({ty})");
     }
     out.push('\n');
-    // Cases of one Swift type (`"a"[] | "b"[]`) have no type-directed
-    // init: the type cannot say which case, so only the positional case can.
     for (i, ty) in arm_tys.iter().enumerate() {
         if arm_tys.iter().filter(|other| *other == ty).count() == 1 {
             let _ = writeln!(
@@ -1037,8 +906,6 @@ pub(crate) fn render_recursive_union_alias(
         "\tpublic static func _bamlDecode(_ v: BamlOutboundValue) throws -> {name} {{"
     );
     out.push_str("\t\tif let selected = try v.unionSelectedType() {\n");
-    // A case is the declared arm the engine selected, which the arm's Swift
-    // type alone cannot tell (`"a"[] | "b"[]`); it decodes under that arm.
     for (i, slot) in arm_slots.iter().enumerate() {
         let _ = writeln!(
             out,
@@ -1078,7 +945,6 @@ pub(crate) fn render_recursive_union_alias(
     Some(out)
 }
 
-/// Unqualified leaf names of a throws contract, for doc rendering.
 fn thrown_leaf_names(ty: &Ty) -> Vec<String> {
     match ty {
         Ty::Class(name, _) | Ty::Enum(name) | Ty::TypeAlias(name) => {
@@ -1089,25 +955,6 @@ fn thrown_leaf_names(ty: &Ty) -> Vec<String> {
     }
 }
 
-/// Closure type + erased-wrapper prelude for one host-callable
-/// parameter. The closure is `async throws` uniformly (sync closures
-/// coerce), and the wrapper maps the engine's supplied-args payload
-/// onto the closure's positional/optional parameters.
-///
-/// The wrapper states the declared function type beside the callable's
-/// handle, spelled from the declaration. Every position is exact: the
-/// return and throws types are covariant, so a wider statement there (an
-/// `unknown` return under `() -> int`) is refused, and a statement that
-/// only narrows a parameter would refuse arguments the declaration admits.
-///
-/// A parameter of the callable that is itself a function receives a BAML
-/// closure, which arrives as the struct [`render_closure_type`] declares for
-/// it, named after `site` and the parameter's index. Those declarations are
-/// the third element, for the caller to place beside the function.
-///
-/// The prelude declares `local` (the wrapper) and `{local}_returns` (its
-/// return slot); the caller picks a `local` that no other local or
-/// parameter of the function can coincide with.
 pub(crate) fn render_callable_param(
     name: &str,
     local: &str,
@@ -1126,8 +973,6 @@ pub(crate) fn render_callable_param(
             baml_sdkgen_types::CodegenFunctionParamMode::Required => {
                 let (swift, slot) = match &cp.ty {
                     Ty::Function { params, ret, .. } => {
-                        // Declared beside the function, outside any generic
-                        // parameter's scope, like a returned closure.
                         if closure_type_var(&cp.ty).is_some() {
                             return None;
                         }
@@ -1162,9 +1007,7 @@ pub(crate) fn render_callable_param(
     }
     let invoke = invoke_args.join(", ");
     let returns_local = format!("{local}_returns");
-    // (closure result type, stated return type, prelude, wrapper body)
     let (ret_ty, returns, prelude, wrapper_body) = match ret {
-        // `never` returns no value: a closure that can only throw (or trap).
         Ty::Never => (
             "Swift.Never".to_string(),
             ".never".to_string(),
@@ -1201,10 +1044,6 @@ pub(crate) fn render_callable_param(
     Some((closure_ty, wrapper, received_closures))
 }
 
-/// The `BamlThrownSlot`s a host callable's thrown value is encoded under,
-/// spelled from its declared throws type `throws`: the whole type first,
-/// then each case of a union. None for an open throws type (a value states
-/// its own type under `unknown`) or `never`.
 fn thrown_slots(throws: &Ty, ctx: &TranslateCtx) -> Option<String> {
     let slots = match throws {
         Ty::TypeVar(param) if is_synthetic_effect_param(param.name()) => Vec::new(),
@@ -1228,10 +1067,6 @@ fn thrown_slots(throws: &Ty, ctx: &TranslateCtx) -> Option<String> {
     )
 }
 
-/// The `BamlTypeDescriptor` expression stating a function type with these
-/// parameters and throws type, its return type stated by the expression
-/// `returns`. A parameter is stated with its declared name: the engine binds
-/// a call of a BAML closure by the names its stated type gives.
 fn function_type_descriptor(
     cparams: &[baml_sdkgen_types::CallableParam],
     returns: &str,
@@ -1250,7 +1085,6 @@ fn function_type_descriptor(
                 (baml_sdkgen_types::CodegenFunctionParamMode::Required, Some(name)) => {
                     format!("BamlFunctionParamDescriptor(name: \"{name}\", type: {ty})")
                 }
-                // An optional parameter is passed by name, so it always has one.
                 (baml_sdkgen_types::CodegenFunctionParamMode::Optional, None) => return None,
                 (baml_sdkgen_types::CodegenFunctionParamMode::Optional, Some(name)) => format!(
                     "BamlFunctionParamDescriptor(name: \"{name}\", type: {ty}, optional: true)"
@@ -1258,9 +1092,6 @@ fn function_type_descriptor(
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    // A throws clause the declaration left open is an implicit effect
-    // parameter: the host states it `unknown`, as a host callable may
-    // throw anything.
     let throws = match throws {
         Ty::TypeVar(param) if is_synthetic_effect_param(param.name()) => ".unknown".to_string(),
         Ty::Never => ".never".to_string(),
@@ -1272,8 +1103,6 @@ fn function_type_descriptor(
     ))
 }
 
-/// The `BamlTypeDescriptor` expression stating the declared type `ty`: a
-/// function type's own, or the type its slot states.
 pub(crate) fn stated_type(ty: &Ty, ctx: &TranslateCtx) -> Option<String> {
     match ty {
         Ty::Function {
@@ -1295,22 +1124,13 @@ pub(crate) fn stated_type(ty: &Ty, ctx: &TranslateCtx) -> Option<String> {
     }
 }
 
-/// The Swift name of the struct for the BAML closures at `site`: a function's
-/// FQN, extended with a path for a position inside its signature. The struct
-/// is declared beside the function, so `site` keeps the name unique.
 pub(crate) fn closure_type_name(site: &str) -> String {
-    // FNV-1a: fixed by its definition, so a name is the same whatever
-    // toolchain generates it.
     let hash = site.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });
     format!("_BamlClosure_{hash:016x}")
 }
 
-/// The declaration of `name`, the struct a BAML closure with these
-/// parameters and result arrives as in Swift, wherever the host receives one:
-/// a function's result or a callback's argument. It decodes from the
-/// closure's handle and calls back into BAML.
 pub(crate) fn render_closure_type(
     params: &[baml_sdkgen_types::CallableParam],
     ret: &Ty,
@@ -1322,8 +1142,6 @@ pub(crate) fn render_closure_type(
     let mut optional = Vec::new();
     for (index, param) in params.iter().enumerate() {
         let local = format!("_arg{index}");
-        // A parameter the closure's type leaves nameless is bound by the
-        // name the engine gives it, its position's.
         let wire_name = param
             .name
             .as_ref()
@@ -1349,7 +1167,6 @@ pub(crate) fn render_closure_type(
         }
     }
     signature.push("baml: Baml.BamlOptions = .init()".into());
-    // A unit or `never` result carries nothing back to the host.
     let returns_nothing = ret.is_unit() || matches!(ret, Ty::Never);
     let ret_ty = if returns_nothing {
         "Swift.Void".into()

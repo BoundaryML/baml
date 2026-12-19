@@ -90,9 +90,6 @@ module Baml
           raise_fork_error(owner_pid, current_pid)
         end
 
-        # Assignment occurs before entering @mutex. A child created while a
-        # load is in progress therefore rejects inherited state without ever
-        # touching a mutex that may have been locked by a vanished thread.
         @owner_pid ||= current_pid
       end
 
@@ -101,9 +98,6 @@ module Baml
         current_pid = Process.pid
         return unless owner_pid && owner_pid != current_pid
 
-        # Once a failed native open returns, a child has no native state to
-        # inherit. Replace the mutex that may still be locked by a vanished
-        # parent thread, then let the child retry with its own process claim.
         if @library.nil? && @api.nil? && @terminal_error.nil? && !@native_load_in_progress
           @mutex = Mutex.new
           @owner_pid = nil
@@ -123,8 +117,6 @@ module Baml
         @result_events << [call_id, bytes, Thread.current.object_id].freeze
       end
 
-      # The generated call layer will drain one event for each native result
-      # before result delivery is enabled.
       def pop_result_event
         @result_events.pop(true)
       rescue ThreadError

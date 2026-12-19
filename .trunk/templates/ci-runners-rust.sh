@@ -1,25 +1,16 @@
 #!/usr/bin/env bash
-# Builds the Rust units of the CI jobs. Each command must equal the job's command, with the
-# job's env: cargo puts the profile env, the features and the package set in the fingerprint
-# of each unit.
 set -euo pipefail
-# The template env sets MISE_DATA_DIR.
 : "${MISE_DATA_DIR:?the template env must set MISE_DATA_DIR}"
 
 SRC=/home/runner/work/baml/baml
 cd "${SRC}/baml_language"
 export PATH="${MISE_DATA_DIR}/bin:${PATH}" MISE_TRUSTED_CONFIG_PATHS="${SRC}"
-# Every job sets CARGO_INCREMENTAL=0.
 export CARGO_INCREMENTAL=0
-# build.rs puts BAML_GIT_SHA in the artifacts. Each job reads the basis marker and sets the
-# same value, so the baked units stay fresh. The jobs print the variant: change it on every
-# edit of the template or its scripts.
 BAML_GIT_SHA=$(git -C "${SRC}" rev-parse HEAD)
 export BAML_GIT_SHA
 echo "${BAML_GIT_SHA}" >/cache/trunk-template-basis-sha
 echo "trunk-warm-template-v16" >/cache/trunk-template-variant
 
-# The packages with wasm_support, as the wasm32 and pre-commit jobs select them.
 metadata=$(cargo metadata --no-deps --format-version 1)
 wasm_names=$(jq -r '.packages[] | select(.source == null and .metadata.ci.wasm_support != false) | .name' <<<"${metadata}")
 wasm_packages=()

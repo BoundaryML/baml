@@ -1,4 +1,3 @@
-//! Pack/generate verify exclusive environment write access and embed the original API key.
 #[path = "../../btel_bcs/tests/support/mod.rs"]
 mod cloud_protocol;
 mod common;
@@ -54,7 +53,6 @@ async fn embedding_api(server: &MockServer) {
         .respond_with(ResponseTemplate::new(200).set_body_json(verification_response()))
         .mount(server)
         .await;
-    // A build registers where its artifact records (BEP-088).
     Mock::given(method("POST"))
         .and(path("/v1/builds"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status":"already_present"})))
@@ -62,7 +60,6 @@ async fn embedding_api(server: &MockServer) {
         .await;
 }
 
-/// Every build the headers of the recordings uploaded in `requests` name.
 fn recorded_builds(requests: &[Request]) -> Vec<Vec<u8>> {
     use prost::Message as _;
     let mut builds: Vec<Vec<u8>> = requests
@@ -85,16 +82,6 @@ fn recorded_builds(requests: &[Request]) -> Vec<Vec<u8>> {
     builds
 }
 
-/// What `server` received from a `baml pack` or `baml generate`: the key
-/// verification and the build registration.
-///
-/// Tests count these exactly, so they leave out everything else. A mock
-/// server listens on a port the OS picks, and the OS hands a port back out
-/// once the server that had it stops. A program another test started can
-/// still be sending to it then. CI has seen one such request arrive where the
-/// CLI sends none (`malformed_publisher_settings_fail_before_writing_an_artifact`
-/// fails on its manifest before any HTTP) and one as a third where two were
-/// due (`generate_embeds_named_api_key_and_plain_generate_omits_it`).
 async fn cli_requests(server: &MockServer) -> Vec<Request> {
     server
         .received_requests()
@@ -108,7 +95,6 @@ async fn cli_requests(server: &MockServer) -> Vec<Request> {
         .collect()
 }
 
-/// The one build `requests` registered, sent with `key`.
 fn registered_build(requests: &[Request], key: &str) -> Value {
     let [build] = requests
         .iter()
@@ -120,7 +106,6 @@ fn registered_build(requests: &[Request], key: &str) -> Value {
     assert_eq!(build.headers["authorization"], format!("Bearer {key}"));
     serde_json::from_slice(&build.body).unwrap()
 }
-/// The build the program `baml generate` embedded under `project` carries.
 fn embedded_build(project: &Path) -> Option<btel_types::BuildRecord> {
     let bytes = std::fs::read(project.join("generated/baml_sdk/src/_inlinedbaml.bin")).unwrap();
     let program: bex_vm_types::Program =
@@ -128,8 +113,6 @@ fn embedded_build(project: &Path) -> Option<btel_types::BuildRecord> {
     program.build().cloned()
 }
 
-/// `embedded` is the build BCS was sent as `registered`: the generated
-/// client's recordings name the build that is registered.
 fn assert_embeds_registered_build(embedded: &btel_types::BuildRecord, registered: &Value) {
     let registered = &registered["build"];
     assert_eq!(hex::encode(embedded.build_id), registered["build_id"]);
@@ -495,8 +478,6 @@ async fn packed_api_key_is_verified_and_fixed_with_endpoint_override() {
     ));
     assert_eq!(cli_requests(&build_server).await.len(), 2);
     let requests = cli_requests(&build_server).await;
-    // The build registers with the key the artifact records with, never
-    // the builder's own, and the binary carries its ID.
     let build = registered_build(&requests, "bdry_secret_embedded");
     assert_eq!(build["build"]["origin"], "pack");
     assert_eq!(build["target"], json!({}));
@@ -536,8 +517,6 @@ async fn packed_api_key_is_verified_and_fixed_with_endpoint_override() {
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
     let requests = run_server.received_requests().await.unwrap();
     assert!(requests.iter().any(|request| request.method == "PUT"));
-    // The binary runs no compiler of its own, so it registers nothing: it
-    // carries the build that packed it, and its recordings name that one.
     assert_eq!(
         recorded_builds(&requests),
         [hex::decode(build["build"]["build_id"].as_str().unwrap()).unwrap()]
@@ -652,7 +631,6 @@ async fn generate_embeds_named_api_key_and_plain_generate_omits_it() {
     let inlined =
         std::fs::read_to_string(temp.path().join("generated/baml_sdk/src/_inlinedbaml.rs"))
             .unwrap();
-    // Rust's emitter places the metadata in a quoted string inside Option::Some.
     let literal = inlined
         .split("::core::option::Option::Some(")
         .nth(1)
@@ -675,16 +653,12 @@ async fn generate_embeds_named_api_key_and_plain_generate_omits_it() {
     assert_eq!(requests.len(), 2);
     let build = registered_build(&requests, "bdry_secret_embedded");
     assert_eq!(build["build"]["origin"], "generate");
-    // The client carries the whole build, which its runtime names in every
-    // recording.
     assert_embeds_registered_build(&embedded_build(temp.path()).unwrap(), &build);
     succeeded(&cli(temp.path(), &server.uri(), &["bridge", "build"]));
     let inlined =
         std::fs::read_to_string(temp.path().join("generated/baml_sdk/src/_inlinedbaml.rs"))
             .unwrap();
     assert!(!inlined.contains("bdry_secret_embedded"));
-    // A client that embeds no credential registers its build where the
-    // project's own runs record: with the builder's key.
     let requests = cli_requests(&server).await;
     assert_eq!(requests.len(), 3);
     let build = registered_build(&requests[2..], "bdry_secret_builder_do_not_embed");
@@ -956,8 +930,6 @@ async fn wrapper_build_embeds_named_api_key_for_both_release_variants() {
     succeeded(&build(&temp.path().join("offline-wrapper"), false, false));
     assert_eq!(cli_requests(&server).await.len(), 2);
 
-    // All three identity bindings are runtime controls: use the caller's key,
-    // project, and recording level instead of the embedded defaults.
     ingest_api(&server).await;
     let output = Command::new(temp.path().join("wrapper-0"))
         .arg("--help")
@@ -998,13 +970,9 @@ fn wrapper_boundaries_record_sanitized_errors_and_exit_status_without_inputs() {
     } else {
         "wrapper"
     });
-    // Explicit local delivery and an isolated home keep every negative fixture
-    // independent of saved credentials, embedded release keys and ambient context.
     let local = |program: &Path| {
         let mut command = Command::new(program);
         command.env_clear();
-        // Windows needs SystemRoot for side-by-side assemblies; preserve only
-        // OS process-launch settings, never ambient BAML or Boundary settings.
         for key in ["PATH", "SystemRoot", "WINDIR", "PATHEXT", "TEMP", "TMP"] {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
@@ -1034,8 +1002,6 @@ fn wrapper_boundaries_record_sanitized_errors_and_exit_status_without_inputs() {
         .unwrap();
     succeeded(&output);
 
-    // A portable child fixture returns a known nonzero result without treating
-    // it as a thrown wrapper error, and leaves stdout/stderr inherited.
     let child_project = temp.path().join("child");
     std::fs::create_dir(&child_project).unwrap();
     common::write_project(
@@ -1061,8 +1027,6 @@ function main() -> void {
             .output()
             .unwrap(),
     );
-    // A cached channel installation lets passive failures recover without any
-    // downloads, while the delegated command still completes successfully.
     let managed = home.join(".baml/toolchains/0.0.79");
     std::fs::create_dir_all(managed.join("bin")).unwrap();
     std::fs::copy(
@@ -1151,8 +1115,6 @@ function main() -> void {
             .env(
                 "BAML_MANIFEST_BASE_URL",
                 if matches!(scenario, "delegated" | "version") {
-                    // Local toolchains also check wrapper freshness now. Keep
-                    // child-status fixtures independent of passive failures.
                     "http://127.0.0.1:1"
                 } else {
                     "invalid://release-source"
@@ -1186,8 +1148,6 @@ function main() -> void {
             .unwrap();
         assert_eq!(output.status.code(), Some(143), "{output:?}");
         let invalid_binary = temp.path().join("launch-failure-sentinel");
-        // A missing shebang interpreter guarantees a spawn error; a plain
-        // invalid executable may be launched through the platform shell.
         std::fs::write(
             &invalid_binary,
             format!("#!{}\n", temp.path().join("missing-interpreter").display()),
@@ -1213,9 +1173,6 @@ function main() -> void {
     }
     #[cfg(unix)]
     {
-        // An unconnected datagram stdout fails with EDESTADDRREQ, keeping stderr
-        // available for diagnostics. Avoid BrokenPipe: its separate structured
-        // error handling must not affect this panic-capture assertion.
         let writer = std::os::unix::net::UnixDatagram::unbound().unwrap();
         let output = local(&binary)
             .arg("--help")
@@ -1490,8 +1447,6 @@ function main() -> void {
         assert_eq!(dispatch[5], "no_value", "sys.exit has no returned output");
         assert_eq!(dispatch[6], "no_value", "cancellation has no error payload");
     }
-    // Both the channel and wrapper check recover before and after delegation,
-    // and each has an independent refresh attempt. None captures raw values.
     assert_marker(
         "passive-errors",
         "freshness",
@@ -1529,7 +1484,6 @@ function main() -> void {
             "a child exit status is not a thrown wrapper failure"
         );
     }
-    // Query the entire recording: diagnostics never smuggle values into snapshots.
     assert_eq!(
         query(
             "SELECT COUNT(*) FROM spans WHERE span_type = 'function'
@@ -1641,7 +1595,6 @@ BOUNDARY_API_KEY = "BOUNDARY_API_KEY"
     .unwrap();
     let server = MockServer::start().await;
     embedding_api(&server).await;
-    // The build helper selects the manifest variable, with this public credential unchanged.
     let key = "bdry_public_parity";
     Mock::given(path("/v1/auth/verify"))
         .and(header("authorization", format!("Bearer {key}")))
@@ -1705,7 +1658,6 @@ BOUNDARY_API_KEY = "BOUNDARY_API_KEY"
                 let body: Value = serde_json::from_slice(&request.body).unwrap();
                 assert_eq!(body["target"], json!({}));
                 assert!(body.get("buildId").is_none());
-                // Compare fields and destination constraints; recording IDs and timing vary.
                 let mut fields: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
                 fields.sort();
                 let operation = if request.url.path().ends_with("/heartbeat") {
@@ -1820,8 +1772,6 @@ async fn embedding_matches_project_names_with_internal_spaces_exactly() {
     ));
 }
 
-/// Execute matching packed artifacts with the actual effective control, including
-/// conflicting built-in/custom values and embedded credentials.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn packed_recording_opt_out_matrix() {
     common::ensure_built();
@@ -1888,8 +1838,6 @@ function main() -> int {{
         }
         succeeded(&cli(project.path(), &server.uri(), &args));
         for credential in ["key", "saved", "local", "none"] {
-            // With name ownership and no custom control there is intentionally
-            // no environment off control; its enabled behavior is checked below.
             if policy_name == "collision" {
                 continue;
             }
@@ -1897,7 +1845,6 @@ function main() -> int {{
                 let home = tempfile::tempdir().unwrap();
                 if credential == "saved" {
                     let endpoint = bcs_api::Endpoint::parse(&server.uri()).unwrap();
-                    // Write only the isolated fake endpoint fixture; never change process env.
                     common::write_saved_login(home.path(), &endpoint, "bdry_session_matrix");
                 }
                 let before = server.received_requests().await.unwrap().len();
@@ -1952,9 +1899,6 @@ function main() -> int {{
                 assert_eq!(new[0].method, "GET");
             }
         }
-        // Enabled controls prove the publisher mapping, application request and
-        // successful cloud upload/local files still work. Renamed variables own
-        // the decision even when the built-in says off.
         for local in [false, true] {
             let home = tempfile::tempdir().unwrap();
             let before = server.received_requests().await.unwrap().len();

@@ -75,8 +75,6 @@ function Async(n: int) -> int {
 }
 "#;
 
-/// The default policy, whatever `BAML_GC_*` the developer or CI exported:
-/// these tests count collections.
 fn engine() -> Arc<BexEngine> {
     Arc::new(
         BexEngine::new_with_config(
@@ -118,9 +116,6 @@ async fn short_calls_service_pressure_on_next_entry() {
     engine.shutdown().await;
 }
 
-// Import spends the budget after the entry check. A short spawn must service
-// that debt before returning, and preserve both the captured strings and the
-// future handle when the child has not yet acquired its first heap permit.
 #[tokio::test(start_paused = true)]
 async fn spawn_services_pressure_after_rooting_child_and_future() {
     let engine = engine();
@@ -152,9 +147,6 @@ async fn long_compute_collects_before_returning() {
     engine.shutdown().await;
 }
 
-/// Growing an array that already survived a collection spends the budget by
-/// the capacity it gains: 2.1 million pushes reach a 4 Mi-element buffer, which
-/// is 32 MiB, four times the initial 8 MiB allowance.
 #[tokio::test(start_paused = true)]
 async fn existing_old_array_growth_spends_the_budget() {
     let engine = engine();
@@ -190,9 +182,6 @@ async fn existing_old_array_growth_spends_the_budget() {
     engine.shutdown().await;
 }
 
-/// Twenty 4 MiB strings, keeping two, is 80 MiB of payload behind a few dozen
-/// objects: the payload alone must bring the heap to collect, and the kept
-/// strings must survive those collections intact.
 #[tokio::test(start_paused = true)]
 async fn large_payloads_trigger_gc_with_few_objects() {
     let engine = engine();
@@ -226,11 +215,6 @@ async fn large_payloads_trigger_gc_with_few_objects() {
     engine.shutdown().await;
 }
 
-/// A loop that makes and drops one large buffer per iteration collects
-/// during the call rather than waiting for it to end. The first collection
-/// comes once one 8 MiB buffer spends the 8 MiB budget; it finds the seed
-/// and the current copy live, 16 MiB, so the budget becomes 64 MiB and the
-/// remaining 240 MiB or so of churn brings at least two more.
 #[tokio::test(start_paused = true)]
 async fn large_buffers_collect_during_the_call() {
     let engine = engine();
@@ -255,11 +239,6 @@ async fn large_buffers_collect_during_the_call() {
     engine.shutdown().await;
 }
 
-/// A concatenation defers its copy until the text is read, and reading it
-/// allocates the whole text at once. A loop that appends a 1 MiB chunk and
-/// reads the result each time materializes 1 + 2 + ... + 64 MiB, about 2 GiB,
-/// so it must collect during the call: the buffers reading allocates count
-/// like any other allocation.
 #[tokio::test(start_paused = true)]
 async fn reading_concatenations_collects_during_the_call() {
     let engine = engine();
@@ -284,11 +263,6 @@ async fn reading_concatenations_collects_during_the_call() {
     engine.shutdown().await;
 }
 
-/// The same loop without reading allocates one small node per step: every
-/// node shares the one chunk, so the call holds about 1 MiB of text however
-/// long the result is. It is charged that, not the length of every
-/// intermediate result (64 MiB at the end, about 2 GiB in all), so it needs
-/// no collection.
 #[tokio::test(start_paused = true)]
 async fn unread_concatenation_is_charged_its_nodes() {
     let engine = engine();
@@ -313,13 +287,6 @@ async fn unread_concatenation_is_charged_its_nodes() {
     engine.shutdown().await;
 }
 
-/// A `rust class` payload that grows behind its lock spends the budget as it
-/// grows: a CSV buffer writer accumulating 256 MiB of text in one call must
-/// bring collections during the call, though the call allocates almost no
-/// heap objects (one two-element record per iteration) and never reads the
-/// text back. The first collection comes at 8 MiB; it finds the buffer live
-/// and sets the budget to four times that, so the rest brings at least one
-/// more.
 #[tokio::test(start_paused = true)]
 async fn payload_growth_behind_a_lock_collects_during_the_call() {
     let engine = engine();
@@ -407,7 +374,6 @@ async fn cancellation_after_pressure_does_not_latch_the_checker() {
             )
             .await
     });
-    // Cancellation is observed at sys-op/await boundaries, not GC EarlyYield.
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while engine.heap().gc_budget().full_collections < 1 {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
@@ -480,7 +446,6 @@ fn engine_with_gc(growth: &str, min_growth: usize) -> Arc<BexEngine> {
     Arc::new(engine)
 }
 
-/// Collections during 256 MiB of buffer churn with 8 MiB live.
 async fn collections_during_churn(engine: &Arc<BexEngine>) -> usize {
     engine.collect_garbage().await;
     let before = engine.heap().gc_budget().full_collections;
@@ -495,8 +460,6 @@ async fn collections_during_churn(engine: &Arc<BexEngine>) -> usize {
     engine.heap().gc_budget().full_collections - before
 }
 
-/// The same program collects more often under a lower growth and less often
-/// under a higher one; a large `min_growth` holds collections off entirely.
 #[tokio::test(start_paused = true)]
 async fn growth_and_min_growth_set_how_often_the_same_program_collects() {
     const MIB: usize = 1024 * 1024;

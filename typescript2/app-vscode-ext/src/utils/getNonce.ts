@@ -1,6 +1,3 @@
-/**
- * A helper function that returns a unique alphanumeric identifier called a nonce.
- */
 export function getNonce(): string {
   let text = '';
   const possible =

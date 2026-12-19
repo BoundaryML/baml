@@ -1,5 +1,3 @@
-// Serialized test tree shape from BAML TestRegistry.serialize().
-
 export type SerializedTest = { type: 'test'; name: string };
 
 export type SerializedLazyTestSet = { type: 'lazyTestSet'; name: string };

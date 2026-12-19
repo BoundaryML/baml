@@ -1,8 +1,3 @@
-// Conformance suite for the surface a user interface calls: a sitting is a
-// pure function of its seed, a prompt carries no answer, an answer is marked
-// against the key, what the compiler is quoted as saying matches what the key
-// claims, and a finished sitting survives the trip to JSON and back.
-
 function seed_used() -> int throws never {
     11
 }
@@ -11,13 +6,6 @@ function length_used() -> int throws never {
     8
 }
 
-/// The one program a question puts. A sitting planned from a seed alone has
-/// no learner to put choices to, so every question of one is a single
-/// program, and this says so rather than picking one of two.
-///
-/// # Panics
-///
-/// - `baml.panics.Unreachable` if the question put two programs.
 function only(question: root.engine.Question) -> root.engine.Case throws never {
     match (question.posed) {
         let case: root.engine.Case => case,
@@ -35,10 +23,6 @@ function planned() -> root.engine.Question[] throws never {
         .collect()
 }
 
-// ─── planning a sitting ──────────────────────────────────────────────────────
-
-/// A sitting has the length it was asked for, and asking again asks the same
-/// questions in the same order.
 function planning_report() -> string throws never {
     let first = planned();
     let again = planned();
@@ -48,7 +32,6 @@ function planning_report() -> string throws never {
     `count=${first.length()} reported=${counted} stable=${first == again} past_end=${past_end}`
 }
 
-/// Only items the compiler is known to agree with are put to a learner.
 function unverified_items_asked() -> string[] throws never {
     let verified = root.bank.items().filter_map((item) -> {
         if (item.status() is root.engine.Verified) {
@@ -66,7 +49,6 @@ function unverified_items_asked() -> string[] throws never {
     })
 }
 
-/// What a learner is shown must be what the compiler says.
 function unverified_questions() -> string[] throws never {
     planned().filter_map((question) -> {
         let outcome = root.engine.verify(only(question));
@@ -78,8 +60,6 @@ function unverified_questions() -> string[] throws never {
     })
 }
 
-/// A question records where its case came from, so the case can be built
-/// again from the bank rather than only read back from a transcript.
 function unreproducible_questions() -> string[] throws never {
     let items = root.bank.items();
     planned().filter_map((question) -> {
@@ -115,11 +95,6 @@ test "sitting: every question can be generated again from its item and seed" {
     assert.equal(unreproducible_questions().join("\n"), "")
 }
 
-// ─── a prompt gives nothing away ─────────────────────────────────────────────
-
-/// A prompt is the program and where it came from, and carries neither the
-/// key nor the derivation: a learner reading it has the same information as a
-/// learner reading the screen.
 function prompts_are_bare() -> string throws never {
     let questions = planned();
     let matching = baml.iter.Range.new(0, questions.length()).every((i) -> {
@@ -148,17 +123,6 @@ test "prompt: the program and where it came from, and nothing else" {
     )
 }
 
-// ─── a driven sitting gives nothing away either ──────────────────────────────
-
-/// What a driver of a sitting is handed before an answer, and what it is
-/// handed after.
-///
-/// `Asked` is the half a learner may see beforehand, so it must carry the
-/// programs and nothing else — not the item, not the seed, not the key, and
-/// not what separates two programs of a pair, which the page says only in the
-/// reveal. `Marked` is the half that may be shown afterwards. A field added
-/// to the wrong one of them is how a driver would start asking an easier
-/// question than the page asks, so both are read back through reflection.
 function driven_halves() -> string throws never {
     let asked = root.Asked.type().as_class()?.fields().map((field) -> {
         field.name
@@ -169,9 +133,6 @@ function driven_halves() -> string throws never {
     `asked=${asked} marked=${marked}`
 }
 
-/// The first step of a driven sitting is the first question of that sitting
-/// and nothing has been marked yet; the second carries the marking of the
-/// first answer. Driving is a pure function of the session and the answers.
 function parsed_step(printed: string) -> root.Step? throws never {
     baml.json.decode<root.Step>(printed) catch_all (e) {
         baml.json.DecodeError => null,
@@ -187,8 +148,6 @@ function driven_first_steps() -> string throws never {
         let next: root.Next => root.programs_of(next.prompt),
         null => none,
     };
-    // An answer of the kind the first question asks for: which of two
-    // programs compiles, or whether the one does.
     let answer = if (programs.length() > 1) {
         "first"
     } else {
@@ -216,8 +175,6 @@ test "driven: a step is the sitting's own question, and marks only what was answ
     )
 }
 
-// ─── answering ───────────────────────────────────────────────────────────────
-
 function compiles_by_key(question: root.engine.Question) -> bool throws never {
     root.engine.verdict_kind(only(question).key) == root.engine.VerdictKind.Compiles
 }
@@ -240,8 +197,6 @@ function unsure() -> root.Given throws never {
     }
 }
 
-/// Answering with the key's verdict is right and answering with the other is
-/// wrong, at every question of a sitting and in both directions.
 function answering_report() -> string throws never {
     let questions = planned();
     let indices = baml.iter.Range.new(0, questions.length()).collect();
@@ -288,8 +243,6 @@ function answering_report() -> string throws never {
     `right=${right} wrong=${wrong} past_end=${past_end} abstained=${abstained}`
 }
 
-/// Every mark the surface offers becomes the engine's own word for it, and an
-/// empty mark leaves the reasoning unjudged.
 function marking_report() -> string throws never {
     let marks = ["sound", "partial", "wrong", ""];
     let understandings = marks.map((mark) -> {
@@ -333,10 +286,6 @@ test "answer: every mark the surface offers is understood, and none means none" 
     )
 }
 
-// ─── quoting the compiler ────────────────────────────────────────────────────
-
-/// What a learner is shown the compiler saying must be what the key claims:
-/// the same codes, and the same answer to whether it compiled at all.
 function misquoted_compiler() -> string[] throws never {
     let questions = planned();
     baml.iter.Range.new(0, questions.length())
@@ -375,8 +324,6 @@ function sorted(values: string[]) -> string[] throws never {
 test "report: the compiler's own words match the key" {
     assert.equal(misquoted_compiler().join("\n"), "")
 }
-
-// ─── judging, on its own ─────────────────────────────────────────────────────
 
 function question_with(key: root.engine.Verdict) -> root.engine.Question throws never {
     root.engine.Question {
@@ -425,10 +372,6 @@ test "judge: the verdict is right exactly when it matches the key, and absent wh
     assert.is_true(judging_is_the_key())
 }
 
-// ─── the sitting a learner takes away ────────────────────────────────────────
-
-/// A transcript holding every shape one can hold: both verdicts, a named
-/// marker and a self-mark, every mark, and an unmarked answer.
 function every_shape() -> root.engine.Transcript throws never {
     let question = question_with(root.engine.Rejected {
         code: "E0068",
@@ -473,8 +416,6 @@ function every_shape() -> root.engine.Transcript throws never {
     }
 }
 
-/// A transcript written before sittings carried a learner model reads back
-/// with none, rather than failing to read at all.
 function reads_without_learner() -> string throws never {
     let text = `{"mode":"Simple","seed":1,"exchanges":[]}`;
     match (root.engine.decode("older.json", text)) {
@@ -487,7 +428,6 @@ test "transcript: one written without a learner model still reads back" {
     assert.equal(reads_without_learner(), "learner_absent=true")
 }
 
-/// One plain answer for each question of the fixed sitting.
 function answers_given() -> root.Given[] throws never {
     let marks = ["sound", "partial", "wrong", ""];
     baml.iter.Range.new(0, length_used())
@@ -505,8 +445,6 @@ function answers_given() -> root.Given[] throws never {
         .collect()
 }
 
-/// The JSON a learner downloads is exactly what `review` reads back, and the
-/// sitting it describes is the one the engine would assemble itself.
 function download_round_trip() -> string throws never {
     let expected = root.sitting_of(seed_used(), length_used(), true, answers_given());
     let text = root.sitting_json(seed_used(), length_used(), true, answers_given());
@@ -525,7 +463,6 @@ function download_round_trip() -> string throws never {
     }
 }
 
-/// The score the interface shows is the engine's own count of the sitting.
 function score_matches_the_sitting() -> bool throws never {
     root.sitting_score(seed_used(), length_used(), true, answers_given())
         == root.engine.tally(
@@ -541,9 +478,6 @@ test "download: the score shown is the engine's count of the same sitting" {
     assert.is_true(score_matches_the_sitting())
 }
 
-/// A scratch directory of this process's and this test's own: tests in one
-/// process run concurrently, so two sharing a directory would each remove
-/// the other's files mid-flight.
 function scratch(tag: string) -> string throws never {
     `.type-quiz-scratch-${baml.sys.pid()}-${tag}`
 }
@@ -554,7 +488,6 @@ function clean_up(dir: string) -> void throws never {
     };
 }
 
-/// A downloaded sitting survives the trip to disk, and comes back unchanged.
 function disk_round_trip() -> string throws never {
     let dir = scratch("disk");
     clean_up(dir);
@@ -574,7 +507,6 @@ function disk_round_trip() -> string throws never {
     report
 }
 
-/// `review` reads a sitting a learner really sat, and reports it standing.
 function review_round_trip() -> string throws never {
     let dir = scratch("review");
     clean_up(dir);
@@ -606,8 +538,6 @@ test "review: a sat sitting reads back with its cases unchanged" {
 test "review: a missing file is reported, not thrown" {
     assert.is_true(missing_file_is_reported())
 }
-
-// ─── counting a sitting ──────────────────────────────────────────────────────
 
 function tally_report() -> string throws never {
     let score = root.engine.tally(every_shape());

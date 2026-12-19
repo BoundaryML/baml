@@ -1,15 +1,3 @@
-//! Host class arguments that leave out a field.
-//!
-//! A Rust test because the subject is host argument marshalling: BAML source
-//! cannot build a class value with a field missing, only a host can.
-//!
-//! An omitted field whose declared type admits `null` is read as `null`, the
-//! same as if the host had sent `null`. An omitted required field is still a
-//! type error, and so is an omitted nullable field when the value carries a
-//! key the class does not declare. A dynamic host's plain object is shaped
-//! into a `class_value` by its walker against the declared type, with the
-//! same rule (`bridge_encode`); here the engine's own `class_value` path.
-
 mod common;
 
 use std::sync::Arc;
@@ -113,9 +101,6 @@ async fn call(
         .await
 }
 
-/// A class value with only the keys the host chose to send (a TypeScript
-/// literal, a Python dict, after the host's walker named the class from the
-/// declared type).
 fn class_value(class: &str, fields: &[(&str, BexExternalValue)]) -> BexExternalValue {
     BexExternalValue::instance(
         class,
@@ -140,7 +125,6 @@ fn required_only() -> Vec<(&'static str, BexExternalValue)> {
     ]
 }
 
-/// `required_only()` plus an explicit `null` for every nullable field.
 fn explicit_nulls() -> Vec<(&'static str, BexExternalValue)> {
     let mut fields = required_only();
     for name in ["workspace", "retries", "owner", "note", "chain", "extra"] {
@@ -166,8 +150,6 @@ async fn omitted_optional_field_reads_as_null() {
 
 #[tokio::test]
 async fn omitted_nullable_union_class_and_alias_fields_read_as_null() {
-    // `Chain` and `json` are recursive aliases, so they reach the engine as
-    // alias references rather than expanded unions.
     for function in ["retries_of", "owner_of", "note_of", "chain_of", "extra_of"] {
         let out = call(function, vec![client(&required_only())])
             .await
@@ -251,8 +233,6 @@ async fn omitted_fields_in_a_list_of_plain_objects_read_as_null() {
 
 #[tokio::test]
 async fn omitted_nullable_field_next_to_an_undeclared_key_is_an_error() {
-    // A misspelled key, or a field's `@alias` name (materialization reads
-    // declared names only), must not leave the real field a silent `null`.
     let mut misspelled = required_only();
     misspelled.push(("workspce", BexExternalValue::String("ws".into())));
     let aliased = vec![

@@ -37,11 +37,6 @@ internal sealed unsafe class BamlSafeHandle : SafeHandle
 
     internal ulong Key => unchecked((ulong)(nuint)handle);
 
-    /// <summary>
-    /// One more reference to the engine object this handle names. The engine
-    /// keeps one key per heap object, so the clone may carry this handle's own
-    /// key: each owner still releases exactly the one reference it holds.
-    /// </summary>
     internal BamlSafeHandle CloneOwned()
     {
         using var lease = new BamlSafeHandleLease(this);

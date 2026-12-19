@@ -1,19 +1,8 @@
-//! `MediaValue` — opaque representation of a BAML media value.
-//!
-//! Lives behind `Arc<MediaValue>` everywhere it crosses an API
-//! boundary. Construction goes through the `from_url` /
-//! `from_file_content` / `from_base64` static constructors; readers go
-//! through the `url` / `base64` / `mime_type` / `name` accessors.
-//!
-//! A media value is a URL or base64 content. A file is read before its value
-//! is built: nothing holds a path to read later, and nothing here reads one.
-
 use std::sync::Arc;
 
 use baml_base::ConcreteMediaKind;
 use bex_str::BexStr;
 
-// Do not clone. Only clone as `Arc<MediaValue>`.
 #[derive(Debug)]
 pub struct MediaValue {
     pub kind: ConcreteMediaKind,
@@ -21,10 +10,6 @@ pub struct MediaValue {
     content: MediaContent,
 }
 
-/// A media value is its value: its kind, its MIME type, and its content as
-/// BAML reads it (a URL, or base64 data with the name it was read under). The
-/// base64 a URL's content is fetched into later is a cache of the URL, not
-/// part of the value, so fetching never changes what a value equals.
 impl PartialEq for MediaValue {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::eq(self, other)
@@ -78,10 +63,6 @@ impl MediaValue {
         }
     }
 
-    /// Construct an `Arc<MediaValue>` from a URL. Used by the four
-    /// `Baml{Image,Video,Audio,Pdf}.from_url` static constructors on
-    /// the bridge side and by the corresponding `BamlClassMedia*` VM
-    /// trait impls.
     pub fn from_url(kind: ConcreteMediaKind, url: &str, mime_type: Option<&str>) -> Arc<Self> {
         Arc::new(Self::new(
             kind,
@@ -93,10 +74,6 @@ impl MediaValue {
         ))
     }
 
-    /// Construct an `Arc<MediaValue>` from base64 content that was read from
-    /// `file`. The one place a path becomes a media value: its base name is
-    /// the value's name, and its MIME type is `mime_type` or else what that
-    /// name implies ([`mime_for`]). Nothing is read here.
     pub fn from_file_content(
         kind: ConcreteMediaKind,
         file: &str,
@@ -118,9 +95,6 @@ impl MediaValue {
         ))
     }
 
-    /// Construct an `Arc<MediaValue>` from a base64 payload. The payload is
-    /// held by handle: passing a clone of an existing `BexStr` shares its
-    /// storage.
     pub fn from_base64(
         kind: ConcreteMediaKind,
         base64: BexStr,
@@ -136,7 +110,6 @@ impl MediaValue {
         ))
     }
 
-    /// Get the MIME type, if set.
     pub fn mime_type(&self) -> Option<String> {
         self.mime_type.clone()
     }
@@ -145,22 +118,14 @@ impl MediaValue {
         read(self.mime_type.as_deref())
     }
 
-    /// Original URL, if this media was sourced from one. `None` for
-    /// base64 content.
     pub fn url(&self) -> Option<String> {
         self.read_content(|c| c.url().map(str::to_owned))
     }
 
-    /// The name of the content, if it has one: the base name of the file it
-    /// was read from.
     pub fn name(&self) -> Option<String> {
         self.read_content(|c| c.name().map(str::to_owned))
     }
 
-    /// Base64 payload. Returns the stored base64 for `Base64` content,
-    /// or pre-fetched bytes for `Url` content. Returns the
-    /// empty string when no base64 data is available. The result shares
-    /// the stored payload rather than copying it.
     pub fn base64(&self) -> BexStr {
         self.read_content(|c| c.base64_data().cloned().unwrap_or_else(BexStr::empty))
     }
@@ -178,17 +143,11 @@ pub enum MediaContent {
     },
     Base64 {
         base64_data: BexStr,
-        /// What to call the content where a receiver wants a file name: the
-        /// base name of the file it was read from.
         name: Option<String>,
     },
 }
 
-/// The MIME type that `source`, a file name or URL, implies for media of
-/// `kind`: by its extension, or the kind's usual type when the extension says
-/// nothing. The one table of its kind: hosts and BAML code both ask here.
 pub fn mime_for(source: &str, kind: ConcreteMediaKind) -> &'static str {
-    // Containers that hold audio as well as video go by the kind.
     let audio = matches!(kind, ConcreteMediaKind::Audio);
     match extension(source).to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" => "image/jpeg",
@@ -203,7 +162,6 @@ pub fn mime_for(source: &str, kind: ConcreteMediaKind) -> &'static str {
         "webm" if audio => "audio/webm",
         "webm" => "video/webm",
         "mov" => "video/quicktime",
-        // Bedrock expects audio/mp4 for m4a-style input.
         "mp4" if audio => "audio/mp4",
         "mp4" => "video/mp4",
         "avi" => "video/x-msvideo",
@@ -219,9 +177,6 @@ pub fn mime_for(source: &str, kind: ConcreteMediaKind) -> &'static str {
     }
 }
 
-/// What follows the last `.` of the last path segment of `source`, or the
-/// empty string. In a URL (`scheme://…`) the query and fragment are not part
-/// of the path; in a file name `?` and `#` are ordinary characters.
 fn extension(source: &str) -> &str {
     let path = if source.contains("://") {
         source.find(['?', '#']).map_or(source, |end| &source[..end])
@@ -235,10 +190,6 @@ fn extension(source: &str) -> &str {
 }
 
 impl MediaContent {
-    /// Get the base64 data regardless of variant.
-    ///
-    /// Returns `Some` for `Base64`, and for `Url` when the data has
-    /// been pre-fetched. Returns `None` when no base64 data is available.
     pub fn base64_data(&self) -> Option<&BexStr> {
         match self {
             MediaContent::Base64 { base64_data, .. } => Some(base64_data),
@@ -246,7 +197,6 @@ impl MediaContent {
         }
     }
 
-    /// Get the original URL, if this content was sourced from one.
     pub fn url(&self) -> Option<&str> {
         match self {
             MediaContent::Url { url, .. } => Some(url),
@@ -254,7 +204,6 @@ impl MediaContent {
         }
     }
 
-    /// Get the name of the content, if it has one.
     pub fn name(&self) -> Option<&str> {
         match self {
             MediaContent::Base64 { name, .. } => name.as_deref(),
@@ -276,7 +225,6 @@ impl std::fmt::Display for MediaContent {
                 write!(f, "url({url}, loaded={})", base64_data.is_some())
             }
             MediaContent::Base64 { base64_data, .. } => {
-                // Show first 5, last 5, and total length for context
                 let len = base64_data.byte_len();
                 if len <= 10 {
                     write!(f, "base64({base64_data}, len={len})")
@@ -292,8 +240,6 @@ impl std::fmt::Display for MediaContent {
 
 impl crate::BexRustData for MediaValue {
     fn measure(&self, meter: &mut crate::Meter) {
-        // The content lock has no writer once the value is built, so a read
-        // cannot block. The MIME type is a few bytes and is not counted.
         self.read_content(|content| match content {
             MediaContent::Url { url, base64_data } => {
                 meter.bytes(url.capacity());
@@ -376,7 +322,6 @@ mod tests {
 
     #[test]
     fn base64_shares_the_payload_it_was_constructed_from() {
-        // Longer than the inline capacity, so the payload is heap-backed.
         let payload = BexStr::from("QUJD".repeat(64));
         let BexStr::Flat(source) = &payload else {
             panic!("expected a heap-backed payload, got {payload:?}")
@@ -417,7 +362,6 @@ mod tests {
         assert_eq!(media.name().as_deref(), Some("Q3.PDF"));
         assert_eq!(media.url(), None);
         assert_eq!(media.mime_type().as_deref(), Some("application/pdf"));
-        // A MIME type that is given is kept.
         let given = MediaValue::from_file_content(
             ConcreteMediaKind::Image,
             "/tmp/photo.jpg",
@@ -426,7 +370,6 @@ mod tests {
         );
         assert_eq!(given.mime_type().as_deref(), Some("image/x-custom"));
         assert_eq!(given.name().as_deref(), Some("photo.jpg"));
-        // An inferred MIME type goes by the name, not by the directories above it.
         let nested = MediaValue::from_file_content(
             ConcreteMediaKind::Pdf,
             "/scans.png/q3.pdf",
@@ -435,7 +378,6 @@ mod tests {
         );
         assert_eq!(nested.mime_type().as_deref(), Some("application/pdf"));
         assert_eq!(nested.name().as_deref(), Some("q3.pdf"));
-        // Only content read from a file has a name.
         assert_eq!(
             MediaValue::from_url(ConcreteMediaKind::Image, "https://example.test/a.png", None)
                 .name(),
@@ -468,9 +410,7 @@ mod tests {
             ("a.mkv", ConcreteMediaKind::Audio, "audio/x-matroska"),
             ("a.mkv", ConcreteMediaKind::Video, "video/x-matroska"),
             ("a.pdf", ConcreteMediaKind::Pdf, "application/pdf"),
-            // The extension wins over the kind.
             ("a.pdf", ConcreteMediaKind::Image, "application/pdf"),
-            // Only the last extension of the last segment counts.
             ("photo.png.pdf", ConcreteMediaKind::Pdf, "application/pdf"),
             (
                 "/scans.png/report.pdf",
@@ -487,10 +427,8 @@ mod tests {
                 ConcreteMediaKind::Audio,
                 "audio/mpeg",
             ),
-            // An extension is matched whole.
             ("photo.avif", ConcreteMediaKind::Image, "image/png"),
             ("a.pngx", ConcreteMediaKind::Audio, "audio/mpeg"),
-            // A URL's query and fragment are not part of its path.
             (
                 "https://example.test/a.gif?as=.png#x.jpg",
                 ConcreteMediaKind::Image,
@@ -501,10 +439,8 @@ mod tests {
                 ConcreteMediaKind::Video,
                 "video/mp4",
             ),
-            // A file name's `?` and `#` are part of it.
             ("what?.pdf", ConcreteMediaKind::Image, "application/pdf"),
             ("a#1.gif", ConcreteMediaKind::Image, "image/gif"),
-            // No extension that says anything: the kind's usual type.
             ("", ConcreteMediaKind::Image, "image/png"),
             ("notes.txt", ConcreteMediaKind::Audio, "audio/mpeg"),
             ("clip", ConcreteMediaKind::Video, "video/mp4"),

@@ -1,7 +1,3 @@
-// Instances the runtime keeps to itself (`baml.hash.DefaultHasher`) cross as
-// references: one passed back is the same instance, wherever a class can sit.
-// Its state shows which instance a call reached: one hasher fed "a" and then
-// "b" hashes as a fresh one fed "ab".
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import { DefaultHasher } from "./baml_sdk/baml/hash/index.js";
@@ -25,7 +21,6 @@ describe("function_calls — references", () => {
     hash_after_sync(hasher, "a");
     const fedTwice = hash_after_sync(hasher, "b");
     expect(fedTwice).toBe(hash_after_sync(make_hasher_sync(), "ab"));
-    // Negative control: a fresh hasher fed only "b" differs.
     expect(fedTwice).not.toBe(hash_after_sync(make_hasher_sync(), "b"));
   });
 

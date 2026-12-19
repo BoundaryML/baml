@@ -8,61 +8,19 @@ import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Encodes host arguments into a {@code CallFunctionArgs} protobuf
- * ({@code baml_inbound.proto}).
- *
- * <p>Every node leaves with its concrete type. A scalar, null, enum constant,
- * media value or handle implies its own and carries nothing. A list, map,
- * class or host callable states its type in {@code InboundValue.value_type}:
- * the slot's type where the generated binding supplies one that fixes it (a
- * {@code List<Long>} under a {@code (int | string)[]} parameter goes out as a
- * {@code (int | string)[]}, and an empty list under {@code json} as the alias's
- * list member {@code json[]}), and the type the value itself has where no slot
- * fixes it ({@link #naturalType}). A callable has no type of its own, so one
- * that reaches the encoder without a function type is refused. The engine
- * builds exactly the value stated and checks it against the slot.
- *
- * <h2>Field numbers (against {@code baml_inbound.proto})</h2>
- * <pre>
- * CallFunctionArgs: kwargs = 1 (repeated InboundMapEntry), call_id = 2 (uint64),
- *                   type_args = 3 (repeated BamlTyArg — explicit-generics bindings)
- * BamlTyArg:        type_var = 1 (string), type_value = 2 (BamlTy)
- * InboundMapEntry:  string_key = 1, value = 6 (InboundValue)
- * InboundValue:       value_type = 1 (the node's concrete type, where not implied)
- * InboundValue oneof: string_value = 2, int_value = 3, float_value = 4,
- *                     bool_value = 5, list_value = 6, map_value = 7,
- *                     class_value = 8, enum_value = 9, handle = 10,
- *                     uint8array_value = 11, bigint_value = 12,
- *                     media_value = 15, prompt_ast_value = 16
- * BamlValueMedia:    media = 1 (MediaTypeEnum), mime_type = 2, url = 3, base64 = 4,
- *                    file_content = 6 (BamlValueMediaFileContent: name = 1, base64 = 2)
- * InboundListValue:  values = 1 (repeated InboundValue)
- * InboundMapValue:   entries = 1 (repeated InboundMapEntry)
- * InboundClassValue: fields = 2 (repeated InboundMapEntry; field 1 is reserved)
- * BamlTyClass:       name = 1 (BAML FQN), type_args = 2 (repeated BamlTy — a reified
- *                    generic instance's concrete class type args, from the TypeRegistry
- *                    side-table; empty for a non-generic/unbound instance)
- * InboundEnumValue:  name = 1 (BAML FQN), value = 2 (wire variant name)
- * </pre>
- */
 public final class ProtoWriter {
-    // CallFunctionArgs
     private static final int CALL_ARGS_KWARGS = 1;
     private static final int CALL_ARGS_CALL_ID = 2;
     private static final int CALL_ARGS_TYPE_ARGS = 3;
     private static final int CALL_ARGS_FUNCTION_NAME = 4;
     private static final int CALL_ARGS_FUNCTION_HANDLE = 5;
 
-    // BamlTyArg (one explicit TypeVar binding).
     private static final int TY_ARG_TYPE_VAR = 1;
     private static final int TY_ARG_TYPE_VALUE = 2;
 
-    // InboundMapEntry
     private static final int MAP_ENTRY_STRING_KEY = 1;
     private static final int MAP_ENTRY_VALUE = 6;
 
-    // InboundValue oneof
     private static final int IV_VALUE_TYPE = 1;
     private static final int IV_STRING = 2;
     private static final int IV_INT = 3;
@@ -79,16 +37,11 @@ public final class ProtoWriter {
     private static final int IV_MEDIA = 15;
     private static final int IV_PROMPT_AST = 16;
 
-    // BamlHandle (baml_handle.proto): key = 1 (uint64), handle_type = 2 (enum).
     private static final int HANDLE_KEY = 1;
     private static final int HANDLE_TYPE = 2;
 
-    // The BamlHandleType of a host callable (baml_handle.proto). Its key lives
-    // in the Java-side HostCalls registry, not HANDLE_TABLE, so it is
-    // written verbatim (no clone-for-wire).
     private static final int HOST_VALUE_CALLABLE = 15;
 
-    // BamlValueMedia / BamlValueMediaFileContent (baml_outbound.proto)
     private static final int MEDIA_KIND = 1;
     private static final int MEDIA_MIME_TYPE = 2;
     private static final int MEDIA_URL = 3;
@@ -97,51 +50,24 @@ public final class ProtoWriter {
     private static final int FILE_CONTENT_NAME = 1;
     private static final int FILE_CONTENT_BASE64 = 2;
 
-    // InboundListValue / InboundMapValue
     private static final int LIST_VALUES = 1;
     private static final int MAP_ENTRIES = 1;
 
-    // InboundClassValue (field 1 reserved) / BamlTy / BamlTyClass / InboundEnumValue
     private static final int CLASS_FIELDS = 2;
     private static final int TY_CLASS = 2;
     private static final int TY_CLASS_NAME = 1;
-    private static final int TY_CLASS_TYPE_ARGS = 2; // BamlTyClass.type_args (repeated BamlTy)
+    private static final int TY_CLASS_TYPE_ARGS = 2;
     private static final int ENUM_NAME = 1;
     private static final int ENUM_VALUE = 2;
 
-    /**
-     * The deepest a value's lists, maps and classes may nest before the encoder
-     * stops descending. Each costs the wire at least two messages (its own and
-     * each item's {@code InboundValue}; a map entry or class field adds an
-     * {@code InboundMapEntry}), so a value nested deeper can never cross. This
-     * is a necessary bound, not the wire's: it keeps the encoder's recursion
-     * finite on whatever thread's stack the encode runs, and the exact measure
-     * ({@link WireDepth}) is taken of what the encoder built.
-     */
     static final int MAX_VALUE_NESTING = WireDepth.WIRE_NESTING_LIMIT / 2;
 
     private ProtoWriter() {}
 
-    /**
-     * Encode positional args (paired with their declared parameter names) plus a
-     * nonzero {@code call_id} into {@code CallFunctionArgs} bytes, with no
-     * explicit-generics bindings. Byte-identical to the four-arg overload with a
-     * {@code null} bag.
-     */
     public static byte[] encodeCallFunctionArgs(String[] names, Object[] args, long callId) {
         return encodeCallFunctionArgs(names, args, callId, null);
     }
 
-    /**
-     * As {@link #encodeCallFunctionArgs(String[], Object[], long)}, but also
-     * encodes an optional {@code typeArgs} bag as {@code CallFunctionArgs.type_args}
-     * — one {@code BamlTyArg{type_var, type_value}} per binding, in the bag's
-     * insertion (De Bruijn) order. A {@code null} or empty bag writes no
-     * {@code type_args} field, so the output is byte-identical to the pre-generics
-     * encoding (the regression that non-generic callers depend on). The engine
-     * rejects a zero {@code call_id}, so the caller must mint one via
-     * {@code BamlFfi.nativeNewCallId()}.
-     */
     public static byte[] encodeCallFunctionArgs(
             String[] names, Object[] args, long callId, BamlTypes typeArgs) {
         WireWriter invocation = new WireWriter();
@@ -158,17 +84,10 @@ public final class ProtoWriter {
             Object arg = bindTypeArgs(args[i], typeArgs);
             WireWriter entry = new WireWriter();
             entry.writeString(MAP_ENTRY_STRING_KEY, names[i]);
-            // A null argument leaves the entry's value absent, which the engine
-            // reads as null.
             if (arg != null) {
                 try {
                     entry.writeMessage(MAP_ENTRY_VALUE, encodeRoot(arg, null, WireDepth.Root.ARGUMENT));
                 } catch (UnsupportedInboundTypeException | WireFaultException e) {
-                    // Rewrap the deep rejection so it names the *top-level*
-                    // argument (the parameter from names[]), not the nested
-                    // position: an unsupported list element or class field
-                    // inside argument `x` still reports `x`, as bridge_python's
-                    // TypeError names the kwarg. The original is the cause.
                     throw new IllegalArgumentException(
                             "cannot encode argument '" + names[i] + "': " + e.getMessage(), e);
                 }
@@ -214,11 +133,6 @@ public final class ProtoWriter {
         return w.toByteArray();
     }
 
-    /**
-     * The call's explicit type bag bound into a typed argument's slot type: the
-     * generated binding states each argument under its declared type, which
-     * mentions the call's type parameters, and the bag names them.
-     */
     private static Object bindTypeArgs(Object arg, BamlTypes typeArgs) {
         if (typeArgs == null || typeArgs.isEmpty()) {
             return arg;
@@ -232,7 +146,6 @@ public final class ProtoWriter {
         return arg;
     }
 
-    /** One {@code BamlTyArg}: TypeVar name on {@code type_var}, the lowered type on {@code type_value}. */
     private static byte[] encodeTypeArg(String typeVar, BamlType type) {
         WireWriter arg = new WireWriter();
         arg.writeString(TY_ARG_TYPE_VAR, typeVar);
@@ -240,48 +153,24 @@ public final class ProtoWriter {
         return arg.toByteArray();
     }
 
-    /**
-     * {@code nesting} is how many lists, maps and classes enclose the entry's
-     * value (see {@link #encodeInboundValue(Object, BamlType, int)}).
-     */
     private static byte[] encodeMapEntry(
             String key, Object value, BamlType contextualType, int nesting) {
         WireWriter entry = new WireWriter();
         entry.writeString(MAP_ENTRY_STRING_KEY, key);
-        // A null value leaves the `value` field absent, which the engine reads
-        // as null (an unset oneof ≡ null).
         if (value != null) {
             entry.writeMessage(MAP_ENTRY_VALUE, encodeInboundValue(value, contextualType, nesting));
         }
         return entry.toByteArray();
     }
 
-    /**
-     * Encode a single {@code InboundValue} under no slot, as a call's
-     * invocation options carry one. A null value returns an empty message (no
-     * oneof arm set), which decodes to null.
-     */
     public static byte[] encodeInboundValue(Object value) {
         return encodeInboundValue(value, null, 0);
     }
 
-    /**
-     * Encode a host callback's result or thrown value against {@code slot}, the
-     * type it is declared to have ({@link baml_bridge.BamlType#UNKNOWN} for a
-     * panic, which is a panic whatever the callable declares). A value the wire
-     * cannot carry is a {@link WireFaultException}; one that cannot be a
-     * value of the slot is an {@link IllegalArgumentException}.
-     */
     public static byte[] encodeResult(Object value, BamlType slot) {
         return encodeRoot(value, slot, WireDepth.Root.RESULT);
     }
 
-    /**
-     * Encode {@code value} under {@code slot} and measure what was built
-     * against the wire's limit at {@code root}: the encoder's own bound only
-     * keeps it finite, and a value inside that bound may still nest deeper
-     * than the decoder reads.
-     */
     private static byte[] encodeRoot(Object value, BamlType slot, WireDepth.Root root) {
         byte[] encoded = encodeInboundValue(value, slot, 0);
         if (!root.admits(WireDepth.inboundValueDepth(encoded))) {
@@ -290,15 +179,6 @@ public final class ProtoWriter {
         return encoded;
     }
 
-    /**
-     * Encode {@code value} for a slot of {@code contextualType} ({@code null}
-     * when the binding supplies none). The slot's type is what a container
-     * states where it fixes one; otherwise the node states its own.
-     *
-     * <p>{@code nesting} is how many lists, maps and classes enclose the node.
-     * A list, map or class at {@link #MAX_VALUE_NESTING} is refused before the
-     * encoder descends into it.
-     */
     private static byte[] encodeInboundValue(Object value, BamlType contextualType, int nesting) {
         assert nesting >= 0 && nesting <= MAX_VALUE_NESTING : nesting;
         if (value instanceof baml_bridge.BamlTypedValue typed) {
@@ -306,7 +186,7 @@ public final class ProtoWriter {
         }
         WireWriter w = new WireWriter();
         if (value == null) {
-            return w.toByteArray(); // absent oneof ≡ null
+            return w.toByteArray();
         }
         while (contextualType != null && contextualType.kind() == BamlType.Kind.OPTIONAL) {
             contextualType = contextualType.optionalInner();
@@ -328,11 +208,7 @@ public final class ProtoWriter {
                     : TypeRegistry.unionRecordInner(value);
             return encodeInboundValue(inner, selected, nesting);
         }
-        // The type a list or map node states; everything else implies its own
-        // or states it where it is written.
         BamlType statedType = null;
-        // Only a JDK proxy can be a returned BAML closure. Checking first keeps
-        // pure encoding from initializing BamlFfi, which loads the native library.
         baml_bridge.BamlHandle returnedHandle =
                 value != null && java.lang.reflect.Proxy.isProxyClass(value.getClass())
                         ? baml_bridge.BamlFfi.bamlClosureHandle(value)
@@ -344,7 +220,6 @@ public final class ProtoWriter {
         BamlType listTuple = tupleRecord == null && value instanceof List<?> items
                 ? tupleSlot(contextualType, items.size())
                 : null;
-        // bool must precede the integer arms (mirrors Python's isinstance order).
         if (value instanceof Boolean b) {
             w.writeBool(IV_BOOL, b);
         } else if (value instanceof Long l) {
@@ -352,10 +227,6 @@ public final class ProtoWriter {
         } else if (value instanceof Integer || value instanceof Short || value instanceof Byte) {
             w.writeInt64(IV_INT, ((Number) value).longValue());
         } else if (value instanceof BigInteger bi) {
-            // A BigInteger is a `bigint` whatever its magnitude: `int` and
-            // `bigint` are distinct concrete types, so riding int_value would
-            // make it an `int` that no `bigint` slot takes. Hex string,
-            // lowercase and sign-prefixed (num-bigint's `{bi:x}`).
             w.writeString(IV_BIGINT, bi.toString(16));
         } else if (value instanceof Double d) {
             w.writeDouble(IV_FLOAT, d);
@@ -390,78 +261,37 @@ public final class ProtoWriter {
                     ? slot
                     : stateNatural(naturalType(map, nesting), contextualType);
         } else if (value instanceof Enum<?> constant) {
-            // Any Java enum: encode it only if its type is a registered generated
-            // enum; an unregistered enum is not a BAML value.
             TypeRegistry.EnumWire ew = TypeRegistry.enumWire(constant);
             if (ew == null) {
                 throw unsupported(value);
             }
             w.writeMessage(IV_ENUM, encodeEnum(ew));
         } else if (value instanceof baml_bridge.BamlMedia media) {
-            // Media crosses as its portable value, read back out of the native
-            // handle the Java wrapper holds; the kind implies the type.
             w.writeMessage(IV_MEDIA, encodeMedia(media));
         } else if (value instanceof baml_bridge.BamlPrompt prompt) {
-            // ai.Prompt is portable rather than handle-backed. Preserve the
-            // canonical prompt AST bytes copied from the outbound boundary so
-            // the same host value can be passed into another ordinary BAML
-            // call (or another runtime) without consulting the handle table.
             w.writeMessage(IV_PROMPT_AST, prompt.bamlWireCopy());
         } else if (value instanceof baml_bridge.BamlFunctionSpec<?> spec) {
-            // FunctionSpec is an engine-owned capability. Its host wrapper is
-            // transparent on the inbound boundary, just like BamlStream: clone
-            // the owned handle key so the engine may drain the wire copy while
-            // the Java object remains reusable.
             return encodeInboundValue(spec.bamlHandle(), contextualType, nesting);
         } else if (value instanceof baml_bridge.BamlStream stream) {
-            // BamlStream (ai.stream.Stream receiver): lifted to a bare
-            // handle_value(ADT_TAGGED_HEAP_HANDLE) on the wire — the engine
-            // reconstructs the heap pointer from the receiver's HANDLE_TABLE row
-            // (Adt(TaggedHeapHandle)). Mirrors bridge_python's
-            // `isinstance(value, BamlStream)` branch, which recurses on the inner
-            // handle (proto.py). Delegate to the BamlHandle arm below, which
-            // clones the key per the drain contract; the inner handle already
-            // carries handle_type = ADT_TAGGED_HEAP_HANDLE.
             return encodeInboundValue(stream.bamlHandle(), contextualType, nesting);
         } else if (value instanceof baml_bridge.BamlOpaque opaque) {
-            // An opaque instance (reflect.Package, …) goes back as the
-            // ADT_RUNTIME_VALUE handle it arrived as, never by fields.
             return encodeInboundValue(opaque.bamlHandle(), contextualType, nesting);
         } else if (value instanceof baml_bridge.BamlHandle handle) {
-            // A bare handle (an engine handle, or a host's own value): an
-            // InboundValue.handle carrying BamlHandle{key, handle_type}. An
-            // engine key is one more ownership of the row — the engine drains
-            // it on decode while the Java value keeps its own; a host key goes
-            // as it is, taking one more count of it in the host registry.
             WireWriter handleMsg = new WireWriter();
             handleMsg.writeInt64(HANDLE_KEY, handle.cloneKeyForWire());
             handleMsg.writeInt64(HANDLE_TYPE, handle.handleType());
             w.writeMessage(IV_HANDLE, handleMsg.toByteArray());
         } else if (value instanceof BamlType type) {
-            // A type value (`reflect.Type`): the type itself, each runtime
-            // declaration it names a fresh reference (BamlType#toWireTy).
             if (!type.isStatable()) {
                 throw new UnsupportedInboundTypeException(
                         "the type value " + type + " names nothing the engine could resolve");
             }
             w.writeMessage(IV_TY_VALUE, type.toWireTy());
         } else if (value instanceof baml_bridge.BamlUnion) {
-            // Generic-family arm record (Union2..Union10): unwrap to the
-            // single `value()` component — no union envelope inbound.
             return encodeInboundValue(unwrapGenericUnion(value), contextualType, nesting);
         } else if (TypeRegistry.isUnionRecord(value)) {
-            // A union wrapper record carries no wrapper on the inbound wire:
-            // unwrap to its bare inner value and encode that (inbound has no
-            // union arm — the engine re-validates the union at the boundary).
             return encodeInboundValue(TypeRegistry.unionRecordInner(value), contextualType, nesting);
         } else if (isHostCallable(value)) {
-            // A host callable (a java.util.function.* shape, or a generated
-            // @FunctionalInterface marked with baml_bridge.BamlHostCallable) has
-            // no type of its own: it takes the function type the generated
-            // carrier or the slot gives it, states that type beside its handle,
-            // and is registered in the Java-side host-value table. The engine
-            // binds it to an Object::HostClosure and dispatches back into the
-            // host when BAML invokes it.
             BamlType functionType = value instanceof baml_bridge.BamlTypedCallable typed
                     ? typed.functionType()
                     : contextualType != null && contextualType.kind() == BamlType.Kind.FUNCTION
@@ -480,11 +310,6 @@ public final class ProtoWriter {
                                 + "call's type arguments explicitly");
             }
             w.writeMessage(IV_VALUE_TYPE, functionType.toWireTy());
-            // Registered with its type, so a call back decodes each argument
-            // against its declared parameter (a closure BAML passes becomes the
-            // parameter's functional interface) and encodes the result against
-            // the declared return, whether the generated carrier or the slot
-            // gave the type.
             long key = baml_bridge.HostCalls.registerCallable(
                     value instanceof baml_bridge.BamlTypedCallable typed
                             ? typed
@@ -494,17 +319,10 @@ public final class ProtoWriter {
             handleMsg.writeInt64(HANDLE_TYPE, HOST_VALUE_CALLABLE);
             w.writeMessage(IV_HANDLE, handleMsg.toByteArray());
         } else {
-            // A registered generated class encodes as a class_value; anything
-            // else (handle / media / host-callable / arbitrary object) is not
-            // part of this slice.
             TypeRegistry.ClassWire cw = TypeRegistry.classWire(value);
             if (cw == null) {
                 throw unsupported(value);
             }
-            // An instance states its own class, never the slot's: classes are
-            // nominal, so a slot of another class (one an explicit type
-            // argument named) cannot take it, and stating that class would
-            // have the engine build one out of this instance's fields.
             List<BamlType> typeArgs;
             if (contextualType != null
                     && contextualType.kind() == BamlType.Kind.CLASS
@@ -513,8 +331,6 @@ public final class ProtoWriter {
                     throw new UnsupportedInboundTypeException(
                             "a " + cw.fqn + " instance is not a " + contextualType);
                 }
-                // Java erases type arguments: the ones the instance was bound
-                // with are its own, and an unbound instance takes the slot's.
                 List<BamlType> bound = TypeRegistry.typeArgsOf(value);
                 typeArgs = bound.isEmpty() ? contextualType.classTypeArgs() : bound;
             } else {
@@ -523,9 +339,6 @@ public final class ProtoWriter {
             writeClassType(w, cw.fqn, typeArgs);
             w.writeMessage(IV_CLASS, encodeClass(cw, typeArgs, enterLevel(nesting)));
         }
-        // A container's natural type can mention a type variable (from a slot
-        // whose binding is open) or be unknown to the token grammar (an element
-        // with no BAML type the token can spell): such a node stays unstated.
         if (statedType != null && isExact(statedType)) {
             WireWriter stated = new WireWriter();
             stated.writeMessage(IV_VALUE_TYPE, statedType.toWireTy());
@@ -535,22 +348,6 @@ public final class ProtoWriter {
         return w.toByteArray();
     }
 
-    /**
-     * The slot a list or map node is written under, or {@code null} when none
-     * fixes it and the node states its own type. That is the contextual type
-     * when it is of the node's {@code shape}, else the one member of that shape
-     * of the union it denotes, looking through optionals and recursive aliases,
-     * which are transparent ({@code json}'s list member is {@code json[]}).
-     *
-     * <p>This is the shared walker's member ranking cut down to what the writer
-     * can decide without planning the elements: a member of the node's shape
-     * outranks an open one (a type variable, {@code unknown}, an interface),
-     * which the walker falls back to only when the shaped member refuses the
-     * elements. An empty container fits every member of its shape, so it takes
-     * the one there is and is refused as ambiguous between several; a
-     * non-empty one takes it only when no open member could take the value as
-     * its own type instead.
-     */
     private static BamlType containerSlot(BamlType contextualType, BamlType.Kind shape, boolean empty) {
         if (contextualType == null) {
             return null;
@@ -569,16 +366,6 @@ public final class ProtoWriter {
         return null;
     }
 
-    /**
-     * The tuple type a plain list of {@code size} items is written as under
-     * {@code contextualType}, or {@code null} when the slot makes it a list.
-     * Lists and tuples share a shape: a member that is a list type keeps the
-     * value the list it naturally is, as does an open member (a type variable,
-     * {@code unknown}, an interface) that could take it as it is. Otherwise the
-     * one tuple member of exactly that arity is the shape; several are
-     * ambiguous, and tuple members of other arities alone refuse the list, since
-     * no conversion pads or truncates a tuple.
-     */
     private static BamlType tupleSlot(BamlType contextualType, int size) {
         if (contextualType == null) {
             return null;
@@ -609,11 +396,6 @@ public final class ProtoWriter {
                         + ": it could be each of " + fitting + "; pass a generated tuple record");
     }
 
-    /**
-     * Encode a tuple's items as the {@code InboundListValue} a tuple crosses
-     * as: one entry per slot, in order, each under its own slot type (a null
-     * item keeps its position). {@code nesting} already counts the tuple.
-     */
     private static byte[] encodeTupleItems(Object[] items, BamlType tupleType, int nesting) {
         List<BamlType> slots = tupleType.tupleItems();
         if (items.length != slots.size()) {
@@ -627,12 +409,6 @@ public final class ProtoWriter {
         return w.toByteArray();
     }
 
-    /**
-     * The tuple type a list states under a tuple slot that leaves some slot
-     * open (a type variable): each exact slot as declared, each open one as
-     * its item's own type, so the engine still receives a tuple of the slot's
-     * arity whose type it can judge.
-     */
     private static BamlType stateTupleNatural(List<?> items, BamlType tupleType, int nesting) {
         List<BamlType> slots = tupleType.tupleItems();
         BamlType[] stated = new BamlType[slots.size()];
@@ -646,13 +422,6 @@ public final class ProtoWriter {
         return BamlType.tuple(stated);
     }
 
-    /**
-     * Gather the members of {@code type} that have the given {@code shape} into
-     * {@code shaped}, flattening optionals, unions and recursive aliases (each
-     * alias read once, so a self-reference outside a container ends). Returns
-     * whether some member is open: a type variable, {@code unknown} or an
-     * interface, any of which could take a container as its own type.
-     */
     private static boolean collectMembers(
             BamlType type,
             BamlType.Kind shape,
@@ -679,23 +448,10 @@ public final class ProtoWriter {
         };
     }
 
-    /** Exactly the tokens the wire can spell ({@link BamlType#isStatable}). */
     private static boolean isExact(BamlType type) {
         return type.isStatable();
     }
 
-    /**
-     * The type a container states under a slot that does not fix it. Two
-     * parts of a natural type are holes: an empty container has no element
-     * type of its own ({@code never} in {@code natural}), and a handle has a
-     * type only the engine can see ({@link BamlType#OPAQUE}). Under a slot that
-     * leaves a type variable open nothing binds the variable, and the call is
-     * refused until the caller names it, as the dynamic hosts refuse it;
-     * anywhere else (no slot, {@code unknown}, a slot with no member of its
-     * shape) a hole states {@code unknown}, as the compiler types {@code []}
-     * with no annotation, and the engine judges that against the slot. A
-     * {@code never?} stays: that is {@code null}.
-     */
     private static BamlType stateNatural(BamlType natural, BamlType contextualType) {
         if (!mentionsHole(natural)) {
             return natural;
@@ -709,7 +465,6 @@ public final class ProtoWriter {
                         + "` from the value; pass the call's type arguments");
     }
 
-    /** Whether {@code type} has a hole: an opaque type, or a {@code never} anywhere but as an optional's inner type. */
     private static boolean mentionsHole(BamlType type) {
         return switch (type.kind()) {
             case NEVER, OPAQUE -> true;
@@ -724,7 +479,6 @@ public final class ProtoWriter {
         };
     }
 
-    /** {@code type} with every hole ({@link #mentionsHole}) spelled {@code unknown}. */
     private static BamlType holesToUnknown(BamlType type) {
         return switch (type.kind()) {
             case NEVER, OPAQUE -> BamlType.UNKNOWN;
@@ -745,7 +499,6 @@ public final class ProtoWriter {
         };
     }
 
-    /** The name of the first type variable {@code type} mentions, or {@code null}. */
     private static String firstTypeVar(BamlType type) {
         return switch (type.kind()) {
             case TYPEVAR -> type.fqn();
@@ -765,19 +518,6 @@ public final class ProtoWriter {
         };
     }
 
-    /**
-     * The BAML type a Java value has on its own, as the engine would see it: the
-     * concrete type of a value under a slot that fixes nothing. A container's
-     * element type is the union of its elements' types (duplicates collapsed,
-     * one element's type as is), and an empty container has element type
-     * {@code never}. A handle (an engine object, a BAML closure, a stream, a
-     * function spec, an opaque instance) has a type only the engine can see:
-     * {@link BamlType#OPAQUE}, a hole {@link #stateNatural} fills.
-     *
-     * <p>{@code nesting} is how many lists, maps and classes enclose the value,
-     * counted and bounded as the encoder counts them: this walk follows the
-     * value down too, and may run on a value the encoder has not yet refused.
-     */
     private static BamlType naturalType(Object value, int nesting) {
         if (value instanceof baml_bridge.BamlTypedValue typed) {
             return typed.type();
@@ -837,8 +577,6 @@ public final class ProtoWriter {
             return naturalType(unwrapGenericUnion(value), nesting);
         }
         if (TypeRegistry.isUnionRecord(value)) {
-            // A record of a declared alias (`baml.json.json`) has the alias as
-            // its type; a record of an anonymous union has its inner value's.
             String alias = TypeRegistry.unionAliasFqn(value);
             return alias != null ? BamlType.typeAlias(alias) : naturalType(TypeRegistry.unionRecordInner(value), nesting);
         }
@@ -846,21 +584,9 @@ public final class ProtoWriter {
         if (cw != null) {
             return BamlType.classByFqn(cw.fqn, instanceTypeArgs(value, cw, nesting).toArray(new BamlType[0]));
         }
-        // A host callable has no type of its own, and nothing else is a BAML
-        // value: the encoder refuses both where it meets them.
         throw unsupported(value);
     }
 
-    /**
-     * The type arguments of an instance of a generic class: the ones bound when
-     * it was decoded, else the ones its field values determine. Java erases a
-     * class's type arguments at run time, so an instance built in Java states
-     * what its fields make of each parameter ({@code new GenericBox<>(5L)} is a
-     * {@code GenericBox<int>}), as the untyped hosts do. A parameter no field
-     * determines leaves the instance with no type to state, and the caller
-     * names it. {@code nesting} counts the classes, lists and maps enclosing the
-     * instance, as {@link #naturalType} does.
-     */
     private static List<BamlType> instanceTypeArgs(
             Object value, TypeRegistry.ClassWire cw, int nesting) {
         List<BamlType> bound = TypeRegistry.typeArgsOf(value);
@@ -891,14 +617,6 @@ public final class ProtoWriter {
         return solved;
     }
 
-    /**
-     * Bind the type variables of the field descriptor {@code desc} from the
-     * natural type {@code natural} of the field's value, as the shared walker's
-     * solver does: an empty container has no element type and binds nothing
-     * (its {@code never} is the absence of evidence, not a type), two fields
-     * that disagree about a variable are an error, and a union descriptor
-     * gives no evidence.
-     */
     private static void unify(BamlType desc, BamlType natural, Map<String, BamlType> bindings) {
         switch (desc.kind()) {
             case TYPEVAR -> {
@@ -945,16 +663,10 @@ public final class ProtoWriter {
                 }
             }
             default -> {
-                // A union, literal, primitive or named leaf fixes no variable.
             }
         }
     }
 
-    /**
-     * The one type every element of a container inhabits: a null element is
-     * {@code null}'s type folded in as an optional, several element types form a
-     * union in first-seen order, and no elements give {@code never}.
-     */
     private static BamlType naturalElementType(java.util.Collection<?> elements, int nesting) {
         java.util.LinkedHashSet<BamlType> types = new java.util.LinkedHashSet<>();
         boolean nullable = false;
@@ -988,17 +700,8 @@ public final class ProtoWriter {
         }
     }
 
-    /**
-     * Encode an {@code InboundClassValue}: one {@code fields} entry per registry
-     * field (key = field name, value = the accessor-read value, recursed through
-     * {@link #encodeInboundValue}). Nominal identity is carried by the enclosing
-     * {@code InboundValue.value_type}, never by this payload.
-     */
     private static byte[] encodeClass(
             TypeRegistry.ClassWire cw, List<BamlType> typeArgs, int nesting) {
-        // A field declared in terms of the class's type parameters is encoded
-        // under the type the instance's bound arguments make of it: `T[]` is
-        // `int[]` for a `Box<int>`, so the field needs no statement of its own.
         Map<String, BamlType> bindings = Map.of();
         if (cw.typeParams != null && typeArgs.size() == cw.typeParams.length) {
             bindings = new java.util.HashMap<>();
@@ -1019,7 +722,6 @@ public final class ProtoWriter {
         return w.toByteArray();
     }
 
-    /** Write {@code InboundValue.value_type = class<FQN, args...>}. */
     private static void writeClassType(WireWriter value, String fqn, List<BamlType> typeArgs) {
         WireWriter classTy = new WireWriter();
         classTy.writeString(TY_CLASS_NAME, fqn);
@@ -1031,15 +733,7 @@ public final class ProtoWriter {
         value.writeMessage(IV_VALUE_TYPE, ty.toByteArray());
     }
 
-    /**
-     * Encode a media value as the portable {@code BamlValueMedia} the engine
-     * reads for every host: its kind, its MIME type and the one source it has
-     * (a URL, a base64 payload, or file content with its name). The payload is
-     * read out of the native handle the Java wrapper holds, which is neither
-     * cloned nor drained.
-     */
     private static byte[] encodeMedia(baml_bridge.BamlMedia media) {
-        // MediaTypeEnum: IMAGE = 1, AUDIO = 2, PDF = 3, VIDEO = 4.
         int kind = switch (mediaTypeKind(media)) {
             case MEDIA_TY_IMAGE -> 1;
             case MEDIA_TY_AUDIO -> 2;
@@ -1069,13 +763,11 @@ public final class ProtoWriter {
         return w.toByteArray();
     }
 
-    // BamlTyMediaKind (baml_type.proto): the media types a value can have.
     private static final int MEDIA_TY_IMAGE = 1;
     private static final int MEDIA_TY_AUDIO = 2;
     private static final int MEDIA_TY_VIDEO = 3;
     private static final int MEDIA_TY_PDF = 4;
 
-    /** The {@code BamlTyMediaKind} of the media type {@code media} is a value of. */
     private static int mediaTypeKind(baml_bridge.BamlMedia media) {
         return switch (media.bamlFqn()) {
             case "baml.media.Image" -> MEDIA_TY_IMAGE;
@@ -1086,7 +778,6 @@ public final class ProtoWriter {
         };
     }
 
-    /** Encode an {@code InboundEnumValue}: FQN on {@code name}, variant on {@code value}. */
     private static byte[] encodeEnum(TypeRegistry.EnumWire ew) {
         WireWriter w = new WireWriter();
         w.writeString(ENUM_NAME, ew.fqn);
@@ -1094,17 +785,6 @@ public final class ProtoWriter {
         return w.toByteArray();
     }
 
-    /**
-     * The encoder cannot put a Java value on the wire as a value of its slot:
-     * no inbound arm takes it, it is a callable with no function type to take,
-     * or it is an instance of another class than the slot's. The top-level
-     * kwarg loop ({@link #encodeCallFunctionArgs}) rewraps it into an
-     * {@link IllegalArgumentException} that also names the owning argument
-     * (mirroring bridge_python's {@code TypeError} naming the kwarg). Extends
-     * {@link IllegalArgumentException} so a direct {@link #encodeInboundValue}
-     * call — with no owning argument to name — still surfaces the documented
-     * exception type, just without the argument prefix.
-     */
     static final class UnsupportedInboundTypeException extends IllegalArgumentException {
         private static final long serialVersionUID = 1L;
 
@@ -1113,13 +793,6 @@ public final class ProtoWriter {
         }
     }
 
-    /**
-     * The bridge cannot carry a value, whatever its type: it nests deeper than
-     * the wire's {@value WireDepth#WIRE_NESTING_LIMIT} messages, or a handle it
-     * holds could not be cloned for the wire. As an argument it is the caller's
-     * invalid argument ({@link #encodeCallFunctionArgs} rewraps it); as a
-     * callback's result it is the bridge's own failure, not the callable's.
-     */
     public static final class WireFaultException extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
@@ -1135,11 +808,6 @@ public final class ProtoWriter {
                 null);
     }
 
-    /**
-     * The nesting of the items of a list, map or class enclosed by
-     * {@code nesting} others, or a refusal when it would exceed
-     * {@link #MAX_VALUE_NESTING}.
-     */
     private static int enterLevel(int nesting) {
         if (nesting >= MAX_VALUE_NESTING) {
             throw tooDeep();
@@ -1165,7 +833,6 @@ public final class ProtoWriter {
     private static byte[] encodeList(List<?> list, BamlType itemType, int nesting) {
         WireWriter w = new WireWriter();
         for (Object item : list) {
-            // Always emit an entry (even for a null item) to preserve length.
             w.writeMessage(LIST_VALUES, encodeInboundValue(item, itemType, nesting));
         }
         return w.toByteArray();
@@ -1174,7 +841,6 @@ public final class ProtoWriter {
     private static byte[] encodeMap(Map<?, ?> map, BamlType valueType, int nesting) {
         WireWriter w = new WireWriter();
         for (Map.Entry<?, ?> e : map.entrySet()) {
-            // The engine stringifies map keys; generated maps are Map<String, V>.
             w.writeMessage(
                     MAP_ENTRIES,
                     encodeMapEntry(String.valueOf(e.getKey()), e.getValue(), valueType, nesting));
@@ -1182,55 +848,33 @@ public final class ProtoWriter {
         return w.toByteArray();
     }
 
-    /**
-     * Whether {@code value} is a host callable the bridge can dispatch back into.
-     * Covers the generated {@link baml_bridge.BamlHostCallable} functional
-     * interfaces (callables with optionals / arity &gt; 2) plus the
-     * {@code java.util.function.*} shapes codegen uses for plain arity-&le;-2
-     * callables, and the {@link baml_bridge.BamlTypedCallable} carrier the
-     * generated SDK wraps a callable argument in (registered whole, so the
-     * dispatch path can thread its descriptors). Mirrors bridge_python's "any
-     * callable" test — an object reaching the encoder here is a BAML function
-     * argument, so a functional value in a callable-typed slot is a host
-     * callable.
-     */
     private static boolean isHostCallable(Object value) {
         return value instanceof baml_bridge.BamlTypedCallable || HostAdapter.of(value) != null;
     }
 
-    // HostCallCompletion fields (baml_inbound.proto).
     private static final int HCC_RETURNED = 1;
     private static final int HCC_THROWN = 2;
     private static final int HCC_RAISED = 3;
     private static final int HCC_CONTRACT_VIOLATION = 4;
     private static final int HCC_BRIDGE_FAILURE = 5;
-    // HostException fields.
     private static final int HE_MESSAGE = 1;
     private static final int HE_CLASS_NAME = 2;
     private static final int HE_LANGUAGE = 3;
     private static final int HE_TRACEBACK = 4;
     private static final int HE_HANDLE = 5;
 
-    /** The completion for a callable that returned {@code inboundValue} (an encoded {@code InboundValue}). */
     public static byte[] hostCallReturned(byte[] inboundValue) {
         WireWriter w = new WireWriter();
         w.writeMessage(HCC_RETURNED, inboundValue);
         return w.toByteArray();
     }
 
-    /** The completion for a callable that threw the BAML value {@code inboundValue}. */
     public static byte[] hostCallThrown(byte[] inboundValue) {
         WireWriter w = new WireWriter();
         w.writeMessage(HCC_THROWN, inboundValue);
         return w.toByteArray();
     }
 
-    /**
-     * The completion for a callable that raised an exception of the host's own.
-     * {@code handleKey} is the Java registry's key for the {@link Throwable}, so the
-     * engine-built {@code baml.errors.HostCallable} rehydrates the same object by
-     * identity on round trip.
-     */
     public static byte[] hostCallRaised(String className, String message, String traceback, long handleKey) {
         WireWriter exception = new WireWriter();
         exception.writeString(HE_MESSAGE, message);
@@ -1243,14 +887,12 @@ public final class ProtoWriter {
         return w.toByteArray();
     }
 
-    /** The completion for a value the callable produced that does not fit its declared type. */
     public static byte[] hostCallContractViolation(String message) {
         WireWriter w = new WireWriter();
         w.writeString(HCC_CONTRACT_VIOLATION, message);
         return w.toByteArray();
     }
 
-    /** The completion for a failure of the bridge's own. */
     public static byte[] hostCallBridgeFailure(String message) {
         WireWriter w = new WireWriter();
         w.writeString(HCC_BRIDGE_FAILURE, message);

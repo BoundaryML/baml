@@ -1,25 +1,4 @@
 #!/usr/bin/env node
-/**
- * Stage the locally built `wasm/` artifacts into `wasm-publish/` as the
- * publishable npm package `@boundaryml/bridge-wasm`.
- *
- * Why a staging dir: wasm-pack regenerates `wasm/package.json` on every
- * `pnpm build:wasm` (as `@b/bridge_wasm`, a workspace-private name), so the
- * publish metadata can't live there. Local consumers keep their
- * `"@b/bridge_wasm": "link:../pkg-playground/wasm"` deps — pnpm places link:
- * deps by dependency key, so the published twin having a different inner name
- * is fine.
- *
- * Usage:
- *   pnpm build:wasm                       # make sure the artifact is fresh
- *   node scripts/prep-wasm-publish.mjs [version]
- *   cd wasm-publish && npm publish
- *
- * Without [version], a unique canary version is derived from the git HEAD:
- * 0.1.0-canary.<shortsha>. The chosen version is also written to
- * `wasm.version` (committed), which scripts/vercel-build.sh uses to restore
- * the artifact from npm instead of compiling Rust on Vercel.
- */
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -79,7 +58,6 @@ const outPkg = {
   files: ARTIFACTS,
   publishConfig: { access: 'public' },
 };
-// wasm-pack sometimes emits collaborators/scripts that don't belong on npm.
 delete outPkg.collaborators;
 delete outPkg.scripts;
 

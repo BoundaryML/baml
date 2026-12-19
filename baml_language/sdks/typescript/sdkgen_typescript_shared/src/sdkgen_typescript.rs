@@ -1,5 +1,3 @@
-//! Node.js adapter for the shared TypeScript SDK generator.
-
 use std::{collections::HashMap, path::PathBuf};
 
 use baml_sdkgen_types::SymbolPool;

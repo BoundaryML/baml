@@ -1,10 +1,3 @@
-//! The standard-library declarations the runtime's own code names, in one
-//! place and by identity ([`LangItem`]). Load resolves every one whose
-//! package the executable holds ([`runtime_items`], `require_lang_items`), so
-//! a declaration the stdlib renamed or moved refuses the executable instead
-//! of panicking at the first native call that asks for it; `tests/lang_items.rs`
-//! runs that resolution against the toolchain's own standard library.
-
 use baml_base::{ConcreteMediaKind, LangItem, lang_item};
 use baml_type::{BoundaryClass, compiler_aliases, normalize::WellKnownHead, type_kind::TypeKind};
 use bex_vm_types::{PanicClass, types::ErrorClass};
@@ -78,7 +71,6 @@ pub const REFLECT_META: LangItem = lang_item!(Reflect: Meta);
 pub const REFLECT_WITH_META: LangItem = lang_item!(Reflect: WithMeta);
 pub const TRACE_MODE: LangItem = lang_item!(Trace: Mode);
 
-/// Every item this module names.
 pub const ALL: &[LangItem] = &[
     AI_CACHE_DELIMITER,
     AI_FUNCTION_SPEC,
@@ -149,12 +141,6 @@ pub const ALL: &[LangItem] = &[
     TRACE_MODE,
 ];
 
-/// Every declaration the runtime reaches by identity: [`ALL`] and the tables
-/// other crates keep for their own purposes — the reflection view of each
-/// [`TypeKind`], the media wrapper classes, the declarations behind the
-/// compiler's aliases, the algebra's well-known heads, and the generated error
-/// and panic classes. The one list load validates and the resolving test
-/// walks.
 pub fn runtime_items() -> impl Iterator<Item = LangItem> {
     ALL.iter()
         .copied()

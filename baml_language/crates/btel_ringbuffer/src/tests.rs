@@ -58,7 +58,7 @@ fn slot_handoff_wraparound_and_unread_destruction() {
         drop(value);
         producer.join().unwrap();
         assert_eq!(drops.load(Ordering::Relaxed), 1);
-        drop(ring); // Second value remains unread, after wrapping the cursors.
+        drop(ring);
         assert_eq!(drops.load(Ordering::Relaxed), 2);
     });
 }
@@ -77,7 +77,6 @@ fn notify_racing_arm_recheck_and_park() {
                 Wake::park();
             }
             consumer_wake.disarm();
-            // Park may return spuriously. Repeat the actual protocol until data.
             while !consumer_value.load(Ordering::Acquire) {
                 consumer_wake.arm();
                 if !consumer_value.load(Ordering::Acquire) {
@@ -117,8 +116,8 @@ fn registration_close_and_final_drain() {
         });
         let mut writer = registry.register_producer().unwrap();
         registry.close_admission();
-        writer.write_timing(21); // Final events are legal after admission closes.
-        writer.write_timing(21); // Full-buffer spin and a second publication.
+        writer.write_timing(21);
+        writer.write_timing(21);
         drop(writer);
         consumer.join().unwrap();
         assert!(!registry.is_failed());
@@ -141,8 +140,6 @@ mod native {
 
     use super::*;
 
-    // All cross-thread integration cases have a watchdog. A broken wake protocol
-    // fails the test rather than leaving the suite waiting indefinitely.
     fn checked(f: impl FnOnce() + Send + 'static) {
         let (send, receive) = mpsc::channel();
         std::thread::spawn(move || {
@@ -183,8 +180,6 @@ mod native {
             });
             let mut timings = Vec::new();
             let mut spans = Vec::new();
-            // With one slot, only context can be published. VM continuation
-            // must not run until that slot is released for the associated event.
             loop {
                 consumer.refresh();
                 if consumer
@@ -227,7 +222,6 @@ mod native {
             assert_eq!(spans, [Record::Context(id), Record::Value(2)]);
             let mut writer = registry.register_producer().unwrap();
             assert_eq!(writer.pair_id(), pair);
-            // Both writer and reader context must be fresh on reuse.
             writer.write_timing(Record::Context(id));
             consumer.drain(
                 nz(1),
@@ -300,12 +294,12 @@ mod native {
                 assert!(result.unwrap_err().is::<TransportFailed>());
             });
             recv.recv().unwrap();
-            drop(consumer); // Unexpected exit is terminal for the entire registry.
+            drop(consumer);
             writer.join().unwrap();
             assert!(registry.is_failed());
-            assert_eq!(drops.load(Ordering::Relaxed), 1); // Unpublished pending record.
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
             drop(registry);
-            assert_eq!(drops.load(Ordering::Relaxed), 2); // Published unread record.
+            assert_eq!(drops.load(Ordering::Relaxed), 2);
         });
     }
 
@@ -332,7 +326,7 @@ mod native {
     fn many_producers_two_consumers_fifo_and_sparse_wakeup() {
         checked(|| {
             let mut settings = config(4);
-            settings.processors = nz(3); // Also exercise a consumer with no assigned pair.
+            settings.processors = nz(3);
             settings.max_pairs = nz(2);
             let registry = RingRegistry::<(usize, usize), (usize, usize)>::new(settings).unwrap();
             let consumers: Vec<_> = (0..3)

@@ -1,46 +1,17 @@
 name: Nightly BAML Language Release
 
-# Cuts one nightly per night, at midnight America/Los_Angeles, when canary moved
-# since the last one.
-#
-# `CI - BAML Language` used to dispatch a release for every green push to canary,
-# so "nightly" meant "per merge" -- seven cuts landed on 2026-07-29 alone. CI now
-# dispatches only canary cuts (a baml_language/release.toml version bump), and
-# this workflow is the sole site that cuts the nightly channel. That is what lets
-# "one nightly per night" be true rather than merely intended: with a single cut
-# site there is no second claimant to race.
-#
-# Like every dispatcher of release-baml-language.yml, this one pins the run to
-# the immutable `baml-language-source-<sha>` tag CI created for the commit: the
-# release refuses to publish a production run dispatched at any other ref.
-#
-# Skipping is normal and quiet -- a day with no merges has nothing to release.
-# Everything else is loud: this workflow failing is the signal that the nightly
-# channel has stopped advancing.
 on:
   schedule:
-    # GitHub cron is UTC-only and does not honor DST, so midnight in Seattle is
-    # 07:00 UTC under PDT and 08:00 UTC under PST. Both entries fire every day
-    # and the local-clock gate below drops whichever one is not local midnight,
-    # so exactly one survives year-round -- including on the DST transition days
-    # themselves, where the surviving entry swaps over. Minute 7 rather than 0
-    # because GitHub delays scheduled runs most at the top of the hour, and a
-    # delay past 01:00 local forfeits the night.
     - cron: "7 7 * * *"
     - cron: "7 8 * * *"
   workflow_dispatch:
     inputs:
       force:
-        # Deliberately does not override the behind/diverged refusal below --
-        # that is the one guard whose whole point is to stop a human overriding
-        # it in a hurry.
         description: "Cut a nightly even if canary has not moved or a run already exists"
         type: boolean
         default: false
 
 permissions:
-  # `actions: write` dispatches the release; the reads below (CI runs, release
-  # runs, commits, tags) need nothing beyond the default scopes.
   actions: write
   contents: read
 
@@ -55,8 +26,6 @@ defaults:
 jobs:
   dispatch-nightly:
     name: Dispatch nightly release
-    # A fork inherits the schedule but must never cut releases for the upstream
-    # registries (and its token could not dispatch this anyway).
     if: ${{ github.repository == 'BoundaryML/baml' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -219,8 +188,6 @@ jobs:
         if: ${{ steps.decide.outputs.dispatch == 'true' }}
         uses: actions/checkout@v7.0.1
         with:
-          # Compute the requested version from the exact source the release
-          # workflow will independently plan and verify.
           ref: ${{ steps.select.outputs.sha }}
           fetch-depth: 2
           persist-credentials: false
@@ -268,11 +235,6 @@ jobs:
   notify-slack:
     name: Notify Slack on failure
     needs: [dispatch-nightly]
-    # Only on failure. The sibling notifier in release-baml-language.yml runs
-    # `always()` because it fans in from forty jobs and one of them can go green
-    # with a failed step; here there is a single upstream job, so a failed step
-    # is a failed job. Gating keeps the ~365 nights a year that the clock gate
-    # legitimately skips from each paying for a checkout and a `uv` install.
     if: ${{ always() && github.repository == 'BoundaryML/baml' && needs.dispatch-nightly.result == 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -1,34 +1,3 @@
-//! Single-compile snapshot pass over the whole `baml_src/` corpus.
-//!
-//! Every project that compiles cleanly lives in `baml_src/`: the runtime test
-//! namespaces (executed via `baml_cli/tests/baml_corpus.rs`) alongside the
-//! compile-only compiler-phase fixtures under `fixtures/` (excluded from
-//! execution by the `offline` profile in `baml.toml`). This module
-//! builds ONE `ProjectDatabase` over the corpus and derives every snapshot
-//! from that shared compile:
-//!
-//! - per-namespace diagnostics snapshots plus the corpus-wide zero-error
-//!   invariant,
-//! - opt-in representative HIR, MIR and bytecode snapshots,
-//! - opt-in formatter goldens, plus formatting/idempotency of every file.
-//!
-//! `corpus_snapshot_policy.rs` documents each selected example. No blanket
-//! stdlib dumps: runtime, prefix-equivalence and link-oracle tests cover it.
-//!
-//! The snapshot tree mirrors the corpus source tree: a namespace's snapshots
-//! live in `snapshots/baml_src/<same ns_ path>/`, named for their phase
-//! (`hir.snap`, `mir.snap`, `bytecode.snap`), with per-file formatter output
-//! as `<file stem>.fmt.snap` beside them. Every namespace occupies exactly one
-//! directory, so grouping per namespace and mirroring the directory tree are
-//! the same partition.
-//!
-//! The predecessor harness (`projects/compiles/` + build.rs-generated tests)
-//! re-ran the compiler pipeline per project *and* per phase, each in its own
-//! process with no shared Salsa cache — ~23 CPU-minutes, almost all of it
-//! redundant stdlib recompilation. This pass pays for the pipeline once and
-//! reads every phase out of the same database; emit shares the `OptLevel::Two`
-//! MIR memos with the MIR snapshots.
-
 use std::{
     collections::{BTreeMap, HashMap},
     fmt::Write as _,
@@ -56,8 +25,6 @@ fn baml_src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("baml_src")
 }
 
-/// Read every `*.baml` file under `baml_src/`, returning `(relative_path,
-/// content)` pairs sorted by path so the compiled project is deterministic.
 fn read_corpus_files() -> Vec<(String, String)> {
     let root = baml_src_dir();
     let mut files = Vec::new();
@@ -70,8 +37,6 @@ fn collect_baml_files(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) 
     for entry in std::fs::read_dir(dir).expect("read_dir baml_src") {
         let path = entry.expect("dir entry").path();
         if path.is_dir() {
-            // Skip hidden dirs (e.g. a stray `.baml/cache` a CLI run may have
-            // left behind); the corpus is only the checked-in `.baml` sources.
             if path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -86,7 +51,6 @@ fn collect_baml_files(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) 
                 .expect("strip baml_src prefix")
                 .to_string_lossy()
                 .replace('\\', "/");
-            // Normalize line endings so snapshots match across platforms.
             let content = std::fs::read_to_string(&path)
                 .expect("read .baml file")
                 .replace("\r\n", "\n");
@@ -95,11 +59,6 @@ fn collect_baml_files(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) 
     }
 }
 
-/// Directory of a corpus-relative source path — the namespace's own directory.
-/// A namespace occupies exactly one directory in this corpus, so this doubles
-/// as the namespace's identity for grouping. Empty for the corpus root, which
-/// also absorbs synthesized functions (no source file), matching where the
-/// root namespace's own sources live.
 fn source_dir(source_file: &str) -> String {
     Path::new(source_file)
         .parent()
@@ -107,10 +66,6 @@ fn source_dir(source_file: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Emit one snapshot under `snapshots/baml_src[/<dir>]/<name>.snap`.
-///
-/// `dir` mirrors the corpus source tree, so a namespace's snapshots sit in the
-/// snapshot tree exactly where its sources sit in `baml_src/`.
 fn snap(dir: &str, name: &str, content: &str) {
     let path = if dir.is_empty() {
         SNAPSHOT_BASE.to_string()
@@ -126,8 +81,6 @@ fn snap(dir: &str, name: &str, content: &str) {
     });
 }
 
-/// Validate selectors before doing compiler work: a renamed or duplicated
-/// example must fail loudly instead of silently losing golden coverage.
 fn validate_snapshot_policy(files: &[(String, String)]) {
     for (phase, examples) in [
         ("hir", snapshot_policy::HIR),
@@ -172,8 +125,6 @@ fn validate_snapshot_policy(files: &[(String, String)]) {
     }
 }
 
-/// MIR for selected functions in source order. Everything else is still
-/// lowered by full-corpus bytecode emission, but does not get a textual dump.
 fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], out: &mut String) {
     let root = file.source_root(db);
     let module = lower_package(db, root, OptLevel::Two)
@@ -217,8 +168,6 @@ fn snapshot_policy_is_valid() {
     validate_snapshot_policy(&read_corpus_files());
 }
 
-/// Catch orphaned goldens even in a narrow nextest run, where Insta's
-/// package-wide --unreferenced check would also flag unrelated test suites.
 #[test]
 fn snapshot_inventory_matches_policy() {
     fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
@@ -259,7 +208,6 @@ fn snapshot_inventory_matches_policy() {
     collect(root, &mut files);
     let actual: std::collections::BTreeSet<_> = files
         .into_iter()
-        // Diagnostics remain exhaustive and are generated for nonempty groups.
         .filter(|path| {
             !path
                 .file_name()
@@ -290,14 +238,11 @@ fn corpus_snapshots() {
         source_files.push((rel.clone(), sf));
     }
 
-    // ---- Diagnostics: distributed per namespace + the zero-error invariant ----
     let diagnostics = baml_db::collect_compiler2_diagnostics(&db);
 
     let all_files = baml_compiler2_hir::compiler2_all_files(&db);
     let (sources, file_paths) = crate::utils::sources_to_render(&db, &all_files);
 
-    // Diagnostic spans must tightly cover the offending construct, never the
-    // leading/trailing whitespace around it.
     crate::utils::assert_diagnostic_spans_exclude_trivia("baml_src", &diagnostics, &sources);
 
     let config = RenderConfig::test();
@@ -324,15 +269,6 @@ fn corpus_snapshots() {
         );
     }
 
-    // Route each diagnostic to its namespace's own directory, so a warning
-    // sits beside the phase snapshots of the code that produced it. A
-    // namespace with no diagnostics simply has no `diagnostics.snap`.
-    //
-    // The two non-corpus cases get their own visible destination rather than
-    // being dropped: a diagnostic on a builtin file lands in `stdlib/`, and one
-    // with no primary span (hence no file) in `_unlocated.diagnostics.snap`.
-    // Neither occurs today, so neither file exists — if one ever appears, it
-    // appears as a new snapshot instead of vanishing from the suite.
     let corpus_paths: HashMap<baml_db::FileId, String> = source_files
         .iter()
         .map(|(rel, sf)| (sf.file_id(&db), rel.clone()))
@@ -353,8 +289,6 @@ fn corpus_snapshots() {
     }
 
     for ((dir, name), mut diags) in by_dir {
-        // Order by (file, offset) — intrinsic source keys, so the snapshot
-        // never churns on the order the collector happened to produce.
         diags.sort_by_key(|diag| {
             let path = diag
                 .file_id()
@@ -372,7 +306,6 @@ fn corpus_snapshots() {
         snap(&dir, &name, &output);
     }
 
-    // ---- Representative HIR and MIR only; still use the shared database ----
     let selected_file = |path: &str| {
         source_files
             .iter()
@@ -398,23 +331,13 @@ fn corpus_snapshots() {
         snap(&source_dir(example.path), "mir", &out);
     }
 
-    // ---- Bytecode: one emit, snapshotted per namespace ----
-    // `OptLevel::Two` matches what the deleted per-project codegen tests used
-    // (the CLI's level), and O2 lets emit reuse the MIR memos the snapshots
-    // above populated.
     let program = baml_db::CheckedWorld::collect(&db, package)
         .expect("the world checks")
         .compile(baml_compiler2_emit::OptLevel::Two)
         .expect("bytecode emit should succeed for an error-free corpus");
 
-    // Emit mints tag-only type heads (the pointer half exists only once a heap
-    // does), so a signature rendered off the raw program would show
-    // `<unresolved type #tag>`. Display heap-resident functions instead: the
-    // bound pool resolves every head, matching what the runtime shows.
     let heap = crate::engine::bound_pool(&program);
 
-    // Exact emitted names prevent a growing runtime namespace from silently
-    // inflating its golden. Missing functions fail instead of emitting nothing.
     let by_name: BTreeMap<_, _> =
         crate::engine::named_and_interface_body_functions(&program).collect();
     for example in snapshot_policy::BYTECODE {
@@ -441,15 +364,12 @@ fn corpus_snapshots() {
     }
 }
 
-/// Formatter coverage for the corpus: selected files get an output snapshot;
-/// every corpus file must format successfully and idempotently.
 #[test]
 fn corpus_formatter() {
     let files = read_corpus_files();
     validate_snapshot_policy(&files);
     let options = baml_fmt::FormatOptions::default();
 
-    // Collect every violation so one run reports the full set.
     let mut violations: Vec<String> = Vec::new();
 
     for (rel, content) in &files {
@@ -483,7 +403,6 @@ fn corpus_formatter() {
             snap(&source_dir(rel), &format!("{stem}.fmt"), &first);
         }
 
-        // Format a second time — the output must be identical (idempotency).
         match baml_fmt::format(&first, &options) {
             Ok(second) if first != second => violations.push(format!(
                 "formatter is not idempotent for {rel}: second pass differs"

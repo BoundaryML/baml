@@ -1,8 +1,3 @@
-// Bridge-core smoke test: exercises the header-only runtime layer against
-// the real cdylib - version, bytecode-init error surface, call registry
-// fan-out, arg semantics, and buffer moves. End-to-end typed calls are
-// covered by the generated-SDK fixtures (sdk_tests/crates/cpp), which embed
-// real bytecode.
 #include <baml/baml.h>
 
 #include <array>
@@ -31,8 +26,6 @@ static void TestVersion() {
 }
 
 static void TestBytecodeInitRejectsGarbage() {
-  // The happy path is exercised once generated SDKs embed bytecode; here we
-  // pin that the export exists and reports failure as a catchable error.
   const uint8_t garbage[] = {0xde, 0xad, 0xbe, 0xef};
   bool threw = false;
   try {
@@ -61,7 +54,6 @@ static void TestCallRegistryRoundTrip() {
 }
 
 static void TestArgTwoState() {
-  // Non-nullable optional argument (BAML `count: int = 5`).
   baml::arg<int64_t> unset_arg;
   Require(unset_arg.is_unset() && !unset_arg.is_set(),
           "default argument is not unset");
@@ -73,7 +65,6 @@ static void TestArgTwoState() {
   Require(value_arg.is_set() && value_arg.value() == 42,
           "value argument was not preserved");
 
-  // Null is not in a non-nullable argument's type: rejected at compile time.
   static_assert(
       !std::is_constructible<baml::arg<int64_t>, std::nullopt_t>::value,
       "null must not be passable to a non-nullable argument");
@@ -81,7 +72,6 @@ static void TestArgTwoState() {
       !std::is_constructible<baml::arg<int64_t>, std::monostate>::value,
       "null must not be passable to a non-nullable argument");
 
-  // Nullable optional argument (BAML `lang: string? = "en"`).
   baml::arg<std::optional<std::string>> lang_value = std::string("fr");
   Require(lang_value.is_set() && lang_value.value().has_value(),
           "nullable argument lost its value");
@@ -94,7 +84,6 @@ static void TestArgTwoState() {
   Require(lang_null2.is_set() && !lang_null2.value().has_value(),
           "monostate argument is not explicitly null");
 
-  // Bare-null-typed argument: monostate is the VALUE there.
   baml::arg<std::monostate> null_typed_arg = std::monostate{};
   Require(null_typed_arg.is_set(), "bare null argument is not set");
 
@@ -106,7 +95,6 @@ static void TestArgTwoState() {
   }
   Require(threw, "reading an unset argument did not fail");
 
-  // Setters take arg<T> by value; a string literal must convert in one hop.
   struct Opts {
     baml::arg<std::optional<std::string>> lang;
     Opts& set_lang(baml::arg<std::optional<std::string>> v) {
@@ -311,8 +299,6 @@ static void TestTypeValuesCrossAsTheirOneSpelling() {
                                       value.ty_value().SerializeAsString(),
           "a type of compiled declarations was not restated as it came");
 
-  // A live head is a reference: restating one clones it, and a key the
-  // engine does not hold cannot be cloned.
   box->add_type_args()->mutable_enum_()->set_live(~uint64_t{0});
   bool restate_threw = false;
   try {
@@ -377,8 +363,6 @@ static void TestTranscodeKeepsTheTypesTheEngineGave() {
   Require(inbound_map.has_value_type() && inbound_map.value_type().has_map(),
           "map lost its key and value types");
 
-  // A scalar inside a union envelope goes back as the scalar, which implies
-  // its type; the envelope states nothing.
   pb::BamlOutboundValue variant;
   pb::BamlValueUnionVariant* envelope = variant.mutable_union_variant_value();
   envelope->mutable_self_type()
@@ -502,7 +486,7 @@ struct codec<Unencodable> {
     throw bridge_error("this slot cannot be encoded");
   }
 };
-}  // namespace baml
+}
 
 static void TestTupleFailingPartWayKeepsNothingAndDecodesOnce() {
   namespace pb = baml::detail::pb;
@@ -587,8 +571,6 @@ static void TestDynamicValueKeepsTheCarriedTupleType() {
           "a dynamic value's position is not open");
 }
 
-// A media value holds content, never a path. Content that was read from a
-// file keeps the base name of that file.
 static void TestMediaContentReadFromAFileKeepsItsName() {
   const baml::image named =
       baml::image::from_file_content("/nowhere/cat.jpg", "aGk=");
@@ -604,8 +586,6 @@ static void TestMediaContentReadFromAFileKeepsItsName() {
   Require(!baml::image::from_base64("aGk=").name(), "base64 media has a name");
 }
 
-// A media value always has a kind: the type `media` admits each one, and a
-// payload naming none is refused.
 static void TestMediaValuesHaveAKind() {
   namespace pb = baml::detail::pb;
   pb::BamlOutboundValue value;
@@ -638,7 +618,6 @@ namespace callbacks {
 
 namespace pb = baml::detail::pb;
 
-// One argument of a BamlToHostCall: positional, or optional by `name`.
 struct call_arg {
   explicit call_arg(pb::BamlOutboundValue value, std::string name = "")
       : value(std::move(value)), name(std::move(name)) {}
@@ -671,7 +650,6 @@ pb::BamlOutboundValue string_value(const std::string& value) {
   return out;
 }
 
-// `1` inside `levels` lists, each stating its element type.
 pb::BamlOutboundValue nested_list(std::size_t levels) {
   pb::BamlOutboundValue value = int_value(1);
   for (std::size_t i = 0; i < levels; ++i) {
@@ -683,7 +661,6 @@ pb::BamlOutboundValue nested_list(std::size_t levels) {
   return value;
 }
 
-// A BAML error a nested call raised, carrying `value`.
 baml::error nested_error(pb::BamlOutboundValue value) {
   return baml::error("nested", "user.Nested", "",
                      baml::detail::take_thrown_value(value));
@@ -701,10 +678,8 @@ void RequireOutcome(const pb::HostCallCompletion& completion, Outcome outcome,
   }
 }
 
-}  // namespace callbacks
+}
 
-// A callback's call completes with the one outcome each fault is: what the
-// callable did, its breach of contract, or the bridge's own failure.
 static void TestCallbackCompletionsClassifyEachFault() {
   namespace pb = baml::detail::pb;
   using baml::detail::host_call_completion;
@@ -725,8 +700,6 @@ static void TestCallbackCompletionsClassifyEachFault() {
   RequireOutcome(completion, pb::HostCallCompletion::kReturned, "returned");
   Require(completion.returned().int_value() == 2, "returned the wrong value");
 
-  // Arguments the bridge cannot decode, or that do not match the callable's
-  // parameters, are the bridge's own failure, never the callable's.
   RequireOutcome(host_call_completion(plus_one, positional, call_message({})),
                  pb::HostCallCompletion::kBridgeFailure, "missing argument");
   RequireOutcome(host_call_completion(plus_one, positional,
@@ -760,7 +733,6 @@ static void TestCallbackCompletionsClassifyEachFault() {
                  "optional argument by name");
   Require(completion.returned().int_value() == 3, "optional argument lost");
 
-  // An exception of the callable's own is raised, registered for identity.
   const std::function<int64_t(int64_t)> fails = [](int64_t) -> int64_t {
     throw std::out_of_range("missing");
   };
@@ -770,7 +742,6 @@ static void TestCallbackCompletionsClassifyEachFault() {
   Require(completion.raised().message() == "missing" &&
               completion.raised().handle() != 0,
           "raised lost the exception");
-  // So is an SDK error from a nested call that the callable let through.
   const std::function<int64_t(int64_t)> sdk_failure = [](int64_t) -> int64_t {
     throw baml::bridge_error("a nested call's argument was refused");
   };
@@ -779,8 +750,6 @@ static void TestCallbackCompletionsClassifyEachFault() {
                  pb::HostCallCompletion::kRaised,
                  "a nested call's SDK error is the callable's own");
 
-  // A BAML value the callable throws goes back thrown; one too deep for the
-  // wire is the bridge's own failure, reported as such.
   const std::function<int64_t(int64_t)> throws_value = [](int64_t) -> int64_t {
     throw baml::host_throw<std::string>("bad");
   };
@@ -800,10 +769,6 @@ static void TestCallbackCompletionsClassifyEachFault() {
       completion.bridge_failure().find("the wire carries") != std::string::npos,
       "the bridge failure does not say why");
 
-  // A result: too deep for the wire is the bridge's own failure, measured
-  // exactly (48 stated list levels nest 99 messages under the completion,
-  // 49 nest 101); one the encoder finds does not fit its type is the
-  // callable's breach.
   const auto returning = [&](std::size_t levels) {
     const std::function<baml::value(int64_t)> deep =
         [levels](int64_t) -> baml::value {
@@ -825,9 +790,6 @@ static void TestCallbackCompletionsClassifyEachFault() {
                                       call_message({call_arg(int_value(1))})),
                  pb::HostCallCompletion::kContractViolation, "unfit result");
 
-  // A BAML error or panic from a nested call the callable lets through goes
-  // back as the value BAML threw, stated as the engine gave it, as often as
-  // it is let through.
   pb::BamlOutboundValue nested;
   nested.mutable_class_value()->set_name("user.Nested");
   pb::BamlOutboundMapEntry* field = nested.mutable_class_value()->add_fields();
@@ -845,8 +807,6 @@ static void TestCallbackCompletionsClassifyEachFault() {
     Require(completion.thrown().value_type().class_ty().name() == "user.Nested",
             "a forwarded BAML error lost its class");
   }
-  // A forwarded value the host cannot state back, or whose references it
-  // cannot clone, is the bridge's own failure.
   pb::BamlOutboundValue unstatable;
   unstatable.mutable_list_value()
       ->mutable_item_type()
@@ -871,9 +831,6 @@ static void TestCallbackCompletionsClassifyEachFault() {
                  "a forwarded value whose handle cannot be cloned");
 }
 
-// A host callable BAML hands back is the C++ callable this process
-// registered: it decodes to that callable, called directly, and goes back
-// stated under the function type it was registered with.
 static void TestAHostCallableComesBack() {
   namespace pb = baml::detail::pb;
   pb::InboundValue sent;
@@ -934,12 +891,8 @@ uint64_t sent_key(const baml::host_value& value) {
   return sent.handle().key();
 }
 
-}  // namespace host_keys
+}
 
-// Each send of a host key takes one reference and each release gives some
-// back: one value is one key while any reference is out, a received key
-// sent again takes one more, and a key whose references are all given back
-// is gone and is never sent again.
 static void TestHostKeysCountTheirReferences() {
   namespace pb = baml::detail::pb;
   using host_keys::received_key;
@@ -961,7 +914,6 @@ static void TestHostKeysCountTheirReferences() {
   Require(registry.count(key) == 1, "a release gave back the wrong count");
   baml_cpp_host_release_trampoline(key, 1);
   Require(!registry.find_value(key), "a key outlived its references");
-  // A release of a key no longer registered is ignored.
   baml_cpp_host_release_trampoline(key, 1);
 
   bool refused = false;
@@ -974,15 +926,12 @@ static void TestHostKeysCountTheirReferences() {
   Require(refused, "a key no longer registered was sent again");
   Require(!registry.find_value(key), "a refused send registered its key");
 
-  // The value itself is still the host's: sent again, it is registered anew.
   const uint64_t again = sent_key(value);
   Require(again != key && registry.count(again) == 1,
           "a value whose key was released did not register anew");
   baml_cpp_host_release_trampoline(again, 1);
 }
 
-// A send racing the engine's release either takes its reference first, so
-// the key survives the release, or finds the key gone and is refused.
 static void TestASendRacingAReleaseKeepsOrRefusesTheKey() {
   namespace pb = baml::detail::pb;
   using host_keys::received_key;
@@ -1015,9 +964,6 @@ static void TestASendRacingAReleaseKeepsOrRefusesTheKey() {
   Require(kept + refused == 200, "a round was lost");
 }
 
-// A host value decodes to the value this process registered, however often
-// it is decoded; a received `baml::value` holds its host keys while it
-// lives; and only the wire the engine sent carries pins.
 static void TestDecodedHostValuesAreTheRegisteredValue() {
   namespace pb = baml::detail::pb;
   using host_keys::received_key;

@@ -1,19 +1,12 @@
-//! BAML project root discovery.
-
 use std::{
     io,
     path::{Path, PathBuf},
 };
 
 pub const BAML_TOML: &str = "baml.toml";
-/// Marks the top of a workspace.
 pub const BAML_WORKSPACE_TOML: &str = "baml.workspace.toml";
-/// The folder of a project that its BAML files are in. It is part of no name.
 pub const BAML_SRC_DIR: &str = "baml_src";
 
-/// Resolve the path that project discovery should start from.
-///
-/// When `from` is omitted, discovery starts at the current directory.
 pub fn resolve_project_search_start(from: Option<&Path>) -> io::Result<PathBuf> {
     match from {
         Some(from) => std::fs::canonicalize(from),
@@ -21,8 +14,6 @@ pub fn resolve_project_search_start(from: Option<&Path>) -> io::Result<PathBuf> 
     }
 }
 
-/// Convert a search start path into the directory whose ancestors should be
-/// inspected.
 pub fn project_search_dir(path: &Path) -> PathBuf {
     if path.is_file() {
         path.parent()
@@ -33,10 +24,6 @@ pub fn project_search_dir(path: &Path) -> PathBuf {
     }
 }
 
-/// Walk `start` and its ancestors looking for a BAML project marker, stopping at
-/// the filesystem root. Prefer any `baml.toml` owner over manifest-less
-/// `baml_src/` markers; if no manifest is found, use the nearest directory that
-/// owns a `baml_src/` child.
 pub fn find_baml_project_root(start: &Path) -> Option<PathBuf> {
     let start = project_search_dir(start);
     find_baml_project_root_from_ancestors(
@@ -46,9 +33,6 @@ pub fn find_baml_project_root(start: &Path) -> Option<PathBuf> {
     )
 }
 
-/// The folder where baml keeps what it writes for the project at `start`, such
-/// as `.baml/`: the top of the workspace it is in, or else the project's own
-/// folder.
 pub fn find_baml_home(start: &Path) -> Option<PathBuf> {
     project_search_dir(start)
         .ancestors()
@@ -57,14 +41,10 @@ pub fn find_baml_home(start: &Path) -> Option<PathBuf> {
         .or_else(|| find_baml_project_root(start))
 }
 
-/// The directory the BAML files of the project at `project_root` are in. No
-/// `.baml` file outside it belongs to the project.
 pub fn project_source_root(project_root: &Path) -> PathBuf {
     project_root.join(BAML_SRC_DIR)
 }
 
-/// Shared project-root selection rule for callers that use non-`std::path`
-/// filesystems, such as LSP VFS paths.
 pub fn find_baml_project_root_from_ancestors<P, I, HasToml, HasBamlSrc>(
     ancestors: I,
     mut has_baml_toml: HasToml,

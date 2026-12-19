@@ -1,7 +1,3 @@
-//! The code pass: every body of a package compiled into its code bucket
-//! against the package's resolver — serially, or across workers with each
-//! item's tables remapped into the unit's at the merge.
-
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -32,16 +28,12 @@ use crate::{
     refs::{ImportTables, LocalTables, Own, PackageRefs},
 };
 
-/// One package after its code pass: every body compiled into the code
-/// bucket, and the resolver that grew while compiling them.
 pub(super) struct BodyPass<'db> {
     pub(super) code: ObjectPool,
-    /// The code-bucket offset of every compiled function.
     pub(super) offsets: HashMap<FunctionLoc<'db>, u32>,
     pub(super) refs: RefTables,
 }
 
-/// The interned tables a resolver accumulated, detached from its borrows.
 pub(super) struct RefTables {
     pub(super) deps: baml_compiler2_hir::package::DependencyTable,
     pub(super) imports: ImportTables,
@@ -65,8 +57,6 @@ impl RefTables {
     }
 }
 
-/// Compile one bytecode body — its lambda children first — into `objects`
-/// based at `objects_base`, resolving every reference through `refs`.
 #[expect(clippy::too_many_arguments)]
 fn compile_body<'db>(
     lookup: &dyn BcuLookup<'db>,
@@ -127,7 +117,6 @@ fn compile_body<'db>(
     function
 }
 
-/// Per-file display metadata cached once per package emit.
 fn file_metadata(
     db: &dyn crate::Db,
     files: &[SourceFile],
@@ -142,8 +131,6 @@ fn file_metadata(
         .collect()
 }
 
-/// `refs` continues the type pass's resolver: the imports its declarations
-/// interned come first in the unit's tables, then everything the bodies add.
 pub(super) fn emit_bodies<'db>(
     db: &'db dyn crate::Db,
     resolver: &dyn BcuLookup<'db>,
@@ -164,7 +151,6 @@ pub(super) fn emit_bodies<'db>(
     }
 }
 
-/// The code pass, serial: the reference implementation.
 fn emit_bodies_serial<'db>(
     db: &'db dyn crate::Db,
     resolver: &dyn BcuLookup<'db>,
@@ -226,7 +212,6 @@ fn emit_bodies_serial<'db>(
                     mir.arity,
                 ) {
                     Some(function) => function,
-                    // Intrinsics and `__await_any` have no callable body.
                     None => continue,
                 }
             }
@@ -241,9 +226,6 @@ fn emit_bodies_serial<'db>(
     }
 }
 
-/// Pool a compiled function at the next code offset, recording the offset
-/// by declaration: the export tables carry it, so lambdas and literals may
-/// interleave with the slot-owning functions in the code bucket.
 fn place_function<'db>(
     tables: &LocalTables<'db>,
     code: &mut ObjectPool,
@@ -261,34 +243,18 @@ fn place_function<'db>(
     offsets.insert(function, offset);
 }
 
-/// One worker's output for one body: the compiled function, the fragment
-/// pool it minted into, and the import tables it interned — item-local
-/// ordinals, remapped into the unit's tables at the merge.
 struct WorkerItem {
     function: Function,
     fragment: ObjectPool,
     refs: RefTables,
 }
 
-/// Per-body display metadata passed to parallel workers.
 struct BodySeed {
     func_id: FuncId,
     source_file: String,
     line_starts: Arc<[u32]>,
 }
 
-/// The code pass, parallel: byte-identical to the serial pass.
-///
-/// After `lower_package` has built the package's [`BcuModule`], each worker
-/// thread takes one cloned database handle and one warm [`BcuResolver`] for
-/// its lifetime, pulls body indices dynamically, and compiles each body into a
-/// fresh fragment pool based at the code bucket's start with a fresh resolver
-/// whose dependency slots and import ordinals are numbered by first use WITHIN
-/// THE ITEM. The serial merge then splices the fragments in the serial pass's
-/// order, replaying each item's dependency table and remapping its ordinals
-/// into the unit-wide tables — first use per item, items in order, is exactly
-/// the order the serial pass interns in — and replaying the generic-value
-/// interning the serial pass performs across bodies.
 fn emit_bodies_parallel<'db>(
     db: &'db dyn crate::Db,
     main_resolver: &dyn BcuLookup<'db>,
@@ -323,9 +289,6 @@ fn emit_bodies_parallel<'db>(
     let root = types.root;
     let tables = &types.tables;
     if opt >= OptLevel::One {
-        // Pre-warm escape-summary SCC tables (and any stdlib MIR they read) on
-        // the calling thread before entering `rayon::scope`, so parallel emit
-        // workers do not contend on cold package lowering.
         let _ = baml_compiler2_mir::escape::recursive_functions(db, root, opt);
         for &pkg in baml_compiler2_hir::package::visible_packages(db, root) {
             if pkg.kind(db) == baml_base::SourceRootKind::Stdlib {
@@ -335,7 +298,6 @@ fn emit_bodies_parallel<'db>(
     }
     let num_workers = rayon::current_num_threads().min(seeds.len()).max(1);
 
-    // Clone one database handle per worker on the calling thread (`db` is !Sync).
     let handles: Vec<Box<dyn crate::Db + Send>> = (0..num_workers)
         .map(|_| {
             db.parallel_db_handle().unwrap_or_else(|| {
@@ -390,7 +352,6 @@ fn emit_bodies_parallel<'db>(
                                     refs: RefTables::of(refs),
                                 })
                             }
-                            // Builtins mint nothing; the serial merge constructs them.
                             MirFunctionKind::Builtin { .. } => None,
                         };
                         out.push((idx, item));
@@ -456,19 +417,6 @@ fn emit_bodies_parallel<'db>(
     }
 }
 
-/// Splice one worker's fragment into the unit's code bucket, remapping the
-/// item's dependency slots and import ordinals into the unit's tables and
-/// every fragment-relative object operand to its merged index, with the
-/// generic-value interning the serial pass performs replayed in order.
-///
-/// The item's dependency table is replayed first, in its own slot order. The
-/// item met its dependencies in the order the serial pass meets them while
-/// compiling the same body, and a slot interns the hops of its path before
-/// the slot itself, so replaying that order interns in the unit exactly the
-/// packages the serial pass would, in the order it would. The dependency
-/// table is shared by both import spaces: remapping the spaces one after the
-/// other instead would intern a body's object imports' packages ahead of its
-/// global imports' packages.
 fn merge_item(
     code: &mut ObjectPool,
     base: usize,
@@ -483,7 +431,6 @@ fn merge_item(
     } = item;
     let db = refs.db;
     let PackageRefs { deps, imports, .. } = refs;
-    // The unit's slot for each of the item's, by the item's slot number.
     let slots: Vec<DepSlot> = std::iter::once(DepSlot::SELF)
         .chain(item_refs.deps.roots().map(|root| deps.slot(db, root)))
         .collect();
@@ -507,8 +454,6 @@ fn merge_item(
             *slot = GlobalIndex::from_raw(import_operand(global_remap[ordinal]));
         }
     };
-    // A head is a declaration operand: an import ordinal remaps to the
-    // unit's; a local names a type bucket, final before the code pass.
     let mut remap_head = |head: &mut TypeHead| {
         if let Some(ordinal) = import_ordinal(head.operand().raw()) {
             *head = TypeHead::unresolved_operand(ObjectIndex::from_raw(import_operand(
@@ -517,10 +462,6 @@ fn merge_item(
         }
     };
 
-    // Pass 1: append in mint order, interning generic values by their
-    // unit-wide identity — so global operands (a value's base slot may be an
-    // import) and heads (its type arguments) are remapped first. Completed
-    // before any object rewrite so references to later mints resolve too.
     let mut index_map: Vec<usize> = Vec::with_capacity(fragment.len());
     let mut appended: Vec<usize> = Vec::new();
     for mut object in fragment {
@@ -542,9 +483,6 @@ fn merge_item(
         index_map.push(index);
     }
 
-    // Pass 2: object operands — an import to its unit ordinal, a
-    // fragment-relative mint to its merged index; type objects below the
-    // code base are already final.
     let remap_object = |index: &mut ObjectIndex| {
         let raw = index.raw();
         if let Some(ordinal) = import_ordinal(raw) {

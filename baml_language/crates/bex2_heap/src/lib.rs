@@ -1,12 +1,3 @@
-//! Shared STW Generational Immix (`GenImmix`) + Large Object Space (LOS) +
-//! 512-byte Conditional Card Table garbage-collected heap, lock-free Nursery
-//! TLAB carving, Stop-The-World [`SafepointCoordinator`], zero-cost proofs
-//! ([`NoGc`], [`StwGuard`], [`ImmediateValue`]), [`Mutator`]
-//! handle, [`Sentinels`], and [`PackageArenaBuilder`] built cleanly on top of
-//! `bex2_heap_types`.
-//!
-//! Depends ONLY on `bex2_heap_types` and `baml_type`.
-
 #![allow(unsafe_code, clippy::cast_ptr_alignment, clippy::missing_safety_doc)]
 
 pub mod addr;

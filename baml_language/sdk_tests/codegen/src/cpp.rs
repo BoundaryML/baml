@@ -1,30 +1,11 @@
-//! C++ sdk-test codegen.
-//!
-//! [`run_all`] codegens every shared fixture into
-//! `crates/cpp/<fixture>/generated/baml_sdk/` via `sdkgen_cpp`, symlinks the
-//! `customizable/` overlay (test sources live in `customizable/tests/*.cc`)
-//! into the generated tree, and writes the per-fixture `test.sh`
-//! compile-and-run driver the tests invoke.
-//!
-//! The `bridge_cffi` cdylib build is NOT run here — it lives in
-//! `crates/cpp/setup.sh`, which is also what runs this.
-
 use std::{fs, path::Path};
 
 use sdk_test_harness_runner::fixtures;
 
 use crate::{CodegenCtx, Overlay, load_fixture, write_codegen_output};
 
-/// Per-fixture compile-and-run driver, written to `<fixture>/generated/test.sh`.
 const TEST_SH_TEMPLATE: &str = include_str!("templates/cpp_test.sh");
 
-/// Generate every C++ fixture SDK. Called by the `cpp` subcommand of the
-/// `sdk_test_codegen` binary, which `crates/cpp/setup.sh` runs before its
-/// toolchain build.
-///
-/// Codegen failures abort rather than being recorded: this only runs when
-/// someone is running the C++ suite, so a panic here should stop the setup
-/// script outright instead of surfacing later as a separate test.
 pub fn run_all(ctx: &CodegenCtx) {
     let fixtures = fixtures::checked_shared(&ctx.fixtures_root);
     for fixture in fixtures {
@@ -50,8 +31,6 @@ fn codegen_fixture(fixtures_root: &Path, fixture: &str, crate_dir: &Path) {
     write_codegen_output(&baml_sdk, output, fixture);
 
     let mut overlay = Overlay::new(&fixture_root);
-    // Test sources live at `customizable/tests/*.cc`, mirrored into the
-    // generated tree so the CMake build sees one directory.
     overlay.link_tree(&fixture_root.join("customizable"), "");
     overlay.file("test.sh", TEST_SH_TEMPLATE);
     overlay.install();

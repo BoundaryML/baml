@@ -116,7 +116,6 @@ class WrapperManifest {
     implements ReleaseMetadata {}
 }
 
-// HTTPS or loopback HTTP only, e.g. http://127.0.0.1:8080/manifest.
 function secure_url(url: string) -> bool {
     url.starts_with("https://")
         || baml.regex.new("^http://(127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?(/|$)").has_match(url)
@@ -153,7 +152,6 @@ function validate_artifacts(schema: int, artifacts: map<string, Artifact>) -> nu
         {
             ensure(secure_url(artifact.url), "artifact URL must use HTTPS");
             ensure(
-                // A SHA-256 digest: exactly 64 hexadecimal digits.
                 baml.regex.new("^[0-9a-fA-F]{64}$").has_match(artifact.sha256),
                 "invalid artifact sha256",
             );
@@ -171,9 +169,6 @@ function fetch_text(url: string, timeout_seconds: int = DOWNLOAD_TIMEOUT_SECONDS
     response.text()
 }
 
-// Complete the HTTP network span even when the caller needs only the status.
-// A failed drain must preserve that status-based decision, including an accepted
-// telemetry event which must not be retried just because its body was unreadable.
 function discard_response_body(response: baml.http.Response) -> null {
     let _ = response.bytes() catch (error) {
         baml.errors.Io | baml.errors.Timeout => null
@@ -192,7 +187,6 @@ function acquire_lock(path: string) -> baml.fs.Lock {
     throw baml.errors.Io { message: `timed out waiting for install lock ${path}; another installer is still running` };
 }
 
-// Both wire manifest shapes expose this common metadata contract.
 interface ReleaseMetadata {
     schema: int,
     version: string,

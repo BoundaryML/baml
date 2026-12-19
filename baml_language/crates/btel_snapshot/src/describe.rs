@@ -1,11 +1,3 @@
-//! BAML's types as `btel-core` describes them. `btel_core::cas::encode` is the one encoder of a
-//! type description, a declaration's name and a head; what is here answers what it asks of
-//! BAML's own types, borrowing them, so describing a type copies nothing.
-//!
-//! A value's type names its classes and enums by [`TypeIdentity`] ([`ValueHead`]). A recorded
-//! definition's field type names them by [`Head`] ([`FieldHead`]), and is the only place a
-//! projection or a type argument reference is written.
-
 use std::{iter::Map, slice};
 
 use baml_type::{
@@ -20,10 +12,8 @@ use btel_types::Definition;
 
 use crate::{TypeIdentity, definition::Head};
 
-/// The segments of a declaration's namespace.
 pub(crate) type Segments<'a> = Map<slice::Iter<'a, baml_type::Name>, fn(&baml_type::Name) -> &str>;
 
-/// A declaration's name.
 pub(crate) fn name(name: &DeclarationName) -> encode::Name<'_, Segments<'_>> {
     match name {
         DeclarationName::Declared(declared) => encode::Name::Declared {
@@ -38,7 +28,6 @@ pub(crate) fn name(name: &DeclarationName) -> encode::Name<'_, Segments<'_>> {
     }
 }
 
-/// The definition `definition` is: its group's blob and its position there.
 pub(crate) fn definition_ref(definition: &Definition) -> DefinitionRef {
     DefinitionRef {
         group: cas::CasId::from_bytes(definition.group.id()),
@@ -46,7 +35,6 @@ pub(crate) fn definition_ref(definition: &Definition) -> DefinitionRef {
     }
 }
 
-/// How a value's type names a class, enum, interface or alias.
 pub(crate) fn value_head(identity: &TypeIdentity) -> ValueHead<'_, Segments<'_>> {
     match identity {
         TypeIdentity::Resolved(head) => ValueHead::Resolved(head.tag().as_i64(), name(head.name())),
@@ -82,12 +70,9 @@ fn literal(literal: &Literal) -> encode::Literal<'_, Vec<u8>> {
     }
 }
 
-// A value's type.
-
 type ValueType = RecordedTy<TypeIdentity>;
 type ValueParam = baml_type::RecordedFunctionParamTy<TypeIdentity>;
 
-/// A value's type, as `btel-core` asks to have it described.
 #[derive(Clone, Copy)]
 pub(crate) struct Value<'a>(pub(crate) &'a ValueType);
 
@@ -168,11 +153,6 @@ impl<'a> Describe<'a> for Value<'a> {
     }
 }
 
-// A recorded definition's field type.
-
-/// Where a field type's references to other members of its group point: their positions in the
-/// blob, or, while the group's start is chosen, nowhere (`u32::MAX`), since every member is
-/// then the same.
 #[derive(Clone, Copy)]
 pub(crate) enum Placement<'p> {
     Unplaced,
@@ -191,16 +171,12 @@ impl Placement<'_> {
 type FieldTemplate<'h> = RecordedTemplate<Head<'h>>;
 type FieldParam<'h> = baml_type::RecordedTemplateFunctionParamTy<Head<'h>>;
 
-/// A field type, with where its member references point. `'h` is how long
-/// the declarations its heads name are borrowed for: a type is invariant in
-/// its head, so that lifetime cannot be shortened to the borrow of the type.
 #[derive(Clone, Copy)]
 pub(crate) struct Placed<'a, 'h> {
     pub(crate) ty: &'a FieldTemplate<'h>,
     pub(crate) at: Placement<'a>,
 }
 
-/// What a field type names: another member by its position, or a declaration by name.
 fn field_head<'a>(head: &'a Head<'_>, at: Placement<'_>) -> FieldHead<'a, Segments<'a>> {
     match head {
         Head::Member(member) => FieldHead::Member(at.position(*member)),
@@ -211,7 +187,6 @@ fn field_head<'a>(head: &'a Head<'_>, at: Placement<'_>) -> FieldHead<'a, Segmen
     }
 }
 
-/// Each of a sequence of a field type's parts, with the same placement.
 pub(crate) struct Each<'a, T> {
     items: slice::Iter<'a, T>,
     at: Placement<'a>,
@@ -347,7 +322,6 @@ impl<'a, 'h> Describe<'a> for Placed<'a, 'h> {
     }
 }
 
-/// A type's description as `btel-core` writes it: what a decoded description's `encoded` holds.
 #[cfg(test)]
 pub(crate) fn described(ty: &crate::OwnedType) -> Box<[u8]> {
     let mut out = Vec::new();
@@ -372,7 +346,6 @@ mod tests {
         })
     }
 
-    /// A type's head is written as blob format 3 first wrote it.
     #[test]
     fn nominal_identity_tags_preserve_v3_bytes() {
         let tag = TypeTag::from_i64(42);

@@ -1,6 +1,3 @@
-//! Concrete runtime compiler assembled above the engine/compiler dependency
-//! boundary.
-
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -33,11 +30,6 @@ use indexmap::IndexMap;
 const RUNTIME_VIRTUAL_ROOT: &str = "<runtime>";
 const BUILTIN_VIRTUAL_ROOT: &str = "<builtin>";
 
-/// Construct a compiler virtual path without consulting the host OS separator.
-///
-/// Runtime file names are identifiers in the compiler's slash-oriented path
-/// domain, not native filesystem paths. Normalizing backslashes also keeps
-/// requests produced on Windows stable when they cross a process boundary.
 fn runtime_source_virtual_path(path: &str) -> PathBuf {
     let path = path.replace('\\', "/");
     PathBuf::from(format!(
@@ -46,7 +38,6 @@ fn runtime_source_virtual_path(path: &str) -> PathBuf {
     ))
 }
 
-/// Hide the synthetic runtime root in diagnostics using virtual-path rules.
 fn runtime_relative_virtual_path(path: &Path) -> String {
     let normalized = path.to_string_lossy().replace('\\', "/");
     normalized
@@ -56,7 +47,6 @@ fn runtime_relative_virtual_path(path: &Path) -> String {
         .to_string()
 }
 
-/// A mount-boundary failure as a diagnostic.
 fn mount_diagnostic(code: &str, message: String) -> RuntimeCompileDiagnostic {
     RuntimeCompileDiagnostic {
         code: code.to_string(),
@@ -67,10 +57,6 @@ fn mount_diagnostic(code: &str, message: String) -> RuntimeCompileDiagnostic {
     }
 }
 
-/// Mount creation order: every package after the packages its edges reach
-/// (Kahn's algorithm over the request's identity edges, request order among
-/// the ready). `Err` names the offending edge: one reaching a package the
-/// request omits, or the edges of a package inside a cycle.
 fn mount_order(
     packages: &IndexMap<bex_vm_types::RuntimePackageIdentity, RuntimePackageMount>,
 ) -> Result<Vec<bex_vm_types::RuntimePackageIdentity>, String> {
@@ -124,20 +110,6 @@ fn mount_order(
     Ok(order)
 }
 
-/// The wire interface of a package that had no compile, from its projected
-/// surface (`bex_vm_types::RuntimeProjectedSurface`): its own class, enum
-/// and alias rows, its impl rows, the declarations it re-exports by name,
-/// and — for every re-exported edge — every export of the target, by the
-/// target's path (`built` holds the targets' rows; the order the roots are
-/// created in guarantees it). A name exported twice is E0011.
-///
-/// Every head of the surface is a [`MountHead`]: the mount's own by path,
-/// another mount's through one of the mount's own edges, a language
-/// package's by identity. The blob's dependency table is exactly those edges
-/// — every one a direct entry carrying its target's digest (`digest_of`),
-/// since a mount edge never reaches a language package — plus a prelude
-/// entry for each language package a head names, under the package's fixed
-/// name: the same table an export of a compiled package builds.
 fn projected_interface(
     surface: &bex_vm_types::RuntimeProjectedSurface,
     edges: &IndexMap<Name, bex_vm_types::RuntimeMountEdge>,
@@ -150,15 +122,8 @@ fn projected_interface(
     };
     use bex_vm_types::MountHead;
 
-    /// The blob's dependency table under construction: a slot per edge of
-    /// the mount, in edge order, then a prelude slot per language package the
-    /// surface names, in first-use order. An edge is found by its name and a
-    /// prelude slot by its package, each in its own table, so neither lookup
-    /// can answer with the other's entry.
     struct Slots {
         edges: Vec<(Name, Digest)>,
-        /// Each language package's slot index, by its position in
-        /// [`LangPackage::ALL`]; `None` until the surface names it.
         prelude: [Option<usize>; LangPackage::ALL.len()],
     }
 
@@ -179,16 +144,12 @@ fn projected_interface(
                 })
         }
 
-        /// The slot of the language package `package`, by identity: the
-        /// next index past the edges on first use.
         fn prelude(&mut self, package: LangPackage) -> DepSlot {
             let next = self.edges.len() + self.prelude.iter().flatten().count();
             let index = *self.prelude[package as usize].get_or_insert(next);
             DepSlot::of_dependency_index(index)
         }
 
-        /// The table in slot order: the edges, then the prelude slots in
-        /// the order they were handed out.
         fn locators(self) -> Dependencies {
             let mut prelude: Vec<(usize, LangPackage)> = LangPackage::ALL
                 .into_iter()
@@ -236,8 +197,6 @@ fn projected_interface(
         edges: edges
             .iter()
             .map(|(edge, mount_edge)| {
-                // A mount edge never reaches a language package (the prelude
-                // never crosses the seam), so every edge is a digested entry.
                 let digest = match mount_edge.kind {
                     bex_vm_types::types::EdgeKind::Dependency
                     | bex_vm_types::types::EdgeKind::ReExported => digest_of(mount_edge.target),
@@ -308,7 +267,6 @@ fn projected_interface(
             &name,
             ExportedType::Class {
                 qtn: WireName::own(Vec::new(), class.name.clone()),
-                // A class built at run time keeps its state in its fields.
                 body: ExportedClassBody::Fields(fields),
                 methods: Vec::new(),
                 generic_params: Vec::new(),
@@ -369,9 +327,6 @@ fn projected_interface(
         };
         add_reexport(&mut interface, &reexport.name, entry)?;
     }
-    // Every export of a re-exported edge's target, by the target's own path
-    // — its rows and its re-exports alike; a re-export of a re-export is
-    // followed at resolution.
     for (edge, mount_edge) in edges {
         if mount_edge.kind != bex_vm_types::types::EdgeKind::ReExported {
             continue;
@@ -441,9 +396,6 @@ fn projected_interface(
             .map(|(name, ty)| Ok((name.clone(), slots.wire_ty(ty)?)))
             .collect::<Result<Vec<_>, RuntimeCompileDiagnostic>>()?;
         interface.impls.push(ExportedImpl {
-            // The bindings are the row's `associated_types`; the header
-            // names the interface and its arguments only, exactly as a
-            // source impl's does.
             associated_types,
             interface: baml_type::Interface::new(
                 slots.wire(&rule.interface.name)?,
@@ -459,11 +411,6 @@ fn projected_interface(
         });
     }
     Ok(BcuMeta {
-        // Two runtime objects of one shape (two `reflect.Class.new("Token", {})`)
-        // are two mounts, so the claim carries the object's own identity. The
-        // name this request mounts it under must stay out: a package compiled
-        // against it recorded this digest, and may be mounted again beside it
-        // under any alias.
         claimed: baml_base::ClaimedIdentity {
             registry: Some("__runtime_mount".to_owned()),
             name: Some(surface.identity.as_i64().to_string()),
@@ -476,14 +423,6 @@ fn projected_interface(
     .in_deterministic_form())
 }
 
-/// The names the roots of a request take, made distinct: an aliased package
-/// is named by its first alias; a package no alias reaches — one a mount's
-/// edges reach — by the first edge name reaching it; either suffixed with
-/// `$k` when the name is taken. A root's name is display metadata and what
-/// the program spells its declarations by where no edge reaches it; it
-/// resolves nothing — a package reaches itself as `root` only — so it may
-/// coincide with one of the package's own edge names. Every declaration a
-/// consumer can write is spelled through an edge or a re-export.
 fn root_names(
     packages: &IndexMap<bex_vm_types::RuntimePackageIdentity, RuntimePackageMount>,
     aliases: &IndexMap<String, bex_vm_types::RuntimePackageIdentity>,
@@ -517,8 +456,6 @@ fn root_names(
     names
 }
 
-/// Stateless compiler provider. A fresh database is allocated inside every
-/// [`RuntimeCompiler::compile`] call and dropped before the call returns.
 #[derive(Debug, Default)]
 struct ProjectRuntimeCompiler;
 
@@ -668,7 +605,6 @@ fn owned_diagnostic(
     }
 }
 
-/// The level a runtime compile emits at.
 const OPT_LEVEL: OptLevel = OptLevel::One;
 
 impl RuntimeCompiler for ProjectRuntimeCompiler {
@@ -702,10 +638,6 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
                 details: None,
             }]
         })?;
-        // This local is the transience guarantee: no handle to `db` occurs in
-        // either return type, and all retained values below are deep-owned.
-        // The stdlib arrives as precompiled interface blobs (never as source):
-        // its roots are served from those interfaces and hold no files.
         let mut db = ProjectDatabase::new();
         db.ensure_precompiled_stdlib(&stdlib.interfaces);
         let workspace = db
@@ -714,14 +646,6 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
                 baml_base::SourceRootKind::Workspace,
             ))
             .unwrap_or_else(|e| unreachable!("fresh database accepts one workspace root: {e}"));
-        // One root per package OBJECT, served from its interface (the
-        // semantic authority) and holding no files, created after the
-        // packages its edges reach so a re-export resolves to a root that
-        // exists. A root is `Dynamic` (runtime-loaded), so it sorts after
-        // every statically compiled root. The consumer reaches the packages
-        // it mounted under its aliases; a package only an edge reaches has a
-        // root all the same, since a consumer names a re-exported
-        // declaration by the package it is defined in.
         let mount_error = |name: &Name, error: &dyn std::fmt::Display| {
             vec![mount_diagnostic(
                 "E_RUNTIME_MOUNT",
@@ -745,8 +669,6 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
                     (interface.rows, blob.clone())
                 }
                 bex_vm_types::RuntimeMountSurface::Projected(surface) => {
-                    // Every edge's target is mounted already (`mount_order`),
-                    // so its digest is the digest of the root serving it.
                     let interface =
                         projected_interface(surface, &mount.edges, &built, &|identity| {
                             interface_digest(&db, mount_roots[&identity])
@@ -794,10 +716,6 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
             .map_err(|error| mount_error(&alias, &error))?;
         }
         for (path, source) in files {
-            // Runtime input names are package-relative. Mounting them beneath
-            // the synthetic root makes `foo/` namespace derivation behave
-            // exactly like an ordinary project without exposing the synthetic
-            // prefix in diagnostics.
             let virtual_path = runtime_source_virtual_path(&path);
             db.add_or_update_file_in(workspace, &virtual_path, &source)
                 .map_err(|_| {
@@ -811,8 +729,6 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
             .iter()
             .map(|diagnostic| owned_diagnostic(&db, diagnostic))
             .collect();
-        // The one gate: the world's check decides, and a refused world
-        // reports every diagnostic the collection made.
         let Ok(world) = CheckedWorld::check(&collected, workspace) else {
             return Err(diagnostics);
         };
@@ -840,7 +756,6 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
         };
         let opt = OPT_LEVEL;
         let emitted = world.emit_package(opt).map_err(emit_error)?;
-        // A compiled package is a build of its own.
         let build = match (record_build, &emitted.record.metadata) {
             (Some(record), Some(metadata)) => crate::build::registration(
                 &db,
@@ -964,7 +879,6 @@ mod tests {
         assert_eq!(details.related_info[0].span.file, "related.baml");
     }
 
-    /// The errors, as `code message`, of compiling `files` at runtime.
     fn compile_errors(files: &[(&str, &str)]) -> Vec<String> {
         let request = RuntimeCompileRequest {
             files: files

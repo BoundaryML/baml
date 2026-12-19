@@ -1,9 +1,3 @@
-//! Shared type conversion utilities for BAML bridge (C FFI and WASM).
-//!
-//! This crate holds the common protobuf definitions and conversion logic
-//! between host values and `BexExternalValue`, used by both `bridge_cffi`
-//! and `bridge_wasm`.
-
 mod error;
 mod handle_table;
 mod wire_depth;
@@ -25,7 +19,6 @@ mod utils;
 mod value_decode;
 mod value_encode;
 
-/// Generated protobuf module (CFFI / host value types).
 pub mod baml_bridge {
     pub mod cffi {
         #![allow(clippy::doc_markdown, clippy::empty_structs_with_brackets)]
@@ -33,9 +26,7 @@ pub mod baml_bridge {
     }
 }
 
-/// The engine's reference to a host object, the dual of a [`TableKey`].
 pub use bex_project::HostKey;
-/// The engine's handle and the type it states with, for hosts in its process.
 pub use bex_project::{Bounded, Handle, HeapPtr, WeakHeapRef, WireTy};
 pub use error::CtypesError;
 pub use handle_table::{

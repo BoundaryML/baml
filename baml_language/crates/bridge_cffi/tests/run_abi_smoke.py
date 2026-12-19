@@ -1,4 +1,3 @@
-"""Compile and run the public-header smoke consumer as strict C and C++."""
 
 from __future__ import annotations
 

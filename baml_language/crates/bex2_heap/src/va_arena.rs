@@ -1,18 +1,3 @@
-//! Contiguous OS virtual address reservation (`PROT_NONE` until committed)
-//! with lazy page commit and physical-page release (`madvise` / `VirtualAlloc`),
-//! plus zero-cost platform backing abstractions ([`HeapVaLayout`],
-//! [`OldGenBacking`], [`LosBacking`]) so the rest of `bex2_heap` has no
-//! `#[cfg(target_family = "wasm")]` branching.
-//!
-//! - On native targets, Nursery, Old-Gen Immix, and LOS live inside one
-//!   contiguous virtual range aligned to 64 KiB, with region boundaries aligned
-//!   to 8 MiB (`16 KiB_page * 512`) so they never share a card-table OS page.
-//! - On wasm32 there is no virtual memory (`PROT_NONE`). Rather than eagerly
-//!   calling `memory.grow` for the entire 256 MiB maximum budget at startup,
-//!   wasm starts with a small Nursery (2–4 MiB) and grows Old-Gen Immix chunks
-//!   (1 MiB) and LOS extents on demand up to [`max_heap_bytes`], reusing
-//!   released regions through [`GrowOnlyRegions`].
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::{
@@ -20,58 +5,34 @@ use crate::{
     space::os_page_size,
 };
 
-/// Alignment of the heap base address (64 KiB: multiple of 32 KiB Immix block
-/// size and all host OS page sizes up to 64 KiB).
 pub const HEAP_BASE_ALIGN: usize = 64 * 1024;
 
-/// Region boundary alignment (8 MiB = 16 KiB macOS page × 512B card size) so
-/// Nursery, Old-Gen, and LOS never share a card-table OS page.
 pub const REGION_ALIGN: usize = 8 * 1024 * 1024;
 
-/// Byte size of a wasm linear-memory page.
 pub const WASM_PAGE_SIZE: usize = 64 * 1024;
 
-/// Default maximum heap budget on wasm32 (64 MiB). Sized to fit comfortably
-/// inside the smallest Cloudflare Workers isolate (128 MiB total, shared with
-/// V8, compiled Wasm code, Rust stack/dlmalloc, and request buffers). Memory
-/// starts with a 1 MiB Nursery and grows Old-Gen Immix chunks (512 KiB–1 MiB)
-/// and LOS extents on demand up to [`max_heap_bytes`], reusing released regions
-/// through [`GrowOnlyRegions`]. Callers needing more can pass `maxHeapBytes`.
 pub const DEFAULT_WASM_MAX_HEAP_BYTES: usize = 64 * 1024 * 1024;
 
-/// Smallest accepted heap budget for native region-aligned splits (32 MiB).
 pub const MIN_MAX_HEAP_BYTES: usize = 4 * REGION_ALIGN;
 
-/// Smallest accepted heap budget on wasm32 (4 MiB).
-///
-/// On wasm32 the Nursery starts at 2 MiB and Old-Gen / LOS grow on demand,
-/// so budgets as small as 4 MiB are enforced directly without clamping to 32 MiB.
 pub const WASM_MIN_MAX_HEAP_BYTES: usize = 4 * 1024 * 1024;
 
 static MAX_HEAP_BYTES: AtomicUsize = AtomicUsize::new(DEFAULT_WASM_MAX_HEAP_BYTES);
 
-/// Sets the maximum heap budget on wasm32 for heaps created afterwards.
-/// Native heaps ignore it.
 pub fn set_max_heap_bytes(bytes: usize) {
     MAX_HEAP_BYTES.store(bytes, Ordering::Relaxed);
 }
 
-/// The bound set by [`set_max_heap_bytes`], or [`DEFAULT_WASM_MAX_HEAP_BYTES`].
 pub fn max_heap_bytes() -> usize {
     MAX_HEAP_BYTES.load(Ordering::Relaxed)
 }
 
-/// Panics because `space` cannot hold another allocation. The message starts
-/// with `out of memory:`, which embeddings match on to report the failure as
-/// an exhausted heap rather than a runtime bug.
 #[cold]
 #[inline(never)]
 pub fn heap_exhausted(space: &str, detail: core::fmt::Arguments<'_>) -> ! {
     heap_exhausted_with_limit(space, detail, platform::default_limit_bytes())
 }
 
-/// Like [`heap_exhausted`], reporting the explicit `limit_bytes` enforced by
-/// the heap that rejected the allocation (if any).
 #[cold]
 #[inline(never)]
 pub fn heap_exhausted_with_limit(
@@ -87,8 +48,6 @@ pub fn heap_exhausted_with_limit(
     }
 }
 
-/// Splits a total heap budget into `(nursery, old, large_object)` region sizes
-/// (used for sizing policies and tests).
 pub const fn split_heap_budget(max_total: usize) -> (usize, usize, usize) {
     let total = if max_total < 4 * REGION_ALIGN {
         4 * REGION_ALIGN
@@ -110,16 +69,8 @@ pub const fn split_heap_budget(max_total: usize) -> (usize, usize, usize) {
     (nursery, total - nursery - large_object, large_object)
 }
 
-// ============================================================================
-// GrowOnlyRegions (target-independent free list for wasm linear memory)
-// ============================================================================
-
-/// Regions of linear memory that have been grown and later released. Wasm
-/// memory never shrinks, so released regions are kept here, coalesced, and
-/// split on reuse so callers own only the exact bytes they requested.
 #[derive(Default)]
 pub struct GrowOnlyRegions {
-    /// Sorted, non-overlapping `(start, len)` of released regions.
     free: Vec<(usize, usize)>,
 }
 
@@ -128,10 +79,6 @@ impl GrowOnlyRegions {
         Self { free: Vec::new() }
     }
 
-    /// Returns `(raw_start, raw_len, base, reused)` for a region holding `len`
-    /// bytes at `base`, which is aligned to `align`. Reuses a released region if
-    /// one fits (returning any unused prefix/tail to the free list), otherwise
-    /// calls `grow(pages)`.
     pub fn take(
         &mut self,
         len: usize,
@@ -175,8 +122,6 @@ impl GrowOnlyRegions {
         Some((base, len, base, false))
     }
 
-    /// Returns a region obtained from [`Self::take`] for reuse, coalescing
-    /// adjacent free regions.
     pub fn give_back(&mut self, start: usize, raw_len: usize) {
         if raw_len == 0 {
             return;
@@ -201,10 +146,6 @@ impl GrowOnlyRegions {
         }
     }
 }
-
-// ============================================================================
-// OS Virtual Memory / Linear Memory Syscall Isolation
-// ============================================================================
 
 #[cfg(unix)]
 mod os {
@@ -232,9 +173,9 @@ mod os {
             target_os = "openbsd",
             target_os = "dragonfly"
         ))]
-        const FLAGS: std::ffi::c_int = 0x0002 | 0x1000; // MAP_PRIVATE | MAP_ANON
+        const FLAGS: std::ffi::c_int = 0x0002 | 0x1000;
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        const FLAGS: std::ffi::c_int = 0x0002 | 0x0020 | 0x4000; // MAP_PRIVATE | MAP_ANON | MAP_NORESERVE
+        const FLAGS: std::ffi::c_int = 0x0002 | 0x0020 | 0x4000;
 
         let raw_len = aligned_len.checked_add(align)?;
         let ptr = unsafe { mmap(std::ptr::null_mut(), raw_len, PROT_NONE, FLAGS, -1, 0) };
@@ -269,9 +210,9 @@ mod os {
             ) -> std::ffi::c_int;
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        const RELEASE_ADVICE: std::ffi::c_int = 7; // MADV_FREE_REUSABLE
+        const RELEASE_ADVICE: std::ffi::c_int = 7;
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        const RELEASE_ADVICE: std::ffi::c_int = 4; // MADV_DONTNEED
+        const RELEASE_ADVICE: std::ffi::c_int = 4;
         unsafe {
             let _ = madvise(start as *mut std::ffi::c_void, rel_len, RELEASE_ADVICE);
         }
@@ -425,8 +366,6 @@ mod os {
         let (raw_addr, raw_len, base, reused) = regions.take(aligned_len, align, grow)?;
         drop(regions);
         if reused {
-            // SAFETY: `[base, base + aligned_len)` is inside a region of linear
-            // memory that this module grew and that no reservation owns.
             unsafe { std::ptr::write_bytes(base as *mut u8, 0, aligned_len) };
         }
         let usable_len = aligned_len;
@@ -482,18 +421,10 @@ mod os {
     pub(super) const ASSERT_RELEASE_IN_RANGE: bool = true;
 }
 
-/// A contiguous virtual address reservation backed by `mmap(PROT_NONE)` on Unix
-/// (or `VirtualAlloc(MEM_RESERVE)` on Windows) — 0 bytes of physical RSS until
-/// subranges are committed via [`Self::commit`]. On wasm32, backed by linear
-/// memory grown via `memory.grow` and recycled on drop.
 pub struct VaReservation {
-    /// Raw pointer returned by OS reservation (passed to `munmap`/`VirtualFree`).
     raw_ptr: *mut u8,
-    /// Total reserved length passed to OS.
     raw_len: usize,
-    /// Aligned usable start address within `[raw_ptr, raw_ptr + raw_len)`.
     pub base: usize,
-    /// Usable byte length from `base`.
     pub len: usize,
 }
 
@@ -501,9 +432,6 @@ unsafe impl Send for VaReservation {}
 unsafe impl Sync for VaReservation {}
 
 impl VaReservation {
-    /// Reserves `len` bytes of virtual address space with usable `base` aligned
-    /// to `align` (power of two >= OS page size). Zero physical RAM is committed
-    /// on native OSes; on wasm32 grows linear memory (or reuses a released region).
     pub fn reserve(len: usize, align: usize) -> Self {
         Self::try_reserve(len, align).unwrap_or_else(|| {
             heap_exhausted(
@@ -513,8 +441,6 @@ impl VaReservation {
         })
     }
 
-    /// Fallible variant of [`Self::reserve`] returning `None` if linear memory
-    /// or OS virtual address reservation fails.
     pub fn try_reserve(len: usize, align: usize) -> Option<Self> {
         let page = os_page_size();
         let align = align.max(page);
@@ -529,14 +455,11 @@ impl VaReservation {
         })
     }
 
-    /// Usable half-open [`AddrRange`] covered by this reservation.
     #[inline]
     pub const fn range(&self) -> AddrRange {
         AddrRange::from_len(HeapAddr::new(self.base), self.len)
     }
 
-    /// Commits read/write physical backing for `[addr, addr + len)` (expanded
-    /// to OS page boundaries within this reservation).
     pub fn commit(&self, addr: usize, len: usize) {
         if len == 0 {
             return;
@@ -548,8 +471,6 @@ impl VaReservation {
         os::commit(start, end - start);
     }
 
-    /// Releases physical RAM backing `[addr, addr + len)` back to the OS while
-    /// keeping the virtual address range reserved and mapped.
     pub fn release_physical_pages(&self, addr: usize, len: usize) {
         if len == 0 {
             return;
@@ -566,8 +487,6 @@ impl VaReservation {
         os::release_physical_pages(start, end - start);
     }
 
-    /// Reclaims previously released (`MADV_FREE_REUSABLE`) pages on Darwin
-    /// before writing to them again so `phys_footprint` stays accurate.
     pub fn reclaim_physical_pages(&self, addr: usize, len: usize) {
         if len == 0 {
             return;
@@ -590,10 +509,6 @@ impl Drop for VaReservation {
         os::drop_reservation(self.raw_ptr, self.raw_len);
     }
 }
-
-// ============================================================================
-// Zero-Cost Platform Backing Abstractions (Native Contiguous VA vs Wasm Demand-Grown)
-// ============================================================================
 
 #[cfg(not(target_family = "wasm"))]
 mod platform {
@@ -707,13 +622,10 @@ mod platform {
     pub struct MajorGcBudgetGuard<'a>(std::marker::PhantomData<&'a ()>);
 
     impl MajorGcBudgetGuard<'_> {
-        /// Ends the Major GC temporary budget window and enforces the strict
-        /// heap cap (zero-cost no-op on native targets).
         #[inline]
         pub const fn finish(self, _cur_blocks: usize) {}
     }
 
-    /// Zero-cost native Old-Gen Immix backing: one contiguous `[base, end)` VA slice.
     pub struct OldGenBacking {
         range: AddrRange,
     }
@@ -790,7 +702,6 @@ mod platform {
         }
     }
 
-    /// Zero-cost native Large Object Space backing: bump-committed VA slice.
     pub struct LosBacking {
         range: AddrRange,
         watermark: HeapAddr,
@@ -846,16 +757,11 @@ mod platform {
     }
 }
 
-/// Computes the initial wasm32 Nursery VA reservation (2 equal semi-space
-/// slots), honoring an explicit `initial_size` (per semi-space) when provided
-/// and otherwise defaulting to 1 MiB (2 × 512 KiB) — or 512 KiB (2 × 256 KiB)
-/// when `max_total <= 8 MiB` — so fresh isolates stay lightweight even on a
-/// 128 MiB Cloudflare Workers isolate.
 #[cfg(any(test, target_family = "wasm"))]
 pub(crate) const fn wasm_initial_nursery_bytes(initial_size: usize, max_total: usize) -> usize {
-    const MIN_NURSERY: usize = 256 * 1024; // 2 × 128 KiB
-    const MAX_NURSERY: usize = 4 * 1024 * 1024; // 2 × 2 MiB
-    const PAIR_PAGE: usize = 2 * WASM_PAGE_SIZE; // 128 KiB so each semi-space is 64 KiB page-aligned
+    const MIN_NURSERY: usize = 256 * 1024;
+    const MAX_NURSERY: usize = 4 * 1024 * 1024;
+    const PAIR_PAGE: usize = 2 * WASM_PAGE_SIZE;
     let cap = {
         let half = (max_total / 2) & !(PAIR_PAGE - 1);
         if half < MAX_NURSERY {
@@ -921,8 +827,6 @@ mod platform {
     pub struct MajorGcBudgetGuard<'a>(&'a HeapBacking);
 
     impl MajorGcBudgetGuard<'_> {
-        /// Ends the Major GC temporary budget window and enforces the strict
-        /// `max_bytes` heap cap after dead LOS chunks have been swept.
         #[inline]
         pub fn finish(self, cur_blocks: usize) {
             let backing = self.0;
@@ -986,10 +890,6 @@ mod platform {
                 .saturating_sub(self.used_bytes.load(Ordering::Relaxed))
         }
 
-        /// Budget available to Old-Gen chunk growth. During Major GC marking,
-        /// promotion runs before dead LOS chunks are swept, so Old-Gen may
-        /// temporarily borrow up to currently reserved `los_bytes`; the strict
-        /// `max_bytes` cap is enforced immediately after `sweep_unmarked`.
         #[inline]
         pub(super) fn old_gen_remaining_bytes(&self) -> usize {
             let limit = if self.major_gc_active.load(Ordering::Relaxed) {
@@ -1104,10 +1004,6 @@ mod platform {
             }
         }
 
-        /// Kept below Cloudflare Workers' 6-simultaneous-outbound-connection
-        /// cap so a loop (or concurrent requests) that drops unread HTTP
-        /// `Response` objects triggers minor GC and aborts dead host streams
-        /// before exhausting the isolate's connection pool.
         #[inline]
         pub(super) const fn owned_gc_threshold() -> usize {
             4
@@ -1125,7 +1021,6 @@ mod platform {
         }
     }
 
-    /// Demand-grown wasm32 Old-Gen Immix backing: list of 1 MiB `memory.grow` chunks.
     pub struct OldGenBacking {
         chunks: Vec<(VaReservation, usize)>,
         max_blocks: usize,
@@ -1141,7 +1036,7 @@ mod platform {
 
         #[inline]
         pub const fn default_chunk_blocks(compact: bool) -> usize {
-            if compact { 8 } else { 32 } // 1 MiB per demand-grown wasm chunk
+            if compact { 8 } else { 32 }
         }
 
         #[inline]
@@ -1194,9 +1089,6 @@ mod platform {
                 if normal_blocks > 0 {
                     chunk_blocks.min(normal_blocks)
                 } else {
-                    // Borrowing against unswept LOS during Major GC: commit one
-                    // 64 KiB wasm page (2 Immix blocks) at a time so we never
-                    // over-commit past what LOS sweeping will actually reclaim.
                     WASM_PAGE_SIZE >> IMMIX_BLOCK_SHIFT
                 }
             } else {
@@ -1223,7 +1115,6 @@ mod platform {
         }
     }
 
-    /// Demand-grown wasm32 Large Object Space backing.
     pub struct LosBacking {
         chunks: Vec<VaReservation>,
     }
@@ -1263,8 +1154,6 @@ mod platform {
             Some(start)
         }
 
-        /// Returns any completely free LOS chunks back to the shared wasm
-        /// region pool and credits the heap budget so Immix can reuse them.
         pub fn reclaim_empty_chunks(
             &mut self,
             va: &HeapVaLayout,
@@ -1279,8 +1168,6 @@ mod platform {
                     .next_back()
                     .is_some_and(|(&f_start, &f_len)| f_start + f_len >= base + len);
                 if fully_free {
-                    // Carve `[base, base + len)` out of the covering free extent
-                    // (which may have coalesced with adjacent LOS chunks).
                     let (&f_start, &f_len) = free_extents.range(..=base).next_back().unwrap();
                     free_extents.remove(&f_start);
                     let f_end = f_start + f_len;
@@ -1308,16 +1195,6 @@ mod platform {
 
 pub use platform::{LosBacking, MajorGcBudgetGuard, OldGenBacking};
 
-// ============================================================================
-// HeapVaLayout (unified zero-cfg API over `platform::HeapBacking`)
-// ============================================================================
-
-/// Partitioned virtual memory layout for a `GenImmix` [`crate::Heap`].
-///
-/// - On native targets: one contiguous `[nursery | old | large_object]` VA
-///   reservation with lazy page commit.
-/// - On wasm32: `va` holds only the small Nursery (2–4 MiB), while Old-Gen
-///   Immix chunks and LOS extents grow on demand up to [`max_heap_bytes`].
 pub struct HeapVaLayout {
     pub va: VaReservation,
     pub nursery: AddrRange,
@@ -1327,7 +1204,6 @@ pub struct HeapVaLayout {
 }
 
 impl HeapVaLayout {
-    /// Reserves the initial VA layout for `initial_size`.
     pub fn new(initial_size: usize) -> Self {
         let (va, nursery, backing) = platform::HeapBacking::reserve(initial_size);
         Self {
@@ -1354,7 +1230,6 @@ impl HeapVaLayout {
         self.backing.total_len(&self.va)
     }
 
-    /// Identifies which generational space owns `addr`, if any.
     #[inline]
     pub fn region_of(&self, addr: HeapAddr) -> Option<HeapRegion> {
         if self.nursery.contains(addr) {
@@ -1403,29 +1278,22 @@ impl HeapVaLayout {
         self.backing.external_bytes_gc_threshold()
     }
 
-    /// Optional hard cap on total external-byte allocations (enforced on wasm32;
-    /// `None` on native so the check constant-folds away).
     #[inline]
     pub const fn external_bytes_hard_limit(&self) -> Option<usize> {
         self.backing.external_bytes_hard_limit()
     }
 
-    /// Panics with an `out of memory:` message reporting this heap's stored limit.
     #[cold]
     #[inline(never)]
     pub fn exhausted(&self, space: &str, detail: core::fmt::Arguments<'_>) -> ! {
         heap_exhausted_with_limit(space, detail, self.external_bytes_hard_limit())
     }
 
-    /// Returns `true` if Old-Gen can reserve at least one new page without
-    /// exceeding the heap budget (always `true` on native targets).
     #[inline]
     pub fn has_old_gen_budget(&self) -> bool {
         self.backing.has_old_gen_budget()
     }
 
-    /// Enables temporary borrowing against unswept LOS chunks during a Major GC
-    /// mark/promote phase (zero-cost no-op on native targets).
     #[inline]
     pub fn begin_major_gc_budget(&self) -> MajorGcBudgetGuard<'_> {
         self.backing.begin_major_gc_budget()
@@ -1448,8 +1316,6 @@ mod tests {
 
     #[test]
     fn wasm_initial_nursery_sizing_fits_small_isolates() {
-        // Default (native 16 MiB sentinel or 0) starts at 1 MiB for 64 MiB max heap
-        // and 512 KiB for tiny <= 8 MiB budgets.
         assert_eq!(
             wasm_initial_nursery_bytes(crate::heap::INITIAL_SPACE_SIZE, 64 * MIB),
             MIB
@@ -1457,15 +1323,12 @@ mod tests {
         assert_eq!(wasm_initial_nursery_bytes(0, 64 * MIB), MIB);
         assert_eq!(wasm_initial_nursery_bytes(0, 8 * MIB), 512 * 1024);
         assert_eq!(wasm_initial_nursery_bytes(0, 4 * MIB), 512 * 1024);
-        // Explicit `initialHeapBytes` (per semi-space) is honored, page-aligned, and clamped.
         assert_eq!(wasm_initial_nursery_bytes(128 * 1024, 64 * MIB), 256 * 1024);
         assert_eq!(wasm_initial_nursery_bytes(256 * 1024, 64 * MIB), 512 * 1024);
         assert_eq!(wasm_initial_nursery_bytes(512 * 1024, 64 * MIB), MIB);
         assert_eq!(wasm_initial_nursery_bytes(2 * MIB, 64 * MIB), 4 * MIB);
         assert_eq!(wasm_initial_nursery_bytes(16 * MIB, 64 * MIB), MIB);
         assert_eq!(wasm_initial_nursery_bytes(3 * MIB, 4 * MIB), 2 * MIB);
-        // Non-page-aligned max budgets must still produce a `2 * WASM_PAGE_SIZE`-aligned
-        // nursery reservation so both semi-space slots stay 64 KiB / 16-byte aligned.
         let unaligned_cap = wasm_initial_nursery_bytes(2 * MIB, 5_000_010);
         assert_eq!(unaligned_cap % (2 * WASM_PAGE_SIZE), 0);
         assert!(unaligned_cap <= 5_000_010 / 2);
@@ -1495,16 +1358,13 @@ mod tests {
         assert_eq!(start2, base2);
         assert_eq!(raw_len2, WASM_PAGE_SIZE);
 
-        // Returning `start` coalesces with the leftover tail of the initial 2-page growth.
         regions.give_back(start, raw_len);
         let (s3, l3, b3, reused3) = regions.take(50_000, 16, &mut grow).unwrap();
         assert!(reused3);
         assert_eq!((s3, l3, b3), (start, 50_000, start));
-        // Second 50_000 take reuses the split tail without calling `grow`.
         let (s4, l4, b4, reused4) = regions.take(50_000, 16, &mut grow).unwrap();
         assert!(reused4);
         assert_eq!((s4, l4, b4), (start + 50_000, 50_000, start + 50_000));
-        // A request larger than any remaining free region grows fresh pages.
         let (_, _, _, reused5) = regions.take(6 * WASM_PAGE_SIZE, 16, &mut grow).unwrap();
         assert!(!reused5);
 

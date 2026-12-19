@@ -1,30 +1,3 @@
-//! The VM's memo of impl-resolver answers.
-//!
-//! [`ImplResolver`](crate::package_baml::ImplResolver) answers "which impl of
-//! interface `I` does type `T` use" by scanning every rule of `I`, walking the
-//! runtime package graph and proving bounds. `==` on classes and enums,
-//! `${...}` interpolation, json decode and encode, hashing and interface field
-//! reads ask that question on every call, so each VM keeps the answers here.
-//!
-//! An answer depends on three things: the question (the type, the interface
-//! and its arguments), the world the resolver searches (its root, additional
-//! and lexical runtime packages), and the rules that world holds. The key
-//! holds the first two. The rules change only at a few points, and each one
-//! keeps the cache exact:
-//!
-//! - Registering a witness and rewriting a package's rule tables (graft
-//!   `publish`) bump the engine-wide generation in
-//!   [`DynDispatchTables`](crate::package_load::DynDispatchTables). A lookup
-//!   that reads a new generation drops every entry first.
-//! - A garbage collection moves heap objects and frees dead ones.
-//!   [`ImplCache::visit_weak`] rewrites every pointer the entries hold and drops
-//!   each entry that refers to a freed object. Entries are weak: they keep
-//!   nothing alive.
-//!
-//! Each VM (one per `BexThread`) owns its cache, so a lookup takes no lock:
-//! one atomic load of the generation, then a hash lookup. An answer whose
-//! computation overlapped a generation bump is not stored.
-
 use std::hash::{Hash, Hasher};
 
 use baml_type::{Name, StructuralInterface};
@@ -32,17 +5,8 @@ use bex_vm_types::{HeapPtr, RealizedTy, RootVisitor, TypeHead};
 use indexmap::{Equivalent, IndexMap};
 use rustc_hash::FxBuildHasher;
 
-/// A table holding more entries than this is emptied before the next insert.
-/// That bounds a VM that meets an unbounded stream of types, such as generic
-/// instantiations or classes minted in a loop.
 const CAPACITY: usize = 4096;
 
-/// The dynamic world a resolver searches: the package its candidate walk
-/// starts from (null when no runtime package is involved), the package it
-/// also walks, and the package of the running code. The last one matters
-/// even when the walk skips it: substituting a rule's templates reduces
-/// associated-type projections through `BexVm::project`, which searches the
-/// running code's package.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct World {
     pub(crate) root: HeapPtr,
@@ -50,17 +14,12 @@ pub(crate) struct World {
     pub(crate) lexical: HeapPtr,
 }
 
-/// One resolver question, borrowing its types. Lookups hash this form, so a
-/// hit allocates nothing.
 #[derive(Debug, PartialEq, Hash)]
 pub(crate) struct Query<'a> {
     pub(crate) world: World,
-    /// The receiver's concrete base type: a literal or enum-variant type is
-    /// asked as its base, which is all the resolver reads.
     pub(crate) self_ty: &'a RealizedTy,
     pub(crate) interface: TypeHead,
     pub(crate) args: &'a [RealizedTy],
-    /// The associated bindings a membership question pins; empty otherwise.
     pub(crate) assoc: &'a [(Name, RealizedTy)],
 }
 
@@ -76,8 +35,6 @@ impl Query<'_> {
     }
 }
 
-/// The owned form of a [`Query`]. It hashes and compares through
-/// [`Key::as_query`], so the two forms always agree.
 #[derive(Debug)]
 pub(crate) struct Key {
     world: World,
@@ -98,7 +55,6 @@ impl Key {
         }
     }
 
-    /// Follow a collection; `false` when the key names a freed object.
     fn forward(&mut self, follow: &mut impl FnMut(&mut HeapPtr) -> bool) -> bool {
         let mut live = follow(&mut self.world.root);
         live &= follow(&mut self.world.lexical);
@@ -139,9 +95,6 @@ impl Equivalent<Key> for Query<'_> {
 
 pub(crate) type Entries<V> = IndexMap<Key, V, FxBuildHasher>;
 
-/// The explicit rule a question resolved to: the heap `Object::ImplRule`,
-/// whether it lives in the static program image, and the impl's bound type
-/// arguments.
 #[derive(Clone, Debug)]
 pub(crate) struct CachedRule {
     pub(crate) rule: HeapPtr,
@@ -159,24 +112,18 @@ impl CachedRule {
     }
 }
 
-/// What `resolve_implementation` selected: an explicit rule or the
-/// interface's structural default.
 #[derive(Clone, Debug)]
 pub(crate) enum CachedImplementation {
     Explicit(CachedRule),
     Structural(StructuralInterface),
 }
 
-/// A value the cache stores: the answer of one resolver entry point.
 pub(crate) trait Answer: Clone {
-    /// The table this kind of answer lives in.
     fn entries(cache: &mut ImplCache) -> &mut Entries<Self>;
 
-    /// Follow a collection; `false` when the answer names a freed object.
     fn forward(&mut self, follow: &mut impl FnMut(&mut HeapPtr) -> bool) -> bool;
 }
 
-/// `resolve_implements_rule`: the applicable explicit rule, if any.
 impl Answer for Option<CachedRule> {
     fn entries(cache: &mut ImplCache) -> &mut Entries<Self> {
         &mut cache.rules
@@ -187,7 +134,6 @@ impl Answer for Option<CachedRule> {
     }
 }
 
-/// `resolve_implementation`: the explicit rule or structural default, if any.
 impl Answer for Option<CachedImplementation> {
     fn entries(cache: &mut ImplCache) -> &mut Entries<Self> {
         &mut cache.implementations
@@ -201,7 +147,6 @@ impl Answer for Option<CachedImplementation> {
     }
 }
 
-/// `type_implements`: whether the type implements the interface.
 impl Answer for bool {
     fn entries(cache: &mut ImplCache) -> &mut Entries<Self> {
         &mut cache.memberships
@@ -212,10 +157,8 @@ impl Answer for bool {
     }
 }
 
-/// One VM's cached resolver answers. See the module docs.
 #[derive(Default)]
 pub(crate) struct ImplCache {
-    /// The engine generation every entry was computed under.
     generation: u64,
     rules: Entries<Option<CachedRule>>,
     implementations: Entries<Option<CachedImplementation>>,
@@ -223,9 +166,6 @@ pub(crate) struct ImplCache {
 }
 
 impl ImplCache {
-    /// The stored answer to `query`. When the engine's generation is no
-    /// longer the one the entries were computed under, every entry is
-    /// dropped first.
     pub(crate) fn get<V: Answer>(&mut self, generation: u64, query: &Query<'_>) -> Option<&V> {
         if self.generation != generation {
             self.rules.clear();
@@ -236,9 +176,6 @@ impl ImplCache {
         V::entries(self).get(query)
     }
 
-    /// Store `answer`, computed by a resolution that started at generation
-    /// `started` and ended at `now`. If the generation moved in between, the
-    /// rules may have changed under the computation, so nothing is stored.
     pub(crate) fn insert<V: Answer>(
         &mut self,
         started: u64,
@@ -256,10 +193,6 @@ impl ImplCache {
         entries.insert(query.to_key(), answer);
     }
 
-    /// Walk the entries for a collection: repoint every heap pointer they
-    /// hold, and drop each entry that names an object the collection freed.
-    /// The cache is not a root, so every pointer is visited weakly; a null
-    /// package (no runtime package involved) names nothing.
     pub(crate) fn visit_weak(&mut self, visitor: &mut dyn RootVisitor) {
         let mut follow = |ptr: &mut HeapPtr| ptr.is_null() || visitor.visit_weak(ptr);
         forward_entries(&mut self.rules, &mut follow);
@@ -285,8 +218,6 @@ impl ImplCache {
     }
 }
 
-/// Rebuild `entries` through a collection. The keys hash their package
-/// pointers, so a moved package changes its entry's slot.
 fn forward_entries<V: Answer>(
     entries: &mut Entries<V>,
     follow: &mut impl FnMut(&mut HeapPtr) -> bool,

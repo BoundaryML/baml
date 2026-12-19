@@ -220,12 +220,9 @@ fn instances_something_else_can_see_stay_allocated() {
         ("passed", 1),
         ("returned", 1),
         ("stored_in_array", 1),
-        // The segment is handed to a call, so it and the point it holds stay.
         ("stored_in_escaping_object", 2),
         ("captured", 1),
-        // `old` still names the first point after `p` is rebuilt.
         ("stale_alias", 2),
-        // The collector runs `cleanup` on the instance.
         ("finalized", 1),
     ] {
         assert_eq!(allocations(&program, name), expected, "{name}");

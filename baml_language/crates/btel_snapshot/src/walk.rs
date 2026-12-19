@@ -1,18 +1,3 @@
-//! The one enumeration of a blob's content, in encoding order.
-//!
-//! Hashing, numbering, measuring and writing a blob all run this walk with a
-//! different [`Visitor`] and [`Resolver`], so they cannot disagree about what
-//! a blob contains or in which order. A visitor decides what each piece
-//! becomes (hash input, bytes, a length); a resolver decides how a reference
-//! is written (a local number, or a position in another blob).
-//!
-//! Only values (including map keys) may name another blob by its slot. Enum
-//! variant names, descriptive names, media MIME types, URLs and paths, types
-//! and declarations are always written in place, and a blob's own root value
-//! is never a reference to another blob. Media content is written as a value.
-//! A type head or declaration that names a recorded definition holds its
-//! group's ID in place; the walk reports it where it is written, so the
-//! groups a blob names are found in encoding order.
 use baml_type::typetag::TypeTag;
 use bex_str::BexStr;
 pub(crate) use btel_core::cas::encode::infallible;
@@ -30,15 +15,11 @@ use crate::{
     tags::{self, MediaSourceTag, ObjectTag, RootTag, ValueTag},
 };
 
-/// How a declaration identifies itself, written in place: by its recorded
-/// definition, or by its runtime tag.
 pub(crate) struct DeclarationIdentity<'a> {
     pub(crate) tag: TypeTag,
     pub(crate) declared: &'a Declared,
 }
 impl DeclarationIdentity<'_> {
-    /// As `btel-core` writes it: by the definition when there is one, else by the tag, with the
-    /// name either way.
     pub(crate) fn encoded(&self) -> DefinitionIdentity<'_, Segments<'_>> {
         let name = describe::name(&self.declared.name);
         match self.declared.definition {
@@ -48,75 +29,46 @@ impl DeclarationIdentity<'_> {
     }
 }
 
-/// How a reference to an object is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reference {
-    /// A member of this blob, by its local number.
     Local(u32),
-    /// The root value of the child blob in this slot of the child table.
     Child(u32),
-    /// Object `node` of the child blob in `slot`. Only a cycle has objects
-    /// other than its root that another blob can name.
     ChildNode { slot: u32, node: u32 },
 }
 
-/// Decides how references are written in the blob being walked.
 pub(crate) trait Resolver {
-    /// The local number of an object that is always a member of this blob:
-    /// its root object, or a declaration.
     fn member(&mut self, id: ObjectId) -> u32;
     fn object(&mut self, id: ObjectId) -> Reference;
-    /// The child slot of a string stored in its own blob, or `None` when it
-    /// is written in place.
     fn string(&mut self, id: StringId) -> Option<u32>;
-    /// As [`Self::string`], for a bigint.
     fn bigint(&mut self, id: BigintId) -> Option<u32>;
-    /// Whether [`Self::definition`] does anything. A walk that ignores
-    /// definitions skips finding the groups a type names.
     const DEFINITIONS: bool = false;
-    /// A type head or declaration names the definition group `group`.
     fn definition(&mut self, group: CasId) {
         let _ = group;
     }
-    /// The length of the text a media object holds as content. A resolver
-    /// that knows the blob a string was stored in answers from that blob, so
-    /// the object can be written after its capture gave the string up.
     fn content_len(&mut self, s: &Graph, id: StringId) -> usize {
         s.strings[id.0 as usize].byte_len()
     }
 }
 
-/// Receives a blob's content piece by piece.
 pub(crate) trait Visitor {
     type Error;
-    /// One byte: a tag, a flag, or a small enumeration.
     fn byte(&mut self, byte: u8) -> Result<(), Self::Error>;
     fn int(&mut self, value: i64) -> Result<(), Self::Error>;
-    /// A float's raw bits.
     fn bits(&mut self, bits: u64) -> Result<(), Self::Error>;
-    /// A local number, child slot or enum variant.
     fn index(&mut self, index: u32) -> Result<(), Self::Error>;
-    /// Bytes written and hashed as they are, after a length that says how
-    /// many: a redacted value's body.
     fn raw(&mut self, bytes: &[u8]) -> Result<(), Self::Error>;
-    /// A length that is data, not the size of what follows.
     fn length(&mut self, length: usize) -> Result<(), Self::Error>;
-    /// A string as a value or a name. Its digest is the handle's own.
     fn string(&mut self, text: &BexStr) -> Result<(), Self::Error>;
-    /// A map key or field name.
     fn key(&mut self, text: &BexStr) -> Result<(), Self::Error>;
     fn bigint(&mut self, value: &BigInt, digest: Digest) -> Result<(), Self::Error>;
     fn ty(&mut self, ty: &OwnedType, leaf: TypeLeaf) -> Result<(), Self::Error>;
     fn bytes(&mut self, bytes: &[u8], digest: Digest) -> Result<(), Self::Error>;
     fn declaration(&mut self, identity: &DeclarationIdentity<'_>) -> Result<(), Self::Error>;
-    /// A sequence of `len` items follows.
     fn begin_range(&mut self, len: usize) -> Result<(), Self::Error>;
 }
 
-/// Where a value sits in its blob.
 #[derive(Clone, Copy)]
 enum Place {
-    /// The blob's root value.
     Root,
     Nested,
 }
@@ -243,7 +195,6 @@ fn value<V: Visitor, R: Resolver>(
     }
 }
 
-/// A name, written in place.
 fn text<V: Visitor>(v: &mut V, s: &Graph, id: LabelId) -> Result<(), V::Error> {
     v.string(&s.labels[id.0 as usize])
 }
@@ -273,9 +224,6 @@ fn described<V: Visitor, R: Resolver>(
     Ok(())
 }
 
-/// Media content: its length, then its base64 text as a value, which a large
-/// payload leaves to a blob of its own. The length describes the media
-/// without reading that blob.
 fn payload<V: Visitor, R: Resolver>(
     v: &mut V,
     r: &mut R,
@@ -286,7 +234,6 @@ fn payload<V: Visitor, R: Resolver>(
     value(v, r, s, SnapshotValue::String(data), Place::Nested)
 }
 
-/// Whether content loaded from a URL or file follows, then that content.
 fn loaded<V: Visitor, R: Resolver>(
     v: &mut V,
     r: &mut R,
@@ -353,7 +300,6 @@ pub(crate) fn object<V: Visitor, R: Resolver>(
             v.length(data.len())?;
             v.bytes(&s.bytes[data.range.indexes()], data.digest)
         }
-        // The same object with no bytes captured: only the length says more.
         SnapshotObject::Uint8ArrayTruncated { original_len } => {
             v.byte(ObjectTag::Uint8Array as u8)?;
             v.length(*original_len)?;
@@ -472,9 +418,6 @@ pub(crate) fn object<V: Visitor, R: Resolver>(
     }
 }
 
-/// Hash format 6 input: each piece as the encoding writes it, with a leaf's
-/// content replaced by its digest. One stream hashes a whole blob, whether a
-/// [`hash::Hasher`] streams it or a [`hash::BlobHasher`] gathers it.
 impl<H: HashSink> Visitor for H {
     type Error = std::convert::Infallible;
     #[inline]
@@ -546,12 +489,6 @@ impl<H: HashSink> Visitor for H {
     }
 }
 
-/// The encoded length of each piece. Its sum over a blob's root and objects,
-/// plus the header, is the blob's exact size.
-///
-/// Its methods and [`Both`]'s are `inline(always)`: they run once per piece
-/// of every capture on the capturing thread, and left to the optimizer they
-/// cost a measurable share of shaping.
 #[derive(Default)]
 pub(crate) struct Length(pub(crate) u64);
 
@@ -566,7 +503,6 @@ impl Length {
     }
 }
 
-/// Encoded size of a bigint's magnitude: one u64 limb per 64 significant bits.
 pub(crate) fn bigint_limb_bytes(value: &BigInt) -> usize {
     usize::try_from(value.bits().div_ceil(64))
         .unwrap_or(usize::MAX)
@@ -623,7 +559,6 @@ impl Visitor for Length {
     }
     #[inline(always)]
     fn bigint(&mut self, value: &BigInt, _: Digest) -> Result<(), Self::Error> {
-        // Sign, bit length, limbs.
         self.add(1 + 8);
         self.add(bigint_limb_bytes(value));
         Ok(())
@@ -653,7 +588,6 @@ impl Visitor for Length {
     }
 }
 
-/// A visitor and a second one that cannot fail, run together.
 pub(crate) struct Both<A, B>(pub(crate) A, pub(crate) B);
 
 #[expect(

@@ -1,11 +1,3 @@
-//! Decode what a host completed a BAML→host callback with.
-//!
-//! The wire's `HostCallCompletion` is the one completion channel. Its arms are
-//! decoded here into a [`HostCallCompletion`]; every fault the decoder itself
-//! finds — bytes that are not the message, a payload with no outcome, a value
-//! the inbound decoder refuses, a host exception with no handle — is the
-//! bridge's, never the callable's, and lands as a bridge failure.
-
 use bex_project::{
     HostCallCompletion, HostException, HostKey, HostOutcome, HostValueArc, HostValueKind,
 };
@@ -20,12 +12,6 @@ use crate::{
     handle_table::CffiHandleTable,
 };
 
-/// Decode a `HostCallCompletion` payload. Every transfer the payload carries
-/// is journaled and released if the completion is refused: the message is
-/// merged into a retained struct so that a fault in a trailing field still
-/// leaves the outcome parsed before it to be journaled (an outcome arm prost
-/// could not finish is lost with its transfers; that is the host's own
-/// malformed payload).
 pub fn decode_host_call_completion(
     bytes: &[u8],
     handle_table: &CffiHandleTable,
@@ -34,20 +20,15 @@ pub fn decode_host_call_completion(
     let decoded = completion.merge(bytes);
     let mut owners = InboundOwners::new(handle_table);
     if let Err(error) = decoded {
-        // Journal whatever was parsed; the journal releases it on drop.
         match &completion.outcome {
             Some(Outcome::Returned(value) | Outcome::Thrown(value)) => {
-                // The fault is prost's; a collect fault here is a detail of it.
                 let _ = owners.collect(value);
             }
-            // A raised exception's registration is never interned for a
-            // refused completion, so the host keeps it; nothing to journal.
             Some(
                 Outcome::Raised(_) | Outcome::ContractViolation(_) | Outcome::BridgeFailure(_),
             )
             | None => {}
         }
-        // Through `CtypesError`, whose rendering bounds prost's field path.
         return HostCallCompletion::BridgeFailure(format!(
             "the host's completion payload is not a HostCallCompletion: {}",
             crate::CtypesError::from(error)
@@ -86,8 +67,6 @@ pub fn decode_host_call_completion(
     }
 }
 
-/// A host's exception as the engine will build `baml.errors.HostCallable`
-/// from it: its registration is the engine's one reference to the object.
 fn host_exception(raised: WireException) -> Result<HostException, HostCallCompletion> {
     let key = HostKey::new(raised.handle).ok_or_else(|| {
         HostCallCompletion::BridgeFailure(
@@ -95,7 +74,6 @@ fn host_exception(raised: WireException) -> Result<HostException, HostCallComple
         )
     })?;
     let handle = HostValueArc::try_intern(key, HostValueKind::Opaque).map_err(|live| {
-        // The refused raise still handed the engine a reference: give it back.
         bex_project::host_release_dispatch::fire(key, 1);
         HostCallCompletion::BridgeFailure(format!(
             "the host raised an exception under host key {key}, which is live as a {:?} value",
@@ -196,7 +174,6 @@ mod tests {
             decode_host_call_completion(&unregistered.encode_to_vec(), &table),
             HostCallCompletion::BridgeFailure(message) if message.contains("handle 0")
         ));
-        // A thrown value the inbound decoder refuses (a list with no statement).
         let unstated = WireCompletion {
             outcome: Some(Outcome::Thrown(InboundValue {
                 value_type: None,

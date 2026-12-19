@@ -1,11 +1,3 @@
-// Mint a class with an interface impl on every iteration, the shape of a
-// program that builds a dynamic output type per request, then do the
-// request's ordinary work on long-lived types: decode a nested typed order,
-// compare its status and interpolate its lines. 8 orders are built once in
-// setup(); a job runs 200 iterations. Minted classes stay in the engine's
-// witness table until a collection sweeps them; a new class's first `Labeled`
-// lookup reads only its own witnesses, so a job's time does not depend on the
-// jobs before it (B-2000).
 interface Labeled {
   label: string
   function shout(self) -> string throws never {

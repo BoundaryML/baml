@@ -1,8 +1,3 @@
-//! Runtime-bound call allocations for BEP-81's revision-3 entry path.
-//!
-//! Allocation pins the runtime before encoding. Submission transfers retirement
-//! to a lease; failures and completion retire that lease exactly once.
-
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, PoisonError},
@@ -18,8 +13,6 @@ struct Allocation {
     submitted: bool,
 }
 
-/// Owns call IDs from allocation through abandonment or actual completion.
-/// Unknown/retired IDs never create cancellation state.
 #[derive(Default)]
 pub struct CallAllocationTable {
     calls: Mutex<HashMap<u64, Arc<Mutex<Allocation>>>>,
@@ -27,7 +20,6 @@ pub struct CallAllocationTable {
 
 impl CallAllocationTable {
     pub fn allocate(&self, owner: Arc<dyn Bex>) -> Result<u64, BridgeError> {
-        // Validate the owning runtime's clock before publishing the allocation.
         owner.invocation_clock_ns()?;
         let id = CallId::next().0;
         if id == 0 {
@@ -80,8 +72,6 @@ impl CallAllocationTable {
         true
     }
 
-    /// Release only an unsubmitted allocation. A submitted call's lease owns
-    /// retirement, including preparation failures after submission.
     pub fn release(&self, id: u64) -> bool {
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(allocation) = calls.get(&id) else {
@@ -98,8 +88,6 @@ impl CallAllocationTable {
         true
     }
 
-    /// Consume an allocation once, using its original runtime even if the
-    /// installed process-wide runtime changed in the meantime.
     pub fn submit(self: &Arc<Self>, id: u64) -> Result<SubmittedCall, BridgeError> {
         let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         let allocation = calls
@@ -120,9 +108,6 @@ impl CallAllocationTable {
     }
 }
 
-/// Pins the original runtime and retires the allocation on every terminal
-/// path, including preparation failure and unwind. It does not own callbacks
-/// that continue after the BAML result; those have separate execution leases.
 pub struct SubmittedCall {
     id: u64,
     owner: Arc<dyn Bex>,
@@ -216,7 +201,6 @@ mod tests {
         assert!(
             matches!(table.submit(id), Err(BridgeError::DuplicateCallId(found)) if found == id)
         );
-        // A decoder/type validation error unwinds the same lease as completion.
         drop(submitted);
         assert!(table.submit(id).is_err());
         assert!(!table.cancel(id));

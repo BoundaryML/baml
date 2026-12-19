@@ -1,16 +1,37 @@
-# Local host instrumentation audit
+# Local Host Instrumentation Audit
 
-This audit runs generated SDK functions through the real Python and Node
-bridges, awaits runtime shutdown, then asserts exact `baml query` results in
-both `spans` and `span_announcements`. Each language gets a disposable home,
-configuration directory and recordings. `BOUNDARY_API_KEY=local` disables
-cloud selection; every BAML function used here is deterministic and local.
+End-to-end audit suite that runs instrumented Python and TypeScript (Node) SDK
+code through the native bridges, awaits runtime shutdown, and verifies exact SQL
+query results with `baml-cli local recordings query` across `spans`,
+`span_announcements`, `processes`, and `profiler`.
+
+Each test run uses isolated temporary `HOME` and `BAML_HOME` directories, sets
+`BOUNDARY_API_KEY=local` and `DO_NOT_TRACK=1` to disable cloud selection, and
+executes deterministic local BAML functions. Audit subprocesses write under
+`BAML_HOME=<tmp>/config/.baml` and query with `--project-dir <tmp>/config`
+because local recording discovery is project-relative (`<project-dir>/.baml`).
+
+## Suite layout
+
+- `test_recordings.py`: Runs `python_cases.py` and Node
+  `host_recording_audit.test.ts`, then asserts span statuses, captured inputs,
+  outputs, errors, execution context propagation, callback span adoption, and
+  SQL navigation in both `spans` and `span_announcements`.
+- `test_common_types.py`: Runs `python_common_cases.py` and Node
+  `host_common_types.test.ts`, then asserts host capture adapters, SQL equality
+  between host-captured and native BAML classes/enums, custom capture
+  registrations, hostile getter/serializer guards, and capture budget
+  truncation.
+- `test_shutdown.py`: Runs Python and Node subprocesses directly against the
+  native bridges (no generated SDK fixture required) to verify normal exit,
+  repeated explicit `shutdown_runtime()` / `shutdownRuntime()`, and nonzero exit
+  codes all seal recordings and finalize `processes` and `profiler` rows.
 
 ## Reproduce
 
-Run from `baml_language` in an isolated checkout. Generate and build all parts
-from the same revision. The normal SDK setup scripts also perform these steps;
-the commands below install only the tools and fixture this audit needs.
+Run from `baml_language` so the CLI, bridges, and generated fixtures all come
+from the same revision. The normal SDK `setup.sh` scripts perform the same build
+steps; the commands below build only what this audit needs:
 
 ```sh
 cargo build -p baml_cli -p bridge_python -p bridge_typescript -p sdk_test_codegen
@@ -32,68 +53,108 @@ sdks/python/.venv/bin/python -m pytest -o addopts= \
   sdk_tests/audits/host_instrumentation/test_common_types.py \
   sdk_tests/audits/host_instrumentation/test_shutdown.py \
   --basetemp target/host-instrumentation-evidence
+
 cargo test -p baml_query_btel --lib --test engine --test context --test host_inputs
 ```
 
-The Node case is copied into the generated SDK by `sdk_test_codegen`. After
-editing that case, rerun codegen or copy
-`sdk_tests/crates/typescript/function_calls/customizable/host_recording_audit.test.ts`
-to the generated fixture's `node/` directory. Vitest terminates workers without
-the ordinary Node `beforeExit` event, so the independent recording audit awaits
-the existing private native shutdown API. Normal SDK test runs do not do this.
+### Editing Node audit cases
 
-To compare a preserved baseline CLI with the fixed CLI, set `BAML_AUDIT_CLI`
-to its absolute path and run the same pytest command with a distinct
-`--basetemp`. The directory contains execution stdout/stderr and each SQL
-query's full JSON result, diagnostics and recorded extents. A failing query
-keeps its evidence; the test requires sealed recordings and complete outcomes.
+The Node execution fixtures live in:
 
-## Canary audit result
+- `sdk_tests/crates/typescript/function_calls/customizable/host_recording_audit.test.ts`
+- `sdk_tests/crates/typescript/function_calls/customizable/host_common_types.test.ts`
 
-Baseline: `c3a349b05193ac07cecee0d19239a191026929fe`.
+`sdk_test_codegen typescript` copies both into
+`sdk_tests/crates/typescript/function_calls/generated/node/`. After editing
+either file, rerun codegen or copy the updated file into `generated/node/`.
 
-| Case | Observed behavior |
-| --- | --- |
-| Python named input capture | Captured map was unreadable in SQL: `NULL`, `capture_root_mismatch`, exit 1. After the two catalog fixes it renders `{"value":7,"flag":true,"_baml":"application-data"}`; `input_args['value']` is 7, state `present`, exit 0. |
-| Node positional input capture | Captured list had the same decoding failure. After the fix it renders `[7,true]`; `input_args[0]` is 7, state `present`, exit 0. |
-| BAML argument slots | Existing name and positional navigation still work; the ordinary query regression explicitly verifies `{"x":7}`, `input_args['x']` and `input_args[0]`. |
-| Custom `instrument` names | Both bridges retain custom `display_name`. Public SQL `span_name` intentionally exposes FQN, documented in the catalog. Display-label querying is a feature gap, outside this fix. |
-| Sync and async generators | Both reject native generator functions explicitly. The host tracing spec defers generator lifetime support. Ordinary functions returning iterators preserve their iterators and record an opaque output. |
-| Methods and receivers | Decorated Python instance methods, classmethods and staticmethods work. Python rejects decoration of an already bound method through either decorator form; ordinary functions/coroutines are the documented supported shapes. Node preserves `this` and accepts a bound ordinary method. |
-| Per-call context and marker reuse | Concurrent callback calls retain separate distinct IDs and metadata. Per-call overwrite/removal and inherited keys work. A later direct call uses the marker defaults. Each callback has one adopted host span, under the callback future and BAML caller. |
-| Explicit error capture | Python preserves exception identity and captures `ValueError` type/args. Node preserves thrown-object identity and captures a plain object's fields. Native Node `Error` objects were opaque at the baseline; [Common host capture](#common-host-capture) now records their type and message. The error outcome is still `user_error`. |
+Because Vitest terminates workers without Node's ordinary `beforeExit` event,
+these tests await the bridge's private `shutdownRuntime()` helper when
+`BAML_HOST_RECORDING_AUDIT=1` is set. Ordinary SDK test runs do not set this
+variable.
 
-The final bridge audit has six tests: baseline **four fail, two pass**;
-fixed **six pass**. The existing Python host suite has **26 passes**, and the
-Node host suite plus the added execution case has **21 passes**. Query library,
-context, engine and host-input regressions have **46 passes**. Re-querying the
-exact baseline recordings with the fixed CLI succeeds in both views without
-changing their bytes or regenerating them. No streaming source or fixture is
-part of this audit.
+### Comparing CLI builds and inspecting evidence
 
-The fix changes only how the two public SQL views choose a snapshot root for
-`input_args`: host definitions (`definition_key` beginning `host:`) use a value
-root; BAML functions retain their `FunctionArgs` root. No bridge behavior,
-recording schema or capture format changes.
+By default, the pytest suite invokes `target/debug/baml-cli`. Set
+`BAML_AUDIT_CLI` to the absolute path of an alternate `baml-cli` binary and pass
+a distinct `--basetemp` to compare query behavior. Each evidence directory
+retains process stdout/stderr alongside every SQL query's JSON response
+(rows, diagnostics, and seal status). All queries require sealed recordings and
+`complete` outcomes unless a test explicitly expects `value_truncated`.
 
-## Common host capture
+## Span and capture semantics
 
-The follow-up common-type audit records generated BAML classes and generic
-classes, Python generated enums, ordinary Pydantic models, Python `date` and
-`datetime`, Node `Date`, and passed, returned, and raised exceptions. SQL
-equality checks compare host classes, generic arguments, Python enums, and
-callback inputs/outputs with their native BAML counterparts. Nominal captures
-resolve names against the engine's actual declaration tags; the existing
-snapshot transport already represents classes and enums.
+### Span options and defaults
 
-Python Pydantic defaults copy stored declared fields using serialization aliases,
-without invoking `model_dump`, computed properties, or field serializers. Dates
-use ISO strings; Python keeps timezone offsets and naive datetimes have no
-offset. A custom Python timezone stays opaque unless registered. Python
-exceptions expose type and args; Node errors expose type, message, and an
-optional cause. Node enum members are ordinary strings and remain strings.
+- `trace.span()` / `trace.span_sync()` (and chained `Options.span()` /
+  `Options.span_sync()`) request `inputs`, `output`, and `error` by default.
+  Pass `inputs=False` (Python) or `{ inputs: false }` (TypeScript) to opt out of
+  input capture. Opting out only withdraws this span's own request: if a BAML
+  caller requests inputs, the span still captures them.
+- Bare `@trace.instrument` / `@trace.instrument()` (Python) and
+  `trace.instrument(body)` (TypeScript) request outputs and errors without
+  inputs.
+- `trace.empty_span()` / `trace.empty_span_sync()` records a span without
+  requesting value capture.
+- Ordinary sync and async functions are supported; native sync and async
+  generator functions are rejected with `TraceUsageError`. Python supports
+  decorating instance methods, `@classmethod`, and `@staticmethod`, and rejects
+  decorating already-bound methods. TypeScript preserves `this` and accepts
+  bound ordinary functions.
+- Custom display names passed via `name=` / `{ name }` are retained on the host
+  definition; public SQL `span_name` exposes the FQN.
 
-For other application types, register a synchronous projection:
+### Default value capture
+
+Generated BAML classes (including generic classes) and Python generated enums
+record nominal type tags matching native BAML captures so SQL equality works
+between host and BAML spans. Node enum members are plain strings.
+
+**Python** (`sdks/python/src/baml_bridge/_host_capture.py`, `_error_capture.py`,
+`_capture_adapters.py`):
+
+- Builtin scalars and containers: `None`, `bool`, signed 64-bit `int`, finite
+  `float`, `str`, `list`, `tuple`, and string-keyed `dict`.
+- Pydantic `BaseModel`: copies stored declared fields using serialization
+  aliases without invoking `model_dump`, `__iter__`, or field serializers.
+- Standard types: `UUID` and `Decimal` as strings, ordinary `Enum` by value,
+  `dataclass` stored fields, `set`/`frozenset` as lists, and `bytes`/`bytearray`
+  as `{"encoding": "hex", "data": "..."}`.
+- Dates: `date` and `datetime` as ISO strings. `timezone` and `ZoneInfo` offsets
+  are preserved; naive datetimes have no offset; custom `tzinfo` subclasses stay
+  opaque unless registered.
+- HTTP summaries (optional `requests` and `httpx` adapters): method, sanitized
+  URL, and status code. Credentials, query parameters, fragments, headers, and
+  bodies are omitted, and streams are never consumed.
+- Exceptions (`BaseException`): `type`, `module`, guarded `str(error)`
+  `message`, `args`, `cause`, `context`, `suppress_context`, stored
+  `attributes`, `traceback` (up to 64 frames), `exceptions` for
+  `BaseExceptionGroup`, and `validation_errors` (without inputs) for Pydantic
+  `ValidationError`.
+
+**TypeScript / Node** (`sdks/typescript/bridge_typescript/typescript_src/host_capture.ts`):
+
+- Core JS values using JSON-compatible markers: `{$undefined: true}`,
+  `{$hole: true}`, `{$bigint: "..."}`,
+  `{$number: "NaN" | "Infinity" | "-Infinity" | "-0"}`,
+  `{$symbol: {description, key}}`, and unboxed primitive wrapper objects.
+- Collections and binary data: `Map` as `{$map: [[key, value], ...]}`, `Set` as
+  `{$set: [...]}`, `Uint8Array`/`Buffer`/`ArrayBuffer`/`SharedArrayBuffer`/
+  `DataView` as `{encoding: "hex", data: "..."}`, and other typed arrays as
+  `{type, values}`.
+- Builtin objects: `RegExp` as `{$regexp: {source, flags, lastIndex}}`, valid
+  `Date` as an ISO string, invalid `Date` as `{$date: "invalid"}`, and `URL` /
+  fetch `Request` / `Response` using the same sanitized HTTP summary rules.
+- Errors: native `Error` subclasses record `type`, `name`, `message`, safe
+  `stack`, optional `cause`, `AggregateError.errors`, and stored own data
+  `attributes` without running application getters or custom
+  `Error.prepareStackTrace`. `DOMException` records `type`, `name`, `message`,
+  and `code`.
+- Promises, functions, proxies, and weak collections remain opaque.
+
+### Custom projections and budgets
+
+Applications can register synchronous projections for custom types:
 
 ```python
 @trace.capture_for(MyType)
@@ -108,64 +169,15 @@ trace.registerCapture(MyType, value => ({ id: value.id }));
 // Equivalent: trace.captureFor(MyType)(value => ({ id: value.id }));
 ```
 
-Registrations apply to subclasses, prefer the nearest registered base, and
-replace an earlier registration for the same type. Generated BAML types and
-builtin scalars/containers take precedence; registrations can customize the
-default Pydantic, date, and exception adapters. Handler results recursively
-use the same capture policy. These projections affect explicitly requested
-trace captures and do not replace function arguments, returned values, or
-escaping exceptions. Capture remains bounded to depth 8, 512 values, and 64 KiB
-of text; cycles and unsupported objects stay opaque, and budget exhaustion
-produces a truncation marker. Projection failures produce an opaque observation
-and a bounded diagnostic. The audit includes hostile serializer/getter hooks,
-custom handler failures and cycles, native/builtin precedence, asynchronous
-functions, and value/byte budgets.
+Async and generator handlers are rejected with `TypeError`. Registrations apply
+to subclasses (nearest registered base wins) and replace earlier registrations
+for the same type. Generated BAML types and builtin scalars/containers take
+precedence; custom registrations can override default adapters (Pydantic, dates,
+exceptions, HTTP summaries, etc.). Handler results recursively follow the same
+capture rules and affect only trace capture, never application arguments, return
+values, or thrown exceptions.
 
-`trace.span()` requests inputs, outputs and errors, as it does in BAML; pass
-`inputs=False` (Python) or `{ inputs: false }` (Node) to leave the arguments
-out. That withdraws only the function's own request: a BAML caller that
-requests inputs, for example with `$trace = trace.span()`, still records them,
-because the span records a value when either side requests it.
-Instrumentation without options requests outputs and errors only.
-`trace.empty_span()` requests a span without value capture. The equivalent
-builders are available on `trace.Options`; `trace.rich()` has been removed.
-
-Exception defaults include the message, stored attributes, causes, groups, and
-traceback/stack. Python also captures module, implicit context and suppression.
-Python exception messages use guarded `str(error)`; failures retain the other
-fields. Node skips application getters and custom stack formatters. Registered
-exception projections still take precedence over these defaults.
-
-Additional Python defaults cover UUIDs and decimals as strings, ordinary enums
-by value, dataclass fields, sets as lists, and bytes/bytearray as
-`{encoding: "hex", data: "..."}`. Pydantic validation errors expose structured
-field errors without copying validation inputs. Optional requests/httpx request
-and response adapters capture method, URL and status. HTTP summaries omit URL
-credentials, query parameters, fragments, headers and bodies; streams are never
-consumed. Applications can override these adapters with registered projections.
-
-Node defaults preserve core JavaScript values using JSON-compatible markers:
-`{$undefined: true}`, `{$hole: true}`, `{$bigint: "123"}`, and
-`{$number: "NaN" | "Infinity" | "-Infinity" | "-0"}`. Maps use
-`{$map: [[key, value], ...]}` and sets use `{$set: [...]}`. Symbols retain a
-description and global registry key, not live identity. Typed arrays retain
-their type and values; buffers, ArrayBuffers and DataViews use hex bytes.
-Regular expressions retain source, flags and lastIndex; invalid dates use
-`{$date: "invalid"}`. Valid dates retain the existing ISO-string representation.
-URLs and fetch Request/Response objects use the same HTTP summary rules.
-Promises, functions, proxies and weak collections remain opaque.
-
-The Node common-type execution case is
-`sdk_tests/crates/typescript/function_calls/customizable/host_common_types.test.ts`;
-copy it to the generated fixture's `node/` directory when editing without
-rerunning codegen. This follows the same isolated recording and shutdown
-workflow as the original catalog audit above.
-
-The shutdown audit runs actual Python and Node subprocesses to verify normal exit, repeated explicit shutdown and nonzero host exit. Each terminal recording reports SDK lifetime completion with an unknown host outcome, and `baml query` must expose all three completed BAML invocations in the profiler. This audit calls the bridges directly and needs no generated fixture.
-
-Bare Python `@trace.instrument` / `@trace.instrument()` and Node
-`trace.instrument(body)` capture outputs and errors by default, without inputs.
-Pass `trace.span(inputs=True)` (Python) or `trace.span({ inputs: true })` (Node)
-to also capture arguments; pass `trace.empty_span()` for no value capture.
-Audit processes write beneath their explicit `BAML_HOME`; query audits choose
-`<query-root>/.baml` as that root because local CLI queries are project-relative.
+Capture is bounded to depth 8, 512 values, and 64 KiB of UTF-8 text. Cycles and
+unsupported objects become opaque (`{"$opaque": "host_value"}`), budget
+exhaustion produces explicit truncation (`value_truncated`), and projection
+failures produce an opaque observation plus a bounded diagnostic.

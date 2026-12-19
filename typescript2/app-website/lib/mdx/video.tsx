@@ -12,7 +12,6 @@ export default function Video({
 }) {
   return (
     <div className="flex w-full justify-center">
-      {/* {title} */}
       <video
         width={width ?? '100%'}
         height={height ?? 'auto'}

@@ -1,5 +1,3 @@
-//! Only a host test can cross the V2 callback ABI and re-enter a new VM with
-//! its effective inherited state while the selecting hook is still suspended.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(unsafe_code)]
 
@@ -22,7 +20,6 @@ static CALLBACKS: OnceLock<tokio::sync::mpsc::UnboundedSender<OwnedHostInvocatio
     OnceLock::new();
 
 extern "C" fn dispatch(request: *const u8, length: usize) {
-    // SAFETY: the ABI keeps the request slice alive until this dispatch returns.
     let bytes = unsafe { std::slice::from_raw_parts(request, length) };
     let frame = OwnedHostInvocation(HostInvocation::decode(bytes).unwrap());
     CALLBACKS.get().unwrap().send(frame).unwrap();
@@ -128,7 +125,6 @@ async fn host_reentry_inherits_suppression_and_context_then_restores_selection()
                     .await
                     .unwrap();
                 assert_eq!(value, BexExternalValue::Int(7));
-                // Complete the parked BAML call only after its re-entrant child finishes.
                 sys_native::host_dispatch::complete_with_value(frame.0.callback_id, value);
             }
         }

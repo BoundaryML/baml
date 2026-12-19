@@ -72,9 +72,6 @@ function inspect_release(
     }
 }
 
-// Exercises all 5 Rust-backed BAML packages together, including bidirectional
-// BAML -> Rust (pkg_callbacks) -> BAML closure -> Rust (pkg_io + pkg_hash + pkg_regex + pkg_semver)
-// -> BAML round-trips.
 function run_pipeline(
     artifact: string,
     version: string,
@@ -108,11 +105,6 @@ function run_pipeline(
         },
     };
 
-    // Ping-pong: BAML calls Rust (`pkg_callbacks.retry_with_backoff`), which
-    // repeatedly calls back into this BAML closure; on attempt 1 BAML throws
-    // back into Rust (Rust catches + sleeps + retries); on attempt 2 BAML
-    // writes JSON to disk via `pkg_io.FileStore`, reads it back, and echoes
-    // the checksummed record over a real TCP socket via `pkg_io.EchoServer`.
     let attempt_num = 0;
     let stored_bytes = 0;
     let publish = pkg_callbacks.retry_with_backoff(4, 1, () -> {
@@ -146,8 +138,6 @@ function run_pipeline(
         },
     };
 
-    // Pull-based BAML <-> Rust callback stream: Rust calls BAML until "" is returned,
-    // and each BAML step invokes `pkg_hash.sha256_short` in Rust.
     let step_idx = 0;
     let steps = pkg_callbacks.collect_steps(10, () -> {
         step_idx = step_idx + 1;
@@ -158,7 +148,6 @@ function run_pipeline(
         "s" + step_idx.to_string() + ":" + h
     });
 
-    // Direct //rust:allow_object_writes in-place mutation of a BAML array on the GC heap
     let tags: string[] = [report.artifact];
     pkg_callbacks.append_tags(tags, "stage", 2);
 

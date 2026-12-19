@@ -10,10 +10,6 @@ import (
 	"github.com/boundaryml/baml-go/internal/cffi"
 )
 
-// ThrownValue is a BAML value a callback throws. A callback whose declared
-// throws names BAML values returns Throw(value) as its error, with value of
-// the Go type its generated signature documents; the value crosses as the
-// declared throws type, so BAML's typed catch arms match it.
 type ThrownValue[T any] struct {
 	Value T
 }
@@ -26,24 +22,15 @@ func (thrown *ThrownValue[T]) thrownGoType() reflect.Type {
 	return reflect.TypeFor[T]()
 }
 
-// Throw makes value the BAML value a callback throws. Return it as the
-// callback's error.
 func Throw[T any](value T) error {
 	return &ThrownValue[T]{Value: value}
 }
 
-// thrownByCallback is implemented by every ThrownValue, so a value thrown
-// with a Go type other than the callback's declared one is recognized.
 type thrownByCallback interface {
 	error
 	thrownGoType() reflect.Type
 }
 
-// HostCallableError is how a generated callback adapter returns the error its
-// callback returned when the callback's declared throws names BAML values:
-// a value thrown with Throw as the declared Go type T is encoded with encode,
-// as the declared throws type; any other error is classified as every
-// callback's error is.
 func HostCallableError[T any](err error, encode func(T) Input) (Input, error) {
 	if thrown, ok := err.(*ThrownValue[T]); ok {
 		return Input{}, &hostCallThrow{value: encode(thrown.Value)}
@@ -51,24 +38,17 @@ func HostCallableError[T any](err error, encode func(T) Input) (Input, error) {
 	return Input{}, err
 }
 
-// hostCallThrow is a value a generated adapter already encoded as the
-// callback's declared throws type.
 type hostCallThrow struct {
 	value Input
 }
 
 func (*hostCallThrow) Error() string { return "BAML value thrown by a host callable" }
 
-// errorPayload is the value a BAML throw or panic carried, as the engine sent
-// it, together with the engine references it transferred to Go. A callback
-// that returns the error throws this same value on.
 type errorPayload struct {
 	value *cffi.BamlOutboundValue
 	owner *resultOwner
 }
 
-// bamlErrorCarrier is implemented by BamlError and every error type that
-// embeds it.
 type bamlErrorCarrier interface {
 	error
 	bamlError() *BamlError
@@ -76,10 +56,6 @@ type bamlErrorCarrier interface {
 
 func (failure *BamlError) bamlError() *BamlError { return failure }
 
-// bridgeFaultError marks a refusal of the bridge's own: the value is one the
-// callable produced in good faith that the bridge cannot carry (deeper than
-// the wire, a cycle past an encoder's cap, a handle that could not be
-// cloned), as opposed to a value that does not fit its declared type.
 type bridgeFaultError interface {
 	error
 	bridgeFault()
@@ -96,11 +72,6 @@ func isBridgeFault(err error) bool {
 	return errors.As(err, &fault)
 }
 
-// nestingCapError is a value nested past an encoder's own recursion cap. The
-// caps bound the encoders' recursion, not what crosses: the exact measure is
-// checkInboundDepth's. They sit far past the wire's 100 messages (every level
-// a value nests costs at least one), so only a value the wire refuses anyway,
-// a cycle, or a chain of hundreds of Go pointers reaches one.
 type nestingCapError struct {
 	what  string
 	path  string
@@ -111,8 +82,6 @@ func (err *nestingCapError) Error() string {
 	return fmt.Sprintf("encode %s at %s: nesting exceeds %d levels (deeper than the wire carries, or a cycle)", err.what, err.path, err.limit)
 }
 
-// handleCloneError is a handle Go holds that could not be cloned for a
-// request.
 type handleCloneError struct {
 	what string
 	err  error
@@ -124,8 +93,6 @@ func (err *handleCloneError) Error() string {
 
 func (err *handleCloneError) Unwrap() error { return err.err }
 
-// cloneForInput clones key for one inbound occurrence and journals the clone
-// in transaction, which releases it if the request never reaches the engine.
 func cloneForInput(transaction *inputTransaction, key uint64, what string) (uint64, error) {
 	if transaction == nil {
 		return 0, fmt.Errorf("a BAML %s handle is sent only within a call's input transaction", what)
@@ -141,8 +108,6 @@ func cloneForInput(transaction *inputTransaction, key uint64, what string) (uint
 	return cloned, nil
 }
 
-// forwardFault is a value the engine sent Go that Go cannot send back. The
-// engine built the value, so failing to carry it is the bridge's own fault.
 type forwardFault struct {
 	err error
 }
@@ -153,10 +118,6 @@ func (fault *forwardFault) Error() string {
 
 func (fault *forwardFault) Unwrap() error { return fault.err }
 
-// forwardInput is the inbound encoding of a value the engine sent Go, so a
-// callback can throw a BAML error it received on: the same graph, each node
-// stated by the type the engine annotated it with, every engine handle a
-// fresh clone and every host key as it arrived.
 func (payload *errorPayload) forwardInput() Input {
 	return Input{deferred: &inputEncoder{encode: func(transaction *inputTransaction) (*cffi.InboundValue, error) {
 		encoded, err := outboundToInbound(payload.value, transaction)
@@ -199,8 +160,6 @@ func outboundToInbound(value *cffi.BamlOutboundValue, transaction *inputTransact
 			Name: item.EnumValue.GetName(), Value: item.EnumValue.GetValue(),
 		}}}, nil
 	case *cffi.BamlOutboundValue_UnionVariantValue:
-		// A union is not stated on the wire: the selected member states
-		// itself, and the engine holds it to the slot.
 		return outboundToInbound(item.UnionVariantValue.GetValue(), transaction)
 	case *cffi.BamlOutboundValue_ListValue:
 		list := item.ListValue
@@ -341,10 +300,6 @@ func literalToInbound(literal *cffi.BamlLiteralValue) (*cffi.InboundValue, error
 	}
 }
 
-// handleToInbound sends a handle back as it arrived: an engine handle as a
-// fresh clone of its own kind, a host key as the same key with one more
-// reference journalled in transaction, and a host callable stating the
-// function type the engine annotated it with.
 func handleToInbound(handle *cffi.BamlOutboundHandle, transaction *inputTransaction) (*cffi.InboundValue, error) {
 	if handle == nil || handle.GetKey() == 0 {
 		return nil, errors.New("thrown handle is empty")
@@ -377,8 +332,6 @@ func handleToInbound(handle *cffi.BamlOutboundHandle, transaction *inputTransact
 	}
 }
 
-// resendHostKey takes one more reference to a host key the engine sent Go,
-// for sending it back within transaction.
 func resendHostKey(transaction *inputTransaction, key uint64) error {
 	if transaction == nil {
 		return errors.New("a host key is sent only within a call's input transaction")
@@ -390,9 +343,6 @@ func resendHostKey(transaction *inputTransaction, key uint64) error {
 	return nil
 }
 
-// annotationStatement states an annotation the engine sent beside a value.
-// An annotation transfers no reference, so one naming a run-time declaration
-// (by label or by a row Go holds no reference to) cannot be stated back.
 func annotationStatement(ty *cffi.BamlTy) (*cffi.BamlTy, error) {
 	if ty == nil {
 		return nil, errors.New("the engine sent no type annotation")

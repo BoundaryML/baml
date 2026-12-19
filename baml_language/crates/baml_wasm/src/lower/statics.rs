@@ -1,13 +1,3 @@
-//! Static data emission using relocatable [`DataSegId`] / [`DataReloc`] so BOTH
-//! Option A `.o` (linked by `wasm-ld`) and dynamic `.wasm` share one code path.
-//!
-//! Key properties:
-//! - 4-byte `FnPtr` entries in `__baml_static_fn_ptrs` (`R_WASM_TABLE_INDEX_I32`),
-//!   usable directly without runtime conversion.
-//! - Real exported `__baml_class_*` and `__baml_enum_*` 8-byte writable BSS slots
-//!   (matching `baml_cranelift`).
-//! - Real exported `BAML_PROGRAM` descriptor symbol (`no_strip: true`).
-
 use baml_bcu::{FuncId as MirFuncId, LocalTypeDecl, TypeDefId};
 use baml_mir_linker::PackageIdx;
 use baml_native_plan::{
@@ -65,7 +55,6 @@ use crate::{
     module::{DataReloc, ExportedDataSym},
 };
 
-/// Segment ids of static data tables referenced by lowered code.
 #[derive(Default)]
 pub(crate) struct StaticLayout {
     pub(crate) classes: Option<DataSegId>,
@@ -86,7 +75,6 @@ pub(crate) struct StaticLayout {
     pub(crate) long_string_idx: FxHashMap<usize, u32>,
 }
 
-/// Fixed-size data segment builder carrying relocations alongside raw bytes.
 struct StructWriter {
     buf: Vec<u8>,
     relocs: Vec<DataReloc>,
@@ -116,8 +104,6 @@ impl StructWriter {
         self.u64(off, v as u64);
     }
 
-    /// Writes a relocatable data pointer (`seg + addend`) into an 8-byte `AbiSlot`
-    /// slot (relocation on the low 4 bytes; high 4 bytes stay 0).
     fn data_ptr(&mut self, off: usize, seg: DataSegId, addend: u32) {
         self.u64(off, 0);
         self.relocs.push(DataReloc::DataAddr {
@@ -127,7 +113,6 @@ impl StructWriter {
         });
     }
 
-    /// Writes a relocatable 4-byte `u32` data address (e.g. inside `ProgramDescriptor`).
     fn data_addr_u32(&mut self, off: usize, seg: DataSegId, addend: u32) {
         self.u32(off, 0);
         self.relocs.push(DataReloc::DataAddr {
@@ -137,7 +122,6 @@ impl StructWriter {
         });
     }
 
-    /// Writes a relocatable function pointer (`FuncTableIndex`) into an 8-byte `AbiSlot` slot.
     fn func_ptr_word64(&mut self, off: usize, func: FuncId) {
         self.u64(off, 0);
         self.relocs.push(DataReloc::FuncTableIndex {
@@ -146,7 +130,6 @@ impl StructWriter {
         });
     }
 
-    /// Writes a relocatable 4-byte `FnPtr` (`FuncTableIndex`).
     fn func_ptr_u32(&mut self, off: usize, func: FuncId) {
         self.u32(off, 0);
         self.relocs.push(DataReloc::FuncTableIndex {
@@ -161,7 +144,6 @@ impl StructWriter {
     }
 }
 
-/// Interned byte strings referenced by the export and pack tables.
 #[derive(Default)]
 struct BytesPool {
     cache: FxHashMap<Vec<u8>, DataSegId>,
@@ -204,7 +186,6 @@ impl BytesPool {
     }
 }
 
-/// Runs the backend-independent static metadata planner.
 pub(crate) fn prepare_plan(cx: &mut ModCx<'_>, stubs: &Stubs) -> StaticMetadataPlan<FuncId> {
     let mut hooks: FxHashMap<TypeDefId, ClassHookFuncs<FuncId>> = FxHashMap::default();
     for h in &stubs.class_hooks {
@@ -233,8 +214,6 @@ pub(crate) fn prepare_plan(cx: &mut ModCx<'_>, stubs: &Stubs) -> StaticMetadataP
     }
 }
 
-/// Emits all static data segments and the `BAML_PROGRAM` descriptor; returns the
-/// descriptor's [`DataSegId`].
 #[allow(clippy::too_many_lines)]
 pub(crate) fn emit_statics(
     cx: &mut ModCx<'_>,
@@ -253,7 +232,6 @@ pub(crate) fn emit_statics(
         Vec::new(),
     );
 
-    // Emit 4-byte `FnPtr` entries (`R_WASM_TABLE_INDEX_I32`) directly.
     let fn_ptrs_seg = if plan.fn_ptrs.is_empty() {
         None
     } else {
@@ -311,11 +289,6 @@ pub(crate) fn emit_statics(
         long_string_idx: plan.long_string_idx.clone(),
     };
 
-    // Emit one real exported 8-byte writable BSS symbol per class/enum
-    // (`__baml_class_*` / `__baml_enum_*`), identical to `baml_cranelift`!
-    // Each symbol is in its own data segment (or separate exported symbol) so
-    // `wasm-ld` resolves every `std_*` and user BEP-092 crate reference directly,
-    // and `materialize_static_metadata` fills every slot via `__baml_*_symbol_slots`.
     let emit_symbol_slots =
         |cx: &mut ModCx<'_>, kind: &str, names: &[String]| -> Option<DataSegId> {
             if names.is_empty() {
@@ -342,7 +315,6 @@ pub(crate) fn emit_statics(
     let class_slots = emit_symbol_slots(cx, "class", &plan.class_symbols);
     let enum_slots = emit_symbol_slots(cx, "enum", &plan.enum_symbols);
 
-    // Inline static SmallStringObjects.
     for (idx, text) in cx.reach.strings.iter().enumerate() {
         let bytes = text.as_bytes();
         if bytes.len() > SmallStringObject::MAX_LEN {
@@ -462,7 +434,6 @@ pub(crate) fn emit_statics(
 
     let pack_seg = emit_pack_dispatch(cx, &mut pool, pack, exported_count)?;
 
-    // Build `BAML_PROGRAM` descriptor (v1 for plain static, v2 for dynamic / runtime-compile).
     let is_v2 = !matches!(cx.target, Target::Static);
     let num_words = if is_v2 {
         PROGRAM_DESCRIPTOR_V2_WORDS
@@ -594,8 +565,6 @@ fn fill_descriptor_v2(
     }
 }
 
-/// Writes the export table. Returns `(exported_func_count, export_table_seg, patches)`
-/// where each patch is `(target_seg, byte_offset_in_seg, type_index)`.
 #[allow(clippy::too_many_lines)]
 fn emit_export_table(
     cx: &mut ModCx<'_>,

@@ -1,16 +1,9 @@
-//! Dependency binding: each slot of a unit's or tail's dependency table
-//! bound to a package of the set: a language package by identity, any other by
-//! the edges that lead to it, checked against its interface fingerprint.
-
 use baml_linker_types::{Dependencies, PackageRecord};
 use baml_type::wire::InterfaceCheck;
 use bex_vm_types::types::{EdgeKind, PackageKind};
 
 use super::{LinkError, LinkPackageId, Linker, PerPackage};
 
-/// A package's bound dependency tables: its unit's and its tail's, each
-/// indexed by [`DepSlot`](baml_linker_types::DepSlot) (slot 0 is the package
-/// itself).
 pub(super) struct Tables {
     pub(super) unit: Vec<LinkPackageId>,
     pub(super) tail: Vec<LinkPackageId>,
@@ -29,9 +22,6 @@ impl Linker<'_, '_> {
         })
     }
 
-    /// Bind one dependency table (a unit's or a tail's) against the set
-    /// ([`baml_type::wire::bind`]): a language package by identity, any other
-    /// by the edges that lead to it, checked against the interface digest the table records.
     fn bind(
         &self,
         owner: LinkPackageId,
@@ -39,15 +29,12 @@ impl Linker<'_, '_> {
     ) -> Result<Vec<LinkPackageId>, LinkError> {
         use baml_type::wire::BindError;
         let package = self.set.name(owner);
-        // The first edge of the owner's that reaches a slot, as errors name it.
         let edge_of = |slot: baml_linker_types::DepSlot| dependencies.direct_edge(slot).cloned();
         baml_type::wire::bind(self, owner, dependencies).map_err(|error| match &error {
             BindError::MissingLanguage { language, .. } => LinkError::MissingLanguagePackage {
                 package: package.clone(),
                 language: *language,
             },
-            // An edge of the owner's that locates nothing: say which of the
-            // three reasons it is.
             BindError::UnknownEdge { from, edge, .. } if from.is_self() => {
                 let found = self
                     .set
@@ -108,9 +95,6 @@ impl baml_type::wire::PackageGraph for Linker<'_, '_> {
         self.set.language_package(language)
     }
 
-    /// Only a dependency edge to an ordinary package locates one: a language
-    /// package is bound by identity, and a re-export edge exists at run time
-    /// alone.
     fn edge(&self, from: LinkPackageId, edge: &baml_base::Name) -> Option<LinkPackageId> {
         self.set
             .package(from)

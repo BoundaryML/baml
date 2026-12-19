@@ -1,11 +1,6 @@
 /** biome-ignore-all lint/style/useFilenamingConvention: a test file is named for the file it tests */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// A port is part of a panel's identity: its port mapping and the WS URL
-// baked into its HTML both name the server it was built for. After a
-// server restart the port changes, and reusing the panel would leave it
-// pointed at a process that is gone.
-
 const { created } = vi.hoisted(() => {
   interface Created {
     portMapping: { webviewPort: number; extensionHostPort: number }[];

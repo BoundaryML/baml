@@ -1,27 +1,7 @@
-//! Structural traversal of an [`ExprBody`] arena.
-//!
-//! An `ExprBody` is a flat arena, but the nodes in it form a tree rooted at
-//! [`ExprBody::root_expr`]. Iterating the arena directly and iterating the tree
-//! are *not* the same thing, and the difference is load-bearing: a lambda's
-//! body hangs off its `Expr::Lambda` node, so a flat scan sees a `throw` written
-//! inside a lambda as though the enclosing function wrote it.
-//!
-//! These helpers enumerate a node's *direct children* and leave descent to the
-//! caller, because whether to enter a lambda body is a per-analysis decision —
-//! scope building enters it, effect analysis must not. A caller that stops at
-//! lambdas checks the node itself before recursing:
-//!
-//! ```ignore
-//! if matches!(body.exprs[id], Expr::Lambda(_)) {
-//!     return; // a lambda's effects belong to the lambda, not to us
-//! }
-//! ```
-
 use std::collections::HashSet;
 
 use crate::ast::{Expr, ExprBody, ExprId, Stmt, StmtId, TemplateSegment, TemplateTag};
 
-/// A direct child of an expression or statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BodyNode {
     Expr(ExprId),
@@ -29,12 +9,6 @@ pub enum BodyNode {
 }
 
 impl ExprBody {
-    /// Append the direct children of `id` to `out`, in source order.
-    ///
-    /// A lambda's body is deliberately *not* a child. It is an `ExprId` in this
-    /// same arena, reachable through [`crate::ast::LambdaDef::body`] — but a
-    /// lambda is a value, so what its body does belongs to the lambda. Callers
-    /// that want it ask for it explicitly.
     pub fn expr_children(&self, id: ExprId, out: &mut Vec<BodyNode>) {
         match &self.exprs[id] {
             Expr::Literal(_)
@@ -131,14 +105,6 @@ impl ExprBody {
                 out.extend(tail_expr.map(BodyNode::Expr));
             }
             Expr::Template { tag, segments } => {
-                // Both representations, because they carry different things and
-                // HIR/TIR each read only one: `segments` holds the user's
-                // `${…}` expressions (what diagnostics and name resolution
-                // point at), while the tag payload holds the desugared
-                // realization — the concat chain, its `.to_string()` calls, the
-                // `${for}` accumulators. Effect and call-graph analysis need the
-                // latter. The two share `ExprId`s by construction, which is why
-                // `reachable_excluding_lambdas` must de-duplicate.
                 match tag {
                     TemplateTag::Default { elaborated } => out.push(BodyNode::Expr(*elaborated)),
                     TemplateTag::Custom { tag, body } => {
@@ -153,9 +119,6 @@ impl ExprBody {
         }
     }
 
-    /// Append the direct children of `id` to `out`, in source order.
-    /// Patterns are not body nodes and hide no expressions, so only the
-    /// statement's own expression slots contribute.
     pub fn stmt_children(&self, id: StmtId, out: &mut Vec<BodyNode>) {
         match &self.stmts[id] {
             Stmt::Break | Stmt::Continue | Stmt::Missing | Stmt::HeaderComment { .. } => {}
@@ -208,19 +171,7 @@ impl ExprBody {
         }
     }
 
-    /// Every node reachable from `root`, in pre-order, without entering nested
-    /// lambda bodies.
-    ///
-    /// This is the traversal an effect analysis wants: a lambda is a *value*, so
-    /// what its body throws or calls belongs to the lambda, not to the code that
-    /// defines it. Only invoking it transfers those effects.
     pub fn reachable_excluding_lambdas(&self, root: ExprId) -> Vec<BodyNode> {
-        // The arena is a DAG, not a tree: a template's `segments` and its
-        // desugared tag payload are built from the *same* `ExprId`s, so a
-        // subtree is reachable by more than one path. Without this set the walk
-        // re-visits shared nodes once per path — exponential in template
-        // nesting — and callers that push per visit (find-references,
-        // call-site collection) report duplicates.
         let mut seen: HashSet<BodyNode> = HashSet::new();
         let mut stack = vec![BodyNode::Expr(root)];
         let mut visited = Vec::new();
@@ -231,8 +182,6 @@ impl ExprBody {
             }
             visited.push(node);
             children.clear();
-            // `expr_children` yields nothing for a lambda, so a lambda node is
-            // visited but its body is not descended into.
             match node {
                 BodyNode::Expr(id) => self.expr_children(id, &mut children),
                 BodyNode::Stmt(id) => self.stmt_children(id, &mut children),

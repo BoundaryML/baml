@@ -131,9 +131,6 @@ while (($# > 0)); do
     esac
 done
 
-# --check compares inputs and calls no model, so a model flag alongside it is a
-# request the run cannot honour. Rejecting beats quietly dropping it: the whole
-# point of --check is to decide whether a --llm run is worth paying for.
 if ((check_only == 1)) && ((use_llm == 1)); then
     echo "stdlib-matrix: --check never calls a model; drop --llm" >&2
     exit 2
@@ -161,9 +158,6 @@ if ((review_all == 1)); then
         echo "stdlib-matrix: --review-all needs --previous PATH — there is nothing to review without it" >&2
         exit 2
     fi
-    # Without the passes, "review everything again" means "carry nothing and
-    # ask no one", which would replace a report full of judgements with an
-    # empty one — nothing else concludes anything.
     if ((use_llm == 0)); then
         echo "stdlib-matrix: --review-all needs --llm — reviewing means asking, and without it this" \
              "would discard the previous report's judgements rather than re-examine them" >&2
@@ -222,10 +216,6 @@ elif [[ ! -f "${data_dir}/ts_surface.json" || ! -f "${data_dir}/baml_surface.jso
     exit 2
 fi
 
-# The ratchet keys on the BAML surface's content hash rather than a version or
-# commit, because this runs against intermediate and uncommitted states where
-# neither of those tracks the stdlib. BAML has no hashing API, so it is
-# computed here.
 if command -v shasum >/dev/null 2>&1; then
     baml_surface_sha256="$(shasum -a 256 "${data_dir}/baml_surface.json" | cut -d' ' -f1)"
 elif command -v sha256sum >/dev/null 2>&1; then
@@ -235,7 +225,6 @@ else
     exit 2
 fi
 
-# `--baseline_file` exists only on check_matrix, so it is passed only there.
 target="build_matrix"
 target_args=()
 if [[ -n "${previous_file}" ]]; then
@@ -253,10 +242,6 @@ elif ((use_llm == 1)); then
         exit 2
     fi
     target="build_matrix_aligned"
-    # The sessions look things up with the compiler and with the repository, so
-    # they need to be told where both are. `repo_root` is this checkout;
-    # `baml_bin` is the same binary that produced the surface being compared,
-    # never whichever `baml` happens to be installed.
     target_args+=(--repo_root "${tool_repo}")
     target_args+=(--type_system_file "${tool_repo}/baml_language/TYPE_SYSTEM.md")
     target_args+=(--skill_cache "${data_dir}/baml_skill.md")
@@ -282,13 +267,6 @@ if ! "${baml_bin}" run --output-format json --project-dir tools/stdlib-matrix "$
     exit 2
 fi
 
-# The raw result, kept before anything is done with it. A --llm run costs
-# minutes of model time, and every step after this point — extracting fields,
-# formatting a summary — is one that could fail and take the run with it. This
-# file is what makes that recoverable rather than expensive.
-#
-# Not under --check, which promises to write nothing: a comparison has no result
-# worth salvaging, and leaving one behind would be a lie about what ran.
 raw_result=""
 if ((check_only == 0)); then
     raw_result="${script_dir}/report/last-run.json"
@@ -331,8 +309,6 @@ if ! resolved_json="$(jq -er '.json_file' "${temporary_dir}/result.json")"; then
     exit 2
 fi
 
-# The JSON report is canonical; the markdown is a rendered view of it. Both are
-# written atomically so a failure never leaves the pair disagreeing.
 write_artifact() {
     local destination="$1"
     shift
@@ -350,17 +326,10 @@ write_artifact() {
 write_artifact "${resolved_json}" -e '.report'
 write_artifact "${resolved_output}" -er '.markdown'
 
-# Reporting only, and never fatal. The artifacts are already on disk by this
-# point, and a run that spent minutes of model time must not be thrown away
-# because a summary line could not be formatted. `field` yields "?" for
-# anything missing rather than failing, so a report whose shape has moved on
-# still gets written and still says so.
 field() {
     local value
     value="$(jq -r "$1 // \"?\"" "${temporary_dir}/result.json" 2>/dev/null || echo "?")"
     if [[ "${value}" == "?" ]]; then
-        # A count the report no longer carries: the two sides have drifted, and
-        # saying so beats printing a confident "?" and moving on.
         echo "stdlib-matrix: the report has no ${1}; this wrapper is out of date" >&2
     fi
     printf '%s' "${value}"

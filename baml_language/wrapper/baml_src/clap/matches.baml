@@ -1,7 +1,3 @@
-// The result of parsing, read the way clap's `ArgMatches` is.
-
-// Where a value came from. Later members take precedence when a global
-// arg has a value at more than one level.
 enum ValueSource {
     DefaultValue,
     CommandLine,
@@ -17,7 +13,6 @@ class SubCommand {
     matches: ArgMatches,
 }
 
-// The id an external subcommand's arguments are kept under.
 const EXTERNAL_ID = "";
 
 class ArgMatches {
@@ -28,7 +23,6 @@ class ArgMatches {
         ArgMatches { args: {}, sub: null }
     }
 
-    // The value of an arg that takes one; the first when it takes several.
     function get_one(self, id: string) -> string? {
         self.get_many(id).at(0)
     }
@@ -41,7 +35,6 @@ class ArgMatches {
         self.get_one(id) == "true"
     }
 
-    // Whether the arg has a value, from the command line or a default.
     function contains_id(self, id: string) -> bool {
         self.args.get(id) != null
     }
@@ -65,17 +58,14 @@ class ArgMatches {
         }
     }
 
-    // Whether these are the matches of an external subcommand.
     function is_external(self) -> bool {
         self.contains_id(EXTERNAL_ID)
     }
 
-    // An external subcommand's arguments, verbatim.
     function external_args(self) -> string[] {
         self.get_many(EXTERNAL_ID)
     }
 
-    // The subcommand names chosen, outermost first.
     function subcommand_path(self) -> string[] {
         match (self.sub) {
             null => [],

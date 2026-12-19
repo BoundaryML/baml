@@ -1,5 +1,3 @@
-//! Safe, fallible backing storage for one `BexThread`'s frames and evaluation values.
-
 #![forbid(unsafe_code)]
 
 use std::{
@@ -13,18 +11,12 @@ use std::{
 use super::Frame;
 use crate::VmPanic;
 
-/// Maximum allocated stack backing bytes per `BexThread`, including the main thread.
-/// Frame records and argument/local/operand slots count toward this limit.
-/// Referenced heap objects and the host native stack are separate.
 pub const THREAD_STACK_BUDGET_BYTES: usize = 10 * 1024 * 1024;
 
-/// Accounting shared only by the frame and value arrays of one `BexThread`'s VM.
-/// Every VM constructs a fresh counter; it is never inherited by spawned threads.
 #[derive(Clone, Default)]
 pub(crate) struct ThreadStackBudget(Arc<AtomicUsize>);
 
 impl ThreadStackBudget {
-    /// Charge capacity only if the combined backing arrays still fit.
     fn charge(&self, bytes: usize) -> Result<(), VmPanic> {
         let mut used = self.0.load(Ordering::Relaxed);
         loop {
@@ -41,12 +33,6 @@ impl ThreadStackBudget {
             }
         }
     }
-    /// Reserve additional live elements without exceeding the shared byte budget.
-    ///
-    /// The fit test is one subtraction and compare (`len <= capacity`, so
-    /// `capacity - len` cannot underflow). Everything that can fail, including
-    /// building a `VmPanic`, lives in the cold growth path: an eagerly built
-    /// error value would be dropped on every successful call.
     #[inline]
     pub(crate) fn try_reserve<T>(
         &self,
@@ -65,8 +51,6 @@ impl ThreadStackBudget {
         )
     }
 
-    /// Allocate a replacement safely, validate its actual capacity, then move
-    /// live elements. The old array stays intact on allocation/budget failure.
     #[cold]
     #[inline(never)]
     fn grow<T>(
@@ -103,26 +87,21 @@ impl ThreadStackBudget {
             .map_err(|error| VmPanic::AllocFailure {
                 message: format!("unable to allocate VM stack storage: {error}"),
             })?;
-        // try_reserve_exact promises at least the request, so charge the
-        // observed capacity and reject any over-allocation before installation.
         let new_bytes = replacement
             .capacity()
             .checked_mul(size_of::<T>())
             .ok_or(VmPanic::StackOverflow)?;
         self.charge(new_bytes - old_bytes)?;
-        replacement.append(storage); // capacity already covers len
+        replacement.append(storage);
         *storage = replacement;
         Ok(())
     }
 
-    /// Release the charge when a backing array is dropped.
     pub(crate) fn release(&self, bytes: usize) {
         self.0.fetch_sub(bytes, Ordering::Relaxed);
     }
 }
 
-/// A vector that exposes slice mutation, but never infallible capacity growth.
-/// Both kinds of VM stack use the same fallible reservation boundary.
 pub struct StackStorage<T> {
     storage: Vec<T>,
     budget: ThreadStackBudget,
@@ -130,7 +109,6 @@ pub struct StackStorage<T> {
     pub(super) refuse_next_growth: bool,
 }
 
-/// Both bytecode and native continuations occupy a full enum slot.
 pub type FrameStack = StackStorage<Frame>;
 
 impl<T> Default for StackStorage<T> {
@@ -140,7 +118,6 @@ impl<T> Default for StackStorage<T> {
 }
 
 impl<T> StackStorage<T> {
-    /// Construct one backing array sharing this VM's budget.
     pub(crate) fn new(budget: ThreadStackBudget) -> Self {
         assert_ne!(size_of::<T>(), 0, "VM stack records must have a byte size");
         Self {
@@ -151,18 +128,15 @@ impl<T> StackStorage<T> {
         }
     }
 
-    /// Allocated slots, including unused slots charged to the shared budget.
     pub fn capacity(&self) -> usize {
         self.storage.capacity()
     }
 
-    /// Reserve before publishing call-setup side effects.
     #[inline]
     pub(crate) fn reserve_one(&mut self) -> Result<(), VmPanic> {
         self.try_reserve(1)
     }
 
-    /// Reserve live slots through the shared allocation boundary.
     #[inline]
     pub(crate) fn try_reserve(&mut self, additional: usize) -> Result<(), VmPanic> {
         self.budget.try_reserve(
@@ -173,7 +147,6 @@ impl<T> StackStorage<T> {
         )
     }
 
-    /// Insert into pre-reserved capacity without allocating.
     #[inline]
     pub(crate) fn push_reserved_with(&mut self, value: impl FnOnce() -> T) {
         assert!(
@@ -183,12 +156,10 @@ impl<T> StackStorage<T> {
         self.storage.push(value());
     }
 
-    /// Insert a frame into a slot already reserved by call setup.
     pub(crate) fn push_reserved(&mut self, value: T) {
         self.push_reserved_with(|| value);
     }
 
-    /// Fallibly push a value, charging any capacity growth to the shared budget.
     #[inline]
     pub fn try_push(&mut self, value: T) -> Result<(), VmPanic> {
         self.reserve_one()?;
@@ -196,7 +167,6 @@ impl<T> StackStorage<T> {
         Ok(())
     }
 
-    /// Resize live storage, reserving fallibly before initializing new slots.
     #[cfg(test)]
     pub(crate) fn try_resize(&mut self, len: usize, value: T) -> Result<(), VmPanic>
     where
@@ -207,19 +177,16 @@ impl<T> StackStorage<T> {
         Ok(())
     }
 
-    /// Remove a live element while retaining charged backing capacity.
     pub fn pop(&mut self) -> Option<T> {
         self.storage.pop()
     }
 
-    /// Remove trailing elements while retaining charged backing capacity.
     pub fn truncate(&mut self, len: usize) {
         self.storage.truncate(len);
     }
 }
 
 impl<T> Drop for StackStorage<T> {
-    /// Release the backing-capacity charge when the owning array is dropped.
     fn drop(&mut self) {
         self.budget.release(self.capacity() * size_of::<T>());
     }
@@ -227,13 +194,11 @@ impl<T> Drop for StackStorage<T> {
 
 impl<T> Deref for StackStorage<T> {
     type Target = [T];
-    /// Expose initialized elements without permitting unaccounted vector growth.
     fn deref(&self) -> &Self::Target {
         &self.storage
     }
 }
 impl<T> DerefMut for StackStorage<T> {
-    /// Mutate initialized elements without permitting vector growth.
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.storage
     }
@@ -241,7 +206,6 @@ impl<T> DerefMut for StackStorage<T> {
 impl<'a, T> IntoIterator for &'a StackStorage<T> {
     type Item = &'a T;
     type IntoIter = std::slice::Iter<'a, T>;
-    /// Iterate over initialized elements.
     fn into_iter(self) -> Self::IntoIter {
         self.storage.iter()
     }
@@ -249,7 +213,6 @@ impl<'a, T> IntoIterator for &'a StackStorage<T> {
 impl<'a, T> IntoIterator for &'a mut StackStorage<T> {
     type Item = &'a mut T;
     type IntoIter = std::slice::IterMut<'a, T>;
-    /// Mutably iterate over initialized elements.
     fn into_iter(self) -> Self::IntoIter {
         self.storage.iter_mut()
     }
@@ -321,7 +284,6 @@ mod tests {
         assert_eq!(&*storage, &[42]);
     }
     #[test]
-    /// Entry allocation refusal must become a BAML panic rather than an empty run.
     fn entry_allocation_refusal_surfaces_on_exec_and_can_be_retried() {
         use std::sync::{Arc, atomic::AtomicBool};
 
@@ -377,8 +339,6 @@ mod tests {
         let entry = program.rendered_callables()["user.main"].object.raw();
         let mut vm = BexVm::from_program(program, Arc::new(AtomicBool::new(false))).unwrap();
         vm.set_entry_point(vm.heap.compile_time_ptr(entry), &[]);
-        // Entering `main` reserved its locals and operand bound; fill that
-        // so the host result's push has to grow the stack.
         while vm.stack.len() < vm.stack.capacity() {
             vm.stack.push(Value::NULL);
         }

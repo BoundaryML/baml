@@ -1,4 +1,3 @@
-//! Shared, credential-safe Boundary diagnostics. Hosts choose the operation's outcome.
 use std::{fmt, sync::Arc};
 
 use crate::{Error, credentials::RenewalError};
@@ -16,7 +15,6 @@ pub enum Operation {
     Ingest,
     Query,
     Authentication,
-    /// Managing cloud resources through the control plane.
     Management,
 }
 impl Operation {
@@ -50,7 +48,6 @@ impl fmt::Display for Outcome {
     }
 }
 
-/// Only diagnostic-safe context: never credentials, grants, SQL or response bodies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Context {
     pub endpoint: Option<crate::Endpoint>,
@@ -128,7 +125,6 @@ impl FailureKind {
             ),
             Error::QueryId => Self::InvalidConfiguration("Cloud query ID is invalid"),
             Error::Encode(_) => Self::RequestEncoding,
-            // HTTP failures and rejected renewals always have a status above.
             Error::Http(_) | Error::Renewal(RenewalError::Rejected(_)) => unreachable!(),
         }
     }
@@ -141,7 +137,6 @@ enum SavedLogin {
     Unreadable,
 }
 
-/// The artifact's permitted recording-level override, used in recovery suggestions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordingOverride {
     Fixed,
@@ -192,7 +187,6 @@ impl Context {
         diagnostic
     }
     fn diagnostic(&self, kind: FailureKind, outcome: Outcome) -> Diagnostic {
-        // Recovery discovery runs only on failure, never on an API-key startup path.
         let saved_login = if kind == FailureKind::AuthenticationRejected
             && self.source == CredentialSource::ApiKey
         {
@@ -220,7 +214,6 @@ impl Context {
     }
 }
 
-/// Retain the transport source for programmatic inspection. CLI rendering uses `diagnostic`.
 #[derive(Debug, thiserror::Error)]
 #[error("{diagnostic}")]
 pub struct ReportedError {
@@ -236,7 +229,6 @@ impl Diagnostic {
         self
     }
 
-    /// The API key variable to suggest, if this operation accepts an API key at all.
     fn api_key_name(&self) -> Option<&str> {
         if self.context.operation == Operation::Management {
             return None;
@@ -940,8 +932,6 @@ mod tests {
         );
     }
 
-    /// What reading the saved login fails with in a home of its own that `arrange` prepares,
-    /// and the credential file the failure names.
     fn failed_read(arrange: impl FnOnce(&std::path::Path, &crate::Store)) -> (Error, String) {
         let home = tempfile::tempdir().unwrap();
         let endpoint = crate::Endpoint::parse("https://api.prod.bcs.boundaryml.com").unwrap();
@@ -960,13 +950,10 @@ mod tests {
     #[test]
     fn auth_storage_and_login_failures_get_auth_specific_recovery() {
         let context = context(Operation::Authentication, CredentialSource::Configured);
-        // A file where the cache directory should be.
         let (blocked, blocked_at) = failed_read(|home, _| {
             std::fs::create_dir(home.join("login")).unwrap();
             std::fs::write(home.join("login/cache"), b"").unwrap();
         });
-        // A saved login, then whatever is not one in its place. Its lock file may sit beside it,
-        // as on Windows.
         let (invalid, invalid_at) = failed_read(|home, store| {
             store
                 .write(&crate::StoredSession {

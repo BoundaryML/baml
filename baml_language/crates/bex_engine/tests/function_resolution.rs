@@ -1,12 +1,3 @@
-//! Tests for the canonical function-name resolver shared by `baml run`,
-//! `baml pack`, the engine call layer, and the sysop LLM/`$new` lookups.
-//!
-//! The unit tests in `sys_types::tests` cover `resolve_name` mechanics over
-//! a raw `HashMap`. These tests cover the wire-up through a compiled
-//! engine: namespaced functions resolve via suffix scan, ambiguous bare
-//! names surface as errors instead of silent first-match, and stdlib
-//! functions are never reachable through `find_user_function`.
-
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::sync::Arc;
@@ -27,9 +18,6 @@ fn engine(files: &[(&str, &str)]) -> Arc<BexEngine> {
     )
 }
 
-/// `find_user_function` resolves a namespaced function via the shared
-/// `resolve_name` suffix-scan rule, the new capability introduced when
-/// CLI surfaces were migrated onto the canonical resolver.
 #[test]
 fn find_user_function_resolves_namespaced_via_suffix_scan() {
     let eng = engine(&[("lorem/foo.baml", "function Bar() -> int { 42 }")]);
@@ -51,10 +39,6 @@ fn find_user_function_resolves_namespaced_via_suffix_scan() {
     assert_eq!(info_display.qualified_name, "user.lorem.Bar");
 }
 
-/// Bare name matching two namespaces is ambiguous; the engine call layer
-/// surfaces `FunctionNotFound` rather than silently picking one match.
-/// The `ResolveOutcome::Ambiguous` arm in `BexEngine::lookup_function`'s
-/// `.found()` call is what enforces this.
 #[tokio::test]
 async fn call_function_ambiguous_bare_name_errors() {
     let eng = engine(&[
@@ -76,7 +60,6 @@ async fn call_function_ambiguous_bare_name_errors() {
         other => panic!("expected FunctionNotFound, got {other:?}"),
     }
 
-    // Qualified names still resolve unambiguously.
     let ok = eng
         .call_function(
             "user.a.Func",
@@ -88,11 +71,6 @@ async fn call_function_ambiguous_bare_name_errors() {
     assert!(ok.is_ok(), "qualified name should still resolve: {ok:?}");
 }
 
-/// `find_user_function` post-filters to user-callable bytecode, so the
-/// stdlib's `baml.json.stringify` (and friends) must never be reachable
-/// via either bare-name suffix scan or fully qualified lookup. A
-/// regression here would let `baml run stringify` hijack `baml.json.stringify`
-/// with arbitrary arguments.
 #[test]
 fn find_user_function_does_not_expose_stdlib() {
     let eng = engine(&[("main.baml", "function main() -> int { 1 }")]);
@@ -110,17 +88,12 @@ fn find_user_function_does_not_expose_stdlib() {
         "stdlib sys functions must not be reachable via find_user_function"
     );
 
-    // Sanity: the actual user function is still reachable both ways,
-    // proving the filter rejects stdlib without rejecting user code.
     let main_info = eng
         .find_user_function("main")
         .expect("user.main should resolve via display name");
     assert_eq!(main_info.qualified_name, "user.main");
 }
 
-/// `baml.fs.exists(path: string) -> bool` is a IO `rust function` →
-/// `FunctionKind::SysOp`. Calling it as an entry point should yield to the
-/// engine, resume the synthesized entry frame, and return the sysop result.
 #[tokio::test]
 async fn sysop_fs_exists_callable_as_entry_point() {
     let eng = engine(&[("main.baml", "function main() -> int { 1 }")]);
@@ -139,7 +112,6 @@ async fn sysop_fs_exists_callable_as_entry_point() {
         other => panic!("expected Ok(Bool(true)) from baml.fs.exists as entry, got {other:?}"),
     }
 
-    // Sanity: bytecode entries still work.
     let ok = eng
         .call_function(
             "user.main",
@@ -151,11 +123,6 @@ async fn sysop_fs_exists_callable_as_entry_point() {
     assert!(ok.is_ok(), "bytecode entry must still resolve: {ok:?}");
 }
 
-/// `baml.sys.argv() -> string[]` is a `rust function` → `FunctionKind::Native`.
-/// Calling it as an entry point should run the native and return the argument
-/// array, not reject with `NotInvokableAsEntry`. The engine here is built
-/// without host argv, so the array is legitimately empty — the shape is what
-/// this asserts.
 #[tokio::test]
 async fn native_argv_callable_as_entry_point() {
     let eng = engine(&[("main.baml", "function main() -> int { 1 }")]);
@@ -175,8 +142,6 @@ async fn native_argv_callable_as_entry_point() {
     }
 }
 
-/// Generic `rust function` entries must still expose host-provided type args
-/// to the native through `current_call_type_args()`.
 #[tokio::test]
 async fn generic_native_json_from_string_callable_as_entry_point() {
     let eng = engine(&[("main.baml", "function main() -> int { 1 }")]);

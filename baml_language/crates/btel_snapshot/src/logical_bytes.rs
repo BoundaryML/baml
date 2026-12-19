@@ -1,4 +1,3 @@
-//! Customer content size, independent of encoding and CAS storage splitting.
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
@@ -6,56 +5,6 @@ use crate::{
 };
 
 impl Blob<'_> {
-    /// Approximate customer bytes, including content referenced in child CAS blobs.
-    ///
-    /// Each captured value has an eight-byte type ID, then: null has no payload;
-    /// bool one byte; int/float eight; strings UTF-8 bytes; bigint magnitude bytes;
-    /// binary captured bytes; enum an eight-byte variant ID. Class fields add an
-    /// eight-byte field ID and the full value cost; captured generic args add their
-    /// type costs. Lists/maps add their captured declared element/key/value type
-    /// costs and every full child value cost. Reflected Type values add the cost of
-    /// the represented type.
-    ///
-    /// Worked examples (all costs are bytes):
-    /// ```text
-    /// List<int>[7, 7]:
-    ///   8 list ID + 8 element type + 2 * (8 int ID + 8 payload) = 48
-    ///
-    /// map<string, int>{"a": 7}:
-    ///   8 map ID + 8 key type + 8 value type
-    ///   + (8 string ID + 1 UTF-8 byte) + (8 int ID + 8 payload) = 49
-    ///
-    /// Example { a: 7 }:
-    ///   8 class ID + 8 field ID + (8 int ID + 8 payload) = 32
-    ///
-    /// List<int | string>[7, "hi"]:
-    ///   8 list ID + (8 union ID + 8 int type + 8 string type)
-    ///   + (8 int ID + 8 payload) + (8 string ID + 2 UTF-8 bytes) = 58
-    ///
-    /// A reflected type value representing List<int>:
-    ///   8 Type ID + (8 list ID + 8 element type) = 24
-    /// ```
-    ///
-    /// Captured type trees count eight per node plus constituent/generic types.
-    /// Interfaces add eight per associated-binding ID; functions count parameter,
-    /// return and throws types, excluding parameter names/modes. Literal types add
-    /// their scalar payload (no extra type prefix); enum-variant types add eight
-    /// for the variant ID. Nominal/alias leaves do not expand unavailable schemas.
-    /// A blob of class and enum definitions holds schema, not captured
-    /// content: it counts zero, and a type that names a definition counts as
-    /// it would without one.
-    /// Declaration names/source, pure omission/truncation markers and internal
-    /// wrappers add no bytes. Partially truncated containers still count their
-    /// type information and retained values: a `List<int>` retaining two integers
-    /// from 1,000 costs 48, just like the complete two-element list above. The
-    /// 998 uncaptured integers contribute zero. This is a semantic approximation,
-    /// not an encoded byte length.
-    ///
-    /// Every repeated reference counts full content again; a cycle backedge counts
-    /// only its 16-byte CAS ID. Media adds decoded bytes and captured URL/path/MIME
-    /// text; invalid base64 adds captured text. None means the expanded size exceeds
-    /// u64. Traversal is iterative; closed components, including cyclic ones, are
-    /// memoized only when no member of that component is active on the path.
     pub fn logical_bytes_approx_v1(&self) -> Option<u64> {
         enum Task {
             Value(SnapshotValue),
@@ -124,7 +73,6 @@ impl Blob<'_> {
             Some(total)
         }
         fn media_bytes(text: &str) -> u64 {
-            // Stream decoding into a sink: no allocation of a second payload.
             let mut decoded = base64::read::DecoderReader::new(
                 text.as_bytes(),
                 &base64::engine::general_purpose::STANDARD,
@@ -175,7 +123,6 @@ impl Blob<'_> {
                 }
             };
             let bytes = match value {
-                // A withheld value carries none of its content.
                 SnapshotValue::OmittedArg
                 | SnapshotValue::Truncated(_)
                 | SnapshotValue::Redacted(_) => 0,
@@ -200,8 +147,6 @@ impl Blob<'_> {
                     completed[&id]
                 }
                 SnapshotValue::Object(id) => {
-                    // Child blobs were measured first. Their root total is
-                    // reusable; a non-root member of a cycle has its own walk.
                     if let Some(home) = snapshot.0.shape.object_home(id)
                         && home.blob != self.index()
                         && home.node == 0
@@ -271,7 +216,6 @@ impl Blob<'_> {
                             bytes
                         }
                         SnapshotObject::Cell(value) => {
-                            // Internal wrapper; its value carries the type ID.
                             pending.push(Task::Value(*value));
                             0
                         }
@@ -525,7 +469,6 @@ mod tests {
             );
             let root_id = snapshot.root_id();
             let split = snapshot.split();
-            // Delivery can drop strings before it reads the parent metadata.
             drop(split.leaves);
             let structure = split.structure.unwrap();
             let root = structure.blobs().find(|blob| blob.id() == root_id).unwrap();
@@ -663,7 +606,6 @@ mod tests {
             let list = b.list(ty, [value, value].into_iter(), |_, v| v);
             value = object(&mut b, list);
         }
-        // At least 48 * 2^60 does not fit u64; the physical graph has only 61 objects.
         let snapshot = b.finish(value, &mut Shaper::new(ShapePolicy::Whole));
         assert_eq!(snapshot.root_blob().logical_bytes_approx_v1(), None);
     }

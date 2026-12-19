@@ -1,8 +1,3 @@
-//! Writes the `extern "C"` functions that compiled BAML calls.
-//!
-//! They are a crate of their own, because they call the package's Rust, which
-//! itself uses the generated types.
-
 use baml_bcu::{RustCallAbi, ScalarAbi};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
@@ -16,7 +11,6 @@ use super::{
 };
 use crate::ident::rust_ident;
 
-/// `types` and `user` are the generated crate and the package's own one.
 pub(super) fn connectors(
     syntax: &Syntax<'_>,
     traits: &Traits,
@@ -50,7 +44,6 @@ pub(super) fn connectors(
     quote! {
         use #types::glue::{self, BamlCtx, RawVal};
 
-        /// Fails to link with a BAML runtime of another version.
         #[used]
         static ABI: fn() = glue::verify_abi_link;
 
@@ -156,16 +149,12 @@ fn connector(syntax: &Syntax<'_>, function: &Function, call: &TokenStream) -> To
     }
 }
 
-/// The arguments of a call, which are in `argv` as the declared ones, then the
-/// type arguments, then the return type.
 struct Args<'f> {
     function: &'f Function,
     return_type: Literal,
 }
 
 impl Args<'_> {
-    /// Where in `argv` each Rust argument is, in the order of the Rust function.
-    /// `baml` goes between the object of a Rust class and the others.
     fn places(&self) -> (Option<usize>, Vec<usize>) {
         let function = self.function;
         let own = usize::from(function.has_self);
@@ -189,8 +178,6 @@ impl Args<'_> {
         quote!(#(#values),*)
     }
 
-    /// Lines that take every argument before the function runs, and the
-    /// arguments for the call.
     fn held(&self) -> (TokenStream, TokenStream) {
         let (this, rest) = self.places();
         let name = |index: &usize| format_ident!("arg{index}");
@@ -209,7 +196,6 @@ impl Args<'_> {
     }
 }
 
-/// A function on numbers and bools, which BAML calls like any C function.
 fn bare_scalar(
     symbol: &proc_macro2::Ident,
     doc: &str,

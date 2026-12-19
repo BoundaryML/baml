@@ -1,12 +1,3 @@
-//! The declared types a walk reads, compiled once from a program descriptor.
-//!
-//! Every type here is in *stated form*: the form a node states on the wire.
-//! Type aliases are transparent, and only a recursive one exists as a
-//! declaration at run time, so a non-recursive alias is spelled by its body
-//! everywhere and a recursive one by its name. Nested unions are flattened
-//! and duplicate members dropped once, here, so the walk never re-derives a
-//! slot's shape per value.
-
 use std::collections::{HashMap, HashSet};
 
 use baml_sdkgen_types::ProgramDescriptor;
@@ -17,27 +8,18 @@ use crate::{
     host::{Head, SlotTy},
 };
 
-/// Every signature and declaration of one program, in the runtime type family
-/// and in stated form.
 #[derive(Debug, Default)]
 pub struct Facts {
     functions: HashMap<String, FunctionSig>,
     classes: HashMap<Head, ClassFacts>,
     enums: HashMap<Head, EnumFacts>,
-    /// The recursive aliases: the names the engine resolves at run time, with
-    /// their bodies.
     recursive: HashMap<Head, SlotTy>,
-    /// The non-recursive aliases, by body, for a type that arrives from the
-    /// host spelling one (an explicit type argument, an instance's own
-    /// arguments).
     expanded: HashMap<Head, SlotTy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionSig {
-    /// Type parameters of the enclosing class, first in De Bruijn order.
     pub class_generic_params: Vec<Name>,
-    /// The callable's own type parameters.
     pub generic_params: Vec<Name>,
     pub params: Vec<Param>,
     pub ret: SlotTy,
@@ -55,11 +37,7 @@ pub struct Param {
 pub struct ClassFacts {
     pub name: Head,
     pub generic_params: Vec<Name>,
-    /// Field types mention the class's parameters as `TypeVar`s indexed by
-    /// position in `generic_params`.
     pub fields: Vec<(String, SlotTy)>,
-    /// How an instance crosses: a host builds only a `Fields` class, and
-    /// passes any other back as the reference it received.
     pub crossing: baml_type::ClassCrossing,
 }
 
@@ -81,7 +59,6 @@ impl Facts {
                 )
             })
             .collect();
-        // Every fact names compiled declarations only: its heads are static.
         let state = |ty: RuntimeTy| {
             stated(ty, &raw, &mut Vec::new())
                 .map(|ty| ty.map_heads(&mut |name: &Head| WireHead::Static(name.clone())))
@@ -155,9 +132,6 @@ impl Facts {
         Ok(facts)
     }
 
-    /// `ty` in stated form, for a type that arrives from the host spelling
-    /// an alias. An alias the facts do not know is left as it is, for the
-    /// engine to refuse by name.
     pub fn stated_form(&self, ty: SlotTy) -> SlotTy {
         match ty {
             SlotTy::TypeAlias(WireHead::Static(name)) if !self.recursive.contains_key(&name) => {
@@ -188,9 +162,6 @@ impl Facts {
         self.functions.get(fqn)
     }
 
-    /// The class `name` declares; `None` for a name the descriptor does not
-    /// reach (a declaration the program made at run time), which the host
-    /// names as it has it and the engine judges.
     pub fn class(&self, name: &Head) -> Option<&ClassFacts> {
         self.classes.get(name)
     }
@@ -199,14 +170,9 @@ impl Facts {
         self.enums.get(name)
     }
 
-    /// `ty` with a recursive alias at its head unfolded one layer: the body
-    /// a value under the alias is judged against. Every other type is itself.
     pub(crate) fn unfold<'a>(&'a self, mut ty: &'a SlotTy) -> &'a SlotTy {
         let mut seen: Vec<&Head> = Vec::new();
         while let SlotTy::TypeAlias(WireHead::Static(name)) = ty {
-            // An unguarded cycle of aliases (`type A = B; type B = A`) denotes
-            // `never`; the body is left at the first name seen twice, which
-            // no value inhabits.
             if seen.contains(&name) {
                 break;
             }
@@ -219,10 +185,6 @@ impl Facts {
         ty
     }
 
-    /// The members of a union, with every recursive alias member unfolded and
-    /// nested unions flattened, in declared order. A recursive member reached
-    /// again on the same path contributes nothing: a self-supporting cycle
-    /// proves no membership (`type A = A | A[]` is the type of `A[]`).
     pub(crate) fn flatten<'a>(&'a self, members: &'a [SlotTy]) -> Vec<&'a SlotTy> {
         let mut out = Vec::with_capacity(members.len());
         let mut seen = HashSet::new();
@@ -268,8 +230,6 @@ impl Facts {
     }
 }
 
-/// `ty` with every non-recursive alias spelled by its body and every union
-/// flat and duplicate-free.
 fn stated(
     ty: RuntimeTy,
     aliases: &HashMap<Head, (RuntimeTy, bool)>,
@@ -327,7 +287,6 @@ fn push_distinct<N: Clone + PartialEq>(members: &mut Vec<RuntimeTy<N>>, member: 
     }
 }
 
-/// A union of `members`, or the one member alone.
 fn union_of<N: Clone>(mut members: Vec<RuntimeTy<N>>) -> RuntimeTy<N> {
     match members.len() {
         1 => members.pop().expect("one member"),
@@ -335,8 +294,6 @@ fn union_of<N: Clone>(mut members: Vec<RuntimeTy<N>>) -> RuntimeTy<N> {
     }
 }
 
-/// `ty` with every `TypeVar` that `resolve` answers replaced by its answer.
-/// A variable `resolve` declines stays a `TypeVar`.
 pub(crate) fn substitute<N: Clone>(
     ty: &RuntimeTy<N>,
     resolve: &impl Fn(&ParamTy) -> Option<RuntimeTy<N>>,
@@ -347,7 +304,6 @@ pub(crate) fn substitute<N: Clone>(
     }
 }
 
-/// Does `ty` mention a type variable anywhere?
 pub(crate) fn mentions_type_var<N: Clone>(ty: &RuntimeTy<N>) -> bool {
     if matches!(ty, RuntimeTy::TypeVar(_)) {
         return true;
@@ -357,7 +313,6 @@ pub(crate) fn mentions_type_var<N: Clone>(ty: &RuntimeTy<N>) -> bool {
     found
 }
 
-/// The first type variable `ty` mentions, if any.
 pub(crate) fn first_type_var<N: Clone>(ty: &RuntimeTy<N>) -> Option<ParamTy> {
     if let RuntimeTy::TypeVar(param) = ty {
         return Some(param.clone());

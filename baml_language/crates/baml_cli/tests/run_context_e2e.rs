@@ -1,4 +1,3 @@
-//! Launch input ownership is tested with real pipes, including pipes held open.
 mod common;
 
 use std::{
@@ -70,7 +69,6 @@ fn piped_cli_with_env_context(
         stderr.read_to_end(&mut bytes).unwrap();
         bytes
     });
-    // With no input, retain the writer until exit so any stdin read blocks.
     if let Some(input) = input {
         stdin.write_all(input.as_bytes()).unwrap();
         drop(stdin);

@@ -1,8 +1,3 @@
-//! Transport-independent types shared by BAML telemetry producers.
-//!
-//! Identity, time, invocation vocabulary and telemetry function registration.
-//! No buffering, event transport, collection, decoding, or storage.
-
 #![allow(unsafe_code)]
 #![allow(
     clippy::inline_always,
@@ -30,11 +25,6 @@ pub use recording::{
     ProcessExitSlot, ProcessInfo, ProcessStatus, ProgramRecord, RecordingId, new_recording_id,
 };
 
-/// Identity of an individually identified telemetry graph node.
-///
-/// Threads, entry-selected spans, and late-promoted spans share this namespace.
-/// The private nonzero representation keeps `Option<TelemetryId>` at eight
-/// bytes while preventing runtime code from manufacturing arbitrary IDs.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TelemetryId(NonZeroU64);
@@ -48,7 +38,6 @@ impl TelemetryId {
         self.0.get()
     }
 
-    /// An ID handed back from BAML code; `None` for 0.
     pub const fn from_raw(raw: u64) -> Option<Self> {
         match NonZeroU64::new(raw) {
             Some(raw) => Some(Self(raw)),
@@ -57,11 +46,6 @@ impl TelemetryId {
     }
 }
 
-/// Index into an engine-owned table of immutable, resolved policies.
-///
-/// The atomic lives once per function, rather than once per invocation. Policy
-/// changes are intentionally observed by calls already in flight when they
-/// complete.
 #[repr(transparent)]
 pub struct TelemetryPolicyId(AtomicU16);
 
@@ -126,7 +110,6 @@ thread_local! {
 
 static NEXT_ID_RANGE: AtomicU64 = AtomicU64::new(1);
 
-/// Allocate an ID from the current worker thread's reserved range.
 #[inline(always)]
 pub fn allocate_telemetry_id() -> TelemetryId {
     TELEMETRY_IDS.with(|slot| {
@@ -138,7 +121,6 @@ pub fn allocate_telemetry_id() -> TelemetryId {
         range.next += 1;
         slot.set(range);
         debug_assert_ne!(raw, 0);
-        // SAFETY: range reservation excludes zero and checks overflow.
         TelemetryId(unsafe { NonZeroU64::new_unchecked(raw) })
     })
 }
@@ -159,8 +141,6 @@ fn refill_and_allocate(slot: &Cell<IdRange>) -> TelemetryId {
                     next: start + 1,
                     end,
                 });
-                // SAFETY: the first reserved range begins at one and checked
-                // addition prevents a wrapping range.
                 return TelemetryId(unsafe { NonZeroU64::new_unchecked(start) });
             }
             Err(observed) => start = observed,
@@ -168,7 +148,6 @@ fn refill_and_allocate(slot: &Cell<IdRange>) -> TelemetryId {
     }
 }
 
-/// Stable aggregation identity for repeated calls along one call path.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct CallPathId(u32);
@@ -189,9 +168,6 @@ impl CallPathId {
 
 const _: () = assert!(size_of::<CallPathId>() == 4);
 
-/// Identity of an aggregation node: one base call path and its reentry variant.
-/// All 32 path bits survive; reentry occupies an additional bit after widening.
-/// This is derived identity, not a separately allocated invocation or span ID.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct CallPathNodeId(u64);
@@ -208,7 +184,6 @@ impl CallPathNodeId {
         reason = "private representation contains exactly 32 path bits plus one reentry bit"
     )]
     pub const fn call_path(self) -> CallPathId {
-        // Only `new` constructs nondefault values, so bits 33..64 are zero.
         CallPathId((self.0 >> 1) as u32)
     }
 
@@ -225,17 +200,14 @@ impl CallPathNodeId {
 
 const _: () = assert!(size_of::<CallPathNodeId>() == 8);
 
-/// A raw reading from the producer clock. The unit is supplied by run metadata.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ClockInstant(u64);
 
-/// An elapsed amount in producer clock ticks.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ClockDuration(u64);
 
-/// Invocation-local accumulated self-await time.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct AwaitDuration(ClockDuration);
@@ -297,14 +269,10 @@ pub enum InvocationOutcome {
     Ok,
     Errored,
     Cancelled,
-    /// Errored by a panic: any panic class instance (`Class.is_panic`) other
-    /// than `baml.panics.Cancelled` or `baml.panics.Exit`. Still an error; the
-    /// wire writes ERRORED plus a panic flag.
     Panicked,
 }
 
 impl InvocationOutcome {
-    /// Errored, panicked included.
     #[inline(always)]
     pub const fn is_error(self) -> bool {
         matches!(self, Self::Errored | Self::Panicked)

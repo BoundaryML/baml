@@ -1,9 +1,3 @@
-//! New IO trait implementations for `NativeSysOps`.
-//!
-//! These implement the generated `IoClass*` and `IoNamespace*` traits from
-//! `sys_types::io`. They coexist with the legacy `SysOp*` trait impls in
-//! `lib.rs` during the transition.
-
 use std::sync::{Arc, OnceLock};
 
 use bex_heap::{BexExternalValue, BexHeap};
@@ -21,8 +15,6 @@ use sys_types::{
 
 const MAX_READ_CHUNK: usize = 64 * 1024;
 
-// Process-level shared BufReader for stdin, preventing data loss when
-// BufReader over-reads into its internal buffer across multiple io.input() calls.
 static STDIN_READER: OnceLock<tokio::sync::Mutex<tokio::io::BufReader<tokio::io::Stdin>>> =
     OnceLock::new();
 
@@ -36,9 +28,6 @@ use crate::{
     process_signals::{self, ForwardSignals},
 };
 
-// Runtime compilation is intercepted by BexEngine and delegated to the
-// compiler trait injected by bex_project. This provider implementation is the
-// closed fallback required by the generated IO trait hierarchy.
 impl io::IoClassReflectPackage for NativeSysOps {
     fn _compile(
         &self,
@@ -56,10 +45,6 @@ impl io::IoClassReflectPackage for NativeSysOps {
 }
 
 impl io::IoNamespaceReflect for NativeSysOps {}
-
-// ============================================================================
-// Environment
-// ============================================================================
 
 impl io::IoNamespaceEnv for NativeSysOps {
     fn get(
@@ -79,10 +64,6 @@ impl io::IoNamespaceEnv for NativeSysOps {
     }
 }
 
-// ============================================================================
-// Time
-// ============================================================================
-
 impl io::IoClassTimeInstant for NativeSysOps {
     fn now(
         &self,
@@ -90,8 +71,6 @@ impl io::IoClassTimeInstant for NativeSysOps {
         _call_id: CallId,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<owned::time::Instant> {
-        // Wall-clock time as nanoseconds since the UNIX epoch. Per the
-        // `Instant.now()` contract, an unavailable/pre-epoch clock panics.
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_else(|_| unreachable!("system clock is set before the UNIX epoch"))
@@ -102,11 +81,6 @@ impl io::IoClassTimeInstant for NativeSysOps {
     }
 }
 
-/// Converts an absolute time (nanoseconds since the Unix epoch, as an
-/// arbitrary-precision integer) into a `jiff::Timestamp`, saturating at
-/// jiff's representable range. Saturation is fine for offset queries: a
-/// timezone's offset is constant beyond the last tzdb transition, so the
-/// boundary instant resolves to the same offset as any farther one.
 fn saturating_timestamp(ns: &num_bigint::BigInt) -> jiff::Timestamp {
     use num_bigint::Sign;
     match i128::try_from(ns) {
@@ -127,8 +101,6 @@ impl io::IoNamespaceTime for NativeSysOps {
         _call_id: CallId,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<String> {
-        // The host's timezone database / system configuration, per BEP-021
-        // (Deno-style: no tzdata is bundled on platforms that provide one).
         match jiff::tz::TimeZone::system().iana_name() {
             Some(name) => SysOpOutput::ok(name.to_string()),
             None => SysOpOutput::err(VmBamlError::Io {
@@ -145,8 +117,6 @@ impl io::IoNamespaceTime for NativeSysOps {
         at_ns: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<Option<i64>> {
-        // Unknown identifier → None (the BAML layer turns this into
-        // `UnknownTimezoneError`).
         let Ok(tz) = jiff::tz::TimeZone::get(&timezone) else {
             return SysOpOutput::ok(None);
         };
@@ -166,8 +136,6 @@ impl io::IoNamespaceTime for NativeSysOps {
         let Ok(tz) = jiff::tz::TimeZone::get(&timezone) else {
             return SysOpOutput::ok(None);
         };
-        // The civil reading is encoded as nanoseconds since
-        // 1970-01-01T00:00:00 as if it were UTC; decode it through UTC.
         let civil = match i128::try_from(&*civil_ns)
             .ok()
             .and_then(|ns| jiff::Timestamp::from_nanosecond(ns).ok())
@@ -180,8 +148,6 @@ impl io::IoNamespaceTime for NativeSysOps {
             }
         };
         let ambiguous = tz.to_ambiguous_timestamp(civil);
-        // TC39 disambiguation semantics, via jiff. "reject" is implemented in
-        // the BAML layer (earlier+later agreement), so it never reaches here.
         let resolved = match disambiguation.as_str() {
             "earlier" => ambiguous.earlier(),
             "later" => ambiguous.later(),
@@ -196,10 +162,6 @@ impl io::IoNamespaceTime for NativeSysOps {
     }
 }
 
-// ============================================================================
-// Random (operating-system entropy)
-// ============================================================================
-
 impl io::IoClassRandomSystemRandom for NativeSysOps {
     fn _random(
         &self,
@@ -213,8 +175,6 @@ impl io::IoClassRandomSystemRandom for NativeSysOps {
                 message: format!("Rng.random: byte count must be non-negative, got {bytes}"),
             });
         };
-        // Allocate fallibly so an unsatisfiable request is a catchable
-        // `AllocFailure` panic, not a host-process abort.
         let mut buf = Vec::new();
         if buf.try_reserve(n).is_err() {
             return SysOpOutput::err(VmPanic::AllocFailure {
@@ -250,18 +210,6 @@ impl io::IoClassRandomSystemRandom for NativeSysOps {
 
 impl io::IoNamespaceRandom for NativeSysOps {}
 
-// ============================================================================
-// IO (stdin input)
-// ============================================================================
-
-/// A write to stdout/stderr failed.
-///
-/// `baml.io.print`/`println`/`eprint`/`eprintln` declare `throws never`, so a
-/// dead output stream is not something they can report as an error value.
-/// Following Rust — whose `println!` panics on write failure — a broken pipe
-/// or closed console panics with `baml.panics.HostUnavailable` naming the
-/// stream. `baml.io.input` is the deliberate exception: reading input is an
-/// operation callers want to handle, so it declares `throws root.errors.Io`.
 fn output_stream_unavailable(stream: &'static str, context: &str, e: &std::io::Error) -> VmPanic {
     VmPanic::HostUnavailable {
         resource: stream.to_string(),
@@ -301,7 +249,6 @@ impl io::IoNamespaceIo for NativeSysOps {
                 .map_err(|e| VmBamlError::Io {
                     message: format!("Failed to read stdin: {e}"),
                 })?;
-            // Trim trailing newline (returns "" on EOF when read_line returns 0 bytes)
             if line.ends_with('\n') {
                 line.pop();
             }
@@ -357,12 +304,6 @@ impl io::IoNamespaceIo for NativeSysOps {
     }
 }
 
-// ============================================================================
-// File System
-// ============================================================================
-
-/// An open file: a `baml.fs.File`'s payload. Closing takes the file out,
-/// and dropping the last holder closes it.
 struct FsFileHandle(tokio::sync::Mutex<Option<tokio::fs::File>>);
 
 fn closed_err() -> VmBamlError {
@@ -395,9 +336,6 @@ impl FileResource for FsFileHandle {
             })?;
             match len {
                 0 => Ok(None),
-                // `buf` was sized to `limit` up front; a short read leaves the
-                // tail as the zero fill, so it has to be cut back to what was
-                // actually read.
                 _ => {
                     buf.truncate(len);
                     Ok(Some(buf))
@@ -465,12 +403,6 @@ impl FileResource for FsFileHandle {
             let len = f.write(&data).await.map_err(|e| VmBamlError::Io {
                 message: format!("Failed to write: {e}"),
             })?;
-            // `tokio::fs::File` buffers: `write` copies into its buffer and
-            // dispatches the real write to the blocking pool, so a rejection
-            // (a read-only handle, a full disk) would otherwise surface on a
-            // *later* call or be lost entirely. Settling it here keeps
-            // `write_some` an unbuffered primitive, matching this interface's
-            // other implementors and every other language's raw file handle.
             f.flush().await.map_err(|e| VmBamlError::Io {
                 message: format!("Failed to write: {e}"),
             })?;
@@ -570,8 +502,6 @@ impl io::IoNamespaceFs for NativeSysOps {
                     message: "Invalid mode type".into(),
                 }));
             };
-            // Modes that create the file also auto-create missing parent dirs,
-            // matching Bun's `Bun.write` behavior.
             let creates = matches!(mode.as_str(), "w" | "w+" | "a" | "a+");
             if creates {
                 if let Some(parent) = path.parent() {
@@ -674,13 +604,6 @@ impl io::IoNamespaceFs for NativeSysOps {
             match tokio::fs::remove_file(&path).await {
                 Ok(()) => Ok(()),
                 Err(e) => {
-                    // `remove_file` rejects directories, but the raw OS error is
-                    // opaque and platform-specific (EISDIR / "Is a directory" on
-                    // Linux, EPERM / "Operation not permitted" on macOS). When
-                    // the target is actually a directory, surface a message that
-                    // points at the directory-removal API instead. `symlink_metadata`
-                    // does not follow the final component, so a symlink (which
-                    // `remove_file` deletes fine) is never misreported here.
                     if tokio::fs::symlink_metadata(&path)
                         .await
                         .is_ok_and(|m| m.is_dir())
@@ -730,7 +653,6 @@ impl io::IoNamespaceFs for NativeSysOps {
         SysOpOutput::async_op(async move {
             match tokio::fs::remove_dir_all(&path).await {
                 Ok(()) => Ok(()),
-                // `force: true` semantics: a missing path is not an error.
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(VmBamlError::Io {
                     message: format!("Failed to remove directory '{}': {e}", path.display()),
@@ -895,20 +817,11 @@ impl io::IoNamespaceFs for NativeSysOps {
     }
 }
 
-/// Narrow a BAML `int` mode to the POSIX permission bits.
-///
-/// The accepted range is the permission triple plus the setuid/setgid/sticky
-/// digit. Everything else — negative values, file-type bits from a `stat`
-/// result, anything past `u32` — is rejected rather than masked, because a mode
-/// outside that range is a caller mistake and the kernel would silently drop the
-/// extra bits (`chmod_common` masks with `S_IALLUGO`).
 fn permission_bits(mode: i64) -> Result<u32, VmBamlError> {
     u32::try_from(mode)
         .ok()
         .filter(|mode| *mode <= 0o7777)
         .ok_or_else(|| VmBamlError::InvalidArgument {
-            // `{:#o}` renders a negative `i64` as its 64-bit two's complement,
-            // which reads as a nonsensically large mode; show those in decimal.
             message: match mode {
                 0.. => {
                     format!("Invalid file mode {mode:#o}: expected a permission mask in 0..=0o7777")
@@ -930,13 +843,6 @@ async fn chmod_path(path: &std::path::Path, mode: u32) -> Result<(), VmRustFnErr
         .map_err(VmRustFnError::from)
 }
 
-/// Windows has no mode bits — `Permissions` carries a single read-only flag —
-/// so the owner-write bit decides it and the rest of `mode` is ignored. This
-/// matches libuv (and therefore Node's `fs.chmod`), which tests exactly
-/// `_S_IWRITE`.
-///
-/// Reading the current permissions first is what makes a missing `path` fail
-/// here as it does on unix, rather than silently succeeding.
 #[cfg(windows)]
 async fn chmod_path(path: &std::path::Path, mode: u32) -> Result<(), VmRustFnError> {
     let mut permissions = tokio::fs::metadata(path)
@@ -959,11 +865,6 @@ async fn symlink_path(target: &str, path: &std::path::Path) -> std::io::Result<(
     tokio::fs::symlink(target, path).await
 }
 
-/// Windows picks the link flavor at creation time and cannot change it later,
-/// so `target` is resolved the way the OS will resolve it — a relative target
-/// hangs off the link's own directory — and a directory link is created only
-/// when that resolves to a directory today. A dangling link becomes a file
-/// link, matching Node's autodetect.
 #[cfg(windows)]
 async fn symlink_path(target: &str, path: &std::path::Path) -> std::io::Result<()> {
     let target_path = std::path::Path::new(target);
@@ -984,7 +885,6 @@ async fn symlink_path(target: &str, path: &std::path::Path) -> std::io::Result<(
     }
 }
 
-// Auto-creates missing parent dirs, matching Bun's `Bun.write` behavior.
 async fn write_path(path: &std::path::Path, data: &[u8]) -> Result<i64, VmBamlError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -1008,14 +908,8 @@ async fn write_path(path: &std::path::Path, data: &[u8]) -> Result<i64, VmBamlEr
     })
 }
 
-// ============================================================================
-// Glob
-// ============================================================================
-
 use sys_glob::GlobPattern;
 
-/// A compiled pattern: a `baml.glob.Glob`'s payload. It scans from the
-/// working directory of the runtime that compiled it.
 struct GlobHandle {
     pattern: GlobPattern,
     working_dir: WorkingDir,
@@ -1067,12 +961,6 @@ impl GlobResource for GlobHandle {
                     .join(cwd_path)
             };
 
-            // Prune dot directories during the walk when `dot=false` so we
-            // never descend into trees like `.git/`. The previous post-walk
-            // filter still discarded those entries but only after walkdir
-            // had paid the I/O to enumerate them. Depth 0 is always kept so
-            // the user can scan a dot-prefixed root they explicitly point
-            // at (e.g. `Glob.scan(".config")`).
             let walker = walkdir::WalkDir::new(&abs_cwd)
                 .follow_links(follow_symlinks)
                 .into_iter()
@@ -1086,14 +974,6 @@ impl GlobResource for GlobHandle {
                 let entry = match entry {
                     Ok(e) => e,
                     Err(e) => {
-                        // Classify: broken symlink vs. other I/O error. A broken
-                        // symlink surfaces as NotFound on a path whose lstat
-                        // identifies it as a symlink. The `throw_on_broken`
-                        // option is scoped to broken symlinks only — every
-                        // other walk error (permission denied, transient I/O,
-                        // symlink loop) is a real failure and propagates
-                        // regardless. Silently swallowing real errors hides
-                        // problems users want to know about.
                         let is_broken_symlink = e
                             .io_error()
                             .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::NotFound)
@@ -1115,7 +995,6 @@ impl GlobResource for GlobHandle {
                     }
                 };
 
-                // Skip the root itself
                 if entry.depth() == 0 {
                     continue;
                 }
@@ -1128,9 +1007,6 @@ impl GlobResource for GlobHandle {
                 let rel = entry.path().strip_prefix(&abs_cwd).unwrap_or(entry.path());
                 let rel_str = rel.to_string_lossy().replace('\\', "/");
                 let abs_str = entry.path().to_string_lossy().replace('\\', "/");
-
-                // Dot filtering is handled by `filter_entry` above; no need
-                // to re-check here.
 
                 if !handle.is_match_entry(&rel_str, &abs_str) {
                     continue;
@@ -1151,13 +1027,8 @@ impl GlobResource for GlobHandle {
     }
 
     fn measure(&self, _: &mut sys_types::Meter) {
-        // Bounded by the pattern text; the regex crate does not report its size.
     }
 }
-
-// ============================================================================
-// System
-// ============================================================================
 
 type NativeProcessResult = Result<owned::sys::ProcessExit, VmBamlError>;
 type ProcessKillRequest = tokio::sync::oneshot::Sender<Result<(), VmBamlError>>;
@@ -1243,8 +1114,6 @@ fn configure_process(
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt as _;
-            // SAFETY: this hook only performs the async-signal-safe setsid syscall
-            // and reads errno. It does not allocate, acquire locks or touch the VM.
             unsafe {
                 cmd.as_std_mut().pre_exec(|| {
                     if libc::setsid() == -1 {
@@ -1348,8 +1217,6 @@ fn process_timeout(
     }
 }
 
-/// A `Subprocess.wait` timeout, from its nanoseconds; `None` waits without a
-/// limit.
 fn wait_timeout(
     nanos: Option<&num_bigint::BigInt>,
 ) -> Result<Option<std::time::Duration>, VmRustFnError> {
@@ -1551,8 +1418,6 @@ impl ChildProcessResource for LiveProcessHandle {
             if let Some(tx) = tx {
                 let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
                 if tx.send(ack_tx).is_ok() {
-                    // Acknowledge the OS termination request, without waiting for
-                    // exit. This also prevents VM shutdown from losing the request.
                     if let Ok(result) = ack_rx.await {
                         result?;
                     }
@@ -1568,14 +1433,10 @@ impl ChildProcessResource for LiveProcessHandle {
     }
 
     fn close(self: Arc<Self>) -> OpOutput<()> {
-        // Closing a control handle must never signal termination. The reaper
-        // continues independently until the OS process exits.
         self.kill_tx
             .lock()
             .expect("process control lock poisoned")
             .take();
-        // Stream objects own their pipe handles independently. Releasing this
-        // process handle must not close a stream another BAML value still owns.
         OpOutput::ok(())
     }
 
@@ -1584,8 +1445,6 @@ impl ChildProcessResource for LiveProcessHandle {
     }
 }
 
-/// Run a command while writing input and draining both outputs concurrently.
-/// The reaper owns the OS child independently of the caller's VM handle.
 async fn run_process(
     cmd: &mut tokio::process::Command,
     options: owned::sys::ProcessOptions,
@@ -1612,8 +1471,6 @@ async fn run_process(
                 signal = ForwardSignals::recv(&mut forwarding) => {
                     process_signals::forward(&child, signal);
                 },
-                // Closing the control channel disables this branch; keep
-                // waiting for the child and forwarding host signals.
                 Some(ack) = kill_rx.recv() => {
                     let result = child.start_kill().map_err(|error| VmBamlError::Io { message: format!("Failed to terminate process: {error}") });
                     let _ = ack.send(result);
@@ -1625,14 +1482,10 @@ async fn run_process(
     });
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
     let label = label.to_owned();
-    // Caller cancellation drops only its receiver. This task and the reaper
-    // continue without making cancellation an implicit termination request.
     tokio::spawn(async move {
         let operation = async move {
             let write = async move {
                 if let (Some(mut stdin), Some(input)) = (stdin, input) {
-                    // A command can finish without consuming all supplied input.
-                    // Still return its output/status when it closes stdin early.
                     if let Err(error) = stdin.write_all(&input).await
                         && !matches!(
                             error.kind(),
@@ -1674,9 +1527,6 @@ async fn run_process(
             Some(timeout) => match tokio::time::timeout(timeout, operation).await {
                 Ok(result) => result,
                 Err(_) => {
-                    // An explicitly configured run timeout requests termination.
-                    // Reaping continues independently; pipe draining cannot extend
-                    // the deadline when descendants still hold their ends open.
                     let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
                     if kill_tx.send(ack_tx).is_ok() {
                         let _ = ack_rx.await;
@@ -1766,10 +1616,6 @@ impl io::IoNamespaceSys for NativeSysOps {
         _call_id: CallId,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        // BexEngine intercepts this operation before ordinary sys-op dispatch
-        // so it can release the calling VM's heap permit and coordinate a
-        // stop-the-world collection. This fallback keeps the generated IO
-        // contract complete for alternate dispatchers.
         SysOpOutput::ok(())
     }
 
@@ -1838,8 +1684,6 @@ impl io::IoNamespaceSys for NativeSysOps {
             let (kill_tx, mut kill_rx) =
                 tokio::sync::mpsc::unbounded_channel::<ProcessKillRequest>();
             let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
-            // Input delivery is independent of waiting for the OS process. A
-            // descendant may inherit stdin after the direct child has exited.
             if let (Some(data), Some(pipe)) = (input, stdin.as_ref()) {
                 let pipe = Arc::clone(pipe);
                 tokio::spawn(async move {
@@ -1871,7 +1715,6 @@ impl io::IoNamespaceSys for NativeSysOps {
                             signal = ForwardSignals::recv(&mut forwarding) => {
                                 process_signals::forward(&child, signal);
                             },
-                            // Handle release doesn't stop signal forwarding.
                             Some(ack) = kill_rx.recv() => {
                                 let result = child.start_kill().map_err(|error| VmBamlError::Io { message: format!("Failed to terminate process: {error}") });
                                 let _ = ack.send(result);
@@ -1927,7 +1770,6 @@ impl io::IoNamespaceSys for NativeSysOps {
         delay_nanos: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        // Zero or negative does not wait; past `u64` nanoseconds clamps.
         let delay = timeout_from_nanos(&delay_nanos).unwrap_or_default();
         SysOpOutput::async_op(async move {
             tokio::time::sleep(delay).await;
@@ -1936,43 +1778,19 @@ impl io::IoNamespaceSys for NativeSysOps {
     }
 
     fn pid(&self, _heap: &Arc<BexHeap>, _call_id: CallId, _ctx: &SysOpContext) -> SysOpOutput<i64> {
-        // `std::process::id` is a `u32` on every platform this crate builds
-        // for, so the widening into BAML's `int` is always exact.
         SysOpOutput::ok(i64::from(std::process::id()))
     }
 }
 
-// ============================================================================
-// Network
-// ============================================================================
-
-// Network handles keep each socket in an optional slot so `close()` can take
-// it, after which every other reference observes a closed socket.
-//
-// `TcpStream` ops need `&mut` access, so they hold the guard across the await
-// and select against a close notification. `TcpListener`/`UdpSocket` ops only
-// need `&self`, so each socket has an inner `Arc` cloned under a brief lock.
-// This keeps `close()` deterministic without serializing concurrent
-// `accept`/`recv_from`/`send_to` on the same socket.
-
-/// A connection: a `baml.net.TcpStream`'s payload.
 struct NetTcpStreamHandle {
     stream: tokio::sync::Mutex<Option<tokio::net::TcpStream>>,
     close_tx: tokio::sync::watch::Sender<bool>,
 }
 
-/// A bound listener: a `baml.net.TcpListener`'s payload.
 struct NetTcpListenerHandle(tokio::sync::Mutex<Option<Arc<tokio::net::TcpListener>>>);
 
-/// A bound socket: a `baml.net.UdpSocket`'s payload.
 struct NetUdpSocketHandle(tokio::sync::Mutex<Option<Arc<tokio::net::UdpSocket>>>);
 
-/// Convert a `Duration._nanoseconds` value (carried as a bigint across the
-/// sys-op boundary) into an operation timeout. Zero or negative disables it
-/// (`None` — block indefinitely, matching Rust's `Option<Duration>` socket
-/// timeouts); a value too large for `u64` nanoseconds (~584 years) clamps to the
-/// maximum. Shared by the net sys-ops and the HTTP server, so it lives here
-/// (always compiled) rather than behind the `bundle-http` feature.
 pub(crate) fn timeout_from_nanos(nanos: &num_bigint::BigInt) -> Option<std::time::Duration> {
     if nanos.sign() != num_bigint::Sign::Plus {
         return None;
@@ -2005,9 +1823,6 @@ impl io::IoClassNetTcpStream for NativeSysOps {
         timeout_nanos: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<owned::net::TcpStream> {
-        // `timeout = null` in BAML arrives as `0n`; `timeout_from_nanos` maps it
-        // to `None`, leaving the connect bounded only by the OS default (matching
-        // Rust's plain `TcpStream::connect`).
         let timeout = timeout_from_nanos(&timeout_nanos);
         SysOpOutput::async_op(async move {
             let connect = tokio::net::TcpStream::connect(&addr);
@@ -2106,15 +1921,9 @@ impl TcpStreamResource for NetTcpStreamHandle {
 
         OpOutput::async_op(async move {
             self.close_tx.send_replace(true);
-            // Take the stream out of the shared handle so any other reference
-            // observes a closed socket on its next op. Already-closed is a no-op.
             let Some(mut stream) = self.stream.lock().await.take() else {
                 return Ok(());
             };
-            // shutdown() flushes pending writes and closes the write half, so
-            // peers waiting on EOF (e.g. curl with "Connection: close") stop
-            // blocking. We swallow ENOTCONN / NotConnected since the peer may
-            // already have closed. Dropping `stream` afterwards fully closes it.
             match stream.shutdown().await {
                 Ok(()) => Ok(()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotConnected => Ok(()),
@@ -2155,8 +1964,6 @@ impl io::IoClassNetTcpListener for NativeSysOps {
 impl TcpListenerResource for NetTcpListenerHandle {
     fn accept(self: Arc<Self>) -> OpOutput<owned::net::TcpStream> {
         OpOutput::async_op(async move {
-            // Clone the inner socket out under a brief lock so concurrent
-            // accepts aren't serialized and close() stays deterministic.
             let inner = self
                 .0
                 .lock()
@@ -2188,9 +1995,6 @@ impl TcpListenerResource for NetTcpListenerHandle {
 
     fn close(self: Arc<Self>) -> OpOutput<()> {
         OpOutput::async_op(async move {
-            // Drop the listener out of the shared handle; subsequent accepts on
-            // any reference return a closed error. Dropping the last Arc closes
-            // the OS socket.
             self.0.lock().await.take();
             Ok(())
         })
@@ -2222,7 +2026,6 @@ impl io::IoClassNetUdpSocket for NativeSysOps {
 }
 
 impl NetUdpSocketHandle {
-    /// The open socket, or the error every operation on a closed one throws.
     async fn open(&self) -> Result<Arc<tokio::net::UdpSocket>, VmBamlError> {
         self.0
             .lock()
@@ -2284,8 +2087,6 @@ impl UdpSocketResource for NetUdpSocketHandle {
         let timeout = timeout_from_nanos(&timeout_nanos);
         OpOutput::async_op(async move {
             let inner = self.open().await?;
-            // A single datagram can be up to 65507 bytes for IPv4; size the
-            // buffer to the max so we never silently truncate a packet.
             let mut buffer = vec![0u8; 65_536];
             let recv = inner.recv_from(&mut buffer);
             let (n, peer) = match timeout {
@@ -2315,8 +2116,6 @@ impl UdpSocketResource for NetUdpSocketHandle {
 
     fn close(self: Arc<Self>) -> OpOutput<()> {
         OpOutput::async_op(async move {
-            // Drop the socket out of the shared handle; subsequent send_to /
-            // recv_from on any reference return a closed error.
             self.0.lock().await.take();
             Ok(())
         })
@@ -2326,10 +2125,6 @@ impl UdpSocketResource for NetUdpSocketHandle {
 }
 
 impl io::IoNamespaceNet for NativeSysOps {}
-
-// ============================================================================
-// HTTP
-// ============================================================================
 
 impl io::IoClassHttpResponse for NativeSysOps {
     #[cfg(feature = "bundle-http")]
@@ -2396,11 +2191,6 @@ impl io::IoClassHttpResponse for NativeSysOps {
     }
 }
 
-/// Map a `reqwest` transport error to a category the HTTP ops declare they can
-/// throw (`baml.errors.Io | baml.errors.Timeout`), so BAML `catch` clauses can
-/// handle network failures instead of them surfacing as an uncatchable host
-/// error. The message names the request URL without its credential-bearing
-/// parts (see [`transport_error_text`]).
 #[cfg(feature = "bundle-http")]
 pub(crate) fn http_transport_error(
     context: &str,
@@ -2409,9 +2199,6 @@ pub(crate) fn http_transport_error(
 ) -> VmBamlError {
     let message = format!("{context}: {}", transport_error_text(e));
     if e.is_timeout() {
-        // reqwest doesn't say which of its deadlines elapsed. Only the connect
-        // deadline fails inside the connector, so a timeout that is also a
-        // connect error is that one; anything else is the total.
         let (timeout_type, duration) = if e.is_connect() && timeout_options.connect.is_some() {
             ("connect_timeout", timeout_options.connect)
         } else {
@@ -2427,12 +2214,6 @@ pub(crate) fn http_transport_error(
     }
 }
 
-/// `e`'s text with its request URL sanitized for logs
-/// (`btel_settings::network::Scrub::Log`): reqwest renders the full URL, and
-/// providers authenticate through it (Vertex express mode's `?key=`, a
-/// presigned URL's signature), so credential-named query values, userinfo and
-/// the fragment are redacted. Every transport error a BAML caller sees, `Io`
-/// or `Timeout`, is built here.
 #[cfg(feature = "bundle-http")]
 fn transport_error_text(e: &reqwest::Error) -> String {
     let text = e.to_string();
@@ -2445,8 +2226,6 @@ fn transport_error_text(e: &reqwest::Error) -> String {
     }
 }
 
-/// Parses `Request.method`. A request built with `Request.from_url` has no
-/// method until `set_method` is called, and sending it is an error.
 #[cfg(feature = "bundle-http")]
 fn http_method(method: &str) -> Result<reqwest::Method, VmBamlError> {
     if method.is_empty() {
@@ -2459,9 +2238,6 @@ fn http_method(method: &str) -> Result<reqwest::Method, VmBamlError> {
     })
 }
 
-/// The environment variables reqwest reads when it builds a client: the proxy
-/// settings (`REQUEST_METHOD` marks a CGI process, where `HTTP_PROXY` is
-/// ignored) and, on Linux, where the CA certificates are.
 #[cfg(feature = "bundle-http")]
 const HTTP_CLIENT_ENV: [&str; 11] = [
     "ALL_PROXY",
@@ -2477,9 +2253,6 @@ const HTTP_CLIENT_ENV: [&str; 11] = [
     "SSL_CERT_DIR",
 ];
 
-/// The deadlines one outgoing HTTP request runs under, as `baml.http` resolved
-/// them: `total` is `Request.timeout` (end to end, connecting included) and
-/// `connect` is `Request.connect_timeout`. `None` is no limit.
 #[cfg(feature = "bundle-http")]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HttpTimeoutOptions {
@@ -2489,8 +2262,6 @@ pub(crate) struct HttpTimeoutOptions {
 
 #[cfg(feature = "bundle-http")]
 impl HttpTimeoutOptions {
-    /// Both deadlines cross the sys-op boundary as bigint nanos; `0n`/negative
-    /// means no limit (`timeout_from_nanos` returns `None`).
     fn from_nanos(
         timeout_nanos: &num_bigint::BigInt,
         connect_timeout_nanos: &num_bigint::BigInt,
@@ -2501,13 +2272,6 @@ impl HttpTimeoutOptions {
         }
     }
 
-    /// A client that enforces the connect deadline (TCP and TLS).
-    ///
-    /// A client owns its connection pool, so one is shared per connect
-    /// deadline: requests reuse open connections instead of connecting (and
-    /// handshaking TLS) every time. reqwest reads `HTTP_CLIENT_ENV` when it
-    /// builds a client, so those values are part of the key: setting a proxy
-    /// between requests applies to the next one.
     fn client(self) -> Result<reqwest::Client, VmBamlError> {
         use std::{
             collections::HashMap,
@@ -2518,8 +2282,6 @@ impl HttpTimeoutOptions {
             Option<std::time::Duration>,
             [Option<std::ffi::OsString>; HTTP_CLIENT_ENV.len()],
         );
-        // Keys rarely vary. A program that derives a new connect deadline for
-        // every request starts the cache over rather than growing it forever.
         const MAX_CLIENTS: usize = 32;
         static CLIENTS: LazyLock<Mutex<HashMap<Key, reqwest::Client>>> =
             LazyLock::new(Default::default);
@@ -2543,9 +2305,6 @@ impl HttpTimeoutOptions {
         Ok(client)
     }
 
-    /// Applies the total deadline to a request. One that elapses surfaces as
-    /// `reqwest::Error::is_timeout`, which `http_transport_error` maps to
-    /// `baml.errors.Timeout`.
     fn apply(self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match self.total {
             Some(total) => builder.timeout(total),
@@ -2576,7 +2335,6 @@ fn build_io_http_response(
     }
 }
 
-/// Queue a traced request's status and headers, as they arrived.
 #[cfg(feature = "bundle-http")]
 fn push_connection(
     network: Option<&sys_types::network::NetworkContext>,
@@ -2854,7 +2612,6 @@ impl io::IoNamespaceHttp for NativeSysOps {
 
         use crate::sse::{SseBuffer, SseStreamState};
 
-        // Each parsed event, queued on the request's span when it is traced.
         fn push_events(
             network: Option<&sys_types::network::NetworkContext>,
             events: &[sys_types::sse::SseEvent],
@@ -2896,7 +2653,6 @@ impl io::IoNamespaceHttp for NativeSysOps {
 
             if !response.status().is_success() {
                 let status = response.status().as_u16();
-                // Lossy UTF-8, as `reqwest`'s `text()` without `charset`.
                 let body = match response.bytes().await {
                     Ok(body) => {
                         if let Some(network) = &network {
@@ -2925,8 +2681,6 @@ impl io::IoNamespaceHttp for NativeSysOps {
                 .iter()
                 .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
                 .collect();
-            // Text SSE, or a binary AWS event stream (Bedrock ConverseStream)
-            // surfaced as the same events.
             let content_type = response
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
@@ -3026,8 +2780,6 @@ impl io::IoNamespaceHttp for NativeSysOps {
                     }
                 }
 
-                // Stream ended cleanly — flush any event buffered without a
-                // trailing blank line (some servers omit the final delimiter).
                 let final_events = match parser.finish() {
                     Ok(events) => events,
                     Err(e) => {
@@ -3168,8 +2920,6 @@ impl io::IoNamespaceWs for NativeSysOps {
         })
     }
 
-    /// This engine's `baml.http.Server` builds the socket of an accepted
-    /// upgrade itself, so it never makes the `_Upgraded` this takes.
     fn _accept_upgraded(
         &self,
         _heap: &Arc<BexHeap>,
@@ -3184,13 +2934,6 @@ impl io::IoNamespaceWs for NativeSysOps {
     }
 }
 
-// ============================================================================
-// Provider auth (GCP OAuth2 tokens, AWS SigV4)
-// ============================================================================
-
-/// Surface a `sys_auth` failure as the matching `baml.errors.*` class: a bad or
-/// missing credential is an `AccessError` (retrying will not help), a transport
-/// failure while resolving one is `Io`.
 fn auth_error(err: sys_auth::AuthError) -> VmBamlError {
     match err {
         sys_auth::AuthError::Access(message) => VmBamlError::AccessError { message },
@@ -3296,11 +3039,6 @@ impl io::IoNamespaceAiInternal for NativeSysOps {
         session_token: Option<String>,
         ctx: &SysOpContext,
     ) -> SysOpOutput<BexExternalValue> {
-        // `baml.http.Request` crosses the sys-op boundary untyped (the
-        // generated marshaller only maps classes from the sysop's own
-        // namespace), so decode it here. The type checker guarantees the shape,
-        // so a failure here is a marshalling bug; it is reported as an
-        // `AccessError` because that is what the op's declared contract allows.
         let mut request = match owned::http::Request::from_external(request) {
             Ok(request) => request,
             Err(e) => {
@@ -3360,20 +3098,10 @@ impl io::IoNamespaceAiInternal for NativeSysOps {
     }
 }
 
-// BEP-034 Future methods live on the heap `Object::Future` itself (atomic
-// state + SetOnce + cancel token) and are dispatched via the native-call
-// path (`rust function` in `future/future.baml`), not through sys-ops.
-// See `bex_vm::package_baml` for the trait impl.
-
 #[cfg(all(test, feature = "bundle-http"))]
 mod tests {
     use super::*;
 
-    /// A transport error names its request URL with credential-named query
-    /// values, userinfo and the fragment redacted, where providers put credentials (Vertex
-    /// express mode's `?key=`, a presigned URL's signature). Port 1 on
-    /// loopback refuses the connection, so the failure is immediate and
-    /// deterministic.
     #[tokio::test]
     async fn transport_errors_drop_url_credentials() {
         let e = reqwest::Client::new()

@@ -1,979 +1,307 @@
-# BEP Feedback Application
+# BEP & BCS Proposal Application (`app-beps`)
 
-A standalone web application for managing BAML Enhancement Proposals (BEPs) and their feedback lifecycle. Built with **Next.js 15** and **Convex** for real-time collaboration, it provides a centralized platform for proposal discussion, AI-assisted analysis, and knowledge consolidation.
+Web application powering [beps.boundaryml.com](https://beps.boundaryml.com) for managing **BAML Enhancement Proposals (BEPs)** and team-only **Boundary Cloud System (BCS)** design proposals. Built with **Next.js 15 (App Router)**, **Convex**, and **BAML** (`@boundaryml/baml-bridge`) for real-time collaboration, structured feedback tracking, AI analysis, and agent CLI workflows.
 
-## Table of Contents
+## Tech Stack
 
-- [Features](#features)
-- [Architecture](#architecture)
-- [Tech Stack](#tech-stack)
-- [Getting Started](#getting-started)
-- [Project Structure](#project-structure)
-- [Data Model](#data-model)
-- [Key Concepts](#key-concepts)
-- [API Reference](#api-reference)
-- [Export/Import](#exportimport)
-- [AI Integration](#ai-integration)
-- [Development](#development)
+| Layer | Technology | Purpose |
+| --- | --- | --- |
+| **Framework** | Next.js 15 (App Router), React 19 | Pages, server actions, API routes |
+| **Backend** | Convex | Real-time database, queries, mutations, HTTP & Node actions |
+| **Language** | TypeScript 5 | End-to-end type safety |
+| **Styling & UI** | Tailwind CSS 4, shadcn/ui (Radix primitives), Lucide React | Design system and components |
+| **Editing & Rendering** | MDXEditor / Lexical, `react-markdown`, `unified`/`remark`/`rehype`, Shiki, Mermaid | Markdown authoring, syntax highlighting, diagrams, sandboxed BCS rendering |
+| **AI & BAML** | Anthropic SDK (`claude-sonnet-4-20250514`), BAML v1 SDK (`baml_src/` -> `baml_sdk/`) | Streaming Q&A assistant and automated version-change feedback analysis |
+| **Package Manager** | Bun | Dependency management and scripts |
 
 ---
 
 ## Features
 
 ### BEP Management
-- **Create and edit proposals** with versioning support
-- **Multi-page BEPs** - each proposal can have additional wiki-like pages
-- **Status tracking** - Draft → Proposed → Accepted → Implemented/Rejected/Superseded
-- **Full version history** - every change creates a new version with diff viewing
-- **Real-time updates** - all changes sync instantly via Convex subscriptions
+- **Versioned proposals** with full content and page snapshots on every edit (`bepVersions`), diff/history views, and per-version routes (`/beps/[number]/v/[version]`).
+- **Hierarchical multi-page BEPs** (`bepPages`) supporting nested sub-pages via `parentSlug`.
+- **Lifecycle statuses**: `draft`, `proposed`, `pending`, `accepted`, `implemented`, `rejected`, `superseded`, plus shepherds, implementers (`implementedBy`), and `isGoodReference` markers.
+- **Version-scoped comments** (`discussion`, `concern`, `question`) with block-level node anchors (`nodeId`, `nodeType`, `nodeText`), threaded replies, emoji reactions (`thumbsUp`, `thumbsDown`, `heart`, `thinking`), and resolution workflows.
+- **Decisions, open issues, stances & presence**: record decisions and open issues linked back to source comments, capture per-version user stances (`support`, `neutral`, `oppose`), and show live viewer presence.
+- **Slack notifications** (`convex/slack.ts`): posts and updates proposal threads in `#beps` when `SLACK_BOUNDARY_BOT_TOKEN` is configured.
+- **AI Assistant & Version Analysis**:
+  - Streaming interactive Q&A and version comparison via Convex HTTP action `POST /api/ai/stream-assistant`.
+  - Background version-change feedback analysis (`convex/analysisJobsNode.ts`) invoking the BAML function `AnalyzeVersionChanges` defined in `baml_src/version_analysis.baml`.
+- **Import / Export & `bep` CLI**: export a single BEP or all BEPs as agent-friendly ZIP bundles (the all-BEPs bundle includes an executable `bep` CLI script and `skills/bep.md`), and import edited markdown back as new versions.
 
-### Commenting System
-- **Threaded comments** - hierarchical discussions with parent-child relationships
-- **Inline comments** - select text to create location-specific comments anchored to specific passages
-- **Comment types** - Discussion, Concern (blocking), Question
-- **Reactions** - emoji reactions (thumbs up/down, heart, thinking)
-- **Resolution workflow** - mark comments as resolved/unresolved
-- **Version-scoped** - comments are tied to specific BEP versions
-
-### Decision & Issue Tracking
-- **Record decisions** - capture key decisions with rationale and source comments
-- **Track open issues** - manage action items with assignment and resolution
-- **Cross-version navigation** - click linked comments to navigate to their version
-
-### AI Assistant
-- **Interactive Q&A** - ask questions about BEP content
-- **Version comparison** - analyze what changed between versions
-- **Quick actions** - summarize changes, list addressed concerns
-- **Streaming responses** - real-time AI responses using Claude
-
-### Import/Export
-- **Export as ZIP** - download BEP with all content, comments, decisions, issues
-- **Agent-friendly format** - inline comments embedded in markdown for AI readability
-- **Import markdown** - upload edited files to create new versions
-
----
-
-### BCS Design Proposals (team only)
-- **System design proposals for Boundary Cloud** at `/bcs`, with versions, a title and a status. The list is a board by status, like the BEP one, or a list filtered by status and sorted by update, both searchable by number, title, author or shepherd. A proposal's header changes its status and shows its shepherds and, once implemented, who implemented it (GitHub logins, set under Edit); its sidebar has a table of contents for the open page. A proposal has a main page and optional sub-pages in a tree, like BEP pages; each version holds all of them
-- **Markdown with illustrations**: a page is Markdown (GitHub tables and lists, ```mermaid diagrams) where raw HTML passes through, so illustrations (inline SVG, a `<style>` block) can sit between paragraphs; or a whole HTML page. `src/lib/bcs-render.ts` renders Markdown on the server, and either way the page shows in the sandboxed frame, so its styles and the site's never mix. Inside an HTML block, leave no blank lines: Markdown ends the block there. Links to `pages/<slug>.md` (or `index.md`) open that page on the site
-- **Team only**: the GitHub login callback decides who may read them and sets a signed, HttpOnly `bcs_session` cookie; every BCS page, action and route checks it on the server. The team is the active members of the BoundaryML organization on GitHub: sign-in asks for the `read:org` scope and the callback checks the membership with the viewer's token. GitHub only answers with that token, so membership is checked at sign-in; the cookie, and every CLI token made from it, expire 14 days after that check. If the organization restricts OAuth apps, an owner approves the BEPs app under the organization's Settings, Third-party access
-- **The browser never reads the BCS tables**: `convex/bcs.ts` functions require `BCS_CONVEX_SECRET`, which only the server passes, and they live apart from `beps`, so the BEP Slack messages, export, AI analysis and the agent pull API never see them
-- **Comments**: threads on a page, or on one block of a Markdown page (hover a paragraph, list item or diagram and click "+ Comment"), with replies, resolving and reopening (`convex/bcsComments.ts`). Blocks get a `data-bcs-block` id from their text, so a comment finds its block in later versions while that text is unchanged, and says so when it changed. A thread is a discussion, a concern (blocking) or a question, as on BEPs; any comment takes 👍 👎 ❤️ 🤔 reactions, and its author can edit or delete it (a deleted first comment with replies stays as "deleted"). `/bcs/<n>/comments` lists every thread across pages, filtered by state and kind. Members take a stance on each version (support, neutral or oppose, with an optional reason) from the header. Decisions (`/bcs/<n>/decisions`: what was decided and why) and open issues (`/bcs/<n>/issues`: raised, assigned, resolved with a resolution) work as on BEPs, and either can start from a comment thread ("Record decision", "Open issue"); both post in the proposal's Slack thread, and the board shows open issues. HTML pages take page comments only; from the keyboard, "pick a part" in the comments panel makes blocks focusable (Tab, Enter, Escape). A reply to a resolved thread reopens it. `/bcs/<n>?comment=<id>` opens a thread on whichever page it is, at the version it was started on if a later one removed that page
-- **Slack**: each proposal gets a thread in `BCS_SLACK_CHANNEL` (`convex/bcsSlack.ts`). Its first message shows the title, status, authors, version and open comments and is edited as they change; new versions (with their note and changed pages), status changes, comments, replies and resolved threads are replies, mentioning the member when their Slack account is linked. The channel must be private, with the bot behind `SLACK_BOUNDARY_BOT_TOKEN` invited. Nothing is posted while `BCS_SLACK_CHANNEL` is unset
-- **Pages are sandboxed**: shown in an `<iframe sandbox>` without `allow-same-origin` (and "Open full page" serves a CSP `sandbox`), so a page's scripts cannot read the site, its cookies or navigate it. A small script in rendered Markdown asks the site, by `postMessage`, to open another page of the same proposal; the site ignores any other request
-- **`bep bcs`**: the `bep` script pulls (`bep bcs pull`, into `BCS/BCS-001-<title>/` as `index.md` or `index.html` plus `pages/<slug>.md`, nested pages in a folder named after their parent), creates (`bep bcs new "Title" page.md`, or a folder laid out the same way), pushes new versions of every page (`bep bcs push <n>`, refused when the server moved on since the pull), reads comment threads as BEP agents do (`bep bcs comments <n>`, Markdown or `--json`: each open thread with its replies, and for a thread on a block of a Markdown page that block's source in the current version) and replies to them (`bep bcs reply <n> <id> "text"`, posted to Slack like any reply; with `--agent claude`, or `BCS_AGENT`, or inside Claude Code, which sets `CLAUDECODE` (`--agent none` turns it off), the reply says it was written by the member's agent, and the site shows the agent's picture beside the member's and Slack names it) with `BCS_TOKEN`, a token a member gets at `/bcs/token` that expires with their sign-in, signed like the cookie and only good for the CLI routes (`/api/agent/bcs`). BCS proposals never come down in "export all"
-- **Setup**: `BCS_SESSION_SECRET` (signs the cookie) and `BCS_CONVEX_SECRET` on the Next.js app (Vercel, Production), and the same `BCS_CONVEX_SECRET` on the Convex production deployment (dashboard, Settings, Environment Variables), each at least 32 characters; surrounding whitespace is ignored. For Slack, `BCS_SLACK_CHANNEL` on Convex: the channel's ID, from its details in Slack. A member sees which setting is missing at `/bcs` rather than an error. In a checkout where `npx convex dev` ran in anonymous mode, `npx convex env set ... --prod` changes the local backend, not production, so use the dashboard. In development, `BCS_DEV_VIEWER=<github login>` stands in for the cookie, since GitHub's login returns to the production site; add `BCS_DEV_GITHUB_ID=<numeric GitHub account ID>` to get an API token at `/profile` for the local user with that ID
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                              BROWSER                                         │
-│  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │                     Next.js 15 App (App Router)                      │    │
-│  │  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────────────┐    │    │
-│  │  │ BEP List │  │ BEP View │  │ Comments │  │ AI Assistant     │    │    │
-│  │  │          │  │          │  │ (live)   │  │ (streaming)      │    │    │
-│  │  └──────────┘  └──────────┘  └──────────┘  └──────────────────┘    │    │
-│  │                                                                     │    │
-│  │         Real-time subscriptions via Convex React hooks              │    │
-│  └─────────────────────────────────────────────────────────────────────┘    │
-└─────────────────────────────────────────────────────────────────────────────┘
-                                      │
-                          WebSocket (automatic)
-                                      │
-                                      ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           CONVEX BACKEND                                     │
-│  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │                        Queries (real-time reads)                     │    │
-│  │  ┌──────────────┐  ┌──────────────┐  ┌──────────────────────────┐  │    │
-│  │  │ beps.list    │  │ comments.    │  │ decisions.byBep          │  │    │
-│  │  │ beps.get     │  │   byBep      │  │ issues.byBep             │  │    │
-│  │  └──────────────┘  └──────────────┘  └──────────────────────────┘  │    │
-│  └─────────────────────────────────────────────────────────────────────┘    │
-│  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │                       Mutations (writes)                             │    │
-│  │  ┌──────────────┐  ┌──────────────┐  ┌──────────────────────────┐  │    │
-│  │  │ beps.create  │  │ comments.add │  │ decisions.create         │  │    │
-│  │  │ beps.update  │  │ comments.    │  │ issues.create            │  │    │
-│  │  │              │  │   resolve    │  │ issues.resolve           │  │    │
-│  │  └──────────────┘  └──────────────┘  └──────────────────────────┘  │    │
-│  └─────────────────────────────────────────────────────────────────────┘    │
-│  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │                        HTTP Actions (AI)                             │    │
-│  │  ┌──────────────────────────────────────────────────────────────┐  │    │
-│  │  │ /api/ai/stream-assistant - Streaming AI responses             │  │    │
-│  │  └──────────────────────────────────────────────────────────────┘  │    │
-│  └─────────────────────────────────────────────────────────────────────┘    │
-└─────────────────────────────────────────────────────────────────────────────┘
-                                      │
-                                      ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                         CONVEX DATABASE                                      │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌───────────┐    │
-│  │ users    │  │ beps     │  │ comments │  │ decisions│  │ summaries │    │
-│  └──────────┘  └──────────┘  └──────────┘  └──────────┘  └───────────┘    │
-│  ┌──────────┐  ┌──────────┐  ┌──────────────────────────────────────────┐  │
-│  │ bepPages │  │openIssues│  │ bepVersions (content history)           │  │
-│  └──────────┘  └──────────┘  └──────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Tech Stack
-
-| Layer               | Technology                      | Purpose                                  |
-| ------------------- | ------------------------------- | ---------------------------------------- |
-| **Framework**       | Next.js 15 (App Router)         | Server components, streaming             |
-| **Backend**         | Convex                          | Real-time database, serverless functions |
-| **Language**        | TypeScript 5                    | Type safety                              |
-| **Styling**         | Tailwind CSS 4                  | Utility-first styling                    |
-| **UI Components**   | shadcn/ui (Radix primitives)    | Accessible, customizable components      |
-| **Icons**           | Lucide React                    | Icon library                             |
-| **Markdown**        | react-markdown + remark-gfm     | GitHub-flavored markdown rendering       |
-| **AI**              | Anthropic SDK (Claude Sonnet 4) | AI-assisted analysis                     |
-| **Package Manager** | Bun                             | Fast installs, native TypeScript         |
+### BCS Design Proposals (Team Only)
+- **System design proposals for Boundary Cloud** at `/bcs`, with versions, title, status, shepherds, and implementers (`implementedBy`), viewable as a status board or sortable list searchable by number, title, author, or shepherd. Each proposal has a main page and optional nested sub-pages stored per version.
+- **Markdown with illustrations or full HTML**: a page can be Markdown (GFM tables/lists, ` ```mermaid ` diagrams, passthrough raw HTML for inline SVGs or `<style>` blocks — avoid blank lines inside HTML blocks so Markdown does not terminate them) or a standalone HTML document. `src/lib/bcs-render.ts` renders Markdown on the server with Shiki highlighting and block IDs (`data-bcs-block`). Links to `pages/<slug>.md` (or `index.md`) open that page in the app.
+- **Sandboxed rendering**: pages render inside `<iframe sandbox>` without `allow-same-origin` (and `/bcs/[number]/raw` serves a CSP `sandbox` header), preventing page scripts from accessing app cookies or navigating the parent window. A small script in rendered Markdown uses `postMessage` to navigate to sibling pages within the same proposal.
+- **Team-only access & isolated storage**:
+  - GitHub OAuth (`/api/auth/github`) requests `read:user user:email read:org`. The callback verifies active membership in the `BoundaryML` GitHub org and sets a signed, `HttpOnly` `bcs_session` cookie valid for 14 days (CLI tokens minted from it share the same expiration). If the org restricts OAuth apps, an org owner must approve the app under Organization Settings -> Third-party access.
+  - The browser never queries BCS Convex tables directly. All `convex/bcs*.ts` functions require `BCS_CONVEX_SECRET`, passed only by Next.js server code, keeping BCS data isolated from BEP Slack notifications, exports, AI analysis, and public agent APIs.
+- **Comments, stances, decisions & issues**:
+  - Page-level or Markdown block-level (`data-bcs-block`) threaded comments with types (`discussion`, `concern`, `question`), reactions, edit/delete, and resolve/reopen (`convex/bcsComments.ts`). Keyboard users can select blocks via "pick a part" (Tab, Enter, Escape). HTML pages support page-level comments only.
+  - Per-version stances (`convex/bcsStances.ts`), decisions (`/bcs/[number]/decisions`), and open issues (`/bcs/[number]/issues`, `convex/bcsTracking.ts`), linkable from comment threads.
+  - `/bcs/[number]?comment=<id>` jumps directly to a comment's page (and historical version if a later version removed that page).
+- **Slack integration** (`convex/bcsSlack.ts`): posts a per-proposal thread in `BCS_SLACK_CHANNEL` (must be a private channel with the `SLACK_BOUNDARY_BOT_TOKEN` bot invited), updating the root summary message and replying on new versions, status changes, comments, replies, resolutions, decisions, and issues. Disabled when `BCS_SLACK_CHANNEL` is unset.
+- **`bep bcs` CLI**: supports `bep bcs pull` (into `BCS/BCS-001-<title>/`), `bep bcs new "Title" <file-or-dir>`, `bep bcs push <n>` (rejects stale base versions), `bep bcs comments <n>` (Markdown or `--json`, including current source for anchored blocks), and `bep bcs reply <n> <comment-id> "text"` (supports `--agent <id>`, `BCS_AGENT`, or auto-detection of `CLAUDECODE`; `--agent none` disables). Authenticates with `BCS_TOKEN` obtained at `/bcs/token` against `/api/agent/bcs`.
 
 ---
 
 ## Getting Started
 
 ### Prerequisites
+- [Bun](https://bun.sh/) (recommended) or Node.js 20+
+- A [Convex](https://convex.dev/) project
+- [Infisical CLI](https://infisical.com/docs/cli/overview) if running `bun run dev` as configured (`dev:next` and `dev:convex` wrap commands with `infisical run --env=test -- ...`)
+- An [Anthropic API key](https://console.anthropic.com/) (for AI assistant & version analysis)
+- Note on BAML toolchain: `bun run baml:generate` runs `scripts/generate-baml.sh`, which automatically downloads the BAML wrapper matching `[toolchain].version` in `baml.toml` and generates the gitignored `baml_sdk/` directory. A locally installed `baml` binary is only required for `bun run baml:check`.
 
-- [Bun](https://bun.sh/) (recommended) or Node.js 18+
-- [BAML](https://boundaryml.com/quickstart) toolchain
-- A [Convex](https://convex.dev/) account
-- An [Anthropic API key](https://console.anthropic.com/) (for AI features)
+### Local Setup
 
-### Installation
-
-1. **Clone the repository**
+1. **Navigate to the app directory and install dependencies**
    ```bash
-   git clone <repository-url>
-   cd beps-app
-   ```
-
-2. **Install dependencies**
-   ```bash
+   cd typescript2/app-beps
    bun install
    ```
 
-3. **Set up Convex**
-   ```bash
-   bunx convex dev --once
-   ```
-   This creates the `convex/` folder and links to your Convex project.
+2. **Configure environment variables**
 
-4. **Configure environment variables**
-
-   Copy `.env.local.example` to `.env.local` and fill in the values:
+   If not using Infisical, copy `.env.example.local` to `.env.local` and populate the variables below:
    ```bash
-   cp .env.local.example .env.local
+   cp .env.example.local .env.local
    ```
 
-   Required variables:
-   ```env
-   # Convex (populated automatically by `convex dev`)
-   CONVEX_DEPLOYMENT=your-deployment-name
-   NEXT_PUBLIC_CONVEX_URL=https://your-deployment.convex.cloud
-
-   # Anthropic API (for AI features)
-   ANTHROPIC_API_KEY=sk-ant-...
-
-   # GitHub OAuth (recommended)
-   GITHUB_CLIENT_ID=your-github-client-id
-   GITHUB_CLIENT_SECRET=your-github-client-secret
-
-   # Login Page Passkey (optional fallback)
-   LOGIN_PASSKEY=password
-   ```
-
-   **Setting up GitHub OAuth:**
-   1. Go to [GitHub Developer Settings](https://github.com/settings/developers)
-   2. Click "New OAuth App"
-   3. Fill in the details:
-      - Application name: `BEP Feedback` (or your preferred name)
-      - Homepage URL: `https://beps.boundaryml.com`
-      - Authorization callback URL: `https://beps.boundaryml.com/api/auth/github/callback`
-   4. Copy the Client ID and generate a Client Secret
-   5. Add them to your environment variables (Convex dashboard or hosting provider)
-
-   **Vercel Preview Deployments:**
-   GitHub OAuth works automatically with Vercel preview deployments. The OAuth flow
-   routes through the production callback URL, then redirects back to the preview
-   deployment with the authenticated user data. Allowed preview URL patterns:
-   - `*.vercel.app`
-   - `*-boundaryml.vercel.app`
-   - `localhost:*` (for local development)
-
-5. **Start the development server**
+3. **Generate the BAML SDK and start development servers**
    ```bash
+   # Uses Infisical (`--env=test`) for Next.js + Convex after generating baml_sdk/
    bun run dev
    ```
+   To run without Infisical (using `.env.local` directly):
+   ```bash
+   bun run baml:generate
+   bunx convex dev   # in terminal 1
+   bunx next dev     # in terminal 2
+   ```
 
-   This runs both Next.js and Convex dev servers in parallel.
+4. Open [http://localhost:3000](http://localhost:3000).
 
-6. **Open the app**
+### Environment Variables
 
-   Navigate to [http://localhost:3000](http://localhost:3000)
+#### Next.js / Vercel
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `NEXT_PUBLIC_CONVEX_URL` | Yes | Convex deployment URL (e.g. `https://<deployment>.convex.cloud`) |
+| `GITHUB_CLIENT_ID` | Recommended | GitHub OAuth app client ID |
+| `GITHUB_CLIENT_SECRET` | Recommended | GitHub OAuth app client secret |
+| `BCS_SESSION_SECRET` | For BCS & API tokens | HMAC signing secret (>= 32 chars, trimmed) for `bcs_session`, `beps_user`, and `bcs_` CLI tokens |
+| `BCS_CONVEX_SECRET` | For BCS & `/api/token` | Shared secret (>= 32 chars, trimmed) matching Convex's `BCS_CONVEX_SECRET` |
+| `BEPS_TOKEN_GUESTS` | Optional | Comma-separated GitHub logins of non-org collaborators allowed to mint BEP API tokens at `/profile` |
+| `BCS_DEV_VIEWER` | Dev only | GitHub login used to bypass the `bcs_session` cookie when `NODE_ENV !== "production"` |
+| `BCS_DEV_GITHUB_ID` | Dev only | Numeric GitHub account ID paired with `BCS_DEV_VIEWER` (defaults to `"dev"`) for local `/profile` tokens |
 
-### First-time Setup
+#### Convex Deployment (Dashboard -> Settings -> Environment Variables)
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | For AI features | Used by `/api/ai/stream-assistant` and BAML `ClaudeSonnet` client in `analysisJobsNode.ts` |
+| `BCS_CONVEX_SECRET` | For BCS & `/api/token` | Must match the Next.js app's `BCS_CONVEX_SECRET` (>= 32 chars) |
+| `SLACK_BOUNDARY_BOT_TOKEN` | Optional | Slack bot token for BEP (`#beps`) and BCS Slack threads |
+| `BCS_SLACK_CHANNEL` | Optional | Private Slack channel ID for BCS proposal threads |
+| `LOGIN_PASSKEY` | Optional | Fallback passkey for non-GitHub login (`convex/users.ts`) |
 
-1. Visit the app - you'll be prompted to enter your name
-2. Your name-based identity is stored locally and synced with Convex
-3. Start creating BEPs!
+> **Note:** In a checkout where `npx convex dev` ran in anonymous mode, `npx convex env set ... --prod` updates the local backend rather than production — configure production Convex environment variables via the Convex dashboard. If a required BCS variable is missing, `/bcs` displays which setting is unset instead of throwing an unhandled error.
+
+### GitHub OAuth & Vercel Previews
+Configure the GitHub OAuth app with:
+- **Homepage URL**: `https://beps.boundaryml.com`
+- **Authorization callback URL**: `https://beps.boundaryml.com/api/auth/github/callback`
+
+Preview and local logins route through the production callback URL and redirect back when the origin matches `https://*.vercel.app`, `https://*-boundaryml.vercel.app`, or `http://localhost:<port>`.
 
 ---
 
 ## Project Structure
 
-```
-beps-app/
-├── convex/                           # Backend (Convex functions)
-│   ├── schema.ts                     # Database schema definition
-│   ├── users.ts                      # User queries/mutations
-│   ├── beps.ts                       # BEP CRUD + versioning
-│   ├── comments.ts                   # Comment operations
-│   ├── decisions.ts                  # Decision tracking
-│   ├── issues.ts                     # Issue management
-│   ├── export.ts                     # Export query
-│   ├── http.ts                       # HTTP endpoints (AI streaming)
-│   ├── migrations.ts                 # Data migrations
-│   └── lib/
-│       └── prompts.ts                # AI prompt templates
-│
+```text
+typescript2/app-beps/
+├── baml.toml                               # Pinned BAML toolchain version & TS generator config
+├── baml_src/                               # BAML schemas & prompts (generates ignored baml_sdk/)
+│   ├── clients.baml                        # ClaudeSonnet client & StandardRetry policy
+│   ├── types.baml                          # Version analysis data types
+│   └── version_analysis.baml               # AnalyzeVersionChanges function
+├── scripts/
+│   └── generate-baml.sh                    # Downloads pinned BAML wrapper & runs `baml generate`
+├── convex/                                 # Convex backend
+│   ├── schema.ts                           # BEP & BCS database schema
+│   ├── http.ts                             # HTTP router (/api/ai/stream-assistant)
+│   ├── beps.ts                             # BEP CRUD, pages, versioning, import
+│   ├── comments.ts                         # BEP threaded comments, reactions, resolution
+│   ├── decisions.ts                        # BEP decision tracking
+│   ├── issues.ts                           # BEP open issues
+│   ├── userStances.ts                      # Per-version user stances
+│   ├── presence.ts                         # Live viewer presence
+│   ├── export.ts                           # Single-BEP and all-BEPs export queries
+│   ├── users.ts                            # Users, roles, GitHub sign-in, API tokens
+│   ├── slack.ts                            # BEP Slack notifications (#beps)
+│   ├── analysisJobs.ts                     # Version analysis job state & queries
+│   ├── analysisJobsNode.ts                 # Node action invoking baml_sdk AnalyzeVersionChanges
+│   ├── bcs.ts                              # Team-only BCS proposals & versions
+│   ├── bcsComments.ts                      # BCS comments, replies, reactions
+│   ├── bcsStances.ts                       # BCS per-version stances
+│   ├── bcsTracking.ts                      # BCS decisions & open issues
+│   ├── bcsSlack.ts                         # BCS private-channel Slack notifications
+│   ├── bcsAgents.ts                        # Known agent metadata for BCS replies
+│   ├── serverSecret.ts                     # BCS_CONVEX_SECRET verification helper
+│   ├── migrations.ts                       # Data migrations
+│   └── lib/prompts.ts                      # AI assistant prompt builder
 ├── src/
-│   ├── app/                          # Next.js App Router pages
-│   │   ├── layout.tsx                # Root layout with providers
-│   │   ├── page.tsx                  # Home (BEP list)
-│   │   ├── login/page.tsx            # Login page
-│   │   ├── api/agent/beps/route.ts   # Public read-only BEP context API
-│   │   └── beps/
-│   │       ├── new/page.tsx          # Create BEP
-│   │       └── [number]/
-│   │           ├── page.tsx          # View BEP
-│   │           └── edit/page.tsx     # Edit BEP
-│   │
-│   ├── components/
-│   │   ├── ui/                       # shadcn/ui components
-│   │   ├── providers/                # Context providers
-│   │   ├── bep/                      # BEP-specific components
-│   │   ├── comments/                 # Comment system
-│   │   ├── decisions/                # Decision tracking
-│   │   ├── issues/                   # Issue management
-│   │   └── ai-assistant/             # AI assistant panel
-│   │
-│   ├── hooks/
-│   │   └── use-text-selection.ts     # Text selection for inline comments
-│   │
-│   └── lib/
-│       ├── utils.ts                  # Utility functions
-│       ├── markdown.tsx              # Markdown styling
-│       ├── export-utils.ts           # ZIP export formatting
-│       └── import-utils.ts           # ZIP import parsing
-│
-├── package.json
-├── tsconfig.json
-├── next.config.ts
-├── components.json                   # shadcn/ui config
-└── .env.local.example
+│   ├── app/
+│   │   ├── page.tsx                        # Home (BEP board/list)
+│   │   ├── login/page.tsx                  # GitHub OAuth & passkey login
+│   │   ├── profile/page.tsx                # User profile & BEP API token management
+│   │   ├── users/page.tsx                  # User role management
+│   │   ├── beps/
+│   │   │   ├── new/page.tsx                # Create BEP
+│   │   │   └── [number]/                   # View BEP, sub-pages, versions, comments, decisions, issues, AI
+│   │   ├── bcs/                            # Team-only BCS list, reader, editor, comments, decisions, issues, token
+│   │   └── api/
+│   │       ├── agent/beps/                 # Agent BEP CRUD, pull ZIP, comments & replies
+│   │       ├── agent/bcs/                  # Team-only BCS agent CRUD, comments & replies
+│   │       ├── auth/github/                # GitHub OAuth initiate & callback
+│   │       ├── bcs/                        # BCS session check & logout
+│   │       └── token/route.ts              # Server-gated BEP API token issuance
+│   ├── components/                         # UI (shadcn/ui), providers, editor/mdx, bep, comments, decisions, issues, ai-assistant
+│   ├── hooks/use-theme.ts                  # Theme hook
+│   └── lib/                                # Export/import utils, BCS auth/convex/render/outline, Shiki themes, static `bep` CLI & skill
+├── docs/THEMING.md                         # Color tokens & dark mode guide
+├── next.config.mjs
+├── vercel.json                             # Vercel git deployment config (`main`, `canary`)
+└── .env.example.local
 ```
 
 ---
 
 ## Data Model
 
-### Core Tables
+Defined in `convex/schema.ts`:
 
-#### Users
-Simple name-based authentication for lightweight collaboration.
+### BEP Tables
+- **`users`**: `name`, `avatarUrl?`, `githubId?`, `role` (`"bdfl" | "team" | "unset" | "admin" | "shepherd" | "member"`), `boundaryEmail?`, `slackUserId?`, `isSpecialAccount?`, `createdAt`.
+- **`apiTokens`**: `userId`, `token`, `createdAt` — stored separately from `users` so public queries never expose tokens.
+- **`beps`**: `number`, `title`, `status` (`"draft" | "proposed" | "pending" | "accepted" | "implemented" | "rejected" | "superseded"`), `shepherds`, `implementedBy?`, `content?`, `supersededBy?`, `slackThreadTs?`, `isGoodReference?`, `createdAt`, `updatedAt`.
+- **`bepVersions`**: `bepId`, `version`, `title`, `content?`, `pagesSnapshot?` (includes `parentSlug?`), `editedBy`, `editNote?`, `createdAt`.
+- **`bepPages`**: `bepId`, `slug`, `title`, `content`, `order`, `parentSlug?`, `createdAt`, `updatedAt`.
+- **`comments`**: `bepId`, `versionId?`, `pageId?`, `authorId`, `parentId?`, `type` (`"discussion" | "concern" | "question"`), `content`, `anchor?` (`{ nodeId, nodeType, nodeText }`), `reactions?`, `resolved`, `resolvedBy?`, `resolvedAt?`, `createdAt`, `updatedAt`.
+- **`decisions`**: `bepId`, `title`, `description`, `rationale?`, `sourceCommentIds`, `participants`, `decidedAt`, `createdAt`.
+- **`openIssues`**: `bepId`, `title`, `description?`, `raisedBy`, `assignedTo?`, `sourceCommentId?`, `relatedCommentIds?`, `resolved`, `resolution?`, `resolvedAt?`, `createdAt`.
+- **`userStances`**: `bepId`, `versionId`, `userId`, `stance` (`"support" | "neutral" | "oppose"`), `comment?`, `createdAt`, `updatedAt`.
+- **`presence`**: `bepId`, `userId`, `lastSeen`.
+- **`versionAnalysisJobs`**: `bepId`, `versionId`, `previousVersionId`, `status` (`"pending" | "analyzing" | "completed" | "failed"`), structured `result?`, `error?`, timestamps.
+- **`summaries`**: `bepId`, `commentIds`, `content`, `themes?`, `suggestedUpdates?`, `status` (`"draft" | "approved" | "applied"`), `model`, `promptVersion`, timestamps.
 
-| Field       | Type                              | Description        |
-| ----------- | --------------------------------- | ------------------ |
-| `name`      | string                            | Display name       |
-| `avatarUrl` | string?                           | Optional avatar    |
-| `role`      | "admin" \| "shepherd" \| "member" | User role          |
-| `createdAt` | number                            | Creation timestamp |
-
-#### BEPs (Enhancement Proposals)
-The core entity representing a proposal.
-
-| Field       | Type                                                                               | Description                |
-| ----------- | ---------------------------------------------------------------------------------- | -------------------------- |
-| `number`    | number                                                                             | BEP number (e.g., 1, 2, 3) |
-| `title`     | string                                                                             | Proposal title             |
-| `status`    | "draft" \| "proposed" \| "accepted" \| "implemented" \| "rejected" \| "superseded" | Current status             |
-| `content`   | string                                                                             | Main markdown content      |
-| `shepherds` | Id<"users">[]                                                                      | Assigned shepherds         |
-| `createdAt` | number                                                                             | Creation timestamp         |
-| `updatedAt` | number                                                                             | Last update timestamp      |
-
-#### BEP Versions
-Tracks content history - every edit creates a new version.
-
-| Field           | Type           | Description                 |
-| --------------- | -------------- | --------------------------- |
-| `bepId`         | Id<"beps">     | Parent BEP                  |
-| `version`       | number         | Version number (1, 2, 3...) |
-| `title`         | string         | Title at this version       |
-| `content`       | string         | Content snapshot            |
-| `pagesSnapshot` | PageSnapshot[] | All pages at this version   |
-| `editedBy`      | Id<"users">    | Who made this edit          |
-| `editNote`      | string?        | Optional change description |
-| `createdAt`     | number         | When version was created    |
-
-#### BEP Pages
-Additional wiki-like pages within a BEP.
-
-| Field     | Type       | Description      |
-| --------- | ---------- | ---------------- |
-| `bepId`   | Id<"beps"> | Parent BEP       |
-| `slug`    | string     | URL-friendly ID  |
-| `title`   | string     | Page title       |
-| `content` | string     | Markdown content |
-| `order`   | number     | Sort order       |
-
-#### Comments
-Threaded discussions with inline commenting support.
-
-| Field       | Type                                    | Description                |
-| ----------- | --------------------------------------- | -------------------------- |
-| `bepId`     | Id<"beps">                              | Parent BEP                 |
-| `versionId` | Id<"bepVersions">                       | Version this comment is on |
-| `pageId`    | Id<"bepPages">?                         | Page (null = main content) |
-| `authorId`  | Id<"users">                             | Comment author             |
-| `parentId`  | Id<"comments">?                         | Parent for threading       |
-| `type`      | "discussion" \| "concern" \| "question" | Comment type               |
-| `content`   | string                                  | Markdown content           |
-| `anchor`    | Anchor?                                 | Inline comment position    |
-| `reactions` | Reactions?                              | Emoji reactions            |
-| `resolved`  | boolean                                 | Resolution status          |
-
-**Anchor structure** (for inline comments):
-```typescript
-{
-  selectedText: string;   // The exact text commented on
-  lineNumber: number;     // Line number in content
-  lineContent: string;    // Full line content for matching
-}
-```
-
-#### Decisions
-Records of key decisions made during discussion.
-
-| Field              | Type             | Description          |
-| ------------------ | ---------------- | -------------------- |
-| `bepId`            | Id<"beps">       | Parent BEP           |
-| `title`            | string           | Decision title       |
-| `description`      | string           | What was decided     |
-| `rationale`        | string?          | Why this was decided |
-| `sourceCommentIds` | Id<"comments">[] | Source comments      |
-| `participants`     | Id<"users">[]    | People involved      |
-| `decidedAt`        | number           | When decided         |
-
-#### Open Issues
-Action items and problems to be resolved.
-
-| Field               | Type              | Description         |
-| ------------------- | ----------------- | ------------------- |
-| `bepId`             | Id<"beps">        | Parent BEP          |
-| `title`             | string            | Issue title         |
-| `description`       | string?           | Details             |
-| `raisedBy`          | Id<"users">       | Who raised it       |
-| `assignedTo`        | Id<"users">?      | Assignee            |
-| `relatedCommentIds` | Id<"comments">[]? | Related comments    |
-| `resolved`          | boolean           | Resolution status   |
-| `resolution`        | string?           | How it was resolved |
+### BCS Tables (Server-Only via `BCS_CONVEX_SECRET`)
+- **`bcsDocs`**: `number`, `title`, `status`, `authors`, `currentVersion`, `shepherds?`, `implementedBy?`, `openComments?`, `commenters?`, `openIssues?`, `slackThreadTs?`, timestamps.
+- **`bcsDocVersions`**: `docId`, `version`, `note?`, `createdBy`, `pages?` (`slug`, `title`, `parentSlug?`, `format`), `changed?`, `createdAt`.
+- **`bcsVersionPages`**: `docId`, `version`, `slug?`, `format?` (`"markdown" | "html"`), `content?`, `html?`.
+- **`bcsComments`**: `docId`, `page`, `version`, `anchor?` (`{ block, text }`), `parentId?`, `author`, `agent?`, `body`, `type?`, `reactions?`, `editedAt?`, `deleted?`, `resolved`, `resolvedBy?`, `resolvedAt?`, `createdAt`.
+- **`bcsDecisions`**, **`bcsIssues`**, **`bcsStances`**: BCS equivalents of decisions, open issues, and per-version stances keyed by `docId` and GitHub login strings.
 
 ---
 
-## Key Concepts
+## HTTP & Agent API Reference
 
-### Version-Scoped Comments
+### Convex HTTP Action
+- **`POST /api/ai/stream-assistant`** (served from the Convex HTTP deployment URL): streams plain-text Claude responses for BEP Q&A and version comparison (`{ bepId, fromVersionId?, toVersionId?, question, quickAction?, conversationHistory? }`).
 
-Comments are tied to specific BEP versions. When viewing a historical version:
-- You see only comments from that version
-- The comment form is disabled (read-only mode)
-- A banner indicates you're viewing history
-
-This ensures feedback is always in context and prevents orphaned comments when content changes.
-
-### Inline Comments
-
-Select any text in the BEP content to attach a comment directly to that passage:
-
-1. Select text in the content area
-2. Click the floating "Add Comment" button
-3. Choose comment type and write your feedback
-4. The comment appears as a marker in the right margin
-
-Inline comments are anchored by:
-- The selected text
-- Line number
-- Line content (for matching)
-
-### Real-time Collaboration
-
-All data updates are live via Convex WebSocket subscriptions:
-- Open a BEP in two browser windows
-- Add a comment in one - it appears instantly in the other
-- No refresh needed
-
-### Issues vs Decisions
-
-- **Issues**: Open problems that need resolution (action items)
-- **Decisions**: Recorded outcomes from discussions (historical record)
-
-Both can be created from comments to maintain traceability.
-
----
-
-## API Reference
-
-### Convex Queries
-
-| Query                               | Description                        |
-| ----------------------------------- | ---------------------------------- |
-| `beps.list(status?, limit?)`        | List BEPs with optional filtering  |
-| `beps.getByNumber(number)`          | Get BEP with all related data      |
-| `beps.getNextNumber()`              | Get next available BEP number      |
-| `comments.byBep(bepId)`             | All comments for a BEP             |
-| `comments.byBepPage(...)`           | Comments for specific page/version |
-| `decisions.byBep(bepId)`            | All decisions for a BEP            |
-| `issues.byBep(bepId)`               | All issues for a BEP               |
-| `export.getFullBepForExport(bepId)` | Complete BEP data for export       |
-
-### Convex Mutations
-
-| Mutation                  | Description                      |
-| ------------------------- | -------------------------------- |
-| `users.getOrCreate(name)` | Get or create user by name       |
-| `beps.create(...)`        | Create new BEP                   |
-| `beps.update(...)`        | Update BEP (creates new version) |
-| `beps.updateStatus(...)`  | Change BEP status                |
-| `beps.importVersion(...)` | Import content as new version    |
-| `comments.create(...)`    | Add comment                      |
-| `comments.resolve(...)`   | Mark comment resolved            |
-| `decisions.create(...)`   | Record decision                  |
-| `issues.create(...)`      | Create issue                     |
-| `issues.resolve(...)`     | Resolve issue                    |
-
-### HTTP Endpoints
-
-| Endpoint                   | Method   | Description                                   |
-| -------------------------- | -------- | --------------------------------------------- |
-| `/api/ai/stream-assistant` | POST     | Stream AI responses for Q&A                   |
-| `/api/agent/beps`          | GET      | Public read-only BEP listing/fetch for agents |
-| `/api/agent/beps`          | POST     | Create a new BEP (requires API token)         |
-| `/api/agent/beps`          | PUT      | Update an existing BEP (requires API token)   |
-| `/api/agent/beps/pull`     | GET      | Download all BEPs as ZIP archive              |
-
-### Public Agent Endpoint
-
-`GET /api/agent/beps`
-
-- Without query params: lists all BEPs.
-- With `name=<bep-name-or-id>` (also accepts `query` or `q`): fuzzy-matches and returns a BEP bundle.
-- Defaults to including all versions/history.
-- Add `omitOtherVersions=true` to omit historical versions from the returned bundle.
-- Add `format=markdown` to get raw markdown output instead of JSON.
-
-#### Query Parameters
-
-| Param | Type | Required | Description |
+### BEP Agent Endpoints (Next.js)
+| Endpoint | Method | Auth | Description |
 | --- | --- | --- | --- |
-| `name` | string | No | Fuzzy BEP matcher (preferred key). |
-| `query` | string | No | Alias for `name`. |
-| `q` | string | No | Alias for `name`. |
-| `omitOtherVersions` | boolean-ish | No | Truthy values (`1`, `true`, `yes`, `y`, `on`) omit `history/*` files. |
-| `format` | string | No | `json` (default) or `markdown`. |
+| `/api/agent/beps` | `GET` | Public | List all BEPs, or fuzzy-match a BEP via `?name=` (`query`/`q`), optional `omitOtherVersions=true` and `format=markdown\|json`. |
+| `/api/agent/beps` | `POST` | Bearer `bep_...` | Create a new BEP (`{ title, content, pages?: [{ slug, title, content, parentSlug? }], shepherds? }`). |
+| `/api/agent/beps` | `PUT` | Bearer `bep_...` | Update an existing BEP (`{ number, title?, content?, pages?, editNote?, versionMode?: "new" \| "current" }`). Omitting `pages` keeps existing pages; providing `pages` syncs by `slug`. |
+| `/api/agent/beps/pull` | `GET` | Public | Download `all-beps-YYYY-MM-DD.zip` containing `Claude.md`, `NEW-BEP/INSTRUCTIONS.md`, `skills/bep.md`, executable `bep` CLI script, and per-BEP folders (`meta.json`, `README.md`, `pages/...`). |
+| `/api/agent/beps/[number]/comments` | `GET` | Public | Fetch current-version comment threads with anchor context (`?format=json\|markdown`, `?includeResolved=true`). |
+| `/api/agent/beps/[number]/comments/reply` | `POST` | Bearer `bep_...` | Reply to an existing BEP comment (`{ commentId, content, type?: "discussion" \| "concern" \| "question" }`). |
 
-#### Success Responses
+API tokens (`bep_...`) are managed at `/profile` via `/api/token` and are available to BoundaryML org members and logins listed in `BEPS_TOKEN_GUESTS`.
 
-`200` list mode (`GET /api/agent/beps` with no query):
-
-```json
-{
-  "mode": "list",
-  "total": 2,
-  "beps": [
-    {
-      "id": "BEP-001",
-      "number": 1,
-      "title": "Structured Error Payloads",
-      "status": "accepted",
-      "updatedAt": "2026-02-18T20:13:34.000Z"
-    }
-  ],
-  "usage": {
-    "list": "/api/agent/beps",
-    "fetch": "/api/agent/beps?name=<bep-name-or-id>",
-    "omitOtherVersions": "/api/agent/beps?name=<bep-name-or-id>&omitOtherVersions=true"
-  }
-}
-```
-
-`200` matched BEP JSON mode (`GET /api/agent/beps?name=<...>`):
-
-```json
-{
-  "mode": "bep",
-  "query": "structured error payloads",
-  "matched": {
-    "id": "BEP-001",
-    "number": 1,
-    "title": "Structured Error Payloads",
-    "status": "accepted",
-    "score": 1.732
-  },
-  "currentVersion": 5,
-  "omitOtherVersions": false,
-  "markdown": "<!-- FILE: README.md -->\n# BEP-001 ...",
-  "files": [
-    {
-      "path": "README.md",
-      "content": "# BEP-001 ..."
-    }
-  ]
-}
-```
-
-Schema for `mode: "bep"` JSON responses:
-
-| Field | Type | Notes |
+### BCS Agent Endpoints (Team Only)
+All routes require `Authorization: Bearer bcs_...` (minted at `/bcs/token`):
+| Endpoint | Method | Description |
 | --- | --- | --- |
-| `mode` | string | Always `"bep"` in this response shape. |
-| `query` | string | Normalized user query used for fuzzy matching. |
-| `matched` | object | Matched BEP metadata: `id`, `number`, `title`, `status`, `score`. |
-| `currentVersion` | number | Current BEP version number. |
-| `omitOtherVersions` | boolean | Echoes resolved filter flag from query params. |
-| `markdown` | string | Flattened markdown bundle content (all selected `.md` files). |
-| `files` | array | Per-file markdown entries: `{ path, content }`. |
+| `/api/agent/bcs` | `GET`, `POST` | List BCS proposals or create a new proposal (`{ title, pages, status? }` or legacy `{ title, html, status? }`). |
+| `/api/agent/bcs/[number]` | `GET`, `PUT` | Fetch a BCS proposal with all pages or push a new version (`{ baseVersion?, pages?, html?, note?, title?, status? }`). |
+| `/api/agent/bcs/[number]/comments` | `GET` | Fetch BCS comment threads (`?format=json\|markdown`, `?includeResolved=true`), including current block source for Markdown anchors. |
+| `/api/agent/bcs/[number]/comments/reply` | `POST` | Reply to a BCS comment thread (`{ commentId, body, agent? }`). |
 
-`200` matched BEP markdown mode (`GET /api/agent/beps?name=<...>&format=markdown`):
-
-```markdown
-<!-- FILE: README.md -->
-# BEP-001 Structured Error Payloads
-...
-```
-
-#### Error Responses
-
-`404` (no fuzzy match found):
-
-```json
-{
-  "error": "Could not find a BEP that matches \"<query>\".",
-  "suggestions": [
-    { "id": "BEP-003", "title": "..." },
-    { "id": "BEP-010", "title": "..." }
-  ]
-}
-```
-
-`500` (server misconfiguration, missing Convex URL):
-
-```json
-{
-  "error": "Missing NEXT_PUBLIC_CONVEX_URL environment variable."
-}
-```
-
-`502` (upstream Convex failure, or unrecognized export payload shape):
-
-```json
-{
-  "error": "Failed to fetch BEP list.",
-  "detail": "<error message>"
-}
-```
-
-```json
-{
-  "error": "Failed to fetch BEP export data.",
-  "detail": "<error message>"
-}
-```
-
-```json
-{
-  "error": "Invalid BEP export payload shape."
-}
-```
-
-#### CORS / Preflight
-
-- `OPTIONS /api/agent/beps` is supported for browser preflight and returns `204`.
-- CORS headers: `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods: GET, POST, PUT, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, Authorization`.
-
-You should install the `beps` skill through our [skills](https://github.com/BoundaryML/skills) repository.
-
-### Create BEP Endpoint
-
-`POST /api/agent/beps`
-
-Create a new BEP with optional additional pages (addenda).
-
-#### Authentication
-
-Requires a Bearer token in the `Authorization` header:
-```
-Authorization: Bearer bep_xxxxxxxxxxxxx
-```
-
-Get your API token from your profile page (`/profile`). Tokens are for BoundaryML organization members and for collaborators outside the organization listed in `BEPS_TOKEN_GUESTS` (GitHub logins, comma-separated, on the Next.js app): the page asks the server (`/api/token`), which checks the GitHub sign-in, and tokens are stored apart from user records (`apiTokens`), so no public query returns them.
-
-#### Request Body
-
-```json
-{
-  "title": "Your Proposal Title",
-  "content": "# Your Proposal Title\n\n## Summary\n\n...",
-  "pages": [
-    {
-      "slug": "background",
-      "title": "Background Research",
-      "content": "# Background\n\nDetailed research..."
-    },
-    {
-      "slug": "examples",
-      "title": "Code Examples",
-      "content": "# Examples\n\nUsage examples..."
-    }
-  ]
-}
-```
-
-| Field | Required | Description |
-|-------|----------|-------------|
-| `title` | Yes | The BEP title |
-| `content` | Yes | Full markdown content |
-| `pages` | No | Array of additional pages (addenda) |
-
-**Page object:**
-
-| Field | Required | Description |
-|-------|----------|-------------|
-| `slug` | Yes | URL-safe identifier (e.g., `"background"`, `"examples"`) |
-| `title` | Yes | Display title for the page |
-| `content` | Yes | Full markdown content |
-
-#### Success Response
-
-```json
-{
-  "success": true,
-  "bepId": "abc123...",
-  "number": 15,
-  "formattedId": "BEP-015",
-  "createdBy": "Your Name",
-  "url": "https://beps.boundaryml.com/beps/15"
-}
-```
-
-### Update BEP Endpoint
-
-`PUT /api/agent/beps`
-
-Update an existing BEP with optional page management.
-
-#### Request Body
-
-```json
-{
-  "number": 15,
-  "content": "# Updated Content\n\n...",
-  "pages": [
-    {
-      "slug": "background",
-      "title": "Updated Background",
-      "content": "# Background\n\nUpdated research..."
-    },
-    {
-      "slug": "new-addendum",
-      "title": "New Addendum",
-      "content": "# New Section\n\nNew content..."
-    }
-  ],
-  "editNote": "Added new addendum, updated background",
-  "versionMode": "new"
-}
-```
-
-| Field | Required | Description |
-|-------|----------|-------------|
-| `number` | Yes | The BEP number to update |
-| `title` | No | Updated title |
-| `content` | No* | Updated markdown content |
-| `pages` | No* | Updated pages array (replaces all existing pages) |
-| `editNote` | No | Note describing the changes |
-| `versionMode` | No | `"new"` (default) creates a new version, `"current"` updates in place |
-
-*At least one of `title`, `content`, or `pages` must be provided.
-
-**Page Behavior on Update:**
-- Pages with matching slugs are **updated**
-- Pages with new slugs are **created**
-- Pages that exist but aren't in the array are **deleted**
-- To keep existing pages unchanged, omit the `pages` field entirely
-
-#### Success Response
-
-```json
-{
-  "success": true,
-  "bepId": "abc123...",
-  "number": 15,
-  "formattedId": "BEP-015",
-  "versionNumber": 3,
-  "versionAction": "created",
-  "pagesCreated": 1,
-  "pagesUpdated": 1,
-  "pagesDeleted": 0,
-  "updatedBy": "Your Name",
-  "url": "https://beps.boundaryml.com/beps/15"
-}
-```
-
-### Pull All BEPs Endpoint
-
-`GET /api/agent/beps/pull`
-
-Download all BEPs as a ZIP archive. No authentication required.
-
-#### Usage
-
-```bash
-# Download to a new timestamped folder (copy mode)
-curl -o all-beps.zip "https://beps.boundaryml.com/api/agent/beps/pull"
-unzip all-beps.zip -d all-beps-$(date +%Y%m%d)
-
-# Download and replace existing folder (inplace mode)
-curl -o all-beps.zip "https://beps.boundaryml.com/api/agent/beps/pull"
-rm -rf ./all-beps && unzip all-beps.zip -d .
-```
-
-#### Response
-
-Returns a ZIP file (`application/zip`) containing:
-
-```
-all-beps/
-├── Claude.md                    # Main index with status-sorted list
-├── NEW-BEP/
-│   └── INSTRUCTIONS.md          # API usage instructions
-├── BEP-001-proposal-slug/
-│   ├── meta.json                # Metadata (status, version, pages)
-│   ├── README.md                # Full proposal content
-│   └── pages/                   # Additional pages (if any)
-└── BEP-002-another-slug/
-    └── ...
-```
-
-Headers:
-- `Content-Type: application/zip`
-- `Content-Disposition: attachment; filename="all-beps-YYYY-MM-DD.zip"`
+### Auth & Session Endpoints
+- `GET /api/auth/github` & `GET /api/auth/github/callback`: GitHub OAuth flow.
+- `GET /api/token` & `POST /api/token`: fetch or regenerate the authenticated user's BEP API token.
+- `GET /api/bcs/session` & `POST /api/bcs/logout`: inspect team session status and clear `bcs_session` + `beps_user` cookies.
 
 ---
 
-## Export/Import
+## Single-BEP Export & Import Format
 
-### Export Format
+Exporting a single BEP (`src/lib/export-utils.ts`) generates a ZIP with:
 
-When you export a BEP, you get a ZIP file with this structure:
-
-```
+```text
 BEP-001/
-├── README.md                 # Main content with inline comments embedded
+├── README.md                 # Frontmatter + current content + current-version comments
+├── AGENT_CONTEXT.md          # Agent-oriented summary and file guide
+├── metadata.json             # Structured BEP metadata
 ├── pages/
-│   ├── background.md         # Additional pages with comments
-│   ├── tooling.md
-│   └── background/           # One level of nesting supported
-│       └── research.md       # Child of the "background" page (parentSlug)
-├── AGENT_CONTEXT.md          # AI-friendly summary
-├── metadata.json             # Machine-readable metadata
+│   ├── background.md         # Additional pages (nested folders when parentSlug is set)
+│   └── background/
+│       └── research.md
 ├── discussion/
 │   ├── issues.md             # Open and resolved issues
 │   └── decisions.md          # Recorded decisions
 └── history/
-    ├── versions.md           # Version history
-    └── summaries.md          # AI-generated summaries
+    ├── versions.md           # Version index
+    ├── v1/v1_readme.md       # Per-version snapshots & comments
+    └── summaries.md          # AI-generated summaries (when present)
 ```
 
-### Comment Embedding
+Comments embedded in exported Markdown appear under `<!-- block-comments -->` and `<!-- comments -->` delimiters:
 
-Comments are embedded directly in the markdown content:
-
-**Inline comments** appear next to the referenced text:
 ```markdown
-**catch as an operator on blocks**.
+<!-- block-comments -->
 
-<!-- INLINE_COMMENT
-version: 3
-line: 4
-selected_text: "catch as an operator on blocks"
-author: Dave
-date: 2025-01-20
-type: suggestion
-status: open
--->
-> Should we add an example showing operator precedence?
-<!-- /INLINE_COMMENT -->
+<!-- @discussion by AuthorName | "anchored block text..." -->
+> Comment content
+<!-- /@discussion -->
+
+<!-- /block-comments -->
 ```
 
-**General comments** appear at the end:
-```markdown
+Importing edited Markdown files strips embedded comment sections and creates a new BEP version with clean content.
+
 ---
 
-<!-- GENERAL_COMMENTS -->
+## Development & Deployment
 
-## Comments
-
-### Concern by Alice (v2, 2025-01-15) [OUTDATED]
-> This might confuse newcomers
-
-<!-- /GENERAL_COMMENTS -->
+### Available Scripts (`package.json`)
+```bash
+bun run dev            # Generate baml_sdk/ and run Next.js + Convex in parallel (via Infisical --env=test)
+bun run dev:next       # Run only Next.js dev server (via Infisical --env=test)
+bun run dev:convex     # Run only Convex dev server (via Infisical --env=test)
+bun run build          # Generate baml_sdk/ and run `next build`
+bun run start          # Start production Next.js server
+bun run lint           # Run ESLint
+bun run baml:check     # Validate baml_src/ with local `baml` CLI
+bun run baml:generate  # Download pinned BAML wrapper and regenerate gitignored baml_sdk/
 ```
 
-### Import Workflow
-
-1. Export a BEP
-2. Edit the markdown files externally (IDE, AI agent, etc.)
-3. Import the files back
-4. A new version is created with clean content (comments stripped)
-5. The new version starts with zero comments - users add fresh feedback
-
----
-
-## AI Integration
-
-The AI Assistant uses Claude (Sonnet 4) to help analyze and understand BEPs.
-
-### Features
-
-- **Version comparison**: "What changed between v2 and v5?"
-- **Summarize changes**: Quick summary of what's different
-- **List addressed concerns**: Find which concerns were resolved
-- **Custom questions**: Ask anything about the BEP content
-
-### How It Works
-
-1. Open the AI Assistant panel on any BEP
-2. Select versions to compare (optional)
-3. Ask a question or use a quick action
-4. Watch the streaming response
-
-The AI has full context including:
-- Content from both versions (if comparing)
-- All comments from those versions
-- Decisions and issues
-- Version metadata
-
-### Configuration
-
-Set your Anthropic API key in the Convex dashboard:
-1. Go to your Convex project
-2. Navigate to Settings → Environment Variables
-3. Add `ANTHROPIC_API_KEY` with your key
-
----
-
-## Development
-
-### Theming
-
-Colors and dark mode are defined in `src/app/globals.css` with semantic tokens. See [docs/THEMING.md](docs/THEMING.md) for usage and extension guidelines.
-
-### Markdown Code Block Tips
-
-- Unlabeled fenced code blocks default to TypeScript highlighting (useful for BAML snippets).
-- For ASCII/Unicode diagrams, use `text` or `plaintext` fences to preserve spacing/alignment:
-
-  ````md
-  ```text
-  ┌───────┐
-  │ Box   │
-  └───────┘
+### Theming & Code Blocks
+- Semantic color tokens and dark mode live in `src/app/globals.css`. See [docs/THEMING.md](docs/THEMING.md) for guidelines.
+- In `ShikiCodeBlock` (`src/components/ui/shiki-code-block.tsx`), unlabeled fenced code blocks and `baml` fences default to TypeScript highlighting. Use `text` or `plaintext` fences for ASCII/Unicode diagrams to preserve alignment.
+- Add shadcn/ui primitives to `src/components/ui/` with:
+  ```bash
+  bunx --bun shadcn@latest add <component-name>
   ```
-  ````
-
-### Available Scripts
-
-```bash
-# Development (runs Next.js + Convex in parallel)
-bun run dev
-
-# Run only Next.js
-bun run dev:next
-
-# Run only Convex
-bun run dev:convex
-
-# Build for production
-bun run build
-
-# Start production server
-bun run start
-
-# Run linting
-bun run lint
-
-# Check the BAML project
-bun run baml:check
-
-# Regenerate the ignored BAML v1 TypeScript SDK
-bun run baml:generate
-```
-
-### Adding shadcn/ui Components
-
-```bash
-bunx --bun shadcn@latest add <component-name>
-```
-
-Components are added to `src/components/ui/`.
 
 ### Database Migrations
+Add one-off migrations to `convex/migrations.ts` and invoke them against the target Convex deployment.
 
-When you need to migrate data, create a migration in `convex/migrations.ts` and run it via a Convex action.
-
-### Deploying
-
-1. **Deploy Convex**
-   ```bash
-   bunx convex deploy
-   ```
-
-2. **Deploy Next.js** (e.g., to Vercel)
-   - Connect your repository to Vercel
-   - Set environment variables:
-     - `NEXT_PUBLIC_CONVEX_URL` - Your production Convex URL
-   - Deploy
-
-3. **Set Convex environment variables**
-   - In Convex dashboard, add `ANTHROPIC_API_KEY` to production
-
----
-
-## Design Principles
-
-1. **Data-first**: BEPs, comments, decisions are structured data, not files
-2. **Real-time by default**: All data updates are live via Convex subscriptions
-3. **AI as assistant, human as authority**: AI suggests, humans approve
-4. **Version everything**: BEP content changes are tracked as versions
-5. **Export-friendly**: Data can always be exported to markdown/git if needed
-
----
-
-## License
-
-[Add your license here]
-
----
-
-## Contributing
-
-[Add contribution guidelines here]
+### Deployment
+1. **Convex**: deploy functions with `bunx convex deploy` and set Convex production environment variables in the Convex dashboard.
+2. **Vercel**: `vercel.json` enables automatic deployments for `main` and `canary`. Configure Next.js environment variables (`NEXT_PUBLIC_CONVEX_URL`, GitHub OAuth credentials, `BCS_SESSION_SECRET`, `BCS_CONVEX_SECRET`, and optional `BEPS_TOKEN_GUESTS`) in Vercel project settings.

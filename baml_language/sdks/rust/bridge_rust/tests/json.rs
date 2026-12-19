@@ -1,8 +1,3 @@
-//! Live-engine tests for `baml.json.json` ↔ `baml_bridge::Json`.
-//!
-//! Calls go through `runtime::invoke_sync_with_options`, the entry point
-//! generated function bindings use.
-
 use std::{collections::HashMap, convert::Infallible, sync::OnceLock};
 
 mod common;
@@ -61,7 +56,6 @@ fn ensure_runtime() {
     INIT.get_or_init(|| {
         common::locate_dev_engine();
         let files = HashMap::from([("main.baml".to_string(), BAML_SRC.to_string())]);
-        // The vfs rejects trailing slashes (macOS's temp_dir ends in one).
         let root = std::env::temp_dir();
         let root = root.to_string_lossy();
         let root = root.trim_end_matches('/');
@@ -69,8 +63,6 @@ fn ensure_runtime() {
     });
 }
 
-/// Call `fqn` the way a generated binding does: arguments encoded inside
-/// the bridge's call entry point.
 fn call<R: BamlValue>(fqn: &str, args: Vec<(&'static str, Json)>) -> Result<R, Error> {
     call_with(fqn, move |arguments| {
         for (name, value) in &args {
@@ -92,7 +84,6 @@ fn call_with<R: BamlValue>(
     )
 }
 
-/// The one argument `x`, stated as its own type.
 fn one<T: BamlValue>(
     value: &T,
 ) -> impl FnOnce(&mut encode::Arguments) -> Result<(), ArgumentError> + '_ {
@@ -138,8 +129,6 @@ impl __BamlValuePrivate for JsonBox {
     }
 }
 
-/// `json[] | string` in the shape the generator emits for a union: arms
-/// that contain json (but are not bare json) stay discriminable.
 #[derive(Debug, Clone, PartialEq)]
 enum JsonListOrString {
     JsonList(Vec<Json>),
@@ -148,8 +137,6 @@ enum JsonListOrString {
 
 impl __BamlValuePrivate for JsonListOrString {
     fn to_baml(&self, encoder: &mut Encoder) -> Result<wire::InboundValue, EncodeError> {
-        // Each arm encodes as the value filling a slot of its own type: a
-        // list states `json[]`, a string implies its type.
         match self {
             Self::JsonList(value) => value.to_baml_in(&<Vec<Json>>::baml_ty(), encoder),
             Self::String(value) => value.to_baml_in(&String::baml_ty(), encoder),
@@ -205,7 +192,6 @@ fn nested_values_round_trip_in_map_order() {
             .collect::<Vec<_>>()
     };
     assert_eq!(keys(&out), keys(&value));
-    // An integral float comes back a float, not an int.
     assert!(out["integral_float"].is_f64());
     assert!(out["int"].is_i64());
 }
@@ -314,8 +300,6 @@ fn host_supplied_json_narrows_like_baml_json() {
         (json!([1]), "array"),
         (json!("s"), "string"),
         (json!(3), "int"),
-        // BAML `int` is 64-bit: wider integers arrive as `bigint`, as
-        // `baml.json.parse` reads them.
         (json!(4_611_686_018_427_387_904_i64), "int"),
         (json!(i64::MIN), "int"),
         (json!(u64::MAX), "bigint"),
@@ -381,21 +365,14 @@ fn full_width_integers_round_trip_inside_classes() {
     assert_eq!(out, value);
 }
 
-/// `1` wrapped in `depth` single-element arrays.
 fn nested_list(depth: usize) -> Json {
     (0..depth).fold(json!(1), |inner, _| Json::Array(vec![inner]))
 }
 
-/// `1` wrapped in `depth` single-entry objects.
 fn nested_object(depth: usize) -> Json {
     (0..depth).fold(json!(1), |inner, _| json!({ "k": inner }))
 }
 
-/// A list level costs the wire two messages and an object level three, plus
-/// the innermost container's statement: as an argument (below
-/// `CallFunctionArgs` → `InboundMapEntry`) 48 list levels or 32 object
-/// levels cross, and one more is refused before the call is sent, naming
-/// the argument.
 #[test]
 fn json_arguments_are_measured_at_the_wire_boundary() {
     for (value, crosses_as) in [
@@ -419,11 +396,6 @@ fn json_arguments_are_measured_at_the_wire_boundary() {
     }
 }
 
-/// A callback's result sits one message below the completion: 48 list
-/// levels or 32 object levels cross, and one more is the bridge's own
-/// failure, which the engine surfaces as a `baml.panics.SdkPanic`. A result
-/// far deeper is refused the same way after a bounded descent, never by
-/// exhausting the dispatch thread's stack.
 #[test]
 fn json_callback_results_are_measured_at_the_wire_boundary() {
     for (value, crosses_as) in [

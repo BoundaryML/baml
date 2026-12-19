@@ -1,24 +1,5 @@
-//! The control-flow graph of a MIR body: successors, reverse postorder,
-//! Cooper-Harvey-Kennedy dominators, loop headers, and an exact reducibility
-//! test.
-//!
-//! Edges are terminator successors (a call's `unwind` included) plus each
-//! block's implicit edge to its `unwind` handler, in that order; a block's
-//! `handling` link is not an edge. Only blocks reachable from the entry
-//! count.
-//!
-//! Reducible means every loop has one way in: its header dominates every block
-//! of the loop. Structured control flow (`while`, `for`, `break`, `continue`)
-//! produces only such loops. Lowering alone never makes an irreducible graph,
-//! but optimization rewrites the CFG afterwards, so the debug verifier tests
-//! its output with [`check`]: compute dominators, delete every edge `u -> v`
-//! where `v` dominates `u`, and check that what remains is acyclic. A CFG is
-//! reducible exactly when this holds (Hecht & Ullman 1974), so the test has no
-//! false alarms.
-
 use super::{BlockId, MirFunctionBody, Terminator};
 
-/// Each block's successors, by block index.
 pub fn successors(body: &MirFunctionBody) -> Vec<Vec<usize>> {
     body.blocks
         .iter()
@@ -34,19 +15,14 @@ pub fn successors(body: &MirFunctionBody) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// The dominator tree of a body whose reachable graph has a cycle.
 pub struct LoopCfg {
     pub entry: usize,
-    /// [`successors`] of the body.
     pub succs: Vec<Vec<usize>>,
-    /// The blocks reachable from the entry, in reverse postorder.
     pub rpo: Vec<usize>,
-    /// [`immediate_dominators`] of the body.
     pub idom: Vec<usize>,
 }
 
 impl LoopCfg {
-    /// The body's dominator tree, or `None` when it has no loop.
     pub fn of(body: &MirFunctionBody) -> Option<Self> {
         let entry = body.entry.0;
         let succs = successors(body);
@@ -63,7 +39,6 @@ impl LoopCfg {
         })
     }
 
-    /// Whether block `a` dominates block `b`, which must be reachable.
     pub fn dominates(&self, a: usize, mut b: usize) -> bool {
         loop {
             if a == b {
@@ -76,8 +51,6 @@ impl LoopCfg {
         }
     }
 
-    /// Each block's reachable predecessors, in reverse postorder, once per
-    /// edge.
     pub fn predecessors(&self) -> Vec<Vec<usize>> {
         let mut preds = vec![Vec::new(); self.succs.len()];
         for &u in &self.rpo {
@@ -89,7 +62,6 @@ impl LoopCfg {
     }
 }
 
-/// Which blocks head a loop: some predecessor is a block they dominate.
 pub fn loop_headers(body: &MirFunctionBody) -> Vec<bool> {
     let mut headers = vec![false; body.blocks.len()];
     let Some(cfg) = LoopCfg::of(body) else {
@@ -97,7 +69,6 @@ pub fn loop_headers(body: &MirFunctionBody) -> Vec<bool> {
     };
     for &block in &cfg.rpo {
         for &successor in &cfg.succs[block] {
-            // A back edge ends at one of its source's dominators.
             if cfg.dominates(successor, block) {
                 headers[successor] = true;
             }
@@ -106,15 +77,11 @@ pub fn loop_headers(body: &MirFunctionBody) -> Vec<bool> {
     headers
 }
 
-/// Check that `body`'s CFG is reducible. On failure, returns the blocks left
-/// once every acyclic part is peeled away: a cycle with more than one entry,
-/// and what only it reaches.
 pub fn check(body: &MirFunctionBody) -> Result<(), Vec<BlockId>> {
     check_graph(body.entry.0, &successors(body))
         .map_err(|blocks| blocks.into_iter().map(BlockId).collect())
 }
 
-/// The reducibility test over plain successor lists.
 fn check_graph(entry: usize, succs: &[Vec<usize>]) -> Result<(), Vec<usize>> {
     let rpo = reverse_postorder(entry, succs);
     let idom = immediate_dominators(entry, succs, &rpo);
@@ -127,7 +94,6 @@ fn check_graph(entry: usize, succs: &[Vec<usize>]) -> Result<(), Vec<usize>> {
         }
         b = idom[b];
     };
-    // Delete the dominator back edges; what remains must be acyclic.
     let mut forward = vec![Vec::new(); succs.len()];
     for &u in &rpo {
         forward[u].extend(succs[u].iter().copied().filter(|&v| !dominates(v, u)));
@@ -139,8 +105,6 @@ fn check_graph(entry: usize, succs: &[Vec<usize>]) -> Result<(), Vec<usize>> {
     Err(stuck)
 }
 
-/// Peel the acyclic part off `forward` (Kahn's algorithm over the blocks in
-/// `rpo`); what is left lies on or behind a cycle.
 fn cycle_residue(rpo: &[usize], forward: &[Vec<usize>]) -> Vec<usize> {
     let mut indegree = vec![0usize; forward.len()];
     for &u in rpo {
@@ -160,7 +124,6 @@ fn cycle_residue(rpo: &[usize], forward: &[Vec<usize>]) -> Vec<usize> {
     rpo.iter().copied().filter(|&b| indegree[b] > 0).collect()
 }
 
-/// The blocks reachable from `entry`, in reverse postorder.
 pub fn reverse_postorder(entry: usize, succs: &[Vec<usize>]) -> Vec<usize> {
     let mut postorder = Vec::with_capacity(succs.len());
     let mut visited = vec![false; succs.len()];
@@ -182,10 +145,6 @@ pub fn reverse_postorder(entry: usize, succs: &[Vec<usize>]) -> Vec<usize> {
     postorder
 }
 
-/// Whether the blocks in `rpo` contain a cycle. In a reverse postorder every
-/// edge of an acyclic graph runs forwards, so a cycle is an edge that does
-/// not. Cheap enough to ask before computing dominators: most bodies have no
-/// loop.
 pub fn has_cycle(succs: &[Vec<usize>], rpo: &[usize]) -> bool {
     let mut order = vec![usize::MAX; succs.len()];
     for (i, &node) in rpo.iter().enumerate() {
@@ -195,9 +154,6 @@ pub fn has_cycle(succs: &[Vec<usize>], rpo: &[usize]) -> bool {
         .any(|&from| succs[from].iter().any(|&to| order[to] <= order[from]))
 }
 
-/// Immediate dominators indexed by block (Cooper, Harvey & Kennedy, "A
-/// Simple, Fast Dominance Algorithm"). The entry is its own dominator;
-/// unreachable blocks keep `usize::MAX`.
 pub fn immediate_dominators(entry: usize, succs: &[Vec<usize>], rpo: &[usize]) -> Vec<usize> {
     let n = succs.len();
     let mut order = vec![usize::MAX; n];
@@ -258,15 +214,11 @@ mod tests {
 
     #[test]
     fn natural_loops_are_reducible() {
-        // 0 -> 1 (header) -> 2 -> 1, 1 -> 3
         assert_eq!(
             check_graph(0, &[vec![1], vec![2, 3], vec![1], vec![]]),
             Ok(())
         );
-        // Self-loop.
         assert_eq!(check_graph(0, &[vec![1], vec![1, 2], vec![]]), Ok(()));
-        // Nested loops with a break out of both and a continue of the outer.
-        // 0 -> 1 (outer) -> 2 (inner) -> 3 -> {2, 1, 4}; 2 -> 1; 1 -> 4
         assert_eq!(
             check_graph(0, &[vec![1], vec![2, 4], vec![3, 1], vec![2, 1, 4], vec![]]),
             Ok(())
@@ -275,20 +227,17 @@ mod tests {
 
     #[test]
     fn two_entry_loop_is_irreducible() {
-        // The classic: 0 enters the 1 <-> 2 cycle at both nodes.
         let err = check_graph(0, &[vec![1, 2], vec![2], vec![1]]).unwrap_err();
         assert_eq!(err, vec![1, 2]);
     }
 
     #[test]
     fn jump_into_loop_body_is_irreducible() {
-        // Loop 1 -> 2 -> 1, but 0 also jumps straight to 2.
         assert!(check_graph(0, &[vec![1, 2], vec![2, 3], vec![1], vec![]]).is_err());
     }
 
     #[test]
     fn unreachable_irreducible_part_is_ignored() {
-        // 3 and 4 form a two-entry cycle with 5, but nothing reaches them.
         assert_eq!(
             check_graph(0, &[vec![1], vec![], vec![], vec![4, 5], vec![5], vec![4]]),
             Ok(())

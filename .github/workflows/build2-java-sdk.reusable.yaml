@@ -1,40 +1,5 @@
 name: BAML SDK Release - Build Java
 
-# Builds the `com.boundaryml:baml-bridge` Maven artifact family, one native jar
-# per target plus the platform-neutral main/sources/javadoc jars. Mirrors the
-# family contract used by the python + bridge_cffi reusable workflows:
-#
-#   - inputs are the frozen release plan (`release_plan_json`) + the exact
-#     commit (`source_sha`); the bare `version` input is gone. The Maven version
-#     is the plan's `registry_versions.maven` (currently an identity encoding:
-#     canary → `0.15.0`, nightly → `0.15.0-nightly.YYYYMMDD.a`), injected via
-#     `-PbamlVersion`.
-#   - the 8-target build matrix is generated from the repository platform
-#     contract (`release/platforms.json`) `java` artifact key, not a hand-copied
-#     list. Experimental targets (musl, windows-arm64) carry `experimental: true`
-#     there, which drives `continue-on-error` so they never block the release.
-#
-# Per target the cdylib is built NATIVELY (each target's `runner` is native-arch,
-# like the toolchain matrix), so `cargo build --target <triple>` needs no cross C
-# toolchain except musl, which builds inside `cross` containers (like
-# build2-bridge-cffi — the container carries the full musl toolchain). `bridge_java` is the JVM
-# analog of `bridge_cffi`: it loads into the user's JVM, so it is built
-# `--release` (`panic = "unwind"` workspace-wide) — an engine panic must
-# unwind into the bridge's `catch_unwind` -> `BamlPanic` boundary, not SIGABRT
-# the JVM. The built cdylib is packaged into a `natives-<platform>` classifier
-# jar by the `baml_bridge` Gradle project (`nativeJar` task,
-# `-PbamlNativePlatform`/`-PbamlNativeLib`); see sdks/java/baml_bridge/PUBLISHING.md.
-#
-# musl note: the runtime `NativeLibraryLoader` resolves only the bare
-# `<os>-<arch>` token, so musl jars carry a distinct `<os>-<arch>-musl`
-# classifier (they can't share the gnu classifier) and are experimental until a
-# real musl (Alpine) dlopen smoke proves a consumer loads them; they publish for
-# explicit-classifier consumers meanwhile.
-#
-# The publish step is a separate job (`publish-maven` in release-baml-language.yml)
-# so the Central Portal credentials + signing key stay in the top-level workflow
-# identity, matching how PyPI/npm/crates.io publishing lives there.
-
 on:
   workflow_call:
     inputs:
@@ -48,12 +13,9 @@ on:
         type: string
         default: ""
         required: false
-  # Manual standalone trigger for validating this reusable workflow before it is
-  # wired into the release graph (with no inputs it builds a canary-stamped set).
   workflow_dispatch:
 
 concurrency:
-  # suffix is important to prevent a concurrency deadlock with the calling workflow
   group: ${{ github.workflow }}-${{ github.ref }}-build-java-sdk
   cancel-in-progress: true
 
@@ -62,10 +24,6 @@ defaults:
     shell: bash
 
 jobs:
-  # The java build matrix is generated from the platform contract
-  # (`release/platforms.json`) so the target set + per-target runner live in one
-  # machine-readable place. `libc` rides along so the musl setup step can key on
-  # it; `experimental` is emitted only when true (drives continue-on-error).
   matrix:
     name: Compute target matrix
     runs-on: ubuntu-latest
@@ -104,11 +62,8 @@ jobs:
       matrix:
         _: ${{ fromJson(needs.matrix.outputs.include) }}
     runs-on: ${{ matrix._.os }}
-    # Experimental targets are built when possible but never block the release.
     continue-on-error: ${{ matrix._.experimental || false }}
     env:
-      # Let aws-lc-sys use its prebuilt NASM objects on Windows x86-64 if the
-      # runner has no NASM installed (consulted only there; harmless elsewhere).
       AWS_LC_SYS_PREBUILT_NASM: "1"
     steps:
       - uses: actions/checkout@v7
@@ -128,16 +83,11 @@ jobs:
           fi
           scripts/baml-language-version stamp --plan release-plan.json
 
-      # mise supplies the JDK (temurin) + gradle for the nativeJar packaging.
       - name: Setup mise (JDK + gradle)
         uses: ./.github/actions/setup-mise
         with:
           install_args: java gradle
 
-      # setup-rust supplies the pinned toolchain + this target's std. No cross:
-      # the runner is native-arch, so a plain `cargo build --target` links with
-      # the host cc (plus musl-gcc below for musl). protoc is skipped —
-      # bridge_ctypes vendors it.
       - name: Setup Rust
         uses: ./.github/actions/setup-rust
         with:
@@ -149,12 +99,6 @@ jobs:
           skip-protoc: true
 
       - name: Setup cross (musl targets)
-        # musl builds run inside `cross` containers (mirroring
-        # build2-bridge-cffi): the container image carries the full musl
-        # toolchain, so the JNI cdylib links against musl libc cleanly —
-        # the native-runner musl-cross toolchain lacks libgcc_s.so.1 for
-        # the cdylib link (rehearsal run 29862339596). `Cross.toml` at the
-        # workspace root forwards RUSTFLAGS into the container.
         if: ${{ matrix._.libc == 'musl' }}
         uses: ./.github/actions/setup-mise
         with:

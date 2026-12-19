@@ -1,4 +1,3 @@
-//! Opt-in process forwarding must let the child finish its own signal cleanup.
 #![cfg(unix)]
 
 mod common;
@@ -34,8 +33,6 @@ printf '%s\n' "$$" > child-pid
 while :; do sleep 0.05; done
 "#;
 
-// Every test owns its process group, including on assertion failure. Never leave
-// the long-lived signal fixture behind or signal the test runner's own group.
 struct ProcessGroup(Child);
 
 impl Drop for ProcessGroup {
@@ -249,8 +246,6 @@ fn open_pty() -> (File, File) {
             ),
             0
         );
-        // No consumer drains terminal echo. On macOS a session leader can
-        // block in exit until that output is consumed, so disable echo here.
         let mut settings: libc::termios = std::mem::zeroed();
         assert_eq!(libc::tcgetattr(slave, &raw mut settings), 0);
         settings.c_lflag |= libc::ISIG;
@@ -307,13 +302,12 @@ fn assert_pty_signal(case: PtySignal) {
     cmd.args(["run", "main"]);
     attach_controlling_pty(&mut cmd, slave);
     let mut parent = ProcessGroup(cmd.spawn().unwrap());
-    drop(cmd); // Release the builder's copy of the slave descriptor.
-    // Drop the master before the process guard on a panic, unblocking any TTY drain.
+    drop(cmd);
     let mut master = Some(master);
     wait_for(&tmp.path().join("ready"), &mut parent.0);
     let expected = match case {
         PtySignal::TerminalCtrlC => {
-            master.as_mut().unwrap().write_all(&[3]).unwrap(); // The terminal's VINTR (Ctrl-C).
+            master.as_mut().unwrap().write_all(&[3]).unwrap();
             "INT\n"
         }
         PtySignal::HostSigint => {
@@ -381,8 +375,7 @@ exit 0"#,
     ]);
     attach_controlling_pty(&mut cmd, slave);
     let mut leader = ProcessGroup(cmd.spawn().unwrap());
-    drop(cmd); // Release the builder's copy of the slave descriptor.
-    // Drop the master before the process guard on a panic, unblocking any TTY drain.
+    drop(cmd);
     let _master = master;
     assert!(wait(&mut leader.0).success());
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -504,8 +497,6 @@ fn wrapper_cancels_background_refresh_when_cli_exits_by_signal() {
     std::fs::set_permissions(&selected_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
     let wrapper = build_wrapper(tmp.path());
 
-    // Accept the wrapper's background freshness request and hold it open so an
-    // uncancelled refresh would block for PASSIVE_REFRESH_TIMEOUT_SECONDS (5s).
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let (accepted_tx, accepted_rx) = mpsc::channel();

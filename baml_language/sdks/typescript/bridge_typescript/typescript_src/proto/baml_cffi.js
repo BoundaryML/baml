@@ -1,78 +1,24 @@
-/**
- * THIS FILE IS AUTO-GENERATED — DO NOT EDIT BY HAND.
- *
- * Source: baml_language/sdks/typescript/bridge_typescript/typescript_src/
- * Proto:  baml_language/crates/bridge_ctypes/types/baml_bridge/cffi/v1/*.proto
- * Build:  cd baml_language/sdks/typescript/bridge_typescript && pnpm build:debug
- */
 /*eslint-disable block-scoped-var, id-length, no-control-regex, no-magic-numbers, no-prototype-builtins, no-redeclare, no-shadow, no-var, sort-vars*/
 import $protobuf from "protobufjs/minimal.js";
 
-// Common aliases
 const $Reader = $protobuf.Reader, $Writer = $protobuf.Writer, $util = $protobuf.util;
 
-// Exported root namespace
 const $root = $protobuf.roots["default"] || ($protobuf.roots["default"] = {});
 
 export const baml_bridge = $root.baml_bridge = (() => {
 
-    /**
-     * Namespace baml_bridge.
-     * @exports baml_bridge
-     * @namespace
-     */
     const baml_bridge = {};
 
     baml_bridge.cffi = (function() {
 
-        /**
-         * Namespace cffi.
-         * @memberof baml_bridge
-         * @namespace
-         */
         const cffi = {};
 
         cffi.v1 = (function() {
 
-            /**
-             * Namespace v1.
-             * @memberof baml_bridge.cffi
-             * @namespace
-             */
             const v1 = {};
 
             v1.InboundValue = (function() {
 
-                /**
-                 * Properties of an InboundValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IInboundValue
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [valueType] InboundValue valueType
-                 * @property {string|null} [stringValue] InboundValue stringValue
-                 * @property {number|Long|null} [intValue] InboundValue intValue
-                 * @property {number|null} [floatValue] InboundValue floatValue
-                 * @property {boolean|null} [boolValue] InboundValue boolValue
-                 * @property {baml_bridge.cffi.v1.IInboundListValue|null} [listValue] InboundValue listValue
-                 * @property {baml_bridge.cffi.v1.IInboundMapValue|null} [mapValue] InboundValue mapValue
-                 * @property {baml_bridge.cffi.v1.IInboundClassValue|null} [classValue] InboundValue classValue
-                 * @property {baml_bridge.cffi.v1.IInboundEnumValue|null} [enumValue] InboundValue enumValue
-                 * @property {baml_bridge.cffi.v1.IBamlHandle|null} [handle] InboundValue handle
-                 * @property {Uint8Array|null} [uint8arrayValue] InboundValue uint8arrayValue
-                 * @property {string|null} [bigintValue] InboundValue bigintValue
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [tyValue] InboundValue tyValue
-                 * @property {baml_bridge.cffi.v1.IBamlValueMedia|null} [mediaValue] InboundValue mediaValue
-                 * @property {baml_bridge.cffi.v1.IBamlValuePromptAst|null} [promptAstValue] InboundValue promptAstValue
-                 * @property {number|null} [jsNumberValue] InboundValue jsNumberValue
-                 */
-
-                /**
-                 * Constructs a new InboundValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents an InboundValue.
-                 * @implements IInboundValue
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IInboundValue=} [properties] Properties to set
-                 */
                 function InboundValue(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -80,169 +26,49 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * InboundValue valueType.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} valueType
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.valueType = null;
 
-                /**
-                 * InboundValue stringValue.
-                 * @member {string|null|undefined} stringValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.stringValue = null;
 
-                /**
-                 * InboundValue intValue.
-                 * @member {number|Long|null|undefined} intValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.intValue = null;
 
-                /**
-                 * InboundValue floatValue.
-                 * @member {number|null|undefined} floatValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.floatValue = null;
 
-                /**
-                 * InboundValue boolValue.
-                 * @member {boolean|null|undefined} boolValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.boolValue = null;
 
-                /**
-                 * InboundValue listValue.
-                 * @member {baml_bridge.cffi.v1.IInboundListValue|null|undefined} listValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.listValue = null;
 
-                /**
-                 * InboundValue mapValue.
-                 * @member {baml_bridge.cffi.v1.IInboundMapValue|null|undefined} mapValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.mapValue = null;
 
-                /**
-                 * InboundValue classValue.
-                 * @member {baml_bridge.cffi.v1.IInboundClassValue|null|undefined} classValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.classValue = null;
 
-                /**
-                 * InboundValue enumValue.
-                 * @member {baml_bridge.cffi.v1.IInboundEnumValue|null|undefined} enumValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.enumValue = null;
 
-                /**
-                 * InboundValue handle.
-                 * @member {baml_bridge.cffi.v1.IBamlHandle|null|undefined} handle
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.handle = null;
 
-                /**
-                 * InboundValue uint8arrayValue.
-                 * @member {Uint8Array|null|undefined} uint8arrayValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.uint8arrayValue = null;
 
-                /**
-                 * InboundValue bigintValue.
-                 * @member {string|null|undefined} bigintValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.bigintValue = null;
 
-                /**
-                 * InboundValue tyValue.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} tyValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.tyValue = null;
 
-                /**
-                 * InboundValue mediaValue.
-                 * @member {baml_bridge.cffi.v1.IBamlValueMedia|null|undefined} mediaValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.mediaValue = null;
 
-                /**
-                 * InboundValue promptAstValue.
-                 * @member {baml_bridge.cffi.v1.IBamlValuePromptAst|null|undefined} promptAstValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.promptAstValue = null;
 
-                /**
-                 * InboundValue jsNumberValue.
-                 * @member {number|null|undefined} jsNumberValue
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 InboundValue.prototype.jsNumberValue = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * InboundValue value.
-                 * @member {"stringValue"|"intValue"|"floatValue"|"boolValue"|"listValue"|"mapValue"|"classValue"|"enumValue"|"handle"|"uint8arrayValue"|"bigintValue"|"tyValue"|"mediaValue"|"promptAstValue"|"jsNumberValue"|undefined} value
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 */
                 Object.defineProperty(InboundValue.prototype, "value", {
                     get: $util.oneOfGetter($oneOfFields = ["stringValue", "intValue", "floatValue", "boolValue", "listValue", "mapValue", "classValue", "enumValue", "handle", "uint8arrayValue", "bigintValue", "tyValue", "mediaValue", "promptAstValue", "jsNumberValue"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new InboundValue instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundValue=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.InboundValue} InboundValue instance
-                 */
                 InboundValue.create = function create(properties) {
                     return new InboundValue(properties);
                 };
 
-                /**
-                 * Encodes the specified InboundValue message. Does not implicitly {@link baml_bridge.cffi.v1.InboundValue.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundValue} message InboundValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InboundValue.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -251,64 +77,44 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.valueType != null && Object.hasOwnProperty.call(message, "valueType"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.valueType, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.valueType, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.stringValue != null && Object.hasOwnProperty.call(message, "stringValue"))
-                        writer.uint32(/* id 2, wireType 2 =*/18).string(message.stringValue);
+                        writer.uint32(18).string(message.stringValue);
                     if (message.intValue != null && Object.hasOwnProperty.call(message, "intValue"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).int64(message.intValue);
+                        writer.uint32(24).int64(message.intValue);
                     if (message.floatValue != null && Object.hasOwnProperty.call(message, "floatValue"))
-                        writer.uint32(/* id 4, wireType 1 =*/33).double(message.floatValue);
+                        writer.uint32(33).double(message.floatValue);
                     if (message.boolValue != null && Object.hasOwnProperty.call(message, "boolValue"))
-                        writer.uint32(/* id 5, wireType 0 =*/40).bool(message.boolValue);
+                        writer.uint32(40).bool(message.boolValue);
                     if (message.listValue != null && Object.hasOwnProperty.call(message, "listValue"))
-                        $root.baml_bridge.cffi.v1.InboundListValue.encode(message.listValue, writer.uint32(/* id 6, wireType 2 =*/50).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.InboundListValue.encode(message.listValue, writer.uint32(50).fork(), q + 1).ldelim();
                     if (message.mapValue != null && Object.hasOwnProperty.call(message, "mapValue"))
-                        $root.baml_bridge.cffi.v1.InboundMapValue.encode(message.mapValue, writer.uint32(/* id 7, wireType 2 =*/58).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.InboundMapValue.encode(message.mapValue, writer.uint32(58).fork(), q + 1).ldelim();
                     if (message.classValue != null && Object.hasOwnProperty.call(message, "classValue"))
-                        $root.baml_bridge.cffi.v1.InboundClassValue.encode(message.classValue, writer.uint32(/* id 8, wireType 2 =*/66).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.InboundClassValue.encode(message.classValue, writer.uint32(66).fork(), q + 1).ldelim();
                     if (message.enumValue != null && Object.hasOwnProperty.call(message, "enumValue"))
-                        $root.baml_bridge.cffi.v1.InboundEnumValue.encode(message.enumValue, writer.uint32(/* id 9, wireType 2 =*/74).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.InboundEnumValue.encode(message.enumValue, writer.uint32(74).fork(), q + 1).ldelim();
                     if (message.handle != null && Object.hasOwnProperty.call(message, "handle"))
-                        $root.baml_bridge.cffi.v1.BamlHandle.encode(message.handle, writer.uint32(/* id 10, wireType 2 =*/82).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlHandle.encode(message.handle, writer.uint32(82).fork(), q + 1).ldelim();
                     if (message.uint8arrayValue != null && Object.hasOwnProperty.call(message, "uint8arrayValue"))
-                        writer.uint32(/* id 11, wireType 2 =*/90).bytes(message.uint8arrayValue);
+                        writer.uint32(90).bytes(message.uint8arrayValue);
                     if (message.bigintValue != null && Object.hasOwnProperty.call(message, "bigintValue"))
-                        writer.uint32(/* id 12, wireType 2 =*/98).string(message.bigintValue);
+                        writer.uint32(98).string(message.bigintValue);
                     if (message.tyValue != null && Object.hasOwnProperty.call(message, "tyValue"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.tyValue, writer.uint32(/* id 13, wireType 2 =*/106).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.tyValue, writer.uint32(106).fork(), q + 1).ldelim();
                     if (message.mediaValue != null && Object.hasOwnProperty.call(message, "mediaValue"))
-                        $root.baml_bridge.cffi.v1.BamlValueMedia.encode(message.mediaValue, writer.uint32(/* id 15, wireType 2 =*/122).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValueMedia.encode(message.mediaValue, writer.uint32(122).fork(), q + 1).ldelim();
                     if (message.promptAstValue != null && Object.hasOwnProperty.call(message, "promptAstValue"))
-                        $root.baml_bridge.cffi.v1.BamlValuePromptAst.encode(message.promptAstValue, writer.uint32(/* id 16, wireType 2 =*/130).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValuePromptAst.encode(message.promptAstValue, writer.uint32(130).fork(), q + 1).ldelim();
                     if (message.jsNumberValue != null && Object.hasOwnProperty.call(message, "jsNumberValue"))
-                        writer.uint32(/* id 17, wireType 1 =*/137).double(message.jsNumberValue);
+                        writer.uint32(137).double(message.jsNumberValue);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified InboundValue message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.InboundValue.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundValue} message InboundValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InboundValue.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes an InboundValue message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.InboundValue} InboundValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InboundValue.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -394,30 +200,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes an InboundValue message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.InboundValue} InboundValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InboundValue.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies an InboundValue message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 InboundValue.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -561,14 +349,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates an InboundValue message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.InboundValue} InboundValue
-                 */
                 InboundValue.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.InboundValue)
                         return object;
@@ -651,15 +431,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from an InboundValue message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.InboundValue} message InboundValue
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 InboundValue.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -755,25 +526,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this InboundValue to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 InboundValue.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for InboundValue
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.InboundValue
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 InboundValue.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -786,21 +542,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.InboundListValue = (function() {
 
-                /**
-                 * Properties of an InboundListValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IInboundListValue
-                 * @property {Array.<baml_bridge.cffi.v1.IInboundValue>|null} [values] InboundListValue values
-                 */
-
-                /**
-                 * Constructs a new InboundListValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents an InboundListValue.
-                 * @implements IInboundListValue
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IInboundListValue=} [properties] Properties to set
-                 */
                 function InboundListValue(properties) {
                     this.values = [];
                     if (properties)
@@ -809,35 +550,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * InboundListValue values.
-                 * @member {Array.<baml_bridge.cffi.v1.IInboundValue>} values
-                 * @memberof baml_bridge.cffi.v1.InboundListValue
-                 * @instance
-                 */
                 InboundListValue.prototype.values = $util.emptyArray;
 
-                /**
-                 * Creates a new InboundListValue instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.InboundListValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundListValue=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.InboundListValue} InboundListValue instance
-                 */
                 InboundListValue.create = function create(properties) {
                     return new InboundListValue(properties);
                 };
 
-                /**
-                 * Encodes the specified InboundListValue message. Does not implicitly {@link baml_bridge.cffi.v1.InboundListValue.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.InboundListValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundListValue} message InboundListValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InboundListValue.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -847,34 +565,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                         throw Error("max depth exceeded");
                     if (message.values != null && message.values.length)
                         for (let i = 0; i < message.values.length; ++i)
-                            $root.baml_bridge.cffi.v1.InboundValue.encode(message.values[i], writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.InboundValue.encode(message.values[i], writer.uint32(10).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified InboundListValue message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.InboundListValue.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InboundListValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundListValue} message InboundListValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InboundListValue.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes an InboundListValue message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.InboundListValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.InboundListValue} InboundListValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InboundListValue.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -902,30 +600,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes an InboundListValue message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InboundListValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.InboundListValue} InboundListValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InboundListValue.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies an InboundListValue message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.InboundListValue
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 InboundListValue.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -945,14 +625,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates an InboundListValue message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.InboundListValue
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.InboundListValue} InboundListValue
-                 */
                 InboundListValue.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.InboundListValue)
                         return object;
@@ -976,15 +648,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from an InboundListValue message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.InboundListValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.InboundListValue} message InboundListValue
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 InboundListValue.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -1003,25 +666,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this InboundListValue to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.InboundListValue
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 InboundListValue.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for InboundListValue
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.InboundListValue
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 InboundListValue.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -1034,21 +682,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.InboundMapValue = (function() {
 
-                /**
-                 * Properties of an InboundMapValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IInboundMapValue
-                 * @property {Array.<baml_bridge.cffi.v1.IInboundMapEntry>|null} [entries] InboundMapValue entries
-                 */
-
-                /**
-                 * Constructs a new InboundMapValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents an InboundMapValue.
-                 * @implements IInboundMapValue
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IInboundMapValue=} [properties] Properties to set
-                 */
                 function InboundMapValue(properties) {
                     this.entries = [];
                     if (properties)
@@ -1057,35 +690,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * InboundMapValue entries.
-                 * @member {Array.<baml_bridge.cffi.v1.IInboundMapEntry>} entries
-                 * @memberof baml_bridge.cffi.v1.InboundMapValue
-                 * @instance
-                 */
                 InboundMapValue.prototype.entries = $util.emptyArray;
 
-                /**
-                 * Creates a new InboundMapValue instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.InboundMapValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundMapValue=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.InboundMapValue} InboundMapValue instance
-                 */
                 InboundMapValue.create = function create(properties) {
                     return new InboundMapValue(properties);
                 };
 
-                /**
-                 * Encodes the specified InboundMapValue message. Does not implicitly {@link baml_bridge.cffi.v1.InboundMapValue.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.InboundMapValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundMapValue} message InboundMapValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InboundMapValue.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -1095,34 +705,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                         throw Error("max depth exceeded");
                     if (message.entries != null && message.entries.length)
                         for (let i = 0; i < message.entries.length; ++i)
-                            $root.baml_bridge.cffi.v1.InboundMapEntry.encode(message.entries[i], writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.InboundMapEntry.encode(message.entries[i], writer.uint32(10).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified InboundMapValue message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.InboundMapValue.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InboundMapValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundMapValue} message InboundMapValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InboundMapValue.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes an InboundMapValue message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.InboundMapValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.InboundMapValue} InboundMapValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InboundMapValue.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -1150,30 +740,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes an InboundMapValue message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InboundMapValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.InboundMapValue} InboundMapValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InboundMapValue.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies an InboundMapValue message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.InboundMapValue
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 InboundMapValue.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -1193,14 +765,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates an InboundMapValue message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.InboundMapValue
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.InboundMapValue} InboundMapValue
-                 */
                 InboundMapValue.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.InboundMapValue)
                         return object;
@@ -1224,15 +788,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from an InboundMapValue message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.InboundMapValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.InboundMapValue} message InboundMapValue
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 InboundMapValue.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -1251,25 +806,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this InboundMapValue to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.InboundMapValue
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 InboundMapValue.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for InboundMapValue
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.InboundMapValue
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 InboundMapValue.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -1282,25 +822,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.InboundMapEntry = (function() {
 
-                /**
-                 * Properties of an InboundMapEntry.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IInboundMapEntry
-                 * @property {string|null} [stringKey] InboundMapEntry stringKey
-                 * @property {number|Long|null} [intKey] InboundMapEntry intKey
-                 * @property {boolean|null} [boolKey] InboundMapEntry boolKey
-                 * @property {baml_bridge.cffi.v1.IInboundEnumValue|null} [enumKey] InboundMapEntry enumKey
-                 * @property {baml_bridge.cffi.v1.IInboundValue|null} [value] InboundMapEntry value
-                 */
-
-                /**
-                 * Constructs a new InboundMapEntry.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents an InboundMapEntry.
-                 * @implements IInboundMapEntry
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IInboundMapEntry=} [properties] Properties to set
-                 */
                 function InboundMapEntry(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -1308,81 +829,27 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * InboundMapEntry stringKey.
-                 * @member {string|null|undefined} stringKey
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @instance
-                 */
                 InboundMapEntry.prototype.stringKey = null;
 
-                /**
-                 * InboundMapEntry intKey.
-                 * @member {number|Long|null|undefined} intKey
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @instance
-                 */
                 InboundMapEntry.prototype.intKey = null;
 
-                /**
-                 * InboundMapEntry boolKey.
-                 * @member {boolean|null|undefined} boolKey
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @instance
-                 */
                 InboundMapEntry.prototype.boolKey = null;
 
-                /**
-                 * InboundMapEntry enumKey.
-                 * @member {baml_bridge.cffi.v1.IInboundEnumValue|null|undefined} enumKey
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @instance
-                 */
                 InboundMapEntry.prototype.enumKey = null;
 
-                /**
-                 * InboundMapEntry value.
-                 * @member {baml_bridge.cffi.v1.IInboundValue|null|undefined} value
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @instance
-                 */
                 InboundMapEntry.prototype.value = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * InboundMapEntry key.
-                 * @member {"stringKey"|"intKey"|"boolKey"|"enumKey"|undefined} key
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @instance
-                 */
                 Object.defineProperty(InboundMapEntry.prototype, "key", {
                     get: $util.oneOfGetter($oneOfFields = ["stringKey", "intKey", "boolKey", "enumKey"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new InboundMapEntry instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundMapEntry=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.InboundMapEntry} InboundMapEntry instance
-                 */
                 InboundMapEntry.create = function create(properties) {
                     return new InboundMapEntry(properties);
                 };
 
-                /**
-                 * Encodes the specified InboundMapEntry message. Does not implicitly {@link baml_bridge.cffi.v1.InboundMapEntry.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundMapEntry} message InboundMapEntry message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InboundMapEntry.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -1391,42 +858,22 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.stringKey != null && Object.hasOwnProperty.call(message, "stringKey"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.stringKey);
+                        writer.uint32(10).string(message.stringKey);
                     if (message.intKey != null && Object.hasOwnProperty.call(message, "intKey"))
-                        writer.uint32(/* id 2, wireType 0 =*/16).int64(message.intKey);
+                        writer.uint32(16).int64(message.intKey);
                     if (message.boolKey != null && Object.hasOwnProperty.call(message, "boolKey"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).bool(message.boolKey);
+                        writer.uint32(24).bool(message.boolKey);
                     if (message.enumKey != null && Object.hasOwnProperty.call(message, "enumKey"))
-                        $root.baml_bridge.cffi.v1.InboundEnumValue.encode(message.enumKey, writer.uint32(/* id 5, wireType 2 =*/42).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.InboundEnumValue.encode(message.enumKey, writer.uint32(42).fork(), q + 1).ldelim();
                     if (message.value != null && Object.hasOwnProperty.call(message, "value"))
-                        $root.baml_bridge.cffi.v1.InboundValue.encode(message.value, writer.uint32(/* id 6, wireType 2 =*/50).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.InboundValue.encode(message.value, writer.uint32(50).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified InboundMapEntry message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.InboundMapEntry.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundMapEntry} message InboundMapEntry message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InboundMapEntry.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes an InboundMapEntry message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.InboundMapEntry} InboundMapEntry
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InboundMapEntry.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -1468,30 +915,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes an InboundMapEntry message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.InboundMapEntry} InboundMapEntry
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InboundMapEntry.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies an InboundMapEntry message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 InboundMapEntry.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -1537,14 +966,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates an InboundMapEntry message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.InboundMapEntry} InboundMapEntry
-                 */
                 InboundMapEntry.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.InboundMapEntry)
                         return object;
@@ -1581,15 +1002,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from an InboundMapEntry message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @static
-                 * @param {baml_bridge.cffi.v1.InboundMapEntry} message InboundMapEntry
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 InboundMapEntry.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -1630,25 +1042,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this InboundMapEntry to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 InboundMapEntry.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for InboundMapEntry
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.InboundMapEntry
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 InboundMapEntry.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -1661,21 +1058,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.InboundClassValue = (function() {
 
-                /**
-                 * Properties of an InboundClassValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IInboundClassValue
-                 * @property {Array.<baml_bridge.cffi.v1.IInboundMapEntry>|null} [fields] InboundClassValue fields
-                 */
-
-                /**
-                 * Constructs a new InboundClassValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents an InboundClassValue.
-                 * @implements IInboundClassValue
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IInboundClassValue=} [properties] Properties to set
-                 */
                 function InboundClassValue(properties) {
                     this.fields = [];
                     if (properties)
@@ -1684,35 +1066,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * InboundClassValue fields.
-                 * @member {Array.<baml_bridge.cffi.v1.IInboundMapEntry>} fields
-                 * @memberof baml_bridge.cffi.v1.InboundClassValue
-                 * @instance
-                 */
                 InboundClassValue.prototype.fields = $util.emptyArray;
 
-                /**
-                 * Creates a new InboundClassValue instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.InboundClassValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundClassValue=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.InboundClassValue} InboundClassValue instance
-                 */
                 InboundClassValue.create = function create(properties) {
                     return new InboundClassValue(properties);
                 };
 
-                /**
-                 * Encodes the specified InboundClassValue message. Does not implicitly {@link baml_bridge.cffi.v1.InboundClassValue.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.InboundClassValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundClassValue} message InboundClassValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InboundClassValue.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -1722,34 +1081,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                         throw Error("max depth exceeded");
                     if (message.fields != null && message.fields.length)
                         for (let i = 0; i < message.fields.length; ++i)
-                            $root.baml_bridge.cffi.v1.InboundMapEntry.encode(message.fields[i], writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.InboundMapEntry.encode(message.fields[i], writer.uint32(18).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified InboundClassValue message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.InboundClassValue.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InboundClassValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundClassValue} message InboundClassValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InboundClassValue.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes an InboundClassValue message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.InboundClassValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.InboundClassValue} InboundClassValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InboundClassValue.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -1777,30 +1116,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes an InboundClassValue message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InboundClassValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.InboundClassValue} InboundClassValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InboundClassValue.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies an InboundClassValue message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.InboundClassValue
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 InboundClassValue.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -1820,14 +1141,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates an InboundClassValue message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.InboundClassValue
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.InboundClassValue} InboundClassValue
-                 */
                 InboundClassValue.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.InboundClassValue)
                         return object;
@@ -1851,15 +1164,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from an InboundClassValue message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.InboundClassValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.InboundClassValue} message InboundClassValue
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 InboundClassValue.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -1878,25 +1182,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this InboundClassValue to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.InboundClassValue
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 InboundClassValue.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for InboundClassValue
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.InboundClassValue
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 InboundClassValue.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -1909,22 +1198,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.InboundEnumValue = (function() {
 
-                /**
-                 * Properties of an InboundEnumValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IInboundEnumValue
-                 * @property {string|null} [name] InboundEnumValue name
-                 * @property {string|null} [value] InboundEnumValue value
-                 */
-
-                /**
-                 * Constructs a new InboundEnumValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents an InboundEnumValue.
-                 * @implements IInboundEnumValue
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IInboundEnumValue=} [properties] Properties to set
-                 */
                 function InboundEnumValue(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -1932,43 +1205,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * InboundEnumValue name.
-                 * @member {string} name
-                 * @memberof baml_bridge.cffi.v1.InboundEnumValue
-                 * @instance
-                 */
                 InboundEnumValue.prototype.name = "";
 
-                /**
-                 * InboundEnumValue value.
-                 * @member {string} value
-                 * @memberof baml_bridge.cffi.v1.InboundEnumValue
-                 * @instance
-                 */
                 InboundEnumValue.prototype.value = "";
 
-                /**
-                 * Creates a new InboundEnumValue instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.InboundEnumValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundEnumValue=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.InboundEnumValue} InboundEnumValue instance
-                 */
                 InboundEnumValue.create = function create(properties) {
                     return new InboundEnumValue(properties);
                 };
 
-                /**
-                 * Encodes the specified InboundEnumValue message. Does not implicitly {@link baml_bridge.cffi.v1.InboundEnumValue.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.InboundEnumValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundEnumValue} message InboundEnumValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InboundEnumValue.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -1977,36 +1221,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.name != null && Object.hasOwnProperty.call(message, "name"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.name);
+                        writer.uint32(10).string(message.name);
                     if (message.value != null && Object.hasOwnProperty.call(message, "value"))
-                        writer.uint32(/* id 2, wireType 2 =*/18).string(message.value);
+                        writer.uint32(18).string(message.value);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified InboundEnumValue message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.InboundEnumValue.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InboundEnumValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInboundEnumValue} message InboundEnumValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InboundEnumValue.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes an InboundEnumValue message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.InboundEnumValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.InboundEnumValue} InboundEnumValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InboundEnumValue.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -2036,30 +1260,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes an InboundEnumValue message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InboundEnumValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.InboundEnumValue} InboundEnumValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InboundEnumValue.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies an InboundEnumValue message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.InboundEnumValue
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 InboundEnumValue.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -2076,14 +1282,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates an InboundEnumValue message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.InboundEnumValue
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.InboundEnumValue} InboundEnumValue
-                 */
                 InboundEnumValue.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.InboundEnumValue)
                         return object;
@@ -2101,15 +1299,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from an InboundEnumValue message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.InboundEnumValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.InboundEnumValue} message InboundEnumValue
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 InboundEnumValue.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -2129,25 +1318,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this InboundEnumValue to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.InboundEnumValue
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 InboundEnumValue.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for InboundEnumValue
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.InboundEnumValue
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 InboundEnumValue.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -2160,22 +1334,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyArg = (function() {
 
-                /**
-                 * Properties of a BamlTyArg.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyArg
-                 * @property {string|null} [typeVar] BamlTyArg typeVar
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [typeValue] BamlTyArg typeValue
-                 */
-
-                /**
-                 * Constructs a new BamlTyArg.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyArg.
-                 * @implements IBamlTyArg
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyArg=} [properties] Properties to set
-                 */
                 function BamlTyArg(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -2183,43 +1341,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyArg typeVar.
-                 * @member {string} typeVar
-                 * @memberof baml_bridge.cffi.v1.BamlTyArg
-                 * @instance
-                 */
                 BamlTyArg.prototype.typeVar = "";
 
-                /**
-                 * BamlTyArg typeValue.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} typeValue
-                 * @memberof baml_bridge.cffi.v1.BamlTyArg
-                 * @instance
-                 */
                 BamlTyArg.prototype.typeValue = null;
 
-                /**
-                 * Creates a new BamlTyArg instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyArg
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyArg=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyArg} BamlTyArg instance
-                 */
                 BamlTyArg.create = function create(properties) {
                     return new BamlTyArg(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyArg message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyArg.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyArg
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyArg} message BamlTyArg message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyArg.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -2228,36 +1357,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.typeVar != null && Object.hasOwnProperty.call(message, "typeVar"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.typeVar);
+                        writer.uint32(10).string(message.typeVar);
                     if (message.typeValue != null && Object.hasOwnProperty.call(message, "typeValue"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.typeValue, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.typeValue, writer.uint32(18).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyArg message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyArg.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyArg
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyArg} message BamlTyArg message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyArg.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyArg message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyArg
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyArg} BamlTyArg
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyArg.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -2287,30 +1396,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyArg message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyArg
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyArg} BamlTyArg
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyArg.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyArg message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyArg
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyArg.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -2329,14 +1420,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyArg message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyArg
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyArg} BamlTyArg
-                 */
                 BamlTyArg.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyArg)
                         return object;
@@ -2357,15 +1440,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyArg message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyArg
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyArg} message BamlTyArg
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyArg.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -2385,25 +1459,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyArg to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyArg
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyArg.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyArg
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyArg
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyArg.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -2416,26 +1475,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.CallFunctionArgs = (function() {
 
-                /**
-                 * Properties of a CallFunctionArgs.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface ICallFunctionArgs
-                 * @property {Array.<baml_bridge.cffi.v1.IInboundMapEntry>|null} [kwargs] CallFunctionArgs kwargs
-                 * @property {number|Long|null} [callId] CallFunctionArgs callId
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlTyArg>|null} [typeArgs] CallFunctionArgs typeArgs
-                 * @property {string|null} [functionName] CallFunctionArgs functionName
-                 * @property {number|Long|null} [functionHandle] CallFunctionArgs functionHandle
-                 * @property {baml_bridge.cffi.v1.IInvocationOptions|null} [invocation] CallFunctionArgs invocation
-                 */
-
-                /**
-                 * Constructs a new CallFunctionArgs.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a CallFunctionArgs.
-                 * @implements ICallFunctionArgs
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.ICallFunctionArgs=} [properties] Properties to set
-                 */
                 function CallFunctionArgs(properties) {
                     this.kwargs = [];
                     this.typeArgs = [];
@@ -2445,89 +1484,29 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * CallFunctionArgs kwargs.
-                 * @member {Array.<baml_bridge.cffi.v1.IInboundMapEntry>} kwargs
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @instance
-                 */
                 CallFunctionArgs.prototype.kwargs = $util.emptyArray;
 
-                /**
-                 * CallFunctionArgs callId.
-                 * @member {number|Long} callId
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @instance
-                 */
                 CallFunctionArgs.prototype.callId = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
-                /**
-                 * CallFunctionArgs typeArgs.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlTyArg>} typeArgs
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @instance
-                 */
                 CallFunctionArgs.prototype.typeArgs = $util.emptyArray;
 
-                /**
-                 * CallFunctionArgs functionName.
-                 * @member {string|null|undefined} functionName
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @instance
-                 */
                 CallFunctionArgs.prototype.functionName = null;
 
-                /**
-                 * CallFunctionArgs functionHandle.
-                 * @member {number|Long|null|undefined} functionHandle
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @instance
-                 */
                 CallFunctionArgs.prototype.functionHandle = null;
 
-                /**
-                 * CallFunctionArgs invocation.
-                 * @member {baml_bridge.cffi.v1.IInvocationOptions|null|undefined} invocation
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @instance
-                 */
                 CallFunctionArgs.prototype.invocation = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * CallFunctionArgs callTarget.
-                 * @member {"functionName"|"functionHandle"|undefined} callTarget
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @instance
-                 */
                 Object.defineProperty(CallFunctionArgs.prototype, "callTarget", {
                     get: $util.oneOfGetter($oneOfFields = ["functionName", "functionHandle"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new CallFunctionArgs instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ICallFunctionArgs=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.CallFunctionArgs} CallFunctionArgs instance
-                 */
                 CallFunctionArgs.create = function create(properties) {
                     return new CallFunctionArgs(properties);
                 };
 
-                /**
-                 * Encodes the specified CallFunctionArgs message. Does not implicitly {@link baml_bridge.cffi.v1.CallFunctionArgs.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ICallFunctionArgs} message CallFunctionArgs message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 CallFunctionArgs.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -2537,45 +1516,25 @@ export const baml_bridge = $root.baml_bridge = (() => {
                         throw Error("max depth exceeded");
                     if (message.kwargs != null && message.kwargs.length)
                         for (let i = 0; i < message.kwargs.length; ++i)
-                            $root.baml_bridge.cffi.v1.InboundMapEntry.encode(message.kwargs[i], writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.InboundMapEntry.encode(message.kwargs[i], writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.callId != null && Object.hasOwnProperty.call(message, "callId"))
-                        writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.callId);
+                        writer.uint32(16).uint64(message.callId);
                     if (message.typeArgs != null && message.typeArgs.length)
                         for (let i = 0; i < message.typeArgs.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlTyArg.encode(message.typeArgs[i], writer.uint32(/* id 3, wireType 2 =*/26).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlTyArg.encode(message.typeArgs[i], writer.uint32(26).fork(), q + 1).ldelim();
                     if (message.functionName != null && Object.hasOwnProperty.call(message, "functionName"))
-                        writer.uint32(/* id 4, wireType 2 =*/34).string(message.functionName);
+                        writer.uint32(34).string(message.functionName);
                     if (message.functionHandle != null && Object.hasOwnProperty.call(message, "functionHandle"))
-                        writer.uint32(/* id 5, wireType 0 =*/40).uint64(message.functionHandle);
+                        writer.uint32(40).uint64(message.functionHandle);
                     if (message.invocation != null && Object.hasOwnProperty.call(message, "invocation"))
-                        $root.baml_bridge.cffi.v1.InvocationOptions.encode(message.invocation, writer.uint32(/* id 6, wireType 2 =*/50).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.InvocationOptions.encode(message.invocation, writer.uint32(50).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified CallFunctionArgs message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.CallFunctionArgs.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ICallFunctionArgs} message CallFunctionArgs message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 CallFunctionArgs.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a CallFunctionArgs message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.CallFunctionArgs} CallFunctionArgs
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 CallFunctionArgs.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -2625,30 +1584,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a CallFunctionArgs message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.CallFunctionArgs} CallFunctionArgs
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 CallFunctionArgs.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a CallFunctionArgs message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 CallFunctionArgs.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -2698,14 +1639,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a CallFunctionArgs message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.CallFunctionArgs} CallFunctionArgs
-                 */
                 CallFunctionArgs.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.CallFunctionArgs)
                         return object;
@@ -2764,15 +1697,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a CallFunctionArgs message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @static
-                 * @param {baml_bridge.cffi.v1.CallFunctionArgs} message CallFunctionArgs
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 CallFunctionArgs.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -2830,25 +1754,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this CallFunctionArgs to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 CallFunctionArgs.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for CallFunctionArgs
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.CallFunctionArgs
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 CallFunctionArgs.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -2861,25 +1770,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.InvocationOptions = (function() {
 
-                /**
-                 * Properties of an InvocationOptions.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IInvocationOptions
-                 * @property {baml_bridge.cffi.v1.ITraceSelection|null} [trace] InvocationOptions trace
-                 * @property {baml_bridge.cffi.v1.IInboundValue|null} [cancel] InvocationOptions cancel
-                 * @property {number|Long|null} [deadlineNs] InvocationOptions deadlineNs
-                 * @property {number|Long|null} [inheritedState] InvocationOptions inheritedState
-                 * @property {number|Long|null} [hostEnvironment] InvocationOptions hostEnvironment
-                 */
-
-                /**
-                 * Constructs a new InvocationOptions.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents an InvocationOptions.
-                 * @implements IInvocationOptions
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IInvocationOptions=} [properties] Properties to set
-                 */
                 function InvocationOptions(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -2887,76 +1777,27 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * InvocationOptions trace.
-                 * @member {baml_bridge.cffi.v1.ITraceSelection|null|undefined} trace
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @instance
-                 */
                 InvocationOptions.prototype.trace = null;
 
-                /**
-                 * InvocationOptions cancel.
-                 * @member {baml_bridge.cffi.v1.IInboundValue|null|undefined} cancel
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @instance
-                 */
                 InvocationOptions.prototype.cancel = null;
 
-                /**
-                 * InvocationOptions deadlineNs.
-                 * @member {number|Long|null|undefined} deadlineNs
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @instance
-                 */
                 InvocationOptions.prototype.deadlineNs = null;
 
-                /**
-                 * InvocationOptions inheritedState.
-                 * @member {number|Long} inheritedState
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @instance
-                 */
                 InvocationOptions.prototype.inheritedState = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
-                /**
-                 * InvocationOptions hostEnvironment.
-                 * @member {number|Long} hostEnvironment
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @instance
-                 */
                 InvocationOptions.prototype.hostEnvironment = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                // Virtual OneOf for proto3 optional field
                 Object.defineProperty(InvocationOptions.prototype, "_deadlineNs", {
                     get: $util.oneOfGetter($oneOfFields = ["deadlineNs"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new InvocationOptions instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInvocationOptions=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.InvocationOptions} InvocationOptions instance
-                 */
                 InvocationOptions.create = function create(properties) {
                     return new InvocationOptions(properties);
                 };
 
-                /**
-                 * Encodes the specified InvocationOptions message. Does not implicitly {@link baml_bridge.cffi.v1.InvocationOptions.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInvocationOptions} message InvocationOptions message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InvocationOptions.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -2965,42 +1806,22 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.trace != null && Object.hasOwnProperty.call(message, "trace"))
-                        $root.baml_bridge.cffi.v1.TraceSelection.encode(message.trace, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.TraceSelection.encode(message.trace, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.cancel != null && Object.hasOwnProperty.call(message, "cancel"))
-                        $root.baml_bridge.cffi.v1.InboundValue.encode(message.cancel, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.InboundValue.encode(message.cancel, writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.deadlineNs != null && Object.hasOwnProperty.call(message, "deadlineNs"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).uint64(message.deadlineNs);
+                        writer.uint32(24).uint64(message.deadlineNs);
                     if (message.inheritedState != null && Object.hasOwnProperty.call(message, "inheritedState"))
-                        writer.uint32(/* id 4, wireType 0 =*/32).uint64(message.inheritedState);
+                        writer.uint32(32).uint64(message.inheritedState);
                     if (message.hostEnvironment != null && Object.hasOwnProperty.call(message, "hostEnvironment"))
-                        writer.uint32(/* id 5, wireType 0 =*/40).uint64(message.hostEnvironment);
+                        writer.uint32(40).uint64(message.hostEnvironment);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified InvocationOptions message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.InvocationOptions.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IInvocationOptions} message InvocationOptions message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 InvocationOptions.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes an InvocationOptions message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.InvocationOptions} InvocationOptions
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InvocationOptions.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -3042,30 +1863,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes an InvocationOptions message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.InvocationOptions} InvocationOptions
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 InvocationOptions.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies an InvocationOptions message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 InvocationOptions.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -3098,14 +1901,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates an InvocationOptions message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.InvocationOptions} InvocationOptions
-                 */
                 InvocationOptions.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.InvocationOptions)
                         return object;
@@ -3156,15 +1951,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from an InvocationOptions message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @static
-                 * @param {baml_bridge.cffi.v1.InvocationOptions} message InvocationOptions
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 InvocationOptions.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -3218,25 +2004,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this InvocationOptions to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 InvocationOptions.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for InvocationOptions
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.InvocationOptions
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 InvocationOptions.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -3249,22 +2020,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.TraceSelection = (function() {
 
-                /**
-                 * Properties of a TraceSelection.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface ITraceSelection
-                 * @property {baml_bridge.cffi.v1.ITraceOptions|null} [options] TraceSelection options
-                 * @property {number|Long|null} [reservation] TraceSelection reservation
-                 */
-
-                /**
-                 * Constructs a new TraceSelection.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a TraceSelection.
-                 * @implements ITraceSelection
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.ITraceSelection=} [properties] Properties to set
-                 */
                 function TraceSelection(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -3272,57 +2027,21 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * TraceSelection options.
-                 * @member {baml_bridge.cffi.v1.ITraceOptions|null|undefined} options
-                 * @memberof baml_bridge.cffi.v1.TraceSelection
-                 * @instance
-                 */
                 TraceSelection.prototype.options = null;
 
-                /**
-                 * TraceSelection reservation.
-                 * @member {number|Long|null|undefined} reservation
-                 * @memberof baml_bridge.cffi.v1.TraceSelection
-                 * @instance
-                 */
                 TraceSelection.prototype.reservation = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * TraceSelection selection.
-                 * @member {"options"|"reservation"|undefined} selection
-                 * @memberof baml_bridge.cffi.v1.TraceSelection
-                 * @instance
-                 */
                 Object.defineProperty(TraceSelection.prototype, "selection", {
                     get: $util.oneOfGetter($oneOfFields = ["options", "reservation"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new TraceSelection instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.TraceSelection
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ITraceSelection=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.TraceSelection} TraceSelection instance
-                 */
                 TraceSelection.create = function create(properties) {
                     return new TraceSelection(properties);
                 };
 
-                /**
-                 * Encodes the specified TraceSelection message. Does not implicitly {@link baml_bridge.cffi.v1.TraceSelection.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.TraceSelection
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ITraceSelection} message TraceSelection message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 TraceSelection.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -3331,36 +2050,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.options != null && Object.hasOwnProperty.call(message, "options"))
-                        $root.baml_bridge.cffi.v1.TraceOptions.encode(message.options, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.TraceOptions.encode(message.options, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.reservation != null && Object.hasOwnProperty.call(message, "reservation"))
-                        writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.reservation);
+                        writer.uint32(16).uint64(message.reservation);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified TraceSelection message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.TraceSelection.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.TraceSelection
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ITraceSelection} message TraceSelection message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 TraceSelection.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a TraceSelection message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.TraceSelection
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.TraceSelection} TraceSelection
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 TraceSelection.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -3390,30 +2089,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a TraceSelection message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.TraceSelection
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.TraceSelection} TraceSelection
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 TraceSelection.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a TraceSelection message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.TraceSelection
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 TraceSelection.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -3440,14 +2121,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a TraceSelection message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.TraceSelection
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.TraceSelection} TraceSelection
-                 */
                 TraceSelection.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.TraceSelection)
                         return object;
@@ -3475,15 +2148,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a TraceSelection message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.TraceSelection
-                 * @static
-                 * @param {baml_bridge.cffi.v1.TraceSelection} message TraceSelection
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 TraceSelection.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -3510,25 +2174,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this TraceSelection to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.TraceSelection
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 TraceSelection.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for TraceSelection
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.TraceSelection
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 TraceSelection.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -3541,26 +2190,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.TraceOptions = (function() {
 
-                /**
-                 * Properties of a TraceOptions.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface ITraceOptions
-                 * @property {baml_bridge.cffi.v1.TraceMode|null} [mode] TraceOptions mode
-                 * @property {boolean|null} [inputs] TraceOptions inputs
-                 * @property {boolean|null} [output] TraceOptions output
-                 * @property {boolean|null} [error] TraceOptions error
-                 * @property {string|null} [distinctId] TraceOptions distinctId
-                 * @property {Object.<string,baml_bridge.cffi.v1.ITraceMetadataValue>|null} [metadata] TraceOptions metadata
-                 */
-
-                /**
-                 * Constructs a new TraceOptions.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a TraceOptions.
-                 * @implements ITraceOptions
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.ITraceOptions=} [properties] Properties to set
-                 */
                 function TraceOptions(properties) {
                     this.metadata = {};
                     if (properties)
@@ -3569,108 +2198,49 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * TraceOptions mode.
-                 * @member {baml_bridge.cffi.v1.TraceMode|null|undefined} mode
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @instance
-                 */
                 TraceOptions.prototype.mode = null;
 
-                /**
-                 * TraceOptions inputs.
-                 * @member {boolean|null|undefined} inputs
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @instance
-                 */
                 TraceOptions.prototype.inputs = null;
 
-                /**
-                 * TraceOptions output.
-                 * @member {boolean|null|undefined} output
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @instance
-                 */
                 TraceOptions.prototype.output = null;
 
-                /**
-                 * TraceOptions error.
-                 * @member {boolean|null|undefined} error
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @instance
-                 */
                 TraceOptions.prototype.error = null;
 
-                /**
-                 * TraceOptions distinctId.
-                 * @member {string|null|undefined} distinctId
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @instance
-                 */
                 TraceOptions.prototype.distinctId = null;
 
-                /**
-                 * TraceOptions metadata.
-                 * @member {Object.<string,baml_bridge.cffi.v1.ITraceMetadataValue>} metadata
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @instance
-                 */
                 TraceOptions.prototype.metadata = $util.emptyObject;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                // Virtual OneOf for proto3 optional field
                 Object.defineProperty(TraceOptions.prototype, "_mode", {
                     get: $util.oneOfGetter($oneOfFields = ["mode"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                // Virtual OneOf for proto3 optional field
                 Object.defineProperty(TraceOptions.prototype, "_inputs", {
                     get: $util.oneOfGetter($oneOfFields = ["inputs"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                // Virtual OneOf for proto3 optional field
                 Object.defineProperty(TraceOptions.prototype, "_output", {
                     get: $util.oneOfGetter($oneOfFields = ["output"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                // Virtual OneOf for proto3 optional field
                 Object.defineProperty(TraceOptions.prototype, "_error", {
                     get: $util.oneOfGetter($oneOfFields = ["error"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                // Virtual OneOf for proto3 optional field
                 Object.defineProperty(TraceOptions.prototype, "_distinctId", {
                     get: $util.oneOfGetter($oneOfFields = ["distinctId"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new TraceOptions instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ITraceOptions=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.TraceOptions} TraceOptions instance
-                 */
                 TraceOptions.create = function create(properties) {
                     return new TraceOptions(properties);
                 };
 
-                /**
-                 * Encodes the specified TraceOptions message. Does not implicitly {@link baml_bridge.cffi.v1.TraceOptions.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ITraceOptions} message TraceOptions message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 TraceOptions.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -3679,47 +2249,27 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.mode != null && Object.hasOwnProperty.call(message, "mode"))
-                        writer.uint32(/* id 1, wireType 0 =*/8).int32(message.mode);
+                        writer.uint32(8).int32(message.mode);
                     if (message.inputs != null && Object.hasOwnProperty.call(message, "inputs"))
-                        writer.uint32(/* id 2, wireType 0 =*/16).bool(message.inputs);
+                        writer.uint32(16).bool(message.inputs);
                     if (message.output != null && Object.hasOwnProperty.call(message, "output"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).bool(message.output);
+                        writer.uint32(24).bool(message.output);
                     if (message.error != null && Object.hasOwnProperty.call(message, "error"))
-                        writer.uint32(/* id 4, wireType 0 =*/32).bool(message.error);
+                        writer.uint32(32).bool(message.error);
                     if (message.distinctId != null && Object.hasOwnProperty.call(message, "distinctId"))
-                        writer.uint32(/* id 5, wireType 2 =*/42).string(message.distinctId);
+                        writer.uint32(42).string(message.distinctId);
                     if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
                         for (let keys = Object.keys(message.metadata), i = 0; i < keys.length; ++i) {
-                            writer.uint32(/* id 6, wireType 2 =*/50).fork().uint32(/* id 1, wireType 2 =*/10).string(keys[i]);
-                            $root.baml_bridge.cffi.v1.TraceMetadataValue.encode(message.metadata[keys[i]], writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim().ldelim();
+                            writer.uint32(50).fork().uint32(10).string(keys[i]);
+                            $root.baml_bridge.cffi.v1.TraceMetadataValue.encode(message.metadata[keys[i]], writer.uint32(18).fork(), q + 1).ldelim().ldelim();
                         }
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified TraceOptions message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.TraceOptions.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ITraceOptions} message TraceOptions message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 TraceOptions.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a TraceOptions message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.TraceOptions} TraceOptions
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 TraceOptions.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -3786,30 +2336,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a TraceOptions message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.TraceOptions} TraceOptions
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 TraceOptions.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a TraceOptions message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 TraceOptions.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -3863,14 +2395,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a TraceOptions message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.TraceOptions} TraceOptions
-                 */
                 TraceOptions.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.TraceOptions)
                         return object;
@@ -3928,15 +2452,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a TraceOptions message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @static
-                 * @param {baml_bridge.cffi.v1.TraceOptions} message TraceOptions
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 TraceOptions.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -3984,25 +2499,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this TraceOptions to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 TraceOptions.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for TraceOptions
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.TraceOptions
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 TraceOptions.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -4013,15 +2513,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                 return TraceOptions;
             })();
 
-            /**
-             * TraceMode enum.
-             * @name baml_bridge.cffi.v1.TraceMode
-             * @enum {number}
-             * @property {number} TRACE_MODE_UNSPECIFIED=0 TRACE_MODE_UNSPECIFIED value
-             * @property {number} TRACE_MODE_HIDDEN=1 TRACE_MODE_HIDDEN value
-             * @property {number} TRACE_MODE_TIMING=2 TRACE_MODE_TIMING value
-             * @property {number} TRACE_MODE_SPAN=3 TRACE_MODE_SPAN value
-             */
             v1.TraceMode = (function() {
                 const valuesById = {}, values = Object.create(valuesById);
                 values[valuesById[0] = "TRACE_MODE_UNSPECIFIED"] = 0;
@@ -4033,25 +2524,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.TraceMetadataValue = (function() {
 
-                /**
-                 * Properties of a TraceMetadataValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface ITraceMetadataValue
-                 * @property {string|null} [stringValue] TraceMetadataValue stringValue
-                 * @property {number|Long|null} [intValue] TraceMetadataValue intValue
-                 * @property {number|null} [floatValue] TraceMetadataValue floatValue
-                 * @property {boolean|null} [boolValue] TraceMetadataValue boolValue
-                 * @property {boolean|null} [remove] TraceMetadataValue remove
-                 */
-
-                /**
-                 * Constructs a new TraceMetadataValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a TraceMetadataValue.
-                 * @implements ITraceMetadataValue
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.ITraceMetadataValue=} [properties] Properties to set
-                 */
                 function TraceMetadataValue(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -4059,81 +2531,27 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * TraceMetadataValue stringValue.
-                 * @member {string|null|undefined} stringValue
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @instance
-                 */
                 TraceMetadataValue.prototype.stringValue = null;
 
-                /**
-                 * TraceMetadataValue intValue.
-                 * @member {number|Long|null|undefined} intValue
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @instance
-                 */
                 TraceMetadataValue.prototype.intValue = null;
 
-                /**
-                 * TraceMetadataValue floatValue.
-                 * @member {number|null|undefined} floatValue
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @instance
-                 */
                 TraceMetadataValue.prototype.floatValue = null;
 
-                /**
-                 * TraceMetadataValue boolValue.
-                 * @member {boolean|null|undefined} boolValue
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @instance
-                 */
                 TraceMetadataValue.prototype.boolValue = null;
 
-                /**
-                 * TraceMetadataValue remove.
-                 * @member {boolean|null|undefined} remove
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @instance
-                 */
                 TraceMetadataValue.prototype.remove = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * TraceMetadataValue value.
-                 * @member {"stringValue"|"intValue"|"floatValue"|"boolValue"|"remove"|undefined} value
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @instance
-                 */
                 Object.defineProperty(TraceMetadataValue.prototype, "value", {
                     get: $util.oneOfGetter($oneOfFields = ["stringValue", "intValue", "floatValue", "boolValue", "remove"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new TraceMetadataValue instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ITraceMetadataValue=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.TraceMetadataValue} TraceMetadataValue instance
-                 */
                 TraceMetadataValue.create = function create(properties) {
                     return new TraceMetadataValue(properties);
                 };
 
-                /**
-                 * Encodes the specified TraceMetadataValue message. Does not implicitly {@link baml_bridge.cffi.v1.TraceMetadataValue.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ITraceMetadataValue} message TraceMetadataValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 TraceMetadataValue.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -4142,42 +2560,22 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.stringValue != null && Object.hasOwnProperty.call(message, "stringValue"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.stringValue);
+                        writer.uint32(10).string(message.stringValue);
                     if (message.intValue != null && Object.hasOwnProperty.call(message, "intValue"))
-                        writer.uint32(/* id 2, wireType 0 =*/16).sint64(message.intValue);
+                        writer.uint32(16).sint64(message.intValue);
                     if (message.floatValue != null && Object.hasOwnProperty.call(message, "floatValue"))
-                        writer.uint32(/* id 3, wireType 1 =*/25).double(message.floatValue);
+                        writer.uint32(25).double(message.floatValue);
                     if (message.boolValue != null && Object.hasOwnProperty.call(message, "boolValue"))
-                        writer.uint32(/* id 4, wireType 0 =*/32).bool(message.boolValue);
+                        writer.uint32(32).bool(message.boolValue);
                     if (message.remove != null && Object.hasOwnProperty.call(message, "remove"))
-                        writer.uint32(/* id 5, wireType 0 =*/40).bool(message.remove);
+                        writer.uint32(40).bool(message.remove);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified TraceMetadataValue message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.TraceMetadataValue.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ITraceMetadataValue} message TraceMetadataValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 TraceMetadataValue.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a TraceMetadataValue message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.TraceMetadataValue} TraceMetadataValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 TraceMetadataValue.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -4219,30 +2617,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a TraceMetadataValue message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.TraceMetadataValue} TraceMetadataValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 TraceMetadataValue.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a TraceMetadataValue message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 TraceMetadataValue.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -4287,14 +2667,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a TraceMetadataValue message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.TraceMetadataValue} TraceMetadataValue
-                 */
                 TraceMetadataValue.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.TraceMetadataValue)
                         return object;
@@ -4325,15 +2697,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a TraceMetadataValue message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.TraceMetadataValue} message TraceMetadataValue
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 TraceMetadataValue.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -4375,25 +2738,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this TraceMetadataValue to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 TraceMetadataValue.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for TraceMetadataValue
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.TraceMetadataValue
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 TraceMetadataValue.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -4406,21 +2754,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.CallAck = (function() {
 
-                /**
-                 * Properties of a CallAck.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface ICallAck
-                 * @property {string|null} [error] CallAck error
-                 */
-
-                /**
-                 * Constructs a new CallAck.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a CallAck.
-                 * @implements ICallAck
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.ICallAck=} [properties] Properties to set
-                 */
                 function CallAck(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -4428,49 +2761,19 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * CallAck error.
-                 * @member {string|null|undefined} error
-                 * @memberof baml_bridge.cffi.v1.CallAck
-                 * @instance
-                 */
                 CallAck.prototype.error = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * CallAck response.
-                 * @member {"error"|undefined} response
-                 * @memberof baml_bridge.cffi.v1.CallAck
-                 * @instance
-                 */
                 Object.defineProperty(CallAck.prototype, "response", {
                     get: $util.oneOfGetter($oneOfFields = ["error"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new CallAck instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.CallAck
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ICallAck=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.CallAck} CallAck instance
-                 */
                 CallAck.create = function create(properties) {
                     return new CallAck(properties);
                 };
 
-                /**
-                 * Encodes the specified CallAck message. Does not implicitly {@link baml_bridge.cffi.v1.CallAck.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.CallAck
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ICallAck} message CallAck message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 CallAck.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -4479,34 +2782,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.error != null && Object.hasOwnProperty.call(message, "error"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.error);
+                        writer.uint32(10).string(message.error);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified CallAck message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.CallAck.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.CallAck
-                 * @static
-                 * @param {baml_bridge.cffi.v1.ICallAck} message CallAck message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 CallAck.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a CallAck message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.CallAck
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.CallAck} CallAck
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 CallAck.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -4532,30 +2815,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a CallAck message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.CallAck
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.CallAck} CallAck
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 CallAck.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a CallAck message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.CallAck
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 CallAck.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -4572,14 +2837,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a CallAck message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.CallAck
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.CallAck} CallAck
-                 */
                 CallAck.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.CallAck)
                         return object;
@@ -4595,15 +2852,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a CallAck message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.CallAck
-                 * @static
-                 * @param {baml_bridge.cffi.v1.CallAck} message CallAck
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 CallAck.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -4620,25 +2868,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this CallAck to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.CallAck
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 CallAck.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for CallAck
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.CallAck
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 CallAck.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -4651,25 +2884,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.HostCallCompletion = (function() {
 
-                /**
-                 * Properties of a HostCallCompletion.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IHostCallCompletion
-                 * @property {baml_bridge.cffi.v1.IInboundValue|null} [returned] HostCallCompletion returned
-                 * @property {baml_bridge.cffi.v1.IInboundValue|null} [thrown] HostCallCompletion thrown
-                 * @property {baml_bridge.cffi.v1.IHostException|null} [raised] HostCallCompletion raised
-                 * @property {string|null} [contractViolation] HostCallCompletion contractViolation
-                 * @property {string|null} [bridgeFailure] HostCallCompletion bridgeFailure
-                 */
-
-                /**
-                 * Constructs a new HostCallCompletion.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a HostCallCompletion.
-                 * @implements IHostCallCompletion
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IHostCallCompletion=} [properties] Properties to set
-                 */
                 function HostCallCompletion(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -4677,81 +2891,27 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * HostCallCompletion returned.
-                 * @member {baml_bridge.cffi.v1.IInboundValue|null|undefined} returned
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @instance
-                 */
                 HostCallCompletion.prototype.returned = null;
 
-                /**
-                 * HostCallCompletion thrown.
-                 * @member {baml_bridge.cffi.v1.IInboundValue|null|undefined} thrown
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @instance
-                 */
                 HostCallCompletion.prototype.thrown = null;
 
-                /**
-                 * HostCallCompletion raised.
-                 * @member {baml_bridge.cffi.v1.IHostException|null|undefined} raised
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @instance
-                 */
                 HostCallCompletion.prototype.raised = null;
 
-                /**
-                 * HostCallCompletion contractViolation.
-                 * @member {string|null|undefined} contractViolation
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @instance
-                 */
                 HostCallCompletion.prototype.contractViolation = null;
 
-                /**
-                 * HostCallCompletion bridgeFailure.
-                 * @member {string|null|undefined} bridgeFailure
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @instance
-                 */
                 HostCallCompletion.prototype.bridgeFailure = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * HostCallCompletion outcome.
-                 * @member {"returned"|"thrown"|"raised"|"contractViolation"|"bridgeFailure"|undefined} outcome
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @instance
-                 */
                 Object.defineProperty(HostCallCompletion.prototype, "outcome", {
                     get: $util.oneOfGetter($oneOfFields = ["returned", "thrown", "raised", "contractViolation", "bridgeFailure"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new HostCallCompletion instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IHostCallCompletion=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.HostCallCompletion} HostCallCompletion instance
-                 */
                 HostCallCompletion.create = function create(properties) {
                     return new HostCallCompletion(properties);
                 };
 
-                /**
-                 * Encodes the specified HostCallCompletion message. Does not implicitly {@link baml_bridge.cffi.v1.HostCallCompletion.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IHostCallCompletion} message HostCallCompletion message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 HostCallCompletion.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -4760,42 +2920,22 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.returned != null && Object.hasOwnProperty.call(message, "returned"))
-                        $root.baml_bridge.cffi.v1.InboundValue.encode(message.returned, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.InboundValue.encode(message.returned, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.thrown != null && Object.hasOwnProperty.call(message, "thrown"))
-                        $root.baml_bridge.cffi.v1.InboundValue.encode(message.thrown, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.InboundValue.encode(message.thrown, writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.raised != null && Object.hasOwnProperty.call(message, "raised"))
-                        $root.baml_bridge.cffi.v1.HostException.encode(message.raised, writer.uint32(/* id 3, wireType 2 =*/26).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.HostException.encode(message.raised, writer.uint32(26).fork(), q + 1).ldelim();
                     if (message.contractViolation != null && Object.hasOwnProperty.call(message, "contractViolation"))
-                        writer.uint32(/* id 4, wireType 2 =*/34).string(message.contractViolation);
+                        writer.uint32(34).string(message.contractViolation);
                     if (message.bridgeFailure != null && Object.hasOwnProperty.call(message, "bridgeFailure"))
-                        writer.uint32(/* id 5, wireType 2 =*/42).string(message.bridgeFailure);
+                        writer.uint32(42).string(message.bridgeFailure);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified HostCallCompletion message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.HostCallCompletion.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IHostCallCompletion} message HostCallCompletion message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 HostCallCompletion.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a HostCallCompletion message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.HostCallCompletion} HostCallCompletion
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 HostCallCompletion.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -4837,30 +2977,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a HostCallCompletion message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.HostCallCompletion} HostCallCompletion
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 HostCallCompletion.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a HostCallCompletion message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 HostCallCompletion.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -4914,14 +3036,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a HostCallCompletion message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.HostCallCompletion} HostCallCompletion
-                 */
                 HostCallCompletion.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.HostCallCompletion)
                         return object;
@@ -4954,15 +3068,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a HostCallCompletion message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @static
-                 * @param {baml_bridge.cffi.v1.HostCallCompletion} message HostCallCompletion
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 HostCallCompletion.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -4999,25 +3104,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this HostCallCompletion to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 HostCallCompletion.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for HostCallCompletion
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.HostCallCompletion
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 HostCallCompletion.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -5030,25 +3120,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.HostException = (function() {
 
-                /**
-                 * Properties of a HostException.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IHostException
-                 * @property {string|null} [message] HostException message
-                 * @property {string|null} [className] HostException className
-                 * @property {string|null} [language] HostException language
-                 * @property {string|null} [traceback] HostException traceback
-                 * @property {number|Long|null} [handle] HostException handle
-                 */
-
-                /**
-                 * Constructs a new HostException.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a HostException.
-                 * @implements IHostException
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IHostException=} [properties] Properties to set
-                 */
                 function HostException(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -5056,76 +3127,27 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * HostException message.
-                 * @member {string} message
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @instance
-                 */
                 HostException.prototype.message = "";
 
-                /**
-                 * HostException className.
-                 * @member {string} className
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @instance
-                 */
                 HostException.prototype.className = "";
 
-                /**
-                 * HostException language.
-                 * @member {string} language
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @instance
-                 */
                 HostException.prototype.language = "";
 
-                /**
-                 * HostException traceback.
-                 * @member {string|null|undefined} traceback
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @instance
-                 */
                 HostException.prototype.traceback = null;
 
-                /**
-                 * HostException handle.
-                 * @member {number|Long} handle
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @instance
-                 */
                 HostException.prototype.handle = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                // Virtual OneOf for proto3 optional field
                 Object.defineProperty(HostException.prototype, "_traceback", {
                     get: $util.oneOfGetter($oneOfFields = ["traceback"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new HostException instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IHostException=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.HostException} HostException instance
-                 */
                 HostException.create = function create(properties) {
                     return new HostException(properties);
                 };
 
-                /**
-                 * Encodes the specified HostException message. Does not implicitly {@link baml_bridge.cffi.v1.HostException.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IHostException} message HostException message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 HostException.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -5134,42 +3156,22 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.message != null && Object.hasOwnProperty.call(message, "message"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.message);
+                        writer.uint32(10).string(message.message);
                     if (message.className != null && Object.hasOwnProperty.call(message, "className"))
-                        writer.uint32(/* id 2, wireType 2 =*/18).string(message.className);
+                        writer.uint32(18).string(message.className);
                     if (message.language != null && Object.hasOwnProperty.call(message, "language"))
-                        writer.uint32(/* id 3, wireType 2 =*/26).string(message.language);
+                        writer.uint32(26).string(message.language);
                     if (message.traceback != null && Object.hasOwnProperty.call(message, "traceback"))
-                        writer.uint32(/* id 4, wireType 2 =*/34).string(message.traceback);
+                        writer.uint32(34).string(message.traceback);
                     if (message.handle != null && Object.hasOwnProperty.call(message, "handle"))
-                        writer.uint32(/* id 5, wireType 0 =*/40).uint64(message.handle);
+                        writer.uint32(40).uint64(message.handle);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified HostException message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.HostException.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IHostException} message HostException message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 HostException.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a HostException message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.HostException} HostException
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 HostException.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -5211,30 +3213,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a HostException message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.HostException} HostException
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 HostException.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a HostException message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 HostException.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -5263,14 +3247,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a HostException message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.HostException} HostException
-                 */
                 HostException.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.HostException)
                         return object;
@@ -5301,15 +3277,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a HostException message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @static
-                 * @param {baml_bridge.cffi.v1.HostException} message HostException
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 HostException.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -5349,25 +3316,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this HostException to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 HostException.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for HostException
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.HostException
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 HostException.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -5378,27 +3330,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                 return HostException;
             })();
 
-            /**
-             * BamlHandleType enum.
-             * @name baml_bridge.cffi.v1.BamlHandleType
-             * @enum {number}
-             * @property {number} HANDLE_UNSPECIFIED=0 HANDLE_UNSPECIFIED value
-             * @property {number} UNTAGGED_BEX_HEAP=2 UNTAGGED_BEX_HEAP value
-             * @property {number} FUNCTION_REF=5 FUNCTION_REF value
-             * @property {number} ADT_MEDIA_IMAGE=6 ADT_MEDIA_IMAGE value
-             * @property {number} ADT_MEDIA_AUDIO=7 ADT_MEDIA_AUDIO value
-             * @property {number} ADT_MEDIA_VIDEO=8 ADT_MEDIA_VIDEO value
-             * @property {number} ADT_MEDIA_PDF=9 ADT_MEDIA_PDF value
-             * @property {number} ADT_PROMPT_AST=11 ADT_PROMPT_AST value
-             * @property {number} ADT_TAGGED_HEAP_HANDLE=14 ADT_TAGGED_HEAP_HANDLE value
-             * @property {number} HOST_VALUE_CALLABLE=15 HOST_VALUE_CALLABLE value
-             * @property {number} HOST_VALUE_OPAQUE=16 HOST_VALUE_OPAQUE value
-             * @property {number} ADT_FUNCTION_SPEC=17 ADT_FUNCTION_SPEC value
-             * @property {number} ADT_RUNTIME_VALUE=18 ADT_RUNTIME_VALUE value
-             * @property {number} INVOCATION_STATE=19 INVOCATION_STATE value
-             * @property {number} TRACE_RESERVATION=20 TRACE_RESERVATION value
-             * @property {number} HOST_VALUE_PIN=21 HOST_VALUE_PIN value
-             */
             v1.BamlHandleType = (function() {
                 const valuesById = {}, values = Object.create(valuesById);
                 values[valuesById[0] = "HANDLE_UNSPECIFIED"] = 0;
@@ -5422,22 +3353,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlHandle = (function() {
 
-                /**
-                 * Properties of a BamlHandle.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlHandle
-                 * @property {number|Long|null} [key] BamlHandle key
-                 * @property {baml_bridge.cffi.v1.BamlHandleType|null} [handleType] BamlHandle handleType
-                 */
-
-                /**
-                 * Constructs a new BamlHandle.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlHandle.
-                 * @implements IBamlHandle
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlHandle=} [properties] Properties to set
-                 */
                 function BamlHandle(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -5445,43 +3360,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlHandle key.
-                 * @member {number|Long} key
-                 * @memberof baml_bridge.cffi.v1.BamlHandle
-                 * @instance
-                 */
                 BamlHandle.prototype.key = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
-                /**
-                 * BamlHandle handleType.
-                 * @member {baml_bridge.cffi.v1.BamlHandleType} handleType
-                 * @memberof baml_bridge.cffi.v1.BamlHandle
-                 * @instance
-                 */
                 BamlHandle.prototype.handleType = 0;
 
-                /**
-                 * Creates a new BamlHandle instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlHandle
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlHandle=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlHandle} BamlHandle instance
-                 */
                 BamlHandle.create = function create(properties) {
                     return new BamlHandle(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlHandle message. Does not implicitly {@link baml_bridge.cffi.v1.BamlHandle.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlHandle
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlHandle} message BamlHandle message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlHandle.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -5490,36 +3376,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.key != null && Object.hasOwnProperty.call(message, "key"))
-                        writer.uint32(/* id 1, wireType 0 =*/8).uint64(message.key);
+                        writer.uint32(8).uint64(message.key);
                     if (message.handleType != null && Object.hasOwnProperty.call(message, "handleType"))
-                        writer.uint32(/* id 2, wireType 0 =*/16).int32(message.handleType);
+                        writer.uint32(16).int32(message.handleType);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlHandle message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlHandle.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlHandle
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlHandle} message BamlHandle message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlHandle.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlHandle message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlHandle
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlHandle} BamlHandle
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlHandle.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -5549,30 +3415,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlHandle message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlHandle
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlHandle} BamlHandle
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlHandle.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlHandle message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlHandle
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlHandle.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -5608,14 +3456,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlHandle message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlHandle
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlHandle} BamlHandle
-                 */
                 BamlHandle.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlHandle)
                         return object;
@@ -5710,15 +3550,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlHandle message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlHandle
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlHandle} message BamlHandle
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlHandle.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -5747,25 +3578,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlHandle to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlHandle
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlHandle.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlHandle
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlHandle
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlHandle.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -5778,42 +3594,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTy = (function() {
 
-                /**
-                 * Properties of a BamlTy.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTy
-                 * @property {baml_bridge.cffi.v1.IBamlTyPrimitive|null} [primitive] BamlTy primitive
-                 * @property {baml_bridge.cffi.v1.IBamlTyClass|null} [classTy] BamlTy classTy
-                 * @property {baml_bridge.cffi.v1.IBamlTyEnum|null} ["enum"] BamlTy enum
-                 * @property {baml_bridge.cffi.v1.IBamlTyList|null} [list] BamlTy list
-                 * @property {baml_bridge.cffi.v1.IBamlTyMap|null} [map] BamlTy map
-                 * @property {baml_bridge.cffi.v1.IBamlTyOptional|null} [optional] BamlTy optional
-                 * @property {baml_bridge.cffi.v1.IBamlTyUnion|null} [union] BamlTy union
-                 * @property {baml_bridge.cffi.v1.IBamlTyLiteral|null} [literal] BamlTy literal
-                 * @property {baml_bridge.cffi.v1.IBamlTyTypeAlias|null} [typeAlias] BamlTy typeAlias
-                 * @property {baml_bridge.cffi.v1.IBamlTyUnknown|null} [unknown] BamlTy unknown
-                 * @property {baml_bridge.cffi.v1.IBamlTyMedia|null} [media] BamlTy media
-                 * @property {baml_bridge.cffi.v1.IBamlTyInterface|null} ["interface"] BamlTy interface
-                 * @property {baml_bridge.cffi.v1.IBamlTyEnumVariant|null} [enumVariant] BamlTy enumVariant
-                 * @property {baml_bridge.cffi.v1.IBamlTyFunction|null} ["function"] BamlTy function
-                 * @property {baml_bridge.cffi.v1.IBamlTyFuture|null} [future] BamlTy future
-                 * @property {baml_bridge.cffi.v1.IBamlTyMetaType|null} [metaType] BamlTy metaType
-                 * @property {baml_bridge.cffi.v1.IBamlTyResource|null} [resource] BamlTy resource
-                 * @property {baml_bridge.cffi.v1.IBamlTyPromptAst|null} [promptAst] BamlTy promptAst
-                 * @property {baml_bridge.cffi.v1.IBamlTyTypeVar|null} [typeVar] BamlTy typeVar
-                 * @property {baml_bridge.cffi.v1.IBamlTyAssociatedTypeProjection|null} [associatedTypeProjection] BamlTy associatedTypeProjection
-                 * @property {baml_bridge.cffi.v1.IBamlTyNever|null} [never] BamlTy never
-                 * @property {baml_bridge.cffi.v1.IBamlTyTuple|null} [tuple] BamlTy tuple
-                 */
-
-                /**
-                 * Constructs a new BamlTy.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTy.
-                 * @implements IBamlTy
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTy=} [properties] Properties to set
-                 */
                 function BamlTy(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -5821,217 +3601,61 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTy primitive.
-                 * @member {baml_bridge.cffi.v1.IBamlTyPrimitive|null|undefined} primitive
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.primitive = null;
 
-                /**
-                 * BamlTy classTy.
-                 * @member {baml_bridge.cffi.v1.IBamlTyClass|null|undefined} classTy
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.classTy = null;
 
-                /**
-                 * BamlTy enum.
-                 * @member {baml_bridge.cffi.v1.IBamlTyEnum|null|undefined} enum
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype["enum"] = null;
 
-                /**
-                 * BamlTy list.
-                 * @member {baml_bridge.cffi.v1.IBamlTyList|null|undefined} list
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.list = null;
 
-                /**
-                 * BamlTy map.
-                 * @member {baml_bridge.cffi.v1.IBamlTyMap|null|undefined} map
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.map = null;
 
-                /**
-                 * BamlTy optional.
-                 * @member {baml_bridge.cffi.v1.IBamlTyOptional|null|undefined} optional
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.optional = null;
 
-                /**
-                 * BamlTy union.
-                 * @member {baml_bridge.cffi.v1.IBamlTyUnion|null|undefined} union
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.union = null;
 
-                /**
-                 * BamlTy literal.
-                 * @member {baml_bridge.cffi.v1.IBamlTyLiteral|null|undefined} literal
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.literal = null;
 
-                /**
-                 * BamlTy typeAlias.
-                 * @member {baml_bridge.cffi.v1.IBamlTyTypeAlias|null|undefined} typeAlias
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.typeAlias = null;
 
-                /**
-                 * BamlTy unknown.
-                 * @member {baml_bridge.cffi.v1.IBamlTyUnknown|null|undefined} unknown
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.unknown = null;
 
-                /**
-                 * BamlTy media.
-                 * @member {baml_bridge.cffi.v1.IBamlTyMedia|null|undefined} media
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.media = null;
 
-                /**
-                 * BamlTy interface.
-                 * @member {baml_bridge.cffi.v1.IBamlTyInterface|null|undefined} interface
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype["interface"] = null;
 
-                /**
-                 * BamlTy enumVariant.
-                 * @member {baml_bridge.cffi.v1.IBamlTyEnumVariant|null|undefined} enumVariant
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.enumVariant = null;
 
-                /**
-                 * BamlTy function.
-                 * @member {baml_bridge.cffi.v1.IBamlTyFunction|null|undefined} function
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype["function"] = null;
 
-                /**
-                 * BamlTy future.
-                 * @member {baml_bridge.cffi.v1.IBamlTyFuture|null|undefined} future
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.future = null;
 
-                /**
-                 * BamlTy metaType.
-                 * @member {baml_bridge.cffi.v1.IBamlTyMetaType|null|undefined} metaType
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.metaType = null;
 
-                /**
-                 * BamlTy resource.
-                 * @member {baml_bridge.cffi.v1.IBamlTyResource|null|undefined} resource
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.resource = null;
 
-                /**
-                 * BamlTy promptAst.
-                 * @member {baml_bridge.cffi.v1.IBamlTyPromptAst|null|undefined} promptAst
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.promptAst = null;
 
-                /**
-                 * BamlTy typeVar.
-                 * @member {baml_bridge.cffi.v1.IBamlTyTypeVar|null|undefined} typeVar
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.typeVar = null;
 
-                /**
-                 * BamlTy associatedTypeProjection.
-                 * @member {baml_bridge.cffi.v1.IBamlTyAssociatedTypeProjection|null|undefined} associatedTypeProjection
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.associatedTypeProjection = null;
 
-                /**
-                 * BamlTy never.
-                 * @member {baml_bridge.cffi.v1.IBamlTyNever|null|undefined} never
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.never = null;
 
-                /**
-                 * BamlTy tuple.
-                 * @member {baml_bridge.cffi.v1.IBamlTyTuple|null|undefined} tuple
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 BamlTy.prototype.tuple = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * BamlTy ty.
-                 * @member {"primitive"|"classTy"|"enum"|"list"|"map"|"optional"|"union"|"literal"|"typeAlias"|"unknown"|"media"|"interface"|"enumVariant"|"function"|"future"|"metaType"|"resource"|"promptAst"|"typeVar"|"associatedTypeProjection"|"never"|"tuple"|undefined} ty
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 */
                 Object.defineProperty(BamlTy.prototype, "ty", {
                     get: $util.oneOfGetter($oneOfFields = ["primitive", "classTy", "enum", "list", "map", "optional", "union", "literal", "typeAlias", "unknown", "media", "interface", "enumVariant", "function", "future", "metaType", "resource", "promptAst", "typeVar", "associatedTypeProjection", "never", "tuple"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlTy instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTy=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTy} BamlTy instance
-                 */
                 BamlTy.create = function create(properties) {
                     return new BamlTy(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTy message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTy.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTy} message BamlTy message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTy.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -6040,76 +3664,56 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.primitive != null && Object.hasOwnProperty.call(message, "primitive"))
-                        $root.baml_bridge.cffi.v1.BamlTyPrimitive.encode(message.primitive, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyPrimitive.encode(message.primitive, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.classTy != null && Object.hasOwnProperty.call(message, "classTy"))
-                        $root.baml_bridge.cffi.v1.BamlTyClass.encode(message.classTy, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyClass.encode(message.classTy, writer.uint32(18).fork(), q + 1).ldelim();
                     if (message["enum"] != null && Object.hasOwnProperty.call(message, "enum"))
-                        $root.baml_bridge.cffi.v1.BamlTyEnum.encode(message["enum"], writer.uint32(/* id 3, wireType 2 =*/26).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyEnum.encode(message["enum"], writer.uint32(26).fork(), q + 1).ldelim();
                     if (message.list != null && Object.hasOwnProperty.call(message, "list"))
-                        $root.baml_bridge.cffi.v1.BamlTyList.encode(message.list, writer.uint32(/* id 4, wireType 2 =*/34).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyList.encode(message.list, writer.uint32(34).fork(), q + 1).ldelim();
                     if (message.map != null && Object.hasOwnProperty.call(message, "map"))
-                        $root.baml_bridge.cffi.v1.BamlTyMap.encode(message.map, writer.uint32(/* id 5, wireType 2 =*/42).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyMap.encode(message.map, writer.uint32(42).fork(), q + 1).ldelim();
                     if (message.optional != null && Object.hasOwnProperty.call(message, "optional"))
-                        $root.baml_bridge.cffi.v1.BamlTyOptional.encode(message.optional, writer.uint32(/* id 6, wireType 2 =*/50).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyOptional.encode(message.optional, writer.uint32(50).fork(), q + 1).ldelim();
                     if (message.union != null && Object.hasOwnProperty.call(message, "union"))
-                        $root.baml_bridge.cffi.v1.BamlTyUnion.encode(message.union, writer.uint32(/* id 7, wireType 2 =*/58).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyUnion.encode(message.union, writer.uint32(58).fork(), q + 1).ldelim();
                     if (message.literal != null && Object.hasOwnProperty.call(message, "literal"))
-                        $root.baml_bridge.cffi.v1.BamlTyLiteral.encode(message.literal, writer.uint32(/* id 8, wireType 2 =*/66).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyLiteral.encode(message.literal, writer.uint32(66).fork(), q + 1).ldelim();
                     if (message.typeAlias != null && Object.hasOwnProperty.call(message, "typeAlias"))
-                        $root.baml_bridge.cffi.v1.BamlTyTypeAlias.encode(message.typeAlias, writer.uint32(/* id 9, wireType 2 =*/74).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyTypeAlias.encode(message.typeAlias, writer.uint32(74).fork(), q + 1).ldelim();
                     if (message.unknown != null && Object.hasOwnProperty.call(message, "unknown"))
-                        $root.baml_bridge.cffi.v1.BamlTyUnknown.encode(message.unknown, writer.uint32(/* id 10, wireType 2 =*/82).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyUnknown.encode(message.unknown, writer.uint32(82).fork(), q + 1).ldelim();
                     if (message.media != null && Object.hasOwnProperty.call(message, "media"))
-                        $root.baml_bridge.cffi.v1.BamlTyMedia.encode(message.media, writer.uint32(/* id 11, wireType 2 =*/90).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyMedia.encode(message.media, writer.uint32(90).fork(), q + 1).ldelim();
                     if (message["interface"] != null && Object.hasOwnProperty.call(message, "interface"))
-                        $root.baml_bridge.cffi.v1.BamlTyInterface.encode(message["interface"], writer.uint32(/* id 12, wireType 2 =*/98).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyInterface.encode(message["interface"], writer.uint32(98).fork(), q + 1).ldelim();
                     if (message.enumVariant != null && Object.hasOwnProperty.call(message, "enumVariant"))
-                        $root.baml_bridge.cffi.v1.BamlTyEnumVariant.encode(message.enumVariant, writer.uint32(/* id 13, wireType 2 =*/106).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyEnumVariant.encode(message.enumVariant, writer.uint32(106).fork(), q + 1).ldelim();
                     if (message["function"] != null && Object.hasOwnProperty.call(message, "function"))
-                        $root.baml_bridge.cffi.v1.BamlTyFunction.encode(message["function"], writer.uint32(/* id 14, wireType 2 =*/114).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyFunction.encode(message["function"], writer.uint32(114).fork(), q + 1).ldelim();
                     if (message.future != null && Object.hasOwnProperty.call(message, "future"))
-                        $root.baml_bridge.cffi.v1.BamlTyFuture.encode(message.future, writer.uint32(/* id 15, wireType 2 =*/122).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyFuture.encode(message.future, writer.uint32(122).fork(), q + 1).ldelim();
                     if (message.metaType != null && Object.hasOwnProperty.call(message, "metaType"))
-                        $root.baml_bridge.cffi.v1.BamlTyMetaType.encode(message.metaType, writer.uint32(/* id 17, wireType 2 =*/138).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyMetaType.encode(message.metaType, writer.uint32(138).fork(), q + 1).ldelim();
                     if (message.resource != null && Object.hasOwnProperty.call(message, "resource"))
-                        $root.baml_bridge.cffi.v1.BamlTyResource.encode(message.resource, writer.uint32(/* id 18, wireType 2 =*/146).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyResource.encode(message.resource, writer.uint32(146).fork(), q + 1).ldelim();
                     if (message.promptAst != null && Object.hasOwnProperty.call(message, "promptAst"))
-                        $root.baml_bridge.cffi.v1.BamlTyPromptAst.encode(message.promptAst, writer.uint32(/* id 19, wireType 2 =*/154).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyPromptAst.encode(message.promptAst, writer.uint32(154).fork(), q + 1).ldelim();
                     if (message.typeVar != null && Object.hasOwnProperty.call(message, "typeVar"))
-                        $root.baml_bridge.cffi.v1.BamlTyTypeVar.encode(message.typeVar, writer.uint32(/* id 22, wireType 2 =*/178).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyTypeVar.encode(message.typeVar, writer.uint32(178).fork(), q + 1).ldelim();
                     if (message.associatedTypeProjection != null && Object.hasOwnProperty.call(message, "associatedTypeProjection"))
-                        $root.baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection.encode(message.associatedTypeProjection, writer.uint32(/* id 23, wireType 2 =*/186).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection.encode(message.associatedTypeProjection, writer.uint32(186).fork(), q + 1).ldelim();
                     if (message.never != null && Object.hasOwnProperty.call(message, "never"))
-                        $root.baml_bridge.cffi.v1.BamlTyNever.encode(message.never, writer.uint32(/* id 24, wireType 2 =*/194).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyNever.encode(message.never, writer.uint32(194).fork(), q + 1).ldelim();
                     if (message.tuple != null && Object.hasOwnProperty.call(message, "tuple"))
-                        $root.baml_bridge.cffi.v1.BamlTyTuple.encode(message.tuple, writer.uint32(/* id 25, wireType 2 =*/202).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTyTuple.encode(message.tuple, writer.uint32(202).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTy message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTy.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTy} message BamlTy message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTy.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTy message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTy} BamlTy
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTy.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -6219,30 +3823,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTy message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTy} BamlTy
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTy.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTy message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTy.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -6472,14 +4058,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTy message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTy} BamlTy
-                 */
                 BamlTy.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTy)
                         return object;
@@ -6603,15 +4181,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTy message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTy} message BamlTy
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTy.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -6733,25 +4302,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTy to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTy.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTy
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTy
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTy.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -6762,19 +4316,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                 return BamlTy;
             })();
 
-            /**
-             * BamlTyPrimitiveKind enum.
-             * @name baml_bridge.cffi.v1.BamlTyPrimitiveKind
-             * @enum {number}
-             * @property {number} BAML_TY_PRIMITIVE_UNSPECIFIED=0 BAML_TY_PRIMITIVE_UNSPECIFIED value
-             * @property {number} BAML_TY_PRIMITIVE_STRING=1 BAML_TY_PRIMITIVE_STRING value
-             * @property {number} BAML_TY_PRIMITIVE_INT=2 BAML_TY_PRIMITIVE_INT value
-             * @property {number} BAML_TY_PRIMITIVE_FLOAT=3 BAML_TY_PRIMITIVE_FLOAT value
-             * @property {number} BAML_TY_PRIMITIVE_BOOL=4 BAML_TY_PRIMITIVE_BOOL value
-             * @property {number} BAML_TY_PRIMITIVE_NULL=5 BAML_TY_PRIMITIVE_NULL value
-             * @property {number} BAML_TY_PRIMITIVE_BYTES=6 BAML_TY_PRIMITIVE_BYTES value
-             * @property {number} BAML_TY_PRIMITIVE_BIGINT=7 BAML_TY_PRIMITIVE_BIGINT value
-             */
             v1.BamlTyPrimitiveKind = (function() {
                 const valuesById = {}, values = Object.create(valuesById);
                 values[valuesById[0] = "BAML_TY_PRIMITIVE_UNSPECIFIED"] = 0;
@@ -6790,21 +4331,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyPrimitive = (function() {
 
-                /**
-                 * Properties of a BamlTyPrimitive.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyPrimitive
-                 * @property {baml_bridge.cffi.v1.BamlTyPrimitiveKind|null} [kind] BamlTyPrimitive kind
-                 */
-
-                /**
-                 * Constructs a new BamlTyPrimitive.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyPrimitive.
-                 * @implements IBamlTyPrimitive
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyPrimitive=} [properties] Properties to set
-                 */
                 function BamlTyPrimitive(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -6812,35 +4338,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyPrimitive kind.
-                 * @member {baml_bridge.cffi.v1.BamlTyPrimitiveKind} kind
-                 * @memberof baml_bridge.cffi.v1.BamlTyPrimitive
-                 * @instance
-                 */
                 BamlTyPrimitive.prototype.kind = 0;
 
-                /**
-                 * Creates a new BamlTyPrimitive instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyPrimitive
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyPrimitive=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyPrimitive} BamlTyPrimitive instance
-                 */
                 BamlTyPrimitive.create = function create(properties) {
                     return new BamlTyPrimitive(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyPrimitive message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyPrimitive.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyPrimitive
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyPrimitive} message BamlTyPrimitive message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyPrimitive.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -6849,34 +4352,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.kind != null && Object.hasOwnProperty.call(message, "kind"))
-                        writer.uint32(/* id 1, wireType 0 =*/8).int32(message.kind);
+                        writer.uint32(8).int32(message.kind);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyPrimitive message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyPrimitive.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyPrimitive
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyPrimitive} message BamlTyPrimitive message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyPrimitive.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyPrimitive message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyPrimitive
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyPrimitive} BamlTyPrimitive
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyPrimitive.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -6902,30 +4385,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyPrimitive message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyPrimitive
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyPrimitive} BamlTyPrimitive
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyPrimitive.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyPrimitive message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyPrimitive
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyPrimitive.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -6950,14 +4415,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyPrimitive message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyPrimitive
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyPrimitive} BamlTyPrimitive
-                 */
                 BamlTyPrimitive.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyPrimitive)
                         return object;
@@ -7011,15 +4468,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyPrimitive message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyPrimitive
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyPrimitive} message BamlTyPrimitive
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyPrimitive.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -7035,25 +4483,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyPrimitive to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyPrimitive
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyPrimitive.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyPrimitive
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyPrimitive
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyPrimitive.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -7066,24 +4499,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyClass = (function() {
 
-                /**
-                 * Properties of a BamlTyClass.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyClass
-                 * @property {string|null} [name] BamlTyClass name
-                 * @property {number|Long|null} [live] BamlTyClass live
-                 * @property {string|null} [anonymousLabel] BamlTyClass anonymousLabel
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlTy>|null} [typeArgs] BamlTyClass typeArgs
-                 */
-
-                /**
-                 * Constructs a new BamlTyClass.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyClass.
-                 * @implements IBamlTyClass
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyClass=} [properties] Properties to set
-                 */
                 function BamlTyClass(properties) {
                     this.typeArgs = [];
                     if (properties)
@@ -7092,73 +4507,25 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyClass name.
-                 * @member {string|null|undefined} name
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @instance
-                 */
                 BamlTyClass.prototype.name = null;
 
-                /**
-                 * BamlTyClass live.
-                 * @member {number|Long|null|undefined} live
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @instance
-                 */
                 BamlTyClass.prototype.live = null;
 
-                /**
-                 * BamlTyClass anonymousLabel.
-                 * @member {string|null|undefined} anonymousLabel
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @instance
-                 */
                 BamlTyClass.prototype.anonymousLabel = null;
 
-                /**
-                 * BamlTyClass typeArgs.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlTy>} typeArgs
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @instance
-                 */
                 BamlTyClass.prototype.typeArgs = $util.emptyArray;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * BamlTyClass head.
-                 * @member {"name"|"live"|"anonymousLabel"|undefined} head
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @instance
-                 */
                 Object.defineProperty(BamlTyClass.prototype, "head", {
                     get: $util.oneOfGetter($oneOfFields = ["name", "live", "anonymousLabel"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlTyClass instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyClass=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyClass} BamlTyClass instance
-                 */
                 BamlTyClass.create = function create(properties) {
                     return new BamlTyClass(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyClass message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyClass.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyClass} message BamlTyClass message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyClass.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -7167,41 +4534,21 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.name != null && Object.hasOwnProperty.call(message, "name"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.name);
+                        writer.uint32(10).string(message.name);
                     if (message.typeArgs != null && message.typeArgs.length)
                         for (let i = 0; i < message.typeArgs.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlTy.encode(message.typeArgs[i], writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlTy.encode(message.typeArgs[i], writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.live != null && Object.hasOwnProperty.call(message, "live"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).uint64(message.live);
+                        writer.uint32(24).uint64(message.live);
                     if (message.anonymousLabel != null && Object.hasOwnProperty.call(message, "anonymousLabel"))
-                        writer.uint32(/* id 4, wireType 2 =*/34).string(message.anonymousLabel);
+                        writer.uint32(34).string(message.anonymousLabel);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyClass message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyClass.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyClass} message BamlTyClass message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyClass.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyClass message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyClass} BamlTyClass
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyClass.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -7241,30 +4588,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyClass message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyClass} BamlTyClass
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyClass.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyClass message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyClass.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -7304,14 +4633,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyClass message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyClass} BamlTyClass
-                 */
                 BamlTyClass.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyClass)
                         return object;
@@ -7348,15 +4669,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyClass message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyClass} message BamlTyClass
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyClass.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -7395,25 +4707,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyClass to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyClass.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyClass
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyClass
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyClass.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -7426,24 +4723,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyTypeAlias = (function() {
 
-                /**
-                 * Properties of a BamlTyTypeAlias.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyTypeAlias
-                 * @property {string|null} [name] BamlTyTypeAlias name
-                 * @property {number|Long|null} [live] BamlTyTypeAlias live
-                 * @property {string|null} [anonymousLabel] BamlTyTypeAlias anonymousLabel
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlTy>|null} [typeArgs] BamlTyTypeAlias typeArgs
-                 */
-
-                /**
-                 * Constructs a new BamlTyTypeAlias.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyTypeAlias.
-                 * @implements IBamlTyTypeAlias
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyTypeAlias=} [properties] Properties to set
-                 */
                 function BamlTyTypeAlias(properties) {
                     this.typeArgs = [];
                     if (properties)
@@ -7452,73 +4731,25 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyTypeAlias name.
-                 * @member {string|null|undefined} name
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @instance
-                 */
                 BamlTyTypeAlias.prototype.name = null;
 
-                /**
-                 * BamlTyTypeAlias live.
-                 * @member {number|Long|null|undefined} live
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @instance
-                 */
                 BamlTyTypeAlias.prototype.live = null;
 
-                /**
-                 * BamlTyTypeAlias anonymousLabel.
-                 * @member {string|null|undefined} anonymousLabel
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @instance
-                 */
                 BamlTyTypeAlias.prototype.anonymousLabel = null;
 
-                /**
-                 * BamlTyTypeAlias typeArgs.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlTy>} typeArgs
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @instance
-                 */
                 BamlTyTypeAlias.prototype.typeArgs = $util.emptyArray;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * BamlTyTypeAlias head.
-                 * @member {"name"|"live"|"anonymousLabel"|undefined} head
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @instance
-                 */
                 Object.defineProperty(BamlTyTypeAlias.prototype, "head", {
                     get: $util.oneOfGetter($oneOfFields = ["name", "live", "anonymousLabel"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlTyTypeAlias instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyTypeAlias=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyTypeAlias} BamlTyTypeAlias instance
-                 */
                 BamlTyTypeAlias.create = function create(properties) {
                     return new BamlTyTypeAlias(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyTypeAlias message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyTypeAlias.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyTypeAlias} message BamlTyTypeAlias message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyTypeAlias.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -7527,41 +4758,21 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.name != null && Object.hasOwnProperty.call(message, "name"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.name);
+                        writer.uint32(10).string(message.name);
                     if (message.typeArgs != null && message.typeArgs.length)
                         for (let i = 0; i < message.typeArgs.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlTy.encode(message.typeArgs[i], writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlTy.encode(message.typeArgs[i], writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.live != null && Object.hasOwnProperty.call(message, "live"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).uint64(message.live);
+                        writer.uint32(24).uint64(message.live);
                     if (message.anonymousLabel != null && Object.hasOwnProperty.call(message, "anonymousLabel"))
-                        writer.uint32(/* id 4, wireType 2 =*/34).string(message.anonymousLabel);
+                        writer.uint32(34).string(message.anonymousLabel);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyTypeAlias message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyTypeAlias.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyTypeAlias} message BamlTyTypeAlias message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyTypeAlias.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyTypeAlias message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyTypeAlias} BamlTyTypeAlias
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyTypeAlias.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -7601,30 +4812,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyTypeAlias message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyTypeAlias} BamlTyTypeAlias
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyTypeAlias.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyTypeAlias message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyTypeAlias.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -7664,14 +4857,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyTypeAlias message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyTypeAlias} BamlTyTypeAlias
-                 */
                 BamlTyTypeAlias.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyTypeAlias)
                         return object;
@@ -7708,15 +4893,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyTypeAlias message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyTypeAlias} message BamlTyTypeAlias
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyTypeAlias.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -7755,25 +4931,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyTypeAlias to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyTypeAlias.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyTypeAlias
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeAlias
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyTypeAlias.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -7786,23 +4947,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyEnum = (function() {
 
-                /**
-                 * Properties of a BamlTyEnum.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyEnum
-                 * @property {string|null} [name] BamlTyEnum name
-                 * @property {number|Long|null} [live] BamlTyEnum live
-                 * @property {string|null} [anonymousLabel] BamlTyEnum anonymousLabel
-                 */
-
-                /**
-                 * Constructs a new BamlTyEnum.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyEnum.
-                 * @implements IBamlTyEnum
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyEnum=} [properties] Properties to set
-                 */
                 function BamlTyEnum(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -7810,65 +4954,23 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyEnum name.
-                 * @member {string|null|undefined} name
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @instance
-                 */
                 BamlTyEnum.prototype.name = null;
 
-                /**
-                 * BamlTyEnum live.
-                 * @member {number|Long|null|undefined} live
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @instance
-                 */
                 BamlTyEnum.prototype.live = null;
 
-                /**
-                 * BamlTyEnum anonymousLabel.
-                 * @member {string|null|undefined} anonymousLabel
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @instance
-                 */
                 BamlTyEnum.prototype.anonymousLabel = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * BamlTyEnum head.
-                 * @member {"name"|"live"|"anonymousLabel"|undefined} head
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @instance
-                 */
                 Object.defineProperty(BamlTyEnum.prototype, "head", {
                     get: $util.oneOfGetter($oneOfFields = ["name", "live", "anonymousLabel"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlTyEnum instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyEnum=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyEnum} BamlTyEnum instance
-                 */
                 BamlTyEnum.create = function create(properties) {
                     return new BamlTyEnum(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyEnum message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyEnum.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyEnum} message BamlTyEnum message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyEnum.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -7877,38 +4979,18 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.name != null && Object.hasOwnProperty.call(message, "name"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.name);
+                        writer.uint32(10).string(message.name);
                     if (message.live != null && Object.hasOwnProperty.call(message, "live"))
-                        writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.live);
+                        writer.uint32(16).uint64(message.live);
                     if (message.anonymousLabel != null && Object.hasOwnProperty.call(message, "anonymousLabel"))
-                        writer.uint32(/* id 3, wireType 2 =*/26).string(message.anonymousLabel);
+                        writer.uint32(26).string(message.anonymousLabel);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyEnum message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyEnum.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyEnum} message BamlTyEnum message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyEnum.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyEnum message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyEnum} BamlTyEnum
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyEnum.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -7942,30 +5024,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyEnum message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyEnum} BamlTyEnum
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyEnum.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyEnum message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyEnum.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -7996,14 +5060,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyEnum message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyEnum} BamlTyEnum
-                 */
                 BamlTyEnum.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyEnum)
                         return object;
@@ -8030,15 +5086,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyEnum message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyEnum} message BamlTyEnum
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyEnum.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -8070,25 +5117,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyEnum to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyEnum.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyEnum
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnum
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyEnum.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -8101,21 +5133,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyList = (function() {
 
-                /**
-                 * Properties of a BamlTyList.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyList
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [item] BamlTyList item
-                 */
-
-                /**
-                 * Constructs a new BamlTyList.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyList.
-                 * @implements IBamlTyList
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyList=} [properties] Properties to set
-                 */
                 function BamlTyList(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -8123,35 +5140,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyList item.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} item
-                 * @memberof baml_bridge.cffi.v1.BamlTyList
-                 * @instance
-                 */
                 BamlTyList.prototype.item = null;
 
-                /**
-                 * Creates a new BamlTyList instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyList
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyList=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyList} BamlTyList instance
-                 */
                 BamlTyList.create = function create(properties) {
                     return new BamlTyList(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyList message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyList.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyList
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyList} message BamlTyList message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyList.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -8160,34 +5154,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.item != null && Object.hasOwnProperty.call(message, "item"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.item, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.item, writer.uint32(10).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyList message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyList.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyList
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyList} message BamlTyList message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyList.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyList message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyList
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyList} BamlTyList
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyList.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -8213,30 +5187,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyList message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyList
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyList} BamlTyList
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyList.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyList message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyList
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyList.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -8252,14 +5208,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyList message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyList
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyList} BamlTyList
-                 */
                 BamlTyList.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyList)
                         return object;
@@ -8278,15 +5226,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyList message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyList
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyList} message BamlTyList
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyList.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -8302,25 +5241,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyList to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyList
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyList.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyList
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyList
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyList.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -8333,22 +5257,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyMap = (function() {
 
-                /**
-                 * Properties of a BamlTyMap.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyMap
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [key] BamlTyMap key
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [value] BamlTyMap value
-                 */
-
-                /**
-                 * Constructs a new BamlTyMap.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyMap.
-                 * @implements IBamlTyMap
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyMap=} [properties] Properties to set
-                 */
                 function BamlTyMap(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -8356,43 +5264,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyMap key.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} key
-                 * @memberof baml_bridge.cffi.v1.BamlTyMap
-                 * @instance
-                 */
                 BamlTyMap.prototype.key = null;
 
-                /**
-                 * BamlTyMap value.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} value
-                 * @memberof baml_bridge.cffi.v1.BamlTyMap
-                 * @instance
-                 */
                 BamlTyMap.prototype.value = null;
 
-                /**
-                 * Creates a new BamlTyMap instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyMap
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyMap=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyMap} BamlTyMap instance
-                 */
                 BamlTyMap.create = function create(properties) {
                     return new BamlTyMap(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyMap message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyMap.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyMap
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyMap} message BamlTyMap message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyMap.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -8401,36 +5280,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.key != null && Object.hasOwnProperty.call(message, "key"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.key, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.key, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.value != null && Object.hasOwnProperty.call(message, "value"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.value, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.value, writer.uint32(18).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyMap message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyMap.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyMap
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyMap} message BamlTyMap message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyMap.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyMap message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyMap
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyMap} BamlTyMap
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyMap.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -8460,30 +5319,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyMap message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyMap
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyMap} BamlTyMap
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyMap.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyMap message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyMap
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyMap.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -8504,14 +5345,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyMap message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyMap
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyMap} BamlTyMap
-                 */
                 BamlTyMap.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyMap)
                         return object;
@@ -8535,15 +5368,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyMap message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyMap
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyMap} message BamlTyMap
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyMap.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -8563,25 +5387,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyMap to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyMap
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyMap.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyMap
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyMap
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyMap.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -8594,21 +5403,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyOptional = (function() {
 
-                /**
-                 * Properties of a BamlTyOptional.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyOptional
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [inner] BamlTyOptional inner
-                 */
-
-                /**
-                 * Constructs a new BamlTyOptional.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyOptional.
-                 * @implements IBamlTyOptional
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyOptional=} [properties] Properties to set
-                 */
                 function BamlTyOptional(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -8616,35 +5410,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyOptional inner.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} inner
-                 * @memberof baml_bridge.cffi.v1.BamlTyOptional
-                 * @instance
-                 */
                 BamlTyOptional.prototype.inner = null;
 
-                /**
-                 * Creates a new BamlTyOptional instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyOptional
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyOptional=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyOptional} BamlTyOptional instance
-                 */
                 BamlTyOptional.create = function create(properties) {
                     return new BamlTyOptional(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyOptional message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyOptional.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyOptional
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyOptional} message BamlTyOptional message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyOptional.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -8653,34 +5424,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.inner != null && Object.hasOwnProperty.call(message, "inner"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.inner, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.inner, writer.uint32(10).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyOptional message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyOptional.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyOptional
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyOptional} message BamlTyOptional message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyOptional.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyOptional message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyOptional
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyOptional} BamlTyOptional
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyOptional.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -8706,30 +5457,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyOptional message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyOptional
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyOptional} BamlTyOptional
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyOptional.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyOptional message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyOptional
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyOptional.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -8745,14 +5478,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyOptional message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyOptional
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyOptional} BamlTyOptional
-                 */
                 BamlTyOptional.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyOptional)
                         return object;
@@ -8771,15 +5496,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyOptional message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyOptional
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyOptional} message BamlTyOptional
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyOptional.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -8795,25 +5511,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyOptional to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyOptional
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyOptional.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyOptional
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyOptional
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyOptional.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -8826,21 +5527,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyUnion = (function() {
 
-                /**
-                 * Properties of a BamlTyUnion.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyUnion
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlTy>|null} [options] BamlTyUnion options
-                 */
-
-                /**
-                 * Constructs a new BamlTyUnion.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyUnion.
-                 * @implements IBamlTyUnion
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyUnion=} [properties] Properties to set
-                 */
                 function BamlTyUnion(properties) {
                     this.options = [];
                     if (properties)
@@ -8849,35 +5535,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyUnion options.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlTy>} options
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnion
-                 * @instance
-                 */
                 BamlTyUnion.prototype.options = $util.emptyArray;
 
-                /**
-                 * Creates a new BamlTyUnion instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnion
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyUnion=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyUnion} BamlTyUnion instance
-                 */
                 BamlTyUnion.create = function create(properties) {
                     return new BamlTyUnion(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyUnion message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyUnion.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnion
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyUnion} message BamlTyUnion message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyUnion.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -8887,34 +5550,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                         throw Error("max depth exceeded");
                     if (message.options != null && message.options.length)
                         for (let i = 0; i < message.options.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlTy.encode(message.options[i], writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlTy.encode(message.options[i], writer.uint32(10).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyUnion message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyUnion.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnion
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyUnion} message BamlTyUnion message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyUnion.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyUnion message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnion
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyUnion} BamlTyUnion
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyUnion.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -8942,30 +5585,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyUnion message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnion
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyUnion} BamlTyUnion
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyUnion.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyUnion message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnion
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyUnion.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -8985,14 +5610,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyUnion message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnion
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyUnion} BamlTyUnion
-                 */
                 BamlTyUnion.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyUnion)
                         return object;
@@ -9016,15 +5633,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyUnion message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnion
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyUnion} message BamlTyUnion
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyUnion.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -9043,25 +5651,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyUnion to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnion
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyUnion.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyUnion
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnion
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyUnion.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -9074,21 +5667,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyTuple = (function() {
 
-                /**
-                 * Properties of a BamlTyTuple.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyTuple
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlTy>|null} [items] BamlTyTuple items
-                 */
-
-                /**
-                 * Constructs a new BamlTyTuple.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyTuple.
-                 * @implements IBamlTyTuple
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyTuple=} [properties] Properties to set
-                 */
                 function BamlTyTuple(properties) {
                     this.items = [];
                     if (properties)
@@ -9097,35 +5675,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyTuple items.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlTy>} items
-                 * @memberof baml_bridge.cffi.v1.BamlTyTuple
-                 * @instance
-                 */
                 BamlTyTuple.prototype.items = $util.emptyArray;
 
-                /**
-                 * Creates a new BamlTyTuple instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyTuple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyTuple=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyTuple} BamlTyTuple instance
-                 */
                 BamlTyTuple.create = function create(properties) {
                     return new BamlTyTuple(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyTuple message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyTuple.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyTuple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyTuple} message BamlTyTuple message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyTuple.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -9135,34 +5690,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                         throw Error("max depth exceeded");
                     if (message.items != null && message.items.length)
                         for (let i = 0; i < message.items.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlTy.encode(message.items[i], writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlTy.encode(message.items[i], writer.uint32(10).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyTuple message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyTuple.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyTuple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyTuple} message BamlTyTuple message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyTuple.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyTuple message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyTuple
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyTuple} BamlTyTuple
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyTuple.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -9190,30 +5725,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyTuple message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyTuple
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyTuple} BamlTyTuple
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyTuple.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyTuple message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyTuple
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyTuple.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -9233,14 +5750,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyTuple message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyTuple
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyTuple} BamlTyTuple
-                 */
                 BamlTyTuple.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyTuple)
                         return object;
@@ -9264,15 +5773,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyTuple message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyTuple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyTuple} message BamlTyTuple
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyTuple.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -9291,25 +5791,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyTuple to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyTuple
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyTuple.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyTuple
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyTuple
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyTuple.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -9322,20 +5807,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyUnknown = (function() {
 
-                /**
-                 * Properties of a BamlTyUnknown.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyUnknown
-                 */
-
-                /**
-                 * Constructs a new BamlTyUnknown.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyUnknown.
-                 * @implements IBamlTyUnknown
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyUnknown=} [properties] Properties to set
-                 */
                 function BamlTyUnknown(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -9343,27 +5814,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * Creates a new BamlTyUnknown instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnknown
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyUnknown=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyUnknown} BamlTyUnknown instance
-                 */
                 BamlTyUnknown.create = function create(properties) {
                     return new BamlTyUnknown(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyUnknown message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyUnknown.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnknown
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyUnknown} message BamlTyUnknown message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyUnknown.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -9374,30 +5828,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyUnknown message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyUnknown.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnknown
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyUnknown} message BamlTyUnknown message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyUnknown.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyUnknown message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnknown
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyUnknown} BamlTyUnknown
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyUnknown.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -9419,30 +5853,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyUnknown message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnknown
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyUnknown} BamlTyUnknown
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyUnknown.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyUnknown message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnknown
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyUnknown.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -9453,14 +5869,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyUnknown message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnknown
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyUnknown} BamlTyUnknown
-                 */
                 BamlTyUnknown.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyUnknown)
                         return object;
@@ -9473,38 +5881,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return new $root.baml_bridge.cffi.v1.BamlTyUnknown();
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyUnknown message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnknown
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyUnknown} message BamlTyUnknown
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyUnknown.toObject = function toObject() {
                     return {};
                 };
 
-                /**
-                 * Converts this BamlTyUnknown to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnknown
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyUnknown.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyUnknown
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyUnknown
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyUnknown.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -9517,25 +5901,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyLiteral = (function() {
 
-                /**
-                 * Properties of a BamlTyLiteral.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyLiteral
-                 * @property {string|null} [stringValue] BamlTyLiteral stringValue
-                 * @property {number|Long|null} [intValue] BamlTyLiteral intValue
-                 * @property {boolean|null} [boolValue] BamlTyLiteral boolValue
-                 * @property {string|null} [bigintValue] BamlTyLiteral bigintValue
-                 * @property {string|null} [floatValue] BamlTyLiteral floatValue
-                 */
-
-                /**
-                 * Constructs a new BamlTyLiteral.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyLiteral.
-                 * @implements IBamlTyLiteral
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyLiteral=} [properties] Properties to set
-                 */
                 function BamlTyLiteral(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -9543,81 +5908,27 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyLiteral stringValue.
-                 * @member {string|null|undefined} stringValue
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @instance
-                 */
                 BamlTyLiteral.prototype.stringValue = null;
 
-                /**
-                 * BamlTyLiteral intValue.
-                 * @member {number|Long|null|undefined} intValue
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @instance
-                 */
                 BamlTyLiteral.prototype.intValue = null;
 
-                /**
-                 * BamlTyLiteral boolValue.
-                 * @member {boolean|null|undefined} boolValue
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @instance
-                 */
                 BamlTyLiteral.prototype.boolValue = null;
 
-                /**
-                 * BamlTyLiteral bigintValue.
-                 * @member {string|null|undefined} bigintValue
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @instance
-                 */
                 BamlTyLiteral.prototype.bigintValue = null;
 
-                /**
-                 * BamlTyLiteral floatValue.
-                 * @member {string|null|undefined} floatValue
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @instance
-                 */
                 BamlTyLiteral.prototype.floatValue = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * BamlTyLiteral literal.
-                 * @member {"stringValue"|"intValue"|"boolValue"|"bigintValue"|"floatValue"|undefined} literal
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @instance
-                 */
                 Object.defineProperty(BamlTyLiteral.prototype, "literal", {
                     get: $util.oneOfGetter($oneOfFields = ["stringValue", "intValue", "boolValue", "bigintValue", "floatValue"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlTyLiteral instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyLiteral=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyLiteral} BamlTyLiteral instance
-                 */
                 BamlTyLiteral.create = function create(properties) {
                     return new BamlTyLiteral(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyLiteral message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyLiteral.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyLiteral} message BamlTyLiteral message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyLiteral.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -9626,42 +5937,22 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.stringValue != null && Object.hasOwnProperty.call(message, "stringValue"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.stringValue);
+                        writer.uint32(10).string(message.stringValue);
                     if (message.intValue != null && Object.hasOwnProperty.call(message, "intValue"))
-                        writer.uint32(/* id 2, wireType 0 =*/16).int64(message.intValue);
+                        writer.uint32(16).int64(message.intValue);
                     if (message.boolValue != null && Object.hasOwnProperty.call(message, "boolValue"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).bool(message.boolValue);
+                        writer.uint32(24).bool(message.boolValue);
                     if (message.bigintValue != null && Object.hasOwnProperty.call(message, "bigintValue"))
-                        writer.uint32(/* id 4, wireType 2 =*/34).string(message.bigintValue);
+                        writer.uint32(34).string(message.bigintValue);
                     if (message.floatValue != null && Object.hasOwnProperty.call(message, "floatValue"))
-                        writer.uint32(/* id 5, wireType 2 =*/42).string(message.floatValue);
+                        writer.uint32(42).string(message.floatValue);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyLiteral message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyLiteral.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyLiteral} message BamlTyLiteral message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyLiteral.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyLiteral message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyLiteral} BamlTyLiteral
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyLiteral.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -9703,30 +5994,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyLiteral message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyLiteral} BamlTyLiteral
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyLiteral.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyLiteral message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyLiteral.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -9771,14 +6044,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyLiteral message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyLiteral} BamlTyLiteral
-                 */
                 BamlTyLiteral.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyLiteral)
                         return object;
@@ -9809,15 +6074,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyLiteral message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyLiteral} message BamlTyLiteral
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyLiteral.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -9859,25 +6115,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyLiteral to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyLiteral.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyLiteral
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyLiteral
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyLiteral.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -9888,17 +6129,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                 return BamlTyLiteral;
             })();
 
-            /**
-             * BamlTyMediaKind enum.
-             * @name baml_bridge.cffi.v1.BamlTyMediaKind
-             * @enum {number}
-             * @property {number} BAML_TY_MEDIA_KIND_UNSPECIFIED=0 BAML_TY_MEDIA_KIND_UNSPECIFIED value
-             * @property {number} BAML_TY_MEDIA_KIND_IMAGE=1 BAML_TY_MEDIA_KIND_IMAGE value
-             * @property {number} BAML_TY_MEDIA_KIND_AUDIO=2 BAML_TY_MEDIA_KIND_AUDIO value
-             * @property {number} BAML_TY_MEDIA_KIND_VIDEO=3 BAML_TY_MEDIA_KIND_VIDEO value
-             * @property {number} BAML_TY_MEDIA_KIND_PDF=4 BAML_TY_MEDIA_KIND_PDF value
-             * @property {number} BAML_TY_MEDIA_KIND_GENERIC=5 BAML_TY_MEDIA_KIND_GENERIC value
-             */
             v1.BamlTyMediaKind = (function() {
                 const valuesById = {}, values = Object.create(valuesById);
                 values[valuesById[0] = "BAML_TY_MEDIA_KIND_UNSPECIFIED"] = 0;
@@ -9912,21 +6142,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyMedia = (function() {
 
-                /**
-                 * Properties of a BamlTyMedia.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyMedia
-                 * @property {baml_bridge.cffi.v1.BamlTyMediaKind|null} [kind] BamlTyMedia kind
-                 */
-
-                /**
-                 * Constructs a new BamlTyMedia.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyMedia.
-                 * @implements IBamlTyMedia
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyMedia=} [properties] Properties to set
-                 */
                 function BamlTyMedia(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -9934,35 +6149,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyMedia kind.
-                 * @member {baml_bridge.cffi.v1.BamlTyMediaKind} kind
-                 * @memberof baml_bridge.cffi.v1.BamlTyMedia
-                 * @instance
-                 */
                 BamlTyMedia.prototype.kind = 0;
 
-                /**
-                 * Creates a new BamlTyMedia instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyMedia
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyMedia=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyMedia} BamlTyMedia instance
-                 */
                 BamlTyMedia.create = function create(properties) {
                     return new BamlTyMedia(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyMedia message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyMedia.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyMedia
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyMedia} message BamlTyMedia message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyMedia.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -9971,34 +6163,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.kind != null && Object.hasOwnProperty.call(message, "kind"))
-                        writer.uint32(/* id 1, wireType 0 =*/8).int32(message.kind);
+                        writer.uint32(8).int32(message.kind);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyMedia message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyMedia.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyMedia
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyMedia} message BamlTyMedia message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyMedia.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyMedia message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyMedia
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyMedia} BamlTyMedia
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyMedia.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -10024,30 +6196,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyMedia message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyMedia
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyMedia} BamlTyMedia
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyMedia.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyMedia message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyMedia
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyMedia.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -10070,14 +6224,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyMedia message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyMedia
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyMedia} BamlTyMedia
-                 */
                 BamlTyMedia.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyMedia)
                         return object;
@@ -10123,15 +6269,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyMedia message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyMedia
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyMedia} message BamlTyMedia
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyMedia.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -10147,25 +6284,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyMedia to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyMedia
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyMedia.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyMedia
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyMedia
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyMedia.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -10178,25 +6300,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyInterface = (function() {
 
-                /**
-                 * Properties of a BamlTyInterface.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyInterface
-                 * @property {string|null} [name] BamlTyInterface name
-                 * @property {number|Long|null} [live] BamlTyInterface live
-                 * @property {string|null} [anonymousLabel] BamlTyInterface anonymousLabel
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlTy>|null} [typeArgs] BamlTyInterface typeArgs
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlTyAssociatedBinding>|null} [bindings] BamlTyInterface bindings
-                 */
-
-                /**
-                 * Constructs a new BamlTyInterface.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyInterface.
-                 * @implements IBamlTyInterface
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyInterface=} [properties] Properties to set
-                 */
                 function BamlTyInterface(properties) {
                     this.typeArgs = [];
                     this.bindings = [];
@@ -10206,81 +6309,27 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyInterface name.
-                 * @member {string|null|undefined} name
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @instance
-                 */
                 BamlTyInterface.prototype.name = null;
 
-                /**
-                 * BamlTyInterface live.
-                 * @member {number|Long|null|undefined} live
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @instance
-                 */
                 BamlTyInterface.prototype.live = null;
 
-                /**
-                 * BamlTyInterface anonymousLabel.
-                 * @member {string|null|undefined} anonymousLabel
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @instance
-                 */
                 BamlTyInterface.prototype.anonymousLabel = null;
 
-                /**
-                 * BamlTyInterface typeArgs.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlTy>} typeArgs
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @instance
-                 */
                 BamlTyInterface.prototype.typeArgs = $util.emptyArray;
 
-                /**
-                 * BamlTyInterface bindings.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlTyAssociatedBinding>} bindings
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @instance
-                 */
                 BamlTyInterface.prototype.bindings = $util.emptyArray;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * BamlTyInterface head.
-                 * @member {"name"|"live"|"anonymousLabel"|undefined} head
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @instance
-                 */
                 Object.defineProperty(BamlTyInterface.prototype, "head", {
                     get: $util.oneOfGetter($oneOfFields = ["name", "live", "anonymousLabel"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlTyInterface instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyInterface=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyInterface} BamlTyInterface instance
-                 */
                 BamlTyInterface.create = function create(properties) {
                     return new BamlTyInterface(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyInterface message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyInterface.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyInterface} message BamlTyInterface message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyInterface.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -10289,44 +6338,24 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.name != null && Object.hasOwnProperty.call(message, "name"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.name);
+                        writer.uint32(10).string(message.name);
                     if (message.typeArgs != null && message.typeArgs.length)
                         for (let i = 0; i < message.typeArgs.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlTy.encode(message.typeArgs[i], writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlTy.encode(message.typeArgs[i], writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.bindings != null && message.bindings.length)
                         for (let i = 0; i < message.bindings.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlTyAssociatedBinding.encode(message.bindings[i], writer.uint32(/* id 3, wireType 2 =*/26).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlTyAssociatedBinding.encode(message.bindings[i], writer.uint32(26).fork(), q + 1).ldelim();
                     if (message.live != null && Object.hasOwnProperty.call(message, "live"))
-                        writer.uint32(/* id 4, wireType 0 =*/32).uint64(message.live);
+                        writer.uint32(32).uint64(message.live);
                     if (message.anonymousLabel != null && Object.hasOwnProperty.call(message, "anonymousLabel"))
-                        writer.uint32(/* id 5, wireType 2 =*/42).string(message.anonymousLabel);
+                        writer.uint32(42).string(message.anonymousLabel);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyInterface message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyInterface.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyInterface} message BamlTyInterface message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyInterface.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyInterface message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyInterface} BamlTyInterface
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyInterface.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -10372,30 +6401,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyInterface message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyInterface} BamlTyInterface
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyInterface.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyInterface message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyInterface.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -10444,14 +6455,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyInterface message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyInterface} BamlTyInterface
-                 */
                 BamlTyInterface.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyInterface)
                         return object;
@@ -10498,15 +6501,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyInterface message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyInterface} message BamlTyInterface
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyInterface.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -10552,25 +6546,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyInterface to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyInterface.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyInterface
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyInterface
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyInterface.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -10583,22 +6562,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyAssociatedBinding = (function() {
 
-                /**
-                 * Properties of a BamlTyAssociatedBinding.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyAssociatedBinding
-                 * @property {string|null} [name] BamlTyAssociatedBinding name
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [ty] BamlTyAssociatedBinding ty
-                 */
-
-                /**
-                 * Constructs a new BamlTyAssociatedBinding.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyAssociatedBinding.
-                 * @implements IBamlTyAssociatedBinding
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyAssociatedBinding=} [properties] Properties to set
-                 */
                 function BamlTyAssociatedBinding(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -10606,43 +6569,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyAssociatedBinding name.
-                 * @member {string} name
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedBinding
-                 * @instance
-                 */
                 BamlTyAssociatedBinding.prototype.name = "";
 
-                /**
-                 * BamlTyAssociatedBinding ty.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} ty
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedBinding
-                 * @instance
-                 */
                 BamlTyAssociatedBinding.prototype.ty = null;
 
-                /**
-                 * Creates a new BamlTyAssociatedBinding instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedBinding
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyAssociatedBinding=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyAssociatedBinding} BamlTyAssociatedBinding instance
-                 */
                 BamlTyAssociatedBinding.create = function create(properties) {
                     return new BamlTyAssociatedBinding(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyAssociatedBinding message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyAssociatedBinding.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedBinding
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyAssociatedBinding} message BamlTyAssociatedBinding message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyAssociatedBinding.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -10651,36 +6585,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.name != null && Object.hasOwnProperty.call(message, "name"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.name);
+                        writer.uint32(10).string(message.name);
                     if (message.ty != null && Object.hasOwnProperty.call(message, "ty"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.ty, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.ty, writer.uint32(18).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyAssociatedBinding message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyAssociatedBinding.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedBinding
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyAssociatedBinding} message BamlTyAssociatedBinding message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyAssociatedBinding.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyAssociatedBinding message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedBinding
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyAssociatedBinding} BamlTyAssociatedBinding
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyAssociatedBinding.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -10710,30 +6624,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyAssociatedBinding message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedBinding
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyAssociatedBinding} BamlTyAssociatedBinding
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyAssociatedBinding.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyAssociatedBinding message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedBinding
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyAssociatedBinding.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -10752,14 +6648,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyAssociatedBinding message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedBinding
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyAssociatedBinding} BamlTyAssociatedBinding
-                 */
                 BamlTyAssociatedBinding.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyAssociatedBinding)
                         return object;
@@ -10780,15 +6668,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyAssociatedBinding message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedBinding
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyAssociatedBinding} message BamlTyAssociatedBinding
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyAssociatedBinding.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -10808,25 +6687,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyAssociatedBinding to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedBinding
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyAssociatedBinding.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyAssociatedBinding
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedBinding
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyAssociatedBinding.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -10839,24 +6703,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyEnumVariant = (function() {
 
-                /**
-                 * Properties of a BamlTyEnumVariant.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyEnumVariant
-                 * @property {string|null} [name] BamlTyEnumVariant name
-                 * @property {number|Long|null} [live] BamlTyEnumVariant live
-                 * @property {string|null} [anonymousLabel] BamlTyEnumVariant anonymousLabel
-                 * @property {string|null} [variant] BamlTyEnumVariant variant
-                 */
-
-                /**
-                 * Constructs a new BamlTyEnumVariant.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyEnumVariant.
-                 * @implements IBamlTyEnumVariant
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyEnumVariant=} [properties] Properties to set
-                 */
                 function BamlTyEnumVariant(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -10864,73 +6710,25 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyEnumVariant name.
-                 * @member {string|null|undefined} name
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @instance
-                 */
                 BamlTyEnumVariant.prototype.name = null;
 
-                /**
-                 * BamlTyEnumVariant live.
-                 * @member {number|Long|null|undefined} live
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @instance
-                 */
                 BamlTyEnumVariant.prototype.live = null;
 
-                /**
-                 * BamlTyEnumVariant anonymousLabel.
-                 * @member {string|null|undefined} anonymousLabel
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @instance
-                 */
                 BamlTyEnumVariant.prototype.anonymousLabel = null;
 
-                /**
-                 * BamlTyEnumVariant variant.
-                 * @member {string} variant
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @instance
-                 */
                 BamlTyEnumVariant.prototype.variant = "";
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * BamlTyEnumVariant head.
-                 * @member {"name"|"live"|"anonymousLabel"|undefined} head
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @instance
-                 */
                 Object.defineProperty(BamlTyEnumVariant.prototype, "head", {
                     get: $util.oneOfGetter($oneOfFields = ["name", "live", "anonymousLabel"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlTyEnumVariant instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyEnumVariant=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyEnumVariant} BamlTyEnumVariant instance
-                 */
                 BamlTyEnumVariant.create = function create(properties) {
                     return new BamlTyEnumVariant(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyEnumVariant message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyEnumVariant.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyEnumVariant} message BamlTyEnumVariant message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyEnumVariant.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -10939,40 +6737,20 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.name != null && Object.hasOwnProperty.call(message, "name"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.name);
+                        writer.uint32(10).string(message.name);
                     if (message.variant != null && Object.hasOwnProperty.call(message, "variant"))
-                        writer.uint32(/* id 2, wireType 2 =*/18).string(message.variant);
+                        writer.uint32(18).string(message.variant);
                     if (message.live != null && Object.hasOwnProperty.call(message, "live"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).uint64(message.live);
+                        writer.uint32(24).uint64(message.live);
                     if (message.anonymousLabel != null && Object.hasOwnProperty.call(message, "anonymousLabel"))
-                        writer.uint32(/* id 4, wireType 2 =*/34).string(message.anonymousLabel);
+                        writer.uint32(34).string(message.anonymousLabel);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyEnumVariant message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyEnumVariant.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyEnumVariant} message BamlTyEnumVariant message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyEnumVariant.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyEnumVariant message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyEnumVariant} BamlTyEnumVariant
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyEnumVariant.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -11010,30 +6788,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyEnumVariant message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyEnumVariant} BamlTyEnumVariant
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyEnumVariant.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyEnumVariant message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyEnumVariant.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -11067,14 +6827,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyEnumVariant message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyEnumVariant} BamlTyEnumVariant
-                 */
                 BamlTyEnumVariant.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyEnumVariant)
                         return object;
@@ -11103,15 +6855,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyEnumVariant message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyEnumVariant} message BamlTyEnumVariant
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyEnumVariant.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -11147,25 +6890,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyEnumVariant to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyEnumVariant.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyEnumVariant
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyEnumVariant
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyEnumVariant.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -11176,14 +6904,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                 return BamlTyEnumVariant;
             })();
 
-            /**
-             * BamlTyFunctionParamMode enum.
-             * @name baml_bridge.cffi.v1.BamlTyFunctionParamMode
-             * @enum {number}
-             * @property {number} BAML_TY_FUNCTION_PARAM_MODE_UNSPECIFIED=0 BAML_TY_FUNCTION_PARAM_MODE_UNSPECIFIED value
-             * @property {number} BAML_TY_FUNCTION_PARAM_MODE_REQUIRED=1 BAML_TY_FUNCTION_PARAM_MODE_REQUIRED value
-             * @property {number} BAML_TY_FUNCTION_PARAM_MODE_OPTIONAL=2 BAML_TY_FUNCTION_PARAM_MODE_OPTIONAL value
-             */
             v1.BamlTyFunctionParamMode = (function() {
                 const valuesById = {}, values = Object.create(valuesById);
                 values[valuesById[0] = "BAML_TY_FUNCTION_PARAM_MODE_UNSPECIFIED"] = 0;
@@ -11194,23 +6914,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyFunctionParam = (function() {
 
-                /**
-                 * Properties of a BamlTyFunctionParam.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyFunctionParam
-                 * @property {string|null} [name] BamlTyFunctionParam name
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [ty] BamlTyFunctionParam ty
-                 * @property {baml_bridge.cffi.v1.BamlTyFunctionParamMode|null} [mode] BamlTyFunctionParam mode
-                 */
-
-                /**
-                 * Constructs a new BamlTyFunctionParam.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyFunctionParam.
-                 * @implements IBamlTyFunctionParam
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyFunctionParam=} [properties] Properties to set
-                 */
                 function BamlTyFunctionParam(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -11218,60 +6921,23 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyFunctionParam name.
-                 * @member {string|null|undefined} name
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunctionParam
-                 * @instance
-                 */
                 BamlTyFunctionParam.prototype.name = null;
 
-                /**
-                 * BamlTyFunctionParam ty.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} ty
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunctionParam
-                 * @instance
-                 */
                 BamlTyFunctionParam.prototype.ty = null;
 
-                /**
-                 * BamlTyFunctionParam mode.
-                 * @member {baml_bridge.cffi.v1.BamlTyFunctionParamMode} mode
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunctionParam
-                 * @instance
-                 */
                 BamlTyFunctionParam.prototype.mode = 0;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                // Virtual OneOf for proto3 optional field
                 Object.defineProperty(BamlTyFunctionParam.prototype, "_name", {
                     get: $util.oneOfGetter($oneOfFields = ["name"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlTyFunctionParam instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunctionParam
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyFunctionParam=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyFunctionParam} BamlTyFunctionParam instance
-                 */
                 BamlTyFunctionParam.create = function create(properties) {
                     return new BamlTyFunctionParam(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyFunctionParam message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyFunctionParam.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunctionParam
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyFunctionParam} message BamlTyFunctionParam message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyFunctionParam.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -11280,38 +6946,18 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.name != null && Object.hasOwnProperty.call(message, "name"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.name);
+                        writer.uint32(10).string(message.name);
                     if (message.ty != null && Object.hasOwnProperty.call(message, "ty"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.ty, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.ty, writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.mode != null && Object.hasOwnProperty.call(message, "mode"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).int32(message.mode);
+                        writer.uint32(24).int32(message.mode);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyFunctionParam message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyFunctionParam.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunctionParam
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyFunctionParam} message BamlTyFunctionParam message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyFunctionParam.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyFunctionParam message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunctionParam
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyFunctionParam} BamlTyFunctionParam
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyFunctionParam.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -11345,30 +6991,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyFunctionParam message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunctionParam
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyFunctionParam} BamlTyFunctionParam
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyFunctionParam.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyFunctionParam message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunctionParam
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyFunctionParam.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -11399,14 +7027,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyFunctionParam message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunctionParam
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyFunctionParam} BamlTyFunctionParam
-                 */
                 BamlTyFunctionParam.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyFunctionParam)
                         return object;
@@ -11447,15 +7067,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyFunctionParam message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunctionParam
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyFunctionParam} message BamlTyFunctionParam
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyFunctionParam.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -11480,25 +7091,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyFunctionParam to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunctionParam
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyFunctionParam.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyFunctionParam
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunctionParam
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyFunctionParam.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -11511,24 +7107,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyFunction = (function() {
 
-                /**
-                 * Properties of a BamlTyFunction.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyFunction
-                 * @property {Array.<string>|null} [genericParams] BamlTyFunction genericParams
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlTyFunctionParam>|null} [params] BamlTyFunction params
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [ret] BamlTyFunction ret
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [throws] BamlTyFunction throws
-                 */
-
-                /**
-                 * Constructs a new BamlTyFunction.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyFunction.
-                 * @implements IBamlTyFunction
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyFunction=} [properties] Properties to set
-                 */
                 function BamlTyFunction(properties) {
                     this.genericParams = [];
                     this.params = [];
@@ -11538,59 +7116,18 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyFunction genericParams.
-                 * @member {Array.<string>} genericParams
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @instance
-                 */
                 BamlTyFunction.prototype.genericParams = $util.emptyArray;
 
-                /**
-                 * BamlTyFunction params.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlTyFunctionParam>} params
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @instance
-                 */
                 BamlTyFunction.prototype.params = $util.emptyArray;
 
-                /**
-                 * BamlTyFunction ret.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} ret
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @instance
-                 */
                 BamlTyFunction.prototype.ret = null;
 
-                /**
-                 * BamlTyFunction throws.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} throws
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @instance
-                 */
                 BamlTyFunction.prototype.throws = null;
 
-                /**
-                 * Creates a new BamlTyFunction instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyFunction=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyFunction} BamlTyFunction instance
-                 */
                 BamlTyFunction.create = function create(properties) {
                     return new BamlTyFunction(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyFunction message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyFunction.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyFunction} message BamlTyFunction message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyFunction.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -11600,41 +7137,21 @@ export const baml_bridge = $root.baml_bridge = (() => {
                         throw Error("max depth exceeded");
                     if (message.genericParams != null && message.genericParams.length)
                         for (let i = 0; i < message.genericParams.length; ++i)
-                            writer.uint32(/* id 1, wireType 2 =*/10).string(message.genericParams[i]);
+                            writer.uint32(10).string(message.genericParams[i]);
                     if (message.params != null && message.params.length)
                         for (let i = 0; i < message.params.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlTyFunctionParam.encode(message.params[i], writer.uint32(/* id 3, wireType 2 =*/26).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlTyFunctionParam.encode(message.params[i], writer.uint32(26).fork(), q + 1).ldelim();
                     if (message.ret != null && Object.hasOwnProperty.call(message, "ret"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.ret, writer.uint32(/* id 4, wireType 2 =*/34).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.ret, writer.uint32(34).fork(), q + 1).ldelim();
                     if (message.throws != null && Object.hasOwnProperty.call(message, "throws"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.throws, writer.uint32(/* id 5, wireType 2 =*/42).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.throws, writer.uint32(42).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyFunction message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyFunction.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyFunction} message BamlTyFunction message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyFunction.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyFunction message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyFunction} BamlTyFunction
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyFunction.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -11676,30 +7193,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyFunction message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyFunction} BamlTyFunction
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyFunction.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyFunction message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyFunction.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -11736,14 +7235,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyFunction message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyFunction} BamlTyFunction
-                 */
                 BamlTyFunction.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyFunction)
                         return object;
@@ -11784,15 +7275,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyFunction message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyFunction} message BamlTyFunction
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyFunction.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -11826,25 +7308,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyFunction to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyFunction.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyFunction
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyFunction
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyFunction.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -11857,22 +7324,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyFuture = (function() {
 
-                /**
-                 * Properties of a BamlTyFuture.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyFuture
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [value] BamlTyFuture value
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [error] BamlTyFuture error
-                 */
-
-                /**
-                 * Constructs a new BamlTyFuture.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyFuture.
-                 * @implements IBamlTyFuture
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyFuture=} [properties] Properties to set
-                 */
                 function BamlTyFuture(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -11880,43 +7331,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyFuture value.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} value
-                 * @memberof baml_bridge.cffi.v1.BamlTyFuture
-                 * @instance
-                 */
                 BamlTyFuture.prototype.value = null;
 
-                /**
-                 * BamlTyFuture error.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} error
-                 * @memberof baml_bridge.cffi.v1.BamlTyFuture
-                 * @instance
-                 */
                 BamlTyFuture.prototype.error = null;
 
-                /**
-                 * Creates a new BamlTyFuture instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyFuture
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyFuture=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyFuture} BamlTyFuture instance
-                 */
                 BamlTyFuture.create = function create(properties) {
                     return new BamlTyFuture(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyFuture message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyFuture.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyFuture
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyFuture} message BamlTyFuture message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyFuture.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -11925,36 +7347,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.value != null && Object.hasOwnProperty.call(message, "value"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.value, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.value, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.error != null && Object.hasOwnProperty.call(message, "error"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.error, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.error, writer.uint32(18).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyFuture message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyFuture.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyFuture
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyFuture} message BamlTyFuture message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyFuture.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyFuture message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyFuture
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyFuture} BamlTyFuture
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyFuture.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -11984,30 +7386,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyFuture message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyFuture
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyFuture} BamlTyFuture
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyFuture.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyFuture message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyFuture
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyFuture.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -12028,14 +7412,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyFuture message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyFuture
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyFuture} BamlTyFuture
-                 */
                 BamlTyFuture.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyFuture)
                         return object;
@@ -12059,15 +7435,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyFuture message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyFuture
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyFuture} message BamlTyFuture
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyFuture.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -12087,25 +7454,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyFuture to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyFuture
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyFuture.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyFuture
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyFuture
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyFuture.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -12118,20 +7470,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyMetaType = (function() {
 
-                /**
-                 * Properties of a BamlTyMetaType.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyMetaType
-                 */
-
-                /**
-                 * Constructs a new BamlTyMetaType.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyMetaType.
-                 * @implements IBamlTyMetaType
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyMetaType=} [properties] Properties to set
-                 */
                 function BamlTyMetaType(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -12139,27 +7477,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * Creates a new BamlTyMetaType instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyMetaType
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyMetaType=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyMetaType} BamlTyMetaType instance
-                 */
                 BamlTyMetaType.create = function create(properties) {
                     return new BamlTyMetaType(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyMetaType message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyMetaType.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyMetaType
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyMetaType} message BamlTyMetaType message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyMetaType.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -12170,30 +7491,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyMetaType message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyMetaType.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyMetaType
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyMetaType} message BamlTyMetaType message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyMetaType.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyMetaType message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyMetaType
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyMetaType} BamlTyMetaType
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyMetaType.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -12215,30 +7516,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyMetaType message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyMetaType
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyMetaType} BamlTyMetaType
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyMetaType.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyMetaType message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyMetaType
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyMetaType.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -12249,14 +7532,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyMetaType message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyMetaType
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyMetaType} BamlTyMetaType
-                 */
                 BamlTyMetaType.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyMetaType)
                         return object;
@@ -12269,38 +7544,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return new $root.baml_bridge.cffi.v1.BamlTyMetaType();
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyMetaType message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyMetaType
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyMetaType} message BamlTyMetaType
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyMetaType.toObject = function toObject() {
                     return {};
                 };
 
-                /**
-                 * Converts this BamlTyMetaType to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyMetaType
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyMetaType.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyMetaType
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyMetaType
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyMetaType.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -12313,20 +7564,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyResource = (function() {
 
-                /**
-                 * Properties of a BamlTyResource.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyResource
-                 */
-
-                /**
-                 * Constructs a new BamlTyResource.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyResource.
-                 * @implements IBamlTyResource
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyResource=} [properties] Properties to set
-                 */
                 function BamlTyResource(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -12334,27 +7571,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * Creates a new BamlTyResource instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyResource
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyResource=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyResource} BamlTyResource instance
-                 */
                 BamlTyResource.create = function create(properties) {
                     return new BamlTyResource(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyResource message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyResource.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyResource
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyResource} message BamlTyResource message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyResource.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -12365,30 +7585,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyResource message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyResource.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyResource
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyResource} message BamlTyResource message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyResource.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyResource message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyResource
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyResource} BamlTyResource
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyResource.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -12410,30 +7610,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyResource message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyResource
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyResource} BamlTyResource
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyResource.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyResource message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyResource
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyResource.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -12444,14 +7626,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyResource message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyResource
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyResource} BamlTyResource
-                 */
                 BamlTyResource.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyResource)
                         return object;
@@ -12464,38 +7638,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return new $root.baml_bridge.cffi.v1.BamlTyResource();
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyResource message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyResource
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyResource} message BamlTyResource
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyResource.toObject = function toObject() {
                     return {};
                 };
 
-                /**
-                 * Converts this BamlTyResource to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyResource
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyResource.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyResource
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyResource
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyResource.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -12508,20 +7658,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyPromptAst = (function() {
 
-                /**
-                 * Properties of a BamlTyPromptAst.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyPromptAst
-                 */
-
-                /**
-                 * Constructs a new BamlTyPromptAst.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyPromptAst.
-                 * @implements IBamlTyPromptAst
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyPromptAst=} [properties] Properties to set
-                 */
                 function BamlTyPromptAst(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -12529,27 +7665,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * Creates a new BamlTyPromptAst instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyPromptAst
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyPromptAst=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyPromptAst} BamlTyPromptAst instance
-                 */
                 BamlTyPromptAst.create = function create(properties) {
                     return new BamlTyPromptAst(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyPromptAst message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyPromptAst.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyPromptAst
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyPromptAst} message BamlTyPromptAst message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyPromptAst.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -12560,30 +7679,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyPromptAst message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyPromptAst.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyPromptAst
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyPromptAst} message BamlTyPromptAst message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyPromptAst.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyPromptAst message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyPromptAst
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyPromptAst} BamlTyPromptAst
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyPromptAst.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -12605,30 +7704,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyPromptAst message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyPromptAst
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyPromptAst} BamlTyPromptAst
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyPromptAst.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyPromptAst message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyPromptAst
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyPromptAst.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -12639,14 +7720,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyPromptAst message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyPromptAst
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyPromptAst} BamlTyPromptAst
-                 */
                 BamlTyPromptAst.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyPromptAst)
                         return object;
@@ -12659,38 +7732,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return new $root.baml_bridge.cffi.v1.BamlTyPromptAst();
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyPromptAst message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyPromptAst
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyPromptAst} message BamlTyPromptAst
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyPromptAst.toObject = function toObject() {
                     return {};
                 };
 
-                /**
-                 * Converts this BamlTyPromptAst to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyPromptAst
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyPromptAst.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyPromptAst
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyPromptAst
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyPromptAst.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -12703,22 +7752,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyTypeVar = (function() {
 
-                /**
-                 * Properties of a BamlTyTypeVar.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyTypeVar
-                 * @property {string|null} [name] BamlTyTypeVar name
-                 * @property {number|null} [index] BamlTyTypeVar index
-                 */
-
-                /**
-                 * Constructs a new BamlTyTypeVar.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyTypeVar.
-                 * @implements IBamlTyTypeVar
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyTypeVar=} [properties] Properties to set
-                 */
                 function BamlTyTypeVar(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -12726,43 +7759,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyTypeVar name.
-                 * @member {string} name
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeVar
-                 * @instance
-                 */
                 BamlTyTypeVar.prototype.name = "";
 
-                /**
-                 * BamlTyTypeVar index.
-                 * @member {number} index
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeVar
-                 * @instance
-                 */
                 BamlTyTypeVar.prototype.index = 0;
 
-                /**
-                 * Creates a new BamlTyTypeVar instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeVar
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyTypeVar=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyTypeVar} BamlTyTypeVar instance
-                 */
                 BamlTyTypeVar.create = function create(properties) {
                     return new BamlTyTypeVar(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyTypeVar message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyTypeVar.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeVar
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyTypeVar} message BamlTyTypeVar message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyTypeVar.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -12771,36 +7775,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.name != null && Object.hasOwnProperty.call(message, "name"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.name);
+                        writer.uint32(10).string(message.name);
                     if (message.index != null && Object.hasOwnProperty.call(message, "index"))
-                        writer.uint32(/* id 2, wireType 0 =*/16).uint32(message.index);
+                        writer.uint32(16).uint32(message.index);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyTypeVar message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyTypeVar.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeVar
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyTypeVar} message BamlTyTypeVar message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyTypeVar.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyTypeVar message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeVar
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyTypeVar} BamlTyTypeVar
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyTypeVar.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -12830,30 +7814,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyTypeVar message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeVar
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyTypeVar} BamlTyTypeVar
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyTypeVar.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyTypeVar message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeVar
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyTypeVar.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -12870,14 +7836,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyTypeVar message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeVar
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyTypeVar} BamlTyTypeVar
-                 */
                 BamlTyTypeVar.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyTypeVar)
                         return object;
@@ -12895,15 +7853,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyTypeVar message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeVar
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyTypeVar} message BamlTyTypeVar
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyTypeVar.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -12923,25 +7872,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyTypeVar to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeVar
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyTypeVar.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyTypeVar
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyTypeVar
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyTypeVar.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -12954,23 +7888,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyAssociatedTypeProjection = (function() {
 
-                /**
-                 * Properties of a BamlTyAssociatedTypeProjection.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyAssociatedTypeProjection
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [base] BamlTyAssociatedTypeProjection base
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} ["interface"] BamlTyAssociatedTypeProjection interface
-                 * @property {string|null} [member] BamlTyAssociatedTypeProjection member
-                 */
-
-                /**
-                 * Constructs a new BamlTyAssociatedTypeProjection.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyAssociatedTypeProjection.
-                 * @implements IBamlTyAssociatedTypeProjection
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyAssociatedTypeProjection=} [properties] Properties to set
-                 */
                 function BamlTyAssociatedTypeProjection(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -12978,51 +7895,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlTyAssociatedTypeProjection base.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} base
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection
-                 * @instance
-                 */
                 BamlTyAssociatedTypeProjection.prototype.base = null;
 
-                /**
-                 * BamlTyAssociatedTypeProjection interface.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} interface
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection
-                 * @instance
-                 */
                 BamlTyAssociatedTypeProjection.prototype["interface"] = null;
 
-                /**
-                 * BamlTyAssociatedTypeProjection member.
-                 * @member {string} member
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection
-                 * @instance
-                 */
                 BamlTyAssociatedTypeProjection.prototype.member = "";
 
-                /**
-                 * Creates a new BamlTyAssociatedTypeProjection instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyAssociatedTypeProjection=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection} BamlTyAssociatedTypeProjection instance
-                 */
                 BamlTyAssociatedTypeProjection.create = function create(properties) {
                     return new BamlTyAssociatedTypeProjection(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyAssociatedTypeProjection message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyAssociatedTypeProjection} message BamlTyAssociatedTypeProjection message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyAssociatedTypeProjection.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -13031,38 +7913,18 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.base != null && Object.hasOwnProperty.call(message, "base"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.base, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.base, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message["interface"] != null && Object.hasOwnProperty.call(message, "interface"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message["interface"], writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message["interface"], writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.member != null && Object.hasOwnProperty.call(message, "member"))
-                        writer.uint32(/* id 3, wireType 2 =*/26).string(message.member);
+                        writer.uint32(26).string(message.member);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyAssociatedTypeProjection message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyAssociatedTypeProjection} message BamlTyAssociatedTypeProjection message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyAssociatedTypeProjection.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyAssociatedTypeProjection message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection} BamlTyAssociatedTypeProjection
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyAssociatedTypeProjection.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -13096,30 +7958,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyAssociatedTypeProjection message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection} BamlTyAssociatedTypeProjection
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyAssociatedTypeProjection.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyAssociatedTypeProjection message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyAssociatedTypeProjection.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -13143,14 +7987,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyAssociatedTypeProjection message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection} BamlTyAssociatedTypeProjection
-                 */
                 BamlTyAssociatedTypeProjection.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection)
                         return object;
@@ -13176,15 +8012,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyAssociatedTypeProjection message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection} message BamlTyAssociatedTypeProjection
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyAssociatedTypeProjection.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -13207,25 +8034,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlTyAssociatedTypeProjection to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyAssociatedTypeProjection.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyAssociatedTypeProjection
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyAssociatedTypeProjection
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyAssociatedTypeProjection.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -13238,20 +8050,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlTyNever = (function() {
 
-                /**
-                 * Properties of a BamlTyNever.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlTyNever
-                 */
-
-                /**
-                 * Constructs a new BamlTyNever.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlTyNever.
-                 * @implements IBamlTyNever
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlTyNever=} [properties] Properties to set
-                 */
                 function BamlTyNever(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -13259,27 +8057,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * Creates a new BamlTyNever instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlTyNever
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyNever=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlTyNever} BamlTyNever instance
-                 */
                 BamlTyNever.create = function create(properties) {
                     return new BamlTyNever(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlTyNever message. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyNever.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlTyNever
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyNever} message BamlTyNever message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyNever.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -13290,30 +8071,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlTyNever message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlTyNever.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyNever
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlTyNever} message BamlTyNever message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlTyNever.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlTyNever message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlTyNever
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlTyNever} BamlTyNever
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyNever.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -13335,30 +8096,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlTyNever message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlTyNever
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlTyNever} BamlTyNever
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlTyNever.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlTyNever message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlTyNever
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlTyNever.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -13369,14 +8112,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlTyNever message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyNever
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlTyNever} BamlTyNever
-                 */
                 BamlTyNever.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlTyNever)
                         return object;
@@ -13389,38 +8124,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return new $root.baml_bridge.cffi.v1.BamlTyNever();
                 };
 
-                /**
-                 * Creates a plain object from a BamlTyNever message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlTyNever
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlTyNever} message BamlTyNever
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlTyNever.toObject = function toObject() {
                     return {};
                 };
 
-                /**
-                 * Converts this BamlTyNever to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlTyNever
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlTyNever.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlTyNever
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlTyNever
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlTyNever.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -13433,23 +8144,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlOutboundResult = (function() {
 
-                /**
-                 * Properties of a BamlOutboundResult.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlOutboundResult
-                 * @property {baml_bridge.cffi.v1.IBamlOutboundValue|null} [ok] BamlOutboundResult ok
-                 * @property {baml_bridge.cffi.v1.IBamlOutboundError|null} [error] BamlOutboundResult error
-                 * @property {baml_bridge.cffi.v1.IBamlOutboundPanic|null} [panic] BamlOutboundResult panic
-                 */
-
-                /**
-                 * Constructs a new BamlOutboundResult.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlOutboundResult.
-                 * @implements IBamlOutboundResult
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundResult=} [properties] Properties to set
-                 */
                 function BamlOutboundResult(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -13457,65 +8151,23 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlOutboundResult ok.
-                 * @member {baml_bridge.cffi.v1.IBamlOutboundValue|null|undefined} ok
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @instance
-                 */
                 BamlOutboundResult.prototype.ok = null;
 
-                /**
-                 * BamlOutboundResult error.
-                 * @member {baml_bridge.cffi.v1.IBamlOutboundError|null|undefined} error
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @instance
-                 */
                 BamlOutboundResult.prototype.error = null;
 
-                /**
-                 * BamlOutboundResult panic.
-                 * @member {baml_bridge.cffi.v1.IBamlOutboundPanic|null|undefined} panic
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @instance
-                 */
                 BamlOutboundResult.prototype.panic = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * BamlOutboundResult result.
-                 * @member {"ok"|"error"|"panic"|undefined} result
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @instance
-                 */
                 Object.defineProperty(BamlOutboundResult.prototype, "result", {
                     get: $util.oneOfGetter($oneOfFields = ["ok", "error", "panic"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlOutboundResult instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundResult=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundResult} BamlOutboundResult instance
-                 */
                 BamlOutboundResult.create = function create(properties) {
                     return new BamlOutboundResult(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlOutboundResult message. Does not implicitly {@link baml_bridge.cffi.v1.BamlOutboundResult.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundResult} message BamlOutboundResult message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlOutboundResult.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -13524,38 +8176,18 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.ok != null && Object.hasOwnProperty.call(message, "ok"))
-                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.ok, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.ok, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.error != null && Object.hasOwnProperty.call(message, "error"))
-                        $root.baml_bridge.cffi.v1.BamlOutboundError.encode(message.error, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlOutboundError.encode(message.error, writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.panic != null && Object.hasOwnProperty.call(message, "panic"))
-                        $root.baml_bridge.cffi.v1.BamlOutboundPanic.encode(message.panic, writer.uint32(/* id 3, wireType 2 =*/26).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlOutboundPanic.encode(message.panic, writer.uint32(26).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlOutboundResult message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlOutboundResult.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundResult} message BamlOutboundResult message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlOutboundResult.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlOutboundResult message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundResult} BamlOutboundResult
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlOutboundResult.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -13589,30 +8221,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlOutboundResult message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundResult} BamlOutboundResult
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlOutboundResult.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlOutboundResult message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlOutboundResult.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -13652,14 +8266,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlOutboundResult message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundResult} BamlOutboundResult
-                 */
                 BamlOutboundResult.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlOutboundResult)
                         return object;
@@ -13688,15 +8294,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlOutboundResult message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlOutboundResult} message BamlOutboundResult
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlOutboundResult.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -13723,25 +8320,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlOutboundResult to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlOutboundResult.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlOutboundResult
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundResult
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlOutboundResult.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -13754,22 +8336,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlOutboundError = (function() {
 
-                /**
-                 * Properties of a BamlOutboundError.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlOutboundError
-                 * @property {baml_bridge.cffi.v1.IBamlOutboundValue|null} [value] BamlOutboundError value
-                 * @property {Array.<string>|null} [trace] BamlOutboundError trace
-                 */
-
-                /**
-                 * Constructs a new BamlOutboundError.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlOutboundError.
-                 * @implements IBamlOutboundError
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundError=} [properties] Properties to set
-                 */
                 function BamlOutboundError(properties) {
                     this.trace = [];
                     if (properties)
@@ -13778,43 +8344,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlOutboundError value.
-                 * @member {baml_bridge.cffi.v1.IBamlOutboundValue|null|undefined} value
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundError
-                 * @instance
-                 */
                 BamlOutboundError.prototype.value = null;
 
-                /**
-                 * BamlOutboundError trace.
-                 * @member {Array.<string>} trace
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundError
-                 * @instance
-                 */
                 BamlOutboundError.prototype.trace = $util.emptyArray;
 
-                /**
-                 * Creates a new BamlOutboundError instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundError
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundError=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundError} BamlOutboundError instance
-                 */
                 BamlOutboundError.create = function create(properties) {
                     return new BamlOutboundError(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlOutboundError message. Does not implicitly {@link baml_bridge.cffi.v1.BamlOutboundError.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundError
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundError} message BamlOutboundError message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlOutboundError.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -13823,37 +8360,17 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.value != null && Object.hasOwnProperty.call(message, "value"))
-                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.value, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.value, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.trace != null && message.trace.length)
                         for (let i = 0; i < message.trace.length; ++i)
-                            writer.uint32(/* id 2, wireType 2 =*/18).string(message.trace[i]);
+                            writer.uint32(18).string(message.trace[i]);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlOutboundError message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlOutboundError.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundError
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundError} message BamlOutboundError message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlOutboundError.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlOutboundError message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundError
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundError} BamlOutboundError
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlOutboundError.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -13885,30 +8402,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlOutboundError message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundError
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundError} BamlOutboundError
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlOutboundError.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlOutboundError message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundError
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlOutboundError.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -13931,14 +8430,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlOutboundError message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundError
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundError} BamlOutboundError
-                 */
                 BamlOutboundError.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlOutboundError)
                         return object;
@@ -13964,15 +8455,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlOutboundError message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundError
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlOutboundError} message BamlOutboundError
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlOutboundError.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -13995,25 +8477,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlOutboundError to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundError
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlOutboundError.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlOutboundError
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundError
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlOutboundError.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -14026,24 +8493,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlOutboundPanic = (function() {
 
-                /**
-                 * Properties of a BamlOutboundPanic.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlOutboundPanic
-                 * @property {baml_bridge.cffi.v1.IBamlOutboundValue|null} [value] BamlOutboundPanic value
-                 * @property {Array.<string>|null} [trace] BamlOutboundPanic trace
-                 * @property {boolean|null} [isExitPanic] BamlOutboundPanic isExitPanic
-                 * @property {number|Long|null} [exitCode] BamlOutboundPanic exitCode
-                 */
-
-                /**
-                 * Constructs a new BamlOutboundPanic.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlOutboundPanic.
-                 * @implements IBamlOutboundPanic
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundPanic=} [properties] Properties to set
-                 */
                 function BamlOutboundPanic(properties) {
                     this.trace = [];
                     if (properties)
@@ -14052,59 +8501,18 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlOutboundPanic value.
-                 * @member {baml_bridge.cffi.v1.IBamlOutboundValue|null|undefined} value
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @instance
-                 */
                 BamlOutboundPanic.prototype.value = null;
 
-                /**
-                 * BamlOutboundPanic trace.
-                 * @member {Array.<string>} trace
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @instance
-                 */
                 BamlOutboundPanic.prototype.trace = $util.emptyArray;
 
-                /**
-                 * BamlOutboundPanic isExitPanic.
-                 * @member {boolean} isExitPanic
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @instance
-                 */
                 BamlOutboundPanic.prototype.isExitPanic = false;
 
-                /**
-                 * BamlOutboundPanic exitCode.
-                 * @member {number|Long} exitCode
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @instance
-                 */
                 BamlOutboundPanic.prototype.exitCode = $util.Long ? $util.Long.fromBits(0,0,false) : 0;
 
-                /**
-                 * Creates a new BamlOutboundPanic instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundPanic=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundPanic} BamlOutboundPanic instance
-                 */
                 BamlOutboundPanic.create = function create(properties) {
                     return new BamlOutboundPanic(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlOutboundPanic message. Does not implicitly {@link baml_bridge.cffi.v1.BamlOutboundPanic.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundPanic} message BamlOutboundPanic message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlOutboundPanic.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -14113,41 +8521,21 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.value != null && Object.hasOwnProperty.call(message, "value"))
-                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.value, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.value, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.trace != null && message.trace.length)
                         for (let i = 0; i < message.trace.length; ++i)
-                            writer.uint32(/* id 2, wireType 2 =*/18).string(message.trace[i]);
+                            writer.uint32(18).string(message.trace[i]);
                     if (message.isExitPanic != null && Object.hasOwnProperty.call(message, "isExitPanic"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).bool(message.isExitPanic);
+                        writer.uint32(24).bool(message.isExitPanic);
                     if (message.exitCode != null && Object.hasOwnProperty.call(message, "exitCode"))
-                        writer.uint32(/* id 4, wireType 0 =*/32).int64(message.exitCode);
+                        writer.uint32(32).int64(message.exitCode);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlOutboundPanic message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlOutboundPanic.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundPanic} message BamlOutboundPanic message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlOutboundPanic.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlOutboundPanic message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundPanic} BamlOutboundPanic
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlOutboundPanic.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -14187,30 +8575,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlOutboundPanic message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundPanic} BamlOutboundPanic
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlOutboundPanic.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlOutboundPanic message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlOutboundPanic.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -14239,14 +8609,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlOutboundPanic message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundPanic} BamlOutboundPanic
-                 */
                 BamlOutboundPanic.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlOutboundPanic)
                         return object;
@@ -14283,15 +8645,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlOutboundPanic message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlOutboundPanic} message BamlOutboundPanic
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlOutboundPanic.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -14330,25 +8683,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlOutboundPanic to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlOutboundPanic.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlOutboundPanic
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundPanic
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlOutboundPanic.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -14361,38 +8699,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlOutboundValue = (function() {
 
-                /**
-                 * Properties of a BamlOutboundValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlOutboundValue
-                 * @property {baml_bridge.cffi.v1.IBamlValueNull|null} [nullValue] BamlOutboundValue nullValue
-                 * @property {string|null} [stringValue] BamlOutboundValue stringValue
-                 * @property {number|Long|null} [intValue] BamlOutboundValue intValue
-                 * @property {number|null} [floatValue] BamlOutboundValue floatValue
-                 * @property {boolean|null} [boolValue] BamlOutboundValue boolValue
-                 * @property {baml_bridge.cffi.v1.IBamlValueClass|null} [classValue] BamlOutboundValue classValue
-                 * @property {baml_bridge.cffi.v1.IBamlValueEnum|null} [enumValue] BamlOutboundValue enumValue
-                 * @property {baml_bridge.cffi.v1.IBamlLiteralValue|null} [literalValue] BamlOutboundValue literalValue
-                 * @property {baml_bridge.cffi.v1.IBamlValueList|null} [listValue] BamlOutboundValue listValue
-                 * @property {baml_bridge.cffi.v1.IBamlValueMap|null} [mapValue] BamlOutboundValue mapValue
-                 * @property {baml_bridge.cffi.v1.IBamlValueUnionVariant|null} [unionVariantValue] BamlOutboundValue unionVariantValue
-                 * @property {baml_bridge.cffi.v1.IBamlOutboundHandle|null} [handleValue] BamlOutboundValue handleValue
-                 * @property {baml_bridge.cffi.v1.IBamlValueMedia|null} [mediaValue] BamlOutboundValue mediaValue
-                 * @property {baml_bridge.cffi.v1.IBamlValuePromptAst|null} [promptAstValue] BamlOutboundValue promptAstValue
-                 * @property {Uint8Array|null} [uint8arrayValue] BamlOutboundValue uint8arrayValue
-                 * @property {string|null} [bigintValue] BamlOutboundValue bigintValue
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [tyValue] BamlOutboundValue tyValue
-                 * @property {baml_bridge.cffi.v1.IBamlValueTuple|null} [tupleValue] BamlOutboundValue tupleValue
-                 */
-
-                /**
-                 * Constructs a new BamlOutboundValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlOutboundValue.
-                 * @implements IBamlOutboundValue
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundValue=} [properties] Properties to set
-                 */
                 function BamlOutboundValue(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -14400,185 +8706,53 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlOutboundValue nullValue.
-                 * @member {baml_bridge.cffi.v1.IBamlValueNull|null|undefined} nullValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.nullValue = null;
 
-                /**
-                 * BamlOutboundValue stringValue.
-                 * @member {string|null|undefined} stringValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.stringValue = null;
 
-                /**
-                 * BamlOutboundValue intValue.
-                 * @member {number|Long|null|undefined} intValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.intValue = null;
 
-                /**
-                 * BamlOutboundValue floatValue.
-                 * @member {number|null|undefined} floatValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.floatValue = null;
 
-                /**
-                 * BamlOutboundValue boolValue.
-                 * @member {boolean|null|undefined} boolValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.boolValue = null;
 
-                /**
-                 * BamlOutboundValue classValue.
-                 * @member {baml_bridge.cffi.v1.IBamlValueClass|null|undefined} classValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.classValue = null;
 
-                /**
-                 * BamlOutboundValue enumValue.
-                 * @member {baml_bridge.cffi.v1.IBamlValueEnum|null|undefined} enumValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.enumValue = null;
 
-                /**
-                 * BamlOutboundValue literalValue.
-                 * @member {baml_bridge.cffi.v1.IBamlLiteralValue|null|undefined} literalValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.literalValue = null;
 
-                /**
-                 * BamlOutboundValue listValue.
-                 * @member {baml_bridge.cffi.v1.IBamlValueList|null|undefined} listValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.listValue = null;
 
-                /**
-                 * BamlOutboundValue mapValue.
-                 * @member {baml_bridge.cffi.v1.IBamlValueMap|null|undefined} mapValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.mapValue = null;
 
-                /**
-                 * BamlOutboundValue unionVariantValue.
-                 * @member {baml_bridge.cffi.v1.IBamlValueUnionVariant|null|undefined} unionVariantValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.unionVariantValue = null;
 
-                /**
-                 * BamlOutboundValue handleValue.
-                 * @member {baml_bridge.cffi.v1.IBamlOutboundHandle|null|undefined} handleValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.handleValue = null;
 
-                /**
-                 * BamlOutboundValue mediaValue.
-                 * @member {baml_bridge.cffi.v1.IBamlValueMedia|null|undefined} mediaValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.mediaValue = null;
 
-                /**
-                 * BamlOutboundValue promptAstValue.
-                 * @member {baml_bridge.cffi.v1.IBamlValuePromptAst|null|undefined} promptAstValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.promptAstValue = null;
 
-                /**
-                 * BamlOutboundValue uint8arrayValue.
-                 * @member {Uint8Array|null|undefined} uint8arrayValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.uint8arrayValue = null;
 
-                /**
-                 * BamlOutboundValue bigintValue.
-                 * @member {string|null|undefined} bigintValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.bigintValue = null;
 
-                /**
-                 * BamlOutboundValue tyValue.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} tyValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.tyValue = null;
 
-                /**
-                 * BamlOutboundValue tupleValue.
-                 * @member {baml_bridge.cffi.v1.IBamlValueTuple|null|undefined} tupleValue
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 BamlOutboundValue.prototype.tupleValue = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * BamlOutboundValue value.
-                 * @member {"nullValue"|"stringValue"|"intValue"|"floatValue"|"boolValue"|"classValue"|"enumValue"|"literalValue"|"listValue"|"mapValue"|"unionVariantValue"|"handleValue"|"mediaValue"|"promptAstValue"|"uint8arrayValue"|"bigintValue"|"tyValue"|"tupleValue"|undefined} value
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 */
                 Object.defineProperty(BamlOutboundValue.prototype, "value", {
                     get: $util.oneOfGetter($oneOfFields = ["nullValue", "stringValue", "intValue", "floatValue", "boolValue", "classValue", "enumValue", "literalValue", "listValue", "mapValue", "unionVariantValue", "handleValue", "mediaValue", "promptAstValue", "uint8arrayValue", "bigintValue", "tyValue", "tupleValue"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlOutboundValue instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundValue=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundValue} BamlOutboundValue instance
-                 */
                 BamlOutboundValue.create = function create(properties) {
                     return new BamlOutboundValue(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlOutboundValue message. Does not implicitly {@link baml_bridge.cffi.v1.BamlOutboundValue.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundValue} message BamlOutboundValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlOutboundValue.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -14587,68 +8761,48 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.nullValue != null && Object.hasOwnProperty.call(message, "nullValue"))
-                        $root.baml_bridge.cffi.v1.BamlValueNull.encode(message.nullValue, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValueNull.encode(message.nullValue, writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.stringValue != null && Object.hasOwnProperty.call(message, "stringValue"))
-                        writer.uint32(/* id 3, wireType 2 =*/26).string(message.stringValue);
+                        writer.uint32(26).string(message.stringValue);
                     if (message.intValue != null && Object.hasOwnProperty.call(message, "intValue"))
-                        writer.uint32(/* id 4, wireType 0 =*/32).int64(message.intValue);
+                        writer.uint32(32).int64(message.intValue);
                     if (message.floatValue != null && Object.hasOwnProperty.call(message, "floatValue"))
-                        writer.uint32(/* id 5, wireType 1 =*/41).double(message.floatValue);
+                        writer.uint32(41).double(message.floatValue);
                     if (message.boolValue != null && Object.hasOwnProperty.call(message, "boolValue"))
-                        writer.uint32(/* id 6, wireType 0 =*/48).bool(message.boolValue);
+                        writer.uint32(48).bool(message.boolValue);
                     if (message.classValue != null && Object.hasOwnProperty.call(message, "classValue"))
-                        $root.baml_bridge.cffi.v1.BamlValueClass.encode(message.classValue, writer.uint32(/* id 7, wireType 2 =*/58).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValueClass.encode(message.classValue, writer.uint32(58).fork(), q + 1).ldelim();
                     if (message.enumValue != null && Object.hasOwnProperty.call(message, "enumValue"))
-                        $root.baml_bridge.cffi.v1.BamlValueEnum.encode(message.enumValue, writer.uint32(/* id 8, wireType 2 =*/66).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValueEnum.encode(message.enumValue, writer.uint32(66).fork(), q + 1).ldelim();
                     if (message.literalValue != null && Object.hasOwnProperty.call(message, "literalValue"))
-                        $root.baml_bridge.cffi.v1.BamlLiteralValue.encode(message.literalValue, writer.uint32(/* id 9, wireType 2 =*/74).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlLiteralValue.encode(message.literalValue, writer.uint32(74).fork(), q + 1).ldelim();
                     if (message.listValue != null && Object.hasOwnProperty.call(message, "listValue"))
-                        $root.baml_bridge.cffi.v1.BamlValueList.encode(message.listValue, writer.uint32(/* id 11, wireType 2 =*/90).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValueList.encode(message.listValue, writer.uint32(90).fork(), q + 1).ldelim();
                     if (message.mapValue != null && Object.hasOwnProperty.call(message, "mapValue"))
-                        $root.baml_bridge.cffi.v1.BamlValueMap.encode(message.mapValue, writer.uint32(/* id 12, wireType 2 =*/98).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValueMap.encode(message.mapValue, writer.uint32(98).fork(), q + 1).ldelim();
                     if (message.unionVariantValue != null && Object.hasOwnProperty.call(message, "unionVariantValue"))
-                        $root.baml_bridge.cffi.v1.BamlValueUnionVariant.encode(message.unionVariantValue, writer.uint32(/* id 13, wireType 2 =*/106).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValueUnionVariant.encode(message.unionVariantValue, writer.uint32(106).fork(), q + 1).ldelim();
                     if (message.handleValue != null && Object.hasOwnProperty.call(message, "handleValue"))
-                        $root.baml_bridge.cffi.v1.BamlOutboundHandle.encode(message.handleValue, writer.uint32(/* id 16, wireType 2 =*/130).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlOutboundHandle.encode(message.handleValue, writer.uint32(130).fork(), q + 1).ldelim();
                     if (message.mediaValue != null && Object.hasOwnProperty.call(message, "mediaValue"))
-                        $root.baml_bridge.cffi.v1.BamlValueMedia.encode(message.mediaValue, writer.uint32(/* id 17, wireType 2 =*/138).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValueMedia.encode(message.mediaValue, writer.uint32(138).fork(), q + 1).ldelim();
                     if (message.promptAstValue != null && Object.hasOwnProperty.call(message, "promptAstValue"))
-                        $root.baml_bridge.cffi.v1.BamlValuePromptAst.encode(message.promptAstValue, writer.uint32(/* id 18, wireType 2 =*/146).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValuePromptAst.encode(message.promptAstValue, writer.uint32(146).fork(), q + 1).ldelim();
                     if (message.uint8arrayValue != null && Object.hasOwnProperty.call(message, "uint8arrayValue"))
-                        writer.uint32(/* id 19, wireType 2 =*/154).bytes(message.uint8arrayValue);
+                        writer.uint32(154).bytes(message.uint8arrayValue);
                     if (message.bigintValue != null && Object.hasOwnProperty.call(message, "bigintValue"))
-                        writer.uint32(/* id 20, wireType 2 =*/162).string(message.bigintValue);
+                        writer.uint32(162).string(message.bigintValue);
                     if (message.tyValue != null && Object.hasOwnProperty.call(message, "tyValue"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.tyValue, writer.uint32(/* id 21, wireType 2 =*/170).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.tyValue, writer.uint32(170).fork(), q + 1).ldelim();
                     if (message.tupleValue != null && Object.hasOwnProperty.call(message, "tupleValue"))
-                        $root.baml_bridge.cffi.v1.BamlValueTuple.encode(message.tupleValue, writer.uint32(/* id 23, wireType 2 =*/186).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValueTuple.encode(message.tupleValue, writer.uint32(186).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlOutboundValue message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlOutboundValue.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundValue} message BamlOutboundValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlOutboundValue.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlOutboundValue message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundValue} BamlOutboundValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlOutboundValue.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -14742,30 +8896,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlOutboundValue message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundValue} BamlOutboundValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlOutboundValue.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlOutboundValue message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlOutboundValue.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -14937,14 +9073,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlOutboundValue message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundValue} BamlOutboundValue
-                 */
                 BamlOutboundValue.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlOutboundValue)
                         return object;
@@ -15040,15 +9168,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlOutboundValue message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlOutboundValue} message BamlOutboundValue
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlOutboundValue.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -15155,25 +9274,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlOutboundValue to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlOutboundValue.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlOutboundValue
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundValue
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlOutboundValue.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -15186,24 +9290,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlOutboundHandle = (function() {
 
-                /**
-                 * Properties of a BamlOutboundHandle.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlOutboundHandle
-                 * @property {number|Long|null} [key] BamlOutboundHandle key
-                 * @property {baml_bridge.cffi.v1.BamlHandleType|null} [handleType] BamlOutboundHandle handleType
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [ty] BamlOutboundHandle ty
-                 * @property {number|Long|null} [pin] BamlOutboundHandle pin
-                 */
-
-                /**
-                 * Constructs a new BamlOutboundHandle.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlOutboundHandle.
-                 * @implements IBamlOutboundHandle
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundHandle=} [properties] Properties to set
-                 */
                 function BamlOutboundHandle(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -15211,59 +9297,18 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlOutboundHandle key.
-                 * @member {number|Long} key
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @instance
-                 */
                 BamlOutboundHandle.prototype.key = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
-                /**
-                 * BamlOutboundHandle handleType.
-                 * @member {baml_bridge.cffi.v1.BamlHandleType} handleType
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @instance
-                 */
                 BamlOutboundHandle.prototype.handleType = 0;
 
-                /**
-                 * BamlOutboundHandle ty.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} ty
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @instance
-                 */
                 BamlOutboundHandle.prototype.ty = null;
 
-                /**
-                 * BamlOutboundHandle pin.
-                 * @member {number|Long} pin
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @instance
-                 */
                 BamlOutboundHandle.prototype.pin = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
-                /**
-                 * Creates a new BamlOutboundHandle instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundHandle=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundHandle} BamlOutboundHandle instance
-                 */
                 BamlOutboundHandle.create = function create(properties) {
                     return new BamlOutboundHandle(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlOutboundHandle message. Does not implicitly {@link baml_bridge.cffi.v1.BamlOutboundHandle.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundHandle} message BamlOutboundHandle message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlOutboundHandle.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -15272,40 +9317,20 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.key != null && Object.hasOwnProperty.call(message, "key"))
-                        writer.uint32(/* id 1, wireType 0 =*/8).uint64(message.key);
+                        writer.uint32(8).uint64(message.key);
                     if (message.handleType != null && Object.hasOwnProperty.call(message, "handleType"))
-                        writer.uint32(/* id 2, wireType 0 =*/16).int32(message.handleType);
+                        writer.uint32(16).int32(message.handleType);
                     if (message.ty != null && Object.hasOwnProperty.call(message, "ty"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.ty, writer.uint32(/* id 3, wireType 2 =*/26).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.ty, writer.uint32(26).fork(), q + 1).ldelim();
                     if (message.pin != null && Object.hasOwnProperty.call(message, "pin"))
-                        writer.uint32(/* id 4, wireType 0 =*/32).uint64(message.pin);
+                        writer.uint32(32).uint64(message.pin);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlOutboundHandle message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlOutboundHandle.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundHandle} message BamlOutboundHandle message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlOutboundHandle.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlOutboundHandle message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundHandle} BamlOutboundHandle
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlOutboundHandle.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -15343,30 +9368,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlOutboundHandle message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundHandle} BamlOutboundHandle
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlOutboundHandle.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlOutboundHandle message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlOutboundHandle.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -15410,14 +9417,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlOutboundHandle message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundHandle} BamlOutboundHandle
-                 */
                 BamlOutboundHandle.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlOutboundHandle)
                         return object;
@@ -15526,15 +9525,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlOutboundHandle message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlOutboundHandle} message BamlOutboundHandle
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlOutboundHandle.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -15578,25 +9568,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlOutboundHandle to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlOutboundHandle.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlOutboundHandle
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundHandle
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlOutboundHandle.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -15609,20 +9584,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValueNull = (function() {
 
-                /**
-                 * Properties of a BamlValueNull.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValueNull
-                 */
-
-                /**
-                 * Constructs a new BamlValueNull.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValueNull.
-                 * @implements IBamlValueNull
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValueNull=} [properties] Properties to set
-                 */
                 function BamlValueNull(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -15630,27 +9591,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * Creates a new BamlValueNull instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValueNull
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueNull=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValueNull} BamlValueNull instance
-                 */
                 BamlValueNull.create = function create(properties) {
                     return new BamlValueNull(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValueNull message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueNull.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValueNull
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueNull} message BamlValueNull message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueNull.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -15661,30 +9605,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValueNull message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueNull.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueNull
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueNull} message BamlValueNull message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueNull.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValueNull message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValueNull
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValueNull} BamlValueNull
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueNull.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -15706,30 +9630,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValueNull message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueNull
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValueNull} BamlValueNull
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueNull.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValueNull message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValueNull
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValueNull.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -15740,14 +9646,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValueNull message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueNull
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValueNull} BamlValueNull
-                 */
                 BamlValueNull.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValueNull)
                         return object;
@@ -15760,38 +9658,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return new $root.baml_bridge.cffi.v1.BamlValueNull();
                 };
 
-                /**
-                 * Creates a plain object from a BamlValueNull message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueNull
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValueNull} message BamlValueNull
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValueNull.toObject = function toObject() {
                     return {};
                 };
 
-                /**
-                 * Converts this BamlValueNull to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValueNull
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValueNull.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValueNull
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValueNull
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValueNull.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -15804,22 +9678,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValueList = (function() {
 
-                /**
-                 * Properties of a BamlValueList.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValueList
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [itemType] BamlValueList itemType
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlOutboundValue>|null} [items] BamlValueList items
-                 */
-
-                /**
-                 * Constructs a new BamlValueList.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValueList.
-                 * @implements IBamlValueList
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValueList=} [properties] Properties to set
-                 */
                 function BamlValueList(properties) {
                     this.items = [];
                     if (properties)
@@ -15828,43 +9686,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlValueList itemType.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} itemType
-                 * @memberof baml_bridge.cffi.v1.BamlValueList
-                 * @instance
-                 */
                 BamlValueList.prototype.itemType = null;
 
-                /**
-                 * BamlValueList items.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlOutboundValue>} items
-                 * @memberof baml_bridge.cffi.v1.BamlValueList
-                 * @instance
-                 */
                 BamlValueList.prototype.items = $util.emptyArray;
 
-                /**
-                 * Creates a new BamlValueList instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValueList
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueList=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValueList} BamlValueList instance
-                 */
                 BamlValueList.create = function create(properties) {
                     return new BamlValueList(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValueList message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueList.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValueList
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueList} message BamlValueList message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueList.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -15873,37 +9702,17 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.itemType != null && Object.hasOwnProperty.call(message, "itemType"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.itemType, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.itemType, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.items != null && message.items.length)
                         for (let i = 0; i < message.items.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.items[i], writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.items[i], writer.uint32(18).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValueList message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueList.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueList
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueList} message BamlValueList message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueList.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValueList message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValueList
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValueList} BamlValueList
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueList.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -15935,30 +9744,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValueList message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueList
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValueList} BamlValueList
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueList.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValueList message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValueList
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValueList.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -15983,14 +9774,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValueList message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueList
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValueList} BamlValueList
-                 */
                 BamlValueList.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValueList)
                         return object;
@@ -16019,15 +9802,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlValueList message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueList
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValueList} message BamlValueList
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValueList.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -16050,25 +9824,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlValueList to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValueList
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValueList.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValueList
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValueList
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValueList.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -16081,22 +9840,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValueTuple = (function() {
 
-                /**
-                 * Properties of a BamlValueTuple.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValueTuple
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlOutboundValue>|null} [items] BamlValueTuple items
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [tupleType] BamlValueTuple tupleType
-                 */
-
-                /**
-                 * Constructs a new BamlValueTuple.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValueTuple.
-                 * @implements IBamlValueTuple
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValueTuple=} [properties] Properties to set
-                 */
                 function BamlValueTuple(properties) {
                     this.items = [];
                     if (properties)
@@ -16105,43 +9848,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlValueTuple items.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlOutboundValue>} items
-                 * @memberof baml_bridge.cffi.v1.BamlValueTuple
-                 * @instance
-                 */
                 BamlValueTuple.prototype.items = $util.emptyArray;
 
-                /**
-                 * BamlValueTuple tupleType.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} tupleType
-                 * @memberof baml_bridge.cffi.v1.BamlValueTuple
-                 * @instance
-                 */
                 BamlValueTuple.prototype.tupleType = null;
 
-                /**
-                 * Creates a new BamlValueTuple instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValueTuple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueTuple=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValueTuple} BamlValueTuple instance
-                 */
                 BamlValueTuple.create = function create(properties) {
                     return new BamlValueTuple(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValueTuple message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueTuple.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValueTuple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueTuple} message BamlValueTuple message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueTuple.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -16151,36 +9865,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                         throw Error("max depth exceeded");
                     if (message.items != null && message.items.length)
                         for (let i = 0; i < message.items.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.items[i], writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.items[i], writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.tupleType != null && Object.hasOwnProperty.call(message, "tupleType"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.tupleType, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.tupleType, writer.uint32(18).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValueTuple message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueTuple.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueTuple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueTuple} message BamlValueTuple message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueTuple.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValueTuple message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValueTuple
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValueTuple} BamlValueTuple
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueTuple.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -16212,30 +9906,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValueTuple message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueTuple
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValueTuple} BamlValueTuple
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueTuple.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValueTuple message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValueTuple
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValueTuple.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -16260,14 +9936,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValueTuple message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueTuple
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValueTuple} BamlValueTuple
-                 */
                 BamlValueTuple.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValueTuple)
                         return object;
@@ -16296,15 +9964,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlValueTuple message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueTuple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValueTuple} message BamlValueTuple
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValueTuple.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -16327,25 +9986,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlValueTuple to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValueTuple
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValueTuple.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValueTuple
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValueTuple
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValueTuple.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -16358,22 +10002,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlOutboundMapEntry = (function() {
 
-                /**
-                 * Properties of a BamlOutboundMapEntry.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlOutboundMapEntry
-                 * @property {string|null} [key] BamlOutboundMapEntry key
-                 * @property {baml_bridge.cffi.v1.IBamlOutboundValue|null} [value] BamlOutboundMapEntry value
-                 */
-
-                /**
-                 * Constructs a new BamlOutboundMapEntry.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlOutboundMapEntry.
-                 * @implements IBamlOutboundMapEntry
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundMapEntry=} [properties] Properties to set
-                 */
                 function BamlOutboundMapEntry(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -16381,43 +10009,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlOutboundMapEntry key.
-                 * @member {string} key
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundMapEntry
-                 * @instance
-                 */
                 BamlOutboundMapEntry.prototype.key = "";
 
-                /**
-                 * BamlOutboundMapEntry value.
-                 * @member {baml_bridge.cffi.v1.IBamlOutboundValue|null|undefined} value
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundMapEntry
-                 * @instance
-                 */
                 BamlOutboundMapEntry.prototype.value = null;
 
-                /**
-                 * Creates a new BamlOutboundMapEntry instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundMapEntry
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundMapEntry=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundMapEntry} BamlOutboundMapEntry instance
-                 */
                 BamlOutboundMapEntry.create = function create(properties) {
                     return new BamlOutboundMapEntry(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlOutboundMapEntry message. Does not implicitly {@link baml_bridge.cffi.v1.BamlOutboundMapEntry.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundMapEntry
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundMapEntry} message BamlOutboundMapEntry message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlOutboundMapEntry.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -16426,36 +10025,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.key != null && Object.hasOwnProperty.call(message, "key"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.key);
+                        writer.uint32(10).string(message.key);
                     if (message.value != null && Object.hasOwnProperty.call(message, "value"))
-                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.value, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.value, writer.uint32(18).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlOutboundMapEntry message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlOutboundMapEntry.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundMapEntry
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlOutboundMapEntry} message BamlOutboundMapEntry message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlOutboundMapEntry.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlOutboundMapEntry message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundMapEntry
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundMapEntry} BamlOutboundMapEntry
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlOutboundMapEntry.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -16485,30 +10064,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlOutboundMapEntry message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundMapEntry
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundMapEntry} BamlOutboundMapEntry
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlOutboundMapEntry.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlOutboundMapEntry message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundMapEntry
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlOutboundMapEntry.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -16527,14 +10088,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlOutboundMapEntry message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundMapEntry
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlOutboundMapEntry} BamlOutboundMapEntry
-                 */
                 BamlOutboundMapEntry.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlOutboundMapEntry)
                         return object;
@@ -16555,15 +10108,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlOutboundMapEntry message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundMapEntry
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlOutboundMapEntry} message BamlOutboundMapEntry
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlOutboundMapEntry.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -16583,25 +10127,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlOutboundMapEntry to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundMapEntry
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlOutboundMapEntry.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlOutboundMapEntry
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlOutboundMapEntry
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlOutboundMapEntry.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -16614,23 +10143,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValueMap = (function() {
 
-                /**
-                 * Properties of a BamlValueMap.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValueMap
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [keyType] BamlValueMap keyType
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [valueType] BamlValueMap valueType
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlOutboundMapEntry>|null} [entries] BamlValueMap entries
-                 */
-
-                /**
-                 * Constructs a new BamlValueMap.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValueMap.
-                 * @implements IBamlValueMap
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValueMap=} [properties] Properties to set
-                 */
                 function BamlValueMap(properties) {
                     this.entries = [];
                     if (properties)
@@ -16639,51 +10151,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlValueMap keyType.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} keyType
-                 * @memberof baml_bridge.cffi.v1.BamlValueMap
-                 * @instance
-                 */
                 BamlValueMap.prototype.keyType = null;
 
-                /**
-                 * BamlValueMap valueType.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} valueType
-                 * @memberof baml_bridge.cffi.v1.BamlValueMap
-                 * @instance
-                 */
                 BamlValueMap.prototype.valueType = null;
 
-                /**
-                 * BamlValueMap entries.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlOutboundMapEntry>} entries
-                 * @memberof baml_bridge.cffi.v1.BamlValueMap
-                 * @instance
-                 */
                 BamlValueMap.prototype.entries = $util.emptyArray;
 
-                /**
-                 * Creates a new BamlValueMap instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValueMap
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueMap=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValueMap} BamlValueMap instance
-                 */
                 BamlValueMap.create = function create(properties) {
                     return new BamlValueMap(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValueMap message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueMap.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValueMap
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueMap} message BamlValueMap message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueMap.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -16692,39 +10169,19 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.keyType != null && Object.hasOwnProperty.call(message, "keyType"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.keyType, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.keyType, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.valueType != null && Object.hasOwnProperty.call(message, "valueType"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.valueType, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.valueType, writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.entries != null && message.entries.length)
                         for (let i = 0; i < message.entries.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlOutboundMapEntry.encode(message.entries[i], writer.uint32(/* id 3, wireType 2 =*/26).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlOutboundMapEntry.encode(message.entries[i], writer.uint32(26).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValueMap message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueMap.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueMap
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueMap} message BamlValueMap message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueMap.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValueMap message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValueMap
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValueMap} BamlValueMap
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueMap.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -16760,30 +10217,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValueMap message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueMap
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValueMap} BamlValueMap
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueMap.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValueMap message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValueMap
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValueMap.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -16813,14 +10252,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValueMap message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueMap
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValueMap} BamlValueMap
-                 */
                 BamlValueMap.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValueMap)
                         return object;
@@ -16854,15 +10285,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlValueMap message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueMap
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValueMap} message BamlValueMap
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValueMap.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -16889,25 +10311,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlValueMap to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValueMap
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValueMap.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValueMap
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValueMap
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValueMap.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -16920,23 +10327,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValueClass = (function() {
 
-                /**
-                 * Properties of a BamlValueClass.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValueClass
-                 * @property {string|null} [name] BamlValueClass name
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlOutboundMapEntry>|null} [fields] BamlValueClass fields
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlTy>|null} [typeArgs] BamlValueClass typeArgs
-                 */
-
-                /**
-                 * Constructs a new BamlValueClass.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValueClass.
-                 * @implements IBamlValueClass
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValueClass=} [properties] Properties to set
-                 */
                 function BamlValueClass(properties) {
                     this.fields = [];
                     this.typeArgs = [];
@@ -16946,51 +10336,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlValueClass name.
-                 * @member {string} name
-                 * @memberof baml_bridge.cffi.v1.BamlValueClass
-                 * @instance
-                 */
                 BamlValueClass.prototype.name = "";
 
-                /**
-                 * BamlValueClass fields.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlOutboundMapEntry>} fields
-                 * @memberof baml_bridge.cffi.v1.BamlValueClass
-                 * @instance
-                 */
                 BamlValueClass.prototype.fields = $util.emptyArray;
 
-                /**
-                 * BamlValueClass typeArgs.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlTy>} typeArgs
-                 * @memberof baml_bridge.cffi.v1.BamlValueClass
-                 * @instance
-                 */
                 BamlValueClass.prototype.typeArgs = $util.emptyArray;
 
-                /**
-                 * Creates a new BamlValueClass instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValueClass
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueClass=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValueClass} BamlValueClass instance
-                 */
                 BamlValueClass.create = function create(properties) {
                     return new BamlValueClass(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValueClass message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueClass.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValueClass
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueClass} message BamlValueClass message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueClass.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -16999,40 +10354,20 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.name != null && Object.hasOwnProperty.call(message, "name"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.name);
+                        writer.uint32(10).string(message.name);
                     if (message.fields != null && message.fields.length)
                         for (let i = 0; i < message.fields.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlOutboundMapEntry.encode(message.fields[i], writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlOutboundMapEntry.encode(message.fields[i], writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.typeArgs != null && message.typeArgs.length)
                         for (let i = 0; i < message.typeArgs.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlTy.encode(message.typeArgs[i], writer.uint32(/* id 3, wireType 2 =*/26).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlTy.encode(message.typeArgs[i], writer.uint32(26).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValueClass message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueClass.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueClass
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueClass} message BamlValueClass message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueClass.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValueClass message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValueClass
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValueClass} BamlValueClass
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueClass.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -17070,30 +10405,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValueClass message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueClass
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValueClass} BamlValueClass
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueClass.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValueClass message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValueClass
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValueClass.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -17125,14 +10442,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValueClass message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueClass
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValueClass} BamlValueClass
-                 */
                 BamlValueClass.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValueClass)
                         return object;
@@ -17168,15 +10477,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlValueClass message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueClass
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValueClass} message BamlValueClass
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValueClass.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -17206,25 +10506,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlValueClass to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValueClass
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValueClass.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValueClass
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValueClass
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValueClass.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -17237,23 +10522,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValueEnum = (function() {
 
-                /**
-                 * Properties of a BamlValueEnum.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValueEnum
-                 * @property {string|null} [name] BamlValueEnum name
-                 * @property {string|null} [value] BamlValueEnum value
-                 * @property {boolean|null} [isDynamic] BamlValueEnum isDynamic
-                 */
-
-                /**
-                 * Constructs a new BamlValueEnum.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValueEnum.
-                 * @implements IBamlValueEnum
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValueEnum=} [properties] Properties to set
-                 */
                 function BamlValueEnum(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -17261,51 +10529,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlValueEnum name.
-                 * @member {string} name
-                 * @memberof baml_bridge.cffi.v1.BamlValueEnum
-                 * @instance
-                 */
                 BamlValueEnum.prototype.name = "";
 
-                /**
-                 * BamlValueEnum value.
-                 * @member {string} value
-                 * @memberof baml_bridge.cffi.v1.BamlValueEnum
-                 * @instance
-                 */
                 BamlValueEnum.prototype.value = "";
 
-                /**
-                 * BamlValueEnum isDynamic.
-                 * @member {boolean} isDynamic
-                 * @memberof baml_bridge.cffi.v1.BamlValueEnum
-                 * @instance
-                 */
                 BamlValueEnum.prototype.isDynamic = false;
 
-                /**
-                 * Creates a new BamlValueEnum instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValueEnum
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueEnum=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValueEnum} BamlValueEnum instance
-                 */
                 BamlValueEnum.create = function create(properties) {
                     return new BamlValueEnum(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValueEnum message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueEnum.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValueEnum
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueEnum} message BamlValueEnum message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueEnum.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -17314,38 +10547,18 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.name != null && Object.hasOwnProperty.call(message, "name"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.name);
+                        writer.uint32(10).string(message.name);
                     if (message.value != null && Object.hasOwnProperty.call(message, "value"))
-                        writer.uint32(/* id 2, wireType 2 =*/18).string(message.value);
+                        writer.uint32(18).string(message.value);
                     if (message.isDynamic != null && Object.hasOwnProperty.call(message, "isDynamic"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).bool(message.isDynamic);
+                        writer.uint32(24).bool(message.isDynamic);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValueEnum message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueEnum.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueEnum
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueEnum} message BamlValueEnum message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueEnum.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValueEnum message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValueEnum
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValueEnum} BamlValueEnum
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueEnum.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -17379,30 +10592,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValueEnum message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueEnum
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValueEnum} BamlValueEnum
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueEnum.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValueEnum message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValueEnum
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValueEnum.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -17422,14 +10617,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValueEnum message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueEnum
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValueEnum} BamlValueEnum
-                 */
                 BamlValueEnum.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValueEnum)
                         return object;
@@ -17449,15 +10636,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlValueEnum message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueEnum
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValueEnum} message BamlValueEnum
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValueEnum.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -17480,25 +10658,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlValueEnum to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValueEnum
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValueEnum.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValueEnum
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValueEnum
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValueEnum.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -17511,27 +10674,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValueUnionVariant = (function() {
 
-                /**
-                 * Properties of a BamlValueUnionVariant.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValueUnionVariant
-                 * @property {string|null} [name] BamlValueUnionVariant name
-                 * @property {boolean|null} [isOptional] BamlValueUnionVariant isOptional
-                 * @property {boolean|null} [isSinglePattern] BamlValueUnionVariant isSinglePattern
-                 * @property {baml_bridge.cffi.v1.IBamlTy|null} [selfType] BamlValueUnionVariant selfType
-                 * @property {string|null} [valueOptionName] BamlValueUnionVariant valueOptionName
-                 * @property {baml_bridge.cffi.v1.IBamlOutboundValue|null} [value] BamlValueUnionVariant value
-                 * @property {number|null} [selectedOptionIndex] BamlValueUnionVariant selectedOptionIndex
-                 */
-
-                /**
-                 * Constructs a new BamlValueUnionVariant.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValueUnionVariant.
-                 * @implements IBamlValueUnionVariant
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValueUnionVariant=} [properties] Properties to set
-                 */
                 function BamlValueUnionVariant(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -17539,92 +10681,31 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlValueUnionVariant name.
-                 * @member {string} name
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @instance
-                 */
                 BamlValueUnionVariant.prototype.name = "";
 
-                /**
-                 * BamlValueUnionVariant isOptional.
-                 * @member {boolean} isOptional
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @instance
-                 */
                 BamlValueUnionVariant.prototype.isOptional = false;
 
-                /**
-                 * BamlValueUnionVariant isSinglePattern.
-                 * @member {boolean} isSinglePattern
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @instance
-                 */
                 BamlValueUnionVariant.prototype.isSinglePattern = false;
 
-                /**
-                 * BamlValueUnionVariant selfType.
-                 * @member {baml_bridge.cffi.v1.IBamlTy|null|undefined} selfType
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @instance
-                 */
                 BamlValueUnionVariant.prototype.selfType = null;
 
-                /**
-                 * BamlValueUnionVariant valueOptionName.
-                 * @member {string} valueOptionName
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @instance
-                 */
                 BamlValueUnionVariant.prototype.valueOptionName = "";
 
-                /**
-                 * BamlValueUnionVariant value.
-                 * @member {baml_bridge.cffi.v1.IBamlOutboundValue|null|undefined} value
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @instance
-                 */
                 BamlValueUnionVariant.prototype.value = null;
 
-                /**
-                 * BamlValueUnionVariant selectedOptionIndex.
-                 * @member {number|null|undefined} selectedOptionIndex
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @instance
-                 */
                 BamlValueUnionVariant.prototype.selectedOptionIndex = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                // Virtual OneOf for proto3 optional field
                 Object.defineProperty(BamlValueUnionVariant.prototype, "_selectedOptionIndex", {
                     get: $util.oneOfGetter($oneOfFields = ["selectedOptionIndex"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlValueUnionVariant instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueUnionVariant=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValueUnionVariant} BamlValueUnionVariant instance
-                 */
                 BamlValueUnionVariant.create = function create(properties) {
                     return new BamlValueUnionVariant(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValueUnionVariant message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueUnionVariant.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueUnionVariant} message BamlValueUnionVariant message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueUnionVariant.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -17633,46 +10714,26 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.name != null && Object.hasOwnProperty.call(message, "name"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.name);
+                        writer.uint32(10).string(message.name);
                     if (message.isOptional != null && Object.hasOwnProperty.call(message, "isOptional"))
-                        writer.uint32(/* id 2, wireType 0 =*/16).bool(message.isOptional);
+                        writer.uint32(16).bool(message.isOptional);
                     if (message.isSinglePattern != null && Object.hasOwnProperty.call(message, "isSinglePattern"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).bool(message.isSinglePattern);
+                        writer.uint32(24).bool(message.isSinglePattern);
                     if (message.selfType != null && Object.hasOwnProperty.call(message, "selfType"))
-                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.selfType, writer.uint32(/* id 4, wireType 2 =*/34).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlTy.encode(message.selfType, writer.uint32(34).fork(), q + 1).ldelim();
                     if (message.valueOptionName != null && Object.hasOwnProperty.call(message, "valueOptionName"))
-                        writer.uint32(/* id 5, wireType 2 =*/42).string(message.valueOptionName);
+                        writer.uint32(42).string(message.valueOptionName);
                     if (message.value != null && Object.hasOwnProperty.call(message, "value"))
-                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.value, writer.uint32(/* id 6, wireType 2 =*/50).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.value, writer.uint32(50).fork(), q + 1).ldelim();
                     if (message.selectedOptionIndex != null && Object.hasOwnProperty.call(message, "selectedOptionIndex"))
-                        writer.uint32(/* id 8, wireType 0 =*/64).uint32(message.selectedOptionIndex);
+                        writer.uint32(64).uint32(message.selectedOptionIndex);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValueUnionVariant message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueUnionVariant.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueUnionVariant} message BamlValueUnionVariant message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueUnionVariant.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValueUnionVariant message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValueUnionVariant} BamlValueUnionVariant
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueUnionVariant.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -17722,30 +10783,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValueUnionVariant message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValueUnionVariant} BamlValueUnionVariant
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueUnionVariant.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValueUnionVariant message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValueUnionVariant.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -17784,14 +10827,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValueUnionVariant message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValueUnionVariant} BamlValueUnionVariant
-                 */
                 BamlValueUnionVariant.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValueUnionVariant)
                         return object;
@@ -17825,15 +10860,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlValueUnionVariant message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValueUnionVariant} message BamlValueUnionVariant
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValueUnionVariant.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -17870,25 +10896,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlValueUnionVariant to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValueUnionVariant.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValueUnionVariant
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValueUnionVariant
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValueUnionVariant.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -17899,16 +10910,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                 return BamlValueUnionVariant;
             })();
 
-            /**
-             * MediaTypeEnum enum.
-             * @name baml_bridge.cffi.v1.MediaTypeEnum
-             * @enum {number}
-             * @property {number} MEDIA_TYPE_UNSPECIFIED=0 MEDIA_TYPE_UNSPECIFIED value
-             * @property {number} IMAGE=1 IMAGE value
-             * @property {number} AUDIO=2 AUDIO value
-             * @property {number} PDF=3 PDF value
-             * @property {number} VIDEO=4 VIDEO value
-             */
             v1.MediaTypeEnum = (function() {
                 const valuesById = {}, values = Object.create(valuesById);
                 values[valuesById[0] = "MEDIA_TYPE_UNSPECIFIED"] = 0;
@@ -17921,25 +10922,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValueMedia = (function() {
 
-                /**
-                 * Properties of a BamlValueMedia.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValueMedia
-                 * @property {baml_bridge.cffi.v1.MediaTypeEnum|null} [media] BamlValueMedia media
-                 * @property {string|null} [mimeType] BamlValueMedia mimeType
-                 * @property {string|null} [url] BamlValueMedia url
-                 * @property {string|null} [base64] BamlValueMedia base64
-                 * @property {baml_bridge.cffi.v1.IBamlValueMediaFileContent|null} [fileContent] BamlValueMedia fileContent
-                 */
-
-                /**
-                 * Constructs a new BamlValueMedia.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValueMedia.
-                 * @implements IBamlValueMedia
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValueMedia=} [properties] Properties to set
-                 */
                 function BamlValueMedia(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -17947,87 +10929,32 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlValueMedia media.
-                 * @member {baml_bridge.cffi.v1.MediaTypeEnum} media
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @instance
-                 */
                 BamlValueMedia.prototype.media = 0;
 
-                /**
-                 * BamlValueMedia mimeType.
-                 * @member {string|null|undefined} mimeType
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @instance
-                 */
                 BamlValueMedia.prototype.mimeType = null;
 
-                /**
-                 * BamlValueMedia url.
-                 * @member {string|null|undefined} url
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @instance
-                 */
                 BamlValueMedia.prototype.url = null;
 
-                /**
-                 * BamlValueMedia base64.
-                 * @member {string|null|undefined} base64
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @instance
-                 */
                 BamlValueMedia.prototype.base64 = null;
 
-                /**
-                 * BamlValueMedia fileContent.
-                 * @member {baml_bridge.cffi.v1.IBamlValueMediaFileContent|null|undefined} fileContent
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @instance
-                 */
                 BamlValueMedia.prototype.fileContent = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                // Virtual OneOf for proto3 optional field
                 Object.defineProperty(BamlValueMedia.prototype, "_mimeType", {
                     get: $util.oneOfGetter($oneOfFields = ["mimeType"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * BamlValueMedia value.
-                 * @member {"url"|"base64"|"fileContent"|undefined} value
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @instance
-                 */
                 Object.defineProperty(BamlValueMedia.prototype, "value", {
                     get: $util.oneOfGetter($oneOfFields = ["url", "base64", "fileContent"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlValueMedia instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueMedia=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValueMedia} BamlValueMedia instance
-                 */
                 BamlValueMedia.create = function create(properties) {
                     return new BamlValueMedia(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValueMedia message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueMedia.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueMedia} message BamlValueMedia message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueMedia.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -18036,42 +10963,22 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.media != null && Object.hasOwnProperty.call(message, "media"))
-                        writer.uint32(/* id 1, wireType 0 =*/8).int32(message.media);
+                        writer.uint32(8).int32(message.media);
                     if (message.mimeType != null && Object.hasOwnProperty.call(message, "mimeType"))
-                        writer.uint32(/* id 2, wireType 2 =*/18).string(message.mimeType);
+                        writer.uint32(18).string(message.mimeType);
                     if (message.url != null && Object.hasOwnProperty.call(message, "url"))
-                        writer.uint32(/* id 3, wireType 2 =*/26).string(message.url);
+                        writer.uint32(26).string(message.url);
                     if (message.base64 != null && Object.hasOwnProperty.call(message, "base64"))
-                        writer.uint32(/* id 4, wireType 2 =*/34).string(message.base64);
+                        writer.uint32(34).string(message.base64);
                     if (message.fileContent != null && Object.hasOwnProperty.call(message, "fileContent"))
-                        $root.baml_bridge.cffi.v1.BamlValueMediaFileContent.encode(message.fileContent, writer.uint32(/* id 6, wireType 2 =*/50).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValueMediaFileContent.encode(message.fileContent, writer.uint32(50).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValueMedia message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueMedia.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueMedia} message BamlValueMedia message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueMedia.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValueMedia message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValueMedia} BamlValueMedia
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueMedia.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -18113,30 +11020,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValueMedia message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValueMedia} BamlValueMedia
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueMedia.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValueMedia message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValueMedia.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -18186,14 +11075,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValueMedia message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValueMedia} BamlValueMedia
-                 */
                 BamlValueMedia.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValueMedia)
                         return object;
@@ -18246,15 +11127,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlValueMedia message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValueMedia} message BamlValueMedia
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValueMedia.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -18290,25 +11162,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlValueMedia to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValueMedia.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValueMedia
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValueMedia
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValueMedia.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -18321,22 +11178,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValueMediaFileContent = (function() {
 
-                /**
-                 * Properties of a BamlValueMediaFileContent.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValueMediaFileContent
-                 * @property {string|null} [name] BamlValueMediaFileContent name
-                 * @property {string|null} [base64] BamlValueMediaFileContent base64
-                 */
-
-                /**
-                 * Constructs a new BamlValueMediaFileContent.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValueMediaFileContent.
-                 * @implements IBamlValueMediaFileContent
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValueMediaFileContent=} [properties] Properties to set
-                 */
                 function BamlValueMediaFileContent(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -18344,43 +11185,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlValueMediaFileContent name.
-                 * @member {string} name
-                 * @memberof baml_bridge.cffi.v1.BamlValueMediaFileContent
-                 * @instance
-                 */
                 BamlValueMediaFileContent.prototype.name = "";
 
-                /**
-                 * BamlValueMediaFileContent base64.
-                 * @member {string} base64
-                 * @memberof baml_bridge.cffi.v1.BamlValueMediaFileContent
-                 * @instance
-                 */
                 BamlValueMediaFileContent.prototype.base64 = "";
 
-                /**
-                 * Creates a new BamlValueMediaFileContent instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValueMediaFileContent
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueMediaFileContent=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValueMediaFileContent} BamlValueMediaFileContent instance
-                 */
                 BamlValueMediaFileContent.create = function create(properties) {
                     return new BamlValueMediaFileContent(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValueMediaFileContent message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueMediaFileContent.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValueMediaFileContent
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueMediaFileContent} message BamlValueMediaFileContent message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueMediaFileContent.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -18389,36 +11201,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.name != null && Object.hasOwnProperty.call(message, "name"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.name);
+                        writer.uint32(10).string(message.name);
                     if (message.base64 != null && Object.hasOwnProperty.call(message, "base64"))
-                        writer.uint32(/* id 2, wireType 2 =*/18).string(message.base64);
+                        writer.uint32(18).string(message.base64);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValueMediaFileContent message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValueMediaFileContent.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueMediaFileContent
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValueMediaFileContent} message BamlValueMediaFileContent message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValueMediaFileContent.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValueMediaFileContent message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValueMediaFileContent
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValueMediaFileContent} BamlValueMediaFileContent
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueMediaFileContent.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -18448,30 +11240,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValueMediaFileContent message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValueMediaFileContent
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValueMediaFileContent} BamlValueMediaFileContent
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValueMediaFileContent.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValueMediaFileContent message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValueMediaFileContent
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValueMediaFileContent.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -18488,14 +11262,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValueMediaFileContent message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueMediaFileContent
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValueMediaFileContent} BamlValueMediaFileContent
-                 */
                 BamlValueMediaFileContent.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValueMediaFileContent)
                         return object;
@@ -18513,15 +11279,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlValueMediaFileContent message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValueMediaFileContent
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValueMediaFileContent} message BamlValueMediaFileContent
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValueMediaFileContent.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -18541,25 +11298,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlValueMediaFileContent to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValueMediaFileContent
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValueMediaFileContent.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValueMediaFileContent
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValueMediaFileContent
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValueMediaFileContent.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -18572,23 +11314,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValuePromptAst = (function() {
 
-                /**
-                 * Properties of a BamlValuePromptAst.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValuePromptAst
-                 * @property {baml_bridge.cffi.v1.IBamlValuePromptAstSimple|null} [simple] BamlValuePromptAst simple
-                 * @property {baml_bridge.cffi.v1.IBamlValuePromptAstMessage|null} [message] BamlValuePromptAst message
-                 * @property {baml_bridge.cffi.v1.IBamlValuePromptAstMultiple|null} [multiple] BamlValuePromptAst multiple
-                 */
-
-                /**
-                 * Constructs a new BamlValuePromptAst.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValuePromptAst.
-                 * @implements IBamlValuePromptAst
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAst=} [properties] Properties to set
-                 */
                 function BamlValuePromptAst(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -18596,65 +11321,23 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlValuePromptAst simple.
-                 * @member {baml_bridge.cffi.v1.IBamlValuePromptAstSimple|null|undefined} simple
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @instance
-                 */
                 BamlValuePromptAst.prototype.simple = null;
 
-                /**
-                 * BamlValuePromptAst message.
-                 * @member {baml_bridge.cffi.v1.IBamlValuePromptAstMessage|null|undefined} message
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @instance
-                 */
                 BamlValuePromptAst.prototype.message = null;
 
-                /**
-                 * BamlValuePromptAst multiple.
-                 * @member {baml_bridge.cffi.v1.IBamlValuePromptAstMultiple|null|undefined} multiple
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @instance
-                 */
                 BamlValuePromptAst.prototype.multiple = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * BamlValuePromptAst value.
-                 * @member {"simple"|"message"|"multiple"|undefined} value
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @instance
-                 */
                 Object.defineProperty(BamlValuePromptAst.prototype, "value", {
                     get: $util.oneOfGetter($oneOfFields = ["simple", "message", "multiple"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlValuePromptAst instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAst=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAst} BamlValuePromptAst instance
-                 */
                 BamlValuePromptAst.create = function create(properties) {
                     return new BamlValuePromptAst(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValuePromptAst message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValuePromptAst.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAst} message BamlValuePromptAst message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValuePromptAst.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -18663,38 +11346,18 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.simple != null && Object.hasOwnProperty.call(message, "simple"))
-                        $root.baml_bridge.cffi.v1.BamlValuePromptAstSimple.encode(message.simple, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValuePromptAstSimple.encode(message.simple, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.message != null && Object.hasOwnProperty.call(message, "message"))
-                        $root.baml_bridge.cffi.v1.BamlValuePromptAstMessage.encode(message.message, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValuePromptAstMessage.encode(message.message, writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.multiple != null && Object.hasOwnProperty.call(message, "multiple"))
-                        $root.baml_bridge.cffi.v1.BamlValuePromptAstMultiple.encode(message.multiple, writer.uint32(/* id 3, wireType 2 =*/26).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValuePromptAstMultiple.encode(message.multiple, writer.uint32(26).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValuePromptAst message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValuePromptAst.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAst} message BamlValuePromptAst message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValuePromptAst.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValuePromptAst message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAst} BamlValuePromptAst
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValuePromptAst.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -18728,30 +11391,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValuePromptAst message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAst} BamlValuePromptAst
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValuePromptAst.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValuePromptAst message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValuePromptAst.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -18791,14 +11436,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValuePromptAst message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAst} BamlValuePromptAst
-                 */
                 BamlValuePromptAst.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValuePromptAst)
                         return object;
@@ -18827,15 +11464,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlValuePromptAst message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValuePromptAst} message BamlValuePromptAst
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValuePromptAst.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -18862,25 +11490,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlValuePromptAst to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValuePromptAst.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValuePromptAst
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAst
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValuePromptAst.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -18893,23 +11506,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValuePromptAstMessage = (function() {
 
-                /**
-                 * Properties of a BamlValuePromptAstMessage.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValuePromptAstMessage
-                 * @property {string|null} [role] BamlValuePromptAstMessage role
-                 * @property {baml_bridge.cffi.v1.IBamlValuePromptAstSimple|null} [content] BamlValuePromptAstMessage content
-                 * @property {string|null} [metadataAsJson] BamlValuePromptAstMessage metadataAsJson
-                 */
-
-                /**
-                 * Constructs a new BamlValuePromptAstMessage.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValuePromptAstMessage.
-                 * @implements IBamlValuePromptAstMessage
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstMessage=} [properties] Properties to set
-                 */
                 function BamlValuePromptAstMessage(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -18917,51 +11513,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlValuePromptAstMessage role.
-                 * @member {string} role
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMessage
-                 * @instance
-                 */
                 BamlValuePromptAstMessage.prototype.role = "";
 
-                /**
-                 * BamlValuePromptAstMessage content.
-                 * @member {baml_bridge.cffi.v1.IBamlValuePromptAstSimple|null|undefined} content
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMessage
-                 * @instance
-                 */
                 BamlValuePromptAstMessage.prototype.content = null;
 
-                /**
-                 * BamlValuePromptAstMessage metadataAsJson.
-                 * @member {string} metadataAsJson
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMessage
-                 * @instance
-                 */
                 BamlValuePromptAstMessage.prototype.metadataAsJson = "";
 
-                /**
-                 * Creates a new BamlValuePromptAstMessage instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMessage
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstMessage=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstMessage} BamlValuePromptAstMessage instance
-                 */
                 BamlValuePromptAstMessage.create = function create(properties) {
                     return new BamlValuePromptAstMessage(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValuePromptAstMessage message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValuePromptAstMessage.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMessage
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstMessage} message BamlValuePromptAstMessage message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValuePromptAstMessage.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -18970,38 +11531,18 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.role != null && Object.hasOwnProperty.call(message, "role"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.role);
+                        writer.uint32(10).string(message.role);
                     if (message.content != null && Object.hasOwnProperty.call(message, "content"))
-                        $root.baml_bridge.cffi.v1.BamlValuePromptAstSimple.encode(message.content, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValuePromptAstSimple.encode(message.content, writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.metadataAsJson != null && Object.hasOwnProperty.call(message, "metadataAsJson"))
-                        writer.uint32(/* id 3, wireType 2 =*/26).string(message.metadataAsJson);
+                        writer.uint32(26).string(message.metadataAsJson);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValuePromptAstMessage message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValuePromptAstMessage.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMessage
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstMessage} message BamlValuePromptAstMessage message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValuePromptAstMessage.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValuePromptAstMessage message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMessage
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstMessage} BamlValuePromptAstMessage
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValuePromptAstMessage.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -19035,30 +11576,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValuePromptAstMessage message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMessage
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstMessage} BamlValuePromptAstMessage
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValuePromptAstMessage.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValuePromptAstMessage message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMessage
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValuePromptAstMessage.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -19080,14 +11603,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValuePromptAstMessage message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMessage
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstMessage} BamlValuePromptAstMessage
-                 */
                 BamlValuePromptAstMessage.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValuePromptAstMessage)
                         return object;
@@ -19110,15 +11625,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlValuePromptAstMessage message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMessage
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValuePromptAstMessage} message BamlValuePromptAstMessage
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValuePromptAstMessage.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -19141,25 +11647,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlValuePromptAstMessage to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMessage
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValuePromptAstMessage.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValuePromptAstMessage
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMessage
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValuePromptAstMessage.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -19172,21 +11663,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValuePromptAstMultiple = (function() {
 
-                /**
-                 * Properties of a BamlValuePromptAstMultiple.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValuePromptAstMultiple
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlValuePromptAst>|null} [items] BamlValuePromptAstMultiple items
-                 */
-
-                /**
-                 * Constructs a new BamlValuePromptAstMultiple.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValuePromptAstMultiple.
-                 * @implements IBamlValuePromptAstMultiple
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstMultiple=} [properties] Properties to set
-                 */
                 function BamlValuePromptAstMultiple(properties) {
                     this.items = [];
                     if (properties)
@@ -19195,35 +11671,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlValuePromptAstMultiple items.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlValuePromptAst>} items
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMultiple
-                 * @instance
-                 */
                 BamlValuePromptAstMultiple.prototype.items = $util.emptyArray;
 
-                /**
-                 * Creates a new BamlValuePromptAstMultiple instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMultiple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstMultiple=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstMultiple} BamlValuePromptAstMultiple instance
-                 */
                 BamlValuePromptAstMultiple.create = function create(properties) {
                     return new BamlValuePromptAstMultiple(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValuePromptAstMultiple message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValuePromptAstMultiple.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMultiple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstMultiple} message BamlValuePromptAstMultiple message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValuePromptAstMultiple.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -19233,34 +11686,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                         throw Error("max depth exceeded");
                     if (message.items != null && message.items.length)
                         for (let i = 0; i < message.items.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlValuePromptAst.encode(message.items[i], writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlValuePromptAst.encode(message.items[i], writer.uint32(10).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValuePromptAstMultiple message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValuePromptAstMultiple.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMultiple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstMultiple} message BamlValuePromptAstMultiple message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValuePromptAstMultiple.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValuePromptAstMultiple message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMultiple
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstMultiple} BamlValuePromptAstMultiple
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValuePromptAstMultiple.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -19288,30 +11721,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValuePromptAstMultiple message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMultiple
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstMultiple} BamlValuePromptAstMultiple
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValuePromptAstMultiple.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValuePromptAstMultiple message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMultiple
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValuePromptAstMultiple.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -19331,14 +11746,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValuePromptAstMultiple message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMultiple
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstMultiple} BamlValuePromptAstMultiple
-                 */
                 BamlValuePromptAstMultiple.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValuePromptAstMultiple)
                         return object;
@@ -19362,15 +11769,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlValuePromptAstMultiple message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMultiple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValuePromptAstMultiple} message BamlValuePromptAstMultiple
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValuePromptAstMultiple.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -19389,25 +11787,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlValuePromptAstMultiple to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMultiple
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValuePromptAstMultiple.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValuePromptAstMultiple
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstMultiple
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValuePromptAstMultiple.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -19420,23 +11803,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValuePromptAstSimple = (function() {
 
-                /**
-                 * Properties of a BamlValuePromptAstSimple.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValuePromptAstSimple
-                 * @property {string|null} [string] BamlValuePromptAstSimple string
-                 * @property {baml_bridge.cffi.v1.IBamlValueMedia|null} [media] BamlValuePromptAstSimple media
-                 * @property {baml_bridge.cffi.v1.IBamlValuePromptAstSimpleMultiple|null} [multiple] BamlValuePromptAstSimple multiple
-                 */
-
-                /**
-                 * Constructs a new BamlValuePromptAstSimple.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValuePromptAstSimple.
-                 * @implements IBamlValuePromptAstSimple
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstSimple=} [properties] Properties to set
-                 */
                 function BamlValuePromptAstSimple(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -19444,65 +11810,23 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlValuePromptAstSimple string.
-                 * @member {string|null|undefined} string
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @instance
-                 */
                 BamlValuePromptAstSimple.prototype.string = null;
 
-                /**
-                 * BamlValuePromptAstSimple media.
-                 * @member {baml_bridge.cffi.v1.IBamlValueMedia|null|undefined} media
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @instance
-                 */
                 BamlValuePromptAstSimple.prototype.media = null;
 
-                /**
-                 * BamlValuePromptAstSimple multiple.
-                 * @member {baml_bridge.cffi.v1.IBamlValuePromptAstSimpleMultiple|null|undefined} multiple
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @instance
-                 */
                 BamlValuePromptAstSimple.prototype.multiple = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * BamlValuePromptAstSimple value.
-                 * @member {"string"|"media"|"multiple"|undefined} value
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @instance
-                 */
                 Object.defineProperty(BamlValuePromptAstSimple.prototype, "value", {
                     get: $util.oneOfGetter($oneOfFields = ["string", "media", "multiple"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlValuePromptAstSimple instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstSimple=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstSimple} BamlValuePromptAstSimple instance
-                 */
                 BamlValuePromptAstSimple.create = function create(properties) {
                     return new BamlValuePromptAstSimple(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValuePromptAstSimple message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValuePromptAstSimple.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstSimple} message BamlValuePromptAstSimple message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValuePromptAstSimple.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -19511,38 +11835,18 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.string != null && Object.hasOwnProperty.call(message, "string"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.string);
+                        writer.uint32(10).string(message.string);
                     if (message.media != null && Object.hasOwnProperty.call(message, "media"))
-                        $root.baml_bridge.cffi.v1.BamlValueMedia.encode(message.media, writer.uint32(/* id 2, wireType 2 =*/18).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValueMedia.encode(message.media, writer.uint32(18).fork(), q + 1).ldelim();
                     if (message.multiple != null && Object.hasOwnProperty.call(message, "multiple"))
-                        $root.baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple.encode(message.multiple, writer.uint32(/* id 3, wireType 2 =*/26).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple.encode(message.multiple, writer.uint32(26).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValuePromptAstSimple message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValuePromptAstSimple.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstSimple} message BamlValuePromptAstSimple message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValuePromptAstSimple.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValuePromptAstSimple message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstSimple} BamlValuePromptAstSimple
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValuePromptAstSimple.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -19576,30 +11880,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValuePromptAstSimple message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstSimple} BamlValuePromptAstSimple
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValuePromptAstSimple.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValuePromptAstSimple message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValuePromptAstSimple.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -19636,14 +11922,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValuePromptAstSimple message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstSimple} BamlValuePromptAstSimple
-                 */
                 BamlValuePromptAstSimple.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValuePromptAstSimple)
                         return object;
@@ -19669,15 +11947,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlValuePromptAstSimple message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValuePromptAstSimple} message BamlValuePromptAstSimple
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValuePromptAstSimple.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -19704,25 +11973,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlValuePromptAstSimple to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValuePromptAstSimple.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValuePromptAstSimple
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimple
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValuePromptAstSimple.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -19735,21 +11989,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlValuePromptAstSimpleMultiple = (function() {
 
-                /**
-                 * Properties of a BamlValuePromptAstSimpleMultiple.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlValuePromptAstSimpleMultiple
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlValuePromptAstSimple>|null} [items] BamlValuePromptAstSimpleMultiple items
-                 */
-
-                /**
-                 * Constructs a new BamlValuePromptAstSimpleMultiple.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlValuePromptAstSimpleMultiple.
-                 * @implements IBamlValuePromptAstSimpleMultiple
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstSimpleMultiple=} [properties] Properties to set
-                 */
                 function BamlValuePromptAstSimpleMultiple(properties) {
                     this.items = [];
                     if (properties)
@@ -19758,35 +11997,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlValuePromptAstSimpleMultiple items.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlValuePromptAstSimple>} items
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple
-                 * @instance
-                 */
                 BamlValuePromptAstSimpleMultiple.prototype.items = $util.emptyArray;
 
-                /**
-                 * Creates a new BamlValuePromptAstSimpleMultiple instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstSimpleMultiple=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple} BamlValuePromptAstSimpleMultiple instance
-                 */
                 BamlValuePromptAstSimpleMultiple.create = function create(properties) {
                     return new BamlValuePromptAstSimpleMultiple(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlValuePromptAstSimpleMultiple message. Does not implicitly {@link baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstSimpleMultiple} message BamlValuePromptAstSimpleMultiple message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValuePromptAstSimpleMultiple.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -19796,34 +12012,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                         throw Error("max depth exceeded");
                     if (message.items != null && message.items.length)
                         for (let i = 0; i < message.items.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlValuePromptAstSimple.encode(message.items[i], writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlValuePromptAstSimple.encode(message.items[i], writer.uint32(10).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlValuePromptAstSimpleMultiple message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlValuePromptAstSimpleMultiple} message BamlValuePromptAstSimpleMultiple message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlValuePromptAstSimpleMultiple.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlValuePromptAstSimpleMultiple message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple} BamlValuePromptAstSimpleMultiple
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValuePromptAstSimpleMultiple.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -19851,30 +12047,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlValuePromptAstSimpleMultiple message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple} BamlValuePromptAstSimpleMultiple
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlValuePromptAstSimpleMultiple.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlValuePromptAstSimpleMultiple message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlValuePromptAstSimpleMultiple.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -19894,14 +12072,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlValuePromptAstSimpleMultiple message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple} BamlValuePromptAstSimpleMultiple
-                 */
                 BamlValuePromptAstSimpleMultiple.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple)
                         return object;
@@ -19925,15 +12095,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlValuePromptAstSimpleMultiple message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple} message BamlValuePromptAstSimpleMultiple
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlValuePromptAstSimpleMultiple.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -19952,25 +12113,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlValuePromptAstSimpleMultiple to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlValuePromptAstSimpleMultiple.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlValuePromptAstSimpleMultiple
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlValuePromptAstSimpleMultiple
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlValuePromptAstSimpleMultiple.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -19983,21 +12129,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlToHostCall = (function() {
 
-                /**
-                 * Properties of a BamlToHostCall.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlToHostCall
-                 * @property {Array.<baml_bridge.cffi.v1.IBamlToHostArg>|null} [args] BamlToHostCall args
-                 */
-
-                /**
-                 * Constructs a new BamlToHostCall.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlToHostCall.
-                 * @implements IBamlToHostCall
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlToHostCall=} [properties] Properties to set
-                 */
                 function BamlToHostCall(properties) {
                     this.args = [];
                     if (properties)
@@ -20006,35 +12137,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlToHostCall args.
-                 * @member {Array.<baml_bridge.cffi.v1.IBamlToHostArg>} args
-                 * @memberof baml_bridge.cffi.v1.BamlToHostCall
-                 * @instance
-                 */
                 BamlToHostCall.prototype.args = $util.emptyArray;
 
-                /**
-                 * Creates a new BamlToHostCall instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlToHostCall
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlToHostCall=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlToHostCall} BamlToHostCall instance
-                 */
                 BamlToHostCall.create = function create(properties) {
                     return new BamlToHostCall(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlToHostCall message. Does not implicitly {@link baml_bridge.cffi.v1.BamlToHostCall.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlToHostCall
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlToHostCall} message BamlToHostCall message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlToHostCall.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -20044,34 +12152,14 @@ export const baml_bridge = $root.baml_bridge = (() => {
                         throw Error("max depth exceeded");
                     if (message.args != null && message.args.length)
                         for (let i = 0; i < message.args.length; ++i)
-                            $root.baml_bridge.cffi.v1.BamlToHostArg.encode(message.args[i], writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                            $root.baml_bridge.cffi.v1.BamlToHostArg.encode(message.args[i], writer.uint32(10).fork(), q + 1).ldelim();
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlToHostCall message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlToHostCall.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlToHostCall
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlToHostCall} message BamlToHostCall message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlToHostCall.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlToHostCall message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlToHostCall
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlToHostCall} BamlToHostCall
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlToHostCall.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -20099,30 +12187,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlToHostCall message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlToHostCall
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlToHostCall} BamlToHostCall
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlToHostCall.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlToHostCall message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlToHostCall
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlToHostCall.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -20142,14 +12212,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlToHostCall message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlToHostCall
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlToHostCall} BamlToHostCall
-                 */
                 BamlToHostCall.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlToHostCall)
                         return object;
@@ -20173,15 +12235,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlToHostCall message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlToHostCall
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlToHostCall} message BamlToHostCall
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlToHostCall.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -20200,25 +12253,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlToHostCall to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlToHostCall
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlToHostCall.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlToHostCall
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlToHostCall
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlToHostCall.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -20231,27 +12269,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.HostInvocation = (function() {
 
-                /**
-                 * Properties of a HostInvocation.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IHostInvocation
-                 * @property {number|Long|null} [hostValueKey] HostInvocation hostValueKey
-                 * @property {number|null} [callbackId] HostInvocation callbackId
-                 * @property {Uint8Array|null} [applicationArgs] HostInvocation applicationArgs
-                 * @property {number|Long|null} [effectiveState] HostInvocation effectiveState
-                 * @property {number|Long|null} [hostEnvironment] HostInvocation hostEnvironment
-                 * @property {baml_bridge.cffi.v1.IBamlOutboundValue|null} [cancel] HostInvocation cancel
-                 * @property {number|Long|null} [deadlineNs] HostInvocation deadlineNs
-                 */
-
-                /**
-                 * Constructs a new HostInvocation.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a HostInvocation.
-                 * @implements IHostInvocation
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IHostInvocation=} [properties] Properties to set
-                 */
                 function HostInvocation(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -20259,92 +12276,31 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * HostInvocation hostValueKey.
-                 * @member {number|Long} hostValueKey
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @instance
-                 */
                 HostInvocation.prototype.hostValueKey = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
-                /**
-                 * HostInvocation callbackId.
-                 * @member {number} callbackId
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @instance
-                 */
                 HostInvocation.prototype.callbackId = 0;
 
-                /**
-                 * HostInvocation applicationArgs.
-                 * @member {Uint8Array} applicationArgs
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @instance
-                 */
                 HostInvocation.prototype.applicationArgs = $util.newBuffer([]);
 
-                /**
-                 * HostInvocation effectiveState.
-                 * @member {number|Long} effectiveState
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @instance
-                 */
                 HostInvocation.prototype.effectiveState = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
-                /**
-                 * HostInvocation hostEnvironment.
-                 * @member {number|Long} hostEnvironment
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @instance
-                 */
                 HostInvocation.prototype.hostEnvironment = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
-                /**
-                 * HostInvocation cancel.
-                 * @member {baml_bridge.cffi.v1.IBamlOutboundValue|null|undefined} cancel
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @instance
-                 */
                 HostInvocation.prototype.cancel = null;
 
-                /**
-                 * HostInvocation deadlineNs.
-                 * @member {number|Long|null|undefined} deadlineNs
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @instance
-                 */
                 HostInvocation.prototype.deadlineNs = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                // Virtual OneOf for proto3 optional field
                 Object.defineProperty(HostInvocation.prototype, "_deadlineNs", {
                     get: $util.oneOfGetter($oneOfFields = ["deadlineNs"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new HostInvocation instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IHostInvocation=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.HostInvocation} HostInvocation instance
-                 */
                 HostInvocation.create = function create(properties) {
                     return new HostInvocation(properties);
                 };
 
-                /**
-                 * Encodes the specified HostInvocation message. Does not implicitly {@link baml_bridge.cffi.v1.HostInvocation.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IHostInvocation} message HostInvocation message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 HostInvocation.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -20353,46 +12309,26 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.hostValueKey != null && Object.hasOwnProperty.call(message, "hostValueKey"))
-                        writer.uint32(/* id 1, wireType 0 =*/8).uint64(message.hostValueKey);
+                        writer.uint32(8).uint64(message.hostValueKey);
                     if (message.callbackId != null && Object.hasOwnProperty.call(message, "callbackId"))
-                        writer.uint32(/* id 2, wireType 0 =*/16).uint32(message.callbackId);
+                        writer.uint32(16).uint32(message.callbackId);
                     if (message.applicationArgs != null && Object.hasOwnProperty.call(message, "applicationArgs"))
-                        writer.uint32(/* id 3, wireType 2 =*/26).bytes(message.applicationArgs);
+                        writer.uint32(26).bytes(message.applicationArgs);
                     if (message.effectiveState != null && Object.hasOwnProperty.call(message, "effectiveState"))
-                        writer.uint32(/* id 4, wireType 0 =*/32).uint64(message.effectiveState);
+                        writer.uint32(32).uint64(message.effectiveState);
                     if (message.hostEnvironment != null && Object.hasOwnProperty.call(message, "hostEnvironment"))
-                        writer.uint32(/* id 5, wireType 0 =*/40).uint64(message.hostEnvironment);
+                        writer.uint32(40).uint64(message.hostEnvironment);
                     if (message.cancel != null && Object.hasOwnProperty.call(message, "cancel"))
-                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.cancel, writer.uint32(/* id 6, wireType 2 =*/50).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.cancel, writer.uint32(50).fork(), q + 1).ldelim();
                     if (message.deadlineNs != null && Object.hasOwnProperty.call(message, "deadlineNs"))
-                        writer.uint32(/* id 7, wireType 0 =*/56).uint64(message.deadlineNs);
+                        writer.uint32(56).uint64(message.deadlineNs);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified HostInvocation message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.HostInvocation.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IHostInvocation} message HostInvocation message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 HostInvocation.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a HostInvocation message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.HostInvocation} HostInvocation
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 HostInvocation.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -20442,30 +12378,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a HostInvocation message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.HostInvocation} HostInvocation
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 HostInvocation.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a HostInvocation message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 HostInvocation.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -20502,14 +12420,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a HostInvocation message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.HostInvocation} HostInvocation
-                 */
                 HostInvocation.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.HostInvocation)
                         return object;
@@ -20571,15 +12481,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a HostInvocation message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @static
-                 * @param {baml_bridge.cffi.v1.HostInvocation} message HostInvocation
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 HostInvocation.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -20654,25 +12555,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this HostInvocation to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 HostInvocation.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for HostInvocation
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.HostInvocation
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 HostInvocation.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -20685,23 +12571,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlToHostArg = (function() {
 
-                /**
-                 * Properties of a BamlToHostArg.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlToHostArg
-                 * @property {baml_bridge.cffi.v1.IBamlOutboundValue|null} [value] BamlToHostArg value
-                 * @property {string|null} [argName] BamlToHostArg argName
-                 * @property {boolean|null} [isOptionalArg] BamlToHostArg isOptionalArg
-                 */
-
-                /**
-                 * Constructs a new BamlToHostArg.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlToHostArg.
-                 * @implements IBamlToHostArg
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlToHostArg=} [properties] Properties to set
-                 */
                 function BamlToHostArg(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -20709,51 +12578,16 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlToHostArg value.
-                 * @member {baml_bridge.cffi.v1.IBamlOutboundValue|null|undefined} value
-                 * @memberof baml_bridge.cffi.v1.BamlToHostArg
-                 * @instance
-                 */
                 BamlToHostArg.prototype.value = null;
 
-                /**
-                 * BamlToHostArg argName.
-                 * @member {string} argName
-                 * @memberof baml_bridge.cffi.v1.BamlToHostArg
-                 * @instance
-                 */
                 BamlToHostArg.prototype.argName = "";
 
-                /**
-                 * BamlToHostArg isOptionalArg.
-                 * @member {boolean} isOptionalArg
-                 * @memberof baml_bridge.cffi.v1.BamlToHostArg
-                 * @instance
-                 */
                 BamlToHostArg.prototype.isOptionalArg = false;
 
-                /**
-                 * Creates a new BamlToHostArg instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlToHostArg
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlToHostArg=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlToHostArg} BamlToHostArg instance
-                 */
                 BamlToHostArg.create = function create(properties) {
                     return new BamlToHostArg(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlToHostArg message. Does not implicitly {@link baml_bridge.cffi.v1.BamlToHostArg.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlToHostArg
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlToHostArg} message BamlToHostArg message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlToHostArg.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -20762,38 +12596,18 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.value != null && Object.hasOwnProperty.call(message, "value"))
-                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.value, writer.uint32(/* id 1, wireType 2 =*/10).fork(), q + 1).ldelim();
+                        $root.baml_bridge.cffi.v1.BamlOutboundValue.encode(message.value, writer.uint32(10).fork(), q + 1).ldelim();
                     if (message.argName != null && Object.hasOwnProperty.call(message, "argName"))
-                        writer.uint32(/* id 2, wireType 2 =*/18).string(message.argName);
+                        writer.uint32(18).string(message.argName);
                     if (message.isOptionalArg != null && Object.hasOwnProperty.call(message, "isOptionalArg"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).bool(message.isOptionalArg);
+                        writer.uint32(24).bool(message.isOptionalArg);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlToHostArg message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlToHostArg.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlToHostArg
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlToHostArg} message BamlToHostArg message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlToHostArg.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlToHostArg message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlToHostArg
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlToHostArg} BamlToHostArg
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlToHostArg.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -20827,30 +12641,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlToHostArg message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlToHostArg
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlToHostArg} BamlToHostArg
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlToHostArg.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlToHostArg message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlToHostArg
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlToHostArg.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -20872,14 +12668,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlToHostArg message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlToHostArg
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlToHostArg} BamlToHostArg
-                 */
                 BamlToHostArg.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlToHostArg)
                         return object;
@@ -20902,15 +12690,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlToHostArg message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlToHostArg
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlToHostArg} message BamlToHostArg
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlToHostArg.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -20933,25 +12712,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlToHostArg to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlToHostArg
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlToHostArg.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlToHostArg
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlToHostArg
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlToHostArg.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";
@@ -20964,25 +12728,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
 
             v1.BamlLiteralValue = (function() {
 
-                /**
-                 * Properties of a BamlLiteralValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @interface IBamlLiteralValue
-                 * @property {string|null} [stringValue] BamlLiteralValue stringValue
-                 * @property {number|Long|null} [intValue] BamlLiteralValue intValue
-                 * @property {boolean|null} [boolValue] BamlLiteralValue boolValue
-                 * @property {string|null} [bigintValue] BamlLiteralValue bigintValue
-                 * @property {string|null} [floatValue] BamlLiteralValue floatValue
-                 */
-
-                /**
-                 * Constructs a new BamlLiteralValue.
-                 * @memberof baml_bridge.cffi.v1
-                 * @classdesc Represents a BamlLiteralValue.
-                 * @implements IBamlLiteralValue
-                 * @constructor
-                 * @param {baml_bridge.cffi.v1.IBamlLiteralValue=} [properties] Properties to set
-                 */
                 function BamlLiteralValue(properties) {
                     if (properties)
                         for (let keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -20990,81 +12735,27 @@ export const baml_bridge = $root.baml_bridge = (() => {
                                 this[keys[i]] = properties[keys[i]];
                 }
 
-                /**
-                 * BamlLiteralValue stringValue.
-                 * @member {string|null|undefined} stringValue
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @instance
-                 */
                 BamlLiteralValue.prototype.stringValue = null;
 
-                /**
-                 * BamlLiteralValue intValue.
-                 * @member {number|Long|null|undefined} intValue
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @instance
-                 */
                 BamlLiteralValue.prototype.intValue = null;
 
-                /**
-                 * BamlLiteralValue boolValue.
-                 * @member {boolean|null|undefined} boolValue
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @instance
-                 */
                 BamlLiteralValue.prototype.boolValue = null;
 
-                /**
-                 * BamlLiteralValue bigintValue.
-                 * @member {string|null|undefined} bigintValue
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @instance
-                 */
                 BamlLiteralValue.prototype.bigintValue = null;
 
-                /**
-                 * BamlLiteralValue floatValue.
-                 * @member {string|null|undefined} floatValue
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @instance
-                 */
                 BamlLiteralValue.prototype.floatValue = null;
 
-                // OneOf field names bound to virtual getters and setters
                 let $oneOfFields;
 
-                /**
-                 * BamlLiteralValue literal.
-                 * @member {"stringValue"|"intValue"|"boolValue"|"bigintValue"|"floatValue"|undefined} literal
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @instance
-                 */
                 Object.defineProperty(BamlLiteralValue.prototype, "literal", {
                     get: $util.oneOfGetter($oneOfFields = ["stringValue", "intValue", "boolValue", "bigintValue", "floatValue"]),
                     set: $util.oneOfSetter($oneOfFields)
                 });
 
-                /**
-                 * Creates a new BamlLiteralValue instance using the specified properties.
-                 * @function create
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlLiteralValue=} [properties] Properties to set
-                 * @returns {baml_bridge.cffi.v1.BamlLiteralValue} BamlLiteralValue instance
-                 */
                 BamlLiteralValue.create = function create(properties) {
                     return new BamlLiteralValue(properties);
                 };
 
-                /**
-                 * Encodes the specified BamlLiteralValue message. Does not implicitly {@link baml_bridge.cffi.v1.BamlLiteralValue.verify|verify} messages.
-                 * @function encode
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlLiteralValue} message BamlLiteralValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlLiteralValue.encode = function encode(message, writer, q) {
                     if (!writer)
                         writer = $Writer.create();
@@ -21073,42 +12764,22 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     if (q > $util.recursionLimit)
                         throw Error("max depth exceeded");
                     if (message.stringValue != null && Object.hasOwnProperty.call(message, "stringValue"))
-                        writer.uint32(/* id 1, wireType 2 =*/10).string(message.stringValue);
+                        writer.uint32(10).string(message.stringValue);
                     if (message.intValue != null && Object.hasOwnProperty.call(message, "intValue"))
-                        writer.uint32(/* id 2, wireType 0 =*/16).int64(message.intValue);
+                        writer.uint32(16).int64(message.intValue);
                     if (message.boolValue != null && Object.hasOwnProperty.call(message, "boolValue"))
-                        writer.uint32(/* id 3, wireType 0 =*/24).bool(message.boolValue);
+                        writer.uint32(24).bool(message.boolValue);
                     if (message.bigintValue != null && Object.hasOwnProperty.call(message, "bigintValue"))
-                        writer.uint32(/* id 4, wireType 2 =*/34).string(message.bigintValue);
+                        writer.uint32(34).string(message.bigintValue);
                     if (message.floatValue != null && Object.hasOwnProperty.call(message, "floatValue"))
-                        writer.uint32(/* id 5, wireType 2 =*/42).string(message.floatValue);
+                        writer.uint32(42).string(message.floatValue);
                     return writer;
                 };
 
-                /**
-                 * Encodes the specified BamlLiteralValue message, length delimited. Does not implicitly {@link baml_bridge.cffi.v1.BamlLiteralValue.verify|verify} messages.
-                 * @function encodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.IBamlLiteralValue} message BamlLiteralValue message or plain object to encode
-                 * @param {$protobuf.Writer} [writer] Writer to encode to
-                 * @returns {$protobuf.Writer} Writer
-                 */
                 BamlLiteralValue.encodeDelimited = function encodeDelimited(message, writer) {
                     return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
                 };
 
-                /**
-                 * Decodes a BamlLiteralValue message from the specified reader or buffer.
-                 * @function decode
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @param {number} [length] Message length if known beforehand
-                 * @returns {baml_bridge.cffi.v1.BamlLiteralValue} BamlLiteralValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlLiteralValue.decode = function decode(reader, length, error, long) {
                     if (!(reader instanceof $Reader))
                         reader = $Reader.create(reader);
@@ -21150,30 +12821,12 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Decodes a BamlLiteralValue message from the specified reader or buffer, length delimited.
-                 * @function decodeDelimited
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @static
-                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                 * @returns {baml_bridge.cffi.v1.BamlLiteralValue} BamlLiteralValue
-                 * @throws {Error} If the payload is not a reader or valid buffer
-                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
-                 */
                 BamlLiteralValue.decodeDelimited = function decodeDelimited(reader) {
                     if (!(reader instanceof $Reader))
                         reader = new $Reader(reader);
                     return this.decode(reader, reader.uint32());
                 };
 
-                /**
-                 * Verifies a BamlLiteralValue message.
-                 * @function verify
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @static
-                 * @param {Object.<string,*>} message Plain object to verify
-                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
-                 */
                 BamlLiteralValue.verify = function verify(message, long) {
                     if (typeof message !== "object" || message === null)
                         return "object expected";
@@ -21218,14 +12871,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return null;
                 };
 
-                /**
-                 * Creates a BamlLiteralValue message from a plain object. Also converts values to their respective internal types.
-                 * @function fromObject
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @static
-                 * @param {Object.<string,*>} object Plain object
-                 * @returns {baml_bridge.cffi.v1.BamlLiteralValue} BamlLiteralValue
-                 */
                 BamlLiteralValue.fromObject = function fromObject(object, long) {
                     if (object instanceof $root.baml_bridge.cffi.v1.BamlLiteralValue)
                         return object;
@@ -21256,15 +12901,6 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return message;
                 };
 
-                /**
-                 * Creates a plain object from a BamlLiteralValue message. Also converts values to other types if specified.
-                 * @function toObject
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @static
-                 * @param {baml_bridge.cffi.v1.BamlLiteralValue} message BamlLiteralValue
-                 * @param {$protobuf.IConversionOptions} [options] Conversion options
-                 * @returns {Object.<string,*>} Plain object
-                 */
                 BamlLiteralValue.toObject = function toObject(message, options, q) {
                     if (!options)
                         options = {};
@@ -21306,25 +12942,10 @@ export const baml_bridge = $root.baml_bridge = (() => {
                     return object;
                 };
 
-                /**
-                 * Converts this BamlLiteralValue to JSON.
-                 * @function toJSON
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @instance
-                 * @returns {Object.<string,*>} JSON object
-                 */
                 BamlLiteralValue.prototype.toJSON = function toJSON() {
                     return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                 };
 
-                /**
-                 * Gets the default type url for BamlLiteralValue
-                 * @function getTypeUrl
-                 * @memberof baml_bridge.cffi.v1.BamlLiteralValue
-                 * @static
-                 * @param {string} [typeUrlPrefix] your custom typeUrlPrefix(default "type.googleapis.com")
-                 * @returns {string} The default type url
-                 */
                 BamlLiteralValue.getTypeUrl = function getTypeUrl(typeUrlPrefix) {
                     if (typeUrlPrefix === undefined) {
                         typeUrlPrefix = "type.googleapis.com";

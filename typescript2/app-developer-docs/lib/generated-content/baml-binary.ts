@@ -66,11 +66,6 @@ export async function invokeBaml(
   });
 }
 
-/**
- * Reads `baml --version` output. Wrapper 0.3+ prints `baml wrapper X` and then
- * passes `--version` through to the selected toolchain (`baml-cli X`); wrapper
- * 0.2 printed the toolchain itself as `baml toolchain [baml-cli ]X [(...)]`.
- */
 export function parseBamlVersionOutput(stdout: string): BamlBinaryIdentity {
   const wrapperMatch = /^baml wrapper (\S+)$/m.exec(stdout);
   const toolchainMatch =

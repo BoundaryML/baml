@@ -1,11 +1,3 @@
-//! What a compile records about a package (BEP-085): the hash of its
-//! interface, the hash of its compiled output, and what its manifest claims:
-//! which package it is, which both hashes cover, and which version, which only
-//! the second does.
-//!
-//! None of this is visible from BAML: the hashes are metadata for tooling
-//! and telemetry, so the scenarios drive the emitter directly.
-
 use baml_base::{ClaimedIdentity, Dependency, Name, PackageClaim, SourceRoot};
 use baml_compiler2_emit::emit_package;
 use baml_compiler2_hir_ty::package_interface::{
@@ -28,8 +20,6 @@ fn claim(name: &str, version: &str) -> PackageClaim {
     }
 }
 
-/// A database with the stdlib, a `lib` dependency root, and an `app`
-/// workspace root that reaches it as `lib`.
 fn world(lib: &str, lib_claim: PackageClaim) -> (ProjectDatabase, SourceRoot, SourceRoot) {
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();
@@ -203,15 +193,11 @@ fn the_claimed_identity_is_part_of_both_hashes() {
     }
 }
 
-/// A release that leaves its package's interface alone is another compiled
-/// package, and leaves everything its dependents are compiled to as it was, on
-/// both compile paths.
 #[test]
 fn a_new_version_moves_the_unit_hash_and_spares_dependents() {
     let builds = [
         Some("1.0.0"),
         Some("1.0.1"),
-        // A manifest with no version.
         None,
     ]
     .map(|version| {
@@ -307,8 +293,6 @@ fn the_linked_program_carries_every_package_and_a_content_identity() {
         .linked_id()
         .expect("a compiled program has a content identity");
 
-    // Binding an edge to another package is another program, even when no
-    // unit changes.
     let mut rebound = program.clone();
     let edge = rebound
         .packages

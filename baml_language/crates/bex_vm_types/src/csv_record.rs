@@ -1,5 +1,3 @@
-//! The state of a `baml.csv.Record`: one parsed record, read-only once parsed.
-
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -7,13 +5,10 @@ use std::{
 
 use crate::Meter;
 
-/// A CSV header row, shared by every record a reader produces after it.
 #[derive(Debug)]
 pub struct CsvHeader {
     pub names: Vec<String>,
-    /// First index per name.
     pub index: HashMap<String, usize>,
-    /// Names appearing more than once.
     pub dup: HashSet<String>,
 }
 
@@ -31,7 +26,6 @@ impl CsvHeader {
         CsvHeader { names, index, dup }
     }
 
-    /// Report the names and indexes.
     pub fn measure(&self, meter: &mut Meter) {
         meter.bytes(self.names.capacity() * size_of::<String>());
         meter.bytes(self.index.capacity() * size_of::<(String, usize)>());
@@ -47,17 +41,12 @@ impl CsvHeader {
     }
 }
 
-/// One cell of a record, with whether its text was quoted.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct CsvCell {
     pub text: String,
     pub quoted: bool,
 }
 
-/// One parsed record and where it was read.
-///
-/// Equal records are equal values: the same cells under the same header names
-/// and null spellings, read at the same position (`Record.position` reads it).
 #[derive(Debug)]
 pub struct CsvRecord {
     pub cells: Vec<CsvCell>,
@@ -97,8 +86,6 @@ impl std::hash::Hash for CsvRecord {
 }
 
 impl CsvRecord {
-    /// Report the cells, and the header and null spellings shared with the
-    /// reader that produced the record.
     pub fn measure(&self, meter: &mut Meter) {
         meter.bytes(self.cells.capacity() * size_of::<CsvCell>());
         for cell in &self.cells {

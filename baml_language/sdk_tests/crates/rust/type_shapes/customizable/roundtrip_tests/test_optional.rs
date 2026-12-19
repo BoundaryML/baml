@@ -1,5 +1,3 @@
-//! Roundtrip coverage for `baml_sdk::optional` — optional Ty variants.
-
 use baml_sdk::optional::{
     IntOrString, OptionalContainer, Resume, SetupLinkRequest, SetupLinkRequestNext,
     round_trip_optional_container_sync, round_trip_optional_int_sync,
@@ -58,7 +56,6 @@ fn test_optional_round_trip_optional_container() {
     assert_eq!(round_trip_optional_container_sync(c.clone()).unwrap(), c);
 }
 
-// SDK_PARITY_LINT(skip): exercises the Rust struct constructor and struct update syntax
 #[test]
 fn test_optional_constructor_leaves_optional_fields_none_rust_only() {
     let request = SetupLinkRequest::new("proj_1".to_string(), "staging".to_string());
@@ -76,12 +73,8 @@ fn test_optional_constructor_leaves_optional_fields_none_rust_only() {
     );
 }
 
-// SDK_PARITY_LINT(skip): exercises the Rust struct constructor and struct update syntax
 #[test]
 fn test_optional_constructor_with_struct_update_survives_new_optional_fields_rust_only() {
-    // The same caller source, compiled against the request before and
-    // after it gained `expires_in_days` and `label`: required fields go
-    // through `new`, optional ones through struct update syntax.
     macro_rules! build_request {
         ($request:ident) => {
             $request {

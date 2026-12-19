@@ -1,28 +1,3 @@
-//! `baml_lsp_server` — the native (stdio) host for the BAML language server.
-//!
-//! The protocol lives in [`baml_lsp`]; this crate supplies what a process
-//! needs around it:
-//!
-//! - **Transport**: bounded stdio framing in (`read_lsp_message`) and a
-//!   budgeted writer thread out (`OutboundFrame`/`OutboundBudget`).
-//! - **Admission**: the [`lsp_ingress`] scheduler (per-session lifecycle FSM,
-//!   bounded queues, `$/cancelRequest` control path, response ownership).
-//! - **The owner thread**: [`lsp_runtime::LspRuntime`] moves the
-//!   [`baml_lsp::GlobalState`] into `baml-lsp-owner`, which is the only
-//!   thread that ever touches it, and blocks in one `select!` over the ingress
-//!   wake, the owner's event queue, and an armed-only timer.
-//! - **Executor**: a fixed [`baml_lsp::executor::ThreadPool`] for reads.
-//!
-//! ```text
-//!  stdin ──▶ read_lsp_message ──▶ LspRuntime::submit ──▶ IngressScheduler
-//!                                                             │ wake
-//!                                                             ▼
-//!                                   baml-lsp-owner: GlobalState::dispatch_*
-//!                                     │ snapshot reads on the ThreadPool
-//!                                     ▼ OwnerEvent::RequestDone
-//!  stdout ◀── writer thread ◀── OutboundBudget ◀── responder / ClientSender
-//! ```
-
 #![warn(clippy::disallowed_methods)]
 
 #[cfg(feature = "deadlock-watchdog")]
@@ -63,20 +38,9 @@ use crate::{
     playground_ws::WsOutMessage,
 };
 
-// ---------------------------------------------------------------------------
-// Bounded outbound frames: no transport hides an unbounded writer queue
-// ---------------------------------------------------------------------------
-
 const OUTBOUND_QUEUE_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_OUTBOUND_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
-/// One serialized outbound JSON-RPC frame.
-///
-/// The body is serialized exactly once — with the `jsonrpc` member included,
-/// so the same bytes are valid for stdio Content-Length framing and for any
-/// other byte transport — into shared `Arc<[u8]>` storage carrying one budget
-/// charge. Clones share the allocation *and* the charge, so the budget
-/// accounts real memory exactly.
 #[derive(Debug, Clone)]
 pub struct OutboundFrame {
     bytes: Arc<[u8]>,
@@ -89,8 +53,6 @@ impl OutboundFrame {
         &self.bytes
     }
 
-    /// Whether the frame is a JSON-RPC response. Response routing is owned by
-    /// the per-session runtime path; broadcast consumers must skip these.
     pub fn is_response(&self) -> bool {
         self.is_response
     }
@@ -143,7 +105,6 @@ impl OutboundBudget {
         self.try_reserve(bytes, is_response)
     }
 
-    /// Raw pre-built JSON (transport-level null-ID protocol errors).
     fn try_raw(self: &Arc<Self>, value: &serde_json::Value) -> Option<OutboundFrame> {
         let bytes = serde_json::to_vec(value).ok()?;
         self.try_reserve(bytes, true).ok()
@@ -184,8 +145,6 @@ impl OutboundBudget {
     }
 }
 
-/// Serialize with the `jsonrpc` member (plain `serde_json::to_vec` of an
-/// `lsp_server::Message` omits it; only the crate's stdio writer adds it).
 fn serialize_jsonrpc_message(message: &lsp_server::Message) -> serde_json::Result<Vec<u8>> {
     let mut value = serde_json::to_value(message)?;
     if let Some(object) = value.as_object_mut() {
@@ -203,17 +162,8 @@ fn write_frame(output: &mut impl Write, frame: &OutboundFrame) -> std::io::Resul
     output.flush()
 }
 
-// ---------------------------------------------------------------------------
-// Bounded stdio framing: the transport adapter only parses and frames
-// ---------------------------------------------------------------------------
-
-/// Per-message body cap. Larger than every ingress class budget, so any frame
-/// that passes here is judged (and, if needed, rejected per-message) by the
-/// scheduler's admission rather than by the transport.
 const MAX_STDIO_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
-/// Total header-block cap. Headers are read through a `Take` so a peer that
-/// never sends CRLF cannot grow an unbounded header line in memory.
 const MAX_STDIO_HEADER_BYTES: u64 = 16 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -221,9 +171,6 @@ enum StdioReadError {
     Parse(String),
     InvalidRequest(String),
     Framing(String),
-    /// `Content-Length` exceeded [`MAX_STDIO_FRAME_BYTES`]. The body has
-    /// already been consumed and discarded in bounded chunks, so the stream
-    /// stays in sync and the session stays alive (recoverable per-message).
     OversizedBody {
         content_length: usize,
     },
@@ -293,7 +240,6 @@ fn read_lsp_message(
         }
         read_any_header = true;
         let Some(line) = header.strip_suffix("\r\n") else {
-            // Either malformed framing or the header cap truncated mid-line.
             return Err(StdioReadError::Framing(if remaining_header_bytes == 0 {
                 format!("LSP header block exceeds {MAX_STDIO_HEADER_BYTES} bytes")
             } else {
@@ -318,9 +264,6 @@ fn read_lsp_message(
     let content_length = content_length
         .ok_or_else(|| StdioReadError::Framing("missing Content-Length".to_string()))?;
     if content_length > MAX_STDIO_FRAME_BYTES {
-        // Consume the body in bounded chunks so the next frame parses from a
-        // clean boundary; the caller answers with a per-message error and the
-        // session survives.
         discard_exact(input, content_length)?;
         return Err(StdioReadError::OversizedBody { content_length });
     }
@@ -351,13 +294,6 @@ pub fn version() -> &'static str {
     baml_version::CANONICAL_VERSION
 }
 
-// ---------------------------------------------------------------------------
-// Bootstrap
-// ---------------------------------------------------------------------------
-
-/// Locate legacy stdlib files so incoming file URIs can alias embedded sources.
-/// Uses the build-time `baml_std/` checkout. Clients can override this through
-/// `initializationOptions.bamlClient.stdlibDir`.
 fn resolve_stdlib_dir() -> Option<PathBuf> {
     let checkout = PathBuf::from(baml_builtins2::BAML_STD_DIR);
     checkout
@@ -365,13 +301,6 @@ fn resolve_stdlib_dir() -> Option<PathBuf> {
         .then(|| std::fs::canonicalize(&checkout).unwrap_or(checkout))
 }
 
-/// The platform every playground engine runs on, built per project root.
-///
-/// The playground intercepts exactly three namespaces so fetch logs, env
-/// prompts and `baml.io` reads reach the webview; everything else is the
-/// native platform. One process serves every open project, so an engine's
-/// relative paths resolve against its own project root rather than the
-/// process's directory, which is never changed.
 pub struct PlaygroundPlatform {
     broadcast_tx: tokio::sync::broadcast::Sender<WsOutMessage>,
     run_store: Arc<bex_events::run::InMemoryRunStore>,
@@ -394,14 +323,6 @@ impl PlaygroundPlatform {
         }
     }
 
-    /// The `SysOps` for an engine of the project at `root`.
-    ///
-    /// The base is the native platform, not an empty builder. A playground
-    /// run is an ordinary program run — it must have the whole platform, and
-    /// the set of operations it needs is not enumerable here. Building up
-    /// from `SysOpsBuilder::new()` left everything unlisted throwing
-    /// `Unsupported`, which broke `baml.time.Instant.now` and so every test
-    /// run, since `testing.run_test` times each one.
     pub fn for_root(&self, root: &Path) -> sys_ops::SysOps {
         use sys_native::SysOpsExt as _;
 
@@ -417,28 +338,16 @@ impl PlaygroundPlatform {
     }
 }
 
-/// Who the playground is opened for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PlaygroundOpenTarget {
-    /// `baml lsp`: an editor drives the process over stdio and the playground
-    /// runs alongside it, for the extension's webview.
     LspClient,
-    /// `baml playground`: no editor client — the browser is the only front
-    /// end, and the HTTP server is the process's foreground work.
     Browser,
 }
 
-/// Options for [`run_playground_server`] (browser mode only).
 #[derive(Default)]
 pub struct PlaygroundServerOptions {
-    /// Bind exactly this port; error if unavailable. `None` scans from 4265.
     pub port: Option<u16>,
-    /// Open the local browser once the server is up.
     pub open_browser: bool,
-    /// Called once with the bound port, before anything is served. The
-    /// process's terminal output belongs to the caller — a library that owns
-    /// stdout cannot also be the stdio LSP host — so this is how `baml
-    /// playground` prints its banner.
     pub on_listening: Option<Box<dyn FnOnce(u16) + Send>>,
 }
 
@@ -452,10 +361,6 @@ impl std::fmt::Debug for PlaygroundServerOptions {
     }
 }
 
-/// Run the native BAML LSP server over stdio until the client exits.
-///
-/// Returns `Err` when the client sent `exit` before completing `shutdown`
-/// (the LSP lifecycle's abnormal termination), so the process exits nonzero.
 pub fn run_server(workspace_roots: Vec<PathBuf>) -> anyhow::Result<()> {
     run_server_inner(
         PlaygroundOpenTarget::LspClient,
@@ -465,8 +370,6 @@ pub fn run_server(workspace_roots: Vec<PathBuf>) -> anyhow::Result<()> {
     )
 }
 
-/// Run the standalone browser playground: the same server, with the HTTP host
-/// in the foreground and no stdio client.
 pub fn run_playground_server(
     workspace_roots: Vec<PathBuf>,
     playground_dir_override: Option<PathBuf>,
@@ -488,8 +391,6 @@ fn run_server_inner(
 ) -> anyhow::Result<()> {
     let workspace_roots = absolutize_workspace_roots(workspace_roots)?;
 
-    // Tracing → stderr so vscode-languageclient captures it in the "BAML
-    // Language Server" output channel. stdout is the protocol channel.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
@@ -499,13 +400,6 @@ fn run_server_inner(
         .with_ansi(false)
         .init();
 
-    // Panics carry their location and backtrace only at panic time; the
-    // `catch_unwind` boundaries downstream (the pool guard, the owner-step
-    // guard) see just the payload. Log the full picture here so a field
-    // report names the panicking query. Salsa cancellations unwind via
-    // `resume_unwind` and never reach the hook, so this fires for real
-    // defects only. The default hook is dropped: tracing already writes to
-    // stderr.
     std::panic::set_hook(Box::new(|info| {
         let backtrace = std::backtrace::Backtrace::force_capture();
         tracing::error!(
@@ -528,10 +422,6 @@ fn run_server_inner(
     let runtime = LspRuntime::new(state)?;
     let tokio_runtime = tokio::runtime::Runtime::new()?;
 
-    // Outbound LSP frames: bounded and charged against one process budget;
-    // there is no unbounded writer queue. In stdio mode a writer thread
-    // drains them to stdout; in browser mode a bridge thread forwards them
-    // to `/api/lsp` instead.
     let (writer_tx, writer_rx) = crossbeam_channel::bounded::<OutboundFrame>(512);
     let writer_tx = Arc::new(writer_tx);
     let writer_budget = OutboundBudget::new();
@@ -540,10 +430,7 @@ fn run_server_inner(
         &writer_budget,
     ));
 
-    // ── Playground host ──────────────────────────────────────────────────
     let (broadcast_tx, _) = tokio::sync::broadcast::channel::<WsOutMessage>(64);
-    // Terminal runs beyond the cap are evicted from memory; the playground
-    // rehydrates them on demand from the disk-backed history store.
     let run_store = Arc::new(bex_events::run::InMemoryRunStore::new(
         bex_events::run::RunRetentionPolicy {
             max_terminal_runs: Some(100),
@@ -566,8 +453,6 @@ fn run_server_inner(
         io_state.clone(),
     ));
 
-    // Bind the playground port before anything advertises it. Browser mode is
-    // useless without the server; stdio mode keeps serving the editor.
     let (playground_listener, playground_port) = match tokio_runtime.block_on(async {
         match options.port {
             Some(port) => playground_server::bind_exact_port(port)
@@ -582,15 +467,6 @@ fn run_server_inner(
                 return Err(error);
             }
             tracing::error!("Could not find a playground port: {error}");
-            // BUG: port 0 is a sentinel this host does not act on. The panel
-            // handler is installed unconditionally below, so `baml.openBamlPanel`
-            // still answers, sending `baml/openPlayground` with `port: 0`; the
-            // extension then builds a webview whose port mapping and injected
-            // `ws://localhost:0/api/ws` name no server, and it spins forever
-            // with no message saying why. Either withhold the handler when
-            // there is no listener (no lenses, `RequestNotSupported`, which the
-            // extension already surfaces) or send the failure so the client can
-            // say the playground is unavailable.
             (None, 0)
         }
     };
@@ -598,8 +474,6 @@ fn run_server_inner(
         announce(playground_port);
     }
 
-    // Where the most recent `OpenPlayground` pointed, so a page that connects
-    // afterwards (a fresh window, or a reconnect) can be navigated there.
     let current_open_target: playground_sender::SharedOpenTarget =
         Arc::new(std::sync::Mutex::new(None));
     let playground_sender = Arc::new(playground_sender::NativePlaygroundSender::new(
@@ -619,15 +493,10 @@ fn run_server_inner(
         platform,
     );
     {
-        // The pipeline task and its debounce timer need the tokio context.
         let _enter = tokio_runtime.enter();
         seam.spawn_source_pipeline();
     }
 
-    // How this host runs `baml.openBamlPanel`: the sender decides whether
-    // that means navigating a browser page or telling the editor to open its
-    // webview. Installed before any client connects, because `initialize`
-    // reads it to decide whether to advertise code lenses at all.
     let panel_sender = playground_sender.clone();
     runtime
         .owner()
@@ -644,21 +513,10 @@ fn run_server_inner(
             }));
         })));
 
-    // Mirror of what the browser editor has per file: written by the
-    // `/api/lsp` bridge on didOpen/didChange, read by the disk watcher so the
-    // browser's own write-throughs are not echoed back as external changes.
     let doc_mirror: playground_server::DocMirror =
         Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
-    // Broadcast LSP output destined for `/api/lsp`: root notifications and
-    // disk-change pushes. Responses never travel here — the ingress runtime
-    // routes those per session.
     let (lsp_out_tx, _lsp_out_rx) = tokio::sync::broadcast::channel::<OutboundFrame>(256);
 
-    // The command line's roots are the host's own workspace folders:
-    // discovered now, before any client connects (a session that initializes
-    // later receives the standing diagnostics in full), and covering their
-    // projects for the life of the process. In editor mode they join whatever
-    // folders the client announces; in browser mode they are the only ones.
     {
         let roots = workspace_roots.clone();
         runtime
@@ -679,8 +537,6 @@ fn run_server_inner(
     };
 
     if open_target == PlaygroundOpenTarget::Browser {
-        // Nothing drains `writer_rx` in browser mode (no stdout writer), so
-        // the bridge owns it and fans LSP output out to `/api/lsp`.
         let lsp_out_tx_bridge = lsp_out_tx.clone();
         std::thread::Builder::new()
             .name("lsp-ws-bridge".into())
@@ -703,8 +559,6 @@ fn run_server_inner(
             );
         }
 
-        // Watch for external edits (another editor, a formatter) for the
-        // session's lifetime: they reach the database *and* the browser model.
         let _disk_watcher = playground_server::spawn_disk_watcher(
             &workspace_roots,
             lsp_out_tx.clone(),
@@ -747,8 +601,6 @@ fn run_server_inner(
     run_stdio_loop(&runtime, &writer_tx, &writer_budget, writer_rx, &lsp_sender)
 }
 
-/// The playground host in editor mode: a background task, whose exit is only
-/// worth an error line when it is not "the host was never configured".
 #[allow(clippy::too_many_arguments)]
 async fn playground_host_task(
     listener: tokio::net::TcpListener,
@@ -789,7 +641,6 @@ async fn playground_host_task(
     }
 }
 
-/// The stdio session and its read loop: the editor drives the process here.
 fn run_stdio_loop(
     runtime: &Arc<LspRuntime>,
     writer_tx: &Arc<crossbeam_channel::Sender<OutboundFrame>>,
@@ -797,9 +648,6 @@ fn run_stdio_loop(
     writer_rx: crossbeam_channel::Receiver<OutboundFrame>,
     lsp_sender: &Arc<native_lsp_sender::NativeLspSender>,
 ) -> anyhow::Result<()> {
-    // The stdio session: a bounded sink into the writer channel. Saturation
-    // is backpressure (the response stays reserved and is retried), never
-    // silent loss; a disconnected writer closes the session.
     let stdio_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stdio_sender = lsp_sender.clone();
     let stdio_sink: lsp_runtime::Sink = Arc::new(move |message| stdio_sender.deliver(&message));
@@ -816,7 +664,6 @@ fn run_stdio_loop(
         )
         .session_id;
 
-    // Spawn the stdout writer thread.
     std::thread::Builder::new()
         .name("lsp-stdout-writer".into())
         .spawn(move || {
@@ -829,9 +676,6 @@ fn run_stdio_loop(
             }
         })?;
 
-    // Main thread: bounded framing (capped headers, per-message body
-    // rejection) feeding the shared ingress runtime. Lifecycle — including
-    // shutdown/exit — is owned by the scheduler; no transport shortcuts.
     let stdin = std::io::stdin();
     let mut stdin = stdin.lock();
 
@@ -844,11 +688,6 @@ fn run_stdio_loop(
                 let (code, message, recoverable) = match error {
                     StdioReadError::Parse(message) => (-32700, message, true),
                     StdioReadError::InvalidRequest(message) => (-32600, message, true),
-                    // The body was discarded without buffering, so the id is
-                    // unknown: a null-ID error is the best per-message answer
-                    // available. Frames within MAX_STDIO_FRAME_BYTES but over
-                    // an ingress class budget do carry their id and get a
-                    // typed per-request rejection from admission instead.
                     StdioReadError::OversizedBody { content_length } => (
                         -32803,
                         format!(
@@ -879,8 +718,6 @@ fn run_stdio_loop(
             match runtime.submit(stdio_session, msg.clone()) {
                 SubmitResult::Accepted | SubmitResult::Dropped => break,
                 SubmitResult::Backpressure => {
-                    // Reads are rejected under overload; only mutation/
-                    // lifecycle reserve pressure stalls the reader briefly.
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 SubmitResult::Exited { normal } => {
@@ -902,8 +739,6 @@ fn run_stdio_loop(
     runtime.close_session(stdio_session);
 
     if abnormal_exit {
-        // Lifecycle rule: `exit` before a completed shutdown is an abnormal
-        // termination (nonzero for stdio).
         anyhow::bail!("LSP client sent exit before completing shutdown");
     }
 
@@ -933,11 +768,6 @@ fn absolutize_workspace_roots(workspace_roots: Vec<PathBuf>) -> anyhow::Result<V
 mod tests {
     use super::*;
 
-    /// The playground's platform is the native one. Regression for a table
-    /// built up from an empty `SysOpsBuilder`, which left everything the host
-    /// did not name throwing `Unsupported` — `baml.time.Instant.now` among
-    /// them, and `testing.run_test` times every test, so no test could ever
-    /// pass in the playground.
     #[tokio::test]
     async fn playground_sys_ops_provide_the_whole_native_platform() {
         let (broadcast_tx, _rx) = tokio::sync::broadcast::channel(8);
@@ -954,9 +784,6 @@ mod tests {
             run_store.clone(),
         ));
         let platform = PlaygroundPlatform::new(broadcast_tx, run_store, env_state, io_state);
-        // A fixed working directory must be absolute, and a leading slash is
-        // not absolute on Windows, where an absolute path carries a prefix.
-        // The directory is never read or written here; only its shape matters.
         let project = if cfg!(windows) {
             PathBuf::from(r"C:\sysops-test")
         } else {
@@ -1026,8 +853,6 @@ mod tests {
         ));
     }
 
-    /// Defect containment: an unbounded header line (no CRLF ever) must fail
-    /// at the header cap instead of growing an unbounded String.
     #[test]
     fn stdio_header_block_is_capped() {
         let mut endless = std::io::Cursor::new(vec![b'X'; 64 * 1024]);
@@ -1037,7 +862,6 @@ mod tests {
         };
         assert!(message.contains("header block exceeds"), "{message}");
 
-        // Many small headers also hit the cap.
         let mut headers = String::new();
         for index in 0..2000 {
             std::fmt::Write::write_fmt(&mut headers, format_args!("X-Filler-{index}: value\r\n"))
@@ -1051,8 +875,6 @@ mod tests {
         ));
     }
 
-    /// Defect containment: an oversized body is discarded in bounded chunks
-    /// and reading continues with the next frame — the session stays alive.
     #[test]
     fn oversized_stdio_body_is_recoverable_per_message() {
         let huge_length = MAX_STDIO_FRAME_BYTES + 1;
@@ -1067,7 +889,6 @@ mod tests {
             read_lsp_message(&mut input),
             Err(StdioReadError::OversizedBody { content_length }) if content_length == huge_length
         ));
-        // The stream is still in sync: the next frame parses normally.
         let Ok(Some(lsp_server::Message::Request(request))) = read_lsp_message(&mut input) else {
             panic!("the frame after an oversized body must parse");
         };
@@ -1088,11 +909,9 @@ mod tests {
         let used_with_one = budget.used.load(std::sync::atomic::Ordering::Acquire);
         assert_eq!(used_with_one, frame.bytes().len());
         assert!(!frame.is_response());
-        // Serialized once, with the jsonrpc member for both transports.
         let value: serde_json::Value = serde_json::from_slice(frame.bytes()).unwrap();
         assert_eq!(value["jsonrpc"], "2.0");
 
-        // Broadcast-style clones share the allocation and the charge.
         let clone = frame.clone();
         assert_eq!(
             budget.used.load(std::sync::atomic::Ordering::Acquire),
@@ -1151,9 +970,6 @@ mod tests {
         assert_eq!(roots, vec![cwd.join("relative-workspace"), absolute]);
     }
 
-    /// Two projects served by one process each read their own files: an
-    /// engine's relative paths resolve against its project root, and the
-    /// process never changes directory to make that so.
     #[tokio::test]
     async fn playground_engines_resolve_paths_against_their_own_project() {
         let (broadcast_tx, _rx) = tokio::sync::broadcast::channel(8);

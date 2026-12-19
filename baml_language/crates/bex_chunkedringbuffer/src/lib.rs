@@ -1,24 +1,3 @@
-//! The telemetry transport: per-thread chunks of records, one consumer.
-//!
-//! `write_*` stores records before returning; PRIVATE partial chunks are not
-//! consumer-visible until `seal`, fullness, or producer release. Integration MUST
-//! seal before suspension, completion, or going idle. A live producer that never
-//! reaches a seal boundary can delay visibility indefinitely. No processor may
-//! take its actively mutated allocation.
-//!
-//! One pool has one consumer, a FIFO of sealed chunks, and separate typed lanes,
-//! each of a size. Every allocation counts toward its lane while free,
-//! producer-owned, ready, processor-owned, or publisher-owned. A producer that
-//! finds its lane out of free chunks probes for one to come back, longer the
-//! further the lane already is over its size, then allocates beyond it
-//! ([`btel_settings::overage`]); a lane over its size frees chunks as they
-//! return idle. Producers spin on metadata contention; a producer out of chunks
-//! spins, yields, then sleeps between probes, and the idle consumer parks. A
-//! chunk sealed because it is full wakes a consumer parked until a deadline only
-//! once a batch of chunks is ready ([`btel_settings::transport::WAKE_BATCH_CHUNKS`]);
-//! the deadline bounds the wait, and every other seal wakes it at once.
-//! Explicit recording disable abandons queued data and makes writes
-//! return without storing; invariant failures remain terminal.
 #![allow(
     clippy::inline_always,
     reason = "ordinary append must inline to private Vec writes"
@@ -47,8 +26,6 @@ pub enum SetupError {
     ConsumerAlreadyBound,
 }
 
-/// Pool-local stream index, fixed for a registered OS worker. Reusing
-/// a retired worker's slot continues its FIFO stream, not a new global identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct ProducerId(usize);
 impl ProducerId {
@@ -57,10 +34,6 @@ impl ProducerId {
     }
 }
 
-/// OS-thread-bound slot reservation, independent of a poll's active producer.
-/// The owner must call `ChunkPool::release_worker` when retiring it. This token
-/// deliberately does not retain the pool, so an idle TLS cache cannot keep an
-/// engine's buffers alive. A stale token cannot be used without its original pool.
 #[must_use = "release the worker reservation when its OS thread retires"]
 pub struct WorkerSlot {
     id: ProducerId,
@@ -75,7 +48,6 @@ struct WorkerState {
     active: bool,
 }
 
-/// Invariant-failure signal, distinct from nonfatal recording disable.
 #[derive(Debug)]
 pub struct TransportFailed;
 
@@ -90,23 +62,16 @@ pub struct Stats {
     pub sealed_records: usize,
     pub wakeups: usize,
 }
-/// Pool-wide counts of what producers met on their cold paths, summed over
-/// every producer. Measurement only: counted under the `diagnostics` feature
-/// and read by nothing in production.
 #[cfg(feature = "diagnostics")]
 #[derive(Default)]
 struct Diagnostics {
     exhausted_waits: AtomicUsize,
     overage_allocations: AtomicUsize,
-    /// The most chunks a lane was over its size when a producer allocated
-    /// beyond it.
     peak_overage_chunks: AtomicUsize,
 }
 
 #[cfg(feature = "diagnostics")]
 impl Diagnostics {
-    /// One more chunk allocated beyond a lane's size, the lane now `overage`
-    /// over it (that chunk included).
     fn overage_allocation(&self, overage: usize) {
         self.overage_allocations.fetch_add(1, Ordering::Relaxed);
         self.peak_overage_chunks
@@ -114,15 +79,11 @@ impl Diagnostics {
     }
 }
 
-/// What the `diagnostics` feature counted; see [`ChunkPool::diagnostics`].
 #[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PoolDiagnostics {
-    /// Times a producer found its lane empty and probed, over every producer.
     pub exhausted_waits: usize,
-    /// Chunks allocated beyond a lane's size, over every producer.
     pub overage_allocations: usize,
-    /// The most chunks a lane was over its size.
     pub peak_overage_chunks: usize,
 }
 
@@ -130,27 +91,19 @@ pub struct PoolDiagnostics {
 pub struct ProducerStats {
     pub allocations: usize,
     pub exhausted_waits: usize,
-    /// Allocations made beyond a lane's size, after probing in vain.
     pub overage_allocations: usize,
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DrainStatus {
     pub chunks: usize,
     pub records: usize,
-    /// Input is exhausted after admission closes and producers finish. Owned
-    /// span chunks may still be held downstream; this is not a delivery barrier.
     pub complete: bool,
 }
 
 struct Lane<T> {
     free: Vec<Vec<T>>,
     allocated: usize,
-    /// The lane's size: what it keeps for reuse. `allocated` passes it only
-    /// by overage allocation.
     max: usize,
-    /// Writers that found the lane empty and are probing for a chunk to come
-    /// back. A terminal exit (disable, failure) leaves a writer counted; by
-    /// then nothing is given back, so the count is never read again.
     waiting: usize,
 }
 impl<T> Lane<T> {
@@ -168,15 +121,9 @@ impl<T> Lane<T> {
             waiting: 0,
         }
     }
-    /// Chunks in use beyond the lane's size: the demand it could not meet.
     fn overage(&self) -> usize {
         (self.allocated - self.free.len()).saturating_sub(self.max)
     }
-    /// A chunk comes back. It is kept while a writer waits for it or none
-    /// yet sits idle; otherwise, over the lane's size, nobody wants it, and
-    /// it is returned to the caller to free outside the lock, which brings
-    /// the lane back toward its size without churning a chunk that the next
-    /// write would take.
     #[must_use]
     fn give_back(&mut self, chunk: Vec<T>) -> Option<Vec<T>> {
         if self.allocated > self.max && self.free.len() > self.waiting {
@@ -196,8 +143,6 @@ struct Chunk<T, S> {
     producer: ProducerId,
     records: Records<T, S>,
 }
-/// Whether the consumer is parked, and whether it wakes by itself at a
-/// deadline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ConsumerSleep {
     Awake,
@@ -208,9 +153,6 @@ struct State<T, S> {
     timing: Lane<T>,
     span: Lane<S>,
     ready: VecDeque<Chunk<T, S>>,
-    /// One per OS thread holding a producer at once: `max_producers` to begin
-    /// with, and one more for each thread beyond them. A released slot is
-    /// reused, so the table is as long as the most threads ever bound at once.
     workers: Vec<WorkerState>,
     active_producers: usize,
     closed: bool,
@@ -228,18 +170,14 @@ struct Shared<T, S> {
     state: Mutex<State<T, S>>,
     wake: Condvar,
     status: AtomicU8,
-    // Advisory only: sleeping always rechecks state under the mutex.
     ready_hint: Padded<AtomicBool>,
     timing_free: Padded<AtomicUsize>,
     span_free: Padded<AtomicUsize>,
-    // Advisory copies of each lane's overage, for the probe threshold.
     timing_overage: Padded<AtomicUsize>,
     span_overage: Padded<AtomicUsize>,
     #[cfg(feature = "diagnostics")]
     diagnostics: Diagnostics,
     config: Config,
-    /// Ready chunks at which a full chunk's seal wakes a consumer sleeping
-    /// until a deadline; see [`btel_settings::transport::WAKE_BATCH_CHUNKS`].
     wake_batch: usize,
 }
 
@@ -258,7 +196,6 @@ impl<T, S> Shared<T, S> {
             _ => terminal(),
         }
     }
-    /// All producer metadata access is nonblocking try-lock plus CPU spin.
     fn lock(&self) -> MutexGuard<'_, State<T, S>> {
         loop {
             match self.state.try_lock() {
@@ -269,7 +206,6 @@ impl<T, S> Shared<T, S> {
         }
     }
     fn fail(&self) {
-        // Serialize with the consumer's condition-variable check/wait transition.
         let guard = self.lock();
         let _ = self
             .status
@@ -278,12 +214,6 @@ impl<T, S> Shared<T, S> {
         self.wake.notify_all();
     }
     #[cold]
-    /// The time spent waiting is held against the threshold for the lane's
-    /// overage *as it is now*, read again at every probe. So a writer that
-    /// began waiting when the lane was far over its size is let go as soon
-    /// as it comes back down, and since the threshold is the same for every
-    /// waiter and the longest waiter has waited the most, no later writer
-    /// allocates beyond the size ahead of it.
     fn take<R>(
         &self,
         lane: impl Fn(&mut State<T, S>) -> &mut Lane<R>,
@@ -292,8 +222,6 @@ impl<T, S> Shared<T, S> {
         overage: &AtomicUsize,
     ) -> Option<Vec<R>> {
         use btel_settings::transport::overage_wait;
-        // Begun at the first miss: the first look never allocates beyond the
-        // size, however long the lock took.
         let mut wait: Option<sync::Wait> = None;
         loop {
             if !self.check() {
@@ -305,8 +233,6 @@ impl<T, S> Shared<T, S> {
                 lane.waiting -= 1;
             }
             if let Some(chunk) = lane.free.pop() {
-                // All free-list mutations are serialized by state. Publish its
-                // exact length; no read-modify-write is needed.
                 available.store(lane.free.len(), Ordering::Release);
                 overage.store(lane.overage(), Ordering::Relaxed);
                 return Some(chunk);
@@ -318,16 +244,10 @@ impl<T, S> Shared<T, S> {
                     .as_ref()
                     .is_some_and(|wait| wait.past(overage_wait(base, lane.overage())))
             {
-                // Reserved allocations also count: two writers cannot both
-                // allocate the last slot while allocation runs outside the lock.
                 lane.allocated += 1;
                 let over = lane.overage();
                 overage.store(over, Ordering::Relaxed);
                 if !within {
-                    // The ready queue was sized for the lanes: every chunk
-                    // beyond them needs its descriptor slot too, so sealing
-                    // never allocates. The lanes' own chunks may not all be
-                    // allocated yet; their slots stay reserved.
                     let chunks = state.timing.max.max(state.timing.allocated)
                         + state.span.max.max(state.span.allocated);
                     let additional = chunks.saturating_sub(state.ready.len());
@@ -348,8 +268,6 @@ impl<T, S> Shared<T, S> {
                 guard.armed = false;
                 return Some(chunk);
             }
-            // Counted until the next locked look, so a chunk coming back
-            // meanwhile is kept for this writer.
             lane.waiting += 1;
             let notify = state.consumer != ConsumerSleep::Awake;
             if notify {
@@ -368,11 +286,6 @@ impl<T, S> Shared<T, S> {
                     .fetch_add(1, Ordering::Relaxed);
             }
             let wait = wait.get_or_insert_with(sync::Wait::begin);
-            // Do not fight the recycler for its mutex while the pool is empty.
-            // The consumer publishes availability after returning the allocation.
-            // Another writer may win it first; the locked recheck above decides,
-            // and allocates beyond the size once the wait reaches the
-            // threshold, which it reads exactly where this loop reads a copy.
             while available.load(Ordering::Acquire) == 0 {
                 if !self.check() {
                     return None;
@@ -384,7 +297,6 @@ impl<T, S> Shared<T, S> {
             }
         }
     }
-    /// Wake a parked consumer if any chunk is queued.
     fn wake_for_ready(&self) {
         let mut state = self.lock();
         let notify = state.consumer != ConsumerSleep::Awake && !state.ready.is_empty();
@@ -397,9 +309,6 @@ impl<T, S> Shared<T, S> {
             self.wake.notify_one();
         }
     }
-    /// Queue a sealed chunk. A chunk sealed because it is `full` leaves a
-    /// consumer sleeping until a deadline asleep until `wake_batch` chunks
-    /// are ready; any other seal wakes it.
     fn seal(&self, producer: ProducerId, records: Records<T, S>, full: bool) -> bool {
         let len = match &records {
             Records::Timing(v) => v.len(),
@@ -411,8 +320,6 @@ impl<T, S> Shared<T, S> {
             drop(state);
             return false;
         }
-        // Descriptor capacity was reserved for EVERY allocated chunk. No ready
-        // queue allocation is needed even when all chunks are sealed at once.
         debug_assert!(state.ready.len() < state.ready.capacity());
         state.ready.push_back(Chunk { producer, records });
         if state.ready.len() == 1 {
@@ -436,8 +343,6 @@ impl<T, S> Shared<T, S> {
     }
 }
 
-/// One fixed processor's chunk pool. Clone handles, not endpoints. Multiple
-/// processors use separate pools; this crate does not reassign chunks or workers.
 pub struct ChunkPool<T, S> {
     shared: Arc<Shared<T, S>>,
 }
@@ -469,9 +374,6 @@ impl<T: Send, S: Send> ChunkPool<T, S> {
         {
             return Err(SetupError::InvalidCapacity);
         }
-        // A sizing rule, not a safety check: a lane smaller than the producer
-        // table would be over its size as soon as every producer held a
-        // chunk, so every write would pay the overage wait.
         if timing < config.max_producers.get() || span < config.max_producers.get() {
             return Err(SetupError::InsufficientChunks);
         }
@@ -504,8 +406,6 @@ impl<T: Send, S: Send> ChunkPool<T, S> {
                 #[cfg(feature = "diagnostics")]
                 diagnostics: Diagnostics::default(),
                 config,
-                // At most half a lane, so deferring the wake never keeps a
-                // producer waiting for a chunk the consumer could return.
                 wake_batch: btel_settings::transport::WAKE_BATCH_CHUNKS
                     .min(timing.min(span) / 2)
                     .max(1),
@@ -513,8 +413,6 @@ impl<T: Send, S: Send> ChunkPool<T, S> {
         })
     }
     pub fn register_producer(&self) -> Result<Producer<T, S>, SetupError> {
-        // Convenience for a single producer scope. Runtime workers instead keep
-        // the reservation across polls and bind it directly on every entry.
         let worker = self.reserve_worker()?;
         let producer = self.bind_worker(&worker);
         self.release_worker(worker);
@@ -539,8 +437,6 @@ impl<T: Send, S: Send> ChunkPool<T, S> {
         {
             return Err(SetupError::ProducerAlreadyBound);
         }
-        // A thread beyond the table gets a slot of its own: no producer ever
-        // waits for one, and the processor's per-producer state grows with it.
         let index = state
             .workers
             .iter()
@@ -561,7 +457,6 @@ impl<T: Send, S: Send> ChunkPool<T, S> {
         })
     }
 
-    /// Resume this worker's predetermined slot. No thread search or slot selection.
     pub fn bind_worker(&self, worker: &WorkerSlot) -> Result<Producer<T, S>, SetupError> {
         assert_eq!(
             worker.pool,
@@ -597,9 +492,6 @@ impl<T: Send, S: Send> ChunkPool<T, S> {
         })
     }
 
-    /// Retire a worker. An active producer keeps the slot until its final seal;
-    /// otherwise the next worker may reuse it immediately. FIFO orders old and
-    /// new chunks, and each new writer must announce its initial stream context.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "retirement consumes the non-Clone slot token so it cannot be rebound"
@@ -642,9 +534,6 @@ impl<T: Send, S: Send> ChunkPool<T, S> {
     pub fn fail(&self) {
         self.shared.fail();
     }
-    /// Permanently abandon recording. Release queued allocations and wake the
-    /// consumer; producers blocked on capacity return without writing. Unlike
-    /// an invariant failure, this must not unwind application execution.
     pub fn disable(&self) {
         let mut state = self.shared.lock();
         if self
@@ -662,8 +551,6 @@ impl<T: Send, S: Send> ChunkPool<T, S> {
         self.shared.ready_hint.0.store(false, Ordering::Release);
         drop(state);
         self.shared.wake.notify_all();
-        // Destruct payloads outside the metadata lock. Private chunks belong to
-        // their producers and are released when those scopes exit.
         drop((ready, timing, span));
     }
     pub fn is_disabled(&self) -> bool {
@@ -672,7 +559,6 @@ impl<T: Send, S: Send> ChunkPool<T, S> {
     pub fn is_failed(&self) -> bool {
         self.shared.status.load(Ordering::Acquire) == FAILED
     }
-    /// What producers met on their cold paths, summed over all of them.
     #[cfg(feature = "diagnostics")]
     pub fn diagnostics(&self) -> PoolDiagnostics {
         let d = &self.shared.diagnostics;
@@ -697,8 +583,6 @@ impl<T: Send, S: Send> ChunkPool<T, S> {
     }
 }
 
-/// Exclusive, OS-thread-bound private chunks. Append does not publish a partial
-/// chunk. Seal before suspending a logical thread or leaving this producer idle.
 pub struct Producer<T, S> {
     shared: Arc<Shared<T, S>>,
     id: ProducerId,
@@ -717,14 +601,11 @@ impl<T, S> Producer<T, S> {
         self.span.is_none()
     }
 
-    /// Keep selectors and their observation together. False means the configured
-    /// chunk cannot hold the group; no existing records are changed.
     pub fn prepare_span_group(&mut self, records: usize) -> bool {
         if records > self.shared.config.chunk_capacity.get() {
             return false;
         }
         if self.span_remaining() < records {
-            // As good as full: the group needs a chunk of its own.
             self.seal_span(true);
         }
         true
@@ -757,10 +638,6 @@ impl<T, S> Producer<T, S> {
             self.seal_timing(true);
         }
     }
-    /// Write every record of `records` in order, as [`Self::write_timing`]
-    /// would one by one, and leave `records` empty. The transport's status is
-    /// checked once per chunk rather than once per record: records written
-    /// after recording is disabled are discarded either way.
     pub fn write_timing_batch(&mut self, records: &mut Vec<T>) {
         let capacity = self.shared.config.chunk_capacity.get();
         let mut records = records.drain(..);
@@ -807,7 +684,6 @@ impl<T, S> Producer<T, S> {
             self.seal_span(true);
         }
     }
-    /// Seal the timing chunk; `full` when it is sealed because it is full.
     #[cold]
     fn seal_timing(&mut self, full: bool) {
         if let Some(chunk) = self.timing.take() {
@@ -816,7 +692,6 @@ impl<T, S> Producer<T, S> {
             }
         }
     }
-    /// Seal the span chunk; `full` when it is sealed because it is full.
     #[cold]
     fn seal_span(&mut self, full: bool) {
         if let Some(chunk) = self.span.take() {
@@ -825,10 +700,6 @@ impl<T, S> Producer<T, S> {
             }
         }
     }
-    /// Make both partial streams visible. Does not reacquire empty chunks, so an
-    /// idle producer holds no payload allocation after this call. A parked
-    /// consumer wakes for every queued chunk, also full ones left for its
-    /// deadline.
     pub fn seal(&mut self) {
         self.shared.check();
         self.seal_timing(false);
@@ -838,8 +709,6 @@ impl<T, S> Producer<T, S> {
 }
 impl<T, S> Drop for Producer<T, S> {
     fn drop(&mut self) {
-        // This publishes already-produced data; it does NOT generate invocation
-        // outcomes or completion records. Explicit VM finalization remains separate.
         if let Some(c) = self.timing.take() {
             self.shared.seal(self.id, Records::Timing(c), false);
         }
@@ -859,21 +728,12 @@ impl<T, S> Drop for Producer<T, S> {
     }
 }
 
-/// Exclusive ownership of a sealed span allocation. Moving this lease never
-/// copies its records. It may outlive the consumer and cross threads when its
-/// record types are Send. It continues to count toward the span lane's size.
-///
-/// Drop destroys remaining payloads and returns the allocation without zeroing
-/// storage. Forgetting a lease leaves the span lane one chunk short for good:
-/// every later wait beyond it is longer.
 pub struct SpanChunk<T, S> {
     shared: Arc<Shared<T, S>>,
     records: Vec<S>,
 }
 
 impl<T, S> SpanChunk<T, S> {
-    /// Consume live records in their original slots, recycling this allocation.
-    /// The callback may take owned fields. Unwinding destroys the live suffix.
     pub fn consume_in_place(&mut self, visit: impl FnMut(&mut S)) {
         consume::consume(&mut self.records, visit);
     }
@@ -881,7 +741,6 @@ impl<T, S> SpanChunk<T, S> {
         &self.records
     }
 
-    /// Move records out when needed; the backing allocation stays with the lease.
     pub fn drain(&mut self) -> std::vec::Drain<'_, S> {
         self.records.drain(..)
     }
@@ -893,8 +752,6 @@ impl<T, S> Drop for SpanChunk<T, S> {
             shared: &self.shared,
             armed: true,
         };
-        // User destructors run outside the pool lock. A destructor panic makes
-        // the pool terminal rather than silently losing a counted allocation.
         self.records.clear();
         let mut state = self.shared.lock();
         let surplus = if self.shared.status.load(Ordering::Acquire) == ACTIVE {
@@ -911,8 +768,6 @@ impl<T, S> Drop for SpanChunk<T, S> {
             .0
             .store(state.span.overage(), Ordering::Relaxed);
         drop(state);
-        // A chunk the lane did not keep is freed outside the lock, like the
-        // records above and the private chunk of a non-active pool below.
         drop(surplus);
         guard.armed = false;
     }
@@ -924,8 +779,6 @@ pub struct Consumer<T, S> {
     _thread_bound: PhantomData<Rc<()>>,
 }
 impl<T, S> Consumer<T, S> {
-    /// Protect processing outside a drain callback, such as a publisher flush.
-    /// A panic makes the pool terminal even if input draining already completed.
     pub fn guard_processing<R>(&self, process: impl FnOnce() -> R) -> R {
         self.shared.check();
         let mut guard = FailureGuard {
@@ -937,10 +790,6 @@ impl<T, S> Consumer<T, S> {
         result
     }
 
-    /// Consume sealed chunks in FIFO handoff order, moving records into callbacks
-    /// without copying allocations. Timing recycling happens in groups of at
-    /// most eight chunks; spans recycle after their callback consumes the lease.
-    /// Callbacks run outside the pool lock. No ordering across pools.
     pub fn drain(
         &mut self,
         max_chunks: NonZeroUsize,
@@ -962,15 +811,6 @@ impl<T, S> Consumer<T, S> {
         )
     }
 
-    /// Exclusive access to whole sealed chunks, in FIFO handoff order.
-    ///
-    /// Timing receives a scoped Drain and recycles after processing. Span receives
-    /// an owned lease, which can be passed downstream and retained past callback
-    /// return. Its allocation recycles only when the lease drops. Neither path
-    /// copies records or zeroes storage; remaining owned payloads are destroyed.
-    ///
-    /// Callbacks run outside the pool mutex. A panic fails the transport and
-    /// destroys remaining owned records exactly once, as with `drain`.
     pub fn drain_chunks(
         &mut self,
         max_chunks: NonZeroUsize,
@@ -990,8 +830,6 @@ impl<T, S> Consumer<T, S> {
             armed: true,
         };
         let mut status = DrainStatus::default();
-        // Bound stack scratch space and the number of allocations withheld from
-        // producers between recycling passes. No allocation on the drain path.
         let mut batch: [Option<Chunk<T, S>>; BATCH] = std::array::from_fn(|_| None);
         while status.chunks < max_chunks.get() {
             let mut state = self
@@ -1015,8 +853,6 @@ impl<T, S> Consumer<T, S> {
                 break;
             }
             drop(state);
-            // Callbacks run outside the mutex. On panic, remaining owned records
-            // drop exactly once and FailureGuard makes the transport terminal.
             let mut has_timing = false;
             for slot in &mut batch[..count] {
                 let Chunk { producer, records } = slot.take().unwrap();
@@ -1059,8 +895,6 @@ impl<T, S> Consumer<T, S> {
                 }) = slot.take()
                 {
                     debug_assert!(v.is_empty());
-                    // What the lane does not keep goes back in its slot, to
-                    // be freed once the lock is released.
                     let surplus = if active {
                         state.timing.give_back(v)
                     } else {
@@ -1072,7 +906,6 @@ impl<T, S> Consumer<T, S> {
                     });
                 }
             }
-            // Serialized exact counts, published once per recycled batch.
             self.shared
                 .timing_free
                 .0
@@ -1093,14 +926,10 @@ impl<T, S> Consumer<T, S> {
         guard.armed = false;
         status
     }
-    /// Only consumers park. The condition-variable predicate and notification
-    /// share the metadata mutex, so sparse partial seals cannot miss a wake.
     pub fn wait(&mut self) {
         self.wait_until(None);
     }
 
-    /// Consumer-only deadline for periodic processing when no input arrives.
-    /// The same locked predicate protects timed and untimed waits from lost wakes.
     pub fn wait_until(&mut self, deadline: Option<web_time::Instant>) {
         for _ in 0..if cfg!(baml_loom) {
             btel_settings::transport::MODEL_IDLE_PROBES
@@ -1110,9 +939,6 @@ impl<T, S> Consumer<T, S> {
             if !self.shared.check() {
                 return;
             }
-            // Avoid competing with publishers for the mutex during empty polls.
-            // A stale hint only changes how soon we reach the locked recheck;
-            // it never authorizes sleep or access to the queue itself.
             if self.shared.ready_hint.0.load(Ordering::Relaxed) {
                 return;
             }
@@ -1153,7 +979,6 @@ impl<T, S> Consumer<T, S> {
         self.shared.check();
     }
 
-    /// Readiness hint only. A producer may publish immediately after this read.
     pub fn has_ready_chunks(&self) -> bool {
         self.shared.ready_hint.0.load(Ordering::Acquire)
     }

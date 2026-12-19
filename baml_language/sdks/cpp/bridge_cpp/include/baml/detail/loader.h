@@ -1,28 +1,6 @@
 #ifndef BAML_DETAIL_LOADER_H_
 #define BAML_DETAIL_LOADER_H_
 
-// Runtime loader: the bridge dlopens the shared BAML runtime and resolves
-// exactly one symbol, baml_get_api_v1, per the multi-language bridge
-// contract. Every C-ABI call goes through the returned BamlApiV1 table.
-//
-// Resolution order (contract "Canonical runtime-resolution algorithm"):
-//   1. Programmatic path set via baml::set_runtime_path before first load.
-//   2. BAML_BRIDGE_PATH: an absolute library path. When set, a missing or
-//      invalid file is a hard error; there is no fallback.
-//   3. Executable-adjacent library (application-bundled delivery).
-//   4. The shared bridge cache for this bridge's compiled-in version:
-//      <BAML_HOME>/bridges/<version>/<target>/<filename>, where BAML_HOME
-//      defaults to ~/.baml.
-// The bridge never downloads; a miss produces BAML_RUNTIME_NOT_FOUND with
-// every searched path and `baml runtime install` remediation.
-//
-// DEV_BAML_BRIDGE_SKIP_VERSION_CHECK=<bool> (dev only, requires an explicit
-// path) is honored by the runtime's register_bridge, which then skips the
-// toolchain-version match. The ABI table check is never skipped.
-//
-// The library handle is deliberately never closed: the runtime lives for
-// the process, and unloading a library with live engine threads is UB.
-
 #include <baml/errors.h>
 #include <baml/version.h>
 #include <baml_cffi.h>
@@ -50,9 +28,6 @@
 
 namespace baml {
 
-// Structured runtime-loading failure (contract "Standard error and
-// remediation contract"). code() is the stable machine identity; what()
-// carries the rendered message with searched paths and remediation.
 class runtime_error : public error {
  public:
   runtime_error(std::string code, const std::string& message)
@@ -66,7 +41,6 @@ class runtime_error : public error {
 
 namespace detail {
 
-// The canonical target triple this translation unit was compiled for.
 inline const char* canonical_target() {
 #if defined(__APPLE__) && defined(__aarch64__)
   return "aarch64-apple-darwin";
@@ -93,8 +67,6 @@ inline const char* canonical_target() {
 #endif
 }
 
-// The canonical runtime filename for this platform (contract "Native
-// filenames").
 inline const char* runtime_filename() {
 #if defined(_WIN32)
   return "bridge_cffi.dll";
@@ -110,8 +82,6 @@ inline std::string env_or_empty(const char* name) {
   return v == nullptr ? std::string() : std::string(v);
 }
 
-// Boolean environment variable with the shared BAML rules: case-insensitive
-// 1/true/yes/on or 0/false/no/off, empty means unset, anything else throws.
 inline bool env_bool(const char* name) {
   std::string value = env_or_empty(name);
   const auto not_space = [](unsigned char c) { return !std::isspace(c); };
@@ -146,7 +116,6 @@ inline bool is_absolute_path(const std::string& path) {
 #endif
 }
 
-// Directory containing the running executable, or empty when undeterminable.
 inline std::string executable_dir() {
 #if defined(_WIN32)
   char buf[MAX_PATH];
@@ -185,10 +154,6 @@ inline bool file_exists(const std::string& path) {
 #endif
 }
 
-// BAML_HOME when non-empty, else <home>/.baml, else a relative .baml
-// (mirrors baml_env::baml_home_from). Deliberately duplicated: this header-only
-// SDK cannot call into Rust before the native library is located. Keep it in
-// sync with baml_env::baml_home_from and the Go bridge loader.
 inline std::string baml_home() {
   const std::string home = env_or_empty("BAML_HOME");
   if (!home.empty()) {
@@ -202,15 +167,11 @@ inline std::string baml_home() {
   return user_home.empty() ? std::string(".baml") : user_home + "/.baml";
 }
 
-// Shared bridge cache path for `version`:
-// <BAML_HOME>/bridges/<version>/<target>/<filename>.
 inline std::string cache_path(const std::string& version) {
   return baml_home() + "/bridges/" + version + "/" + canonical_target() + "/" +
          runtime_filename();
 }
 
-// Programmatic runtime path (contract precedence step 2, after one-way env
-// safety controls). Set-before-load only.
 inline std::string& programmatic_path_storage() {
   static std::string path;
   return path;
@@ -242,12 +203,8 @@ struct loaded_api {
   const BamlApiV1* table = nullptr;
 };
 
-// Loads the runtime and resolves the v1 table. Runs once; throws
-// runtime_error on every failure path.
 inline const loaded_api& load_api() {
   static const loaded_api loaded = [] {
-    // Candidate paths in contract order. The cache probe always uses this
-    // bridge's compiled-in toolchain version.
     std::vector<std::string> searched;
     std::string chosen;
 
@@ -372,20 +329,13 @@ inline const loaded_api& load_api() {
     }
 
     api_loaded_flag() = true;
-    // The library handle is deliberately dropped: the runtime is never
-    // dlclosed (engine threads may outlive any unload point).
     return loaded_api{table};
   }();
   return loaded;
 }
 
-// The resolved v1 function table. Loads the runtime on first use.
 inline const BamlApiV1& api() { return *load_api().table; }
 
-// Registers this bridge (language + canonical SDK version) with the loaded
-// runtime; the contract-required first semantic operation. Idempotent.
-// A non-empty diagnostic from the runtime (version mismatch, conflicting
-// registration) throws with the runtime's shared message preserved.
 inline void ensure_registered(const char* toolchain_version,
                               const char* bridge_runtime_name,
                               const char* bridge_runtime_version) {
@@ -417,10 +367,8 @@ inline void ensure_registered(const char* toolchain_version,
   });
 }
 
-}  // namespace detail
+}
 
-// Points the loader at an explicit runtime library. Must be called before
-// the first BAML operation; afterwards the configuration is frozen.
 inline void set_runtime_path(const std::string& path) {
   if (detail::api_loaded_flag()) {
     throw runtime_error("BAML_RUNTIME_ALREADY_LOADED",
@@ -429,6 +377,6 @@ inline void set_runtime_path(const std::string& path) {
   detail::programmatic_path_storage() = path;
 }
 
-}  // namespace baml
+}
 
-#endif  // BAML_DETAIL_LOADER_H_
+#endif

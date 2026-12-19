@@ -1,8 +1,3 @@
-// Cycles into a live graph (from the native-bench cycles_into_live case):
-// setup() builds a ring of 500,000 nodes, once and untimed. Each job builds
-// 65,536 request-scoped two-node cycles that each also point at one node of
-// the ring, walks them once and drops them. A collector must reclaim the
-// cycles without disturbing the ring. (The native-bench case used a ring of 1,000,000.)
 class Node {
   id: int
   value: int

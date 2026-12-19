@@ -1,20 +1,9 @@
-//! Markdown-driven tests for `simplify_sap::simplify`.
-//!
-//! Test cases live in `simplify_sap_tests.md`.  A tiny type DSL is parsed
-//! into `baml_type::RealizedTy` values, fed through `simplify`, and
-//! the result is compared structurally against the expected
-//! output parsed from the same DSL.
-
 use std::collections::{HashMap, HashSet};
 
 use baml_type::{
     Freshness, Literal, RealizedTy, RuntimeTy, TypeName,
     simplify_sap::{simplify, simplify_parse_target},
 };
-
-// =========================================================================
-// Markdown → TestCase parser
-// =========================================================================
 
 struct TestCase {
     name: String,
@@ -29,7 +18,6 @@ fn parse_test_cases(markdown: &str) -> Vec<TestCase> {
 
     while let Some(line) = lines.next() {
         let trimmed = line.trim();
-        // `## name` but not `### subsection` or `# section`
         if !trimmed.starts_with("## ") || trimmed.starts_with("### ") {
             continue;
         }
@@ -82,8 +70,6 @@ fn parse_test_cases(markdown: &str) -> Vec<TestCase> {
     cases
 }
 
-/// Collect non-empty, non-heading lines until the next `###`, `##`, or `---`.
-/// `sep` is the separator between collected lines (space for types, newline for aliases).
 fn collect_section_body(
     lines: &mut std::iter::Peekable<std::str::Lines<'_>>,
     out: &mut String,
@@ -103,10 +89,6 @@ fn collect_section_body(
         }
     }
 }
-
-// =========================================================================
-// Alias helpers
-// =========================================================================
 
 fn parse_aliases(s: &str) -> HashMap<TypeName, RealizedTy> {
     let mut map = HashMap::new();
@@ -182,20 +164,6 @@ fn collect_alias_refs_inner(ty: &RealizedTy, out: &mut Vec<TypeName>) {
     }
 }
 
-// =========================================================================
-// Type DSL parser
-// =========================================================================
-//
-// Grammar:
-//   type        := postfix ('|' postfix)*
-//   postfix     := atom ('[]' | '?')*
-//   atom        := 'int' | 'float' | 'string' | 'bool' | 'null'
-//                | 'true' | 'false' | INT_LIT
-//                | 'map' '<' type ',' type '>'
-//                | '$' IDENT          (type alias ref)
-//                | IDENT              (class name)
-//                | '(' type ')'
-
 struct Parser {
     chars: Vec<char>,
     pos: usize,
@@ -254,7 +222,6 @@ impl Parser {
         s.parse().expect("expected integer literal")
     }
 
-    // type := postfix ('|' postfix)*
     fn parse_type(&mut self) -> RuntimeTy {
         let first = self.parse_postfix();
         let mut members = vec![first];
@@ -274,7 +241,6 @@ impl Parser {
         }
     }
 
-    // postfix := atom ('[]' | '?')*
     fn parse_postfix(&mut self) -> RuntimeTy {
         let mut ty = self.parse_atom();
         loop {
@@ -338,7 +304,6 @@ impl Parser {
                             value: Box::new(value),
                         }
                     }
-                    // Capitalized or otherwise — treat as class name.
                     name => RuntimeTy::Class(TypeName::local(name.into()), Box::new([])),
                 }
             }
@@ -358,10 +323,6 @@ fn parse_ty(s: &str) -> RealizedTy {
     );
     RealizedTy::try_from(ty).expect("the type DSL spells no type parameter or projection")
 }
-
-// =========================================================================
-// Test runner
-// =========================================================================
 
 #[test]
 fn simplify_sap_tests() {

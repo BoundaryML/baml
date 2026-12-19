@@ -198,14 +198,8 @@ describe('decodeCallResult', () => {
     });
   });
 
-  // Coverage checklist — all BamlOutboundValue.$case values:
-  // [x] nullValue, [x] stringValue, [x] intValue (via listValue), [x] floatValue (via encodeCallArgs),
-  // [x] boolValue (via encodeCallArgs), [x] classValue, [x] enumValue, [x] literalValue,
-  // [x] listValue, [x] mapValue, [x] unionVariantValue, [x] handleValue,
-  // [x] uint8arrayValue, [x] mediaValue, [x] promptAstValue
-
   it('decodes a uint8array', () => {
-    const sampleBytes = new Uint8Array([72, 101, 108, 108, 111]); // "Hello"
+    const sampleBytes = new Uint8Array([72, 101, 108, 108, 111]);
     const bytes = encodeResult({
       value: { $case: 'uint8arrayValue', uint8arrayValue: sampleBytes },
     });
@@ -377,7 +371,6 @@ describe('structuredClone round-trip', () => {
     const decoded = decodeCallResult(bytes, cloneWrapHandle);
     const cloned = structuredClone(decoded);
     expect(cloned).toEqual(decoded);
-    // Verify bigint is preserved
     const handle = (cloned as { handle: { handle_key: bigint } }).handle;
     expect(typeof handle.handle_key).toBe('bigint');
   });

@@ -3,17 +3,11 @@ use crate::{
     WritableLayout,
 };
 
-/// A `T[]`.
-///
-/// The elements are in a separate storage object, so the address of the array
-/// does not change when it grows.
 #[repr(C, align(16))]
 pub struct ArrayObject {
     pub(crate) header: ObjectHeader,
-    /// The element type.
     pub ty: ThinPtr<TypeObject>,
     pub len: u64,
-    /// The storage object, not its first element.
     pub ptr: ThinPtr<ArrayStorageObject>,
 }
 const _: () = assert!(::core::mem::size_of::<ArrayObject>() == 32);
@@ -32,8 +26,6 @@ impl ArrayObject {
     }
 }
 
-// SAFETY: nothing in this crate reads the length or the storage of an array
-// to decide what memory to touch.
 #[expect(unsafe_code)]
 unsafe impl WritableLayout for ArrayObject {}
 
@@ -42,7 +34,6 @@ unsafe impl WritableLayout for ArrayObject {}
 pub struct ArrayStorageObject {
     pub(crate) header: ObjectHeader,
     pub capacity: u64,
-    /// Length is `capacity`.
     pub data: [SharedValue],
 }
 const _: () = assert!(::core::mem::offset_of!(ArrayStorageObject, capacity) == 8);
@@ -56,7 +47,6 @@ impl ArrayStorageObject {
         let scratch = Scratch([0; 64]);
         let base = &raw const scratch;
         let wide = ::core::ptr::slice_from_raw_parts(base.cast::<SharedValue>(), 0) as *const Self;
-        // SAFETY: only the address of `data` is taken, and the prefix fits inside `Scratch`.
         unsafe {
             (&raw const (*wide).data)
                 .cast::<u8>()
@@ -72,7 +62,6 @@ impl ArrayStorageObject {
     }
 }
 
-// SAFETY: there is an element for all of the capacity, used or not.
 #[expect(unsafe_code)]
 unsafe impl ObjectTail for ArrayStorageObject {
     unsafe fn tail_len(prefix: &Self) -> u64 {

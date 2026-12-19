@@ -1,5 +1,3 @@
-//! Native runtime and C ABI implementation for `bridge_cffi`.
-
 use std::{
     collections::HashMap,
     panic::AssertUnwindSafe,
@@ -47,20 +45,14 @@ pub use ffi::{
     unhandled_spawn::register_unhandled_spawn_error_callback,
 };
 
-/// Global Bex runtime. Uses RwLock to allow replacing the runtime.
 static RUNTIME_INSTANCE: RwLock<Option<Arc<dyn Bex>>> = RwLock::new(None);
 
-/// Global Tokio runtime for async execution.
 static TOKIO_RUNTIME: OnceCell<Arc<Runtime>> = OnceCell::new();
 
-/// Initialize the global Tokio runtime.
 pub fn get_tokio_runtime() -> Result<Arc<Runtime>, BridgeError> {
     shared_tokio_runtime().map(Arc::clone)
 }
 
-/// The global Tokio runtime, borrowed for the life of the process. A host
-/// binding hands it to libraries that want `&'static` (pyo3-async-runtimes),
-/// so the process runs one worker pool instead of one per library.
 pub fn shared_tokio_runtime() -> Result<&'static Arc<Runtime>, BridgeError> {
     TOKIO_RUNTIME.get_or_try_init(|| {
         tokio::runtime::Builder::new_multi_thread()
@@ -80,20 +72,12 @@ pub(crate) fn get_runtime() -> Result<Arc<dyn Bex>, BridgeError> {
         .ok_or(BridgeError::NotInitialized)
 }
 
-/// Initialize the global runtime from BAML source files.
-///
-/// If a runtime is already initialized, it will be replaced with the new one.
-///
-/// # Arguments
-/// * `root_path` - Root path for BAML files
-/// * `src_files` - Map of filename to content
 pub fn initialize_runtime(
     root_path: &str,
     src_files: HashMap<String, String>,
 ) -> Result<Arc<dyn Bex>, BridgeError> {
     let physical_fs = vfs::PhysicalFS::new("/");
     let vfs_root = vfs::VfsPath::new(physical_fs);
-    // VFS rejects trailing slashes even though they name the same project directory.
     let vfs_path = vfs_root
         .join(root_path.trim_end_matches('/'))
         .map_err(|e| bex_project::RuntimeError::Other(e.to_string()))?;
@@ -132,10 +116,6 @@ pub(crate) fn dispatch_unhandled_spawn_error(content: Vec<u8>, cancelled: bool) 
     ffi::unhandled_spawn::dispatch(content, cancelled);
 }
 
-/// Call a BAML function asynchronously.
-///
-/// Returns immediately after spawning the async task. Result/error is delivered
-/// via the registered callback as a `BamlOutboundResult` envelope.
 #[unsafe(no_mangle)]
 pub extern "C" fn call_function(encoded_args: *const u8, length: usize, id: u32) {
     if let Err(e) = call_function_inner(encoded_args, length, id) {
@@ -147,11 +127,8 @@ fn call_function_inner(encoded_args: *const u8, length: usize, id: u32) -> Resul
     let bytes: &[u8] = if encoded_args.is_null() || length == 0 {
         &[]
     } else {
-        // SAFETY: the caller promises `encoded_args` is valid for `length` bytes.
         unsafe { std::slice::from_raw_parts(encoded_args, length) }
     };
-    // Pin the target before yielding to the executor: the SDK may release the
-    // callable's key as soon as this returns.
     let request = crate::decode_invocation_request(bytes)?;
 
     get_tokio_runtime()?.spawn(async move {
@@ -169,15 +146,11 @@ fn call_function_inner(encoded_args: *const u8, length: usize, id: u32) -> Resul
     Ok(())
 }
 
-/// Reports the fixed native invocation contract. Wire messages are unversioned.
 #[unsafe(no_mangle)]
 pub extern "C" fn invocation_protocol_version() -> u32 {
     1
 }
 
-/// Read the original runtime clock. The output is untouched on failure.
-/// # Safety
-/// `out_now` must point to writable u64 storage unless null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn invocation_clock_ns(call_id: u64, out_now: *mut u64) -> BamlCffiStatus {
     if out_now.is_null() {
@@ -194,9 +167,6 @@ pub unsafe extern "C" fn invocation_clock_ns(call_id: u64, out_now: *mut u64) ->
     }
 }
 
-/// Project a generated trace capability without executing a BAML call.
-/// # Safety
-/// Both outputs must point to writable storage. They remain untouched on error.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn trace_selection_ffi(
     call_id: u64,
@@ -220,9 +190,6 @@ pub unsafe extern "C" fn trace_selection_ffi(
     }
 }
 
-/// Inspect a retained callback context without executing a BAML call.
-/// # Safety
-/// The output must point to writable storage and remains untouched on error.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn invocation_context_ffi(
     key: u64,

@@ -1,19 +1,3 @@
-//! The prefix-accelerated compile helpers must be a *substitute*, not an
-//! approximation.
-//!
-//! `baml_tests::stdlib_prefix` skips re-deriving the stdlib by linking in its
-//! packages' outputs built at build time. That is only legitimate while the spliced result is
-//! indistinguishable from an honest compile, so this oracle compiles the same
-//! sources both ways and compares the serialized `Program`s byte for byte, at
-//! every optimization level the artifact carries.
-//!
-//! It is the reason `baml_db::testing`'s honest helpers still exist: they
-//! are the control arm. Deleting them would leave the fast path unfalsifiable.
-//!
-//! A failure here means the suite has started testing a different artifact than
-//! a real compile produces. Do not re-bless it — find what the prefix is
-//! serving that the sources no longer imply.
-
 use std::{collections::HashSet, path::Path};
 
 use baml_compiler_diagnostics::Severity;
@@ -24,10 +8,6 @@ use baml_tests::{
     stdlib_prefix::{check_user_files, prefix},
 };
 
-/// One project exercising the constructs whose lowering could plausibly depend
-/// on stdlib derivation: sysop calls (the case a source-less stdlib mount gets
-/// wrong), stdlib generics, user interfaces and impls, closures, `throws`
-/// inference across files, and auto-derived class methods.
 const FILES: &[(&str, &str)] = &[
     (
         "prims.baml",
@@ -148,11 +128,6 @@ fn prefixed_compile_is_byte_identical_at_every_opt_level() {
     }
 }
 
-/// `check_user_files` narrows the checked set to user files, which is sound
-/// only because a test database is written once and read once. Pin that it
-/// reports the same user-file diagnostics as the whole-project pass — including
-/// the package-level ones, which belong to no single file and are the easiest
-/// to lose when narrowing.
 #[test]
 fn user_file_check_matches_the_whole_project_pass() {
     const BROKEN: &[(&str, &str)] = &[
@@ -178,10 +153,6 @@ fn user_file_check_matches_the_whole_project_pass() {
         .iter()
         .map(|f| f.file_id(&db))
         .collect();
-    // Compared as ordered lists, not sets: `check_user_files` sorts with the
-    // same comparator as the whole-project pass precisely so that snapshot
-    // callers see an identical sequence, and a set compare would not catch a
-    // regression in that ordering.
     let render = |diagnostics: Vec<baml_compiler_diagnostics::Diagnostic>| -> Vec<String> {
         diagnostics
             .iter()

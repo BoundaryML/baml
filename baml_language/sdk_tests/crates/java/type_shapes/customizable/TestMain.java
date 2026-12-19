@@ -1,16 +1,3 @@
-// Smoke tests for the type_shapes sdk-test crate.
-//
-// Port of python_pydantic2/type_shapes/customizable/test_main.py — same
-// test names, same intent.
-//
-// java-port note: Python's smoke tests are `import baml_sdk.<ns>` module
-// imports — a namespace "imports cleanly" if the import statement doesn't
-// raise. Per the conventions doc's "Namespace-import smoke tests" rule,
-// the Java analog is referencing a known generated symbol's `.class`
-// (compile-time reachability, plus the class-load side effect that
-// triggers runtime init per the doc's "Runtime init" row). Each namespace
-// below is represented by one real symbol declared in that namespace's
-// fixture BAML source.
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import baml_sdk.Foo;

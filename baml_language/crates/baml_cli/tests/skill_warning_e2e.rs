@@ -1,6 +1,3 @@
-//! End-to-end tests for local embedded-skill validation, 3-command escalation,
-//! 10-minute reset, CI suppression, and detected-agent enforcement.
-
 mod common;
 
 use std::{
@@ -142,8 +139,6 @@ fn detected_agent_rejects_outdated_skill() {
     assert!(!project.path().join("baml.toml").exists());
 }
 
-/// In a workspace, installing without a folder goes to the top. The command in
-/// the error replaces the copy that is in the way.
 #[test]
 fn the_error_about_an_outdated_skill_names_the_folder_it_is_in() {
     let workspace = project_with_skill(&common::installed_skill_content());
@@ -156,10 +151,8 @@ fn the_error_about_an_outdated_skill_names_the_folder_it_is_in() {
     let check = || run_as_detected_agent(&dry_run, &web, baml_home.path());
 
     let stderr = stderr_of(&check());
-    // Windows canonicalizes to a `\\?\` path, which messages don't show.
     let shown = web.to_str().unwrap().trim_start_matches(r"\\?\");
     let install = ["skill", "add", "--project-dir", shown];
-    // The folder is quoted if its name needs it.
     assert!(
         stderr.contains("`baml skill add --project-dir ") && stderr.contains(shown),
         "{stderr}"
@@ -259,7 +252,6 @@ fn nested_project_dir_recovery_targets_resolved_project_root() {
     let canonical_root = dunce::canonicalize(project.path()).unwrap();
     let nested_arg = source_dir.to_str().unwrap();
 
-    // Detected agent targeting nested `P/baml_src` is told to add the skill at `P`, not `P/baml_src`.
     let blocked = run_as_detected_agent(
         &["fmt", "--dry-run", "--project-dir", nested_arg],
         cwd.path(),
@@ -289,7 +281,6 @@ fn nested_project_dir_recovery_targets_resolved_project_root() {
         "{blocked_stderr}"
     );
 
-    // Following the exact suggested command installs into `P` and unblocks retrying `P/baml_src`.
     let add = run_as_detected_agent(
         &[
             "skill",
@@ -336,7 +327,6 @@ fn undetected_mode_warns_three_times_then_errors_on_fourth_command() {
     let project = tempfile::tempdir().unwrap();
     let baml_home = tempfile::tempdir().unwrap();
 
-    // Command 1: warns 1/3 and succeeds.
     let out1 = run_undetected(&["init"], project.path(), baml_home.path());
     let err1 = stderr_of(&out1);
     assert!(out1.status.success(), "{err1}");
@@ -345,20 +335,17 @@ fn undetected_mode_warns_three_times_then_errors_on_fourth_command() {
     assert!(err1.contains("Why:"), "{err1}");
     assert!(err1.contains("baml skill add"), "{err1}");
 
-    // Command 2: warns 2/3 and succeeds.
     let out2 = run_undetected(&["fmt", "--dry-run"], project.path(), baml_home.path());
     let err2 = stderr_of(&out2);
     assert!(out2.status.success(), "{err2}");
     assert!(err2.contains("warning 2/3"), "{err2}");
 
-    // Command 3: warns 3/3 and succeeds.
     let out3 = run_undetected(&["fmt", "--dry-run"], project.path(), baml_home.path());
     let err3 = stderr_of(&out3);
     assert!(out3.status.success(), "{err3}");
     assert!(err3.contains("warning 3/3"), "{err3}");
     assert!(err3.contains("the next command will fail"), "{err3}");
 
-    // Command 4: fails with error and blocks execution.
     let out4 = run_undetected(&["fmt", "--dry-run"], project.path(), baml_home.path());
     let err4 = stderr_of(&out4);
     assert_eq!(out4.status.code(), Some(1), "{err4}");
@@ -367,7 +354,6 @@ fn undetected_mode_warns_three_times_then_errors_on_fourth_command() {
     assert!(err4.contains("baml skill add"), "{err4}");
     assert!(!err4.contains("--agent-skill-check"), "{err4}");
 
-    // Installing the skill removes the persisted counter file before command 5 runs.
     let state_dir = baml_home.path().join("skill_check");
     assert_eq!(counter_state_files(&state_dir).len(), 1);
     let add = run_undetected(&["skill", "add"], project.path(), baml_home.path());
@@ -389,7 +375,6 @@ fn matching_skill_clears_counter_without_skill_add() {
     let project = tempfile::tempdir().unwrap();
     let baml_home = tempfile::tempdir().unwrap();
 
-    // Reach blocked state (3 warnings -> 4th errors).
     for args in [&["init"][..], &["fmt", "--dry-run"], &["fmt", "--dry-run"]] {
         assert!(
             run_undetected(args, project.path(), baml_home.path())
@@ -404,7 +389,6 @@ fn matching_skill_clears_counter_without_skill_add() {
         Some(1)
     );
 
-    // Manually place a matching skill (without running `baml skill add`) and run a checked command.
     common::install_matching_skill(project.path());
     let ok = run_undetected(&["fmt", "--dry-run"], project.path(), baml_home.path());
     assert!(ok.status.success(), "{}", stderr_of(&ok));
@@ -415,7 +399,6 @@ fn matching_skill_clears_counter_without_skill_add() {
         "observing a matching skill must clear the persisted counter"
     );
 
-    // Remove the skill again and confirm the counter reset back to warning 1/3.
     fs::remove_dir_all(project.path().join(".agents")).unwrap();
     let after = run_undetected(&["fmt", "--dry-run"], project.path(), baml_home.path());
     let stderr = stderr_of(&after);
@@ -428,7 +411,6 @@ fn counter_resets_after_ten_minutes() {
     let project = tempfile::tempdir().unwrap();
     let baml_home = tempfile::tempdir().unwrap();
 
-    // Reach blocked state (3 warnings -> 4th errors).
     assert!(
         run_undetected(&["init"], project.path(), baml_home.path())
             .status
@@ -451,13 +433,11 @@ fn counter_resets_after_ten_minutes() {
         Some(1)
     );
 
-    // Backdate every recorded timestamp in the counter file by >10 minutes.
     let state_dir = baml_home.path().join("skill_check");
     let entries = counter_state_files(&state_dir);
     assert_eq!(entries.len(), 1, "expected 1 state file, got {entries:?}");
     fs::write(&entries[0], r#"{"version":1,"timestamps":[100,110,120]}"#).unwrap();
 
-    // Next command resets to warning 1/3 and succeeds.
     let after = run_undetected(&["fmt", "--dry-run"], project.path(), baml_home.path());
     let stderr = stderr_of(&after);
     assert!(after.status.success(), "{stderr}");
@@ -477,8 +457,6 @@ fn ci_true_never_warns_or_errors_even_with_agent_env() {
         assert!(!has_skill_message(&stderr), "CI={ci_value}: {stderr}");
     }
 
-    // Run 5 checked commands with CI=true + AGENT=1: never warns, never errors,
-    // and never creates any counter state files.
     for _ in 0..5 {
         let output = base_command(&["fmt", "--dry-run"], project.path(), baml_home.path())
             .env("CI", "true")

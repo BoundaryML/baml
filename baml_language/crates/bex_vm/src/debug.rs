@@ -1,29 +1,4 @@
-//! VM debugging utilities & helpers.
-//!
-// Debug display uses unsafe pointer dereferencing for HeapPtr
 #![allow(unsafe_code)]
-//!
-//! NOTE: Functions here should not take an entire reference to the
-//! [`crate::BexVm`] because then it will be hard to circumvent the borrow checker
-//! in the [`crate::BexVm::exec`] loop (which is where we want to use this).
-//!
-//! Instead, they take read only references to the parts of the [`crate::BexVm`]
-//! that they need, that way inside the loop we can "destructure" the
-//! [`crate::BexVm`] and let the compiler know exactly which properties we're
-//! using as mutable and which properties we're using as immutable.
-//!
-//! Reference structs can be created if needed:
-//!
-//! ```ignore
-//! struct InstructionContext<'vm> {
-//!     instruction_ptr: isize,
-//!     function: &'vm Function,
-//!     stack: &'vm [Value],
-//!     objects: &'vm [Object],
-//!     globals: &'vm [Value],
-//! }
-//!
-//! ```
 
 use std::fmt::Write;
 
@@ -35,31 +10,23 @@ use bex_vm_types::{
 };
 use console::Style;
 
-/// Display format for bytecode output.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BytecodeFormat {
-    /// Human-readable assembly-like format with labels and resolved names.
-    /// This is the default used for snapshot tests.
     #[default]
     Textual,
-    /// Expanded raw format showing source lines, bytecode addresses,
-    /// raw operand indices, and metadata annotations in a table layout.
     Expanded,
 }
 
-/// Resolve a global reference (global slot or callee slot) to display metadata.
 fn display_global_ref(
     index: GlobalIndex,
     globals: &[Value],
     objects: Option<&ObjectPool>,
     compile_time_globals: Option<&[bex_vm_types::ConstValue]>,
 ) -> String {
-    // Prefer runtime globals.
     if index.raw() < globals.len() {
         return format!("({})", display_value(globals[index.raw()]));
     }
 
-    // At compile time, resolve from compile-time globals/object pool.
     if let (Some(ct_globals), Some(objs)) = (compile_time_globals, objects)
         && let Some(const_val) = ct_globals.get(index.raw())
     {
@@ -69,9 +36,6 @@ fn display_global_ref(
     format!("(global {})", index.raw())
 }
 
-/// Return the source line column text for a bytecode PC.
-///
-/// Returns an empty string when line info is unavailable or unchanged.
 fn display_source_line_cell(function: &Function, pc: usize, last_line: &mut usize) -> String {
     match function.bytecode.source_line_for_pc(pc) {
         line if line != 0 && line != *last_line => {
@@ -96,20 +60,6 @@ fn sanitize_operand_text(text: &str) -> String {
     sanitized
 }
 
-/// Context aware instruction display.
-///
-/// Instructions themselves are kinda "bare". For example, `LOAD_VAR 1`
-/// means load the local variable at index 1, but what's the name of that
-/// variable in the user's code? Same with `LOAD_CONST 1`, what's the value
-/// of the constant at index 1?
-///
-/// This function returns a tuple `(instruction, metadata)` where `metadata`
-/// is important debug information associated with the `instruction`. In
-/// the case of `LOAD_VAR` it's the name of the variable, in the case of
-/// `LOAD_CONST` it's the value of the constant, and so on.
-///
-/// If there's no relevant metadata to attach to the instruction, then this
-/// function returns an empty string.
 pub(crate) fn display_instruction(
     instruction_ptr: usize,
     function: &Function,
@@ -130,7 +80,6 @@ pub(crate) fn display_instruction(
             |meta| format!("({})", meta.as_str()),
         ),
         Instruction::LoadConst(index) => {
-            // Prefer resolved_constants (runtime), fall back to constants (compile-time)
             if let Some(value) = function.bytecode.resolved_constants.get(*index) {
                 format!("({})", display_value(*value))
             } else if let Some(const_value) = function.bytecode.constants.get(*index) {
@@ -255,7 +204,6 @@ pub(crate) fn display_instruction(
             class_obj: index, ..
         }
         | Instruction::AllocVariant(index) => {
-            // Look up the class/enum from the compile-time ObjectPool if available
             if let Some(objs) = objects {
                 format!("({})", display_object_from_pool(index.raw(), objs))
             } else {
@@ -354,11 +302,6 @@ pub(crate) fn display_instruction(
     (instruction.to_string(), metadata)
 }
 
-/// Context aware value display.
-///
-/// The default display for objects is just a reference number. If we want
-/// all the information, we have to dereference the object and call it's
-/// `to_string` implementation.
 pub(crate) fn display_value(value: Value) -> String {
     match value.as_object_ptr() {
         Some(ptr) => display_object_ptr(ptr),
@@ -366,10 +309,6 @@ pub(crate) fn display_value(value: Value) -> String {
     }
 }
 
-/// Display a compile-time constant value.
-///
-/// At compile time, we only have `ConstValue` (with `ObjectIndex` for objects).
-/// If `ObjectPool` is provided, we can resolve object indices to actual values.
 fn display_const_value(value: &bex_vm_types::ConstValue, objects: Option<&ObjectPool>) -> String {
     match value {
         bex_vm_types::ConstValue::OmittedArg => "<omitted>".to_string(),
@@ -398,7 +337,6 @@ fn display_const_value(value: &bex_vm_types::ConstValue, objects: Option<&Object
     }
 }
 
-/// Display an object from the compile-time `ObjectPool`.
 fn display_object_from_pool(index: usize, objects: &ObjectPool) -> String {
     if let Some(obj) = objects.get(index) {
         match obj {
@@ -414,19 +352,15 @@ fn display_object_from_pool(index: usize, objects: &ObjectPool) -> String {
 }
 
 fn display_object_ptr(ptr: HeapPtr) -> String {
-    // SAFETY: During debug display, we assume the pointer is valid
     let object = unsafe { ptr.get() };
     match object {
         Object::String(string) => format!("{string:?}"),
-        // This one's a bit tricky to print.
-        // SAFETY: During debug display, we assume the pointer is valid
         Object::Instance => match unsafe { InstanceRef::of(ptr) } {
             Some(instance) => format!("<{} instance>", instance.class_object().name()),
             None => "<instance>".to_string(),
         },
 
         Object::RustInstance(instance) => {
-            // SAFETY: During debug display, we assume the pointer is valid
             let class = unsafe { instance.class.get() };
             match class {
                 Object::Class(class) => format!("<{} rust instance>", class.name()),
@@ -435,7 +369,6 @@ fn display_object_ptr(ptr: HeapPtr) -> String {
         }
 
         Object::Variant(variant) => {
-            // SAFETY: During debug display, we assume the pointer is valid
             let enm = unsafe { variant.enm.get() };
             match enm {
                 Object::Enum(enm) => format!("<{} variant>", enm.name()),
@@ -447,12 +380,8 @@ fn display_object_ptr(ptr: HeapPtr) -> String {
     }
 }
 
-/// The number of whitespaces that separate each column.
-///
-/// See [`display_bytecode`] for more information.
 const COLUMN_MARGIN: usize = 3;
 
-/// Get color style for an instruction based on its type.
 fn instruction_style(instruction: &Instruction) -> Style {
     match instruction {
         Instruction::LoadConst(_)
@@ -594,29 +523,6 @@ impl Col {
     }
 }
 
-/// Print the bytecode of a function in a readable table format.
-///
-/// Format is [SOURCE LINE, IP, INSTRUCTION, METADATA]. Something like this:
-///
-/// ```text
-/// 1   0   LOAD_VAR 1        (b)
-///     1   JUMP_IF_FALSE 4   (to 5)
-///     2   POP
-///
-/// 2   3   LOAD_CONST 0      (1)
-///
-/// 4   4   JUMP 3            (to 7)
-///     5   POP
-///
-/// 7   6   LOAD_CONST 1      (2)
-///     7   RETURN
-/// ```
-/// Basically tries to mimic `CPython`'s bytecode disassembly function.
-/// Line numbers are shown in the first column, with subsequent instructions
-/// from the same line having an empty first column.
-///
-/// Takes care of calculating how many whitespaces we need to make the table
-/// symmetric and returns the entire table.
 pub fn display_bytecode(
     function: &Function,
     globals: &[Value],
@@ -628,16 +534,12 @@ pub fn display_bytecode(
         return String::new();
     }
 
-    // Row contents.
     let mut rows = Vec::<[Col; 4]>::new();
 
-    // Max width of each column.
     let mut widths = [0; 4];
 
-    // Track the last line number we printed
     let mut last_line: usize = 0;
 
-    // Populate all the rows.
     for instruction_ptr in 0..function.bytecode.instructions.len() {
         let (instruction, metadata) = display_instruction(
             instruction_ptr,
@@ -647,13 +549,10 @@ pub fn display_bytecode(
             compile_time_globals,
         );
 
-        // decide whether to show the line number
-        // since a single line could emit multiple instructions
         let source_line = display_source_line_cell(function, instruction_ptr, &mut last_line);
 
         let instr_style = instruction_style(&function.bytecode.instructions[instruction_ptr]);
 
-        // Table format is [LINE, IP, INSTR, META].
         let row = [
             Col::from(source_line),
             Col::from(instruction_ptr.to_string()),
@@ -661,7 +560,6 @@ pub fn display_bytecode(
             Col::from(metadata),
         ];
 
-        // Now calculate the max width of each column.
         for (i, col) in row.iter().enumerate() {
             if col.char_count > widths[i] {
                 widths[i] = col.char_count;
@@ -673,35 +571,26 @@ pub fn display_bytecode(
 
     let mut table = String::new();
 
-    // Print the table.
     for (i, row) in rows.iter().enumerate() {
-        // Separate bytecode instructions by source line numbers. This checks
-        // that the source line has changed compared to the previous
-        // instruction.
         if i > 0 && !rows[i][0].text.is_empty() && rows[i - 1][0].text != rows[i][0].text {
             table.push('\n');
         }
 
-        // Build the row.
         for (j, col) in row.iter().enumerate() {
             let mut width = widths[j];
 
-            // First three columns have a margin. Last column doesn't need anything.
             if j < row.len() - 1 {
                 width += COLUMN_MARGIN;
             } else {
                 width = 0;
             }
 
-            // Apply color based on column, only if output is to a TTY.
-            // ANSI codes don't change the visual character count, so we
-            // pad based on `col.char_count` after pushing the styled text.
             if use_colors {
                 let style = match j {
-                    0 => Style::new().black().bright(), // Line numbers in gray
-                    1 => Style::new().white(),          // IP in white
-                    2 => col.style.clone(),             // Instruction with type-based color
-                    3 => Style::new().cyan().bright(),  // Metadata in cyan
+                    0 => Style::new().black().bright(),
+                    1 => Style::new().white(),
+                    2 => col.style.clone(),
+                    3 => Style::new().cyan().bright(),
                     _ => Style::new(),
                 };
                 table.push_str(&style.apply_to(&col.text).to_string());
@@ -719,36 +608,6 @@ pub fn display_bytecode(
     table
 }
 
-/// Display bytecode in a human-readable textual assembly format.
-///
-/// This format replaces numeric indices with resolved names and uses labels
-/// instead of raw jump offsets, producing output that reads like assembly:
-///
-/// ```text
-/// function add(x: int, y: int) -> int {
-///     load_var x
-///     load_var y
-///     bin_op +
-///     return
-/// }
-/// ```
-///
-/// Labels create new indent blocks (label at 4, code under label at 8):
-///
-/// ```text
-/// function example(x: bool) -> int {
-///     load_var x
-///     pop_jump_if_false L0
-///     load_const 1
-///     return
-///     L0:
-///         load_const 0
-///         return
-/// }
-/// ```
-///
-/// This format is stable across global index changes (adding builtins won't
-/// shift indices) making it suitable for snapshot tests.
 fn display_bytecode_textual(function: &Function) -> String {
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -758,9 +617,7 @@ fn display_bytecode_textual(function: &Function) -> String {
         return String::new();
     }
 
-    // --- Pass 1: Collect all jump targets so we can assign labels. ---
     let mut jump_targets = BTreeSet::new();
-    // Map from target PC → symbolic name (for jump table arms with named variants).
     let mut target_names: std::collections::HashMap<usize, String> =
         std::collections::HashMap::new();
 
@@ -776,11 +633,9 @@ fn display_bytecode_textual(function: &Function) -> String {
                 jump_targets.insert(target);
             }
             Instruction::JumpTable(table_idx) => {
-                // Default target.
                 let default_target =
                     ip.wrapping_add_signed(function.bytecode.jump_tables[*table_idx].default);
                 jump_targets.insert(default_target);
-                // Each entry in the jump table.
                 if let Some(table) = function.bytecode.jump_tables.get(*table_idx) {
                     for (i, offset) in table.offsets.iter().enumerate() {
                         if let Some(offset) = offset {
@@ -797,16 +652,12 @@ fn display_bytecode_textual(function: &Function) -> String {
         }
     }
 
-    // Assign labels L0, L1, L2, ... in order of target IP.
     let label_map: BTreeMap<usize, String> = jump_targets
         .iter()
         .enumerate()
         .map(|(i, &ip)| (ip, format!("L{i}")))
         .collect();
 
-    // --- Pass 2: Render each instruction. ---
-    // If labels exist: labels at 2-space indent, code at 4-space indent.
-    // If no labels: all code at 4-space indent.
     let mut lines: Vec<String> = Vec::with_capacity(instructions.len());
 
     for (ip, instruction) in instructions.iter().enumerate() {
@@ -831,17 +682,12 @@ fn display_bytecode_textual(function: &Function) -> String {
     output
 }
 
-/// Render a single instruction in textual format.
-///
-/// Reads resolved operand names from `InstructionMeta` (populated by the compiler).
-/// Jump offsets are resolved to label references.
 fn display_instruction_textual(
     ip: usize,
     instruction: &Instruction,
     function: &Function,
     label_map: &std::collections::BTreeMap<usize, String>,
 ) -> String {
-    // Helper: get the operand string from metadata, with a fallback.
     let meta_str = |fallback: &dyn std::fmt::Display| -> String {
         let raw = function
             .bytecode
@@ -854,10 +700,8 @@ fn display_instruction_textual(
     };
 
     match instruction {
-        // --- Constants ---
         Instruction::LoadConst(_) => format!("load_const {}", meta_str(&"")),
 
-        // --- Variables ---
         Instruction::LoadVar(idx) => format!("load_var {}", meta_str(idx)),
         Instruction::StoreVar(idx) => format!("store_var {}", meta_str(idx)),
         Instruction::StoreVarLoadVar(idx) => format!("store_var_load_var {}", meta_str(idx)),
@@ -873,11 +717,9 @@ fn display_instruction_textual(
             format!("load_var_field_local {slot} .{}", meta_str(field))
         }
 
-        // --- Globals ---
         Instruction::LoadGlobal(idx) => format!("load_global {}", meta_str(&idx.raw())),
         Instruction::StoreGlobal(idx) => format!("store_global {}", meta_str(&idx.raw())),
 
-        // --- Fields ---
         Instruction::LoadField(idx) => {
             let name = meta_str(idx);
             format!("load_field .{name}")
@@ -895,8 +737,6 @@ fn display_instruction_textual(
             format!("store_field_local .{name}")
         }
         Instruction::LoadTupleField(slot) => format!("load_tuple_field .{slot}"),
-        // The operand indexes the *interface's* field list, not the receiver's
-        // layout, so show the name and mark it virtual.
         Instruction::VirtualLoadField(idx) => {
             let name = meta_str(idx);
             format!("virtual_load_field .{name}")
@@ -911,11 +751,9 @@ fn display_instruction_textual(
         }
         Instruction::InitSpread(idx) => format!("init_spread {}", meta_str(idx)),
 
-        // --- Stack ---
         Instruction::Pop(n) => format!("pop {n}"),
         Instruction::Copy(i) => format!("copy {i}"),
 
-        // --- Jumps (resolved to labels) ---
         Instruction::Jump(offset) => {
             let target = ip.wrapping_add_signed(*offset);
             let label = label_map
@@ -1011,7 +849,6 @@ fn display_instruction_textual(
         Instruction::Throw => "throw".to_string(),
         Instruction::Rethrow => "rethrow".to_string(),
 
-        // --- Operators ---
         Instruction::BinOp(op) => format!("bin_op {op}"),
         Instruction::CmpOp(op) => format!("cmp_op {op}"),
         Instruction::AddInt => "add_int".to_string(),
@@ -1038,7 +875,6 @@ fn display_instruction_textual(
         Instruction::CmpBigintOp(op) => format!("cmp_bigint_op {op}"),
         Instruction::UnaryOp(op) => format!("unary_op {op}"),
 
-        // --- Allocation ---
         Instruction::AllocArray(n) => format!("alloc_array {n}"),
         Instruction::ConcatStrings(n) => format!("concat_strings {n}"),
         Instruction::AllocTuple(n) => format!("alloc_tuple {n}"),
@@ -1070,7 +906,6 @@ fn display_instruction_textual(
         Instruction::AllocVariant(_) => format!("alloc_variant {}", meta_str(&"")),
         Instruction::LoadVariant { .. } => format!("load_variant {}", meta_str(&"")),
 
-        // --- Array/Map element access ---
         Instruction::LoadArrayElement => "load_array_element".to_string(),
         Instruction::LoadMapElement => "load_map_element".to_string(),
         Instruction::StoreArrayElement => "store_array_element".to_string(),
@@ -1078,7 +913,6 @@ fn display_instruction_textual(
         Instruction::LoadArrayElementLocal => "load_array_element_local".to_string(),
         Instruction::StoreArrayElementLocal => "store_array_element_local".to_string(),
 
-        // --- Calls ---
         Instruction::Call { .. } => format!("call {}", meta_str(&"")),
         Instruction::CallHooked { .. } => format!("call_hooked {}", meta_str(&"")),
         Instruction::CallLocal { .. } => format!("call_local {}", meta_str(&"")),
@@ -1108,11 +942,9 @@ fn display_instruction_textual(
         Instruction::Spawn => "spawn".to_string(),
         Instruction::Await => "await".to_string(),
 
-        // --- Control ---
         Instruction::Return => "return".to_string(),
         Instruction::Unreachable => "unreachable".to_string(),
 
-        // --- Type introspection ---
         Instruction::Discriminant => "discriminant".to_string(),
         Instruction::TypeTag => "type_tag".to_string(),
         Instruction::IsType(const_idx) => {
@@ -1142,7 +974,6 @@ fn display_instruction_textual(
             format!("dense_tag [{names}]")
         }
 
-        // --- Closures and cells ---
         Instruction::MakeClosure {
             obj_idx,
             capture_count,
@@ -1196,22 +1027,6 @@ fn display_instruction_textual(
     }
 }
 
-/// Display a full program in the specified format.
-///
-/// [`BytecodeFormat::Textual`] produces human-readable assembly with labels
-/// (the default for snapshots):
-///
-/// ```text
-/// function add(x: int, y: int) -> int {
-///     load_var x
-///     load_var y
-///     bin_op +
-///     return
-/// }
-/// ```
-///
-/// [`BytecodeFormat::Expanded`] shows raw bytecode addresses, source lines,
-/// raw operand indices, and metadata annotations.
 pub fn display_program(functions: &[(String, &Function)], format: BytecodeFormat) -> String {
     let mut output = String::new();
 
@@ -1220,7 +1035,6 @@ pub fn display_program(functions: &[(String, &Function)], format: BytecodeFormat
             output.push('\n');
         }
 
-        // Function header with typed parameter names and return type.
         let params: String = func
             .param_names
             .iter()
@@ -1245,22 +1059,6 @@ pub fn display_program(functions: &[(String, &Function)], format: BytecodeFormat
     output
 }
 
-/// Display bytecode in expanded raw format with source lines, addresses,
-/// raw operand indices, and metadata annotations.
-///
-/// Format is `[SOURCE LINE, ADDRESS, RAW INSTRUCTION, METADATA]`:
-///
-/// ```text
-///   1    0    load_const 0          ("HelloWorld")
-///        1    load_var 0            (name)
-///        2    load_const 1          ("name")
-///        3    alloc_map 1
-///        4    call 5                (ai.Agent.run)
-///        5    return
-/// ```
-///
-/// Source lines are only shown when they change. A blank line separates
-/// groups of instructions from different source lines.
 fn display_bytecode_expanded(function: &Function) -> String {
     let instructions = &function.bytecode.instructions;
 
@@ -1268,22 +1066,17 @@ fn display_bytecode_expanded(function: &Function) -> String {
         return String::new();
     }
 
-    // Build all rows: [source_line, address, raw_instruction, metadata].
     let mut rows = Vec::<[Col; 4]>::with_capacity(instructions.len());
     let mut widths = [0usize; 4];
     let mut last_line: usize = 0;
 
     for (ip, instruction) in instructions.iter().enumerate() {
-        // Source line column (only when it changes).
         let source_line = display_source_line_cell(function, ip, &mut last_line);
 
-        // Address column.
         let address = ip.to_string();
 
-        // Raw instruction with numeric operands (lowercase).
         let raw = instruction.to_string().to_lowercase();
 
-        // Metadata column (resolved names, jump targets, etc).
         let metadata = display_expanded_metadata(ip, instruction, function);
 
         let row = [
@@ -1300,11 +1093,9 @@ fn display_bytecode_expanded(function: &Function) -> String {
         rows.push(row);
     }
 
-    // Render the table with 2-space indent.
     let mut output = String::new();
 
     for (i, row) in rows.iter().enumerate() {
-        // Blank line between source line groups.
         if i > 0 && !rows[i][0].text.is_empty() && rows[i - 1][0].text != rows[i][0].text {
             output.push('\n');
         }
@@ -1329,10 +1120,6 @@ fn display_bytecode_expanded(function: &Function) -> String {
     output
 }
 
-/// Build the metadata annotation column for expanded format.
-///
-/// Returns resolved operand names in parentheses, or jump target information.
-/// Returns an empty string when no metadata is relevant.
 fn display_expanded_metadata(ip: usize, instruction: &Instruction, function: &Function) -> String {
     let meta = function
         .bytecode
@@ -1341,7 +1128,6 @@ fn display_expanded_metadata(ip: usize, instruction: &Instruction, function: &Fu
         .and_then(|m| m.operand.as_ref());
 
     match instruction {
-        // Instructions with resolved operand names from InstructionMeta.
         Instruction::LoadConst(_)
         | Instruction::LoadVar(_)
         | Instruction::StoreVar(_)
@@ -1375,7 +1161,6 @@ fn display_expanded_metadata(ip: usize, instruction: &Instruction, function: &Fu
             .map(|m| format!("({})", sanitize_operand_text(m.as_str())))
             .unwrap_or_default(),
 
-        // Jumps: show absolute target address.
         Instruction::Jump(offset)
         | Instruction::PopJumpIfFalse(offset)
         | Instruction::PopJumpIfTrue(offset)
@@ -1384,7 +1169,6 @@ fn display_expanded_metadata(ip: usize, instruction: &Instruction, function: &Fu
             format!("(to {target})")
         }
 
-        // Jump tables: show all target addresses.
         Instruction::JumpTable(table_idx) => {
             let default_target =
                 ip.wrapping_add_signed(function.bytecode.jump_tables[*table_idx].default);
@@ -1407,23 +1191,10 @@ fn display_expanded_metadata(ip: usize, instruction: &Instruction, function: &Fu
             }
         }
 
-        // All other instructions: no metadata.
         _ => String::new(),
     }
 }
 
-/// Disassemble compact bytecode into human-readable text.
-///
-/// Produces output in the format:
-/// ```text
-/// 0000  LOAD_INT_SMALL          42
-/// 0002  LOAD_VAR                0
-/// 0007  ADD
-/// 0008  RETURN
-/// ```
-///
-/// Jump offsets are shown as both the raw relative offset and the resolved
-/// absolute byte address target in parentheses.
 #[allow(
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
@@ -1451,7 +1222,6 @@ pub fn display_compact_bytecode(
                 pc += 1;
                 writeln!(f, "{value}")?;
             }
-            // Unit ops: no operands
             OpCode::Return
             | OpCode::SatisfiesBound
             | OpCode::Await
@@ -1557,7 +1327,6 @@ pub fn display_compact_bytecode(
                 writeln!(f, "{val}")?;
             }
 
-            // Single u32 operand with constant annotation
             OpCode::LoadConst => {
                 let idx = read_u32(code, &mut pc);
                 if let Some(c) = constants.get(idx as usize) {
@@ -1567,7 +1336,6 @@ pub fn display_compact_bytecode(
                 }
             }
 
-            // Single u32 operand (index/slot)
             OpCode::LoadVar
             | OpCode::StoreVar
             | OpCode::StoreVarLoadVar
@@ -1607,7 +1375,6 @@ pub fn display_compact_bytecode(
                 writeln!(f, "{val}")?;
             }
 
-            // Jump i32 operand: show relative offset and resolved absolute target
             OpCode::Jump | OpCode::PopJumpIfFalse | OpCode::JumpIfFalse | OpCode::PopJumpIfTrue => {
                 let offset_val = read_i32(code, &mut pc);
                 let target = (pc as i64 + offset_val as i64) as usize;
@@ -1666,7 +1433,6 @@ pub fn display_compact_bytecode(
                 )?;
             }
 
-            // Two u32 operands (operand-movement superinstructions)
             OpCode::LoadVar2
             | OpCode::StoreVar2
             | OpCode::NarrowBind
@@ -1678,7 +1444,6 @@ pub fn display_compact_bytecode(
                 writeln!(f, "{a} {b}")?;
             }
 
-            // u8 comparison + u32 local + u32 local/constant + i32 offset
             OpCode::JumpIfLocalsCmp | OpCode::JumpIfLocalConstCmp => {
                 let cmp = OpCode::try_from(code[pc]).map_err(|_| std::fmt::Error)?;
                 pc += 1;
@@ -1689,7 +1454,6 @@ pub fn display_compact_bytecode(
                 writeln!(f, "{cmp:?} {a} {b} {offset_val:+}  (-> {target:04})")?;
             }
 
-            // u32 destination + u32 source + i8 addend
             OpCode::AddLocalSmall => {
                 let dst = read_u32(code, &mut pc);
                 let src = read_u32(code, &mut pc);

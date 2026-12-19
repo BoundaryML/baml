@@ -1,20 +1,3 @@
-// Internal helpers. Nothing here is part of the public ai surface.
-
-/// (internal) One JSON Schema object for a function's parameters, derived from the
-/// signature: every parameter typed via baml.json.schema, under the aliased
-/// names `baml.sap.coerce` reads the arguments by (`ai.tools._typed_arguments`).
-///
-/// An `unknown` parameter receives its argument as the model sent it, which is
-/// parsed JSON (`ai.tools._typed_arguments`), so its schema is that of
-/// `baml.json.json`. `baml.json.schema` rejects `unknown` itself: everywhere
-/// else, `unknown` holds values no schema describes.
-///
-/// `baml.json.schema` puts the classes and aliases a type reaches in `$defs`
-/// at the root of the schema it returns, and its `$ref`s point there
-/// (`#/$defs/Name`). A parameter's schema is a property of this object, so
-/// its `$defs` move to this object's root, where those `$ref`s resolve. A
-/// parameter scopes its definitions and references, because distinct types
-/// reached by different parameters can have the same display name.
 function _schema_for_signature(handler: reflect.AnyFunction) -> map<string, unknown> {
     let sig = reflect.signature(handler);
     let props: map<string, unknown> = {};
@@ -52,9 +35,6 @@ function _schema_for_signature(handler: reflect.AnyFunction) -> map<string, unkn
     schema
 }
 
-/// Rebase local definition references, including recursive references inside
-/// definitions. Other strings, such as descriptions and literal values, stay
-/// unchanged. Existing reference tokens are already JSON Pointer escaped.
 function _scope_schema_refs(schema: json, prefix: string) -> json {
     match (schema) {
         let object: map<string, json> => {
@@ -83,8 +63,6 @@ function _scope_schema_refs(schema: json, prefix: string) -> json {
     }
 }
 
-/// Bound as `ctx` inside a compiler-desugared `@spec` prompt template.
-/// `output_format` is the one placeholder the BEP allows.
 class SpecCtx {
     _output_format: root.OutputFormat,
 
@@ -114,25 +92,12 @@ class SpecCtx {
     }
 }
 
-/// Assemble a structural `ai.Prompt` from a tagged template's flattened
-/// `parts` and `values`. `ai.Role` values start new messages; media
-/// remains structural until a provider lowers the prompt.
 //baml:dispatches to_string
 //rust:allow_object_writes
 //rust:async
 rust function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt throws never
 
-/// Assemble a compiler-generated LLM prompt while preserving the legacy
-/// default for wholly role-less prompts and implicit leading content before a
-/// later explicit role. Standalone `ai.prompt` remains role-less when its
-/// author does not opt into roles; this compatibility rule applies only to
-/// declarative `prompt:` bodies.
 function assemble_llm_prompt(parts: string[], values: unknown[]) -> root.Prompt throws never {
-    // The generated tagged-template representation alternates `parts` and
-    // `values`. A role marker at the very beginning may be preceded by the
-    // indentation/newline used to format a prompt; that whitespace is not a
-    // substantive prelude. Any earlier interpolation is content, even when
-    // its eventual string representation is not known here.
     let first_role = -1;
     for (let (let i, let value) in values.enumerate()) {
         if (value is root.Role) {
@@ -149,8 +114,6 @@ function assemble_llm_prompt(parts: string[], values: unknown[]) -> root.Prompt 
     };
 
     if (needs_system) {
-        // The reserved metadata key marks this role as assembler-inserted; the
-        // VM strips it and skips legacy edge-trimming for the message.
         let system = root.Role {
             name: "system",
             metadata: { "__baml_synthetic_role": "1" },
@@ -169,8 +132,6 @@ function assemble_llm_prompt(parts: string[], values: unknown[]) -> root.Prompt 
     }
 }
 
-/// All input tokens, for a provider whose own input count (`uncached`)
-/// excludes cache reads and writes: null when it reported no input count.
 function total_input_tokens(uncached: int?, cached: int?, cache_write: int?) -> int? throws never {
     match (uncached) {
         let n: int => n + (cached ?? 0) + (cache_write ?? 0),
@@ -178,9 +139,6 @@ function total_input_tokens(uncached: int?, cached: int?, cache_write: int?) -> 
     }
 }
 
-/// Input tokens billed at the full rate, for a provider whose `total` counts
-/// the cached share (and, where it reports them, the cache writes) too: null
-/// when it reported no total, never below zero.
 function uncached_input_tokens(total: int?, cached: int?, cache_write: int? = null) -> int?
     throws never
 {
@@ -197,10 +155,6 @@ function uncached_input_tokens(total: int?, cached: int?, cache_write: int? = nu
     }
 }
 
-/// A client's turn from one model call of its own: `call`, which reported
-/// `usage` and answered as `resolved_model` (null when the response names no
-/// model). The client asked for `requested_model` (null when unknown).
-/// Streams finish through this too.
 function with_own_call(
     turn: root.ModelTurn,
     call: root.events.ModelCall,

@@ -24,13 +24,7 @@ pub const TAG_BOOL: TypeTag = TypeTag(1);
 pub const TAG_INT: TypeTag = TypeTag(2);
 pub const TAG_FLOAT: TypeTag = TypeTag(3);
 pub const TAG_OMITTED: TypeTag = TypeTag(4);
-/// Truncated; this is some class instance but must be dereferenced for the full type tag
-///
-/// Has no meaning as a [`TypeTag`]; the slot is only reserved for use as a [`TruncatedTypeTag`]
 pub const TAG_TRUNC_CLASS: TypeTag = TypeTag(5);
-/// Truncated; this is some enum variant but must be dereferenced for the full type tag
-///
-/// Has no meaning as a [`TypeTag`]; the slot is only reserved for use as a [`TruncatedTypeTag`]
 pub const TAG_TRUNC_ENUM: TypeTag = TypeTag(6);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -53,20 +47,16 @@ impl TruncatedTypeTag {
         self.0
     }
 
-    /// Whether this tag identifies an immediate scalar rather than a heap object pointer.
     #[inline]
     pub const fn is_immediate(self) -> bool {
         (self.0 as u64) <= TAG_OMITTED.0
     }
 
-    /// Whether this tag identifies a heap object pointer rather than an immediate scalar.
     #[inline]
     pub const fn is_object(self) -> bool {
         (self.0 as u64) > TAG_OMITTED.0
     }
 
-    /// The tag of a value that holds no pointer, which is the same truncated
-    /// or not.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "checked on the line before to be one of the five smallest tags"
@@ -84,16 +74,6 @@ pub struct TypeHead {
 }
 
 impl TypeHead {
-    /// Creates a [`TypeHead`] binding `type_tag` to a live, non-moving
-    /// declaration object in a [`PackageArena`](crate::PackageArena).
-    ///
-    /// # Safety
-    ///
-    /// - `declaration` must point to an initialized [`ClassObject`],
-    ///   [`EnumObject`], [`InterfaceObject`], or [`TypeAliasObject`] whose
-    ///   owning [`PackageArena`](crate::PackageArena) outlives every read of
-    ///   this [`TypeHead`] (including any [`TypeObject`](crate::TypeObject)
-    ///   carrying it).
     #[expect(unsafe_code)]
     pub const unsafe fn new(type_tag: TypeTag, declaration: ThinPtr<Object>) -> Self {
         Self {
@@ -111,16 +91,11 @@ impl TypeHead {
     }
 }
 
-/// Formats a declaration's compact display name matching `bex_vm_types::TypeHead`:
-/// elides the implicit `user.` package prefix while preserving namespaces and
-/// non-`user` package prefixes (`ns.Foo`, `pkg.ns.Foo`).
 fn format_declaration_display_name(
     package: Option<ThinPtr<PackageObject>>,
     namespace_path: Option<&str>,
     name: &str,
 ) -> String {
-    // SAFETY: `PackageObject` lives in a non-moving `PackageArena` whose
-    // lifetime dominates the declaration holding this pointer.
     #[expect(unsafe_code)]
     let pkg_ref = package.map(|p| unsafe { p.as_ref() });
     let pkg_prefix = pkg_ref.as_ref().and_then(|pkg| {
@@ -138,8 +113,6 @@ fn format_declaration_display_name(
 
 impl baml_type::HeadDisplay for TypeHead {
     fn head_display_name(&self) -> String {
-        // SAFETY: `TypeHead::new`'s safety contract guarantees `self.declaration`
-        // points to a live, non-moving declaration object in a `PackageArena`.
         #[expect(unsafe_code)]
         unsafe {
             let layout = (*self.declaration.addr().as_ptr().cast::<ObjectHeader>()).layout;

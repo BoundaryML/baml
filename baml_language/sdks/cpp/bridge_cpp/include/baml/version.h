@@ -12,6 +12,6 @@ inline constexpr const char* bridge_runtime_version() {
   return kBridgeRuntimeVersion;
 }
 
-}  // namespace baml
+}
 
-#endif  // BAML_VERSION_H_
+#endif

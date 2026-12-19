@@ -1,17 +1,3 @@
-//! End-to-end tests for the Salsa-free `.bmeta` + `.bcu` -> `baml_mir_linker`
-//! -> `baml_compiler2_emit::emit_linked_program` -> `BexEngine` pipeline.
-//!
-//! 1. **Drop-Salsa round-trip**: compiles a 3-package workspace (`core` <- `lib`
-//!    <- `app`, plus the full embedded stdlib) to O0 `(BcuMeta, BcuModule)` per
-//!    package, encodes every package to raw artifact bytes, **drops the entire
-//!    Salsa `ProjectDatabase`**, decodes from raw bytes, links, optimizes at O2,
-//!    emits VM bytecode, and executes every language feature in `BexEngine`.
-//! 2. **Legacy parity**: compiles the exact same multi-package program through
-//!    both `CheckedWorld::compile` (the `.bcu` pipeline) and
-//!    `CheckedWorld::compile_with(..., &NoCache)` (the legacy `emit_package` +
-//!    `baml_linker` pipeline) at both `OptLevel::Zero` and `OptLevel::Two`, and
-//!    asserts identical runtime results across every scenario.
-
 use std::sync::Arc;
 
 use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
@@ -94,8 +80,6 @@ function priority_score(p: Priority) -> int throws never {
 }
 "#;
 
-// NOTE: Line numbers in `LIB_BAML` are checked by the stack-trace test!
-// Keep `throw "boom_from_lib"` at its exact 1-based line number below.
 const LIB_BAML: &str = r#"const LIB_OFFSET: int = core.BASE_OFFSET + 20
 
 class Item {
@@ -128,7 +112,6 @@ function fail_with_defer(log: string[]) -> int throws string {
 }
 "#;
 
-/// 1-based line number of `throw "boom_from_lib"` inside `LIB_BAML`.
 fn lib_throw_line() -> i64 {
     let idx = LIB_BAML
         .lines()
@@ -299,7 +282,6 @@ function test_o2_post_inline_scalar_replace(x: int) -> int throws never {
 }
 "#;
 
-/// Build a 3-package (`core` <- `lib` <- `app` + full stdlib) database and check it clean.
 fn build_multi_package_db() -> (ProjectDatabase, SourceRoot) {
     let mut db = ProjectDatabase::new();
     let app = db.workspace(std::path::Path::new("/bcu-e2e-app"));
@@ -433,7 +415,6 @@ fn assert_expected_results(results: &[(&'static str, BexExternalValue)]) {
         ),
         (
             "user.test_globals_and_init_order",
-            // BASE_OFFSET = 10, LIB_OFFSET = 30, APP_TOTAL = 45 -> 1000 + 300 + 45 = 1345
             BexExternalValue::Int(1345),
         ),
         (
@@ -487,10 +468,6 @@ fn assert_expected_results(results: &[(&'static str, BexExternalValue)]) {
     }
 }
 
-/// Full drop-Salsa E2E round-trip:
-/// per-package O0 `(BcuMeta, BcuModule)` -> raw `Vec<u8>` bytes -> **`drop(db)`**
-/// -> decode bytes -> `baml_mir_linker::link` -> `baml_mir_linker::optimize(Two)`
-/// -> `baml_compiler2_emit::emit_linked_program(Two)` -> `BexEngine` execution!
 #[tokio::test]
 async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
     let serialized = {
@@ -499,7 +476,6 @@ async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
             .expect("world checks clean")
             .serialize()
             .expect("serialize the world");
-        // Explicitly destroy the Salsa database before linking, optimizing, or emitting!
         drop(db);
         serialized
     };
@@ -508,7 +484,6 @@ async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
         assert!(!package.artifacts.bcu.is_empty());
     }
 
-    // Everything from here on is 100% Salsa-free: raw bytes -> link -> O2 -> emit -> VM.
     let mut linked = serialized
         .decode_and_link(OptLevel::Zero, false)
         .expect("MIR link succeeds");
@@ -521,7 +496,6 @@ async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
         "baml_mir_linker::optimize(Two) must be deterministic across parallel runs"
     );
 
-    // Inspect optimized linked MIR to verify O2 passes actually fired:
     let find_root_body = |fn_name: &str| -> &baml_bcu::mir::MirFunctionBody {
         let root_pkg = linked.package(root_idx);
         for fid_raw in root_pkg.func_range.clone() {
@@ -537,8 +511,6 @@ async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
         panic!("root function `{fn_name}` not found in linked MIR");
     };
 
-    // (a) Constant folding: `6 * 7 + (10 - 2)` -> `50` (zero int BinaryOps left!) and
-    // `"bcu" + "_" + "o2"` + `":"` -> `"bcu_o2:"` (materialized into bb0 before to_string call)!
     let cf_body = find_root_body("test_o2_constant_folding");
     assert!(
         !cf_body.blocks.iter().flat_map(|b| &b.statements).any(|s| {
@@ -570,7 +542,6 @@ async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
         "O2 constant folding + fold_concat_parts should fold `\"bcu\" + \"_\" + \"o2\"` and `\":\"` into `\"bcu_o2:\"`"
     );
 
-    // (b) Loop hoisting + rotation: thread-local `xs.length()` hoisted once, loop rotated (2 branches).
     let loop_body = find_root_body("test_o2_loop_hoist_and_rotate");
     let loop_lens = loop_body
         .blocks
@@ -600,8 +571,6 @@ async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
         "O2 loop rotation should duplicate the loop header branch to the bottom latch"
     );
 
-    // (c) Post-inline scalar replacement: `make_temp_tag` + `weighted` inline into
-    // `test_o2_post_inline_scalar_replace`, and `core.Tag` is completely scalar-replaced!
     let sr_body = find_root_body("test_o2_post_inline_scalar_replace");
     assert!(
         !sr_body.blocks.iter().flat_map(|b| &b.statements).any(|s| {
@@ -619,7 +588,6 @@ async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
         "O2 post-inline scalar replacement should eliminate core.Tag allocation in test_o2_post_inline_scalar_replace: {sr_body:#?}"
     );
 
-    // (d) Cleanup finalizer guard: `core.TrackedResource` in `drop_resource` MUST NOT be scalar-replaced!
     let drop_res_body = find_root_body("drop_resource");
     assert!(
         drop_res_body
@@ -644,7 +612,6 @@ async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
     let program =
         emit_linked_program(&linked, OptLevel::Two).expect("emit_linked_program succeeds");
 
-    // Verify determinism: two parallel `emit_linked_program` runs produce byte-identical output.
     let program2 =
         emit_linked_program(&linked, OptLevel::Two).expect("second emit_linked_program succeeds");
     assert_eq!(
@@ -653,8 +620,6 @@ async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
         "emit_linked_program must be byte-deterministic across runs"
     );
 
-    // Verify GenericFunction deduplication (`core.identity<core.Tag>` from
-    // `get_tag_identity_a` and `get_tag_identity_b` intern to ONE pooled object).
     let identity_tag_fn_obj = baml_tests::engine::function_index(&program, "core.identity")
         .expect("core.identity exists");
     let identity_slot = program
@@ -686,7 +651,6 @@ async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
         "core.identity<core.Tag> referenced across two functions must intern to a single Object::GenericFunction"
     );
 
-    // Verify O2 Salsa-free escape analysis emitted thread-local instructions.
     let escape_fn_idx =
         baml_tests::engine::function_index(&program, "user.test_thread_local_escape_opt")
             .expect("test_thread_local_escape_opt exists");
@@ -716,9 +680,6 @@ async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
     assert_expected_results(&results);
 }
 
-/// Parity test: the new `.bcu` pipeline (`CheckedWorld::compile`) and the
-/// legacy `emit_package` + `baml_linker` pipeline (`CheckedWorld::compile_with(..., &NoCache)`)
-/// must produce identical runtime results at BOTH `OptLevel::Zero` and `OptLevel::Two`.
 #[tokio::test]
 async fn bcu_pipeline_matches_legacy_linker_at_o0_and_o2() {
     let (db, app) = build_multi_package_db();
@@ -743,10 +704,6 @@ async fn bcu_pipeline_matches_legacy_linker_at_o0_and_o2() {
     }
 }
 
-/// Verifies `BcuModule` lowering populates `RustFnMeta` (`crate_name` with class->method
-/// inheritance + `RustDirectives`) and `RustClassMeta` (`crate_name`) on `rust` items,
-/// leaves `rust: None` on `builtin function` compiler intrinsics and plain classes,
-/// and round-trips identically through Borsh `.bcu` encoding and `baml_mir_linker`.
 #[test]
 fn bcu_lowering_populates_rust_fn_and_class_meta_and_round_trips() {
     use baml_base::{RustDirective, RustDirectives};
@@ -807,12 +764,10 @@ class PlainData {
         .as_ref()
         .expect("lower_package_local succeeds");
 
-    // Round-trip through Borsh `.bcu` artifact encoding.
     let bytes = module.encode_artifact().expect("encode BcuModule");
     let decoded = BcuModule::decode_artifact(&bytes).expect("decode BcuModule");
     assert_eq!(module.as_ref(), &decoded);
 
-    // Helper to look up local class decls by name.
     fn find_class<'a>(m: &'a BcuModule, name: &str) -> &'a baml_bcu::LocalClassDecl {
         m.type_defs
             .locals()
@@ -836,7 +791,6 @@ class PlainData {
     );
     assert_eq!(find_class(&decoded, "PlainData").rust, None);
 
-    // Helper to look up local functions by FuncKey.
     fn find_fn<'a>(m: &'a BcuModule, target: &FuncKey) -> &'a baml_bcu::LocalFunc {
         m.funcs
             .locals()
@@ -881,9 +835,6 @@ class PlainData {
                 .with(RustDirective::ObjectWrites),
         }),
     );
-    // `builtin function` compiler intrinsics own no callable `LocalFunc` slot
-    // (lowered inline at call sites), and any `Intrinsic`/`Spawn` builtin MIR
-    // function never carries `RustFnMeta`.
     assert!(
         !decoded.funcs.locals().iter().any(|lf| {
             lf.key == FuncKey::Free(WireName::own(Vec::new(), Name::new("intrinsic_only")))
@@ -979,7 +930,6 @@ class PlainData {
         }),
     );
 
-    // Also verify `baml_mir_linker` relocation preserves `RustFnMeta` and `RustClassMeta`.
     let linked = baml_mir_linker::link(
         &[MirPackageInput {
             display_name: Name::new("std_test"),

@@ -1,9 +1,3 @@
-// Roundtrip coverage for the cross-namespace routing-rules suite —
-// port of python_pydantic2 `roundtrip_tests/test_routing.py`: root
-// (`Baml`), `a`, `a.b`, `lorem`, and `ipsum` leaves.
-//
-// The `baml.http.Response` arms in `lorem` need an engine-minted handle;
-// the handle round trip is covered by TestHandles.swift.
 import XCTest
 import Baml
 

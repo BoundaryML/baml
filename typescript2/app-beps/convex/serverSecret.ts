@@ -1,11 +1,6 @@
-// The secret only this app's Next.js server holds (BCS_CONVEX_SECRET, named for the BCS proposals
-// that needed it first). Functions that take it can only be reached through the server, after it
-// has checked who is asking, since the browser can call any public Convex function directly.
 import { ConvexError } from "convex/values";
 
-/** Refuses a call without the server secret, comparing in constant time. */
 export function requireServerSecret(given: string) {
-  // Trimmed on both sides: a secret pasted into a dashboard often gains a trailing newline.
   const expected = process.env.BCS_CONVEX_SECRET?.trim();
   if (!expected || expected.length < 32) {
     throw new ConvexError({

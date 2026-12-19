@@ -1,10 +1,3 @@
-// Interface **field** reads through an existential receiver. The three sibling
-// workloads all measure interface *method* dispatch, which was already open-world;
-// this is the path that changed when the compile-time implementor switch was
-// replaced by `virtual_load_field`, so it is the one whose cost moved.
-//
-// Two implementors with the field at *different* slots, so the read genuinely
-// depends on the receiver's impl rather than a shared layout.
 interface Named {
   name: string
 }

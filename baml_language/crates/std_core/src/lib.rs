@@ -1,6 +1,3 @@
-//! Native BEP-092 implementation for core BAML types (`String`, `Float`, `Int`,
-//! `Bigint`, `Uint8Array`, `baml.hash.DefaultHasher`, and `baml.path`).
-
 #![allow(
     non_snake_case,
     non_camel_case_types,
@@ -8,7 +5,6 @@
     clippy::used_underscore_items
 )]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -33,9 +29,7 @@ mod test_backing {
 
 pub struct Natives;
 
-/// Matches `baml_type::MAX_BIGINT_BITS`.
 const MAX_BIGINT_BITS: u64 = 1 << 28;
-/// Matches `baml_type::MAX_BIGINT_DECIMAL_DIGITS`.
 #[allow(clippy::cast_possible_truncation)]
 const MAX_BIGINT_DECIMAL_DIGITS: usize = (MAX_BIGINT_BITS / 3 + 2) as usize;
 
@@ -92,10 +86,6 @@ fn hex_nibble(b: u8) -> Option<u8> {
         _ => None,
     }
 }
-
-// ============================================================================
-// `baml.path`
-// ============================================================================
 
 trait PathPlatform {
     fn is_absolute(path: &str) -> bool;
@@ -185,9 +175,6 @@ mod os_path {
     }
 }
 
-/// String-based `baml.path` helpers with the POSIX semantics of the native
-/// build, for the wasm runtime where `std::path` does not treat `/` as a root
-/// and the working directory comes from the host.
 #[cfg(any(target_family = "wasm", test))]
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 mod web_path {
@@ -238,10 +225,6 @@ mod web_path {
         }
     }
 
-    /// Matches `std::path::absolute(base.join(path))` on POSIX: `~` expands
-    /// to `home`, `.` components and repeated slashes are removed, `..`
-    /// components and a trailing slash are kept. A relative `base` is taken
-    /// relative to `cwd`.
     pub(crate) fn absolute_with_env(
         path: &str,
         base: Option<&str>,
@@ -277,10 +260,6 @@ mod web_path {
         out
     }
 }
-
-// ============================================================================
-// `baml.Bigint`
-// ============================================================================
 
 impl crate::bindings::Bigint::Rust for Natives {
     fn isqrt(
@@ -521,10 +500,6 @@ impl crate::bindings::Bigint::Rust for Natives {
     }
 }
 
-// ============================================================================
-// `baml.Float`
-// ============================================================================
-
 impl crate::bindings::Float::Rust for Natives {
     fn signum(this: f64) -> f64 {
         if this.is_nan() { 1.0 } else { this.signum() }
@@ -618,10 +593,6 @@ impl crate::bindings::Float::Rust for Natives {
     }
 }
 
-// ============================================================================
-// `baml.Int`
-// ============================================================================
-
 impl crate::bindings::Int::Rust for Natives {
     fn parse(
         text: &str,
@@ -634,10 +605,6 @@ impl crate::bindings::Int::Rust for Natives {
         })
     }
 }
-
-// ============================================================================
-// `baml.String`
-// ============================================================================
 
 impl crate::bindings::String::Rust for Natives {
     fn to_lower_case(this: &str) -> String {
@@ -813,10 +780,6 @@ impl crate::bindings::String::Rust for Natives {
     }
 }
 
-// ============================================================================
-// `baml.Uint8Array`
-// ============================================================================
-
 impl crate::bindings::Uint8Array::Rust for Natives {
     fn from_hex(
         hex: &str,
@@ -930,10 +893,6 @@ impl crate::bindings::Uint8Array::Rust for Natives {
         s
     }
 }
-
-// ============================================================================
-// `baml.hash.DefaultHasher`
-// ============================================================================
 
 impl crate::bindings::hash::DefaultHasher::Rust for crate::hash::DefaultHasher {
     fn new<'s>(

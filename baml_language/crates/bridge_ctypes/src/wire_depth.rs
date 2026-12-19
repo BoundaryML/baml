@@ -1,20 +1,9 @@
-//! How deep the wire nests, measured as the decoder measures it.
-//!
-//! prost refuses a message nested more than [`WIRE_NESTING_LIMIT`] messages
-//! deep. An encoder that ships a deeper value gets a protobuf decode error
-//! back from the engine, so an encoder measures a value the same way before
-//! shipping it. The measure is of the generated structs themselves, so it
-//! cannot drift from the schema: every nested message is counted where the
-//! struct nests it.
-
 use crate::baml_bridge::cffi::{
     BamlTy, BamlValueMedia, BamlValuePromptAst, BamlValuePromptAstSimple, InboundMapEntry,
     InboundValue, baml_ty::Ty, baml_value_media, baml_value_prompt_ast,
     baml_value_prompt_ast_simple, inbound_map_entry, inbound_value::Value,
 };
 
-/// What an `InboundMapEntry` nests: its value, or an `InboundEnumValue` key,
-/// the one key kind that is a message.
 fn entry_depth(entry: &InboundMapEntry) -> usize {
     let key = usize::from(matches!(
         entry.key,
@@ -27,22 +16,12 @@ fn entry_depth(entry: &InboundMapEntry) -> usize {
         .max(key)
 }
 
-/// How many nested protobuf messages the decoder reads before it refuses a
-/// message as too deep: prost's recursion limit, which this crate leaves at
-/// its default.
 pub const WIRE_NESTING_LIMIT: usize = 100;
 
-/// The messages that enclose a call argument's `InboundValue`:
-/// `CallFunctionArgs` → `InboundMapEntry` → the value.
 pub const ARGUMENT_DEPTH: usize = 2;
 
-/// The messages that enclose a host callback's result or thrown value: the
-/// `HostCallCompletion` the host sends, whose `outcome` holds the value.
 pub const RESULT_DEPTH: usize = 1;
 
-/// How many messages `value` nests below itself, counting its own type
-/// statement and the payload of every leaf. A scalar is `0`; a list of
-/// scalars is `2` (`InboundListValue`, `InboundValue`).
 pub fn inbound_value_depth(value: &InboundValue) -> usize {
     let statement = value
         .value_type
@@ -59,9 +38,7 @@ pub fn inbound_value_depth(value: &InboundValue) -> usize {
             | Value::BigintValue(_)
             | Value::JsNumberValue(_),
         ) => 0,
-        // `InboundEnumValue`, `BamlHandle`: one message, no nesting.
         Some(Value::EnumValue(_) | Value::Handle(_)) => 1,
-        // `InboundListValue` → each `InboundValue`.
         Some(Value::ListValue(list)) => {
             1 + list
                 .values
@@ -70,7 +47,6 @@ pub fn inbound_value_depth(value: &InboundValue) -> usize {
                 .max()
                 .unwrap_or(0)
         }
-        // `InboundMapValue` → `InboundMapEntry` → `InboundValue`.
         Some(Value::MapValue(map)) => {
             1 + map
                 .entries
@@ -79,7 +55,6 @@ pub fn inbound_value_depth(value: &InboundValue) -> usize {
                 .max()
                 .unwrap_or(0)
         }
-        // `InboundClassValue` → `InboundMapEntry` → `InboundValue`.
         Some(Value::ClassValue(class)) => {
             1 + class
                 .fields
@@ -95,9 +70,6 @@ pub fn inbound_value_depth(value: &InboundValue) -> usize {
     statement.max(payload)
 }
 
-/// How many messages a `BamlTy` nests below itself. A primitive is `1`
-/// (`BamlTyPrimitive`); `list<int>` is `3` (`BamlTyList`, `BamlTy`,
-/// `BamlTyPrimitive`).
 pub fn baml_ty_depth(ty: &BamlTy) -> usize {
     fn nested(ty: &BamlTy) -> usize {
         1 + baml_ty_depth(ty)
@@ -234,13 +206,8 @@ mod tests {
         value
     }
 
-    /// The limit is prost's: a value measured exactly at the limit decodes,
-    /// one message deeper is refused. This pins `WIRE_NESTING_LIMIT` and the
-    /// per-message accounting to the real decoder.
     #[test]
     fn the_measure_is_the_decoders() {
-        // A standalone `InboundValue` is at depth 0; 50 list levels nest 100
-        // messages below it.
         let at_limit = nested_list(50);
         assert_eq!(inbound_value_depth(&at_limit), WIRE_NESTING_LIMIT);
         InboundValue::decode(at_limit.encode_to_vec().as_slice())
@@ -251,9 +218,6 @@ mod tests {
             .expect_err("a value past the limit is refused");
     }
 
-    /// A callback's value sits one message below the completion, so one list
-    /// level fewer fits than at a standalone root: `RESULT_DEPTH` is that
-    /// message, measured against the real decoder.
     #[test]
     fn a_callback_result_is_one_message_below_the_completion() {
         use crate::baml_bridge::cffi::{HostCallCompletion, host_call_completion::Outcome};
@@ -276,8 +240,6 @@ mod tests {
             .expect_err("a value that fits a standalone root does not fit under the completion");
     }
 
-    /// The refusal names the reason and a bounded path, however deep the
-    /// payload: prost's own rendering grows by one field per level.
     #[test]
     fn a_too_deep_payloads_refusal_is_bounded() {
         let error = InboundValue::decode(nested_list(400).encode_to_vec().as_slice())
@@ -300,8 +262,6 @@ mod tests {
             ))),
             value: Some(Value::ListValue(InboundListValue { values: vec![] })),
         };
-        // `BamlTy` → `BamlTyList` → `BamlTy` → `BamlTyPrimitive` = 4, deeper
-        // than the empty list's 1.
         assert_eq!(inbound_value_depth(&stated), 4);
         let map = InboundValue {
             value_type: None,
@@ -312,7 +272,6 @@ mod tests {
                 }],
             })),
         };
-        // `InboundMapValue` → `InboundMapEntry` → `InboundValue` → list(2).
         assert_eq!(inbound_value_depth(&map), 5);
     }
 }

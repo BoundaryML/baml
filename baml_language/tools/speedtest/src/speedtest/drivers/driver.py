@@ -1,11 +1,3 @@
-"""speedtest driver for Python workloads: python3 -S driver.py MAIN_PY JOBS WARMUP
-
-One call verifies, ``warmup - 1`` more are untimed, then ``jobs`` calls are
-timed with a monotonic clock. An ``async def main()`` is run to completion per
-call. A workload that defines ``setup()`` and ``run(state)`` has ``setup()``
-called once, untimed, and ``run(state)`` timed instead of ``main()``. Prints one
-JSON report line.
-"""
 import asyncio
 import inspect
 import json

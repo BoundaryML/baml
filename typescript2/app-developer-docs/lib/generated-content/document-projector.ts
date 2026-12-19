@@ -268,8 +268,6 @@ function cliRoutes(
       'cli',
       {
         blocks: [{ root, type: 'cliOverview' }],
-        // Keep the immutable snapshot intrinsic and version-neutral. The
-        // release-specific fallback belongs only in route metadata.
         description: root.description,
         headings: [
           { depth: 2, id: 'usage', label: 'Usage' },

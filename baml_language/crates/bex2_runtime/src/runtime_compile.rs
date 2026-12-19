@@ -1,20 +1,3 @@
-//! `reflect.Package._compile` and `reflect.Package._finish`: compiling a
-//! package at run time and grafting its [`bex2_abi::Scion`] into the running
-//! program.
-//!
-//! Both WebAssembly and Native (Cranelift) share this single pipeline:
-//! - `_compile` walks the live `PackageObject` graph (stdlib language packages
-//!   and mounted/transitive packages) by pointer identity, collects each
-//!   package's precompiled `PackageInterface` bytes from `PackageObject::surface`,
-//!   and calls [`CompilerHooks::compile`] with a [`ScionCompileRequest`] to
-//!   produce a relocatable [`Scion`] in a single pass.
-//! - `_finish` verifies mount pointer identity, calls
-//!   [`crate::graft::prepare_scion`] (allocating a [`bex2_heap_types::PackageArena`]
-//!   and patching every fixup), runs async WASM instantiation against
-//!   `(__baml_ro_base, __baml_data_base, __baml_table_base, __baml_site_base)`
-//!   for `ScionCode::Wasm`, commits via [`crate::graft::commit_prepared_scion`],
-//!   and runs `$init` with transactional publish/rollback.
-
 use std::{
     any::TypeId,
     collections::{HashSet, VecDeque},
@@ -51,15 +34,9 @@ use crate::{
     },
 };
 
-// ============================================================================
-// Reusable ID allocator (WASM safepoint site IDs) & function-table reuse
-// ============================================================================
-
-/// Reusable id range allocator for stackless WASM safepoint site IDs.
 #[derive(Debug, Default)]
 struct IdSpace {
     next: u32,
-    /// Sorted, non-overlapping reclaimed `(base, len)` ranges with `len > 0`.
     free: Vec<(u32, u32)>,
 }
 
@@ -148,37 +125,19 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Records the host program's safepoint site extent so dynamically loaded WASM
-/// scions allocate non-overlapping site IDs.
-///
-/// # Safety
-///
-/// `desc` must be the registered host program's descriptor.
 pub unsafe fn set_host_descriptor(_worker: &OSWorker, desc: &ProgramDescriptor) {
     set_host_site_end(desc.site_base.saturating_add(desc.site_count));
 }
 
-/// Reads the program descriptor at `descriptor_addr` and records its site extent.
-///
-/// # Errors
-///
-/// The descriptor's version is unknown.
-///
-/// # Safety
-///
-/// `descriptor_addr` must be the address of the registered host program's descriptor.
 pub unsafe fn enable_for_host(
     worker: &OSWorker,
     descriptor_addr: usize,
 ) -> Result<(), bex2_abi::DescriptorError> {
-    // SAFETY: the caller's contract.
     let desc = unsafe { ProgramDescriptor::read(descriptor_addr as *const u32) }?;
-    // SAFETY: the caller's contract.
     unsafe { set_host_descriptor(worker, &desc) };
     Ok(())
 }
 
-/// Resets the WASM safepoint site ID allocator to start at `site_end.max(1)`.
 pub fn set_host_site_end(site_end: u32) {
     let mut s = lock(&SITE_IDS);
     s.generation = s.generation.wrapping_add(1);
@@ -248,14 +207,6 @@ fn return_free_table_range(host: &Arc<dyn ModuleHost>, base: u32, len: u32) {
     });
 }
 
-/// Owns a WASM scion's registered safepoint site table, allocated site ID range,
-/// and reserved function-table slot range.
-///
-/// If dropped before `committed` is set (instantiation failed or cancelled),
-/// it unregisters safepoint sites, releases the site ID range, and returns the
-/// table range to [`FREE_TABLE_RANGES`]. Once committed, table slots and site
-/// IDs are kept reserved for escaped callables while safepoints and site words
-/// are still retired cleanly on runtime teardown.
 struct WasmScionResource {
     host: Arc<dyn ModuleHost>,
     table_base: u32,
@@ -283,12 +234,9 @@ impl Drop for WasmScionResource {
         if !was_committed && self.table_len != 0 {
             return_free_table_range(&self.host, self.table_base, self.table_len);
         }
-        // `_site_words` drops after `unregister_module_sites` completes.
     }
 }
 
-/// Reserves WASM table slots and patches + registers the scion's encoded
-/// safepoint site table.
 fn reserve_wasm_scion_code(
     host: &Arc<dyn ModuleHost>,
     committed: &Arc<AtomicBool>,
@@ -343,8 +291,6 @@ fn reserve_wasm_scion_code(
         return Err("truncated WASM scion site table".to_owned());
     }
 
-    // Relocate each non-zero resume-thunk word from `(local_slot + 1)` to
-    // `table_base + local_slot`.
     let table_shift = table_base.saturating_sub(1);
     for idx in 0..(declared_sites as usize) {
         let thunk_word = &mut words[3 + idx * 3 + 1];
@@ -400,11 +346,6 @@ fn reserve_wasm_scion_code(
     Ok((table_base, site_base, Box::new(res)))
 }
 
-// ============================================================================
-// Hooks & Diagnostics
-// ============================================================================
-
-/// Source range attached to a compiler diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileSpan {
     pub file: Option<String>,
@@ -412,7 +353,6 @@ pub struct CompileSpan {
     pub end: usize,
 }
 
-/// One diagnostic of a failed compile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileDiagnostic {
     pub code: String,
@@ -460,8 +400,6 @@ impl From<ScionCompileDiagnostic> for CompileDiagnostic {
     }
 }
 
-/// The dynamic scion compiler, installed by the embedding (sidecar `.wasm` on
-/// WebAssembly, prebuilt `libbaml_native_compiler.a` on Native).
 #[derive(Clone, Copy)]
 pub struct CompilerHooks {
     pub compile: fn(&ScionCompileRequest) -> ScionCompileResponse,
@@ -469,7 +407,6 @@ pub struct CompilerHooks {
 
 static COMPILER: Mutex<Option<CompilerHooks>> = Mutex::new(None);
 
-/// Installs the dynamic scion compiler hook.
 pub fn set_compiler_hooks(hooks: CompilerHooks) {
     *lock(&COMPILER) = Some(hooks);
 }
@@ -485,11 +422,6 @@ mod native_compiler_bridge {
 
     use super::{CompilerHooks, lock, set_compiler_hooks};
 
-    /// C-ABI callback implemented by `libbaml_native_compiler.a`.
-    ///
-    /// Receives a Borsh-encoded [`ScionCompileRequest`] at `(req_ptr, req_len)`
-    /// and writes an owned Borsh-encoded [`ScionCompileResponse`] buffer pointer
-    /// and length into `(*out_ptr, *out_len)`. Returns `0` on success.
     pub type NativeCompileFn = unsafe extern "C" fn(
         req_ptr: *const u8,
         req_len: usize,
@@ -497,7 +429,6 @@ mod native_compiler_bridge {
         out_len: *mut usize,
     ) -> i32;
 
-    /// C-ABI callback freeing a buffer returned by [`NativeCompileFn`].
     pub type NativeFreeFn = unsafe extern "C" fn(ptr: *mut u8, len: usize);
 
     #[derive(Clone, Copy)]
@@ -537,8 +468,6 @@ mod native_compiler_bridge {
         };
         let mut out_ptr: *mut u8 = std::ptr::null_mut();
         let mut out_len: usize = 0;
-        // SAFETY: `req_bytes` is valid for reads of `req_bytes.len()` bytes;
-        // `out_ptr` and `out_len` are valid writable pointers.
         let rc = unsafe {
             (fns.compile)(
                 req_bytes.as_ptr(),
@@ -549,7 +478,6 @@ mod native_compiler_bridge {
         };
         if rc != 0 || out_ptr.is_null() {
             if !out_ptr.is_null() && out_len != 0 {
-                // SAFETY: buffer was returned by `fns.compile`.
                 unsafe { (fns.free)(out_ptr, out_len) };
             }
             return bridge_err(
@@ -557,7 +485,6 @@ mod native_compiler_bridge {
                 format!("native dynamic compiler bridge failed (code {rc})"),
             );
         }
-        // SAFETY: `out_ptr` is valid for `out_len` bytes until `fns.free` is called.
         let slice = unsafe { std::slice::from_raw_parts(out_ptr, out_len) };
         let resp = match borsh::from_slice::<ScionCompileResponse>(slice) {
             Ok(resp) => resp,
@@ -566,15 +493,10 @@ mod native_compiler_bridge {
                 format!("failed to decode native dynamic compiler response: {err}"),
             ),
         };
-        // SAFETY: buffer was returned by `fns.compile` and is no longer borrowed.
         unsafe { (fns.free)(out_ptr, out_len) };
         resp
     }
 
-    /// Registers the prebuilt `libbaml_native_compiler.a` callbacks with the
-    /// live `bex2_runtime` instance. Called once from `baml_native_compiler_init`
-    /// during `baml_program_init` for native binaries that reach
-    /// `reflect.Package.compile`.
     #[unsafe(no_mangle)]
     pub extern "C" fn baml_rt_register_native_compiler(
         compile: NativeCompileFn,
@@ -587,16 +509,10 @@ mod native_compiler_bridge {
     }
 }
 
-/// Completion of [`ModuleHost::instantiate_scion`].
 pub type InstantiateDone = Box<dyn FnOnce(Result<(), String>) + Send>;
 
-/// Instantiates relocatable WASM scion modules against the running program.
 pub trait ModuleHost: Send + Sync {
-    /// Grows `__indirect_function_table` by `n` slots and returns the first new slot.
     fn grow_table(&self, n: u32) -> Result<u32, String>;
-    /// Instantiates `wasm_bytes` with the four immutable base globals
-    /// `(__baml_ro_base, __baml_data_base, __baml_table_base, __baml_site_base)`
-    /// and invokes `done` upon completion.
     fn instantiate_scion(
         &self,
         wasm_bytes: &[u8],
@@ -610,8 +526,6 @@ pub trait ModuleHost: Send + Sync {
 
 static MODULE_HOST: Mutex<Option<Arc<dyn ModuleHost>>> = Mutex::new(None);
 
-/// Installs the WASM module host (on wasm32, `wasm_host::WasmModuleHost` is
-/// installed automatically on first use).
 pub fn set_module_host(host: Arc<dyn ModuleHost>) {
     *lock(&MODULE_HOST) = Some(host);
 }
@@ -647,12 +561,6 @@ mod host_platform {
     }
 }
 
-// ============================================================================
-// CompileArtifact payload
-// ============================================================================
-
-/// The payload of a `reflect.CompileArtifact`: the compiled [`Scion`] and the
-/// exact live `PackageObject` mount pins it was compiled against.
 struct Artifact {
     scion: Scion,
     mounts: Vec<(String, ThinPtr<PackageObject>)>,
@@ -663,7 +571,6 @@ struct ArtifactVTable;
 impl ArtifactVTable {
     unsafe extern "C" fn drop_box(ptr: *mut c_void) {
         if !ptr.is_null() {
-            // SAFETY: created by `Box::into_raw` in `alloc_artifact`.
             unsafe { drop(Box::from_raw(ptr.cast::<Option<Artifact>>())) };
         }
     }
@@ -702,12 +609,6 @@ fn take_artifact(val: Value) -> Option<Artifact> {
     unsafe { (*payload.data().cast::<Option<Artifact>>()).take() }
 }
 
-// ============================================================================
-// Argument decoding
-// ============================================================================
-
-/// Reads `map<string, string>` into pairs; `None` (with a panic set) on a
-/// malformed map.
 fn read_string_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, String)>> {
     let mark = w.root_mark();
     let r_map = w.push_root(map);
@@ -734,7 +635,6 @@ fn read_string_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, String)>
     Some(out)
 }
 
-/// Reads `map<string, Package>` into pairs of `(alias, ThinPtr<PackageObject>)`.
 fn read_package_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, ThinPtr<PackageObject>)>> {
     let mark = w.root_mark();
     let r_map = w.push_root(map);
@@ -781,12 +681,6 @@ fn read_package_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, ThinPtr
     Some(out)
 }
 
-// ============================================================================
-// `_compile`
-// ============================================================================
-
-/// `reflect.Package._compile(files, packages) -> CompileArtifact throws
-/// reflect.errors.CompilationError`. Completes synchronously.
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile")]
 pub unsafe extern "C" fn reflect_package_compile(
     worker: *mut OSWorker,
@@ -870,8 +764,6 @@ fn compile_job(
     let hooks = (*lock(&COMPILER)).ok_or_else(|| unavailable("no compiler is installed"))?;
     let program = program_of(w).ok_or_else(|| unavailable("no program is registered"))?;
 
-    // Collect all live stdlib language packages + transitive closure of direct mounts
-    // by exact `PackageObject` pointer identity.
     let mut visited: HashSet<u64> = HashSet::new();
     let mut queue: VecDeque<ThinPtr<PackageObject>> = VecDeque::new();
     let enqueue = |pkg: ThinPtr<PackageObject>,
@@ -941,9 +833,6 @@ fn compile_job(
         direct_mounts,
     };
 
-    // Compilation touches no GC heap values; enter `IN_NATIVE` so peer workers
-    // can run STW GC freely, and switch onto the worker's 8 MiB thread/scheduler
-    // stack so deep compiler recursion cannot overflow the 256 KiB task stack.
     let worker_ptr: *mut OSWorker = ptr::from_mut(w);
     let mut call = CompileCall {
         compile: hooks.compile,
@@ -951,9 +840,6 @@ fn compile_job(
         response: None,
     };
     w.in_native(|| {
-        // SAFETY: `worker_ptr` is the currently running worker, `call` outlives
-        // the call, and `run_compile_on_thread_stack` catches panics so it never
-        // unwinds across the stack-switch boundary.
         unsafe {
             bex2_scheduler::call_on_thread_stack(
                 worker_ptr,
@@ -974,10 +860,6 @@ fn compile_job(
     }
 }
 
-// ============================================================================
-// `_finish`
-// ============================================================================
-
 use init_driver::{InitCleanup, InitId, spawn_init, take_init_outcome};
 
 enum Phase {
@@ -991,15 +873,10 @@ enum Phase {
 #[derive(Default)]
 struct Shared {
     instantiated: Option<Result<(), String>>,
-    /// Held while async WASM `instantiate_scion` is in flight so cancelling
-    /// `_finish` defers releasing the `PackageArena` and table/site guards
-    /// until the host instantiation settles.
     pending_prepared: Option<(PreparedScion, Arc<AtomicBool>)>,
     init_done: bool,
     cancelled: bool,
     waker: Option<usize>,
-    /// Cleanup metadata captured when `Phase::Initializing` starts so a dropped
-    /// `_finish` future cancels `$init` and rolls back the staged package.
     cleanup_program: Option<usize>,
     cleanup_pkg_id: u32,
     init_cleanup: InitCleanup,
@@ -1009,7 +886,6 @@ impl Shared {
     fn run_cancel_cleanup(&mut self) {
         self.init_cleanup.cancel();
         if let Some(prog_addr) = self.cleanup_program.take() {
-            // SAFETY: `static_program` lives for the runtime's lifetime.
             let prog =
                 unsafe { &*(prog_addr as *const crate::static_materialize::MaterializedProgram) };
             prog.dynamic_packages()
@@ -1047,7 +923,6 @@ struct FinishOp {
     package_id: u32,
 }
 
-/// `reflect.Package._finish(artifact, packages) -> Package throws unknown`.
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_8__ufinish")]
 pub unsafe extern "C" fn reflect_package_finish(
     worker: *mut OSWorker,
@@ -1130,8 +1005,6 @@ fn init_entry_to_fn(init_entry: Option<u64>) -> Option<ProgramInitFn> {
         if raw == 0 {
             return None;
         }
-        // SAFETY: `init_entry` is either a valid native function address or a
-        // valid WASM indirect table index matching the target's init convention.
         Some(unsafe { std::mem::transmute::<usize, ProgramInitFn>(raw) })
     })
 }
@@ -1478,7 +1351,6 @@ mod init_driver {
     impl InitCleanup {
         pub(super) fn cancel(&mut self) {
             if let (Some(sched_addr), Some(id)) = (self.scheduler.take(), self.init_id.take()) {
-                // SAFETY: scheduler lives for the runtime's lifetime.
                 let sched = unsafe { &*(sched_addr as *const bex2_scheduler::Scheduler) };
                 sched.cancel_root_task(id);
             }
@@ -1568,7 +1440,6 @@ mod init_driver {
     impl InitCleanup {
         pub(super) fn cancel(&mut self) {
             if let (Some(sched_addr), Some(pin_id)) = (self.scheduler.take(), self.pin_id.take()) {
-                // SAFETY: scheduler lives for the runtime's lifetime.
                 let sched = unsafe { &*(sched_addr as *const BexScheduler) };
                 if self.task_handle != 0 {
                     sched.cancel_task(self.task_handle);
@@ -1607,7 +1478,6 @@ mod init_driver {
                 s.wake();
             }
         });
-        // SAFETY: `sched_ptr` points to the live `BexScheduler` owning `w`.
         let Some((pin_id, task_handle)) =
             (unsafe { (*sched_ptr).spawn_package_init_stackful(w, init, on_done) })
         else {
@@ -1630,7 +1500,6 @@ mod init_driver {
         let Some(scheduler) = BexScheduler::from_worker(w) else {
             return InitOutcome::Pending;
         };
-        // SAFETY: `finish_poll` runs on live worker `w` in `SAFEPOINT_RUNNING`.
         match unsafe { scheduler.take_package_init_outcome_stackful(w, id) } {
             StackfulInitOutcome::Pending => InitOutcome::Pending,
             StackfulInitOutcome::Ok => InitOutcome::Ok,
@@ -1641,20 +1510,11 @@ mod init_driver {
     }
 }
 
-// ============================================================================
-// Wasm module host
-// ============================================================================
-
-/// Operation ids of instantiations the runtime starts. They are at or above
-/// `0x8000_0000`, the range `baml_native_rt::host` routes to the foreign
-/// completion handler.
 pub const FOREIGN_OP_BASE: u32 = 0x8000_0000;
 
 static PENDING: Mutex<Vec<(u32, InstantiateDone)>> = Mutex::new(Vec::new());
 static NEXT_OP: Mutex<u32> = Mutex::new(FOREIGN_OP_BASE);
 
-/// Registers a completion callback for an instantiation and returns its
-/// operation id; [`complete_foreign`] with that id runs it.
 pub fn start_foreign_op(done: InstantiateDone) -> u32 {
     let mut next = lock(&NEXT_OP);
     let op = *next;
@@ -1667,15 +1527,6 @@ pub fn start_foreign_op(done: InstantiateDone) -> u32 {
     op
 }
 
-/// The completion of an instantiation the runtime started.
-///
-/// `status == 1` (`End`) indicates `WebAssembly.instantiate` succeeded; any
-/// other status carries a UTF-8 error message. Unknown ids are ignored.
-///
-/// # Safety
-///
-/// Caller must only pass `status == 1` after the dynamic WASM module has
-/// finished instantiating its element segment into `__indirect_function_table`.
 pub unsafe fn complete_foreign(op: u32, status: u32, data: &[u8]) {
     let done = {
         let mut pending = lock(&PENDING);
@@ -1693,15 +1544,11 @@ pub unsafe fn complete_foreign(op: u32, status: u32, data: &[u8]) {
 
 #[cfg(target_family = "wasm")]
 pub mod wasm_host {
-    //! The [`ModuleHost`] of the wasm runtime.
 
     use super::{InstantiateDone, ModuleHost, start_foreign_op};
 
     #[link(wasm_import_module = "baml_host")]
     unsafe extern "C" {
-        /// Starts instantiating the relocatable scion `.wasm` module
-        /// `bytes_ptr[..bytes_len]` against the runtime instance with the four
-        /// immutable base globals; completes `op` (see `complete_foreign`).
         fn instantiate(
             op: u32,
             bytes_ptr: *const u8,
@@ -1711,17 +1558,13 @@ pub mod wasm_host {
             table_base: u32,
             site_base: u32,
         );
-        /// Grows the runtime's function table by `delta` null slots and
-        /// returns the previous length, or -1.
         fn table_grow(delta: u32) -> i32;
     }
 
-    /// Instantiates relocatable WASM scions through the `baml_host` imports.
     pub struct WasmModuleHost;
 
     impl ModuleHost for WasmModuleHost {
         fn grow_table(&self, n: u32) -> Result<u32, String> {
-            // SAFETY: host import.
             let old = unsafe { table_grow(n) };
             u32::try_from(old).map_err(|_| "the host could not grow the table".to_owned())
         }
@@ -1736,7 +1579,6 @@ pub mod wasm_host {
             done: InstantiateDone,
         ) {
             let op = start_foreign_op(done);
-            // SAFETY: the host copies `wasm_bytes` synchronously before returning.
             unsafe {
                 instantiate(
                     op,
@@ -1764,12 +1606,10 @@ mod identity_reclaim_tests {
         let b = space.alloc(2).unwrap();
         let c = space.alloc(4).unwrap();
         assert_eq!((a, b, c), (10, 13, 15));
-        // Release middle and tail; tail shrinks `next`, middle is reused cleanly.
         space.release(b, 2);
         space.release(c, 4);
         assert_eq!(space.next, 13);
         assert!(space.free.is_empty());
-        // Release head while keeping a later live range.
         let d = space.alloc(5).unwrap();
         assert_eq!(d, 13);
         space.release(a, 3);

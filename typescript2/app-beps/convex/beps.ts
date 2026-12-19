@@ -3,10 +3,6 @@ import { v } from "convex/values";
 import { bepStatus } from "./schema";
 import { internal } from "./_generated/api";
 
-// ─────────────────────────────────────────────────────────────────────────────
-// QUERIES (real-time subscriptions)
-// ─────────────────────────────────────────────────────────────────────────────
-
 export const list = query({
   args: {
     status: v.optional(bepStatus),
@@ -28,7 +24,6 @@ export const list = query({
         .take(args.limit ?? 50);
     }
 
-    // Enrich with counts and shepherd info
     return Promise.all(
       beps.map(async (bep) => {
         const [commentCount, issueCount, shepherds] = await Promise.all([
@@ -69,7 +64,6 @@ export const getByNumber = query({
 
     if (!bep) return null;
 
-    // Get pages, comments, decisions, issues, versions, shepherds, and implementers
     const [pages, comments, decisions, issues, versions, shepherds, implementers] =
       await Promise.all([
         ctx.db
@@ -125,7 +119,6 @@ export const getNextNumber = query({
   },
 });
 
-// Internal query for actions to use
 export const getById = internalQuery({
   args: { id: v.id("beps") },
   handler: async (ctx, args) => {
@@ -133,7 +126,6 @@ export const getById = internalQuery({
   },
 });
 
-// Internal mutation to store Slack thread timestamp
 export const storeSlackThreadTs = internalMutation({
   args: {
     bepId: v.id("beps"),
@@ -146,7 +138,6 @@ export const storeSlackThreadTs = internalMutation({
   },
 });
 
-// Internal query to get version by ID with editor name and slackUserId
 export const getVersionById = internalQuery({
   args: { id: v.id("bepVersions") },
   handler: async (ctx, args) => {
@@ -162,7 +153,6 @@ export const getVersionById = internalQuery({
   },
 });
 
-// Internal query to get all versions for a BEP
 export const getVersionsByBep = internalQuery({
   args: { bepId: v.id("beps") },
   handler: async (ctx, args) => {
@@ -184,14 +174,12 @@ export const getVersionsByBep = internalQuery({
   },
 });
 
-// Internal query to get BEP overview data for Slack thread
 export const getBepOverview = internalQuery({
   args: { bepId: v.id("beps") },
   handler: async (ctx, args) => {
     const bep = await ctx.db.get(args.bepId);
     if (!bep) return null;
 
-    // Get first version to find the original author
     const firstVersion = await ctx.db
       .query("bepVersions")
       .withIndex("by_bep_version", (q) => q.eq("bepId", args.bepId).eq("version", 1))
@@ -207,7 +195,6 @@ export const getBepOverview = internalQuery({
       }
     }
 
-    // Get shepherd info
     const shepherdsWithNulls = await Promise.all(
       bep.shepherds.map(async (id) => {
         const user = await ctx.db.get(id);
@@ -218,13 +205,11 @@ export const getBepOverview = internalQuery({
       (s): s is { name: string; slackUserId: string | undefined } => s !== null
     );
 
-    // Get all comments for this BEP to find unique commenters and last comment
     const comments = await ctx.db
       .query("comments")
       .withIndex("by_bep", (q) => q.eq("bepId", args.bepId))
       .collect();
 
-    // Find unique commenters
     const commenterMap = new Map<string, { name: string; slackUserId?: string }>();
     let lastComment: { authorName: string; authorSlackUserId?: string; createdAt: number } | null = null;
 
@@ -259,10 +244,6 @@ export const getBepOverview = internalQuery({
     };
   },
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// MUTATIONS (writes)
-// ─────────────────────────────────────────────────────────────────────────────
 
 export const create = mutation({
   args: {
@@ -311,7 +292,6 @@ export const create = mutation({
       updatedAt: now,
     });
 
-    // Create initial pages if provided
     const pagesSnapshot: Array<{
       slug: string;
       title: string;
@@ -343,7 +323,6 @@ export const create = mutation({
       }
     }
 
-    // Create initial version
     await ctx.db.insert("bepVersions", {
       bepId,
       version: 1,
@@ -355,7 +334,6 @@ export const create = mutation({
       createdAt: now,
     });
 
-    // Notify Slack about the new BEP
     await ctx.scheduler.runAfter(0, internal.slack.notifyBepCreated, {
       bepId,
     });
@@ -397,9 +375,7 @@ export const update = mutation({
 
     await ctx.db.patch(args.id, updates);
 
-    // Handle pages if provided
     if (args.pages !== undefined) {
-      // Get existing pages
       const existingPages = await ctx.db
         .query("bepPages")
         .withIndex("by_bep_order", (q) => q.eq("bepId", args.id))
@@ -410,17 +386,14 @@ export const update = mutation({
         args.pages.filter((p) => p._id !== undefined).map((p) => p._id!)
       );
 
-      // Delete pages that are no longer in the list
       for (const existingPage of existingPages) {
         if (!providedPageIds.has(existingPage._id)) {
           await ctx.db.delete(existingPage._id);
         }
       }
 
-      // Update existing pages and create new ones
       for (const page of args.pages) {
         if (page._id && existingPageIds.has(page._id)) {
-          // Update existing page
           await ctx.db.patch(page._id, {
             slug: page.slug,
             title: page.title,
@@ -430,7 +403,6 @@ export const update = mutation({
             updatedAt: now,
           });
         } else {
-          // Create new page
           await ctx.db.insert("bepPages", {
             bepId: args.id,
             slug: page.slug,
@@ -445,7 +417,6 @@ export const update = mutation({
       }
     }
 
-    // Get current pages for version snapshot (after updates)
     const pages = await ctx.db
       .query("bepPages")
       .withIndex("by_bep_order", (q) => q.eq("bepId", args.id))
@@ -459,14 +430,12 @@ export const update = mutation({
       parentSlug: p.parentSlug,
     }));
 
-    // Get the latest version for this BEP
     const latestVersion = await ctx.db
       .query("bepVersions")
       .withIndex("by_bep", (q) => q.eq("bepId", args.id))
       .order("desc")
       .first();
 
-    // Apply changes to current version (in-place) when requested
     if (args.versionMode === "current" && latestVersion) {
       await ctx.db.patch(latestVersion._id, {
         title: args.title ?? bep.title,
@@ -478,7 +447,6 @@ export const update = mutation({
       return;
     }
 
-    // Default behavior: create a new version
     const newVersionNumber = (latestVersion?.version ?? 0) + 1;
 
     const newVersionId = await ctx.db.insert("bepVersions", {
@@ -492,7 +460,6 @@ export const update = mutation({
       createdAt: now,
     });
 
-    // Trigger version analysis if this is v2 or later
     if (newVersionNumber >= 2 && latestVersion) {
       await ctx.scheduler.runAfter(0, internal.analysisJobs.create, {
         bepId: args.id,
@@ -501,7 +468,6 @@ export const update = mutation({
       });
     }
 
-    // Notify Slack about the new version
     await ctx.scheduler.runAfter(0, internal.slack.notifyBepVersionCreated, {
       bepId: args.id,
       versionId: newVersionId,
@@ -521,14 +487,12 @@ export const updateStatus = mutation({
       updatedAt: Date.now(),
     };
 
-    // Only set implementedBy when status is 'implemented' and it's provided
     if (args.status === "implemented" && args.implementedBy !== undefined) {
       updates.implementedBy = args.implementedBy;
     }
 
     await ctx.db.patch(args.id, updates);
 
-    // Notify Slack about the status change
     await ctx.scheduler.runAfter(0, internal.slack.notifyStatusChanged, {
       bepId: args.id,
       newStatus: args.status,
@@ -552,10 +516,6 @@ export const toggleGoodReference = mutation({
   },
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// PAGE MUTATIONS
-// ─────────────────────────────────────────────────────────────────────────────
-
 export const createPage = mutation({
   args: {
     bepId: v.id("beps"),
@@ -567,7 +527,6 @@ export const createPage = mutation({
   handler: async (ctx, args) => {
     const now = Date.now();
 
-    // Get the highest order for this BEP's pages
     const existingPages = await ctx.db
       .query("bepPages")
       .withIndex("by_bep_order", (q) => q.eq("bepId", args.bepId))
@@ -589,7 +548,6 @@ export const createPage = mutation({
       updatedAt: now,
     });
 
-    // Update BEP's updatedAt
     await ctx.db.patch(args.bepId, { updatedAt: now });
 
     return pageId;
@@ -618,7 +576,6 @@ export const updatePage = mutation({
 
     await ctx.db.patch(args.pageId, updates);
 
-    // Update BEP's updatedAt
     await ctx.db.patch(page.bepId, { updatedAt: now });
   },
 });
@@ -633,7 +590,6 @@ export const deletePage = mutation({
 
     await ctx.db.delete(args.pageId);
 
-    // Update BEP's updatedAt
     await ctx.db.patch(page.bepId, { updatedAt: Date.now() });
   },
 });
@@ -646,28 +602,21 @@ export const reorderPages = mutation({
   handler: async (ctx, args) => {
     const now = Date.now();
 
-    // Update order for each page based on position in array
     await Promise.all(
       args.pageIds.map((pageId, index) =>
         ctx.db.patch(pageId, { order: index, updatedAt: now })
       )
     );
 
-    // Update BEP's updatedAt
     await ctx.db.patch(args.bepId, { updatedAt: now });
   },
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// IMPORT MUTATION (imports content and optionally creates a new version)
-// ─────────────────────────────────────────────────────────────────────────────
-
 export const importVersion = mutation({
   args: {
     bepId: v.id("beps"),
-    title: v.optional(v.string()), // New BEP title (kept unchanged when omitted)
-    content: v.optional(v.string()), // Clean main content (kept unchanged when omitted)
-    // Omitted = keep existing pages unchanged. An empty array deletes all pages.
+    title: v.optional(v.string()),
+    content: v.optional(v.string()),
     pages: v.optional(
       v.array(
         v.object({
@@ -683,11 +632,9 @@ export const importVersion = mutation({
     versionMode: v.optional(v.union(v.literal("new"), v.literal("current"))),
   },
   handler: async (ctx, args) => {
-    // 1. Get current BEP
     const bep = await ctx.db.get(args.bepId);
     if (!bep) throw new Error("BEP not found");
 
-    // 2. Get latest version number
     const latestVersion = await ctx.db
       .query("bepVersions")
       .withIndex("by_bep", (q) => q.eq("bepId", args.bepId))
@@ -701,7 +648,6 @@ export const importVersion = mutation({
     const newVersionNumber = (latestVersion?.version ?? 0) + 1;
     const now = Date.now();
 
-    // 3. Update BEP's main content (omitted fields keep their current values)
     const newTitle = args.title?.trim() || bep.title;
     const newContent = args.content ?? bep.content ?? "";
     await ctx.db.patch(args.bepId, {
@@ -710,21 +656,17 @@ export const importVersion = mutation({
       updatedAt: now,
     });
 
-    // 4. Handle pages - update existing or create new
     const existingPages = await ctx.db
       .query("bepPages")
       .withIndex("by_bep_order", (q) => q.eq("bepId", args.bepId))
       .collect();
 
-    // Create a map of existing pages by slug
     const existingPagesBySlug = new Map(
       existingPages.map((p) => [p.slug, p])
     );
 
-    // Find the highest order number for new pages
     let maxOrder = existingPages.reduce((max, p) => Math.max(max, p.order), -1);
 
-    // Track which pages were processed (for the version snapshot)
     const processedPages: Array<{
       slug: string;
       title: string;
@@ -733,8 +675,6 @@ export const importVersion = mutation({
       parentSlug?: string;
     }> = [];
 
-    // When pages is omitted entirely, keep the existing pages untouched and
-    // snapshot them as-is. An explicit array (even empty) replaces the set.
     const importedPages =
       args.pages ??
       existingPages.map((p) => ({
@@ -744,11 +684,8 @@ export const importVersion = mutation({
         parentSlug: p.parentSlug,
       }));
 
-    // Create a set of imported page slugs for efficient lookup
     const importedSlugs = new Set(importedPages.map((p) => p.slug));
 
-    // Delete existing pages that are not in the import bundle
-    // This ensures the new version fully replaces the old content
     const pagesDeleted: string[] = [];
     for (const existingPage of existingPages) {
       if (!importedSlugs.has(existingPage.slug)) {
@@ -761,7 +698,6 @@ export const importVersion = mutation({
       const existingPage = existingPagesBySlug.get(importedPage.slug);
 
       if (existingPage) {
-        // Update existing page, preserving its order
         await ctx.db.patch(existingPage._id, {
           title: importedPage.title,
           content: importedPage.content,
@@ -776,7 +712,6 @@ export const importVersion = mutation({
           parentSlug: importedPage.parentSlug,
         });
       } else {
-        // Create new page with incremental order
         maxOrder += 1;
         await ctx.db.insert("bepPages", {
           bepId: args.bepId,
@@ -798,7 +733,6 @@ export const importVersion = mutation({
       }
     }
 
-    // Sort by order for the snapshot
     processedPages.sort((a, b) => a.order - b.order);
 
     const pagesCreated = importedPages.filter(
@@ -809,7 +743,6 @@ export const importVersion = mutation({
     ).length;
 
     if (shouldCreateNewVersion) {
-      // 5a. Create a new version snapshot
       const versionId = await ctx.db.insert("bepVersions", {
         bepId: args.bepId,
         version: newVersionNumber,
@@ -821,7 +754,6 @@ export const importVersion = mutation({
         createdAt: now,
       });
 
-      // 6a. Trigger version analysis if this is v2 or later
       if (newVersionNumber >= 2 && latestVersion) {
         await ctx.scheduler.runAfter(0, internal.analysisJobs.create, {
           bepId: args.bepId,
@@ -830,7 +762,6 @@ export const importVersion = mutation({
         });
       }
 
-      // 7a. Notify Slack about the new version
       await ctx.scheduler.runAfter(0, internal.slack.notifyBepVersionCreated, {
         bepId: args.bepId,
         versionId,
@@ -846,7 +777,6 @@ export const importVersion = mutation({
       };
     }
 
-    // 5b. Update the current version in place
     if (!latestVersion) {
       throw new Error("Latest version not found");
     }

@@ -32,18 +32,14 @@ describe('run gating (fail-closed playground server)', () => {
   it('keeps a projectNotReady rejection gating until a current update arrives', () => {
     let state = markProjectNotReady(NO_NOT_READY_PROJECTS, '/project');
 
-    // Even if the last seen update claimed the engine was current, the
-    // server's rejection wins until the NEXT current update arrives.
     expect(isRunGated(state, '/project', { isBexCurrent: true })).toBe(true);
     expect(isRunGated(state, '/other', { isBexCurrent: true })).toBe(false);
 
-    // A stale update keeps the mark…
     state = applyProjectUpdateToGating(state, '/project', {
       isBexCurrent: false,
     });
     expect(isRunGated(state, '/project', { isBexCurrent: false })).toBe(true);
 
-    // …and a current one clears it, re-enabling runs automatically.
     state = applyProjectUpdateToGating(state, '/project', {
       isBexCurrent: true,
     });

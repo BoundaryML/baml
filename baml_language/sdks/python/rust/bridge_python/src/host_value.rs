@@ -1,46 +1,3 @@
-//! Per-process Python host-value registry.
-//!
-//! When Python passes a callable as an argument to a BAML function, the
-//! inbound encoder (`crate::encode`) calls [`register_callable`] with the
-//! function type of the slot, obtains a `u64` key and emits
-//! `InboundValue::Handle{key, HOST_VALUE_CALLABLE}` with that function type
-//! stated in `value_type`. Rust's `inbound_to_external` decoder constructs a
-//! `BexExternalValue::HostCallable`; the engine binds it to an
-//! `Object::HostClosure` of that type; later when BAML invokes it, the
-//! `_call_host_value` sysop fires a `HostDispatchFn` via the bridge_cffi
-//! global, which lands here in [`host_dispatch_callback`].
-//!
-//! The dispatch callback:
-//! 1. Looks up the Python callable by `host_value_key`.
-//! 2. Decodes the `BamlOutboundValue` args into Python values via
-//!    `baml_bridge.proto._decode_value_holder` (already a list shape).
-//! 3. Invokes the callable. If the return is a coroutine, runs it to
-//!    completion on the originating SDK entry's application loop (async
-//!    entry) or a bridge-owned loop with copied application context (sync
-//!    entry). Synchronous callbacks run on the originating Python thread.
-//! 4. Encodes the result against the return type of the slot the callable
-//!    was bound to and completes the call with it
-//!    (`bridge_cffi::complete_host_call`, a `HostCallCompletion`).
-//! 5. On any Python exception, branches on the exception type:
-//!    - A `baml_bridge.errors.BamlError` or `BamlPanic` carrying a BAML
-//!      value is unwrapped (`.value`) and encoded against the slot's throws
-//!      type, so a BAML `catch (e: MyError)` matches it; a panic value is a
-//!      panic whatever the slot declares.
-//!    - Anything else (native `ValueError`, `KeyError`, ...) is registered
-//!      in the process-global host-value table and completes the call as
-//!      the host's own exception: the engine builds the
-//!      `baml.errors.HostCallable` whose `_handle` references the original
-//!      Python exception object, so the BAML→host decoder on the same
-//!      runtime can rehydrate it on round-trip.
-//!
-//!    The engine holds both to the callable's declared throws type and
-//!    builds every panic itself.
-//!
-//! Each registry key counts its references: one per send to the engine, and
-//! one per `BamlPyHandle` Python holds for it. The engine gives its
-//! references back through [`host_release_callback`]; at the last one the
-//! entry is removed and the Python object's refcount drops.
-
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex, PoisonError},
@@ -63,34 +20,17 @@ use pyo3::{
 };
 use pyo3_stub_gen::derive::gen_stub_pyfunction;
 
-/// A Python object handed to BAML: a callable bound to a function slot, or an
-/// opaque object (a thrown exception) referenced by handle.
 struct Registered {
     object: Py<PyAny>,
-    /// The function type of the slot a callable was bound to. Its result and
-    /// thrown value are encoded against this. `None` for opaque objects.
     signature: Option<bex_project::WireTy>,
 }
 
-/// Process-wide table of Python objects that have been handed to BAML.
-///
-/// The key is the engine's reference to the object (never 0). Each key counts
-/// the references to it that are out: one per send of the key to the engine
-/// (given back by [`host_release_callback`], or by a rollback that never sent
-/// it) and one per `BamlPyHandle` Python holds for it. The object is dropped
-/// when the last one is given back.
 static REGISTRY: LazyLock<bridge_ctypes::HostValueRegistry<Registered>> =
     LazyLock::new(bridge_ctypes::HostValueRegistry::default);
 
-/// The signature of each host call in flight, by callback id, from dispatch
-/// until its result or error is encoded.
 static CALLBACK_SIGNATURES: LazyLock<Mutex<HashMap<u32, Option<bex_project::WireTy>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-// BUG: a completion whose call has no stored signature (or one that is not a
-// function type) is a bridge invariant violation; both completion paths
-// currently fall back to encoding against `unknown` instead of completing
-// the call as a bridge failure.
 pub(crate) fn take_callback_signature(call_id: u32) -> Option<bex_project::WireTy> {
     CALLBACK_SIGNATURES
         .lock()
@@ -99,10 +39,6 @@ pub(crate) fn take_callback_signature(call_id: u32) -> Option<bex_project::WireT
         .flatten()
 }
 
-/// Insert a Python callable into the registry, bound to `signature`, and
-/// return its key, holding the one reference the send it is registered for
-/// takes. `marker` is the host marker when the callable was defined through
-/// the instrumentation surface.
 pub(crate) fn register_callable(
     callable: Py<PyAny>,
     marker: Option<std::sync::Arc<bex_project::HostMarker>>,
@@ -118,22 +54,12 @@ pub(crate) fn register_callable(
     Ok(key)
 }
 
-/// How many Python objects BAML currently holds through the registry. For
-/// tests that check every reference to a registered object was given back.
 #[gen_stub_pyfunction]
 #[pyfunction]
 pub fn _host_value_registry_len() -> usize {
     REGISTRY.len()
 }
 
-/// Insert an arbitrary host Python object into the registry and return its
-/// key, holding the one reference the send it is registered for takes.
-///
-/// The host-throw path uses this to register the originating native
-/// exception so the BAML→host decoder on the same runtime can resolve
-/// the `_handle` slot of a `baml.errors.HostCallable` back to the
-/// original Python object on round-trip. The table is shared with
-/// callable entries (keys are globally unique).
 fn register_host_opaque(value: Py<PyAny>) -> HostKey {
     REGISTRY.insert(Registered {
         object: value,
@@ -141,24 +67,18 @@ fn register_host_opaque(value: Py<PyAny>) -> HostKey {
     })
 }
 
-/// Take one more reference to `key`, which must still be registered: for a
-/// send of a key Python received, or a `BamlPyHandle` that holds it.
 pub(crate) fn send_again(key: HostKey) -> PyResult<()> {
     REGISTRY
         .send_again(key)
         .map_err(|dead| pyo3::exceptions::PyRuntimeError::new_err(dead.to_string()))
 }
 
-/// Give back `count` references to `key`. At the last one the entry is
-/// removed, and its Python object dropped under the GIL, outside the
-/// registry lock.
 pub(crate) fn release(key: HostKey, count: u64) {
     match REGISTRY.release(key, count) {
         Released::Held => {}
         Released::Last(entry) => {
             bex_project::HostValueArc::discard_annotation(key);
             if let Some(entry) = entry {
-                // Attaching the GIL is required to drop a `Py<PyAny>`.
                 Python::attach(|_py| drop(entry));
             }
         }
@@ -168,10 +88,6 @@ pub(crate) fn release(key: HostKey, count: u64) {
     }
 }
 
-/// Give back the references the engine held to a host value: it fires when
-/// the engine's identity for the key drops (see
-/// `bex_external_types::host_value::host_release_dispatch`), or when a
-/// request that carried the key is refused.
 pub extern "C" fn host_release_callback(host_value_key: u64, count: u64) {
     match HostKey::new(host_value_key) {
         Some(key) => release(key, count),
@@ -179,14 +95,6 @@ pub extern "C" fn host_release_callback(host_value_key: u64, count: u64) {
     }
 }
 
-/// The host-registered Python object a `BamlPyHandle` of `handle_type`
-/// `HOST_VALUE_CALLABLE` / `HOST_VALUE_OPAQUE` references, as a fresh strong
-/// reference. Used by the outbound error decoder in `baml_bridge.proto` to
-/// rehydrate a `baml.errors.HostCallable` thrown by BAML back to the original
-/// Python exception object.
-///
-/// A handle to a host value holds its key, so this is `None` only for a
-/// handle of another kind.
 #[gen_stub_pyfunction]
 #[pyfunction]
 pub fn lookup_host_value(
@@ -196,14 +104,9 @@ pub fn lookup_host_value(
     let WireHandle::Host(key, _) = handle.wire_handle().ok()? else {
         return None;
     };
-    // The GIL is already held: a reference is counted under the lock, never
-    // acquired there.
     REGISTRY.with(key, |entry| entry.object.clone_ref(py))
 }
 
-/// Travels with queued/running work, independently of its BAML waiter. Python
-/// explicitly finishes it after task exit; dropping an abandoned queue item
-/// also releases its undecoded wire arguments and native execution lease.
 #[pyo3::pyclass]
 pub(crate) struct HostExecutionLease {
     call_id: u32,
@@ -234,7 +137,7 @@ impl HostExecutionLease {
         if sys_native::host_dispatch::start_execution(self.call_id).is_none() {
             return false;
         }
-        self.args = None; // The decoder owns untransferred wire references.
+        self.args = None;
         true
     }
 
@@ -275,15 +178,10 @@ impl Drop for HostExecutionLease {
     }
 }
 
-/// Dispatch a BAML→host call into Python.
-///
-/// The borrowed V2 `HostInvocation` carries application arguments, effective
-/// invocation state, cancellation, the absolute deadline, and host context.
 pub(crate) extern "C" fn host_dispatch_callback(request: *const u8, length: usize) {
     if request.is_null() || length > isize::MAX as usize {
         return;
     }
-    // SAFETY: V2 dispatch borrows runtime-owned bytes for this call.
     let bytes = unsafe { std::slice::from_raw_parts(request, length) };
     let frame = match bridge_cffi::invocation_protocol::decode_host_invocation(bytes) {
         Ok(frame) => bridge_ctypes::OwnedHostInvocation(frame),
@@ -304,13 +202,9 @@ fn dispatch_host_callable(
     length: usize,
     frame: bridge_ctypes::OwnedHostInvocation,
 ) {
-    // Copy the wire bytes into a Vec — the dispatch task may outlive the
-    // caller's stack frame, and we need a `'static` slice anyway.
     let bytes: Vec<u8> = if length == 0 || args.is_null() {
         Vec::new()
     } else {
-        // SAFETY: the engine guarantees `args` is valid for `length` bytes
-        // for the duration of this call (see `host_dispatch::fire_dispatch_v2`).
         unsafe { std::slice::from_raw_parts(args, length) }.to_vec()
     };
 
@@ -320,10 +214,6 @@ fn dispatch_host_callable(
         return;
     };
 
-    // Resolve registration before handing execution to the SDK entry's queue
-    // or application loop. Registration holds only the callable, never its
-    // parent, thread, Context or loop. Missing registry entries are bridge
-    // failures rather than user-code exceptions.
     let registered = Python::attach(|py| {
         HostKey::new(host_value_key).and_then(|key| {
             REGISTRY.with(key, |entry| {
@@ -333,8 +223,6 @@ fn dispatch_host_callable(
     });
     let callable: Py<PyAny> = match registered {
         Some((callable, signature)) => {
-            // The result is encoded against the slot's signature once the
-            // callable returns; keep it by callback id until then.
             CALLBACK_SIGNATURES
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -357,9 +245,6 @@ fn dispatch_host_callable(
     });
 }
 
-/// Extract a human-readable message from a caught panic payload. Panic
-/// payloads are most often `&str` or `String`; anything else is reported
-/// generically.
 fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     if let Some(s) = panic.downcast_ref::<&str>() {
         (*s).to_string()
@@ -370,15 +255,10 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-/// Service a sync entry's dispatch on its calling Python thread. An async
-/// result runs on a bridge-owned loop with the caller's current Context copied
-/// explicitly; the caller may already be blocking an application loop.
 pub(crate) fn dispatch_sync(dispatch: crate::callback_dispatch::Dispatch) {
     let call_id = dispatch.call_id;
     let mut execution = Some(dispatch.execution);
     if !execution.as_mut().unwrap().start() {
-        // Cancelled before it ran: nothing is encoded, so the signature kept
-        // for the result is let go here.
         drop(take_callback_signature(call_id));
         return;
     }
@@ -435,17 +315,12 @@ fn catch_dispatch_panic(call_id: u32, action: impl FnOnce()) {
     }
 }
 
-/// A dispatch that raised before its callable's value could be completed
-/// with: the error is the call's result.
 fn complete_dispatch_result(call_id: u32, result: PyResult<()>) {
     if let Err(error) = result {
         Python::attach(|py| send_dispatch_error_from_pyerr(call_id, py, &error));
     }
 }
 
-/// Private Python scheduler entrypoints. Decoding, callable invocation and
-/// result encoding run on the selected Python thread, with the original error
-/// object preserved by the existing host-value transport.
 #[gen_stub_pyfunction]
 #[pyfunction]
 pub fn _invoke_host_callable(
@@ -457,9 +332,6 @@ pub fn _invoke_host_callable(
     callable.call(py, &positional, Some(&kwargs))
 }
 
-/// Connect cancellation to the task's actual owning loop. If cancellation
-/// already removed this dispatch, Python must not start its body. The hook
-/// keeps the loop alive independently of the SDK entry's environment guard.
 #[gen_stub_pyfunction]
 #[pyfunction]
 pub fn _register_host_call_execution(
@@ -479,8 +351,6 @@ pub fn _register_host_call_execution(
                         .bind(py)
                         .call_method1("call_soon_threadsafe", (cancel.bind(py), call_id))
                     {
-                        // A closed application loop cannot service cancellation;
-                        // eviction has already ended the engine's waiter.
                         log::warn!("could not cancel Python host call {call_id}: {error}");
                     }
                 });
@@ -489,9 +359,6 @@ pub fn _register_host_call_execution(
     ))
 }
 
-/// Release wire owners of callbacks that never started, without materializing
-/// application classes or invoking Python validators. A host value is the
-/// engine's reference, not an owner of this frame's: only its pin is.
 pub(crate) fn discard_host_call_args(args: &[u8]) {
     fn discard(value: BamlOutboundValue) {
         match value.value {
@@ -559,8 +426,6 @@ pub fn _complete_host_call_success(py: Python<'_>, call_id: u32, value: Py<PyAny
     catch_dispatch_panic(call_id, || complete_with_value(py, call_id, value.bind(py)));
 }
 
-/// Complete `call_id` with the value its callable returned, encoded against
-/// the return type of the slot the callable was bound to.
 fn complete_with_value(py: Python<'_>, call_id: u32, value: &Bound<'_, PyAny>) {
     let observation = bridge_cffi::host_instrumentation::callback(call_id).map(|owner| {
         let outcome = btel_types::InvocationOutcome::Ok;
@@ -574,9 +439,6 @@ fn complete_with_value(py: Python<'_>, call_id: u32, value: &Bound<'_, PyAny>) {
         Some(_) | None => bex_project::WireTy::Unknown,
     };
     let completion = crate::encode::encode_result(py, value, &ret);
-    // The outcome the engine sees, for the caller's instrumentation: a
-    // value that completes the call as a panic is an error in the trace,
-    // whatever the callable returned.
     match &completion {
         Completion::Wire(_) => {
             if let Some((owner, capture)) = observation {
@@ -603,8 +465,6 @@ fn complete_with_value(py: Python<'_>, call_id: u32, value: &Bound<'_, PyAny>) {
     }
     match completion.into_wire(Encoded::Returned) {
         Ok(wire) => complete(call_id, &wire),
-        // The callable's own code raised while its result was read: the
-        // error it threw, as any exception a callable raises.
         Err(error) => send_dispatch_error_from_pyerr(call_id, py, &error),
     }
 }
@@ -617,14 +477,6 @@ pub fn _complete_host_call_error(py: Python<'_>, call_id: u32, error: Py<PyAny>)
     });
 }
 
-/// Decode the protobuf `BamlToHostCall` into the callable's positional args
-/// (a `tuple`) and supplied-optional kwargs (a `dict`), each value decoded via
-/// `baml_bridge.proto.decode_value`. The engine already resolved the call against
-/// the callable's declared params and dropped omitted optionals, so `args` is a
-/// flat declared-order list; partition it by each arg's `is_optional_arg` flag —
-/// required args go positional, supplied optionals become kwargs keyed by
-/// `arg_name`. Omitted optionals are absent, so the callable's own defaults
-/// apply.
 fn decode_args<'py>(
     py: Python<'py>,
     bytes: &[u8],
@@ -632,28 +484,14 @@ fn decode_args<'py>(
     let decoder = PyModule::import(py, "baml_bridge.proto")
         .and_then(|proto| proto.getattr("_decode_host_call_args"))
         .inspect_err(|_| discard_host_call_args(bytes))?;
-    // The decoder releases any individual references that did not reach a
-    // host wrapper, including failures partway through a nested argument.
     decoder.call1((bytes,))?.extract()
 }
 
-/// Complete `call_id` with what its callable did. `complete_host_call` is
-/// `extern "C"` but not `unsafe` — the invariants documented on its
-/// declaration (valid-for-length bytes) are satisfied by the slice contract.
 fn complete(call_id: u32, completion: &HostCallCompletion) {
     let bytes = completion.encode_to_vec();
     complete_host_call(call_id, bytes.as_ptr() as *const i8, bytes.len());
 }
 
-/// Complete an in-flight host call with `VmInternalError::BridgeFailure` —
-/// the engine surfaces this as `baml.panics.SdkPanic` to the host SDK.
-///
-/// Use for *bridge-layer* faults: unavailable callback execution environment,
-/// a caught Rust panic inside the dispatch task, or a missing registry
-/// entry (the engine knows about a handle the bridge no longer has). These
-/// are infrastructure bugs, not user-code exceptions, so they must not
-/// surface as catchable `BamlError(HostCallable(...))`. Mirrors the
-/// `send_dispatch_error_*` family in `bridge_typescript`.
 pub(crate) fn send_dispatch_bridge_failure(call_id: u32, message: String) {
     drop(take_callback_signature(call_id));
     sys_native::host_dispatch::complete_with_error(
@@ -665,24 +503,6 @@ pub(crate) fn send_dispatch_bridge_failure(call_id: u32, message: String) {
     );
 }
 
-/// If `py_err` is a `baml_bridge.errors.BamlError` *or* `BamlPanic` carrying
-/// a BAML value, the completion that throws the unwrapped value (`e.value`),
-/// encoded against the throws type of the slot the callable was bound to, so
-/// the BAML caller can `catch (e: MyError)` and read fields just like a
-/// BAML-thrown error. A `BamlPanic.value` is a `baml.panics.*` instance,
-/// which the engine throws as a panic whatever the slot declares.
-/// (`BamlPanic` is a `BaseException`, not a `BamlError` subclass, so it must
-/// be checked separately.)
-///
-/// Returns `Ok(None)` for:
-/// - any other exception type — the caller completes the call as the host's
-///   own exception;
-/// - `BamlError(value=None)` / `BamlPanic(value=None)` — a bare wrapper
-///   carries no BAML value to throw.
-///
-/// An `Err(_)` here (errors module missing, the host's own exception while
-/// the value was read) is also collapsed to the host-exception path by the
-/// caller — the call always completes.
 fn try_encode_baml_error_throw(
     py: Python<'_>,
     call_id: u32,
@@ -690,7 +510,6 @@ fn try_encode_baml_error_throw(
 ) -> PyResult<Option<HostCallCompletion>> {
     let errors_mod = match PyModule::import(py, "baml_bridge.errors") {
         Ok(m) => m,
-        // Defensive: missing module would be a packaging bug. Fall through.
         Err(_) => return Ok(None),
     };
     let baml_error_cls = errors_mod.getattr("BamlError")?;
@@ -702,21 +521,10 @@ fn try_encode_baml_error_throw(
         return Ok(None);
     }
 
-    // Unwrap the underlying value (the codegenned BAML pydantic model /
-    // enum / primitive) and encode it against the throws type of the slot
-    // the callable was bound to, the same way a result is encoded against
-    // the return type.
     let inner = exc_value.getattr("value")?;
     if inner.is_none() {
-        // `BamlError(value=None)` is a bare wrapper — emit nothing here;
-        // the caller will fall through to the opaque path.
         return Ok(None);
     }
-    // A `baml.panics.*` value is a panic whatever the callable declares, so
-    // it is encoded against `unknown` rather than the declared throws type,
-    // which would refuse it as a contract violation before the engine's
-    // panic exemption applies. The signature is taken either way: the call
-    // is ending.
     let signature = take_callback_signature(call_id);
     let throws = match signature {
         _ if is_baml_panic => bex_project::WireTy::Unknown,
@@ -728,15 +536,6 @@ fn try_encode_baml_error_throw(
         .map(Some)
 }
 
-/// Encode a Python exception as an `InboundValue` and send via
-/// `complete_host_call`. Must be called under the GIL.
-///
-/// Branches on the exception type:
-/// - `baml_bridge.errors.BamlError` → unwrap `.value` and emit it as its
-///   real BAML class. The BAML caller's `catch (e: MyError)` matches.
-/// - Anything else (native `ValueError`, `KeyError`, ...) → emit an
-///   opaque `baml.errors.HostCallable` Instance carrying the four
-///   metadata fields.
 fn send_dispatch_error_from_pyerr(call_id: u32, py: Python<'_>, py_err: &pyo3::PyErr) {
     observe_dispatch_error(call_id, py, py_err);
 
@@ -747,7 +546,6 @@ fn send_dispatch_error_from_pyerr(call_id: u32, py: Python<'_>, py_err: &pyo3::P
     send_dispatch_error_opaque(call_id, py, py_err);
 }
 
-/// Report a failed dispatch to the instrumentation owner of `call_id`, if any.
 fn observe_dispatch_error(call_id: u32, py: Python<'_>, py_err: &pyo3::PyErr) {
     if let Some(owner) = bridge_cffi::host_instrumentation::callback(call_id) {
         let cancelled = PyModule::import(py, "asyncio")
@@ -771,11 +569,7 @@ fn observe_dispatch_error(call_id: u32, py: Python<'_>, py_err: &pyo3::PyErr) {
     }
 }
 
-/// Complete `call_id` as the host's own exception: `py_err`'s identity and a
-/// handle to the exception object itself, from which the engine builds the
-/// `baml.errors.HostCallable`.
 fn send_dispatch_error_opaque(call_id: u32, py: Python<'_>, py_err: &pyo3::PyErr) {
-    // The host's own exception is encoded against nothing.
     drop(take_callback_signature(call_id));
 
     let class_name = py_err
@@ -786,10 +580,6 @@ fn send_dispatch_error_opaque(call_id: u32, py: Python<'_>, py_err: &pyo3::PyErr
     let message = py_err.to_string();
     let traceback = format_traceback(py, py_err);
 
-    // Register the native Python exception in the process-global
-    // host-value table so the BAML→host decoder on this runtime can
-    // resolve `_handle` back to the original `ValueError`/`KeyError`/...
-    // object on round-trip.
     let handle_key = register_host_opaque(py_err.value(py).clone().unbind().into_any());
     complete(
         call_id,
@@ -797,9 +587,6 @@ fn send_dispatch_error_opaque(call_id: u32, py: Python<'_>, py_err: &pyo3::PyErr
     );
 }
 
-/// Best-effort: format a Python traceback via the `traceback` stdlib
-/// module. Returns `None` if the exception has no `__traceback__` (e.g.
-/// constructed but not raised) or if formatting fails.
 fn format_traceback(py: Python<'_>, py_err: &pyo3::PyErr) -> Option<String> {
     let tb = py_err.traceback(py)?;
     let traceback_mod = PyModule::import(py, "traceback").ok()?;

@@ -1,15 +1,12 @@
-/** BEP-81 public invocation contracts. Shared names mirror Python. */
 import { describe, expect, it } from 'vitest';
 import { BamlAbortError } from '@boundaryml/baml-bridge';
 import { hello_world_sync, hello_world, optional_args_probe_sync, optional_args_probe, OptBox, trace, type BamlOptions } from './baml_sdk/index.js';
 import { CancelToken } from './baml_sdk/baml/spawn/index.js';
 import { invoke, invokeSync } from "./baml_sdk/experimental.js";
-// Private carrier access is for execution-context conformance only.
 import { _currentExecutionContext as currentExecutionContext, _withExecutionContext as withExecutionContext } from "@boundaryml/baml-bridge";
 import * as baml from './baml_sdk/host_callable_tests/index.js';
 import { isTestRuntime } from './test_runtime.js';
 
-// Web callback continuations use explicit scopes. Node inherits across await.
 const asyncCallback = (body: (value: number) => Promise<number>): ((value: number) => number) => body as unknown as (value: number) => number;
 
 describe('invocation_options', () => {
@@ -237,9 +234,7 @@ describe('invocation_callbacks', () => {
   });
 });
 
-// Node's ambient async carrier has no Web equivalent.
 describe.runIf(isTestRuntime('node'))('invocation_typescript_only', () => {
-  // SDK_PARITY_LINT(skip): Node async carrier, native signals, and entry-time snapshots are specific to TypeScript
   it('async_callback_preserves_ambient_frame_typescript_only', async () => {
     expect(await baml.call_int_callback(asyncCallback(async value => {
       const active = currentExecutionContext();
@@ -251,16 +246,13 @@ describe.runIf(isTestRuntime('node'))('invocation_typescript_only', () => {
   });
 });
 
-// Node async carrier and entry-time snapshot semantics.
 describe.runIf(isTestRuntime('node'))('invocation_options_typescript_only', () => {
-  // SDK_PARITY_LINT(skip): Node async carrier, native signals, and entry-time snapshots are specific to TypeScript
   it('options_snapshot_at_async_entry_typescript_only', async () => {
     const options = { timeoutMs: 1000 };
     const pending = hello_world({ $baml: options });
     options.timeoutMs = 0;
     expect(await pending).toBe('hello world');
   });
-  // SDK_PARITY_LINT(skip): Node async carrier, native signals, and entry-time snapshots are specific to TypeScript
   it('native_signal_cancels_without_cancelling_input_token_typescript_only', async () => {
     const source = new AbortController();
     const token = CancelToken.new_sync();
@@ -278,17 +270,12 @@ describe.runIf(isTestRuntime('node'))('invocation_options_typescript_only', () =
     await expect(pending).rejects.toBeInstanceOf(BamlAbortError);
     await exited; expect(token.is_cancelled_sync()).toBe(false);
   });
-  // SDK_PARITY_LINT(skip): Node async carrier, native signals, and entry-time snapshots are specific to TypeScript
   it('pre_aborted_native_signal_does_not_enter_callback_typescript_only', async () => {
     const source = new AbortController(); source.abort();
     let entered = false;
     await expect(baml.call_int_callback(value => { entered = true; return value; }, 1, { $baml: { signal: source.signal } })).rejects.toBeInstanceOf(BamlAbortError);
     expect(entered).toBe(false);
   });
-  // Four nested BAML calls; A sets context, B inherits, C patches, D inherits.
-  // Intermediate synchronous JS bodies return the child Promise; Node cannot
-  // synchronously block its event loop on a child that dispatches JS work.
-  // SDK_PARITY_LINT(skip): Node async carrier, native signals, and entry-time snapshots are specific to TypeScript
   it('layered_callback_context_inheritance_and_restoration_typescript_only', async () => {
     for (let modes = 0; modes < 16; modes++) {
       for (const controls of [undefined, {}, null, { trace: null, cancel: null, timeoutMs: null }]) {

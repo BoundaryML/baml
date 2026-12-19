@@ -1,20 +1,9 @@
-//! Line endings of formatted output, after rustfmt's `newline_style = "Auto"`.
-//!
-//! The database normalizes every line break in source to `\n` and keeps no
-//! `\r` (see `normalize_newlines` in `baml_db`), so the printer's output has
-//! only `\n` line breaks and no carriage returns. That makes converting back
-//! exact: in a CRLF file every `\n` becomes `\r\n`, and nothing else changes.
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NewlineStyle {
     Unix,
     Windows,
 }
 
-/// The style of the input's first line ending. Input with no `\n` gets `\n`:
-/// unlike rustfmt there is no platform-native fallback, because `\n` is
-/// BAML's canonical line ending. A file broken only by lone `\r`s is
-/// therefore written with `\n`.
 fn detect_newline_style(raw_input: &str) -> NewlineStyle {
     match raw_input.find('\n') {
         Some(pos) if raw_input[..pos].ends_with('\r') => NewlineStyle::Windows,
@@ -22,8 +11,6 @@ fn detect_newline_style(raw_input: &str) -> NewlineStyle {
     }
 }
 
-/// Converts `formatted`, which has `\n` line breaks and no `\r`, to the line
-/// ending `raw_input` uses.
 pub(crate) fn apply_newline_style(formatted: String, raw_input: &str) -> String {
     debug_assert!(
         !formatted.contains('\r'),
@@ -120,8 +107,6 @@ mod tests {
 
     #[test]
     fn lone_carriage_returns_are_line_breaks() {
-        // `\r\r\n` is two line breaks, so formatting must not merge them,
-        // whichever style the file uses.
         let source = "function f() -> string {\r\n    \"a\r\r\nb\"\r\n}\r\n";
         assert_eq!(
             format(source),

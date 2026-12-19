@@ -1,14 +1,3 @@
-//! A `_` inference hole in an *expression-context* type position (call
-//! turbofish `race<T, _>`, object construction `Box<_> { … }`, a bare
-//! generic-apply value `id<_>`, an upcast target `.upcast<Show<_>>()`).
-//!
-//! `_` type inference is not supported: every `_` is a hard error
-//! (`CannotInferType`, E0147) at type lowering. The active tests here pin the
-//! clean rejection — a diagnostic, never a raw inference hole reaching
-//! structural normalization or runtime lowering and panicking. The ignored
-//! tests document the inference behavior to enable if `_` expression-position
-//! inference is ever implemented.
-
 use baml_tests::baml_test;
 use bex_engine::BexExternalValue;
 
@@ -35,8 +24,6 @@ class TimeoutError {
 }
 "#;
 
-/// The exact reported repro: `race<T, _>` compiles and the fast work future
-/// wins, returning its value.
 #[tokio::test]
 #[ignore = "`_` type inference is not supported — every `_` is a hard error (E0147). Un-ignore if `_` expression-position inference is implemented."]
 async fn wildcard_turbofish_race_work_wins() {
@@ -51,8 +38,6 @@ async fn wildcard_turbofish_race_work_wins() {
     );
 }
 
-/// The timer branch actually fires when the work outlasts the timeout: the
-/// inferred `_` error type (`TimeoutError | …`) is thrown and surfaces.
 #[tokio::test]
 #[ignore = "`_` type inference is not supported — every `_` is a hard error (E0147). Un-ignore if `_` expression-position inference is implemented."]
 async fn wildcard_turbofish_race_timer_fires() {
@@ -72,12 +57,6 @@ async fn wildcard_turbofish_race_timer_fires() {
     );
 }
 
-// ===========================================================================
-// Object construction: `Foo<_> { … }` solves the hole from field values.
-// ===========================================================================
-
-/// `Box<_> { v: 5 }` infers `T = int` from the field value, exactly like the
-/// bare `Box { v: 5 }` form.
 #[tokio::test]
 #[ignore = "`_` type inference is not supported — every `_` is a hard error (E0147). Un-ignore if `_` expression-position inference is implemented."]
 async fn wildcard_object_ctor_infers_from_field() {
@@ -93,8 +72,6 @@ function main() -> int { let b = Box<_> { v: 5 }; b.v }
     );
 }
 
-/// A partial `Pair<int, _>` pins the first arg and infers the second from a
-/// field.
 #[tokio::test]
 #[ignore = "`_` type inference is not supported — every `_` is a hard error (E0147). Un-ignore if `_` expression-position inference is implemented."]
 async fn wildcard_object_ctor_mixed_partial() {
@@ -110,7 +87,6 @@ function main() -> string { let p = Pair<int, _> { a: 1, b: "hi" }; p.b }
     );
 }
 
-/// A nested hole (`Box<Box<_>>`) is filled structurally from the field value.
 #[tokio::test]
 #[ignore = "`_` type inference is not supported — every `_` is a hard error (E0147). Un-ignore if `_` expression-position inference is implemented."]
 async fn wildcard_object_ctor_nested_hole() {
@@ -126,8 +102,6 @@ function main() -> int { let b = Box<Box<_>> { v: Box<int> { v: 5 } }; b.v.v }
     );
 }
 
-/// A phantom param (used by no field) can never be determined by construction;
-/// it is recovered silently rather than crashing.
 #[tokio::test]
 #[ignore = "`_` type inference is not supported — every `_` is a hard error (E0147). Un-ignore if `_` expression-position inference is implemented."]
 async fn wildcard_object_ctor_phantom_param_recovers() {

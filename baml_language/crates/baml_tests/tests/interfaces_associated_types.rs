@@ -1,16 +1,3 @@
-//! Tests for BEP-057 associated types on interfaces.
-//!
-//! The suite covers declaration/binding syntax, default witnesses, projection
-//! disambiguation, required-interface propagation, unions, destructuring, and
-//! runtime dispatch through associated interface views.
-//!
-//! One ignored test requires isolated Rust compilation because its pattern
-//! causes stack overflows in larger projects:
-//! `runtime_guard_accepts_generic_requested_associated_type_var` (runtime
-//! guard-template does not yet support typevar pins). The remaining Rust tests
-//! cover VM metadata and formatter behavior that requires Rust-side
-//! infrastructure; compile diagnostics now live in native BAML tests.
-
 use baml_fmt::FormatOptions;
 use baml_tests::{
     baml_test,
@@ -21,8 +8,6 @@ use bex_vm_types::Object;
 
 fn compiled_function_metadata(source: &str, display_name_suffix: &str) -> (Vec<String>, String) {
     let program = compile_source_with_opt(source, OptLevel::One);
-    // Interface bodies live in no name map, so metadata probes walk the
-    // named functions plus the pool-enumerated bodies.
     let matches: Vec<_> = baml_tests::engine::named_and_interface_body_functions(&program)
         .filter(|(name, _)| {
             name.strip_prefix("user.")
@@ -43,8 +28,6 @@ fn compiled_function_metadata(source: &str, display_name_suffix: &str) -> (Vec<S
     let (name, idx) = matches[0].clone();
     let heap = baml_tests::engine::bound_pool(&program);
     let ptr = heap.compile_time_ptr(idx);
-    // SAFETY: `ptr` indexes the pool the heap was just built from, and the
-    // unsealed heap outlives every read below.
     let Object::Function(function) = (unsafe { ptr.get() }) else {
         panic!("`{name}` did not point at a function object");
     };
@@ -168,13 +151,6 @@ fn vm_metadata_preserves_unresolved_generic_associated_projection_symbolically()
         "read_item",
     );
 
-    // `T` and its associated projection cannot be resolved statically here, but they
-    // are *not* erased: the stored signature is a template over the callee frame, so
-    // `T` is carried as the frame slot it occupies (`#0`) and the projection keeps its
-    // resolved form — the declaring interface is determined at lowering, which is
-    // strictly more precise than the bare `T.Item` for runtime resolution. Naming the
-    // slot rather than the variable is what lets a *value* of this function
-    // substitute the realized args it carries (see `bex_vm`'s `function_object_ty`).
     assert_eq!(params, vec!["#0"]);
     assert_eq!(return_type, "(#0 as BoxLike).Item");
 }
@@ -266,20 +242,9 @@ fn formatter_accepts_associated_type_syntax() {
     assert!(formatted.contains("// item witness"));
 }
 
-// Return types are covariant in BAML (like throws): the interface declares
-// `Self.Item | string`, which realizes to `int | string` at `IntProducer`, and
-// the override's narrower `int` return conforms (`int <: int | string`).
-// Conformance is whole-function subtyping — params contravariant, return and
-// throws covariant — not the old checker's exact match.
-
 #[tokio::test]
 #[ignore = "Runtime match guards do not yet handle a type variable in the requested associated-type pin (`Source<Item = T>`), so the guard over-matches. Compiler-side typing is correct; un-ignore when the runtime guard-template supports typevar pins."]
 async fn runtime_guard_accepts_generic_requested_associated_type_var() {
-    // The parameter pins both admissible realizations (an existential value type
-    // must pin its associated types); the *type pattern* then requests the pin at
-    // the function's own generic (`Source<Item = T>`), so the runtime guard
-    // filters by the realized binding: the int realization matches at
-    // `score<int>`, the string one falls through.
     let output = baml_test!(
         r#"
         interface Source {
@@ -313,9 +278,3 @@ async fn runtime_guard_accepts_generic_requested_associated_type_var() {
     assert_eq!(output.result.unwrap(), BexExternalValue::Int(10));
 }
 
-// `Bucket<L>` + `Bucket<R>` on `Pair<L, R>` realize the same interface
-// `Bucket<T>` at the diagonal `Pair<T, T>`, so they overlap and are rejected —
-// even when the interface and impls live in different namespaces.
-
-// `Bucket<L>` + `Bucket<R>` on `Pair<L, R>` realize the same interface
-// `Bucket<T>` at the diagonal `Pair<T, T>`, so they overlap and are rejected.

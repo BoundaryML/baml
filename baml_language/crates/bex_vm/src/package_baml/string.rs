@@ -7,16 +7,10 @@ use crate::{
     errors::{VmBamlError, VmRustFnError},
 };
 
-/// Whether `byte` is a whitespace character by `char::is_whitespace`. The
-/// ASCII whitespace that `u8::is_ascii_whitespace` leaves out is the vertical
-/// tab (`\x0B`), which Unicode counts.
 fn is_ascii_whitespace_char(byte: u8) -> bool {
     matches!(byte, b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r' | b' ')
 }
 
-/// Byte offset where `s.trim_start()` begins. Skips ASCII whitespace a byte
-/// at a time and hands the rest to `str` only at a non-ASCII byte, which may
-/// start Unicode whitespace.
 fn trim_start_offset(s: &str) -> usize {
     let bytes = s.as_bytes();
     let mut start = 0;
@@ -30,8 +24,6 @@ fn trim_start_offset(s: &str) -> usize {
     start
 }
 
-/// Byte offset where `s[start..].trim_end()` ends, the mirror of
-/// [`trim_start_offset`].
 fn trim_end_offset(s: &str, start: usize) -> usize {
     let bytes = s.as_bytes();
     let mut end = bytes.len();
@@ -44,8 +36,6 @@ fn trim_end_offset(s: &str, start: usize) -> usize {
     end
 }
 
-/// `string` without the bytes outside `start..end`: the string itself when
-/// nothing was trimmed, otherwise a zero-copy slice of it.
 fn trimmed(string: &BexStr, start: usize, end: usize) -> BexStr {
     if start == 0 && end == string.byte_len() {
         return string.clone();
@@ -53,8 +43,6 @@ fn trimmed(string: &BexStr, start: usize, end: usize) -> BexStr {
     string.byte_slice(start..end)
 }
 
-/// Push the segments of `string` between the non-overlapping delimiter
-/// matches starting at `matches`, each `delimiter_len` bytes long.
 fn split_at_matches(
     string: &BexStr,
     matches: impl Iterator<Item = usize>,
@@ -96,7 +84,6 @@ impl BamlClassString for PackageBamlImpl {
         BexStr::from(string.as_str().to_uppercase())
     }
 
-    // Zero-copy: returns a Slice into the original string when whitespace is trimmed.
     fn trim(string: &BexStr) -> BexStr {
         let s = string.as_str();
         let start = trim_start_offset(s);
@@ -127,14 +114,10 @@ impl BamlClassString for PackageBamlImpl {
         string.as_str().ends_with(suffix.as_str())
     }
 
-    // Zero-copy: each segment is a zero-copy substring Slice into the original.
     fn split(string: &BexStr, delimiter: &BexStr) -> Vec<BexStr> {
         let bytes = string.as_bytes();
-        // A valid UTF-8 delimiter only matches at char boundaries, so the
-        // byte searches below split exactly where `str::split` would.
         match *delimiter.as_bytes() {
             [] => char_substrings(string),
-            // One byte (ASCII, so `" "`, `","`, `"\n"`): sized up front.
             [byte] => {
                 let mut parts = Vec::with_capacity(1 + memchr::memchr_iter(byte, bytes).count());
                 split_at_matches(string, memchr::memchr_iter(byte, bytes), 1, &mut parts);
@@ -165,10 +148,8 @@ impl BamlClassString for PackageBamlImpl {
     }
 
     fn slice(string: &BexStr, start: i64, end: i64) -> BexStr {
-        // Codepoint-indexed, not byte-indexed; a negative index counts from the end.
         let len = string.char_len();
         let start = resolve_slice_bound(start, len);
-        // An `end` resolving before `start` yields an empty string.
         let end = resolve_slice_bound(end, len).max(start);
         string.char_slice(start..end)
     }
@@ -192,11 +173,6 @@ impl BamlClassString for PackageBamlImpl {
     }
 
     fn code_point_at(string: &BexStr, index: i64) -> Option<i64> {
-        // The numeric counterpart of `at`: same codepoint-indexing and bounds
-        // rules (negative counts from the end, out of range yields `null`), but
-        // yields the code point's value rather than a one-character string. A
-        // `char` is always in `[0, 0x10FFFF]`, so the widening to `i64` is
-        // lossless.
         resolve_index(index, string.char_len())
             .and_then(|i| string.char_at(i))
             .map(|c| i64::from(u32::from(c)))
@@ -209,11 +185,6 @@ impl BamlClassString for PackageBamlImpl {
                 .replace(search.as_str(), replacement.as_str()),
         )
     }
-
-    // ── Unicode-aware predicates ──────────────────────────────────────────────
-    //
-    // All predicates use `chars().all(...)`, which returns true on the empty
-    // string per the universal-quantifier convention.
 
     fn is_numeric(string: &BexStr) -> bool {
         string.as_str().chars().all(char::is_numeric)
@@ -243,17 +214,12 @@ impl BamlClassString for PackageBamlImpl {
         string.as_str().chars().all(char::is_control)
     }
 
-    /// "Graphic" = visible / printing character: not control, not whitespace.
-    /// Note this is a convenience definition — Unicode does not have a single
-    /// `Graphic` property. We exclude `Cc` (control) and `White_Space`.
     fn is_graphic(string: &BexStr) -> bool {
         string
             .as_str()
             .chars()
             .all(|c| !c.is_control() && !c.is_whitespace())
     }
-
-    // ── ASCII-only predicates ─────────────────────────────────────────────────
 
     fn is_ascii(string: &BexStr) -> bool {
         string.as_str().is_ascii()
@@ -312,8 +278,6 @@ impl BamlClassString for PackageBamlImpl {
     }
 
     fn to_code_points(string: &BexStr) -> Vec<Value> {
-        // The exact inverse of `from_code_points`: one `int` per character. Each
-        // `char` is in `[0, 0x10FFFF]`, so `Value::int` is always in range.
         string
             .as_str()
             .chars()
@@ -351,7 +315,6 @@ mod tests {
 
     use super::{BamlClassString, PackageBamlImpl};
 
-    /// Every whitespace character `char::is_whitespace` knows, ASCII first.
     fn whitespace() -> Vec<char> {
         (0..=u32::from(char::MAX))
             .filter_map(char::from_u32)
@@ -359,9 +322,6 @@ mod tests {
             .collect()
     }
 
-    /// Inputs that mix ASCII and Unicode whitespace on either side of text
-    /// that itself starts and ends with ASCII, non-ASCII and whitespace-like
-    /// characters.
     fn trim_inputs() -> Vec<String> {
         let mut inputs = vec![
             String::new(),

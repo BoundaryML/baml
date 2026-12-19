@@ -8,38 +8,13 @@ import {
   type TreeNode,
 } from './types';
 
-// How a subtree came out, as a bar.
-//
-// Shared by the group headers and by any row that holds members, so a module
-// and a class inside it read the same way. Both answer the same question —
-// "how much surface is here, and how much of it is answered" — and answering it
-// in two visual languages would make them incomparable for no reason.
-
-/**
- * The bar's segments, in reading order: answered, answered differently,
- * answered by not arising, answered with a "no", and unanswered.
- *
- * The same visual vocabulary as the row swatches, so the legend explains both,
- * but flat classes rather than the `swatch-*` utilities — those carry a border
- * and a radius that a slice this thin cannot afford.
- */
 function segmentsFor(
   side: Side,
 ): ReadonlyArray<readonly [SymbolState, string, string]> {
-  // Solid is the *other* language, matching the swatches: from the TypeScript
-  // view an "in both" segment is purple, because what it reports is presence in
-  // BAML.
   const shared = [
     ['match', side === 'ts' ? 'seg-baml' : 'seg-ts', 'in both'],
     ['divergent', 'seg-striped', 'in both, reached differently'],
   ] as const;
-  // `unnecessary` sits past `none`: both say there is no counterpart, and the
-  // difference between them is why. Reading left to right the bar goes from
-  // answered, through answered-differently, to not-there, to not-needed.
-  //
-  // The BAML side has neither — an absence names no BAML symbol, and
-  // `unnecessary` folds into `match` there (see `stateOf`) — so its solid
-  // segment is the unnamed one.
   return side === 'ts'
     ? [
         ...shared,
@@ -50,14 +25,6 @@ function segmentsFor(
     : [...shared, ['unjudged', 'seg-baml', 'no judgement names it']];
 }
 
-/**
- * How a subtree's symbols came out, counting every descendant.
- *
- * Members nest under their container, so counting only the top level would
- * describe a module by its type names rather than by its surface — `node:os`
- * would read as 20 and `(globals)` as 58, when the second holds twenty times
- * the API.
- */
 export function tally(
   nodes: TreeNode[],
   links: Links,
@@ -80,19 +47,6 @@ export function tally(
   return counts;
 }
 
-/**
- * A count and a bar whose length is this subtree's share of `scale`.
- *
- * Numbers alone made everything look alike: `(globals)` holds 1140 symbols and
- * `node:querystring` holds 4, and both rendered as two short counts. Length
- * carries the scale and the segments carry the breakdown, so a reader sees at a
- * glance both how much surface is here and how much of it is answered.
- *
- * `scale` is the largest peer's size, and peers are compared only against peers
- * — groups against groups, member-holding rows against member-holding rows. A
- * class with 35 members measured against a module with 1140 would be a sliver
- * whatever its composition, which answers no question anyone has.
- */
 export function compositionBar(
   nodes: TreeNode[],
   links: Links,
@@ -125,13 +79,6 @@ export function compositionBar(
   </span>`;
 }
 
-/**
- * The largest member-holding row anywhere in a view.
- *
- * Computed over the whole side rather than per group so that two classes in
- * different modules stay comparable — the eye reads down the page, not only
- * within one open group.
- */
 export function rowScaleOf(groups: Array<[string, TreeNode[]]>): number {
   let largest = 0;
   const walk = (nodes: TreeNode[]) => {

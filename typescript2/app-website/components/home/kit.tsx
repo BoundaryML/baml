@@ -11,13 +11,9 @@ import {
   useState,
 } from 'react';
 
-// Shared parts for the /diagram-styles board: the frame every diagram sits in, cards, status icons, and
-// the beam that runs along a wire. Every color, border, radius, and font comes from the theme the diagram
-// sits in (the .ds-theme-* classes in styles.css), so one diagram can be drawn in any style.
 export const RED = 'var(--ds-bad)';
 export const GREEN = 'var(--ds-ok)';
 
-/** Tracks an element's size, for drawing wires in its own pixel space. */
 export function useBox<T extends HTMLElement>() {
   const ref = useRef<T>(null);
   const [box, setBox] = useState({ h: 0, w: 0 });
@@ -33,7 +29,6 @@ export function useBox<T extends HTMLElement>() {
   return [ref, box] as const;
 }
 
-/** A counter that steps through a cycle of n states, every ms milliseconds. Holds at last under reduced motion. */
 export function useCycle(n: number, ms: number, last = n - 1) {
   const [i, setI] = useState(0);
   useEffect(() => {
@@ -47,7 +42,6 @@ export function useCycle(n: number, ms: number, last = n - 1) {
   return i;
 }
 
-/** The surface a diagram sits on. Its breakpoints are container queries, so it lays out by its own width. */
 export function Frame({
   children,
   className = '',
@@ -71,7 +65,6 @@ export function Frame({
   );
 }
 
-/** A raised panel inside a frame. A lit card is the one the diagram is pointing at. */
 export function Card({
   children,
   className = '',
@@ -94,7 +87,6 @@ export function Card({
   );
 }
 
-/** A beam along a path: three layers that make a bright head and a fading tail. */
 export function Beam({
   color = 'var(--ds-accent)',
   d,
@@ -138,7 +130,6 @@ export function Beam({
   );
 }
 
-/** A horizontal S-curve between two points, the usual wire between two cards. */
 export function wire(x1: number, y1: number, x2: number, y2: number) {
   const mid = (x1 + x2) / 2;
   return `M${x1} ${y1}C${mid} ${y1} ${mid} ${y2} ${x2} ${y2}`;
@@ -240,7 +231,6 @@ export function Lamb({ size = 28 }: { size?: number }) {
   );
 }
 
-/** A small rounded label. */
 export function Chip({
   children,
   className = '',

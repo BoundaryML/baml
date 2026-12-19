@@ -1,4 +1,3 @@
-// Roundtrip coverage for baml_sdk/enums — ported from test_enums.py.
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import {

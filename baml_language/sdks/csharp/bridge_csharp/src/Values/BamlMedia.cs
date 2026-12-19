@@ -23,7 +23,6 @@ internal sealed class MediaPayload : IEquatable<MediaPayload>
 
     internal string? Url { get; }
 
-    /// <summary>The base name of the file the content was read from, if any.</summary>
     internal string? Name { get; }
 
     internal static MediaPayload FromUrl(string url, string? mediaType)
@@ -91,7 +90,6 @@ internal sealed class MediaPayload : IEquatable<MediaPayload>
             throw new IOException("The media file grew while it was being snapshotted.");
         }
 
-        // The value holds the content and the file's base name, never its path.
         return FromBytes(contents, mediaType, Path.GetFileName(path));
     }
 
@@ -172,10 +170,6 @@ public sealed class BamlImage : IEquatable<BamlImage>
 
     public bool IsUrl => payload.IsUrl;
 
-    /// <summary>
-    /// The base name of the file the content was read from (by
-    /// <see cref="FromFileAsync"/>), or <see langword="null"/>.
-    /// </summary>
     public string? Name => payload.Name;
 
     public static BamlImage FromUrl(string url, string? mediaType = null) =>
@@ -222,10 +216,6 @@ public sealed class BamlAudio : IEquatable<BamlAudio>
 
     public bool IsUrl => payload.IsUrl;
 
-    /// <summary>
-    /// The base name of the file the content was read from (by
-    /// <see cref="FromFileAsync"/>), or <see langword="null"/>.
-    /// </summary>
     public string? Name => payload.Name;
 
     public static BamlAudio FromUrl(string url, string? mediaType = null) =>
@@ -272,10 +262,6 @@ public sealed class BamlVideo : IEquatable<BamlVideo>
 
     public bool IsUrl => payload.IsUrl;
 
-    /// <summary>
-    /// The base name of the file the content was read from (by
-    /// <see cref="FromFileAsync"/>), or <see langword="null"/>.
-    /// </summary>
     public string? Name => payload.Name;
 
     public static BamlVideo FromUrl(string url, string? mediaType = null) =>
@@ -322,10 +308,6 @@ public sealed class BamlPdf : IEquatable<BamlPdf>
 
     public bool IsUrl => payload.IsUrl;
 
-    /// <summary>
-    /// The base name of the file the content was read from (by
-    /// <see cref="FromFileAsync"/>), or <see langword="null"/>.
-    /// </summary>
     public string? Name => payload.Name;
 
     public static BamlPdf FromUrl(string url, string? mediaType = null) =>

@@ -1,12 +1,3 @@
-//! Runs, as the browser sees them.
-//!
-//! Everything below the wire is `bex_events` machinery the desktop host uses
-//! too — `InMemoryRunStore`, `LiveValueCache`, the trace logger.
-//! What is browser-specific is the *history* store (there is no disk, so
-//! completed runs are retained in memory behind the same read API) and the
-//! fact that every answer leaves as a playground notification rather than a
-//! WebSocket frame: the host has exactly one callback.
-
 use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
 
 use base64::Engine as _;
@@ -77,9 +68,7 @@ struct WasmValueRef {
     codec: Option<String>,
 }
 
-/// Captured values, bounded so a long session cannot grow without limit.
 pub(crate) type WasmLiveValueStore = Rc<RefCell<LiveValueCache>>;
-/// Terminal runs, retained in memory (there is no disk here).
 pub(crate) type WasmHistoryStore = Rc<RefCell<WasmHistoryStoreInner>>;
 
 #[derive(Debug, Default)]
@@ -253,7 +242,6 @@ fn run_filter_from_js(filter: JsValue) -> Result<RunFilter, String> {
     })
 }
 
-/// Milliseconds since the epoch, for run timestamps.
 fn epoch_ms() -> u64 {
     let millis = web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
@@ -407,16 +395,7 @@ fn complete_wasm_run(
     }
 }
 
-/// The completed run's value, inlined as artifact-safe outbound bytes so the
-/// client has something to render — without it a test report (the pass/fail
-/// verdict and its error messages) or a function result completes as a bare
-/// "succeeded" with an empty pane. An encode failure degrades to `None`
-/// (status still reaches the client) rather than failing the run.
 fn inline_result_value(value: &bex_project::BexExternalValue) -> Option<Vec<u8>> {
-    // An encode failure degrades to `None` (the run's status still reaches
-    // the client) rather than failing the run; this crate has no logging
-    // facility to also report it, and the failure is deterministic per value
-    // shape, so the desktop host's logged variant covers diagnosis.
     bridge_ctypes::artifact_safe_outbound_bytes(value).ok()
 }
 
@@ -605,10 +584,6 @@ fn send_log_loss_diagnostic(
     }
 }
 
-/// The arguments of a run as the JavaScript side sends them: one JSON object
-/// keyed by parameter name. Only the syntax is checked here, before the run
-/// exists; the engine hydrates each field against its declared type once the
-/// run is under way, because that is an engine call.
 fn arguments_object(args: &str) -> Result<String, JsValue> {
     match serde_json::from_str::<serde_json::Value>(args) {
         Ok(serde_json::Value::Object(_)) => Ok(args.to_string()),
@@ -619,7 +594,6 @@ fn arguments_object(args: &str) -> Result<String, JsValue> {
     }
 }
 
-/// The outcome of a run whose arguments the engine could not hydrate.
 fn invalid_arguments_outcome(error: &impl std::fmt::Display) -> RunOutcome {
     error_outcome(
         format!("Invalid arguments: {error}"),
@@ -648,14 +622,8 @@ pub(crate) fn new_value_store() -> WasmLiveValueStore {
     )))
 }
 
-// ── The JS surface ──────────────────────────────────────────────────────────
-
 #[wasm_bindgen]
 impl BamlWasmRuntime {
-    /// Start a RunStore-owned function run.
-    ///
-    /// Run lifecycle updates are emitted through the playground notification
-    /// callback as `runStarted` / `runPatch` messages.
     #[wasm_bindgen(js_name = startRun)]
     pub fn start_run(
         &self,
@@ -722,8 +690,6 @@ impl BamlWasmRuntime {
             .with_logger(logger.clone())
             .build();
         wasm_bindgen_futures::spawn_local(async move {
-            // The engine hydrates each argument against the parameter type
-            // the function declares; a value that does not fit ends the run.
             let kwargs = match bex
                 .json_arguments(&function_name, &args, |type_args| {
                     bex_project::FunctionCallContextBuilder::new(call_id)
@@ -794,7 +760,6 @@ impl BamlWasmRuntime {
         Ok(())
     }
 
-    /// Start a RunStore-owned prompt/cURL preview run.
     #[wasm_bindgen(js_name = startPreviewRun)]
     pub fn start_preview_run(
         &self,
@@ -864,8 +829,6 @@ impl BamlWasmRuntime {
             .with_logger(logger.clone())
             .build();
         wasm_bindgen_futures::spawn_local(async move {
-            // The engine hydrates each argument against the parameter type
-            // the function declares; a value that does not fit ends the run.
             let kwargs = match bex
                 .json_arguments(&function_name, &args, |type_args| {
                     bex_project::FunctionCallContextBuilder::new(call_id)
@@ -936,13 +899,9 @@ impl BamlWasmRuntime {
         Ok(())
     }
 
-    /// Cancel a RunStore-owned WASM run.
     #[wasm_bindgen(js_name = cancelRun)]
     pub fn cancel_run(&self, request_id: u32, boundary_id: &str) -> Result<(), JsValue> {
         let boundary_id = parse_boundary_id(boundary_id)?;
-        // The generation the run pinned at launch is how its engine is found
-        // again; the run store is the only record of it once the engine has
-        // been replaced.
         let run_generation = self
             .run_store
             .snapshot(boundary_id)
@@ -955,10 +914,6 @@ impl BamlWasmRuntime {
                 send_run_patch(&self.playground_callback, &patch);
                 match (host_call_id, run_generation) {
                     (HostCallId::Wasm(call_id), Some(run_generation)) => {
-                        // Reach the engine the run launched on, not whichever
-                        // is installed now: a rebuild during the run leaves the
-                        // call owned by the retired engine, and only that one
-                        // can cancel it.
                         let bex = self
                             .playground
                             .borrow()
@@ -1036,13 +991,6 @@ impl BamlWasmRuntime {
         Ok(outcome.to_string())
     }
 
-    /// Record that the host answered an env request.
-    ///
-    /// Only the *status* is recorded here. The value itself never travels
-    /// through this call: the browser resolves `baml.env` by settling the
-    /// promise its `env` callback returned (see `wasm_env`), so by the time
-    /// the host reports back, the program already has it. `value` is present
-    /// to say whether the user supplied one or declined.
     #[wasm_bindgen(js_name = respondToEnv)]
     #[expect(
         clippy::needless_pass_by_value,
@@ -1343,7 +1291,6 @@ impl BamlWasmRuntime {
         send_command_ack(&self.playground_callback, u64::from(request_id), "accepted");
     }
 
-    /// Start a RunStore-owned test run.
     #[wasm_bindgen(js_name = "startTestRun")]
     pub fn start_test_run(
         &self,
@@ -1358,9 +1305,6 @@ impl BamlWasmRuntime {
                 .map_err(|_| JsError::new("Function call ID overflowed u32"))?,
         );
         let boundary_id = BoundaryId::new_random();
-        // The registry has to belong to the generation the host asked for and
-        // to an engine still current with the sources; a test run against a
-        // tree that no longer describes the code is worse than a refusal.
         let revision = self.state.borrow().revision();
         let lease = self
             .playground
@@ -1450,7 +1394,6 @@ impl BamlWasmRuntime {
     }
 }
 
-/// Run one collected test against its leased registry.
 async fn run_collected_test(
     lease: &crate::playground::RegistryLease,
     test_name: &str,
@@ -1465,7 +1408,7 @@ async fn run_collected_test(
                 bex_project::BexExternalValue::String(test_name.into()),
             ],
             context,
-            true, // deep copy the TestReport for the wire
+            true,
         )
         .await
 }
@@ -1564,10 +1507,6 @@ mod history_tests {
         );
     }
 
-    /// A terminal run reads back out of the in-memory history alone: the
-    /// browser has no disk, so the value segments the writer produced are
-    /// the only copy, and `open`/`read_value` must reconstruct the log
-    /// payload and its body from them without a live `InMemoryRunStore`.
     #[wasm_bindgen_test]
     fn warm_history_replays_log_payload_and_body_without_live_runstore() {
         let boundary_id = BoundaryId::from_bytes([5; 16]);

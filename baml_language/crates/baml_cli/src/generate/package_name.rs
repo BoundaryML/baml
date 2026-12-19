@@ -1,13 +1,3 @@
-//! `package_name` in `[generator.<name>]`: the name of the generated SDK, in
-//! the target language's terms. It also picks the directory under
-//! `output_dir` that the SDK occupies.
-//!
-//! A configurable directory makes the output writer's ownership semantics
-//! riskier than with the fixed `baml_sdk`: the writer overwrites colliding
-//! files and git-ignores its whole directory, so a mistyped name could land on
-//! hand-written code. An explicitly named SDK therefore only installs into a
-//! directory that is missing, empty, or already owned by `baml generate`.
-
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -19,16 +9,12 @@ use baml_sdkgen_types::{
     is_safe_portable_segment,
 };
 
-/// Why a target refuses a `package_name`.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PackageNameError {
-    /// The target cannot rename its generated SDK yet.
     Unsupported,
-    /// The value is not a name the target accepts; the payload says what is.
     Invalid(&'static str),
 }
 
-/// Check `name` against `output_type`'s naming rules.
 pub(super) fn validate(output_type: OutputType, name: &str) -> Result<(), PackageNameError> {
     let (valid, expected) = match output_type {
         OutputType::PythonPydantic | OutputType::PythonPydanticV1 => return validate_python(name),
@@ -53,7 +39,6 @@ pub(super) fn validate(output_type: OutputType, name: &str) -> Result<(), Packag
             return Err(PackageNameError::Unsupported);
         }
     };
-    // The name is also the SDK's directory, which must open on every platform.
     if valid && is_safe_portable_segment(name) {
         Ok(())
     } else {
@@ -61,7 +46,6 @@ pub(super) fn validate(output_type: OutputType, name: &str) -> Result<(), Packag
     }
 }
 
-/// `[A-Za-z0-9_-]+`: one path segment on every platform.
 fn is_directory_name(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -69,8 +53,6 @@ fn is_directory_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// The SDK's directory relative to `output_dir`. A Python import path nests
-/// one directory per segment, so `output_dir` is the import root.
 pub(super) fn relative_directory(output_type: OutputType, package_name: Option<&str>) -> PathBuf {
     let name = package_name.unwrap_or(DEFAULT_PACKAGE_NAME);
     match output_type {
@@ -79,12 +61,8 @@ pub(super) fn relative_directory(output_type: OutputType, package_name: Option<&
     }
 }
 
-/// Entries that tools and operating systems leave behind; they hold no
-/// hand-written code, so they do not make a directory someone else's.
 const DISPOSABLE_ENTRIES: &[&str] = &["__pycache__", ".DS_Store", "Thumbs.db"];
 
-/// Refuse to install `generator`'s SDK into `directory` when it holds files
-/// that `baml generate` did not write there.
 pub(super) fn ensure_claimable(generator: &str, directory: &Path) -> Result<()> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -122,26 +100,17 @@ pub(super) fn ensure_claimable(generator: &str, directory: &Path) -> Result<()> 
     )
 }
 
-/// The `.gitignore` `baml generate` writes into every SDK directory. It
-/// un-ignores itself so it can be committed, so a fresh clone of a project
-/// that commits it holds that file and nothing else.
 fn is_generated_gitignore(name: &std::ffi::OsStr, path: &Path) -> bool {
     name == ".gitignore"
         && path.is_file()
         && fs::read(path).is_ok_and(|contents| contents == GENERATED_GITIGNORE.as_bytes())
 }
 
-/// Output an earlier `baml generate` left at the default location, now that
-/// `package_name` installs the SDK elsewhere. `destinations` are the
-/// directories this run writes: output a generator still writes is not
-/// superseded.
 pub(super) fn superseded_default_output(
     output_root: &Path,
     destinations: &[PathBuf],
 ) -> Option<PathBuf> {
     let previous = output_root.join(DEFAULT_PACKAGE_NAME);
-    // Compare resolved paths too, so `../project/out` and `out` are the same
-    // destination. A destination that doesn't exist yet stays as written.
     let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let resolved_previous = resolved(&previous);
     (!destinations.iter().any(|destination| {
@@ -186,9 +155,6 @@ fn validate_python(name: &str) -> Result<(), PackageNameError> {
     Ok(())
 }
 
-/// Top-level packages the BAML Python runtime imports: `baml_bridge` itself
-/// and its dependencies (`google` is protobuf's). A generated SDK with one of
-/// these names would shadow it and fail to import.
 const PYTHON_RUNTIME_PACKAGES: &[&str] = &[
     "baml_bridge",
     "google",
@@ -197,10 +163,6 @@ const PYTHON_RUNTIME_PACKAGES: &[&str] = &[
     "typing_extensions",
 ];
 
-/// Python's standard-library top-level modules (`sys.stdlib_module_names`,
-/// CPython 3.15, without private names). With `output_dir` first on
-/// `sys.path`, a generated SDK named like one of them shadows it for the
-/// SDK, the runtime and the application.
 const PYTHON_STDLIB_MODULES: &str = "\
     __future__ abc antigravity argparse array ast asyncio atexit base64 bdb binascii bisect \
     builtins bz2 cProfile calendar cmath cmd code codecs codeop collections colorsys compileall \
@@ -220,7 +182,6 @@ const PYTHON_STDLIB_MODULES: &str = "\
     typing unicodedata unittest urllib uuid venv warnings wave weakref webbrowser winreg \
     winsound wsgiref xml xmlrpc zipapp zipfile zipimport zlib zoneinfo";
 
-/// `[A-Za-z_][A-Za-z0-9_]*`.
 fn is_ascii_identifier(segment: &str) -> bool {
     let mut chars = segment.chars();
     chars
@@ -229,8 +190,6 @@ fn is_ascii_identifier(segment: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Hard keywords; soft keywords such as `match` and `type` are valid module
-/// names.
 const PYTHON_KEYWORDS: &[&str] = &[
     "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
     "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
@@ -302,7 +261,6 @@ mod tests {
                 "accepted {invalid:?}"
             );
         }
-        // Only top-level packages shadow the runtime.
         for nested in [
             "my_app.baml_bridge",
             "my_app.pydantic",
@@ -434,7 +392,6 @@ mod tests {
 
     #[test]
     fn guard_allows_a_directory_holding_only_the_generated_gitignore() {
-        // A fresh clone of a project that commits the SDK's `.gitignore`.
         let directory = tempfile::tempdir().unwrap();
         let cloned = directory.path().join("cloned");
         fs::create_dir(&cloned).unwrap();
@@ -483,7 +440,6 @@ mod tests {
             None
         );
 
-        // Hand-written files named `baml_sdk` are not ours to point at.
         fs::create_dir(root.join("baml_sdk")).unwrap();
         fs::write(root.join("baml_sdk").join("notes.txt"), "mine").unwrap();
         assert_eq!(
@@ -501,7 +457,6 @@ mod tests {
             superseded_default_output(root, std::slice::from_ref(&renamed)),
             Some(root.join("baml_sdk"))
         );
-        // Never suggest deleting the directory the SDK now lives in.
         assert_eq!(
             superseded_default_output(root, &[root.join("baml_sdk")]),
             None
@@ -510,8 +465,6 @@ mod tests {
             superseded_default_output(root, &[root.join("baml_sdk").join("inner")]),
             None
         );
-        // Nor one another generator in the same run still writes, however
-        // its path is spelled.
         assert_eq!(
             superseded_default_output(root, &[renamed.clone(), root.join("baml_sdk")]),
             None

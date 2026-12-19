@@ -1,35 +1,13 @@
-// The release fingerprint gate.
-//
-// Every BAML-built native binary embeds the commit it was built from
-// (`baml_artifact::BUILD_FINGERPRINT`), and canary runtimes only load
-// artifacts carrying their own fingerprint. A build job that loses the commit
-// ships binaries that reject everything the rest of the release produces, so
-// the release workflow runs this over every uploaded build artifact before any
-// publisher:
-//
-//   baml-cli run --project-dir tools/release-fingerprints check -- \
-//     --artifacts <one subdirectory per artifact> --commit <release commit>
-//
-// Every artifact must belong to exactly one family below. A new artifact fails
-// the gate until it is classified, so nothing ships unchecked by omission.
-
-/// A family whose native binaries must each carry the release commit.
 class Fingerprinted {
-    /// Archives in the artifact's top level to unpack before matching.
     unpack: string[],
-    /// Globs that must each match at least one binary.
     binaries: string[],
 }
 
-/// A family with no BAML-built native code.
 class Unfingerprinted {
     why: string,
 }
 
-/// The artifacts one build job uploads.
 class Family {
-    /// The artifact name, or its prefix when it ends in `-` (one artifact per
-    /// target or platform).
     name: string,
     expectation: Fingerprinted | Unfingerprinted,
 
@@ -140,7 +118,6 @@ function families() -> Family[] {
             name: "nodejs-umbrella-dist",
             expectation: Unfingerprinted { why: "JavaScript umbrella; the natives are nodejs-sdk-*" },
         },
-        // Uploaded by jobs after the gate; present only when a run is retried.
         Family { name: "release-plan", expectation: Unfingerprinted { why: "release metadata" } },
         Family {
             name: "release-manifests",
@@ -157,8 +134,6 @@ function families() -> Family[] {
     ]
 }
 
-/// Whether `value` is a Git object name: 40 (SHA-1) or 64 (SHA-256) lowercase
-/// hex digits, the only form `baml_artifact` accepts as a fingerprint.
 function is_commit_id(value: string) -> bool {
     let digits = value.chars();
     let hex = "0123456789abcdef".chars();
@@ -168,7 +143,6 @@ function is_commit_id(value: string) -> bool {
         })
 }
 
-/// Files under `dir` matching `pattern`, as sorted absolute paths.
 function files(dir: string, pattern: string) -> string[] {
     let options = baml.glob.ScanOptions {
         cwd: dir,
@@ -181,7 +155,6 @@ function files(dir: string, pattern: string) -> string[] {
     baml.glob.new(pattern).scan(options).sort()
 }
 
-/// Unpacks `archive` next to itself, returning a problem if it cannot be.
 function unpack(archive: string) -> string? {
     let destination = `${archive}.unpacked`;
     baml.fs.mkdir(destination, baml.fs.MkdirOptions { recursive: true });
@@ -201,10 +174,6 @@ function unpack(archive: string) -> string? {
     `could not unpack ${archive} (exit ${result.exit_code})`
 }
 
-/// Returns a problem unless `binary` contains `commit`.
-///
-/// A plain byte search is exact here: nothing but the build fingerprint embeds
-/// the full commit id (bridge_wasm's build stamp is 7 characters).
 function fingerprint_problem(binary: string, commit: string) -> string? {
     let result = baml.sys.run(
         "grep",
@@ -221,7 +190,6 @@ function fingerprint_problem(binary: string, commit: string) -> string? {
     `could not search ${binary} (grep exit ${result.exit_code})`
 }
 
-/// Every problem with one artifact of a fingerprinted family.
 function artifact_problems(dir: string, expectation: Fingerprinted, commit: string) -> string[] {
     let problems: string[] = [];
     for (let pattern in expectation.unpack) {
@@ -245,9 +213,6 @@ function artifact_problems(dir: string, expectation: Fingerprinted, commit: stri
     problems
 }
 
-/// Checks every artifact in `artifacts` (one subdirectory each, as
-/// `actions/download-artifact` lays them out) against `commit`, and exits
-/// non-zero on any problem. Every fingerprinted family must be present.
 function check(artifacts: string, commit: string) -> null {
     if (!is_commit_id(commit)) {
         baml.io.eprintln(`--commit must be a full lowercase Git commit id, got "${commit}"`);
@@ -293,7 +258,6 @@ function check(artifacts: string, commit: string) -> null {
         }
     }
 
-    // An empty or partial download must not pass by checking nothing.
     for (let family in all_families) {
         match (family.expectation) {
             Fingerprinted => {

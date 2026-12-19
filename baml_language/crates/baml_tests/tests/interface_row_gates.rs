@@ -1,12 +1,5 @@
-//! PR-5 grep gate: a `PackageInterface` row is read by IDENTITY through
-//! `baml_compiler2_hir_ty` — the extern locs and the `layout` queries answer
-//! both lanes — never re-resolved by name from a raw interface anywhere
-//! else. The allowlist is exactly the places that render or produce rows on
-//! purpose, and every entry must still be earning its place.
-
 use std::path::{Path, PathBuf};
 
-/// The names that read a raw interface.
 const GATED: [&str; 4] = [
     "mounted_interface(",
     "package_interface(",
@@ -14,7 +7,6 @@ const GATED: [&str; 4] = [
     "ExportedType::",
 ];
 
-/// Paths under `crates/` allowed to name a gated symbol, and why.
 const ALLOWED: [(&str, &str); 14] = [
     (
         "baml_bcu/src/meta.rs",
@@ -72,9 +64,6 @@ fn crates_dir() -> PathBuf {
         .to_path_buf()
 }
 
-/// A production source file's text: everything before its first
-/// `#[cfg(test)]` — a test module is not a production path — for a file
-/// under some crate's `src/`, excluding the test crate itself.
 fn production_sources() -> Vec<(String, String)> {
     let crates = crates_dir();
     let mut sources = Vec::new();
@@ -128,8 +117,6 @@ fn interface_rows_are_read_by_identity_outside_hir_ty() {
     );
 }
 
-/// Every allowlist entry still names a gated symbol; one that no longer does
-/// is a stale exemption to delete.
 #[test]
 fn every_allowlist_entry_is_still_earning_its_place() {
     let sources = production_sources();

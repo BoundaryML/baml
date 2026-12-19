@@ -1,6 +1,3 @@
-// Roundtrip coverage for the symbol-collision suite — ported from
-// test_symbol_collisions.py. Three distinct `Bar` classes at different
-// namespace depths plus the consumers (`Ipsum`, `Deep`).
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import { make_foo_bar_sync, round_trip_foo_bar_sync } from "./baml_sdk/symbol_collisions/foo/index.js";

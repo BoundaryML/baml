@@ -23,8 +23,6 @@ async fn engine_retains_exact_calls_after_boxing_float_constants() {
         BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new()).unwrap(),
     );
     let pointer = engine.heap().compile_time_ptr(main_index);
-    // SAFETY: the engine owns this sealed compile-time object for the whole
-    // test. Compile-time functions do not move or change during collection.
     #[allow(unsafe_code)]
     let Object::Function(main) = (unsafe { pointer.get() }) else {
         unreachable!()

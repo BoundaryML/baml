@@ -22,7 +22,6 @@ pub use types::{
     ReceiverType,
 };
 
-/// Format a `TokenStream` into a pretty-printed Rust source string.
 fn format_tokens(tokens: &proc_macro2::TokenStream) -> String {
     let code_string = tokens.to_string();
     let syntax_tree = syn::parse_file(&code_string).expect("Failed to parse generated code");

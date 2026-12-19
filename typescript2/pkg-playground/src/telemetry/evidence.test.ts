@@ -160,10 +160,6 @@ describe('toExecutionRow', () => {
   });
 
   it('falls back to a trimmed id when no root span was retained', () => {
-    // The normal state of a run in flight: the entry function is known only
-    // once the root returns. Naming it after some other call it happened to
-    // keep would point the reader at the wrong function, and the full wire
-    // form is 56 characters.
     const row = toExecutionRow(
       execution({
         entryFqn: null,
@@ -188,9 +184,6 @@ describe('toExecutionRow', () => {
   });
 
   it('does not call a running execution damaged', () => {
-    // A run in flight has `no_root_ended` because its root has not returned.
-    // Reading that as loss told people their data was broken while they were
-    // watching it being produced.
     const row = toExecutionRow(
       execution({ indexState: 'no_root_ended', status: 'running' }),
     );
@@ -199,8 +192,6 @@ describe('toExecutionRow', () => {
   });
 
   it('does call an abandoned execution damaged', () => {
-    // The same index state once the run is no longer going means the writer
-    // died without sealing.
     const row = toExecutionRow(
       execution({ indexState: 'no_root_ended', status: 'abandoned' }),
     );
@@ -223,9 +214,6 @@ describe('sourceKindOf', () => {
   });
 
   it('reads no origin out of a source-snapshot hash', () => {
-    // The engine passes the source snapshot's content hash as the source
-    // label, so most real runs land here. Guessing 'sdk' from a hash would
-    // put a confident, wrong glyph on nearly every row.
     expect(
       sourceKindOf(
         'd5743c9b836e34fa2c110194e915e9ad39e5ab8838fdd3c1352df5ff88f7d57e',
@@ -263,7 +251,6 @@ describe('buildEvidence', () => {
         threads: [thread({ startedNs: 10 * MS, threadId: 'thread-root' })],
       }),
     );
-    // Zero is the first thread start, so the call sits 30ms in.
     expect(evidence.spans[0].startMs).toBe(30);
     expect(evidence.threads[0].firstMs).toBe(0);
   });
@@ -278,8 +265,6 @@ describe('buildEvidence', () => {
         calls: [call({ callId: 'c1', callPathId: 'p2', fqn: 'demo.Helper' })],
       }),
     );
-    // Two contexts share a name; the span belongs to exactly the one the
-    // store named, so a shared helper cannot be attributed to the wrong path.
     expect(evidence.spans[0].contextId).toBe('p2');
   });
 
@@ -309,8 +294,6 @@ describe('buildEvidence', () => {
   });
 
   it('does not count folded rows as gaps', () => {
-    // A folded row already stands for calls no context kept separately.
-    // Counting it again would report the same work twice.
     const evidence = buildEvidence(
       telemetry({
         callPaths: [
@@ -328,9 +311,6 @@ describe('buildEvidence', () => {
   });
 
   it('nests a span under a retained ancestor across unretained levels', () => {
-    // root [0,100] encloses leaf [40,50]. The call between them ran but was
-    // not selected, so it is absent from the retained set entirely -- the
-    // chain cannot be walked, only recovered by containment.
     const evidence = buildEvidence(
       telemetry({
         calls: [
@@ -391,8 +371,6 @@ describe('buildEvidence', () => {
         ],
       }),
     );
-    // Sequential, not nested: inventing a parent here would be worse than
-    // showing two roots, because it would fabricate a call relationship.
     expect(evidence.spans.find((span) => span.id === 'second')?.parentId).toBe(
       null,
     );
@@ -423,8 +401,6 @@ describe('buildEvidence', () => {
         ],
       }),
     );
-    // Containment on the root's lane would have swallowed it. A spawned
-    // thread attaches to the call that spawned it instead.
     const spawned = evidence.spans.find((span) => span.id === 'spawned');
     expect(spawned?.parentId).toBe('root');
   });
@@ -475,8 +451,6 @@ describe('buildEvidence', () => {
         ],
       }),
     );
-    // Self, await, and child time are disjoint parts of inclusive time, so
-    // these sums attribute every nanosecond exactly once.
     expect(evidence.cpuMs).toBe(60);
     expect(evidence.awaitMs).toBe(40);
   });
@@ -506,9 +480,6 @@ describe('buildEvidence', () => {
       }),
     );
     const values = evidence.spans[0].values;
-    // Different facts with different remedies: widen the policy vs records
-    // were dropped. Collapsing them into one "no value" state would tell
-    // the reader to do the wrong thing.
     expect(values.args.availability).toEqual({ state: 'notCaptured' });
     expect(values.error.availability).toEqual({
       reason: 'value_too_large',
@@ -577,8 +548,6 @@ describe('buildEvidence', () => {
   });
 
   it('leaves per-lane busy and await unset rather than inventing them', () => {
-    // The store attributes both per call path, not per thread. A lane draws
-    // without a busy segment instead of with a made-up one.
     const evidence = buildEvidence(telemetry());
     expect(evidence.threads[0].busyMs).toBe(null);
     expect(evidence.threads[0].awaitMs).toBe(null);
@@ -595,8 +564,6 @@ describe('error captures', () => {
     const evidence = buildEvidence(telemetry({ errors: [errorCapture()] }));
     const error = evidence.errors[0];
     expect(error.fn).toBe('Describe');
-    // The stack keeps fully qualified names: `user.` vs `openai.` is how a
-    // reader tells their own frames from the runtime's.
     expect(error.stack).toEqual(['user.main', 'user.Render', 'user.Describe']);
     expect(error.stackComplete).toBe(true);
     expect(error.source_location).toEqual({
@@ -650,7 +617,6 @@ describe('error captures', () => {
       }),
     );
     const [origin, ambiguous] = evidence.errors;
-    // A native failure is placed at the BAML call that entered it.
     expect(origin.boundary).toBe(true);
     expect(origin.originState).toBe('fresh');
     expect(origin.failedCallIds).toEqual(['c1', 'c2']);
@@ -662,7 +628,6 @@ describe('error captures', () => {
       start: 12,
       verification: 'stale',
     });
-    // The await keeps its own site; it never replaces the throw site.
     expect(origin.propagation).toEqual([
       {
         fn: 'main',
@@ -714,8 +679,6 @@ describe('error captures', () => {
   });
 
   it('unwraps a provider body nested as a JSON string', () => {
-    // Providers put the raw response in a string field, so a single parse
-    // leaves the actual message as one escaped line.
     const evidence = buildEvidence(
       telemetry({
         errors: [
@@ -795,8 +758,6 @@ describe('captured values', () => {
   });
 
   it('offers a media fetch only when the value holds media', () => {
-    // A 1.6MB image arrives as a descriptor, so the descriptor is what says
-    // whether there are bytes worth fetching.
     const evidence = buildEvidence(
       telemetry({
         calls: [
@@ -819,8 +780,6 @@ describe('captured values', () => {
   });
 
   it('finds media nested inside an argument object', () => {
-    // `Describe(art: image)` captures `{art: {_data: {$media: ...}}}`, so a
-    // top-level-only check would miss every image passed as an argument.
     expect(
       holdsMedia({
         art: { _data: { $media: 'image', bytes_len: 10 } },
@@ -845,9 +804,6 @@ describe('captured values', () => {
 
 describe('subtree waiting', () => {
   it("rolls a transport leaf's wait up to the call that caused it", () => {
-    // This is the real shape: the profiler records the wait on
-    // `baml.http._send`, never on the model call above it. Reading a
-    // frame's own awaitMs gives zero for every function a user wrote.
     const evidence = buildEvidence(
       telemetry({
         callPaths: [
@@ -875,10 +831,8 @@ describe('subtree waiting', () => {
       }),
     );
     const byId = new Map(evidence.contexts.map((c) => [c.id, c]));
-    // Own wait is zero for both user frames...
     expect(byId.get('main')?.awaitMs).toBe(0);
     expect(byId.get('draw')?.awaitMs).toBe(0);
-    // ...but the subtree total makes the waiting attributable.
     expect(byId.get('main')?.subtreeAwaitMs).toBe(43_000);
     expect(byId.get('draw')?.subtreeAwaitMs).toBe(43_000);
     expect(byId.get('send')?.subtreeAwaitMs).toBe(43_000);
@@ -918,10 +872,6 @@ describe('subtree waiting', () => {
 
 describe('errored calls without captures', () => {
   it('counts errors per call path even when no span was retained', () => {
-    // A retried HTTP request: the throw unwinds through several runtime
-    // frames, the retry succeeds, and the execution succeeds. Nothing is
-    // retained and no capture is written, so the call-path counts are the
-    // only record that anything failed.
     const evidence = buildEvidence(
       telemetry({
         callPaths: [
@@ -947,7 +897,6 @@ describe('errored calls without captures', () => {
       (c) => c.errors != null && c.errors > 0,
     );
     expect(errored.map((c) => c.fn).sort()).toEqual(['_send', 'invoke']);
-    // Nothing retained, nothing captured: the aggregates are all there is.
     expect(evidence.spans).toHaveLength(0);
     expect(evidence.errors).toHaveLength(0);
   });
@@ -965,10 +914,6 @@ describe('subtree waiting is order independent', () => {
     callPath({ awaitNs: 0, callPathId: 'root', fqn: 'user.main' });
 
   it('rolls waiting up whichever order the rows arrive in', () => {
-    // `CALL_PATHS_SQL` has no ORDER BY, so row order is whatever the query
-    // returns. An earlier version used one Set as both cycle guard and
-    // visited marker: a child seen before its parent contributed zero
-    // upward, silently dropping that subtree's waiting.
     const parentFirst = buildEvidence(
       telemetry({ callPaths: [root(), leaf()] }),
     );
@@ -996,8 +941,6 @@ describe('subtree waiting is order independent', () => {
 
 describe('status honesty', () => {
   it('does not call a call with no end fact succeeded', () => {
-    // `calls_v1.status` is NULL when the call never returned. Defaulting to
-    // success painted an unfinished call green.
     const evidence = buildEvidence(
       telemetry({
         calls: [
@@ -1018,9 +961,6 @@ describe('status honesty', () => {
 
 describe('large executions', () => {
   it('does not overflow the stack on many spans', () => {
-    // These arrays are bounded only by the query row cap; spreading them
-    // into Math.min threw RangeError on exactly the big executions the
-    // panel exists to explain.
     const many = Array.from({ length: 200_000 }, (_, i) =>
       call({ callId: `c${i}`, startedNs: (i + 1) * MS }),
     );
@@ -1060,7 +1000,6 @@ describe('source sites', () => {
   });
 
   it('a call without a recorded site gets no invented one', () => {
-    // A direct recursive re-entry: the backend sends no site for it.
     const evidence = buildEvidence(
       telemetry({
         calls: [

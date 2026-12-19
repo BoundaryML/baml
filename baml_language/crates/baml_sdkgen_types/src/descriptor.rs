@@ -1,23 +1,3 @@
-//! The declared surface of a program, as a generated SDK ships it to its
-//! bridge.
-//!
-//! A host encodes a value against the type the program declares for it. A
-//! generated SDK is the only place a host learns those types, so the generator
-//! bakes them in next to the wrappers it emits: every callable's signature and
-//! every declaration a signature can reach. The bridge reads this table once
-//! and walks host values against it; it never asks the engine what a function
-//! expects.
-//!
-//! Names are keys into this table and nothing more. A bridge compares a name
-//! with another name from the same table; it never inspects a name's spelling.
-//! Types are the codegen family ([`Ty`]): aliases stay nominal, type variables
-//! stay named, and nothing here depends on how the engine represents a type.
-//!
-//! The encoding is borsh, the same serialization the type family uses for
-//! compiled artifacts. Producer and consumer are both Rust, so a wire-neutral
-//! encoding would buy nothing; the first word is a format version so a stale
-//! SDK fails on load rather than mid-call.
-
 use std::collections::HashMap;
 
 use baml_base::Name;
@@ -25,43 +5,23 @@ use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::{Function, Name as TypeName, ParamTy, Symbol, SymbolPool, Ty};
 
-/// Bumped whenever the shape of [`ProgramDescriptor`] changes. A bridge
-/// refuses a descriptor written by a generator at another version.
-///
-/// Version 2: a class carries its `crossing`.
 pub const DESCRIPTOR_FORMAT_VERSION: u32 = 2;
 
-/// Every callable and every declaration a generated SDK can mention.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct ProgramDescriptor {
-    /// Sorted by `fqn`.
     pub functions: Vec<FunctionDescriptor>,
-    /// Sorted by name.
     pub classes: Vec<ClassDescriptor>,
-    /// Sorted by name.
     pub enums: Vec<EnumDescriptor>,
-    /// Sorted by name.
     pub type_aliases: Vec<TypeAliasDescriptor>,
 }
 
-/// One callable the SDK can invoke by name: a free function, a static method
-/// or an instance method.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct FunctionDescriptor {
-    /// The name the generated wrapper passes to the engine. A method's is its
-    /// class's name followed by `.` and the method name.
     pub fqn: String,
-    /// Type parameters of the enclosing class, for an instance or static
-    /// method. They come first in De Bruijn order; a `TypeVar` in `params`
-    /// with an index below their count refers to one of them.
     pub class_generic_params: Vec<Name>,
-    /// The callable's own type parameters, after `class_generic_params`.
     pub generic_params: Vec<Name>,
-    /// In declaration order. An instance method's receiver is the first
-    /// entry, named `self`, typed as the class applied to its own parameters.
     pub params: Vec<ParamDescriptor>,
     pub ret: Ty,
-    /// `Never` when the callable throws nothing.
     pub throws: Ty,
 }
 
@@ -69,7 +29,6 @@ pub struct FunctionDescriptor {
 pub struct ParamDescriptor {
     pub name: Name,
     pub ty: Ty,
-    /// The parameter has a default and may be omitted by the host.
     pub has_default: bool,
 }
 
@@ -77,10 +36,7 @@ pub struct ParamDescriptor {
 pub struct ClassDescriptor {
     pub name: TypeName,
     pub generic_params: Vec<Name>,
-    /// In declaration order. A field's type may mention `generic_params` as
-    /// `TypeVar`s; the reader substitutes the instance's arguments.
     pub fields: Vec<FieldDescriptor>,
-    /// How an instance crosses the host boundary.
     pub crossing: baml_type::ClassCrossing,
 }
 
@@ -93,7 +49,6 @@ pub struct FieldDescriptor {
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct EnumDescriptor {
     pub name: TypeName,
-    /// In declaration order. A variant's wire value is its name.
     pub variants: Vec<Name>,
 }
 
@@ -101,12 +56,9 @@ pub struct EnumDescriptor {
 pub struct TypeAliasDescriptor {
     pub name: TypeName,
     pub resolves_to: Ty,
-    /// The body reaches the alias itself. A reader expanding aliases needs
-    /// no cycle guard when this is false.
     pub recursive: bool,
 }
 
-/// Why a descriptor could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DescriptorError {
     #[error(
@@ -118,7 +70,6 @@ pub enum DescriptorError {
 }
 
 impl ProgramDescriptor {
-    /// Describe every symbol in `pool`.
     pub fn describe(pool: &SymbolPool) -> Self {
         let mut entries: Vec<(&TypeName, &Symbol)> = pool.iter().collect();
         entries.sort_by_key(|(name, _)| *name);
@@ -195,7 +146,6 @@ impl ProgramDescriptor {
             }
         }
 
-        // Methods were pushed in class order; the table is keyed by `fqn`.
         functions.sort_by(|a, b| a.fqn.cmp(&b.fqn));
         Self {
             functions,
@@ -205,7 +155,6 @@ impl ProgramDescriptor {
         }
     }
 
-    /// Serialize with the format version first.
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         DESCRIPTOR_FORMAT_VERSION
@@ -216,7 +165,6 @@ impl ProgramDescriptor {
         bytes
     }
 
-    /// Read a descriptor written by [`Self::encode`] at this format version.
     pub fn decode(bytes: &[u8]) -> Result<Self, DescriptorError> {
         let mut rest = bytes;
         let found = u32::deserialize(&mut rest)
@@ -238,14 +186,10 @@ impl ProgramDescriptor {
         Ok(descriptor)
     }
 
-    /// [`Self::encode`] as the single-line ASCII payload generated SDKs embed
-    /// in source, in the same form as the program bytecode
-    /// ([`baml_artifact::encode_embedded`]).
     pub fn encode_embedded(&self) -> String {
         baml_artifact::encode_embedded(&self.encode())
     }
 
-    /// Read a descriptor embedded by [`Self::encode_embedded`].
     pub fn decode_embedded(encoded: &[u8]) -> Result<Self, DescriptorError> {
         let bytes =
             baml_artifact::decode_embedded(baml_artifact::ArtifactKind::ProgramDescriptor, encoded)
@@ -253,8 +197,6 @@ impl ProgramDescriptor {
         Self::decode(&bytes)
     }
 
-    /// The callable registered under `fqn`, by binary search over the sorted
-    /// table.
     pub fn function(&self, fqn: &str) -> Option<&FunctionDescriptor> {
         self.functions
             .binary_search_by(|function| function.fqn.as_str().cmp(fqn))
@@ -262,7 +204,6 @@ impl ProgramDescriptor {
             .map(|index| &self.functions[index])
     }
 
-    /// Index the declarations by name for repeated lookup.
     pub fn declarations(&self) -> Declarations<'_> {
         Declarations {
             classes: self
@@ -280,7 +221,6 @@ impl ProgramDescriptor {
     }
 }
 
-/// Name-keyed views over a descriptor's declarations.
 #[derive(Debug)]
 pub struct Declarations<'a> {
     pub classes: HashMap<&'a TypeName, &'a ClassDescriptor>,

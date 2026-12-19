@@ -1,6 +1,3 @@
-//! Package-level Salsa queries (`lower_package`, `lower_package_local`) and
-//! $O(1)$ `FuncId` index queries.
-
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -30,18 +27,12 @@ use crate::{
     native_key_for,
 };
 
-/// Auto-generated `PanicClass` and `ErrorClass` enums extracted from `baml_std`.
-///
-/// Exhaustive matches over these enums guarantee that any class rename, move,
-/// addition, or deletion in `baml_std/baml/` becomes a compile error here.
 #[allow(dead_code, unreachable_pub, clippy::all, clippy::pedantic)]
 mod std_items {
     include!(concat!(env!("OUT_DIR"), "/panics_generated.rs"));
     include!(concat!(env!("OUT_DIR"), "/errors_generated.rs"));
 }
 
-/// Resolves and field-validates every well-known `baml.*` type when lowering
-/// [`LangPackage::Baml`], recording exact local [`TypeDefId`]s in the `.bcu`.
 fn collect_baml_well_known_types(
     local_type_defs: &[LocalTypeDef],
 ) -> Vec<(WellKnownType, TypeDefId)> {
@@ -80,7 +71,6 @@ fn collect_baml_well_known_types(
 
     let mut out = Vec::with_capacity(24);
 
-    // Exhaustive match over every `baml.panics.*` class generated from `panics.baml`.
     for &pc in PanicClass::ALL {
         let wk = match pc {
             PanicClass::DivisionByZero => WellKnownType::DivisionByZero,
@@ -103,7 +93,6 @@ fn collect_baml_well_known_types(
         out.push(resolve_and_validate(pc.item(), wk));
     }
 
-    // Exhaustive match over every `baml.errors.*` class generated from `errors.baml`.
     for &ec in ErrorClass::ALL {
         let wk_opt = match ec {
             ErrorClass::InvalidArgument => Some(WellKnownType::InvalidArgument),
@@ -128,7 +117,6 @@ fn collect_baml_well_known_types(
         }
     }
 
-    // Remaining well-known `baml.*` runtime types (JSON errors, DefaultHasher, Ordering).
     for (item, wk) in [
         (
             lang_item!(Baml: json.ParseError),
@@ -155,13 +143,8 @@ fn collect_baml_well_known_types(
     out
 }
 
-/// Minimum function count before `build_package_local` and `inline_package`
-/// fan out across rayon worker threads.
 const PARALLEL_LOWER_THRESHOLD: usize = 16;
 
-/// Lower a complete source-backed package `root` directly into a validated
-/// [`BcuModule`] at optimization level `opt` (including cross-package O2
-/// inlining when `opt >= OptLevel::Two`).
 pub fn lower_package(
     db: &dyn crate::Db,
     root: SourceRoot,
@@ -174,11 +157,6 @@ pub fn lower_package(
     }
 }
 
-/// Lower a complete source-backed package `root` without cross-function
-/// inlining: every function's MIR comes from its own source alone.
-///
-/// The O2 inliner reads dependency callees from this query so circular calls
-/// between packages can never form a Salsa cycle.
 pub fn lower_package_local(
     db: &dyn crate::Db,
     root: SourceRoot,
@@ -240,9 +218,6 @@ fn package_func_id_map(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<Functi
     map
 }
 
-/// Look up the [`FuncId`] assigned to a local declared function `func_loc`
-/// inside `lower_package(db, root, _)`, or `None` if it owns no slot (e.g.
-/// required interface method or call-site intrinsic).
 pub fn func_id_for_function<'db>(
     db: &'db dyn crate::Db,
     root: SourceRoot,
@@ -254,8 +229,6 @@ pub fn func_id_for_function<'db>(
         .map(FuncId::new)
 }
 
-/// Build a package's local (pre-inlining) [`BcuModule`] directly in
-/// `baml_bcu::mir` IR.
 fn build_package_local(
     db: &dyn crate::Db,
     root: SourceRoot,
@@ -284,7 +257,6 @@ fn build_package_local_inner(
     let worker_base = interner.checkpoint();
     let lowering = RuntimeLowering::of(db, root);
 
-    // 1. Populate local nominal type definitions in reserved order.
     let local_type_count = interner.local_type_specs.len();
     let mut local_type_defs = Vec::with_capacity(local_type_count);
     for idx in 0..local_type_count {
@@ -320,7 +292,6 @@ fn build_package_local_inner(
         });
     }
 
-    // 2. Populate local globals in reserved order.
     let local_let_count = interner.local_lets.len();
     let mut local_globals = Vec::with_capacity(local_let_count);
     for idx in 0..local_let_count {
@@ -348,7 +319,6 @@ fn build_package_local_inner(
         });
     }
 
-    // 3. Lower every local function directly into `baml_bcu::mir::MirFunction`.
     let local_func_count = interner.local_func_specs.len();
     let is_stdlib_root = lang_roots(db).package_of(root).is_some();
     let local_funcs = if fans_out(db, local_func_count, force_parallel) {
@@ -357,9 +327,6 @@ fn build_package_local_inner(
         lower_local_funcs_serial(db, root, &mut interner, is_stdlib_root, opt)?
     };
 
-    // 4. Package-local `implements` rules, in the exact canonical order used by
-    //    `PackageInterface::impls` (`BcuMeta::rows.impls`) so dynamic scion
-    //    `DependencyItemKind::ImplMethod(impl_idx)` indices match 1-for-1.
     let mut impl_rules = Vec::new();
     for block in baml_compiler2_hir_ty::package_interface::sorted_package_impl_locs(db, root) {
         if let Some(rule) = crate::impl_rules::build_impl_rule(db, block, &mut interner) {
@@ -399,8 +366,6 @@ fn build_package_local_inner(
     .map_err(|fault| not_deterministic(db, root, fault))
 }
 
-/// The tables of `root` have no deterministic form: the compiler built a
-/// dependency table that no stored module may hold.
 fn not_deterministic(
     db: &dyn crate::Db,
     root: SourceRoot,
@@ -415,9 +380,6 @@ fn not_deterministic(
     }
 }
 
-/// Whether `count` functions are worked on across rayon workers: as
-/// `force_parallel` says (tests), else when there are enough of them, more
-/// than one thread, and the database hands out worker handles.
 fn fans_out(db: &dyn crate::Db, count: usize, force_parallel: Option<bool>) -> bool {
     match force_parallel {
         Some(flag) => flag && count > 0 && db.parallel_mir_db_handle().is_some(),
@@ -430,7 +392,6 @@ fn fans_out(db: &dyn crate::Db, count: usize, force_parallel: Option<bool>) -> b
     }
 }
 
-/// One database handle per worker for `count` functions of a fan-out.
 fn worker_handles(db: &dyn crate::Db, count: usize) -> Vec<Box<dyn crate::Db + Send>> {
     let num_workers = rayon::current_num_threads().min(count).max(1);
     (0..num_workers)
@@ -566,20 +527,11 @@ fn lower_local_funcs_parallel<'db>(
 ) -> Result<Vec<LocalFunc>, MirInternalError> {
     type WorkerItem = Result<(LocalFunc, ImportDelta), MirInternalError>;
 
-    // Record tracked Salsa dependencies on the calling thread's `db` before
-    // fanning out to cloned worker handles (whose query stacks do not record
-    // dependencies into `lower_package_local_tracked`).
     for &file in root.files(db) {
         let _ = file.text(db);
     }
     for &pkg_root in visible_packages(db, root) {
-        // `build_runtime_signature` -> `Viewpoint::display_package` reads
-        // `self_name`, which `interface_digest` does not read on non-stdlib /
-        // interface-served roots.
         let _ = pkg_root.self_name(db);
-        // Skip `root` itself here: `build_package_local_inner` already calls
-        // `interface_digest(db, root)` after workers complete, avoiding serial
-        // pre-computation ahead of the parallel fan-out.
         if pkg_root != root {
             let _ = interface_digest(db, pkg_root);
         }
@@ -615,11 +567,6 @@ fn lower_local_funcs_parallel<'db>(
                     return;
                 }
                 let worker_db: &dyn crate::Db = &*handle;
-                // The calling thread may steal a task from `rayon::scope`
-                // while still inside `lower_package_local_tracked` (with the
-                // outer `db` attached in Salsa's TLS). `attach_allow_change`
-                // scopes `worker_db` cleanly and restores the outer attachment
-                // on exit.
                 salsa::attach_allow_change(worker_db, || {
                     let mut worker_interner = ModuleInterner::new(worker_db, root);
                     let cp = worker_interner.checkpoint();
@@ -687,8 +634,6 @@ fn lower_local_funcs_parallel<'db>(
     Ok(local_funcs)
 }
 
-/// Run O2 inlining and post-inlining cleanup over every declared function in
-/// `local_module`, appending any newly-referenced foreign symbols as imports.
 fn inline_package(
     db: &dyn crate::Db,
     root: SourceRoot,
@@ -754,9 +699,6 @@ fn inline_one_func<'db>(
     }
 }
 
-/// Binds `local_module`'s dependencies so the inliner can add to them. Fails
-/// when two packages `root` reaches have the same interface, and the module
-/// names one of them by that interface's digest.
 fn resolve_for_inlining<'db>(
     db: &'db dyn crate::Db,
     root: SourceRoot,
@@ -808,7 +750,6 @@ fn inline_package_parallel(
     declared_count: usize,
     opt: OptLevel,
 ) -> Result<Arc<BcuModule>, MirInternalError> {
-    // Resolved before the workers start, so each of theirs resolves too.
     let mut interner = resolve_for_inlining(db, root, local_module)?;
     let worker_base = InternerCheckpoint {
         deps: local_module.dependencies.len(),
@@ -897,8 +838,6 @@ fn inline_package_parallel(
         }
     });
 
-    // Record tracked Salsa dependencies on every foreign package whose local
-    // `BcuModule` a worker read (all memo hits on the shared Salsa storage).
     let mut recorded_roots = rustc_hash::FxHashSet::default();
     for dep_root in worker_foreign_roots.into_iter().flatten() {
         if recorded_roots.insert(dep_root) {
@@ -954,8 +893,6 @@ fn finalize_inlined_module(
     local_funcs: Vec<LocalFunc>,
     opt: OptLevel,
 ) -> Result<Arc<BcuModule>, MirInternalError> {
-    // An inlined body brings what its own package references, so a route
-    // can also come from the unit of the package the body was taken from.
     let dependencies = interner.deps.locators(
         db,
         |r| interface_digest(db, r),

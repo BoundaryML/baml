@@ -1,9 +1,3 @@
-//! The cost of the host boundary: decode an encoded `CallFunctionArgs`, land
-//! its arguments on the engine heap, run a trivial function, and encode the
-//! result. Every workload is checked to succeed before it is timed, so a
-//! refusal can never masquerade as a fast path.
-//!
-//! Run with: cargo bench -p bridge_cffi --bench boundary
 #![expect(clippy::disallowed_methods)]
 
 use std::collections::HashMap;
@@ -38,8 +32,6 @@ fn main() {
         return;
     }
     if std::env::var_os("DIVAN_MAX_TIME").is_none() {
-        // SAFETY: single-threaded here at the very top of main, before divan
-        // reads its args/env. No other thread can observe the environment.
         unsafe { std::env::set_var("DIVAN_MAX_TIME", "3") };
     }
     let mut files = HashMap::new();
@@ -68,7 +60,6 @@ fn encode(template: &CallFunctionArgs) -> Vec<u8> {
     args.encode_to_vec()
 }
 
-/// Time the whole boundary for one request shape: decode, land, run, encode.
 fn bench_call(bencher: Bencher, template: &CallFunctionArgs) {
     let rt = bridge_cffi::get_tokio_runtime().expect("tokio runtime");
     bencher
@@ -78,11 +69,6 @@ fn bench_call(bencher: Bencher, template: &CallFunctionArgs) {
             black_box(rt.block_on(bridge_cffi::execute_invocation(request)))
         });
 }
-
-// ---------------------------------------------------------------------------
-// Wire builders. Every list, map and class node states its type, as the
-// engine requires.
-// ---------------------------------------------------------------------------
 
 fn stated(ty: &RealizedTy) -> Option<BamlTy> {
     Some(bridge_ctypes::runtime_ty_to_proto_ty(ty))

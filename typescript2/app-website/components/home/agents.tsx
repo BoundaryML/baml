@@ -6,9 +6,6 @@ import { Played } from '@/components/home/pinned';
 import { ramp } from '@/components/home/scroll';
 import { RED } from '@/components/home/story';
 
-// Nobody could read this much data, and an agent reads all of it. Every number here is illustrative.
-
-/** Noise in [0, 1) for point i, so the figures draw the same way on every render. */
 function noise(i: number, seed = 1) {
   const x = Math.sin(i * 12.9898 + seed * 78.233) * 43758.5453;
   return x - Math.floor(x);
@@ -18,7 +15,6 @@ const BARS_PER_RUN = 13;
 const SPANS_PER_RUN = 200;
 const MAX_RUNS = 10_000_000;
 const WIDE_COLS = 64;
-// Boxes this far apart stay visible on a phone, and there are fewer of them to draw.
 const PHONE_COLS = 36;
 const BAND = 0.07;
 const POP = 0.14;
@@ -30,7 +26,6 @@ const compact = new Intl.NumberFormat('en-US', {
 const hex = (h: string) =>
   [1, 3, 5].map((i) => Number.parseInt(h.slice(i, i + 2), 16) / 255);
 
-// `upTo` is where each kind ends on a 0 to 1 scale, so some problems are far more common than others.
 const KINDS = [
   { color: RED, name: 'Timeouts', upTo: 0.58 },
   { color: '#F5C542', name: 'Bad tool calls', upTo: 0.84 },
@@ -39,7 +34,6 @@ const KINDS = [
 ];
 const COLORS = KINDS.map((k) => k.color);
 
-// Finds, as id, which kind, and how far along the wave reaches them.
 type Find = { at: number; id: number; kind: number };
 
 function findsOf(cols: number): Find[] {
@@ -54,7 +48,6 @@ function findsOf(cols: number): Find[] {
   return out;
 }
 
-/** Where each box ends up once sorted: the clean ones first, then each kind in a run of its own. */
 function sortedPlaces(cols: number, finds: Find[]) {
   const kindOf = new Map(finds.map((f) => [f.id, f.kind]));
   const order = Array.from({ length: cols * cols }, (_, id) => id).sort(
@@ -140,7 +133,6 @@ void main() {
   color = vec4(tint.rgb * a, a);
 }`;
 
-/** Every box and bar in the wall, then a glow and a ring for each find. */
 function wallInstances(
   cols: number,
   finds: Find[],
@@ -197,7 +189,6 @@ type Wall = {
   stop: () => void;
 };
 
-/** The geometry goes to the GPU once. After that, a frame only sets a few numbers. */
 function startWall(
   canvas: HTMLCanvasElement,
   cols: number,
@@ -263,7 +254,6 @@ function startWall(
     'aspect',
   ].map(u);
   gl.uniform1f(u('cols'), cols);
-  // Anyone who asked for less motion still gets the finds, without the flashes.
   gl.uniform1f(
     u('flashes'),
     matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1,
@@ -299,7 +289,6 @@ function startWall(
   fit();
   const size = new ResizeObserver(fit);
   size.observe(canvas);
-  // Phones drop the GPU's memory when the tab sleeps, so a lost context falls back too.
   canvas.addEventListener('webglcontextlost', onLost);
   return {
     draw,
@@ -310,7 +299,6 @@ function startWall(
   };
 }
 
-/** The finished wall for browsers without WebGL2. It's drawn once, and playing doesn't change it. */
 function FlatWall({
   colors,
   cols,
@@ -362,12 +350,10 @@ function DataWall({ p }: { p: number }) {
   const finds = useMemo(() => findsOf(cols), [cols]);
   const places = useMemo(() => sortedPlaces(cols, finds), [cols, finds]);
 
-  // Without the GPU there is no zoom, so the words go straight to the end too.
   const shown = flat ? 1 : p;
   const zoom = ramp(shown, 0.06, 0.48);
   const wave = ramp(shown, 0.52, 0.8) * (1 + POP);
   const sorted = ramp(shown, 0.84, 0.98);
-  // A steady camera move, so the wall never has to be laid out again.
   const scale = cols ** -zoom;
 
   useEffect(() => {
@@ -378,8 +364,6 @@ function DataWall({ p }: { p: number }) {
     const noGpu = new URLSearchParams(window.location.search).has('flat');
     const f = findsOf(count);
     const data = wallInstances(count, f, sortedPlaces(count, f));
-    // A lost context hands over to the flat wall, and the GPU one stops right away rather than at
-    // unmount, so nothing keeps watching a canvas that's no longer on the page.
     let started: ReturnType<typeof startWall> = null;
     started = noGpu
       ? null
@@ -398,7 +382,6 @@ function DataWall({ p }: { p: number }) {
     wall.current?.draw(scale, wave, sorted);
   }, [scale, wave, sorted]);
 
-  // Past the first few, each box stands for a batch of runs.
   const runs = Math.round(Math.exp(zoom * Math.log(MAX_RUNS)));
   const hits = finds.filter((f) => f.at < wave);
   const perBox = MAX_RUNS / (cols * cols);

@@ -1,7 +1,3 @@
-// Roundtrip coverage for the symbol-collision suite — port of
-// python_pydantic2 `roundtrip_tests/test_symbol_collisions.py`. Three
-// distinct `Bar` classes at different namespace depths plus the
-// consumers (`Ipsum`, `Deep`) that compose all three.
 import XCTest
 import Baml
 

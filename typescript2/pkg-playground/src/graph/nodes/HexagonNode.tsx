@@ -13,9 +13,7 @@ export const HexagonNode: ComponentType<NodeProps> = memo(({ data }) => {
   const theme = useGraphThemeContext();
   const chrome = getChrome(theme);
   const loop = chrome.loop;
-  // Deeper nodes render smaller (semantic-zoom hierarchy).
   const s = depthScale(typeof d.depth === 'number' ? d.depth : 0);
-  // Loops use the cyan accent regardless of state.
   const base = stateStyle(theme, d.executionState);
   const colors = {
     ...base,

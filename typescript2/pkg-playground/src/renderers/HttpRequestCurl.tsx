@@ -1,7 +1,3 @@
-/**
- * Renders a baml.http.Request as curl, JS fetch, Python requests, Go, or Rust.
- */
-
 import type { FC } from 'react';
 import { useCallback, useMemo, useState } from 'react';
 import { Highlight, themes } from 'prism-react-renderer';
@@ -16,13 +12,6 @@ interface HttpRequestShape {
   body?: string;
 }
 
-/**
- * Whether the body must not be reformatted (e.g. SigV4-signed requests where
- * the body hash is part of the signature).
- *
- * TODO: maybe pass a flag through BAML that tells us if we need to preserve
- * the exact request body?
- */
 function preserveExactBody(req: HttpRequestShape): boolean {
   return (req.url ?? '').includes('bedrock-runtime');
 }
@@ -48,7 +37,6 @@ function safeHeredoc(body: string): string {
 
 const PYTHON_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete']);
 
-/** Pretty-print JSON when possible so snippets are readable. */
 function prettyBody(body: string): string {
   try {
     return JSON.stringify(JSON.parse(body), null, 2);
@@ -312,7 +300,6 @@ function formatSnippet(
   }
 }
 
-/** @deprecated Use formatSnippet(req, 'curl') or the format switcher in the UI. */
 export function httpRequestToCurl(req: HttpRequestShape): string {
   return toCurl(req);
 }
@@ -339,7 +326,6 @@ export const HttpRequestCurlRenderer: FC<ResultRendererProps> = ({
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
-      // ignore
     }
   }, [snippet]);
 

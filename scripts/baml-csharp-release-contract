@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Validate and assemble the C# projection of shared bridge_cffi artifacts."""
 
 from __future__ import annotations
 
@@ -31,7 +30,7 @@ GENERATED_SOURCE_SENTINELS = (
 
 
 class ContractError(ValueError):
-    """A fail-closed release contract violation."""
+    pass
 
 
 def fail(message: str) -> None:
@@ -315,8 +314,6 @@ def parse_sidecar(path: Path, expected_name: str) -> str:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
         fail(f"checksum sidecar is not UTF-8: {path}")
-    # GNU sha256sum writes two spaces for text mode; shasum on Windows writes
-    # a space plus `*` for binary mode. Both are standard checksum sidecars.
     match = re.fullmatch(r"([0-9a-f]{64}) ([ *])([^\r\n]+)\n?", text)
     if match is None or match.group(3) != expected_name:
         fail(

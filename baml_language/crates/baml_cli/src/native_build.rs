@@ -1,10 +1,3 @@
-//! Compiles a BAML program to machine code, for every `--native` command.
-//!
-//! `LinkedMirProgram` goes through `baml_cranelift::compile`, and is linked with
-//! the prebuilt runtime and standard library. If the program can reach a Rust
-//! function of a package, [`rust`] compiles that package's Rust at the same
-//! time. Otherwise no Rust tool runs.
-
 use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
@@ -21,16 +14,12 @@ use crate::{
     rust::{self, RustOptions, RustPackage},
 };
 
-/// How much to optimize the user's Rust.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeBuildProfile {
-    /// For `baml run` and `baml test`, where a fast build matters more.
     Dev,
-    /// For `baml build`.
     Release,
 }
 
-/// How to build a program.
 pub(crate) struct NativeBuildConfig<'a> {
     pub target_triple: &'a str,
     pub profile: NativeBuildProfile,
@@ -40,8 +29,6 @@ pub(crate) struct NativeBuildConfig<'a> {
     pub reporter: &'a Reporter,
 }
 
-/// Checks that every item of the root package can be compiled to machine
-/// code. Does not touch the disk.
 pub(crate) fn check_native_readonly(linked: &LinkedMirProgram) -> Result<()> {
     let roots = CompileRoots::root_package(linked);
     let options = CompileOptions {
@@ -56,8 +43,6 @@ pub(crate) fn check_native_readonly(linked: &LinkedMirProgram) -> Result<()> {
     Ok(())
 }
 
-/// Compiles `linked` to an executable or a shared library at `output_path`, and
-/// returns its size in bytes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_native_artifact(
     db: &ProjectDatabase,
@@ -142,15 +127,6 @@ pub(crate) fn build_native_artifact(
     Ok(std::fs::metadata(output_path).map_or(0, |metadata| metadata.len()))
 }
 
-/// Compiles `linked` to a linked `wasm32-unknown-unknown` WebAssembly module at
-/// `output_wasm`, and returns its size in bytes.
-///
-/// Mirrors [`build_native_artifact`]: when the program can reach Rust functions
-/// of one or more packages, [`rust::build`] compiles them for
-/// `wasm32-unknown-unknown` into a static archive in parallel with
-/// `baml_wasm::compile_object`, and `baml-lld -flavor wasm` links the BAML
-/// object, user Rust archive, prebuilt `libbex2_wasm_runtime.a`, and needed
-/// `libstd_*.a` archives into a single `.wasm` module.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_wasm_linked_module(
     db: &ProjectDatabase,
@@ -237,17 +213,12 @@ pub(crate) fn build_wasm_linked_module(
     Ok(std::fs::metadata(output_wasm).map_or(0, |metadata| metadata.len()))
 }
 
-/// The packages whose Rust functions the program can reach, with their crates
-/// written to disk.
 #[derive(Default)]
 struct ReachableRust {
-    /// The packages whose Rust functions the program can reach.
     packages: Vec<RustPackage>,
-    /// Also those that only the Rust of the others uses.
     all: Vec<RustPackage>,
 }
 
-/// The Rust that the program needs, with its crates written to disk.
 fn reachable_rust(
     db: &ProjectDatabase,
     root: SourceRoot,
@@ -272,7 +243,6 @@ fn sync_rust_packages(
     if needed.is_empty() {
         return Ok(ReachableRust::default());
     }
-    // The linked program has the packages in this order.
     let in_program: Vec<SourceRoot> = world_roots(db, root)
         .iter()
         .copied()
@@ -292,7 +262,6 @@ fn sync_rust_packages(
             }
         }
     }
-    // Their Rust can use the Rust of a package that BAML does not call.
     let all = rust::sync_all(db, &sources, home)?;
     Ok(ReachableRust { packages, all })
 }

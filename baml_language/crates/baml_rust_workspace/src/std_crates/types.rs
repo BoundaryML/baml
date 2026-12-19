@@ -1,22 +1,14 @@
-//! How BAML types are written in the generated Rust code.
-//!
-//! `root` is the module with the types: `crate` in `std_common_bindings`, and
-//! `crate::bindings` in the other crates. A `rust class` is always written as
-//! `crate::...`, because only its own crate uses it as a Rust value.
-
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 
 use super::plan::{CallMode, RustFn, StdTy, Throws, TypePath};
 use crate::ident::rust_ident;
 
-/// A type of `baml_native_rt`.
 fn runtime_ty(root: &TokenStream, name: &str) -> TokenStream {
     let ident = rust_ident(name);
     quote! { #root::__rt::#ident }
 }
 
-/// `root::net::Socket`, for the class or enum `Socket` in `net`.
 pub(super) fn type_path(root: &TokenStream, path: &TypePath) -> TokenStream {
     let modules = path.modules.iter().map(|module| rust_ident(module));
     let name = rust_ident(&path.name);
@@ -27,7 +19,6 @@ pub(super) fn rust_class(path: &TypePath) -> TokenStream {
     type_path(&quote! { crate }, path)
 }
 
-/// The type of a Rust value that does not refer to BAML objects.
 pub(super) fn owned_ty(root: &TokenStream, ty: &StdTy) -> TokenStream {
     let inner = |ty| owned_ty(root, ty);
     match ty {
@@ -63,17 +54,14 @@ pub(super) fn owned_ty(root: &TokenStream, ty: &StdTy) -> TokenStream {
     }
 }
 
-/// The type of a parameter of a function that does not work with BAML objects.
 fn param_ty(root: &TokenStream, mode: CallMode, ty: &StdTy) -> TokenStream {
     match ty {
         StdTy::String if mode == CallMode::OwnedSync => quote! { &str },
         StdTy::Bytes if mode == CallMode::OwnedSync => quote! { &[u8] },
-        // An async function can outlive its arguments, so it cannot borrow them.
         _ => owned_ty(root, ty),
     }
 }
 
-/// `M` of `Root<'s, M>` and `Array<M>`: which BAML type an object has.
 fn marker_ty(root: &TokenStream, ty: &StdTy) -> TokenStream {
     match ty {
         StdTy::Int => quote! { i64 },
@@ -119,7 +107,6 @@ fn marker_ty(root: &TokenStream, ty: &StdTy) -> TokenStream {
     }
 }
 
-/// The type of a value in a function that works with BAML objects.
 pub(super) fn rooted_ty(root: &TokenStream, is_async: bool, ty: &StdTy) -> TokenStream {
     match ty {
         _ if ty.is_plain_value() => marker_ty(root, ty),
@@ -139,7 +126,6 @@ pub(super) fn rooted_ty(root: &TokenStream, is_async: bool, ty: &StdTy) -> Token
     }
 }
 
-/// The declaration of a function in its trait.
 pub(super) fn signature(root: &TokenStream, function: &RustFn) -> TokenStream {
     let mode = function.mode;
     let is_async = mode.is_async();
@@ -217,7 +203,6 @@ pub(super) fn signature(root: &TokenStream, function: &RustFn) -> TokenStream {
     quote! { fn #name #lifetime (#(#params),*) -> #output }
 }
 
-/// `count` names for local variables.
 pub(super) fn locals(prefix: &str, count: usize) -> Vec<Ident> {
     (0..count)
         .map(|i| format_ident!("{}{}", prefix, i))

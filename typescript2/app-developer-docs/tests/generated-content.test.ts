@@ -29,14 +29,12 @@ import {
 } from '../lib/generated-content/schemas.ts';
 
 test('baml --version identity reads wrapper 0.3 and wrapper 0.2 output', () => {
-  // Wrapper 0.3+ passes --version through to the selected toolchain.
   const current = 'baml wrapper 0.3.1\nbaml-cli 0.25.1\n';
   assert.deepEqual(parseBamlVersionOutput(current), {
     productVersion: '0.25.1',
     rawVersionOutput: current,
     wrapperVersion: '0.3.1',
   });
-  // Wrapper 0.2 reported the toolchain on its own line.
   assert.equal(
     parseBamlVersionOutput(
       'baml wrapper 0.2.4\nbaml toolchain 0.16.0 (nightly)\n',
@@ -70,7 +68,6 @@ test('baml --version identity rejects output without both identities', () => {
   }
 });
 
-// Verbatim `baml toolchain help` from wrapper 0.3.1, which has no Usage line.
 const WRAPPER_03_TOOLCHAIN_HELP = `BAML toolchain management
 
 Commands:

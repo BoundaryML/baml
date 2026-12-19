@@ -1,4 +1,3 @@
-// A side note in a blog post: the Boundary site's hairline panel, quieter than a Tip.
 export function MDXNote({
   children,
   ...props

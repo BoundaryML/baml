@@ -51,11 +51,6 @@ function splitRelativeFilename(filename: string): string[] {
   return parts;
 }
 
-/**
- * Owns the boundary between a host-native workspace root and Monaco's file
- * URIs. File-map keys remain portable, workspace-relative slash paths; all
- * absolute identity and containment checks use the URI representation.
- */
 export function createWorkspacePathModel<U extends UriLike<U>>(
   uri: UriApi<U>,
   workspaceRoot: string,

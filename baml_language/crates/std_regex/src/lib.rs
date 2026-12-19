@@ -1,6 +1,5 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -186,7 +185,6 @@ fn whole_pattern_recursion(pattern: &str) -> Option<usize> {
     None
 }
 
-/// Converts a batch of byte offsets into `s` to codepoint offsets in one pass.
 fn char_offsets(s: &str, bytes: &[usize]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..bytes.len()).collect();
     order.sort_unstable_by_key(|&i| bytes[i]);

@@ -1,7 +1,3 @@
-//! The MIR inliner: which calls it replaces with their callee's body, which
-//! it leaves, and what a stack trace shows for an error raised in inlined
-//! code.
-
 use baml_compiler2_hir::{
     item_data::{file_functions, function_data},
     loc::DeclRef,
@@ -25,14 +21,10 @@ fn database(files: &[(&str, &str)]) -> ProjectDatabase {
     db
 }
 
-/// `function`'s MIR at `opt`: its rendering, and how many calls of the
-/// program's own functions it makes.
 fn lowered(source: &str, function: &str, opt: OptLevel) -> (String, usize) {
     lowered_in(&[("test.baml", source)], function, opt)
 }
 
-/// [`lowered`] for a program of several files. The calls counted are the
-/// ones to functions of `function`'s own file.
 fn lowered_in(files: &[(&str, &str)], function: &str, opt: OptLevel) -> (String, usize) {
     let db = database(files);
     let (file, loc) = db
@@ -79,14 +71,10 @@ fn lowered_in(files: &[(&str, &str)], function: &str, opt: OptLevel) -> (String,
     )
 }
 
-/// How many calls of the program's own functions `function` still makes
-/// once optimized.
 fn calls(source: &str, function: &str) -> usize {
     lowered(source, function, OptLevel::Two).1
 }
 
-/// Run `main` of a program compiled at `opt`, returning its value or its
-/// error's traceback.
 async fn run_at(files: &[(&str, &str)], opt: OptLevel) -> Result<BexExternalValue, String> {
     let db = database(files);
     let program = baml_db::CheckedWorld::collect(&db, db.workspace_root().unwrap())
@@ -99,7 +87,6 @@ async fn run_at(files: &[(&str, &str)], opt: OptLevel) -> Result<BexExternalValu
         .map_err(|error| error.to_string())
 }
 
-/// The outcome of `main`, which must be the same with and without inlining.
 async fn run(source: &str) -> Result<BexExternalValue, String> {
     let files = [("test.baml", source)];
     let optimized = run_at(&files, OptLevel::Two).await;
@@ -150,7 +137,6 @@ function main() -> int {
 }
 "#;
     assert_eq!(calls(source, "main"), 0);
-    // 21 + 7 + 25 + 15 + 102
     assert_eq!(run(source).await, Ok(BexExternalValue::Int(170)));
 }
 
@@ -206,9 +192,7 @@ function is_even(n: int) -> bool { if (n == 0) { true } else { is_odd(n - 1) } }
 function is_odd(n: int) -> bool { if (n == 0) { false } else { is_even(n - 1) } }
 function main() -> int { if (is_even(10)) { fib(10) } else { 0 } }
 "#;
-    // A function that calls itself keeps both calls and is copied nowhere.
     assert_eq!(calls(source, "fib"), 2);
-    // `is_odd` is copied into `is_even` once; the call back stays a call.
     let (mir, calls) = lowered(source, "is_even", OptLevel::Two);
     assert_eq!(calls, 1, "{mir}");
     assert!(mir.contains("[inlined user.is_odd]"), "{mir}");
@@ -233,7 +217,6 @@ function main() -> int {
 "#;
     let (mir, calls) = lowered(source, "main", OptLevel::Two);
     assert_eq!(calls, 0, "{mir}");
-    // The copied blocks unwind to the handler the call did.
     assert!(
         mir.lines()
             .any(|line| line.contains("[unwind ") && line.contains("[inlined user.checked]")),
@@ -242,7 +225,6 @@ function main() -> int {
     assert_eq!(run(source).await, Ok(BexExternalValue::Int(19)));
 }
 
-/// `main` calls `target` once; the call must survive optimization.
 fn assert_not_inlined(source: &str) {
     let (mir, calls) = lowered(source, "main", OptLevel::Two);
     assert_eq!(calls, 1, "{mir}");
@@ -266,8 +248,6 @@ function main() -> int { target(1) }
 
 #[tokio::test]
 async fn a_hidden_function_is_copied_without_its_hook() {
-    // The hook acts on the running frame: left in the copy, it would take
-    // `main` out of the trace.
     let source = r#"
 /// baml:$trace=trace.hidden
 function target(x: int) -> int { x + 1 }
@@ -282,7 +262,6 @@ function main() -> int { target(41) }
 
 #[tokio::test]
 async fn a_for_loop_over_an_array_calls_nothing() {
-    // `total` sees the element pushed while it iterates.
     let source = r#"
 function total(items: int[]) -> int {
   let sum = 0
@@ -299,7 +278,6 @@ function main() -> int { total([1, 2, 3]) * 100 + total([]) }
     assert!(!mir.contains("virtual_call"), "{mir}");
     assert_eq!(run(source).await, Ok(BexExternalValue::Int(3600)));
 
-    // The linker inlines for itself.
     let db = database(&[("test.baml", source)]);
     let program = baml_db::CheckedWorld::collect(&db, db.workspace_root().unwrap())
         .expect("the world checks")
@@ -372,8 +350,6 @@ function main() -> int { target(1) }
 
 #[tokio::test]
 async fn a_generic_call_with_types_from_the_callers_frame_is_inlined() {
-    // `B` is slot #1 in `forward`, while `T` is slot #0 in `target`: inlining
-    // rewrites the callee's `#0` to the caller's `#1`.
     let source = r#"
 function target<T>(x: T) -> T[] { [x] }
 function forward<A, B>(a: A, b: B) -> B[] { target(b) }
@@ -391,7 +367,6 @@ function main() -> bool {
 
 #[test]
 fn a_generic_call_testing_a_frame_type_stays_a_call() {
-    // A type test against a frame type (`x is T`) keeps its call.
     assert_not_inlined(
         r#"
 function target<T>(x: unknown) -> bool { x is T }
@@ -436,8 +411,6 @@ fn a_large_function_keeps_its_call() {
 
 #[tokio::test]
 async fn an_inlined_error_reports_every_frame() {
-    // The same program as `errors.rs`'s `error_stack_trace`, whose calls are
-    // all inlined at this level.
     let source = r#"
 function three() -> int {
   throw "boom"
@@ -502,8 +475,6 @@ function main() -> int {
 
 #[tokio::test]
 async fn a_call_made_from_inlined_code_reports_its_inlined_callers() {
-    // `fail` calls itself, so it keeps its frame; the call to it sits in
-    // code inlined two calls deep.
     let source = r#"
 function fail(depth: int) -> int {
   if (depth == 0) { throw "bottom" }
@@ -545,7 +516,6 @@ async fn a_frame_inlined_from_another_file_reports_its_own_file_and_line() {
              function unwrap_value(value: int) -> int {\n  if (value == 0) {\n    throw \"empty\"\n  }\n  value\n}\n",
         ),
     ];
-    // The helper's frame is one this pass wrote, not a call's.
     let (mir, _) = lowered_in(&files, "main", OptLevel::Two);
     assert!(mir.contains("[inlined user.unwrap_value]"), "{mir}");
     let optimized = run_at(&files, OptLevel::Two).await.unwrap_err();
@@ -560,7 +530,6 @@ async fn a_frame_inlined_from_another_file_reports_its_own_file_and_line() {
 
 #[test]
 fn an_inlined_finalizable_instance_is_still_built() {
-    // Nothing reads the handle, but the collector will run its `cleanup`.
     let source = r#"
 class Handle {
   log string[]
@@ -578,7 +547,6 @@ function main(log: string[]) -> void { let handle = open(log); }
 
 #[tokio::test]
 async fn an_inlined_standard_library_frame_stays_out_of_the_traceback() {
-    // `baml.json.stringify` is a small function written in BAML.
     let source = r#"
 function main() -> string {
   let text = baml.json.stringify(1)
@@ -594,8 +562,6 @@ function main() -> string {
     let Some(bex_vm_types::Object::Function(main)) = program.objects.get(index) else {
         panic!("expected function");
     };
-    // The inlined frame names its own package and its `<builtin>` file, which
-    // is what keeps it out of a user-facing traceback.
     let frames: Vec<(String, &str)> = main
         .bytecode
         .inline_frames
@@ -619,7 +585,6 @@ function main() -> string {
 
 #[tokio::test]
 async fn a_hook_that_raises_falls_back_to_the_target() {
-    // The hook raises in its own frame, with no call in between.
     let source = r#"
 class Counts { hooks: int, bodies: int }
 function failing_hook(counts: Counts, settings: trace.Settings) -> trace.Options? throws never {
@@ -641,10 +606,6 @@ function main() -> int {
 
 #[tokio::test]
 async fn a_callee_loop_is_copied_as_it_is() {
-    // `count_up` reaches the caller with its loop already rotated: the test
-    // once at the top and once at the bottom. Cleaning up the caller must
-    // not rotate it again, and both copies of the test stay inside the
-    // inlined call.
     let source = r#"
 function count_up(n: int) -> int {
   let total = 0
@@ -678,7 +639,6 @@ function main() -> int { entry(5) }
 
 #[tokio::test]
 async fn an_instance_passed_to_an_inlined_method_is_never_built() {
-    // The shape of the `method-call-100k` workload.
     let source = r#"
 class Vec {
   x: int
@@ -704,8 +664,6 @@ function main() -> int {
 
 #[tokio::test]
 async fn a_generic_callee_reads_the_types_the_call_names() {
-    // `T` is `int` at one call and `string` at the other; the arrays the
-    // copies build must say so.
     let source = r#"
 class Box<T> {
   value: T
@@ -762,8 +720,6 @@ function main() -> int {
 
 #[tokio::test]
 async fn a_call_through_a_closure_that_captures_nothing_is_inlined() {
-    // The shape of the `closure-apply-1m` workload: `apply` is inlined, which
-    // leaves a call of the closure where it was made.
     let source = r#"
 function apply(f: (int) -> int, x: int) -> int { f(x) }
 function entry(n: int) -> int {
@@ -786,8 +742,6 @@ function main() -> int { entry(5) }
 
 #[tokio::test]
 async fn a_call_through_a_closure_over_locals_reads_and_writes_them() {
-    // `shift` reads `offset` and `bump` writes `count`, both through the
-    // cells the closures captured.
     let source = r#"
 function entry(n: int) -> int {
   let offset = n + 1;
@@ -808,9 +762,7 @@ function main() -> int { entry(3) }
     assert!(mir.contains("[inlined .<lambda(entry, 0)>]"), "{mir}");
     assert!(mir.contains("[inlined .<lambda(entry, 1)>]"), "{mir}");
     assert!(!mir.contains("= call copy"), "{mir}");
-    // With both closures gone, `offset` and `count` are plain locals again.
     assert!(!mir.contains("*_"), "{mir}");
-    // shift: (0 + 4) + (1 + 5) + (2 + 6) = 18; count = 3.
     assert_eq!(run(source).await, Ok(BexExternalValue::Int(1803)));
 }
 
@@ -828,7 +780,6 @@ function entry(n: int) -> int {
 }
 function main() -> int { entry(4) }
 "#;
-    // 0 + 2 + 6 + 12
     assert_eq!(run(source).await, Ok(BexExternalValue::Int(20)));
 }
 
@@ -860,8 +811,6 @@ function main() -> int {
 
 #[tokio::test]
 async fn a_parameter_defaulting_to_a_closure_calls_what_it_was_passed() {
-    // `f` has one assignment in the body, its default, but the caller's
-    // closure is what it holds when one is passed.
     let source = r#"
 function twice(x: int, f: (int) -> int throws never = (q: int) -> int { q * 2 }) -> int {
   f(x)
@@ -926,8 +875,6 @@ function area_of(s: Shape) -> int {
 
 #[tokio::test]
 async fn an_interface_call_on_a_known_class_becomes_its_implementation() {
-    // The shape of `polymorphic-dispatch-100k`: `pick` returns one class
-    // from each `return`, so each way into the call knows its class.
     let source = format!(
         "{SHAPES}
 function entry(n: int) -> int {{
@@ -947,18 +894,13 @@ function main() -> int {{ entry(5) }}
         mir.contains("user.Square.area") || mir.contains("Square"),
         "{mir}"
     );
-    // Each way has its own instance, which is then never built.
     assert!(!mir.contains("user.Square {"), "{mir}");
     assert!(!mir.contains("user.Rect {"), "{mir}");
-    // 0 + 1*3 + 4 + 3*3 + 16
     assert_eq!(run(&source).await, Ok(BexExternalValue::Int(32)));
 }
 
 #[tokio::test]
 async fn a_receiver_reassigned_after_a_statement_that_throws_keeps_its_first_class() {
-    // The handler is reached from inside the block: the division throws
-    // before `x` becomes a `Cat`, so the handler's `x` is still the `Dog`,
-    // whose `tag` is at another slot.
     let source = r#"
 interface Named {
   tag: string
@@ -991,8 +933,6 @@ function main() -> string { `${pick(0)} | ${pick(1)}` }
 
 #[tokio::test]
 async fn a_receiver_rebuilt_from_itself_on_one_way_keeps_the_instance_it_wraps() {
-    // One way to the call builds `Wrapped` around what `shape` held, so that
-    // read is of the first instance, not of the one being built.
     let source = r#"
 interface Shape {
   function sides(self) -> int throws never
@@ -1022,8 +962,6 @@ function main() -> int { entry(true) * 1000 + entry(false) }
 
 #[tokio::test]
 async fn an_interface_call_on_a_receiver_a_later_copy_builds_is_direct() {
-    // `area` is reached before the call of `build` that `make`'s body
-    // brings in, so only a second look finds the class.
     let source = r#"
 interface Shape {
   function area(self) -> int throws never
@@ -1047,9 +985,6 @@ function main() -> int { entry(7) }
 
 #[tokio::test]
 async fn a_loop_head_reading_a_receiver_each_arm_rebuilds_keeps_one_way_in() {
-    // The loop's first block reads an interface field of a receiver and
-    // branches to two arms, and each arm rebuilds the receiver and goes
-    // around. A copy of that block per class would enter the loop at each.
     let source = r#"
 interface Gate {
   open: bool
@@ -1096,7 +1031,6 @@ function entry(n: int) -> int {
 }
 function main() -> int { entry(4) }
 "#;
-    // Open, shut, open, shut: 1 + 10 + 1 + 10, then `Even` after it.
     assert_eq!(run(source).await, Ok(BexExternalValue::Int(32)));
 }
 
@@ -1109,8 +1043,6 @@ fn an_interface_call_on_an_unknown_receiver_stays_one() {
 
 #[tokio::test]
 async fn an_interface_default_body_and_field_are_read_for_the_known_class() {
-    // `total` is the interface's own body, `step` each class's, and `base`
-    // a field the classes keep at different slots.
     let source = r#"
 interface Counter {
   base: int
@@ -1142,15 +1074,12 @@ function main() -> int { entry(4) }
 "#;
     let (mir, _) = lowered(source, "entry", OptLevel::Two);
     assert!(!mir.contains("virtual_call"), "{mir}");
-    // An interface field read is written `<receiver>.<field> as <interface>`.
     assert!(!mir.contains(" as user.Counter"), "{mir}");
-    // (4 + 1) * 1000 + (4 + 4) * 10 + 4
     assert_eq!(run(source).await, Ok(BexExternalValue::Int(5084)));
 }
 
 #[tokio::test]
 async fn an_interface_field_read_is_direct_in_a_body_with_nothing_to_inline() {
-    // No call and no join: the field read is the only thing to change.
     let source = r#"
 interface Based {
   base: int
@@ -1166,7 +1095,6 @@ function entry(i: int) -> int {
 }
 function main() -> int { entry(4) }
 "#;
-    // An interface field read is written `<receiver>.<field> as <interface>`.
     let (unoptimized, _) = lowered(source, "entry", OptLevel::One);
     assert!(unoptimized.contains(" as user.Based"), "{unoptimized}");
     let (mir, _) = lowered(source, "entry", OptLevel::Two);
@@ -1237,7 +1165,6 @@ function main() -> int { entry(4) }
 
 #[tokio::test]
 async fn a_bound_method_keeps_the_receiver_it_was_bound_to() {
-    // `box` is rebound after `get` is made; `get` still reads the first one.
     let source = r#"
 class Box {
   value: int
@@ -1256,9 +1183,6 @@ function main() -> int { entry(4) }
 
 #[tokio::test]
 async fn a_loop_test_is_not_hoisted_past_an_inlined_write() {
-    // `grow` is inlined into the loop, so its `push` is a write of the array
-    // the loop's test reads the length of: the length must be read again on
-    // every trip.
     let source = r#"
 class Bag {
   items: int[]
@@ -1285,8 +1209,6 @@ function main() -> int {
 
 #[tokio::test]
 async fn a_panic_in_a_superinstruction_of_an_inlined_callee_reports_both_frames() {
-    // `value + 1` stored to a local is one superinstruction inside the copy
-    // of `bump`.
     let source = r#"
 function bump(value: int) -> int {
   let next = value + 1
@@ -1334,11 +1256,6 @@ function main() -> int {
     ");
 }
 
-// ── standard library helpers written in Rust ────────────────────────────────
-
-/// `map`, `filter` and `reduce` are Rust functions that call the closure
-/// they are given. With the closure written at the call, each becomes the
-/// loop the standard library gives for it, with the closure's body inside.
 #[test]
 fn a_rust_helper_passed_a_closure_becomes_its_loop() {
     let source = r#"
@@ -1365,8 +1282,6 @@ function main(xs: int[], k: int) -> int {
     );
 }
 
-/// A closure the caller cannot see is called by the Rust helper as before:
-/// the loop would only add a call per element.
 #[test]
 fn a_rust_helper_passed_an_unknown_closure_keeps_its_call() {
     let source = r#"

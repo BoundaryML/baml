@@ -22,7 +22,7 @@ void set_child_environment(bool enabled) {
 #endif
 }
 
-}  // namespace
+}
 
 BAML_TEST(unhandled_spawn_error_uses_host_default) {
   if (std::getenv("BAML_CPP_UNHANDLED_SPAWN_CHILD") != nullptr) {

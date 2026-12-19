@@ -1,15 +1,3 @@
-//! Canonical compiler spellings and the declarations that carry builtin members.
-//!
-//! A carrier is a declaration anchor, never a second nominal runtime type. Keep
-//! lookup, lowering, documentation and construction policy together so adding a
-//! builtin does not require independent name tables in each consumer.
-//!
-//! Carriers live in the language packages the compiler knows by identity
-//! ([`LangPackage`]); which root each one is installed at is the caller's
-//! `LangRoots`, so a compile-time head (`DeclName`) is matched by root and
-//! a wire name ([`TypeName`]) by the package's manifest spelling. Neither
-//! lookup compares a package name string of its own.
-
 #[cfg(feature = "salsa")]
 use baml_base::LangRoots;
 use baml_base::{LangItem, LangPackage, Name, Path, static_path};
@@ -21,7 +9,6 @@ use crate::{MediaKind, PrimitiveType, QualifiedTypeName, TypeName};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AliasTarget {
     Primitive(PrimitiveType),
-    /// `image`, `audio`, `video`, `pdf`: the `baml.media` class of that kind.
     Media(MediaKind),
     List,
     Map,
@@ -33,66 +20,45 @@ pub enum AliasTarget {
     Unknown,
 }
 
-/// Arrays are syntax, not a bare `array` type name. Named constructors such as
-/// `map` carry their arity separately from their unparameterized spelling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Spelling {
     Named(&'static str),
     PostfixArray,
 }
 
-/// The declaration that carries a builtin's members: a language package and
-/// the declaration's path, spelled as the compiler writes it —
-/// `[package name, ...namespace, name]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Definition {
     pub package: LangPackage,
-    /// `package`'s fixed name, then the namespace path, then the item
-    /// ([`static_path!`](baml_base::static_path)). The first segment is
-    /// `package.manifest_name()`: the spelling a compiler-written path
-    /// carries, which HIR reads back as the package by identity
-    /// (`compiler_path_head`); `package` states the same fact directly.
     pub spelled: &'static [Name],
 }
 
 impl Definition {
-    /// The declaration by identity: its package and its path there.
     pub const fn item(self) -> LangItem {
         LangItem::new(self.package, self.path())
     }
 
-    /// The declaration's compile-time head, or `None` when `lang` has no
-    /// installation of its package (a database without the standard library).
     #[cfg(feature = "salsa")]
     pub fn decl_name(self, lang: LangRoots) -> Option<DeclName> {
         DeclName::of_lang_item(lang, self.item())
     }
 
-    /// The declaration's wire name (`baml.media.Image`, `reflect.Type`): a
-    /// dependency edge names a language package by its manifest spelling.
     pub fn type_name(self) -> TypeName {
         TypeName::of_lang_item(self.item())
     }
 
-    /// The declaration as the compiler writes it (`json` → `baml.json.json`):
-    /// a path into its package by identity, which no name in the scope it
-    /// lands in captures.
     pub const fn source_path(self) -> Path {
         Path::compiler(self.spelled)
     }
 
-    /// The declaration as source spells it, `[package, ...path]`.
     pub fn source_segments(self) -> impl Iterator<Item = &'static str> {
         self.spelled.iter().map(Name::as_str)
     }
 
-    /// Whether `name` is this declaration under `lang`'s installation.
     #[cfg(feature = "salsa")]
     pub fn matches(self, lang: LangRoots, name: &DeclName) -> bool {
         lang.is(self.package, name.root()) && self.matches_path(name)
     }
 
-    /// `Self::matches` for a wire name.
     pub fn matches_type_name(self, name: &TypeName) -> bool {
         !name.is_local()
             && name.package().as_str() == self.package.manifest_name()
@@ -106,7 +72,6 @@ impl Definition {
             .eq(self.path())
     }
 
-    /// The path inside the package: the spelling without its package segment.
     pub const fn path(self) -> &'static [Name] {
         let Some((_, path)) = self.spelled.split_first() else {
             panic!("a builtin definition is spelled under its package");
@@ -117,17 +82,12 @@ impl Definition {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Construction {
-    /// A builtin value cannot be made by constructing the carrier's fields.
     Builtin {
         origin: &'static str,
         carries_methods: bool,
     },
-    /// An alias expands through the ordinary alias resolver, not a constructor.
     Alias,
-    /// The spelling names a class declared in a language package, which is an
-    /// ordinary class: source constructs it and it implements interfaces.
     Class,
-    /// A compiler type with no value constructor or addressable declaration.
     None,
 }
 
@@ -141,7 +101,6 @@ pub struct CompilerAlias {
 }
 
 impl CompilerAlias {
-    /// Diagnostic spelling; arrays have no standalone keyword.
     pub fn display_name(&self) -> &'static str {
         match self.spelling {
             Spelling::Named(name) => name,
@@ -149,30 +108,6 @@ impl CompilerAlias {
         }
     }
 
-    /// Whether source reaches this entry's members WITHOUT naming its
-    /// carrier class — so the carrier's own path is a spelling nobody
-    /// writes, and a surface that enumerates what a reader can type should
-    /// offer the spelling instead.
-    ///
-    /// Two independent conditions, both read off this entry rather than
-    /// listed per carrier:
-    ///
-    /// 1. The spelling must be able to ROOT A PATH. `int.max_value()`
-    ///    parses; `int[].filled` and `map<string, int>.of` do not, because
-    ///    postfix-array syntax has no bare keyword and a generic
-    ///    application is not a path root. That is what `arity == 0` on a
-    ///    [`Spelling::Named`] entry means here.
-    /// 2. The spelling must be a DIFFERENT name from the carrier's own
-    ///    path. `int` stands in for `baml.Int`, but `reflect.Type`'s
-    ///    spelling IS its declaration — there is no shorter alias to offer,
-    ///    so hiding the class would hide the only handle on its members.
-    ///
-    /// Derived rather than declared so a new carrier cannot be added with
-    /// the answer left wrong, and so the two rules have one home. It
-    /// encodes what the grammar admits, so a grammar change moves it — were
-    /// `map<K, V>.of` to parse, condition 1 would be the line to revisit.
-    /// Getting it wrong fails safe: a carrier stays offered under its path
-    /// rather than disappearing.
     pub fn members_reachable_without_carrier(&self) -> bool {
         let Spelling::Named(spelling) = self.spelling else {
             return false;
@@ -184,12 +119,6 @@ impl CompilerAlias {
             .is_none_or(|definition| !definition.source_segments().eq(spelling.split('.')))
     }
 
-    /// The structural type this entry's class declaration denotes when it is
-    /// applied to `arity` arguments: `class baml.media.Image` IS `image`,
-    /// `class baml.Array<T>` IS `T[]`. Json stays on the alias resolver path,
-    /// and intrinsics without declarations are not class carriers. Callers
-    /// diagnose bad generic arity before constructing a class type, so a
-    /// mismatched arity simply keeps the nominal class.
     pub fn class_carrier(&self, arity: usize) -> Option<AliasTarget> {
         match self.construction {
             Construction::Builtin { .. } if arity == self.arity => Some(self.target),
@@ -197,8 +126,6 @@ impl CompilerAlias {
         }
     }
 
-    /// [`class_carrier`](Self::class_carrier) in the interned vocabulary: the
-    /// type the carrier's class spelling denotes, or `None` to stay nominal.
     pub fn lower_class(&self, args: &[crate::interned::Ty]) -> Option<crate::interned::Ty> {
         use crate::interned::{InferTy, Ty};
         let kind = match self.class_carrier(args.len())? {
@@ -390,8 +317,6 @@ pub const ALL: &[CompilerAlias] = &[
     intrinsic(AliasTarget::Unknown, "unknown"),
 ];
 
-/// The member declaration and its type arguments for a structural receiver.
-/// Aliases must be expanded by the caller's type-definition oracle first.
 pub fn member_owner(
     receiver: &crate::interned::Ty,
 ) -> Option<(Definition, Vec<crate::interned::Ty>)> {
@@ -426,9 +351,6 @@ pub fn by_spelling(spelling: &str) -> Option<&'static CompilerAlias> {
         .find(|entry| matches!(entry.spelling, Spelling::Named(name) if name == spelling))
 }
 
-/// The entry whose carrier declaration is `name` under `lang`'s installed
-/// language packages. Keyed on the full definition path, so a user's own
-/// `class Int` and `reflect.Class` stay nominal.
 #[cfg(feature = "salsa")]
 pub fn by_definition(lang: LangRoots, name: &DeclName) -> Option<&'static CompilerAlias> {
     ALL.iter().find(|entry| {
@@ -438,8 +360,6 @@ pub fn by_definition(lang: LangRoots, name: &DeclName) -> Option<&'static Compil
     })
 }
 
-/// The media kind of the `baml.media` class `name` under `lang`, or `None`
-/// when `name` is not one of the four.
 #[cfg(feature = "salsa")]
 pub fn media_class(lang: LangRoots, name: &DeclName) -> Option<MediaKind> {
     match by_definition(lang, name)?.target {
@@ -448,7 +368,6 @@ pub fn media_class(lang: LangRoots, name: &DeclName) -> Option<MediaKind> {
     }
 }
 
-/// `by_definition` for a wire name.
 pub fn by_type_name(name: &TypeName) -> Option<&'static CompilerAlias> {
     ALL.iter().find(|entry| {
         entry
@@ -457,7 +376,6 @@ pub fn by_type_name(name: &TypeName) -> Option<&'static CompilerAlias> {
     })
 }
 
-/// `by_definition` for a path inside a language package.
 pub fn by_definition_path(package: LangPackage, path: &[&str]) -> Option<&'static CompilerAlias> {
     ALL.iter().find(|entry| {
         entry.definition.is_some_and(|definition| {
@@ -475,11 +393,6 @@ pub fn by_definition_path(package: LangPackage, path: &[&str]) -> Option<&'stati
 mod tests {
     use super::*;
 
-    /// Every carrier's reachability, stated exhaustively so adding one to
-    /// [`ALL`] fails here until its answer is considered. The two that must
-    /// read `false` for a reason other than arity are the ones whose
-    /// spelling IS their declaration: hiding those classes would leave a
-    /// reader no way to name their members at all.
     #[test]
     fn every_carrier_agrees_on_whether_its_members_need_the_carrier() {
         let mut actual: Vec<(&str, bool)> = ALL
@@ -496,19 +409,14 @@ mod tests {
         assert_eq!(
             actual,
             vec![
-                // `T[]` is postfix syntax with no bare keyword, and
-                // `int[].filled` does not parse.
                 ("array", false),
-                // `baml.future.Future` is spelled by its own path.
                 ("baml.future.Future", false),
                 ("bigint", true),
                 ("bool", true),
                 ("float", true),
                 ("int", true),
-                // `map<string, int>.of` does not parse.
                 ("map", false),
                 ("null", true),
-                // `reflect.Type` is spelled by its own path.
                 ("reflect.Type", false),
                 ("string", true),
                 ("uint8array", true),
@@ -523,9 +431,6 @@ mod tests {
         test_roots,
     };
 
-    /// `path` as a compile-time head over the test roots (`user.X` is the
-    /// nameless workspace root), the shape [`TypeName::from_dotted_path`]
-    /// gives on the wire.
     fn decl(path: &str) -> DeclName {
         let wire = TypeName::from_dotted_path(path);
         test_roots::new(
@@ -549,7 +454,6 @@ mod tests {
         for primitive in PrimitiveType::ALL {
             assert_eq!(by_target(AliasTarget::Primitive(primitive)).arity, 0);
         }
-        // Syntax is not a second, accidentally accepted name for T[].
         assert!(by_spelling("array").is_none());
         assert!(by_spelling("Array").is_none());
     }
@@ -619,14 +523,11 @@ mod tests {
 
     #[test]
     fn carriers_are_keyed_by_root_not_spelling() {
-        // A package that merely spells itself `baml` is not the language's
-        // `baml`: only the root `lang` installed as `LangPackage::Baml` is.
         let head = decl("baml.media.Image");
         assert!(by_definition(test_roots::lang(), &head).is_some());
         assert!(by_definition(LangRoots::default(), &head).is_none());
         let other = LangRoots::default().with(LangPackage::Baml, test_roots::root("other"));
         assert!(by_definition(other, &head).is_none());
-        // And with no standard library installed, a carrier has no head at all.
         let image = by_target(AliasTarget::Media(MediaKind::Image));
         assert!(
             image
@@ -639,7 +540,6 @@ mod tests {
 
     #[test]
     fn carrier_lowering_keeps_media_classes_nominal_and_containers_structural() {
-        // A media spelling names its class, which stays a class.
         assert!(
             by_target(AliasTarget::Media(MediaKind::Image))
                 .lower_class(&[])
@@ -651,7 +551,6 @@ mod tests {
             .unwrap();
         assert!(matches!(list.kind(), InferTy::List(element) if element == &image));
         assert!(by_target(AliasTarget::List).lower_class(&[]).is_none());
-        // JSON's recursive expansion belongs to ordinary alias lowering.
         assert!(by_target(AliasTarget::Json).lower_class(&[]).is_none());
         let error = Ty::intern(InferTy::Never);
         let result = Ty::intern(InferTy::String);

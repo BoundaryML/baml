@@ -1,22 +1,3 @@
-//! AWS `SigV4` request signing and region resolution.
-//!
-//! ## Credential resolution order
-//!
-//! 1. Explicit `access_key_id` + `secret_access_key` (+ optional
-//!    `session_token`) from the client's options.
-//! 2. The AWS provider chain via the `aws-config` fork: environment variables,
-//!    the shared config/credentials files (static keys, `credential_process`,
-//!    SSO cache), the ECS/container endpoint, then EC2 IMDS.
-//!
-//! Explicit credentials are one identity, so they are all-or-nothing: a key
-//! pair missing a half, or a session token without one, is an error, never
-//! a fallthrough to the chain, which would sign as whatever identity the
-//! environment holds.
-//!
-//! **Signing must be the last mutation of a request**: the signature covers the
-//! final method, URL, headers, and body. Anything added afterwards (another
-//! header, a body tweak) invalidates it.
-
 use std::sync::Arc;
 
 use aws_sigv4::Credentials;
@@ -25,9 +6,6 @@ use web_time::SystemTime;
 
 use crate::AuthError;
 
-/// Everything the signer needs beyond the request itself.
-///
-/// Mirrors the BAML-side `aws.internal.SignOptions`.
 #[derive(Clone, Default)]
 pub struct AwsSignOptions {
     pub region: Option<String>,
@@ -35,15 +13,11 @@ pub struct AwsSignOptions {
     pub access_key_id: Option<String>,
     pub secret_access_key: Option<String>,
     pub session_token: Option<String>,
-    /// The AWS service name the signature is scoped to (e.g. `bedrock`).
     pub service: String,
 }
 
-/// The secret key and session token are shown only as present or absent, as
-/// `aws_sigv4::Credentials` shows them.
 impl std::fmt::Debug for AwsSignOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Destructured so a new field has to be placed here deliberately.
         let Self {
             region,
             profile,
@@ -64,11 +38,6 @@ impl std::fmt::Debug for AwsSignOptions {
     }
 }
 
-/// SigV4-sign a request, returning the headers to apply to it
-/// (`authorization`, `x-amz-date`, and `x-amz-security-token` for session
-/// credentials).
-///
-/// `headers` and `body` must already be final — see the module note.
 pub async fn sign_request(
     io: Arc<dyn RuntimeIo>,
     method: &str,
@@ -106,11 +75,6 @@ pub async fn sign_request(
     .map_err(|e| AuthError::Access(format!("AWS SigV4 signing: {e}")))
 }
 
-/// Resolve the AWS region: the explicit option, else `AWS_REGION` /
-/// `AWS_DEFAULT_REGION` / the active profile's `region` key.
-///
-/// `None` means "not discoverable"; the caller decides whether that is fatal
-/// (it is for signing, but a client may want to report it differently).
 pub async fn resolve_region(
     io: Arc<dyn RuntimeIo>,
     region: Option<String>,
@@ -123,7 +87,6 @@ pub async fn resolve_region(
     aws_config::resolve_region(&adapter, profile.as_deref()).await
 }
 
-/// Explicit options first, then the AWS provider chain.
 async fn resolve_credentials(
     io: Arc<dyn RuntimeIo>,
     opts: &AwsSignOptions,
@@ -137,8 +100,6 @@ async fn resolve_credentials(
         .map_err(map_config_error)
 }
 
-/// The explicit credentials in `opts`: `None` when none is set, an error when
-/// they are not a whole identity (see the module docs).
 fn credentials_from_options(opts: &AwsSignOptions) -> Result<Option<Credentials>, AuthError> {
     match (&opts.access_key_id, &opts.secret_access_key) {
         (Some(access_key_id), Some(secret_access_key)) => Ok(Some(Credentials::new(
@@ -165,8 +126,6 @@ fn credentials_from_options(opts: &AwsSignOptions) -> Result<Option<Credentials>
     }
 }
 
-/// Transport failures stay retry-safe (`Io`); a missing or malformed credential
-/// is not something a retry fixes.
 fn map_config_error(err: aws_config::ConfigError) -> AuthError {
     match err {
         aws_config::ConfigError::Io(m) => AuthError::Io(format!("AWS credentials: {m}")),
@@ -222,8 +181,6 @@ mod tests {
         assert_eq!(calls.total(), 0, "explicit credentials must not do any IO");
     }
 
-    /// Half an identity is an error that names what is missing, and never
-    /// reaches the provider chain, which would sign as another identity.
     #[tokio::test]
     async fn partial_explicit_credentials_are_an_error() {
         let lone_key = AwsSignOptions {
@@ -280,7 +237,6 @@ mod tests {
         assert!(header(&signed, "authorization").is_some());
     }
 
-    /// Session credentials must carry the security token into the request.
     #[tokio::test]
     async fn session_token_is_applied() {
         let opts = AwsSignOptions {
@@ -303,8 +259,6 @@ mod tests {
         );
     }
 
-    /// Signing must be the *last* mutation: the signature covers the body, so a
-    /// changed body produces a different signature.
     #[tokio::test]
     async fn signature_covers_the_body() {
         let a = sign_request(
@@ -330,8 +284,6 @@ mod tests {
         assert_ne!(header(&a, "authorization"), header(&b, "authorization"));
     }
 
-    /// ...and the headers: a header added after signing would not appear in
-    /// `SignedHeaders`, which is exactly why it must be added before.
     #[tokio::test]
     async fn signature_covers_the_headers() {
         let mut headers = request_headers();
@@ -373,7 +325,6 @@ mod tests {
         assert_eq!(resolve_region(StubIo::new().arc(), None, None).await, None);
     }
 
-    /// An undiscoverable region fails signing with an actionable message.
     #[tokio::test]
     async fn missing_region_is_an_actionable_error() {
         let opts = AwsSignOptions {

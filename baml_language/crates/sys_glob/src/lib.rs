@@ -1,9 +1,3 @@
-//! Bun-compatible glob pattern matcher shared by `sys_native` and `bridge_wasm`.
-//!
-//! Supports: `*` (any non-separator chars), `**` (any chars including separators),
-//! `?` (single non-separator char), `[...]` (character classes), `{a,b}` (alternations),
-//! `!` prefix (negation), `\` (escape).
-
 use regex::Regex;
 
 pub struct GlobPattern {
@@ -12,28 +6,15 @@ pub struct GlobPattern {
     target: MatchTarget,
 }
 
-/// Which path representation a glob pattern is meant to be tested against.
-///
-/// Decided once at compile time from the pattern's leading characters. Picking
-/// a canonical form avoids the false positives an OR-against-three-forms
-/// strategy produces: e.g. `.*` would match every file via the `./<name>`
-/// form, even files that don't actually start with a dot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MatchTarget {
-    /// Plain pattern (`foo.txt`, `**/*.ts`) — match against the entry's
-    /// path relative to the scan root (e.g. `src/foo.ts`).
     Relative,
-    /// `./`-prefixed pattern (`./*.txt`) — match against `./<rel>`.
     DotRelative,
-    /// Absolute pattern (`/abs/*.ts`) — match against the entry's absolute
-    /// path.
     Absolute,
 }
 
 impl GlobPattern {
     pub fn new(pattern: &str) -> Result<Self, String> {
-        // Negation is `!` followed by an inner pattern; classify by the inner
-        // pattern's shape, not the leading `!`.
         let inner = pattern.strip_prefix('!').unwrap_or(pattern);
         let target = if is_absolute(inner) {
             MatchTarget::Absolute
@@ -54,16 +35,11 @@ impl GlobPattern {
         self.target
     }
 
-    /// Test a single arbitrary path string against the compiled pattern.
-    /// Used by `Glob.matches(path)` where the caller decides what to pass.
     pub fn is_match(&self, path: &str) -> bool {
         let matched = self.re.is_match(path);
         if self.negated { !matched } else { matched }
     }
 
-    /// Test a directory-walk entry, picking the canonical path form based on
-    /// the pattern's shape. Used by `Glob.scan` so callers don't have to
-    /// reimplement the form-selection rule.
     pub fn is_match_entry(&self, rel: &str, abs: &str) -> bool {
         let dot_rel;
         let path = match self.target {
@@ -79,14 +55,6 @@ impl GlobPattern {
     }
 }
 
-/// Whether a glob pattern is rooted at the filesystem root.
-///
-/// POSIX absolute paths start with `/`. Windows absolute paths use a
-/// drive-letter prefix like `C:/...` — `sys_native::Glob.scan` normalizes
-/// backslashes to forward slashes before matching, so we only need to handle
-/// the forward-slash form here. Without this, a Windows pattern like
-/// `C:/foo/**/*.txt` would be classified as `Relative` and tested against the
-/// entry's relative path, never matching anything.
 fn is_absolute(pattern: &str) -> bool {
     if pattern.starts_with('/') {
         return true;
@@ -114,7 +82,6 @@ fn glob_to_regex(glob: &str) -> Result<(Regex, bool), String> {
             }
             b'*' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
                 i += 2;
-                // Consume trailing slash after `**` so `**/foo` matches `foo` at root too
                 if i < bytes.len() && bytes[i] == b'/' {
                     re.push_str("(?:.*/)?");
                     i += 1;
@@ -138,7 +105,6 @@ fn glob_to_regex(glob: &str) -> Result<(Regex, bool), String> {
                     class.push('^');
                     i += 1;
                 }
-                // Allow ] as first char in class
                 if i < bytes.len() && bytes[i] == b']' {
                     class.push(']');
                     i += 1;
@@ -152,7 +118,6 @@ fn glob_to_regex(glob: &str) -> Result<(Regex, bool), String> {
                     i += 1;
                     re.push_str(&class);
                 } else {
-                    // Unterminated bracket — treat as literal
                     re.push_str(&regex::escape(
                         String::from_utf8_lossy(&bytes[start..]).as_ref(),
                     ));
@@ -226,7 +191,7 @@ mod tests {
         let g = GlobPattern::new("*.txt").unwrap();
         assert!(g.is_match("hello.txt"));
         assert!(!g.is_match("hello.rs"));
-        assert!(!g.is_match("dir/hello.txt")); // * doesn't cross separators
+        assert!(!g.is_match("dir/hello.txt"));
     }
 
     #[test]
@@ -282,7 +247,6 @@ mod tests {
             GlobPattern::new("/abs/*.ts").unwrap().target(),
             MatchTarget::Absolute
         );
-        // Negation classifies by the inner pattern's shape.
         assert_eq!(
             GlobPattern::new("!*.ts").unwrap().target(),
             MatchTarget::Relative
@@ -295,9 +259,6 @@ mod tests {
             GlobPattern::new("!/abs/*.ts").unwrap().target(),
             MatchTarget::Absolute
         );
-        // Windows drive-letter prefixed paths are absolute too. The scan
-        // walker normalizes backslashes to forward slashes before matching,
-        // so we only need the forward-slash form here.
         assert_eq!(
             GlobPattern::new("C:/Users/foo/**/*.txt").unwrap().target(),
             MatchTarget::Absolute
@@ -310,7 +271,6 @@ mod tests {
             GlobPattern::new("!C:/abs/*.ts").unwrap().target(),
             MatchTarget::Absolute
         );
-        // Bare `C:` (no slash) or `:foo` are not absolute.
         assert_eq!(
             GlobPattern::new("C:foo").unwrap().target(),
             MatchTarget::Relative
@@ -331,9 +291,6 @@ mod tests {
 
     #[test]
     fn match_entry_picks_relative_form_for_plain_pattern() {
-        // Pattern `.*` (literal dot, then `*`) under the OR-against-three-forms
-        // strategy would falsely match every file via the `./<rel>` form.
-        // With canonical-by-shape, plain patterns match against rel only.
         let g = GlobPattern::new(".*").unwrap();
         assert!(!g.is_match_entry("regular.txt", "/scan/regular.txt"));
         assert!(g.is_match_entry(".hidden", "/scan/.hidden"));
@@ -342,8 +299,6 @@ mod tests {
     #[test]
     fn match_entry_dot_relative_uses_dot_form() {
         let g = GlobPattern::new("./*.txt").unwrap();
-        // Pattern wants to match `./<name>`, so against rel `foo.txt` it must
-        // hit the `./foo.txt` form internally.
         assert!(g.is_match_entry("foo.txt", "/scan/foo.txt"));
         assert!(!g.is_match_entry("foo.rs", "/scan/foo.rs"));
     }

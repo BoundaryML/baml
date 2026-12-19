@@ -1,8 +1,3 @@
-//! Invocation-control validation, independent of runtime admission.
-//!
-//! Protobuf is a breaking internal contract. Native function-table layout
-//! compatibility is protected by the ABI revision, not protobuf negotiation.
-
 use prost::{
     Message,
     encoding::{DecodeContext, WireType, decode_key, decode_varint, skip_field},
@@ -19,8 +14,6 @@ fn invalid(message: impl Into<String>) -> BridgeError {
     BridgeError::InvocationProtocol(message.into())
 }
 
-/// Decode a canonical invocation envelope. Runtime ownership and concrete token types
-/// are resolved separately during preparation, never from a host type name.
 pub fn decode_call(bytes: &[u8]) -> Result<CallFunctionArgs, BridgeError> {
     validate_fields(bytes, ControlMessage::Call)?;
     let call = CallFunctionArgs::decode(bytes).map_err(bridge_ctypes::CtypesError::from)?;
@@ -107,9 +100,6 @@ enum ControlMessage {
     Host,
 }
 
-// Protobuf unknown-field skipping is insufficient for invocation controls.
-// Walk the raw control messages before prost discards unknown fields. Ordinary
-// application values retain their existing value codec and type validation.
 fn validate_fields(mut bytes: &[u8], message: ControlMessage) -> Result<(), BridgeError> {
     while !bytes.is_empty() {
         let (tag, wire) = decode_key(&mut bytes).map_err(bridge_ctypes::CtypesError::from)?;
@@ -189,12 +179,11 @@ mod tests {
 
     #[test]
     fn unknown_controls_are_rejected_before_protobuf_can_skip_them() {
-        // Encode an unknown field inside InvocationOptions.
         let mut call = canonical();
         let mut options = call.invocation.take().unwrap().encode_to_vec();
         options.extend([0x38, 1]);
         let mut bytes = call.encode_to_vec();
-        bytes.push(0x32); // CallFunctionArgs.invocation, length-delimited.
+        bytes.push(0x32);
         prost::encoding::encode_varint(options.len() as u64, &mut bytes);
         bytes.extend(options);
         assert!(decode_call(&bytes).is_err());

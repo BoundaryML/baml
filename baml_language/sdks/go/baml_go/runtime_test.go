@@ -243,8 +243,6 @@ func TestWaitForCallResultPreservesExactContextErrorWhenResultAndDoneAreReady(t 
 		if payload != nil {
 			t.Fatalf("cancelled wait returned payload %q", payload)
 		}
-		// Keep both select arms ready on every iteration. The assertion must
-		// hold regardless of which ready arm the scheduler chooses.
 		select {
 		case result <- []byte("already completed"):
 		default:

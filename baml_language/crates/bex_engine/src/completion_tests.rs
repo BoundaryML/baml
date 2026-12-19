@@ -83,8 +83,6 @@ async fn conversion_errors_and_terminal_outcomes_finalize() {
             false,
             InvocationOutcome::Errored,
         ),
-        // A body with no checkpoint left runs to completion even once its
-        // token has fired, and its value stands.
         (
             "function Main() -> int { 1 }",
             bex_vm_types::RealizedTy::Int,
@@ -92,7 +90,6 @@ async fn conversion_errors_and_terminal_outcomes_finalize() {
             true,
             InvocationOutcome::Ok,
         ),
-        // The first checkpoint after the token fires delivers `Cancelled`.
         (
             "function Main() -> int { baml.sys.sleep(baml.time.Duration.from_milliseconds(1)); 1 }",
             bex_vm_types::RealizedTy::Int,
@@ -105,7 +102,6 @@ async fn conversion_errors_and_terminal_outcomes_finalize() {
             bex_vm_types::RealizedTy::Int,
             None,
             false,
-            // Exit stops the call; it did not fail.
             InvocationOutcome::Cancelled,
         ),
     ] {
@@ -113,8 +109,6 @@ async fn conversion_errors_and_terminal_outcomes_finalize() {
         let cancel = CancellationToken::new();
         let thread = entry(&engine, &cancel, &[]).await;
         let id = thread.vm.thread_id.get();
-        // Set cancellation after entry so the loop's delivery, not
-        // call_function's preflight cancellation check, owns completion.
         if cancelled {
             cancel.cancel();
         }
@@ -250,8 +244,6 @@ async fn await_lookup_failure_finalizes() {
         ));
         let cancel = CancellationToken::new();
         let mut thread = engine.new_root_thread(cancel.clone()).await;
-        // A pending heap future with an unissued ID passes the VM's Await but
-        // fails the engine registry lookup before releasing the permit.
         let future = thread.vm.tlab_mut().alloc_future(Future::pending(
             FutureId::from_usize(usize::MAX),
             RealizedTy::Int,
@@ -316,8 +308,6 @@ async fn suspended_await_failure_and_cancellation_finalize() {
                 .await
                 .acquire()
                 .await;
-            // The waiter receives this error only after reacquisition. With both
-            // branches ready, cancellation must win the biased select.
             engine
                 .futures
                 .acquire(admin.proof())
@@ -360,9 +350,6 @@ async fn child_success_and_error_settle_and_finalize_once() {
             InvocationOutcome::Errored,
             InvocationOutcome::Errored,
         ),
-        // A child settles its escaping Exit as an error value; the root
-        // recognizes that value as explicit process exit when it is awaited.
-        // Both were stopped by the exit, not failed.
         (
             "baml.sys.exit(7); 1",
             InvocationOutcome::Cancelled,
@@ -434,7 +421,6 @@ async fn queued_and_running_child_cancellation_finish_once() {
         ops.baml_sys__sleep = Arc::new(move |_, _, _, _, _| {
             let started_tx = started_tx.clone();
             SysOpResult::Async(Box::pin(async move {
-                // Report only after this child's sys-op future is polled.
                 started_tx.send(()).unwrap();
                 std::future::pending().await
             }))
@@ -447,10 +433,6 @@ async fn queued_and_running_child_cancellation_finish_once() {
             )
             .unwrap(),
         );
-        // `Main` cancels the child through its future, leaving itself
-        // uncancelled. On this current-thread runtime both children run
-        // before `Main` resumes from its first `await`, so the running child
-        // is parked in its sys-op by then.
         let result = engine
             .call_function(
                 "Main",
@@ -489,8 +471,6 @@ async fn child_internal_error_settles_and_finishes_both_threads() {
     let engine =
         engine("function Main(f: () -> int) -> int { let child = spawn { f() }; await child }");
     let cancel = CancellationToken::new();
-    // Bypass host argument validation to exercise a VM-internal callee error
-    // inside a dispatched child and propagation through its parent's await.
     let thread = entry(&engine, &cancel, &[Value::int(7)]).await;
     let result = engine
         .run_thread_event_loop(

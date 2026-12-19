@@ -1,10 +1,3 @@
-//! Unit & Gate 3 tests for `bex2_blocking`:
-//! 1. Lazy zero-thread startup & idle thread reaping.
-//! 2. Process-wide singleton coordination via `bex2_runtime::native_abi::baml_rt_blocking_pool_get_or_init`.
-//! 3. Concurrent offload throughput + Waker wakeup.
-//! 4. Pre-execution cancellation skipping queued work cleanly.
-//! 5. Panic propagation without poisoning or killing pool threads.
-
 extern crate bex2_runtime;
 
 use std::{
@@ -95,8 +88,6 @@ fn global_singleton_is_process_wide() {
 
 #[test]
 fn concurrent_offload_and_queued_cancellation() {
-    // 2-thread pool so we can fill both threads, enqueue a 3rd job, cancel it before
-    // it starts, and verify the cancelled job NEVER executes!
     let pool = BlockingPool::with_config(2, Duration::from_secs(5));
     let gate = Arc::new(Barrier::new(3));
     let release = Arc::new((Mutex::new(false), Condvar::new()));
@@ -116,10 +107,8 @@ fn concurrent_offload_and_queued_cancellation() {
         }));
     }
 
-    // Wait until both pool threads are actively occupied.
     gate.wait();
 
-    // Enqueue 64 tasks and immediately drop (cancel) half of them while queued!
     let executed_cancelled = Arc::new(AtomicUsize::new(0));
     let executed_live = Arc::new(AtomicUsize::new(0));
     let mut live_tasks = Vec::new();
@@ -139,7 +128,6 @@ fn concurrent_offload_and_queued_cancellation() {
         }
     }
 
-    // Release the two blocking barrier threads.
     {
         let (lock, cv) = &*release;
         *lock.lock().unwrap() = true;
@@ -172,7 +160,6 @@ fn panic_propagates_without_killing_pool() {
     }));
     assert!(caught.is_err());
 
-    // Pool thread must remain healthy and serve subsequent jobs!
     let ok = Arc::new(AtomicBool::new(false));
     let ok_bg = Arc::clone(&ok);
     let v = CondWaker::block_on(pool.spawn_blocking(move || {
@@ -183,17 +170,13 @@ fn panic_propagates_without_killing_pool() {
     assert!(ok.load(Ordering::SeqCst));
 }
 
-/// `NB-55`: Verifies `enqueue_job` immediately decrements `idle_threads` when notifying
-/// an idle worker so a concurrent burst spawns up to `max_threads` without stalling.
 #[test]
 fn nb55_concurrent_burst_claims_idle_worker_and_spawns_up_to_concurrency() {
     let pool = BlockingPool::with_config(4, Duration::from_secs(5));
 
-    // Warm up 1 worker and wait until it is idle.
     assert_eq!(CondWaker::block_on(pool.spawn_blocking(|| 1_u32)), 1);
     thread::sleep(Duration::from_millis(15));
 
-    // Submit 4 jobs that MUST all run concurrently to pass a 4-party barrier!
     let barrier = Arc::new(Barrier::new(4));
     let mut tasks = Vec::new();
     for i in 0..4usize {
@@ -208,8 +191,6 @@ fn nb55_concurrent_burst_claims_idle_worker_and_spawns_up_to_concurrency() {
     assert_eq!(pool.live_threads(), 4);
 }
 
-/// `NB-62`: Verifies `spawn_blocking_cancellable` wires `BlockingTask::drop` directly
-/// into `CancelFlag::is_cancelled()` so long-running polling loops exit promptly.
 #[test]
 fn nb62_spawn_blocking_cancellable_signals_cancel_flag_on_drop() {
     let pool = BlockingPool::with_config(2, Duration::from_secs(5));
@@ -244,14 +225,10 @@ fn nb62_spawn_blocking_cancellable_signals_cancel_flag_on_drop() {
     }
 }
 
-/// `NB-75`: Verifies a panicking `spawn_blocking` closure preserves its panic payload cleanly,
-/// never kills or poisons the worker thread, and dropping an already-panicked unpolled
-/// `BlockingTask` never panics in `Drop`.
 #[test]
 fn nb75_blocking_panic_payload_and_drop_safety() {
     let pool = BlockingPool::with_config(1, Duration::from_secs(5));
 
-    // 1. Panicking closure propagates payload cleanly on poll.
     let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         CondWaker::block_on(pool.spawn_blocking(|| -> i32 {
             panic!("nb75-blocking-boom");
@@ -268,7 +245,6 @@ fn nb75_blocking_panic_payload_and_drop_safety() {
         "unexpected panic: {msg}"
     );
 
-    // 2. Dropping an unpolled BlockingTask whose worker already panicked must never panic.
     let finished = Arc::new(AtomicBool::new(false));
     let finished_bg = Arc::clone(&finished);
     let task = pool.spawn_blocking(move || {
@@ -283,6 +259,5 @@ fn nb75_blocking_panic_payload_and_drop_safety() {
     thread::sleep(Duration::from_millis(5));
     drop(task);
 
-    // 3. The single worker thread survived both panics!
     assert_eq!(CondWaker::block_on(pool.spawn_blocking(|| 123_i32)), 123);
 }

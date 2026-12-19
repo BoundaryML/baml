@@ -1,16 +1,8 @@
-//! Safe accessor API for external code to read heap objects.
-//!
-//! External code cannot safely hold bare `HeapPtr` values across GC. This
-//! module provides an API that takes a `PermitProof<'_>` (obtained from any
-//! held `ActiveHeapPermit<T>`) to witness GC-exclusion at the type level.
-
 use bex_external_types::{BexExternalAdt, BexExternalValue, WeakHeapRef};
 use bex_vm_types::{Field, HeapPtr, InstanceRef, Object, PermitProof, Value};
 
 use crate::BexHeap;
 
-// Key types are realized: projections and type variables were substituted before
-// allocation. Only aliases need heap facts to decide whether keys are strings.
 struct MapKeyFacts;
 
 impl baml_type::normalize::TypeContext<bex_vm_types::TypeHead> for MapKeyFacts {
@@ -94,9 +86,7 @@ pub enum BexValue<'a> {
     HeapPtr(&'a HeapPtr),
     Value(&'a Value),
     OwnedValue(Value),
-    /// A float field, which an instance holds unboxed.
     Float(f64),
-    /// An int field with no inline encoding, which an instance holds unboxed.
     Int(i64),
 }
 
@@ -148,7 +138,6 @@ impl From<Field> for BexValue<'_> {
 }
 
 impl<'a> BexValue<'a> {
-    /// Whether the value is `null`.
     pub fn is_null(&self) -> bool {
         match self {
             BexValue::ExternalValue(value) => matches!(value, BexExternalValue::Null),
@@ -158,7 +147,6 @@ impl<'a> BexValue<'a> {
         }
     }
 
-    /// What the value is, for an access error.
     pub fn type_name(&self) -> String {
         match self {
             BexValue::Float(float) => float.to_string(),
@@ -261,15 +249,12 @@ impl<'a> BexValue<'a> {
         }
     }
 
-    /// The payload of a `rust class` instance. A tagged instance lives only on
-    /// the heap, so an external value is never one.
     pub fn as_rust_payload(
         self,
         heap: &BexHeap,
         permit: PermitProof<'a>,
     ) -> Result<bex_vm_types::RustPayload, AccessError> {
         self.as_object("rust instance", heap, permit, |ptr| {
-            // SAFETY: `as_object` resolved `ptr` under `permit`.
             let obj = unsafe { ptr.get() };
             let Object::RustInstance(instance) = obj else {
                 return Err(AccessError::TypeMismatch {
@@ -281,14 +266,6 @@ impl<'a> BexValue<'a> {
         })
     }
 
-    /// Extract a rooted host [`Handle`](bex_external_types::Handle) to a callable
-    /// BAML value (function, closure, or bound method).
-    ///
-    /// Used for `function`-typed sys-op arguments: a callable cannot be
-    /// serialized into a `BexExternalValue`, but it crosses the boundary as a
-    /// `BexExternalValue::Handle` (a GC root into the shared heap). The sys-op
-    /// holds the handle and later invokes it via `VmSpawner::spawn_with_callable`,
-    /// which validates that the handle actually points at a callable object.
     pub fn as_callable_handle(
         self,
         _heap: &BexHeap,
@@ -309,7 +286,6 @@ impl<'a> BexValue<'a> {
         permit: PermitProof<'a>,
     ) -> Result<&'a bex_str::BexStr, AccessError> {
         match self {
-            // Phase 3: BexExternalValue::String now holds BexStr directly.
             BexValue::ExternalValue(BexExternalValue::String(s)) => Ok(s),
             other => other.as_object("string", heap, permit, |ptr| {
                 let obj = unsafe { ptr.get() };
@@ -324,7 +300,6 @@ impl<'a> BexValue<'a> {
         }
     }
 
-    /// Copy the bytes of a `uint8array` value.
     pub fn as_uint8array(
         self,
         heap: &BexHeap,
@@ -345,10 +320,6 @@ impl<'a> BexValue<'a> {
         }
     }
 
-    /// Extract an `Arc<BigInt>` from a bigint value. External bigints are
-    /// stored as `BigInt` by value; heap bigints share an `Arc<BigInt>` —
-    /// in both cases the caller gets an owned `Arc` (cheap clone for the
-    /// heap case, fresh allocation for the external case).
     pub fn as_bigint(
         self,
         heap: &BexHeap,
@@ -371,7 +342,6 @@ impl<'a> BexValue<'a> {
         }
     }
 
-    /// The name of an enum variant, within its enum.
     pub fn as_variant_name(
         self,
         heap: &BexHeap,
@@ -382,7 +352,6 @@ impl<'a> BexValue<'a> {
                 Ok(variant_name.clone())
             }
             other => other.as_object("variant", heap, permit, |ptr| {
-                // SAFETY: `as_object` resolved `ptr` under `permit`.
                 let obj = unsafe { ptr.get() };
                 let Object::Variant(variant) = obj else {
                     return Err(AccessError::TypeMismatch {
@@ -390,7 +359,6 @@ impl<'a> BexValue<'a> {
                         actual: obj.to_string(),
                     });
                 };
-                // SAFETY: a live variant keeps its enum alive, under `permit`.
                 let enum_obj = unsafe { variant.enm.get() };
                 let Object::Enum(enm) = enum_obj else {
                     return Err(AccessError::TypeMismatch {
@@ -460,12 +428,6 @@ impl<'a> BexValue<'a> {
             .map(|cls| T::from(cls))
     }
 
-    /// Read a `type` argument at the sys-op lane's head.
-    ///
-    /// Identity travels with the type, so the definition tables a sys-op
-    /// consults can be keyed by declaration rather than by name — and nothing
-    /// returned here holds a pointer, so a collection during the sys-op's await
-    /// cannot invalidate it.
     pub fn as_baml_type_owned(
         self,
         heap: &BexHeap,
@@ -481,9 +443,6 @@ impl<'a> BexValue<'a> {
                     actual: obj.to_string(),
                 });
             };
-            // `Object::Type` stores a realized type at the runtime's head;
-            // carry identity and the declaration's own name off the heap, then
-            // widen into `RuntimeTy`.
             Ok(baml_type::RuntimeTy::from(
                 tv.ty
                     .try_map_heads(&mut bex_vm_types::TypeHead::to_tagged_name)
@@ -498,10 +457,6 @@ impl<'a> BexValue<'a> {
             BexValue::ExternalValue(BexExternalValue::Adt(BexExternalAdt::Type(ty))) => {
                 Ok(ty.clone())
             }
-            // A wire type names its runtime declarations by handle; each is
-            // read for its identity here, so the lane sees the declaration,
-            // not the reference. A compiled declaration keeps its spelling for
-            // the VM to resolve; a label beside a value is no reference at all.
             BexValue::ExternalValue(BexExternalValue::Adt(BexExternalAdt::WireType(wire))) => wire
                 .try_map_heads(&mut |head: &bex_external_types::WireHead<_>| match head {
                     bex_external_types::WireHead::Static(name) => {
@@ -519,8 +474,6 @@ impl<'a> BexValue<'a> {
                             Object::Interface(iface) => (iface.type_tag, iface.name()),
                             Object::TypeAlias(alias) => (alias.type_tag, alias.name()),
                             other => {
-                                // A host's `live` key can point at any object,
-                                // a string included, so the rendering is cut.
                                 return Err(AccessError::TypeMismatch {
                                     expected: "a declaration",
                                     actual: other.to_string().chars().take(80).collect(),
@@ -555,33 +508,20 @@ impl<'a> BexValue<'a> {
         }
     }
 
-    /// Attempts to own as much as possible.
-    /// If it can't be owned, it fails.
     pub fn as_owned_but_very_slow(
         self,
         heap: &BexHeap,
         _permit: PermitProof<'_>,
     ) -> Result<BexExternalValue, AccessError> {
-        // `_permit` is a zero-sized witness that GC exclusion is held; we don't
-        // need to thread it through the recursion since the proof only has to
-        // exist at the API boundary.
-        owned_inner(self, heap, /* lossy */ false, &mut Vec::new())
+        owned_inner(self, heap,  false, &mut Vec::new())
     }
 
-    /// Like `as_owned_but_very_slow`, but substitutes non-convertible leaves
-    /// (closures, functions, futures, bound methods, cells, function refs,
-    /// class/enum definitions) with a `<kind>` string placeholder rather than
-    /// failing the entire conversion.
-    ///
-    /// Use this for trace event payloads, where dropping the whole tree because
-    /// a single field happens to hold a closure is worse than emitting partial
-    /// data with a stub.
     pub fn as_owned_for_trace(
         self,
         heap: &BexHeap,
         _permit: PermitProof<'_>,
     ) -> Result<BexExternalValue, AccessError> {
-        owned_inner(self, heap, /* lossy */ true, &mut Vec::new())
+        owned_inner(self, heap,  true, &mut Vec::new())
     }
 }
 
@@ -704,10 +644,6 @@ fn owned_inner(
                 throws: throws.clone(),
             }),
         },
-        // Object path: either `HeapPtr` directly, or a `Value` whose payload
-        // is an object pointer. The two cases share a single object deep-
-        // copy via `convert_object`; scalar-typed `Value`s fall through to
-        // a separate `ValueKind` match.
         BexValue::HeapPtr(ptr) => convert_object(*ptr, heap, lossy, path),
         BexValue::Value(v) => {
             if let Some(ptr) = v.as_object_ptr() {
@@ -789,8 +725,6 @@ fn convert_object_body(
         Object::Future(..) => unconvertible("future"),
 
         Object::String(s) => Ok(BexExternalValue::String(s.clone())),
-        // Deep-copy path for trace payloads: no declared type is available here,
-        // so placeholder types with default attr are used.
         Object::Array(array) => Ok(BexExternalValue::Array {
             element_type: bex_external_types::WireTy::Unknown,
             items: array
@@ -865,17 +799,12 @@ fn convert_object_body(
                 .collect::<Result<_, _>>()?;
             Ok(BexExternalValue::Instance {
                 class_name: class.name().to_string(),
-                // Instances store realized class type args, which the external
-                // boundary carries as annotations.
                 type_args: instance
                     .type_args()
                     .iter()
                     .map(|arg| {
                         arg.try_map_heads(&mut bex_vm_types::TypeHead::to_annotation_head)
                             .or_else(|head| {
-                                // Lossy mode (traces) degrades the one
-                                // unnameable argument to `unknown` instead of
-                                // discarding the whole value tree.
                                 if lossy {
                                     return Ok(bex_external_types::WireTy::unknown());
                                 }
@@ -909,10 +838,6 @@ fn convert_object_body(
                 variant_name: variant_def.name.clone(),
             })
         }
-        // Only the described type crosses the boundary (BEP-066 H-4), and it
-        // crosses onto the sys-op lane's head: identity plus the declaration's
-        // own name, with no pointer to go stale if the collector runs while the
-        // sys-op awaits.
         Object::Type(tv) => Ok(BexExternalValue::Adt(BexExternalAdt::Type(
             baml_type::RuntimeTy::from(
                 tv.ty
@@ -925,9 +850,6 @@ fn convert_object_body(
         ))),
         Object::Bigint(bi) => Ok(BexExternalValue::Bigint((**bi).clone())),
         Object::Uint8Array(bytes) => Ok(BexExternalValue::Uint8Array(bytes.to_vec())),
-        // A media value, a rendered prompt or a host's value is a value of its
-        // own; other state has no form outside the VM, and a bare handle
-        // would lose the class it is an instance of.
         Object::RustInstance(instance) => {
             match bex_external_types::payload_value(&instance.payload) {
                 Some(value) => Ok(value),
@@ -939,12 +861,6 @@ fn convert_object_body(
         Object::Closure(_) => unconvertible("closure"),
         Object::BoundMethod(_) => unconvertible("bound_method"),
         Object::GenericFunction(_) => unconvertible("generic_function"),
-        // `HostClosure` is a callable wrapper for a host-owned value.
-        // The native sysop impl matches on `BexExternalValue::HostValue`
-        // and extracts the `Arc<HostValueArc>` from it, so unwrap the
-        // closure here to its underlying handle. The `ret_ty` field is
-        // *not* surfaced through this conversion (it flows separately
-        // via the type-arg channel of `SysOp::BamlHostCallHostValue`).
         Object::HostClosure(hc) => Ok(BexExternalValue::HostValue(std::sync::Arc::clone(
             &hc.handle,
         ))),
@@ -1120,7 +1036,6 @@ mod tests {
             )
             .unwrap(),
         ));
-        // SAFETY: nothing else holds the array; this test is its only reader.
         let Object::Array(array) = (unsafe { list.get() }) else {
             unreachable!()
         };

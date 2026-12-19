@@ -1,4 +1,3 @@
-//! Engine-owned native body tasks, independent of telemetry and VM ownership.
 #[cfg(not(target_arch = "wasm32"))]
 use std::{future::Future, sync::Mutex};
 
@@ -26,8 +25,6 @@ struct Reader {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl HttpReaders {
-    /// Admission and spawning share the shutdown lock: late sys-op completions
-    /// cannot start an untracked reader after the shutdown sweep.
     pub fn spawn(
         &self,
         release: CancellationToken,
@@ -50,8 +47,6 @@ impl HttpReaders {
         true
     }
 
-    /// All drains share one deadline. Abort every straggler before joining any
-    /// of them, so no task can access recording after shutdown returns.
     pub async fn shutdown(&self, budget: std::time::Duration) {
         let mut readers = {
             let mut registry = self

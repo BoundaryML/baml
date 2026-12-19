@@ -53,7 +53,6 @@ type AnnotatedSnippetSvg = {
   height: number;
 };
 
-/** Render source text and annotation shapes as a standalone SVG. */
 export function renderAnnotatedSnippet({
   code,
   tokens,
@@ -108,7 +107,6 @@ export function renderAnnotatedSnippet({
       code.indexOf(annotation.text, start + 1) >= 0
     )
       throw new Error(`Ambiguous annotation: ${annotation.text}`);
-    // A trailing line break should not annotate an empty next line.
     const significantEnd = start + annotation.text.replace(/\n+$/, '').length;
     return {
       ...annotation,
@@ -180,7 +178,6 @@ export function renderAnnotatedSnippet({
           leaderX = x1;
           leaderY = bottom;
         } else if (a.a.line !== a.b.line) {
-          // A curly brace follows the outside edge of the code block.
           const blockWidth =
             Math.max(
               ...lines.slice(a.a.line, a.b.line + 1).map((l) => l.length),
@@ -210,7 +207,6 @@ export function renderAnnotatedSnippet({
         }
         const isMultiline = a.a.line !== a.b.line;
         const labelX = a.mark === 'left-bar' ? x1 : leaderX + 60;
-        // Rightmost targets use the upper label lanes. Curves only run down/right.
         const finalLabelY =
           isMultiline && a.mark !== 'left-bar' ? leaderY + 6 : labelY;
         const endY = finalLabelY - 5;

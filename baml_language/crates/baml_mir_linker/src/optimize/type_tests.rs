@@ -1,58 +1,9 @@
-//! Class tests whose answer the tested local's declared type already gives.
-//!
-//! `while let node: Node<K, V> = cursor` with `cursor: Node<K, V>?` lowers to
-//! a full runtime test of `cursor` against `Node<K, V>`: the frame's `K` and
-//! `V` substituted into the template, then the instance's class and type
-//! arguments compared against it. Every value `cursor` can hold is `null` or a
-//! `Node<K, V>`, so the test answers "not `null`", which is one tag compare.
-//!
-//! The rule, for a test of local `x` (declared `S`) against class `C<A>`:
-//! if every member of `S` is `null` or `C<A'>` with `A'` the same types as `A`
-//! in this frame, the test is `x` is not `null`.
-//!
-//! Why it is exact:
-//! - A non-`null` value of `x` is of a member of `S`, so it is an instance of
-//!   `C` whose type arguments are `A'`. The runtime test (`is_type`) checks
-//!   the instance's class, then its type arguments against `A` up to
-//!   equivalence; `A'` and `A` are the same types, so it answers yes.
-//! - `null` is no instance, so the runtime test answers no, and so does the
-//!   null test. That holds even where `x` holds a `null` its type does not
-//!   admit (a `null` written to a `match` arm's place, which the verifier
-//!   counts as a retyping copy): the null test is decided by the value, not
-//!   by `S`.
-//! - `A'` is compared to `A` structurally. A type variable `T` in `A'` and a
-//!   `TypeArgRef(i)` in `A` are the same type only when `i` is `T`'s slot in
-//!   this frame: the slot of the one frame parameter named like `T`, which
-//!   must also be `T`'s own index. A frame with two parameters of that name,
-//!   or a block-scoped `let type T`, decides nothing. A member that is a type
-//!   variable (`x: T?` tested against `T`, where `T` may be instantiated to a
-//!   type that admits `null`), an interface, `unknown`, an alias or any other
-//!   kind of type decides nothing either.
-//! - Only a local that no closure captures and that is not a defaulted
-//!   parameter is tested: nothing else writes it between the test and the
-//!   bind, so the null test and the bind read the same value.
-//!
-//! Where a declared type is wrong at run time, the rule's premise fails. The
-//! verifier asserts that every `narrow` is shown by a test before it; what it
-//! counts but does not assert (`retyping-copy`) is a copy between a literal
-//! type and its base (no class member), a `null` written where the type does
-//! not admit it (decided by the null test, above), a `narrow` or `narrow_bind`
-//! that is not to a subtype (still guarded by its test or, for a type
-//! parameter, by a `TypeArgRef` this rule does not match), and a widened
-//! function. None puts a non-`null` value of another class into a local
-//! declared a class.
-
 use baml_bcu::mir::{
     BasicBlock, BlockId, Local, LocalDecl, MirFunctionBody, Operand, Place, RuntimeTy, Rvalue,
     Statement, StatementKind, Terminator, TyTemplate, TypeTest, UnaryOp,
 };
 use baml_type::ParamTy;
 
-/// Rewrite every class test the tested local's declared type decides into a
-/// null test, and strip provably-redundant generic type arguments from class
-/// tests over closed unions so lowering can emit a direct nominal tag compare.
-/// `frame` names the frame's type-argument slots, in slot order.
-/// Returns whether anything changed.
 pub(crate) fn decide_by_declared_type(body: &mut MirFunctionBody, frame: &[String]) -> bool {
     let mut changed = false;
     for index in 0..body.blocks.len() {
@@ -108,7 +59,6 @@ pub(crate) fn decide_by_declared_type(body: &mut MirFunctionBody, frame: &[Strin
                 Some((source, true)) => {
                     negate_null_test(body, index, statement, source);
                     changed = true;
-                    // Past the inserted null test.
                     statement += 1;
                 }
                 Some((_, false)) => {
@@ -133,8 +83,6 @@ pub(crate) fn decide_by_declared_type(body: &mut MirFunctionBody, frame: &[Strin
     changed
 }
 
-/// Whether testing `source` against `test` answers exactly "`source` is not
-/// `null`".
 fn is_not_null(body: &MirFunctionBody, source: Local, test: &TypeTest, frame: &[String]) -> bool {
     let TypeTest::Class { class, args } = test else {
         return false;
@@ -161,17 +109,6 @@ fn is_not_null(body: &MirFunctionBody, source: Local, test: &TypeTest, frame: &[
     })
 }
 
-/// Whether `source`'s declared type statically proves that any value of class
-/// `class` held by `source` MUST have type arguments equal to `args`.
-///
-/// When true (and `!args.is_empty()`), checking `class`'s nominal tag alone
-/// (`args.clear()`) is sound and equivalent to the full generic class test —
-/// e.g. `TyKind<H, T> = TyClass<H, T> | TyList<T> | ...` tested against
-/// `TyClass<H, T>`.
-///
-/// Fails closed on every opaque member (`Unknown`, `Interface`, `TypeVar`,
-/// `TypeAlias`, `AssociatedTypeProjection`) and whenever the union admits
-/// multiple different instantiations of `class` (e.g. `Box<int> | Box<string>`).
 fn class_args_implied(
     body: &MirFunctionBody,
     source: Local,
@@ -239,9 +176,6 @@ fn member_implies_class_args(
     }
 }
 
-/// Whether `declared` (a local's type) and `tested` (a test's template) are
-/// the same type in a frame whose slots are named `frame`. `false` when that
-/// cannot be told from their spelling.
 fn same_type(declared: &RuntimeTy, tested: &TyTemplate, frame: &[String]) -> bool {
     let all = |declared: &[RuntimeTy], tested: &[TyTemplate]| {
         declared.len() == tested.len()
@@ -288,9 +222,6 @@ fn same_type(declared: &RuntimeTy, tested: &TyTemplate, frame: &[String]) -> boo
     }
 }
 
-/// The frame slot that holds `param`: the one slot named like it, which must
-/// also be its index. `None` for a block-scoped parameter or a name two slots
-/// share.
 fn frame_slot(param: &ParamTy, frame: &[String]) -> Option<u32> {
     if param.is_scoped() {
         return None;
@@ -327,9 +258,6 @@ fn null_test(source: Local) -> Rvalue {
     }
 }
 
-/// `destination = narrow_bind source as C<A> -> [then, else]` becomes
-/// `t = is_type(source, null); branch t -> [else, bind]` and
-/// `bind: destination = narrow source; goto then`.
 fn split_narrow_bind(
     body: &mut MirFunctionBody,
     index: usize,
@@ -378,7 +306,6 @@ fn split_narrow_bind(
     body.blocks.push(bind_block);
 }
 
-/// `d = is_type(source, C<A>)` becomes `t = is_type(source, null); d = !t`.
 fn negate_null_test(body: &mut MirFunctionBody, index: usize, statement: usize, source: Local) {
     let is_null = bool_temp(body);
     let statements = &mut body.blocks[index].statements;
@@ -430,7 +357,6 @@ mod tests {
         RuntimeTy::TypeVar(ParamTy::new(index, Name::new(name)))
     }
 
-    /// `_2 = narrow_bind _1 as Box<TypeArgRef(slot)>` with `_1: source`.
     fn narrow_bind(source: RuntimeTy, slot: u32) -> MirFunctionBody {
         let boxed = RuntimeTy::Class(BOX, Box::new([type_var(0, "T")]));
         let mut entry = BasicBlock::new(BlockId(0));
@@ -462,7 +388,6 @@ mod tests {
             RuntimeTy::Class(BOX, Box::new([type_var(0, "T")])),
         ]));
 
-        // `x: Box<T>?` tested against `Box<T>`: a null test.
         let mut body = narrow_bind(optional_box.clone(), 0);
         assert!(decide_by_declared_type(&mut body, &frame));
         assert!(matches!(
@@ -470,11 +395,9 @@ mod tests {
             Some(Terminator::Branch { .. })
         ));
 
-        // `x: Box<T>?` tested against `Box<U>`: `T` may differ from `U`.
         let mut body = narrow_bind(optional_box, 1);
         assert!(!decide_by_declared_type(&mut body, &frame));
 
-        // `x: T?` tested against `Box<T>`: `T` may be any type.
         let mut body = narrow_bind(
             RuntimeTy::Union(Box::new([RuntimeTy::Null, type_var(0, "T")])),
             0,
@@ -489,8 +412,6 @@ mod tests {
         const ALIAS: TypeDefId = TypeDefId::new(3);
         let frame = ["T".to_owned(), "U".to_owned()];
 
-        // Closed union `Box<T> | Other<U> | int` tested against `Box<T>`:
-        // not a null test, but any `Box` instance must be `Box<T>`, so `args` clears.
         let closed = RuntimeTy::Union(Box::new([
             RuntimeTy::Class(BOX, Box::new([type_var(0, "T")])),
             RuntimeTy::Class(OTHER, Box::new([type_var(1, "U")])),
@@ -505,10 +426,8 @@ mod tests {
                 ..
             }) if *class == BOX && args.is_empty()
         ));
-        // Idempotent once args are empty.
         assert!(!decide_by_declared_type(&mut body, &frame));
 
-        // Same stripping on `Rvalue::IsType`.
         let mut is_type_body = MirFunctionBody {
             blocks: vec![BasicBlock {
                 statements: vec![Statement {
@@ -543,8 +462,6 @@ mod tests {
             } if *class == BOX && args.is_empty()
         ));
 
-        // Soundness rejections:
-        // 1. Multiple instantiations of `Box`: `Box<T> | Box<U>`
         let multi = RuntimeTy::Union(Box::new([
             RuntimeTy::Class(BOX, Box::new([type_var(0, "T")])),
             RuntimeTy::Class(BOX, Box::new([type_var(1, "U")])),
@@ -552,7 +469,6 @@ mod tests {
         let mut body = narrow_bind(multi, 0);
         assert!(!decide_by_declared_type(&mut body, &frame));
 
-        // 2. Opaque members (`Unknown`, `Interface`, `TypeVar`, `TypeAlias`)
         for opaque in [
             RuntimeTy::Unknown,
             RuntimeTy::Interface(IFACE, Box::new([]), Box::new([])),
@@ -567,7 +483,6 @@ mod tests {
             assert!(!decide_by_declared_type(&mut body, &frame));
         }
 
-        // 3. Mismatched type arg slot: `Box<T> | Other<U>` tested against `Box<U>`.
         let closed_mismatch = RuntimeTy::Union(Box::new([
             RuntimeTy::Class(BOX, Box::new([type_var(0, "T")])),
             RuntimeTy::Class(OTHER, Box::new([type_var(1, "U")])),

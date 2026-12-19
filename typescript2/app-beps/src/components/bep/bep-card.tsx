@@ -47,7 +47,6 @@ export function BepCard({
   openIssueCount,
   updatedAt,
 }: BepCardProps) {
-  // Use state with effect to avoid hydration mismatch
   const [relativeTime, setRelativeTime] = useState<string>("");
 
   useEffect(() => {

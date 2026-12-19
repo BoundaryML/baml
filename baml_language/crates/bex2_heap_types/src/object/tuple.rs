@@ -8,7 +8,6 @@ pub struct TupleObject {
     pub data: [TupleSlot],
 }
 
-// SAFETY: the tail is the elements.
 #[expect(unsafe_code)]
 unsafe impl ObjectTail for TupleObject {
     unsafe fn tail_len(prefix: &Self) -> u64 {

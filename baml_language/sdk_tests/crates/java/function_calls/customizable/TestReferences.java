@@ -1,8 +1,3 @@
-// Instances the runtime keeps to itself (`baml.hash.DefaultHasher`) cross as
-// references: one passed back is the same instance, wherever a class can sit.
-// Its state shows which instance a call reached: one hasher fed "a" and then
-// "b" hashes as a fresh one fed "ab".
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -27,7 +22,6 @@ class TestReferences {
         Fns.hash_after(hasher, "a");
         long fedTwice = Fns.hash_after(hasher, "b");
         assertEquals(Fns.hash_after(Fns.make_hasher(), "ab"), fedTwice);
-        // Negative control: a fresh hasher fed only "b" differs.
         assertNotEquals(Fns.hash_after(Fns.make_hasher(), "b"), fedTwice);
     }
 

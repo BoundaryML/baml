@@ -1,7 +1,4 @@
 // biome-ignore-all lint/style/useFilenamingConvention: Preserve the existing exported component path.
-/**
- * Renders a $media value — shows images inline, other types as a labelled badge.
- */
 
 import type { FC } from 'react';
 import { Badge } from '../components/ui/badge';
@@ -71,7 +68,6 @@ export const MediaRenderer: FC<ResultRendererProps> = ({
     );
   }
 
-  // PDFs and other media are not shown inline — show badge with url/name
   const ref =
     value.content_type === 'url' ? value.url : (value.name ?? '(base64)');
   return (

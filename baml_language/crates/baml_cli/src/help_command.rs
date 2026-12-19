@@ -24,12 +24,10 @@ Examples:
   Show help for running tests:
     baml help test")]
 pub(crate) struct HelpArgs {
-    /// Command path to document. Omit to show root help.
     #[arg(value_name = "COMMAND")]
     command: Vec<String>,
 }
 
-/// Rendered help. JSON is the plain text as one string.
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
 pub(crate) struct HelpText {
@@ -39,8 +37,6 @@ pub(crate) struct HelpText {
 }
 
 impl Report for HelpText {
-    // Always written directly. Interactive pagers can trap coding agents that
-    // run commands through a pseudo-terminal and wait for completion.
     fn text(&self, out: &mut dyn io::Write, style: &Style) -> io::Result<()> {
         let help = if style.enabled() {
             &self.ansi
@@ -59,7 +55,6 @@ impl Command for HelpArgs {
     type Output = HelpText;
 
     fn run(&self, _cx: &CommandContext) -> Result<Outcome<HelpText>> {
-        // A path that names no command is a mistake in the invocation.
         let rendered =
             render(&self.command).map_err(|error| crate::UsageError::new(error.to_string()))?;
         Ok(Outcome::ok(HelpText {

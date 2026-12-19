@@ -1,16 +1,3 @@
-//! Consumer smoke for the packaged `baml_bridge` crate + prebuilt engine
-//! cdylib, driven through a `baml-cli`-generated `baml_sdk`. Exercises both
-//! the sync and async entry points; a successful call proves the engine
-//! loaded and the version handshake passed (the loader rejects a version
-//! mismatch before any call). The verify workflow asserts the version triple
-//! (crate == dylib `version()` == plan canonical) separately.
-//!
-//! Cancellation and streaming are intentionally absent — those SDK features
-//! are not implemented yet; the verifier grows to cover them as they land.
-
-/// A consumer's own type: `arbitrary_precision` breaks numbers in untagged
-/// enums, so this only parses if linking the SDK left `serde_json`'s
-/// features alone.
 #[derive(serde::Deserialize, Debug, PartialEq)]
 #[serde(untagged)]
 enum NumberOrText {
@@ -19,8 +6,6 @@ enum NumberOrText {
 }
 
 fn main() {
-    // Linking the SDK must not turn on serde_json features for the whole
-    // build (#4377).
     let parsed: NumberOrText = serde_json::from_str("1.5").expect("untagged f64 parses");
     assert_eq!(parsed, NumberOrText::Number(1.5));
     let parsed: NumberOrText = serde_json::from_str(r#""x""#).expect("untagged text parses");
@@ -32,8 +17,6 @@ fn main() {
         "preserve_order is off"
     );
 
-    // The bridge types in the SDK's signatures are named through the SDK's
-    // own re-export: the consumer pins no second `baml_bridge` (#4374).
     let sync: Result<i64, baml_sdk::baml_bridge::Error> = baml_sdk::rt_int_sync(7);
     let sync = sync.expect("sync rt_int call");
     assert_eq!(sync, 7, "sync roundtrip");

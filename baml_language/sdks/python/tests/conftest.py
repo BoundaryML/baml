@@ -1,25 +1,10 @@
-"""
-Pytest configuration for bridge_python tests.
-
-Before running these tests, build and install the native module:
-
-    cd baml_language/crates/bridge_python
-    uv run maturin develop --uv
-    uv run pytest tests/ -v
-"""
 
 import http.server
 import json
 
 
 
-# ============================================================================
-# Shared mock LLM handler
-# ============================================================================
-
-
 class MockLLMHandler(http.server.BaseHTTPRequestHandler):
-    """Mock HTTP handler returning OpenAI-compatible chat completion responses."""
 
     def do_POST(self):
         content_length = int(self.headers.get("Content-Length", 0))
@@ -45,4 +30,4 @@ class MockLLMHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def log_message(self, format, *args):
-        pass  # suppress request logging
+        pass

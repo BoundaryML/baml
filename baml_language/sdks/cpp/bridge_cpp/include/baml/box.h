@@ -7,10 +7,6 @@
 
 namespace baml {
 
-// Deep-copying heap box (spec D9). Generated code breaks recursive class
-// cycles with it: unlike bare unique_ptr it keeps generated structs
-// copyable, and unlike std::optional it may hold an incomplete type.
-// Never null except in the moved-from state.
 template <typename T>
 class box {
  public:
@@ -40,9 +36,6 @@ class box {
   std::unique_ptr<T> ptr_;
 };
 
-// Nullable deep-copying heap box: the spelling of `T | null` when T is a
-// recursive class (std::optional requires a complete T; optional_box, like
-// box, only needs the forward declaration). Empty = BAML null.
 template <typename T>
 class optional_box {
  public:
@@ -82,6 +75,6 @@ class optional_box {
   std::unique_ptr<T> ptr_;
 };
 
-}  // namespace baml
+}
 
-#endif  // BAML_BOX_H_
+#endif

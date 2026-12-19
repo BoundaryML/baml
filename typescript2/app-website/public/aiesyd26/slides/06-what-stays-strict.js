@@ -1,10 +1,8 @@
-// Act 4: what stays strict. Failures first (prompts aren't boundaries), then execution boundaries, then measuring.
 (() => {
   Deck.title("act-4", "talk", "Act 4", "What stays strict", [
     "So the model writes the code now, and better models get more of the harness. Then the question is what's left for us.",
   ]);
 
-  // Shared pieces: a heading in the top left, like Act 1.
   const css = `
     <style>
       .a5 .kicker{position:absolute;left:140px;top:110px}
@@ -14,7 +12,6 @@
       .a5 .src{left:140px}
     </style>`;
 
-  // ---- 59: the cat comes back ----
   Deck.add({
     id: "still-control",
     section: "talk",
@@ -29,7 +26,6 @@
       <img class="cat" src="assets/terrified-cat.webp" alt="The terrified cat from Act 2">`,
   });
 
-  // ---- 60: how vs what. Presets slide from your side to the model's; capabilities stay. ----
   const presets = ["step order", "which tool next", "a fixed 30 s timeout", "what goes in context", "how to retry"];
   const kept = [
     ["which APIs it reaches", "sandbox · ch. 5, 8"],
@@ -76,7 +72,6 @@
         `<div class="node keep" style="top:${380 + i * 104}px" data-on="3:kept"><b>${t}</b><small>${s}</small></div>`).join("")}`,
   });
 
-  // ---- Real incidents first: why prompts aren't boundaries ----
   const ihCss = `${css}
       <style>
         .ih .shot{left:140px;top:280px;width:1640px;height:660px;background:var(--bg)}
@@ -102,7 +97,6 @@
       <a class="src" href="https://cdn.openai.com/o1-preview-system-card-20240917.pdf" target="_blank">cdn.openai.com/o1-preview-system-card-20240917.pdf</a>`,
   });
 
-  // ---- The paperclip maximizer: the same idea, taken all the way ----
   Deck.add({
     id: "paperclips",
     section: "talk",
@@ -147,7 +141,6 @@
       <a class="src" href="https://www.wiz.io/blog/wiz-and-hugging-face-address-risks-to-ai-infrastructure" target="_blank">wiz.io/blog/wiz-and-hugging-face-address-risks-to-ai-infrastructure</a>`,
   });
 
-  // ---- Prime Agent cheats at Factorio ----
   const pa = "https://www.primeintellect.ai/blog/prime-agent";
   Deck.add({
     id: "factorio-rcon",
@@ -200,7 +193,6 @@
       <a class="src" href="${pa}" target="_blank">primeintellect.ai/blog/prime-agent</a>`,
   });
 
-  // ---- 61, 62: what eval does ----
   Deck.add({
     id: "what-eval-does",
     section: "talk",
@@ -211,8 +203,6 @@
     html: `<div class="kicker">&nbsp;</div><h2>What does <code>eval</code> actually do?</h2>`,
   });
 
-  // The guide's "compiling a string" sequence (#seq-compile), at slide scale.
-  // lanes: 0 your program, 1 the compiler, 2 the new program
   const lane = [420, 960, 1500];
   const msgs = [
     ["go", 0, 1, `<code>create_baml_program({ "double.baml": src })</code>`],
@@ -281,8 +271,6 @@
       ${seqLbls}`,
   });
 
-  // ---- 63 to 68: one scope diagram. Each technique cuts arrows, or gives them back. ----
-  // targets: [key, label, left, top, edge path from the model's code]
   const targets = [
     ["env", "env vars", 1040, 352, "M1330 583 L1214 462"],
     ["fs", "files", 1480, 352, "M1450 583 L1566 462"],
@@ -291,7 +279,6 @@
   ];
   const mids = { env: [1272, 522], fs: [1508, 522], db: [1272, 758], keys: [1508, 758] };
   const JS = { env: "process.env", fs: "fs", db: "db", keys: "STRIPE_KEY" };
-  // states: per target, a list of edge states by step ("" plain, "on" open, "cut", "esc" escaped)
   const steps = (list) => list.map((st, i) => st && `${i}${i < list.length - 1 ? "-" + i : ""}:${st}`).filter(Boolean).join(" ");
   const nodeState = { on: "wait", esc: "wait", cut: "dim" };
   const nodeSteps = (list) => steps(list.map((s) => nodeState[s] || ""));
@@ -336,7 +323,6 @@
       .sc .say{position:absolute;left:140px;top:860px;width:820px;font:400 30px/1.35 var(--sans);color:var(--muted)}
       .sc .say b{color:var(--bad);font-weight:500}
     </style>`;
-  // eval: env, fs, db, keys open one by one (merges globals-problem + sees-everything + eval-every-door)
   const order = ["env", "fs", "db", "keys"];
   Deck.add({
     id: "sees-everything",
@@ -403,7 +389,6 @@
         states: { env: ["on", "on", "cut"], fs: ["on", "on", "cut"], db: ["on"], keys: ["cut"] } })}`,
   });
 
-  // ---- 69: the isolation rings (guide 2.4) ----
   const rings = [
     ["same process", "Microseconds", "Your memory, files, environment variables, network"],
     ["separate process", "Milliseconds", "Your files and network, unless the OS restricts them"],
@@ -452,7 +437,6 @@
       </div>`,
   });
 
-  // ---- 69a: the meme, after every way to run the model's code ----
   Deck.add({
     id: "sandbox-meme",
     section: "talk",
@@ -465,7 +449,6 @@
       <img src="assets/i-just-wanted-a-function.webp" alt="I just wanted it to call a function">`,
   });
 
-  // ---- 73: Continual-ARC ----
   Deck.add({
     id: "saved-stuff-help",
     section: "talk",
@@ -503,7 +486,6 @@
       </div>`,
   });
 
-  // ---- 74: measure it ----
   Deck.add({
     id: "measure-it",
     section: "talk",

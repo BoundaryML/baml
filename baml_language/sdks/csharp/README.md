@@ -1,32 +1,29 @@
 # C# bridge architecture
 
-The C# product has three C#-owned layers:
+The C# SDK and bridge span three C#-owned layers (paths relative to `baml_language/`):
 
-- `sdkgen_csharp` converts a compiler `CodegenModel` and bytecode into a
-  complete generated source tree. Its public boundary is
-  `generate_into(CSharpGenerateRequest) -> GenerationReport`.
-- `bridge_csharp/src` is the managed runtime shipped as `baml-bridge`. It owns
-  managed values, generated-code support, callbacks, streams, native loading,
-  and wire codecs.
-- `sdk_tests/crates/csharp` owns executable generator fixtures and the small
-  Rust fixture emitter used by C# protocol conformance tests.
+- `sdks/csharp/sdkgen_csharp` converts a compiler-emitted `baml_sdkgen_types::SymbolPool` and compiled bytecode (`program_bytes`) into a generated C# source tree via its internal `CodegenModel`. Its public boundary is `generate_into(CSharpGenerateRequest<'_>) -> Result<GenerationReport, GenerateIntoError>`.
+- `sdks/csharp/bridge_csharp/src` (`Baml.Bridge.csproj`, `net10.0`) is the managed runtime shipped as the `baml-bridge` NuGet package. It owns managed values (`Values/`), generated-code runtime support (`Generated/V1/`), native P/Invoke loading and callback dispatch (`Cffi/`), wire codecs (`Proto/`), lifecycle management (`Runtime/`), and exceptions (`Exceptions/`).
+- `sdk_tests/crates/csharp` (`sdk_test_csharp`) owns executable C# generator fixtures (`Fixtures.slnx`) and the `emit_optional_host_call_vectors` binary used by C# protocol conformance probes.
 
-The CLI discovers a C# generator, resolves its conventional `baml_sdk` directory, and calls the generation facade. `output_dir` selects the parent of that target-owned directory, matching every other generator. `sdkgen_csharp` supplies validated C# files to the shared output writer, which owns directory staging, manifests, collision checks, and atomic replacement.
+## CLI integration and output ownership
 
-Shared compiler and protocol crates expose language-neutral information only.
-In particular, the compiler preserves union discovery order; the C# generator
-normalizes unions before allocating names or rendering any C# layer. Resource
-classes are distinguished by compiler-emitted host-boundary representation
-metadata, not a C# or runtime list of class names.
+The CLI (`crates/baml_cli`) discovers `[bridge.<name>]` entries in `baml.toml` with `language = "csharp"` (which requires `naming_convention = "language"` and does not accept `package_name`), resolves the conventional `baml_sdk` directory under `destination` (defaulting to `.`), and invokes `sdkgen_csharp::generate_into`. Passing `--destination <PATH>` to `baml bridge build` overrides that target directory directly.
 
-The checked-in files under `bridge_csharp/src/Generated/V1` are C#-owned
-runtime support for source produced by `sdkgen_csharp`; they are maintained and
-tested as ordinary source. They are not protobuf output and have no separate
-regeneration command. C# protobuf classes are generated into `obj/` by
-`Grpc.Tools` from the canonical `bridge_ctypes/types` schemas during build and
-are never checked in.
+`sdkgen_csharp` validates generated `.g.cs` paths, headers, UTF-8/LF formatting, metadata, and bytecode fingerprints before handing the file set to `baml_sdkgen_types::write_generated_output`, which owns staging, `.baml-generator-output.json` manifests, collision checks, locking, and atomic directory replacement.
 
-Generated fixture `baml_sdk/` directories are recreated by the SDK test harness and ignored. `sdk_test_csharp::generated_baml_clients_are_not_tracked` guards that policy.
+## Language-neutral boundary and C# normalization
 
-See [ABI.md](ABI.md) for the native and wire contracts and
-[DEVELOPMENT.md](DEVELOPMENT.md) for generation, testing, and release commands.
+Shared compiler and protocol crates expose language-neutral metadata only:
+
+- The compiler preserves union discovery order; `sdkgen_csharp` normalizes the model (sorting, deduplicating, and ordering `Null` last in `normalize.rs`) before allocating C# names or rendering source files.
+- Host-boundary crossing behavior is carried by compiler-emitted `baml_type::ClassCrossing` metadata (`Fields`, `Opaque`, `Stream`, `FunctionSpec`, `Media(_)`, `Prompt`, `HostValue`). Opaque runtime handle classes cross via `ClassCrossing::Opaque`, while composite handle-bearing stdlib classes that cross by fields (`baml.http.*`, `baml.csv.*`) are currently projected to resource wrappers in `sdkgen_csharp/src/semantic.rs`.
+
+## Checked-in runtime support vs. generated code
+
+- Files under `sdks/csharp/bridge_csharp/src/Generated/V1/` are C#-owned runtime support for code emitted by `sdkgen_csharp`. They are maintained and tested as ordinary source—not protobuf output—and have no regeneration step.
+- C# protobuf classes are generated into `obj/` at build time by `Grpc.Tools` from the canonical schemas under `crates/bridge_ctypes/types/baml_bridge/cffi/v1/` and are never checked in.
+- `sdks/csharp/bridge_csharp/src/Values/BamlUnion.cs` is checked-in mechanical runtime source generated by `sdks/csharp/bridge_csharp/tools/Baml.UnionGenerator`.
+- Generated fixture `baml_sdk/` directories under `sdk_tests/crates/csharp/` are gitignored and recreated by the SDK test harness; `sdk_test_csharp::tests::test_generated_baml_clients_are_not_tracked` enforces that they remain untracked.
+
+See [ABI.md](ABI.md) for the native ABI and wire contracts, and [DEVELOPMENT.md](DEVELOPMENT.md) for build, test, regeneration, and release workflows.

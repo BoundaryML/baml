@@ -1,10 +1,3 @@
-"""Roundtrip coverage for `baml_sdk.literals` — literal Ty variants.
-
-Float literals are intentionally absent (Python `Literal` rejects
-floats). The negative-literal-as-field case is still parser-blocked, but
-the function-return form `return_literal_neg_one() -> -1` emits and is
-exercised here.
-"""
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
 from baml_sdk.literals import (

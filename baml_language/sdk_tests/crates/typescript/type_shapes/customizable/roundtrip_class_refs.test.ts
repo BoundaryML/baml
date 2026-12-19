@@ -1,4 +1,3 @@
-// Roundtrip coverage for baml_sdk/class_refs — ported from test_class_refs.py.
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import { Inner, Outer, make_outer_sync, round_trip_inner_sync, round_trip_outer_sync } from "./baml_sdk/class_refs/index.js";

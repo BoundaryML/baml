@@ -1,6 +1,3 @@
-/**
- * BEP Skill for Claude Code - embedded as a string constant.
- */
 export const BEP_SKILL = `---
 name: bep
 description: Work with BAML Enhancement Proposals — create, edit, review, or push BEPs.

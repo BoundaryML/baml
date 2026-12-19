@@ -294,7 +294,6 @@ function writeStoredEnvVars(vars: EnvVars) {
       store.setItem(ENV_VARS_STORAGE_KEY, JSON.stringify(vars));
     }
   } catch {
-    // Storage may be unavailable or full; env vars still work in memory.
   }
 }
 

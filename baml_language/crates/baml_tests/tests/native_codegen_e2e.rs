@@ -1,6 +1,3 @@
-//! Checks that the generated files of the `std_*` crates are up to date with the
-//! BAML standard library. With `BAML_SYNC_STD_CRATES=1`, it writes them instead.
-
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},

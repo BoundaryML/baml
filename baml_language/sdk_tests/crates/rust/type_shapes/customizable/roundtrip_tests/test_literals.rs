@@ -1,13 +1,3 @@
-//! Roundtrip coverage for `baml_sdk::literals` — literal Ty variants.
-//!
-//! Float literals are intentionally absent (Python `Literal` rejects
-//! floats). The negative-literal-as-field case is still parser-blocked, but
-//! the function-return form `return_literal_neg_one() -> -1` emits and is
-//! exercised here.
-
-// PROVISIONAL: literal types have no Rust SDK design yet. This port assumes
-// they surface as their base primitive types (i64 / String / bool) in
-// generated signatures and struct fields.
 use baml_sdk::literals::{
     Literals, return_literal_draft_sync, return_literal_escaped_sync, return_literal_false_sync,
     return_literal_neg_one_sync, return_literal_true_sync, return_literal42_sync,

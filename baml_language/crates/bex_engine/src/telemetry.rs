@@ -1,4 +1,3 @@
-//! Engine integration for the chunk processor and recording publisher.
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
@@ -16,14 +15,6 @@ const BOUNDARY_API_KEY: &str = "BOUNDARY_API_KEY";
 
 pub(crate) mod environment;
 
-/// One recording per engine, delivered to local files or BCS. Cloud payload
-/// failures discard that payload and allow later delivery. Initial cloud authorization
-/// failure warns and stops the export by default; artifacts can explicitly opt into
-/// aborting execution. Later revocation only stops the export. A stopped export
-/// never disables recording, so span ids and `$trace` hooks keep working. Local
-/// storage and fatal worker failures disable recording. Delivery errors remain available through
-/// `BexEngine::telemetry_result` and initial refusal through
-/// `BexEngine::initial_cloud_authorization_error`.
 pub struct TelemetryRecording {
     id: RecordingId,
     config: RecordingConfig,
@@ -37,8 +28,6 @@ pub struct TelemetryRecording {
     recording_override: RecordingOverride,
 }
 
-/// Describes the build of a program's package; see
-/// [`TelemetryRecording::with_build`].
 pub type BuildProvider = Box<dyn FnOnce() -> Option<btel_types::BuildRegistration> + Send>;
 enum Destination {
     InvalidConfiguration(Box<bcs_api::diagnostics::Diagnostic>),
@@ -66,7 +55,6 @@ pub(crate) enum RecordingDelivery {
         initial_auth_error: Arc<OnceLock<EngineError>>,
         initial_failure: InitialFailurePolicy,
         recording_override: RecordingOverride,
-        /// Builds registered with BCS carry their source text.
         upload_source: bool,
         #[cfg(feature = "telemetry_diagnostics")]
         gauges: Arc<btel_bcs::PublisherGauges>,
@@ -74,8 +62,6 @@ pub(crate) enum RecordingDelivery {
 }
 
 impl RecordingDelivery {
-    /// How a package compiled at run time describes itself as a build, when
-    /// this delivery registers builds: only BCS takes them.
     pub(crate) fn record_build(&self) -> Option<bex_vm_types::RecordBuild> {
         match self {
             Self::Cloud { upload_source, .. } => Some(bex_vm_types::RecordBuild {
@@ -85,14 +71,12 @@ impl RecordingDelivery {
         }
     }
 
-    /// Register a build with BCS in the background.
     pub(crate) fn register_build(&self, build: &btel_types::BuildRegistration) {
         if let Self::Cloud { delivery, .. } = self {
             delivery.handle().register_build(build);
         }
     }
 
-    /// Start cloud delivery's shutdown timeout. Local files have none.
     pub(crate) fn start_draining(&self) {
         if let Self::Cloud { delivery, .. } = self {
             delivery.start_draining();
@@ -196,8 +180,6 @@ impl RecordingDelivery {
 }
 
 impl TelemetryRecording {
-    /// Resolve an artifact's explicitly permitted bindings without changing process
-    /// environment. Embedded credentials never fall back to an ambient login or key.
     pub fn from_artifact(policy: &ArtifactTelemetry) -> Result<Self, EngineError> {
         Self::destination_of(policy)
             .map(|recording| recording.with_source_upload(!policy.omit_source))
@@ -216,8 +198,6 @@ impl TelemetryRecording {
         {
             return Ok(Self::user_files(RecordingConfig::default()));
         }
-        // An unusable endpoint must not stop the program. Record locally, as
-        // without cloud credentials.
         let endpoint = match bcs_api::endpoint(policy.api_url.as_deref()) {
             Ok(endpoint) => endpoint,
             Err(error) => {
@@ -304,7 +284,6 @@ impl TelemetryRecording {
         Ok(recording)
     }
 
-    /// Resolve the selected endpoint and credential without making a network request.
     pub fn from_boundary_env() -> Option<Self> {
         btel_settings::mode::from_env().ok().flatten()?;
         if baml_env::string_var(BOUNDARY_API_KEY).ok()?.as_deref()
@@ -315,10 +294,6 @@ impl TelemetryRecording {
         Self::from_boundary_defaults(None, None)
     }
 
-    /// Hosts pass artifact/project defaults; process environment variables take precedence.
-    /// Invalid Boundary configuration cancels engine startup with a shared diagnostic.
-    /// `None` selects the host's local
-    /// default, either because there is no cloud credential or the key is `local`.
     pub fn from_boundary_defaults(project: Option<&str>, api_url: Option<&str>) -> Option<Self> {
         btel_settings::mode::from_env().ok().flatten()?;
         let api_key = baml_env::string_var(BOUNDARY_API_KEY).ok()?;
@@ -395,8 +370,6 @@ impl TelemetryRecording {
         Some(recording)
     }
 
-    /// Deliver through the proposed BCS prepare protocol and presigned PUTs.
-    /// No worker starts until engine construction. There is no durable spool.
     pub fn cloud(
         config: RecordingConfig,
         publisher: btel_bcs::CloudPublisherConfig,
@@ -425,12 +398,6 @@ impl TelemetryRecording {
         }
     }
 
-    /// Write to `<project-root>/.baml/btel/recordings/<recording-id>`.
-    /// Snapshots share `<project-root>/.baml/btel/cas/v4` across recordings.
-    /// The caller supplies the resolved BAML project root; the engine does not
-    /// rediscover it from the working directory or source paths. Packed binary
-    /// hosts without a project root should use [`Self::user_files`].
-    /// File output remains explicitly enabled.
     pub fn local_files(project_root: impl AsRef<Path>, config: RecordingConfig) -> Self {
         Self {
             id: btel_types::new_recording_id(),
@@ -453,10 +420,6 @@ impl TelemetryRecording {
         }
     }
 
-    /// Override the root: recordings use `<directory>/<recording-id>` and shared
-    /// CAS uses `<directory>/cas/v4`. No I/O or worker
-    /// starts until engine construction; `BAML_TELEMETRY=off` ignores this output.
-    /// Existing recording directories are never reused. Shutdown awaits writes.
     pub fn local_files_in(directory: impl Into<PathBuf>, config: RecordingConfig) -> Self {
         let recordings = directory.into();
         let cas = recordings.join("cas");
@@ -474,11 +437,6 @@ impl TelemetryRecording {
         }
     }
 
-    /// Write recordings and shared CAS blobs beneath the BAML home: `BAML_HOME`
-    /// when non-empty, otherwise `~/.baml` (or `.baml` when no home is available).
-    /// Uses `btel/recordings` and `btel/cas` within that root.
-    /// Resolve the BAML home only when the enabled engine starts recording.
-    /// Intended for packed programs and SDK hosts without a project.
     pub fn user_files(config: RecordingConfig) -> Self {
         Self {
             id: btel_types::new_recording_id(),
@@ -496,12 +454,6 @@ impl TelemetryRecording {
         }
     }
 
-    /// When recording to the BAML home without an explicit `BAML_HOME`, prefer
-    /// the BAML project enclosing the working directory, where
-    /// `baml query --local` reads. Falls back to the BAML home when there is no
-    /// project or its directory cannot be created. For SDK hosts, which run
-    /// from their project; a packed program launched elsewhere must not write
-    /// into an unrelated project.
     #[must_use]
     pub fn preferring_cwd_project(mut self) -> Self {
         if let Destination::UserFiles { project_from_cwd } = &mut self.destination {
@@ -521,54 +473,35 @@ impl TelemetryRecording {
         self
     }
 
-    /// What runs this engine: `baml` (the CLI), `lsp`, `pack`, `python`, ...
     #[must_use]
     pub fn with_host(mut self, host: impl Into<String>) -> Self {
         self.host = host.into();
         self
     }
 
-    /// The project's BAML sources, `(path, content)`, stored once in the CAS
-    /// so a recording can be read against the code that produced it.
     #[must_use]
     pub fn with_sources(mut self, sources: Vec<(String, String)>) -> Self {
         self.sources = sources;
         self
     }
 
-    /// How to describe the build of the program's package (its git commit,
-    /// source hash and unit hash). Called at most once, and only when the
-    /// recording starts, so a host pays for reading git and formatting
-    /// sources only then. Every recording writes the build in its header;
-    /// a cloud recording also registers it with BCS (BEP-088).
     #[must_use]
     pub fn with_build(mut self, build: BuildProvider) -> Self {
         self.build = Some(build);
         self
     }
 
-    /// Whether builds registered with BCS carry their source text: the
-    /// program's own, and those of packages it compiles at run time.
-    /// On unless the project opts out (`upload_source = false`).
     #[must_use]
     pub fn with_source_upload(mut self, upload_source: bool) -> Self {
         self.upload_source = upload_source;
         self
     }
 
-    /// Whether this recording's destination takes builds: only BCS does.
     #[must_use]
     pub fn registers_builds(&self) -> bool {
         matches!(self.destination, Destination::Cloud { .. })
     }
 
-    /// Register `build` with this recording's BCS destination on the
-    /// calling thread, for a build that runs no program (`baml pack`,
-    /// `baml generate`). Nothing is sent to any other destination.
-    ///
-    /// # Errors
-    ///
-    /// The Boundary configuration is invalid, or BCS did not take the build.
     pub fn register_build(
         &self,
         mut build: btel_types::BuildRegistration,
@@ -588,8 +521,6 @@ impl TelemetryRecording {
         }
     }
 
-    /// The build of the program's package, without its source text when the
-    /// project keeps it from BCS.
     fn build(&mut self) -> Option<btel_types::BuildRegistration> {
         let mut build = self.build.take()?()?;
         if !self.upload_source {
@@ -598,15 +529,10 @@ impl TelemetryRecording {
         Some(build)
     }
 
-    /// Where the host records how the process ended.
     pub(crate) fn process_exit(&self) -> Arc<btel_types::ProcessExitSlot> {
         Arc::clone(&self.exit)
     }
 
-    /// Assemble process identity and its captured context. Process arguments are
-    /// always omitted so secrets passed on the command line are never recorded;
-    /// local recordings retain inline source snapshots while cloud uploads use
-    /// build registration.
     fn process(
         &self,
         launch_context: &btel_types::context::Context,
@@ -618,14 +544,11 @@ impl TelemetryRecording {
                 process_id: bex_events::ids::ProcessEuid::current().0,
                 baml_version: baml_version::CANONICAL_VERSION.to_owned(),
                 host: self.host.clone(),
-                // Arguments can hold secrets (`--api-key ...`), so recordings
-                // omit them regardless of destination.
                 command: Vec::new(),
                 started_at_unix_ns: process_started_at_unix_ns(),
                 os: std::env::consts::OS.to_owned(),
                 arch: std::env::consts::ARCH.to_owned(),
             },
-            // Cloud source uploads are a separate feature; local recordings retain their code.
             sources: (matches!(
                 self.destination,
                 Destination::LocalFiles { .. } | Destination::UserFiles { .. }
@@ -641,8 +564,6 @@ impl TelemetryRecording {
             ),
             exit: Arc::clone(&self.exit),
             program_id,
-            // BCS names the build of a span from the header: it links the
-            // functions of the package the build produced to it.
             build,
         }
     }
@@ -663,8 +584,6 @@ impl TelemetryRecording {
     > {
         let transport = btel_settings::transport::ChunkConfig::default();
         let build = self.build();
-        // A host that compiled the program describes the build; a program
-        // read from an artifact carries the build that wrote the artifact.
         let named = build
             .as_ref()
             .map(|registration| registration.build.clone())
@@ -715,8 +634,6 @@ impl TelemetryRecording {
                 let last = roots.len().saturating_sub(1);
                 for (index, (root, cas)) in roots.into_iter().enumerate() {
                     let failure = control.clone();
-                    // The CAS is first written with the first snapshot, after a
-                    // fallback is no longer possible.
                     let cas_ready = if index < last {
                         cas_accepts_writes(&cas, self.id)
                     } else {
@@ -753,8 +670,6 @@ impl TelemetryRecording {
                         publisher
                     }
                     Err(error) => {
-                        // Failure to create the directory/file worker also must not
-                        // prevent application startup. No automatic retry.
                         tracing::warn!(%error, "telemetry recording startup disabled");
                         control.disable(btel_processor::RuntimeError(format!(
                             "telemetry recording startup: {error}"
@@ -770,7 +685,6 @@ impl TelemetryRecording {
         Ok((runtime, delivery.map(RecordingDelivery::Local)))
     }
 
-    /// Start bounded cloud recording; only an explicit abort policy may cancel application work.
     #[expect(clippy::too_many_arguments)]
     fn start_cloud(
         id: RecordingId,
@@ -794,10 +708,7 @@ impl TelemetryRecording {
         EngineError,
     > {
         delivery_config.initial_recording_id = Some(id);
-        // Apply the resolved policy to every initial connection failure.
         delivery_config.terminal_initial_connection = true;
-        // Telemetry observes execution. Reuse the artifact fail-open policy unless
-        // the publisher explicitly selected a different initial-failure action.
         let initial_failure = initial_failure.cloned().unwrap_or_default();
         let initial_auth_cancel = crate::CancellationToken::new();
         let mut delivery = None;
@@ -831,7 +742,6 @@ impl TelemetryRecording {
                                 InitialFailureAction::Ignore => {}
                             }
                         }
-                        // Only the export stops: execution keeps its spans and hooks.
                         failure.fail_export(btel_processor::RuntimeError(error.to_string()));
                         if !matches!(
                             error,
@@ -884,9 +794,6 @@ impl TelemetryRecording {
     }
 }
 
-/// Recording and CAS directories for [`TelemetryRecording::user_files`], most
-/// preferred first. `cwd` is set only when the recording prefers the project
-/// enclosing it.
 fn user_file_roots(
     baml_home: Option<std::ffi::OsString>,
     cwd: Option<&Path>,
@@ -946,8 +853,6 @@ fn artifact_configuration_error(
     EngineError::CloudAuthorization(Box::new(diagnostic))
 }
 
-/// A warning the host must see, on stderr: SDK hosts install no `tracing`
-/// subscriber. A closed or broken stderr is not worth a panic.
 fn warn_host(message: &str) {
     use std::io::Write as _;
     let _ = writeln!(std::io::stderr().lock(), "warning: {message}");
@@ -967,9 +872,6 @@ fn emit_initial_warning(
     warn_host(&message);
 }
 
-/// Append `diagnostics` to `path` as one JSON line, in one write: processes
-/// sharing the file append concurrently, and a line written in pieces would
-/// interleave with theirs.
 #[cfg(feature = "telemetry_diagnostics")]
 pub fn append_diagnostics_line(
     path: &std::path::Path,
@@ -984,9 +886,6 @@ pub fn append_diagnostics_line(
         .and_then(|mut file| file.write_all(line.as_bytes()))
 }
 
-/// The file `DEV_BAML_TELEMETRY_DIAGNOSTICS_FILE` names, read once at engine
-/// construction. A dev-only, feature-gated knob: an invalid value (a relative
-/// path, or not unicode) panics with a clear message instead of being ignored.
 #[cfg(feature = "telemetry_diagnostics")]
 pub(crate) fn diagnostics_file() -> Option<std::path::PathBuf> {
     baml_env::path_var("DEV_BAML_TELEMETRY_DIAGNOSTICS_FILE")
@@ -1010,11 +909,8 @@ fn initial_diagnostic(
     }
 }
 
-/// Sources beyond this are cut from the snapshot, which says so.
 const SOURCES_MAX_BYTES: usize = 64 << 20;
 
-/// When this process first described itself: close to its start, and the
-/// same for every engine it creates.
 fn process_started_at_unix_ns() -> i64 {
     static STARTED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     *STARTED.get_or_init(unix_now_ns)
@@ -1029,15 +925,11 @@ fn unix_now_ns() -> i64 {
 }
 
 impl BexEngine {
-    /// Whether a panic escaped any root call of this engine.
     pub fn root_panicked(&self) -> bool {
         self.root_panicked
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// The host is finalizing its BAML lifetime with `status`: engines shut
-    /// down after this end their recordings with it. Hosts call it before
-    /// shutdown; SDK hosts use `Unknown` when the OS exit outcome is not known.
     pub fn record_process_exit(&self, status: btel_types::ProcessStatus) {
         if let Some(exit) = self
             .telemetry
@@ -1051,9 +943,6 @@ impl BexEngine {
         }
     }
 
-    /// Configure encoded-file delivery before initialization executes. Existing
-    /// constructors run the diagnostic processor without creating a recording.
-    /// `BAML_TELEMETRY=off` disables it even when a recording is supplied.
     pub fn new_with_telemetry_recording(
         program: bex_vm_types::Program,
         sys_ops: Arc<sys_ops::SysOps>,
@@ -1075,14 +964,12 @@ impl BexEngine {
         )
     }
 
-    /// No recording is created when `BAML_TELEMETRY=off`.
     pub fn telemetry_recording_id(&self) -> Option<RecordingId> {
         self.telemetry
             .as_ref()
             .and_then(|telemetry| telemetry.recording_id)
     }
 
-    /// Local output directory, when configured and telemetry is enabled.
     pub fn telemetry_recording_directory(&self) -> Option<&Path> {
         self.telemetry
             .as_ref()?
@@ -1091,22 +978,12 @@ impl BexEngine {
             .and_then(RecordingDelivery::directory)
     }
 
-    /// `None` when telemetry is off or processing without a known error.
-    /// Cloud payload loss returns a retained error even if later uploads succeed;
-    /// an error does not necessarily mean recording is disabled.
-    /// After shutdown, `Some(Ok(()))` means all published
-    /// chunks were consumed and accepted delivery completed. Cloud PUT success
-    /// does not imply ingestion or query availability. Local storage failures
-    /// disable recording independently of application execution. It does not assert
-    /// complete captures, final clock validity, or a `RecordingEnd` marker.
     pub fn telemetry_result(&self) -> Option<Result<(), btel_processor::RuntimeError>> {
         self.telemetry
             .as_ref()
             .and_then(super::telemetry_state::EngineTelemetry::result)
     }
 
-    /// Initial ingestion failure is fatal only under an explicit abort policy.
-    /// Shutdown joins the initial request even when the program produces no recordings.
     pub fn initial_cloud_authorization_error(&self) -> Option<EngineError> {
         self.telemetry
             .as_ref()?
@@ -1115,8 +992,6 @@ impl BexEngine {
             .initial_auth_error()
     }
 
-    /// The recording policy already warned or deliberately ignored an initial failure.
-    /// Delivery errors remain inspectable through `telemetry_result`.
     pub fn initial_telemetry_failure_handled(&self) -> bool {
         self.telemetry
             .as_ref()
@@ -1132,10 +1007,6 @@ impl BexEngine {
             .initial_auth_cancel()
     }
 
-    /// Number of discarded cloud prepare groups or upload targets, not events or
-    /// retry attempts. Zero for local recording or when telemetry is off. Work
-    /// dropped once delivery is disabled, including by the shutdown timeout, is
-    /// not counted: `telemetry_result` reports the disabling error.
     pub fn telemetry_delivery_loss_count(&self) -> u64 {
         match self
             .telemetry
@@ -1147,8 +1018,6 @@ impl BexEngine {
         }
     }
 
-    /// Metadata segments evicted from bounded cloud replay storage. An eviction
-    /// is not confirmed upload loss: an in-flight copy may still succeed.
     pub fn telemetry_metadata_replay_evictions(&self) -> u64 {
         match self
             .telemetry
@@ -1162,14 +1031,8 @@ impl BexEngine {
         }
     }
 
-    /// Everything the `telemetry_diagnostics` feature counts, as JSON: the
-    /// producers' pools and cold paths, and cloud delivery's progress and
-    /// losses. `None` when telemetry is off. Readable at any time; shutdown
-    /// logs it and appends it to `DEV_BAML_TELEMETRY_DIAGNOSTICS_FILE` when set.
     #[cfg(feature = "telemetry_diagnostics")]
     pub fn telemetry_diagnostics(&self) -> Option<serde_json::Value> {
-        // Every field of every reading is named here, so a field added to
-        // one of them is a compile error until it is reported or dismissed.
         let telemetry = self.telemetry.as_ref()?;
         let btel_processor::Diagnostics {
             captures:
@@ -1326,9 +1189,6 @@ impl BexEngine {
         }))
     }
 
-    /// At shutdown: log the diagnostics, and append them as one JSON line to
-    /// the file `DEV_BAML_TELEMETRY_DIAGNOSTICS_FILE` named at construction,
-    /// so every engine of a load test leaves its row.
     #[cfg(feature = "telemetry_diagnostics")]
     pub(crate) fn report_telemetry_diagnostics(&self) {
         let Some(diagnostics) = self.telemetry_diagnostics() else {
@@ -1350,7 +1210,6 @@ impl BexEngine {
         }
     }
 
-    /// Last advisory heartbeat error, independent of recording delivery success.
     pub fn telemetry_heartbeat_error(&self) -> Option<btel_bcs::liveness::HeartbeatError> {
         self.telemetry
             .as_ref()?
@@ -1374,9 +1233,6 @@ mod source_privacy_tests {
     use super::*;
 
     #[test]
-    /// Cloud process snapshots gain environment metadata without source text,
-    /// which reaches BCS by the build's registration; local snapshots retain
-    /// their sources and unmodified launch context. Both name the build.
     fn cloud_recordings_exclude_sources_while_local_recordings_remain_readable() {
         let sources = vec![(
             "main.baml".to_owned(),
@@ -1434,7 +1290,6 @@ mod source_privacy_tests {
         assert!(local_process.info.command.is_empty());
         assert_eq!(local_process.build, Some(build().build));
         assert_eq!(local_process.program_id, program_id);
-        // A project that opts out registers its builds without their text.
         let registered = cloud.build();
         assert_eq!(
             registered,

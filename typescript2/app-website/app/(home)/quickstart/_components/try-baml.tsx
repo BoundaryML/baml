@@ -3,13 +3,7 @@
 import { Fragment, type ReactNode, useEffect, useState } from 'react';
 import styles from './try-baml.module.css';
 
-// Shared "Try BAML" install unit used by /quickstart and the /explore
-// "Try it out!" section. Humans pick an install method + editor and get the
-// commands; agents get one paste-in prompt that sets everything up.
-
 type Tab = 'humans' | 'agents';
-// `out` renders as terminal output under the command: dimmer, no `$`, and
-// never included in what the copy button puts on the clipboard.
 type Line = { cmd?: string; note?: string; out?: string[] };
 type Opt = {
   id: string;
@@ -183,14 +177,6 @@ const ENV_OPTS: Opt[] = [
   },
 ];
 
-// Host-language bridges. `add` is the exact output_type accepted by
-// `baml generate add`, straight from OutputType::add_name in
-// baml_cli/src/generate.rs — the names are not free-form, so keep them in sync
-// with that enum. `next` is what the CLI reports as the remaining host-side
-// step. It renders as terminal output rather than as an instruction, so this
-// page is never the authority on package names or versions. Kotlin has no
-// generator of its own: it consumes the Java output through a Kotlin-flavored
-// runtime the Gradle plugin wires up automatically.
 type Bridge = {
   id: string;
   label: string;
@@ -199,17 +185,12 @@ type Bridge = {
   next: string[];
 };
 
-// Deliberately no version numbers. BAML ships constantly, so anything written
-// down here is wrong within days. The CLI knows its own version and prints it;
-// the transcript elides it as <version> rather than guessing.
 const BRIDGES: Bridge[] = [
   {
     add: 'python/pydantic2',
     id: 'py',
     label: 'Python',
     logo: 'python',
-    // baml_bridge only depends on protobuf + typing-extensions, so the models
-    // the generator emits need pydantic named explicitly.
     next: ['uv add baml_bridge pydantic'],
   },
   {
@@ -245,8 +226,6 @@ const BRIDGES: Bridge[] = [
     id: 'java',
     label: 'Java',
     logo: 'java',
-    // The Gradle plugin injects com.boundaryml:baml-bridge at its own version,
-    // so applying the plugin is the whole setup.
     next: [
       'build.gradle.kts: plugins { id("com.boundaryml.baml") version "<version>" }',
     ],
@@ -256,8 +235,6 @@ const BRIDGES: Bridge[] = [
     id: 'kt',
     label: 'Kotlin',
     logo: 'kotlin',
-    // Same plugin: it detects org.jetbrains.kotlin.jvm and adds the Kotlin
-    // ergonomics layer alongside the bridge, at the matching version.
     next: [
       'build.gradle.kts: plugins { id("com.boundaryml.baml") version "<version>" }',
       'kotlin jvm detected, baml-bridge-kotlin will be added too',
@@ -295,8 +272,6 @@ const BRIDGES: Bridge[] = [
   },
 ];
 
-// The agent prompt lists the same targets as the picker, derived from BRIDGES
-// rather than restated, so the two can never disagree.
 const BRIDGE_TARGETS = BRIDGES.map((b) => {
   const hint =
     b.id === 'go'
@@ -307,10 +282,6 @@ const BRIDGE_TARGETS = BRIDGES.map((b) => {
   return `- ${b.label}: \`${b.add}\`${hint}`;
 }).join('\n');
 
-// A transcript, not a recipe: the two commands the reader runs, and what BAML
-// says back, including the host package it resolved for them. The Go generator
-// needs an import path for the package it emits, so that flag rides along in
-// the command instead of waiting to be discovered from an error.
 function bridgeLines(b: Bridge): Line[] {
   const add =
     b.add === 'go'
@@ -405,7 +376,6 @@ function Section({ lines, label }: { lines: Line[]; label: string }) {
   return (
     <div className={styles.sect}>
       {lines.map((l) => (
-        // Comments always render on their own line above the command.
         <Fragment key={l.cmd ?? l.note}>
           {l.note ? (
             <div className={`${styles.row} ${styles.cmt}`}>{l.note}</div>
@@ -416,7 +386,6 @@ function Section({ lines, label }: { lines: Line[]; label: string }) {
               {l.cmd}
             </div>
           ) : null}
-          {/* What BAML prints back. Never part of the copied text. */}
           {l.out?.map((o) => (
             <div className={`${styles.row} ${styles.out}`} key={o}>
               {o}
@@ -441,8 +410,6 @@ function Section({ lines, label }: { lines: Line[]; label: string }) {
   );
 }
 
-// humans/agents switch plus the copy-all button. Extracted so the compact
-// variant can show it too.
 function Head({
   tab,
   setTab,
@@ -502,7 +469,6 @@ function renderPrompt(text: string) {
   );
 }
 
-// The one-click path: copy a single prompt, paste into a coding agent.
 function AgentPane({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -539,16 +505,12 @@ function AgentPane({ text }: { text: string }) {
   );
 }
 
-// Agents lead everywhere: pasting one prompt into a coding agent is the
-// cheapest way to get started, and the agent is what writes the .baml files
-// anyway. The CLI commands are one click away on the humans tab.
 export function TryBaml({ compact = false }: { compact?: boolean } = {}) {
   const [tab, setTab] = useState<Tab>('agents');
   const [os, setOs] = useState('brew');
   const [env, setEnv] = useState('code');
   const [bridge, setBridge] = useState('py');
 
-  // Default the install method to the visitor's platform.
   useEffect(() => {
     const ua = navigator.userAgent;
     if (/Windows/i.test(ua)) {
@@ -569,8 +531,6 @@ export function TryBaml({ compact = false }: { compact?: boolean } = {}) {
     label: b.label,
   }));
 
-  // Copy-all on the header takes the whole path the reader is looking at,
-  // bridge included, so it matches what the panel below actually shows.
   const humansText = [
     osOpt.cmd,
     'baml skill add',
@@ -595,9 +555,6 @@ export function TryBaml({ compact = false }: { compact?: boolean } = {}) {
     { cmd: 'baml run main' },
   ];
 
-  // Slim variant: the humans tab drops the editor picker and keeps the platform
-  // install plus project commands. Full options live in the complete unit
-  // further down and on /quickstart.
   if (compact) {
     return (
       <div className={`${styles.unit} ${styles.compact}`}>
@@ -622,9 +579,6 @@ export function TryBaml({ compact = false }: { compact?: boolean } = {}) {
             <Section label="Copy project commands" lines={project} />
           </div>
         )}
-        {/* The compact unit stops at "it runs". Editor and playground setup,
-            and generating the bridge into your own codebase, are the next
-            step wherever this appears. */}
         <p className={styles.next}>
           Next: <a href="/quickstart">editor and playground setup</a>, and{' '}
           <a href="/quickstart">calling BAML from your language</a>

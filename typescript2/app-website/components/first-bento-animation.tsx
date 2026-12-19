@@ -5,7 +5,6 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useState } from 'react';
 import { CodeBlock, type CodeSnippet } from './magicui/code-block';
 
-// Constants for better maintainability
 const CODE_SNIPPETS = {
   baml: `class Resume {
   name string
@@ -54,7 +53,6 @@ export function FirstBentoAnimation() {
   const [showError] = useState(true);
   const [activeLanguage, setActiveLanguage] = useState<Language>('typescript');
 
-  // Add error styling to the education property for each language
   const renderCodeWithError = (language: Language) => {
     switch (language) {
       case 'typescript':
@@ -101,7 +99,6 @@ export function FirstBentoAnimation() {
     }
   };
 
-  // Create snippets array for the multi-file CodeBlock
   const codeSnippets: any[] = (
     ['python', 'typescript', 'ruby', 'go'] as Language[]
   ).map((lang) => ({
@@ -117,7 +114,6 @@ export function FirstBentoAnimation() {
 
   return (
     <div className="w-full flex flex-col items-center justify-center gap-6 relative">
-      {/* BAML Schema Section */}
       <motion.div
         animate={{ opacity: 1, y: 0 }}
         className="w-full max-w-md"
@@ -131,7 +127,6 @@ export function FirstBentoAnimation() {
         </CodeBlock>
       </motion.div>
 
-      {/* Code Section with Integrated Tabs */}
       <motion.div
         animate={{ opacity: 1, y: 0 }}
         className="w-full max-w-md"
@@ -148,7 +143,6 @@ export function FirstBentoAnimation() {
           snippets={codeSnippets}
         />
 
-        {/* Error message */}
         <AnimatePresence mode="wait">
           {showError && (
             <motion.div
@@ -166,7 +160,6 @@ export function FirstBentoAnimation() {
         </AnimatePresence>
       </motion.div>
 
-      {/* Error underline styles */}
       <style jsx>{`
         :global(.error-underline) {
           text-decoration: underline wavy red;
@@ -182,7 +175,6 @@ export function FirstBentoAnimation() {
   );
 }
 
-// Extracted error icon component for better organization
 function ErrorIcon() {
   return (
     <svg

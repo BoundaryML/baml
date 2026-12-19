@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Regression checks for the two C# cache-restore phases; no .NET build needed."""
 
 import contextlib
 import importlib.util
@@ -31,7 +30,6 @@ class RestoreTests(unittest.TestCase):
         )
         overrides.start()
         self.addCleanup(overrides.stop)
-        # Script progress output is not part of the contract under test.
         self.output = contextlib.redirect_stdout(io.StringIO())
         self.output.__enter__()
         self.addCleanup(self.output.__exit__, None, None, None)
@@ -73,8 +71,6 @@ class RestoreTests(unittest.TestCase):
         cache.restore(before_codegen=True)
         self.write(self.generated, "changed before interruption")
         self.assert_outputs_exist(True)
-        # Failure skips the workflow's record/save steps. A later checkout
-        # still compares regenerated clients against the last validated build.
         self.assertEqual(Path(cache.MANIFEST).read_bytes(), manifest)
         self.generated.unlink()
         cache.restore(before_codegen=True)
@@ -99,7 +95,6 @@ class RestoreTests(unittest.TestCase):
     def test_changed_proto_invalidates_even_before_codegen(self):
         self.generated.unlink()
         self.write(self.proto, "changed proto")
-        # A changed input can still be older than a restored generated output.
         os.utime(self.proto, (cache.BACKDATED_MTIME + 1,) * 2)
         cache.restore(before_codegen=True)
         self.assert_outputs_exist(False)

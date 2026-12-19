@@ -1,22 +1,3 @@
-//! The dispatch loop's fast path must not change what a program computes.
-//!
-//! Every program here runs with the fast path on and off
-//! (`BexVm::dispatch_fast_path`), with telemetry present and absent (as with
-//! `BAML_TELEMETRY=off`), with and without a context every frame inherits
-//! (the engine installs one), and at several early-yield intervals with a
-//! park request pending, so execution hands off between the fast path, the
-//! full dispatch and the engine loop at many different instructions. The
-//! result and the number of early yields must be identical in every mode:
-//! the yield count also checks that both paths tick the early-yield counter
-//! at the same instructions. (What telemetry records is checked by the VM's
-//! `fast_path_records_what_the_full_dispatch_records`.)
-//!
-//! The programs cover what the fast path runs (local and constant traffic,
-//! int arithmetic and comparisons, truthiness, branches, field loads, exact
-//! calls and returns) together with what it hands back (overflow, heap
-//! truthiness, generic, indirect and native calls, closures, allocation,
-//! array and map operations, strings, exceptions, deep recursion).
-
 use std::sync::{Arc, atomic::AtomicBool};
 
 use baml_test_support::compile_source;
@@ -242,12 +223,8 @@ const PROGRAMS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The modes every program runs in: the fast path on or off, and an
-/// early-yield interval with a park request pending (`None`: no request).
 const INTERVALS: &[Option<u64>] = &[None, Some(1), Some(3), Some(64)];
 
-/// Run `main` to completion, returning its result (or the error's text) and
-/// how many times it yielded.
 fn run(
     program: &Program,
     fast_path: bool,
@@ -283,7 +260,6 @@ fn run(
         match vm.exec() {
             Ok(VmExecState::EarlyYield) => {
                 yields += 1;
-                // Keep yielding at every poll, but bound the run.
                 assert!(yields < 5_000_000, "runaway program");
             }
             Ok(VmExecState::Complete(value)) => {
@@ -303,8 +279,6 @@ fn fast_path_matches_full_dispatch() {
         assert!(expected.is_ok(), "{name}: {expected:?}");
         for telemetry in [true, false] {
             for context in [true, false] {
-                // Programs run under a context; without one, the
-                // early-yield boundaries are those with one.
                 let intervals = if context { INTERVALS } else { &INTERVALS[..2] };
                 for &interval in intervals {
                     let full = run(&program, false, telemetry, context, interval);
@@ -315,8 +289,6 @@ fn fast_path_matches_full_dispatch() {
                          interval {interval:?}: (result, yields) with the fast path differ \
                          from the full dispatch"
                     );
-                    // Neither telemetry, a context nor a park request
-                    // changes the result.
                     assert_eq!(
                         full.0, expected,
                         "{name}, telemetry {telemetry}, context {context}, {interval:?}"

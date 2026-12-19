@@ -1,6 +1,3 @@
-// Recoverable errors crossing the wrapper's internal operation interfaces.
-// Entry points report them as diagnostics; passive checks and telemetry handle
-// only the failures they can recover from.
 type WrapperFailure = baml.errors.Io
     | baml.errors.Timeout
     | baml.errors.InvalidArgument

@@ -1,10 +1,3 @@
-// Roundtrip coverage for `Baml.generics` — port of python_pydantic2
-// `roundtrip_tests/test_generics.py`.
-//
-// Swift generic structs bind T at compile time; nothing rides the wire
-// (the engine infers type args from values — inbound inference). Where
-// Python subscripts (`Wrapper[int](value=5)`), Swift infers from the
-// argument or spells the specialization explicitly.
 import XCTest
 import Baml
 import BamlBridge

@@ -1,5 +1,3 @@
-// test_engine.test.ts — mirrors bridge_python/tests/test_engine.py
-
 import { BamlRuntime, callFunctionSync, callFunction,
          getRuntime, getVersion } from '../dist/index.js';
 
@@ -74,7 +72,6 @@ describe('Basics', () => {
     });
 
     test('getRuntime returns initialized runtime', () => {
-        // initializeRuntime sets the process-global singleton; getRuntime fetches it.
         makeRuntime(BAML_SOURCE);
         const rt = getRuntime();
         expect(callFunctionSync(rt, 'ReturnOne', {}).result()).toBe(1);

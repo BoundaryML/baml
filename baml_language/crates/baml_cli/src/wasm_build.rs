@@ -1,6 +1,3 @@
-//! WebAssembly packaging, `.d.mts` emission, staged atomic publishing,
-//! and Node CLI execution for `baml build/run --wasm` and `baml test --recipe node-wasm`.
-
 #![allow(clippy::print_stderr)]
 
 use std::{
@@ -23,14 +20,10 @@ use crate::{
     pack_command::NativeBuildFlags, reporter::Reporter,
 };
 
-/// Embedded pure browser/bundler ESM host loader (`crates/bex2_wasm/js/loader.mjs`).
 pub(crate) const LOADER_MJS: &str = include_str!("../../bex2_wasm/js/loader.mjs");
 
-/// Embedded shared Node 22+ CLI runner (`crates/bex2_wasm/js/run-node.mjs`).
 pub(crate) const RUN_NODE_MJS: &str = include_str!("../../bex2_wasm/js/run-node.mjs");
 
-/// Converts a `baml_cranelift::PackMode` into `baml_wasm::PackMode` by mapping
-/// each `FuncId` to its index in `roots.funcs`.
 pub(crate) fn convert_pack_mode(
     roots: &CompileRoots,
     mode: &NativePackMode,
@@ -62,10 +55,6 @@ pub(crate) fn convert_pack_mode(
     }
 }
 
-/// Creates a unique staging file in `parent` using the OS kernel's native
-/// `open(O_CREAT | O_EXCL, mode)` umask filtering (`0o777` for executables,
-/// `0o666` for regular files) so restrictive process umasks (e.g. `077`) are
-/// always honored without ever broadening permissions via `chmod`.
 pub(crate) fn create_umask_temp_file(
     parent: &Path,
     prefix: &str,
@@ -126,16 +115,6 @@ pub(crate) fn stage_temp_file(
     Ok(temp_path)
 }
 
-/// Stable 64-bit FNV-1a hash used to keep publish lock filenames short and
-/// bounded regardless of output stem length (avoiding `ENAMETOOLONG` on
-/// 255-byte component filesystems).
-/// Publishes a group of staged files into their final destinations atomically
-/// with rollback and cross-process serialization: a single exclusive lock file
-/// per output directory prevents overlapping `pack --wasm` writers (including
-/// case-variant filenames such as `Tool.mjs` and `tool.mjs` on case-insensitive
-/// filesystems) from interleaving companions from different generations, and if
-/// any companion cannot be installed (e.g. a directory occupies its target
-/// path), previously published companions are restored.
 fn lock_pack_output_dir(parent: &Path) -> Result<fs::File> {
     let lock_path = parent.join(".baml-pack-wasm.lock");
     let lock_file = fs::OpenOptions::new()
@@ -157,7 +136,6 @@ pub(crate) fn publish_staged_files(
 ) -> Result<()> {
     let _lock_file = lock_pack_output_dir(parent)?;
 
-    // Reject directory collisions before mutating any final path.
     for (dst, _) in &items {
         if dst.is_dir() {
             anyhow::bail!(
@@ -166,9 +144,6 @@ pub(crate) fn publish_staged_files(
             );
         }
     }
-    // Keep track of (dst, optional backup path) for rollback without ever
-    // removing an existing file or symlink before its replacement is atomically
-    // renamed over it.
     let mut published: Vec<(PathBuf, Option<PathBuf>)> = Vec::with_capacity(items.len());
     let mut backups_to_clean: Vec<PathBuf> = Vec::new();
     let result: Result<()> = (|| {
@@ -189,9 +164,6 @@ pub(crate) fn publish_staged_files(
                         let target = fs::read_link(&dst).with_context(|| {
                             format!("failed to read existing symlink {}", dst.display())
                         })?;
-                        // Materialize the backup symlink in `parent` upfront so
-                        // rollback can atomically rename it over `dst` without
-                        // unlinking `dst` first.
                         std::os::unix::fs::symlink(&target, &b_path).with_context(|| {
                             format!(
                                 "failed to back up existing symlink {} before replacing",
@@ -249,9 +221,6 @@ pub(crate) fn publish_staged_files(
         for (dst, backup) in published.into_iter().rev() {
             match backup {
                 Some(b_path) => {
-                    // Atomically replace `dst` with its backup file or symlink
-                    // without exposing an ENOENT window to concurrent readers.
-                    // If restore fails, retain the backup file and report it.
                     if let Err(re) = fs::rename(&b_path, &dst) {
                         failed_restores.push(format!(
                             "{} (backup retained at {}): {re}",
@@ -285,10 +254,6 @@ pub(crate) fn publish_staged_files(
     Ok(())
 }
 
-/// Atomically installs a staged file at `dst` ONLY if `dst` does not already
-/// exist (`persist_noclobber`), under the per-directory lock. Returns `Ok(true)`
-/// when the file was newly created, or `Ok(false)` when `dst` already existed
-/// (leaving the existing file untouched).
 pub(crate) fn publish_staged_file_if_absent(
     parent: &Path,
     dst: &Path,
@@ -306,7 +271,6 @@ pub(crate) fn publish_staged_file_if_absent(
     }
 }
 
-/// Outcome of `baml build --wasm`.
 pub(crate) struct WasmPackOutcome {
     pub(crate) entrypoint_mjs: PathBuf,
     pub(crate) wasm_path: Option<PathBuf>,
@@ -315,14 +279,11 @@ pub(crate) struct WasmPackOutcome {
     pub(crate) size_bytes: u64,
 }
 
-/// Outcome of raw `.wasm`-only emission (`baml build --target wasm32-unknown-unknown`).
 pub(crate) struct RawWasmPackOutcome {
     pub(crate) wasm_path: PathBuf,
     pub(crate) size_bytes: u64,
 }
 
-/// Builds and emits only a standalone `.wasm` binary (no JS loader, no `.d.mts`,
-/// no recipe scaffolding), for `baml build --target wasm32-unknown-unknown`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pack_raw_wasm(
     db: &ProjectDatabase,
@@ -375,9 +336,6 @@ pub(crate) fn pack_raw_wasm(
     })
 }
 
-/// Builds and emits packed WebAssembly artifacts:
-/// - Default (`embed == false`): `<stem>.wasm`, `<stem>.mjs` (pure ESM + Node CLI footer), `<stem>.d.mts`
-/// - Embedded (`embed == true`): single self-contained `<stem>.mjs` (gzipped wasm decoded via `DecompressionStream("gzip")` + Node `Buffer.from`) and `<stem>.d.mts`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pack_wasm_artifacts(
     db: &ProjectDatabase,
@@ -406,8 +364,6 @@ pub(crate) fn pack_wasm_artifacts(
     fs::create_dir_all(parent)
         .with_context(|| format!("failed to create directory {}", parent.display()))?;
 
-    // Always stage the linked wasm into a umask-respecting temp file in `parent`
-    // first so we never overwrite an existing package before all companions are staged.
     let (staged_wasm_file, staged_wasm_path) =
         create_umask_temp_file(parent, ".baml-pack-wasm-", ".wasm", false)?;
     drop(staged_wasm_file);
@@ -476,8 +432,6 @@ pub(crate) fn pack_wasm_artifacts(
     let staged_mjs = stage_temp_file(parent, mjs_source.as_bytes(), true)?;
     let staged_dts = stage_temp_file(parent, dts_source.as_bytes(), false)?;
 
-    // Measure this invocation's staged files BEFORE releasing them to publication
-    // so an overlapping writer cannot affect the size reported by this build.
     let mjs_len = fs::metadata(&staged_mjs).map(|m| m.len()).unwrap_or(0);
     let wasm_len = if embed {
         0
@@ -511,8 +465,6 @@ pub(crate) fn pack_wasm_artifacts(
     })
 }
 
-/// Safely renders the standalone `.mjs` wrapper for a sidecar `.wasm` file
-/// without chained `.replacen()` template injection.
 fn render_sidecar_mjs(
     prog_name: &str,
     wasm_filename: &str,
@@ -594,8 +546,6 @@ export async function instantiate(options = {}) {
     out
 }
 
-/// Safely renders the single-file `--wasm-embed` `.mjs` containing gzip-compressed
-/// wasm decoded via `DecompressionStream("gzip")` (and fast `Buffer.from` on Node 22).
 fn render_embedded_mjs(
     prog_name: &str,
     wasm_gzip_b64: &str,
@@ -666,8 +616,6 @@ export async function instantiate(options = {}) {
     out
 }
 
-/// Appends the guarded Node-only CLI entrypoint (zero top-level `node:*` imports,
-/// so browsers and bundlers tree-shake or ignore it cleanly).
 fn append_node_cli_footer(out: &mut String) {
     out.push_str(
         r#"// Guarded Node CLI entrypoint: zero top-level `await` and zero statically
@@ -914,9 +862,6 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
     );
 }
 
-/// Matches the planner's structural `ToJson` interface decision
-/// (`baml_native_plan/src/reach.rs`), rejecting unrelated user-defined
-/// interfaces that merely happen to be named `ToJson`.
 fn is_structural_to_json_interface(
     linked: &LinkedMirProgram,
     iface_id: baml_bcu::TypeDefId,
@@ -952,9 +897,6 @@ fn class_has_custom_to_json(linked: &LinkedMirProgram, cid: baml_bcu::TypeDefId)
     })
 }
 
-/// Canonical instantiated type key used for preflight `uint8array` reachability
-/// checking so generic instantiations like `Box<Box<uint8array>>` remain
-/// distinct while completed checks are memoized in O(N) time.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum ResolvedCheckTy {
     Uint8Array,
@@ -1075,13 +1017,6 @@ enum Uint8ArrayScan {
     GraphTooComplex,
 }
 
-/// Iteratively checks whether `root` can reach an unencoded `uint8array` field
-/// in bounded work (`MAX_TYPE_NODES` total resolved type nodes) and O(V + E)
-/// nominal visits per export, visiting each distinct resolved instantiation at
-/// most once even across cyclic diamond graphs. Non-regular generic expansions
-/// (such as `Grow<Pair<T, T>>`) hit the node budget before allocating oversized
-/// keys and return `GraphTooComplex` instead of silently treating an incomplete
-/// scan as clean.
 fn scan_unencoded_uint8array(linked: &LinkedMirProgram, root: &TyTemplate) -> Uint8ArrayScan {
     const MAX_VISITED_TYPES: usize = 4096;
     const MAX_TYPE_NODES: usize = 16_384;
@@ -1117,9 +1052,6 @@ fn scan_unencoded_uint8array(linked: &LinkedMirProgram, root: &TyTemplate) -> Ui
                 if let baml_bcu::LocalTypeDecl::Class(cls) = &linked.type_def(cid).1.decl
                     && !class_has_custom_to_json(linked, cid)
                 {
-                    // Visit every runtime field (including `@skip` fields, which
-                    // remain in runtime metadata and are still visited by the
-                    // lean JSON encoder).
                     for field in &cls.fields {
                         let Some(field_ty) =
                             resolve_ty_template(&field.template, args, &mut budget)
@@ -1151,10 +1083,6 @@ fn scan_unencoded_uint8array(linked: &LinkedMirProgram, root: &TyTemplate) -> Ui
     Uint8ArrayScan::Clean
 }
 
-/// Rejects plain exported functions whose return type (directly or via a
-/// reachable serialized class field without a custom `ToJson` codec) contains
-/// `uint8array`, because the JSON result codec requires explicit encoding
-/// (`to_base64()` / `to_hex()`) rather than serializing raw bytes implicitly.
 pub(crate) fn validate_wasm_export_signatures(
     linked: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -1218,14 +1146,10 @@ fn ts_output_type_of(ty: &TyTemplate) -> String {
     match ty {
         TyTemplate::Null => "null".to_string(),
         TyTemplate::Bool => "boolean".to_string(),
-        // Safe integers decode as `number`; 64-bit BAML `int` values outside
-        // `±Number.MAX_SAFE_INTEGER` are preserved as exact decimal strings.
         TyTemplate::Int => "number | string".to_string(),
         TyTemplate::Float => "number".to_string(),
         TyTemplate::String => "string".to_string(),
         TyTemplate::Uint8Array => "never".to_string(),
-        // Safe integers decode as `number`; integers outside `±Number.MAX_SAFE_INTEGER`
-        // are preserved as exact decimal strings by `BamlRuntime.call`.
         TyTemplate::Bigint => "string | number".to_string(),
         TyTemplate::List(inner) => format!("Array<{}>", ts_output_type_of(inner)),
         TyTemplate::Map { value, .. } => format!("Record<string, {}>", ts_output_type_of(value)),
@@ -1246,8 +1170,6 @@ fn ts_output_type_of(ty: &TyTemplate) -> String {
     }
 }
 
-/// Emits a `.d.mts` TypeScript declaration file describing the packaged module
-/// and every exported BAML function in `roots`.
 pub(crate) fn generate_dts(linked: &LinkedMirProgram, roots: &CompileRoots) -> String {
     let mut out = String::from(
         r#"// Generated by `baml build --wasm`.
@@ -1409,11 +1331,6 @@ export declare class BamlRuntime {
                     .get(i)
                     .map_or_else(|| "unknown".to_string(), ts_input_type_of);
                 named_fields.push(format!("{pname}{opt}: {ty}"));
-                // Positional arrays cannot skip an interior defaulted argument
-                // without sending `null`, so every tuple element carries its
-                // concrete parameter type; trailing defaults are modeled as a
-                // union of tuple arities below so explicit `undefined` is not
-                // accepted as an omitted non-nullable default.
                 tuple_elems.push(format!("{pname}: {ty}"));
             }
             let min_arity = last_req.map_or(0, |lr| lr + 1);
@@ -1484,24 +1401,17 @@ export declare function instantiate(options?: BamlInstantiateOptions): Promise<B
     out
 }
 
-/// A compiled temporary wasm module + Node runner cleaned up on drop.
 pub(crate) struct TempWasmRun {
     _temp_dir: tempfile::TempDir,
     pub(crate) entry_mjs: PathBuf,
 }
 
-/// Extra runner options for `baml run --wasm` / `baml run --recipe node-wasm` /
-/// `baml test --recipe node-wasm`.
 #[derive(Debug, Default)]
 pub(crate) struct TempWasmRunOptions {
-    /// Explicit `baml.sys.argv()` passed to the guest (preserving entry token at index 1).
     pub(crate) guest_argv: Option<Vec<String>>,
-    /// Emit JSON (`outcome.json`) instead of display text (`outcome.display`).
     pub(crate) output_format_json: bool,
 }
 
-/// Compiles a temporary wasm module (`Dev` profile) plus Node runner scripts
-/// for `baml run --wasm`, `baml run --recipe node-wasm`, and `baml test --recipe node-wasm`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_temp_wasm_runner(
     prefix: &str,
@@ -1572,9 +1482,6 @@ pub(crate) fn compile_temp_wasm_runner(
     })
 }
 
-/// Derives `(<stem>.mjs, <stem>.d.mts, <stem>.wasm)` from `output_base`,
-/// stripping only a trailing `.mjs` suffix if present and preserving any
-/// earlier dots in the filename (e.g. `tool.v1.mjs` -> `tool.v1.{mjs,d.mts,wasm}`).
 fn derive_wasm_output_paths(output_base: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let base = if output_base.extension().is_some_and(|e| e == "mjs") {
         output_base.with_extension("")
@@ -1600,7 +1507,6 @@ fn derive_wasm_compiler_path(output_base: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Spawns `node <entry_mjs> [child_args...]` with inherited stdio.
 pub(crate) fn spawn_node_inherited(
     entry_mjs: &Path,
     child_args: &[String],
@@ -1652,8 +1558,6 @@ mod tests {
 
         let staged_first = stage_temp_file(dir.path(), b"NEW_MJS", false).unwrap();
         let staged_second = stage_temp_file(dir.path(), b"NEW_WASM", false).unwrap();
-        // Remove the second staged file on disk so persisting it fails AFTER
-        // the first replacement has already been published.
         fs::remove_file(&staged_second).unwrap();
 
         let err = publish_staged_files(

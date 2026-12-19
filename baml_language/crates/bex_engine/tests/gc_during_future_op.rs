@@ -1,17 +1,3 @@
-//! H1 regression: garbage collection requested concurrently with VMs that
-//! are mid-`ScheduleFuture` / `Await` must not deadlock the engine.
-//!
-//! Pre-fix the engine acquired a *second* heap-permit-semaphore slot from
-//! `FutureManager` while still holding the VM permit, putting two
-//! `acquire(1)` requests in tokio's strict-FIFO wait queue behind a GC's
-//! `acquire_many(MAX_PERMITS)`. With multiple VMs the queue would wedge.
-//!
-//! Post-fix the `FutureManager` state lock is a plain `tokio::sync::Mutex`
-//! independent of the heap semaphore, and the spawned `run_future` task
-//! takes its own one-shot permit only during its brief writeback. GC can
-//! run freely whenever the in-VM critical section drops the futures
-//! mutex; deadlock is structurally impossible.
-
 mod common;
 
 use std::sync::Arc;
@@ -30,17 +16,6 @@ fn make_engine(source: &str) -> Arc<BexEngine> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_deadlock_between_gc_and_concurrent_schedule_future() {
-    // Pre-fix this hung once a VM started a `ScheduleFuture` critical section
-    // and another VM concurrently entered `request_park`: GC's
-    // `acquire_many(MAX_PERMITS)` queued ahead of the VM's second permit
-    // request, with the VM still holding its first one.
-    //
-    // Post-fix: in-VM callers of `FutureManager::acquire(proof)` only take
-    // the futures Mutex (no second semaphore slot), and the spawned
-    // `run_future` task takes its own one-shot permit only after the long
-    // wait. The Await branch also drops the VM permit while awaiting the
-    // SetOnce so the spawned task's one-shot permit acquire doesn't queue
-    // behind the VM's permit holding.
     let source = r#"
         function main() -> int {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(0n));
@@ -56,9 +31,6 @@ async fn no_deadlock_between_gc_and_concurrent_schedule_future() {
     let stop_clone = Arc::clone(&stop);
     let engine_for_gc = Arc::clone(&engine);
     let gc_task = tokio::spawn(async move {
-        // Periodic GC — gentle enough to let VMs make progress between
-        // collections. The point is to provoke the GC-vs-engine ordering,
-        // not stress-test heap throughput.
         while !stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             engine_for_gc.collect_garbage().await;
@@ -99,10 +71,6 @@ async fn no_deadlock_between_gc_and_concurrent_schedule_future() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gc_during_await_completes_promptly() {
-    // Single call that schedules a future and awaits it; concurrent GC
-    // requests must not block that progress. This isolates the `Await`
-    // branch's `gc_safepoint` -> `futures.acquire(proof)` window that
-    // pre-fix could land behind a queued GC.
     let source = r#"
         function main() -> int {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(50n));

@@ -1,19 +1,3 @@
-// End-to-end tests for the host-callable round trip.
-// Port of function_calls/customizable/test_host_callables.py. The bridge
-// registers a std::function in its host-value registry and emits a
-// Handle{HOST_VALUE_CALLABLE} wire entry; the engine binds it to an
-// Object::HostClosure; when BAML invokes it the _call_host_value sysop
-// fires the dispatch trampoline, which runs the callable on a detached
-// thread and completes the call.
-//
-// Deviations from the Python file: the async-callable tests have no C++
-// analog (there is no coroutine callable; every std::function is the sync
-// path); the release/weakref test is xfail in Python (engine GC heuristic)
-// and has no C++ observation point, so it is not ported; Python's
-// `raise error(ValidationError(...))` is baml::host_throw<ValidationError>;
-// exception identity (`raised is caught`) is observed as same-object
-// rehydration -- the caught exception preserves the original's dynamic
-// type, message, and custom fields.
 #include <baml_sdk.h>
 #include <baml_test.h>
 
@@ -72,10 +56,6 @@ BAML_TEST(baml_closure_is_reusable_and_retains_mutable_captures) {
 }
 
 BAML_TEST(host_callable_hof_receives_a_baml_closure) {
-  // BAML hands the callback a closure of its own (`x + 1`); it arrives as a
-  // baml::function like any BAML closure returned to C++, stands in for a
-  // std::function, and calls back into BAML each time (twice here, so the
-  // handle outlives a call); its result flows back through `hof`.
   int calls = 0;
   const int64_t result = baml_sdk::host_callable_tests::hof(
       [&calls](const baml::function<int64_t(int64_t)>& f) {
@@ -88,17 +68,12 @@ BAML_TEST(host_callable_hof_receives_a_baml_closure) {
 }
 
 BAML_TEST(host_callable_two_cbs_callbacks_named_f_and_f_returns_both_run) {
-  // Two callback parameters whose names differ by a `_returns` suffix each
-  // keep their own callable: `f(1) + f_returns(2)`.
   const int64_t result = baml_sdk::host_callable_tests::two_cbs(
       [](int64_t x) { return x * 10; }, [](int64_t x) { return x * 100; });
   BAML_ASSERT_EQ(result, int64_t{210});
 }
 
 BAML_TEST(host_callable_void_signatures) {
-  // A unit callable has no result to carry in either direction: a host
-  // callback is a void std::function whatever its arity, and so is a BAML
-  // closure returned to the host.
   std::vector<std::string> seen;
 
   BAML_ASSERT_EQ(
@@ -145,9 +120,6 @@ BAML_TEST(host_callable_void_signatures) {
 
 BAML_TEST(
     host_callables_throwing_callable_round_trips_original_host_exception) {
-  // A native C++ exception thrown inside a host callable surfaces back to
-  // the caller as the original exception (registry rehydration), not
-  // flattened into a error(HostCallable(...)) wrapper.
   bool threw = false;
   try {
     baml_sdk::host_callable_tests::call_with_callback(
@@ -162,8 +134,6 @@ BAML_TEST(
 
 BAML_TEST(
     host_callables_throwing_callable_out_of_range_round_trips_with_identity) {
-  // The native-exception rehydration path is class-agnostic: any
-  // exception type round-trips, not just std::runtime_error.
   bool threw = false;
   try {
     baml_sdk::host_callable_tests::call_with_callback(
@@ -188,13 +158,10 @@ class MyDomainError : public std::exception {
  private:
   std::string message_;
 };
-}  // namespace
+}
 
 BAML_TEST(
     host_callables_throwing_callable_custom_host_exception_round_trips_with_identity) {
-  // A user-defined exception subclass round-trips with its custom state
-  // intact -- the same object comes back, so `code` survives even though
-  // the bridge never learned the concrete type.
   bool threw = false;
   try {
     baml_sdk::host_callable_tests::call_with_callback(
@@ -213,9 +180,6 @@ BAML_TEST(
 
 BAML_TEST(
     host_callables_throwing_callable_hostthrow_codegenned_class_is_caught_in_baml) {
-  // A baml::host_throw<ValidationError> crosses as the real BAML class on
-  // the wire, so the BAML side's typed `catch (e: ValidationError)`
-  // matches structurally and reads e.message as a real field.
   const std::string result =
       baml_sdk::host_callable_tests::call_with_typed_throws(
           [](int64_t) -> std::string {
@@ -228,9 +192,6 @@ BAML_TEST(
 
 BAML_TEST(
     host_callables_throwing_callable_hostthrow_propagates_back_with_typed_fields) {
-  // The same host_throw<ValidationError>, when not caught in BAML,
-  // propagates back out as a error whose payload decodes to the
-  // typed ValidationError with all fields preserved.
   bool threw = false;
   try {
     baml_sdk::host_callable_tests::call_with_typed_throws_propagating(
@@ -252,8 +213,6 @@ BAML_TEST(
 }
 
 BAML_TEST(host_callables_multiple_throws_in_flight_do_not_collide_in_registry) {
-  // Each host throw mints a fresh host-value key; calls in quick
-  // succession must not see the wrong original exception.
   bool first_threw = false;
   try {
     baml_sdk::host_callable_tests::call_with_callback(
@@ -274,8 +233,6 @@ BAML_TEST(host_callables_multiple_throws_in_flight_do_not_collide_in_registry) {
 }
 
 BAML_TEST(host_callables_lambda_round_trip) {
-  // A capturing lambda exercises the callable-encoding branch with
-  // closure state.
   const std::string tag = "lambda";
   const std::string result = baml_sdk::host_callable_tests::call_with_callback(
       [tag](int64_t x) { return tag + "-" + std::to_string(x); }, 99);
@@ -283,8 +240,6 @@ BAML_TEST(host_callables_lambda_round_trip) {
 }
 
 BAML_TEST(host_callables_multiple_callable_keys_are_distinct) {
-  // Two separately-registered callables must produce two distinct keys;
-  // invoking one must not call the other.
   int count_a = 0;
   int count_b = 0;
   const std::string a = baml_sdk::host_callable_tests::call_with_callback(
@@ -305,9 +260,6 @@ BAML_TEST(host_callables_multiple_callable_keys_are_distinct) {
 }
 
 BAML_TEST(host_callables_class_callback_round_trips_class_value) {
-  // A user-defined Person crosses the callable boundary: BAML encodes it
-  // for the engine->host call; the dispatcher decodes it into the
-  // codegen-emitted struct; the callback receives a Person.
   const std::string result =
       baml_sdk::host_callable_tests::call_with_class_callback(
           [](Person p) { return p.name + " is " + std::to_string(p.age); },
@@ -316,7 +268,6 @@ BAML_TEST(host_callables_class_callback_round_trips_class_value) {
 }
 
 BAML_TEST(host_callables_call_repeatedly_invokes_callback_n_times) {
-  // N round-trips through SysOp::BamlHostCallHostValue.
   std::vector<int64_t> invocations;
   const std::vector<std::string> results =
       baml_sdk::host_callable_tests::call_repeatedly(
@@ -345,9 +296,6 @@ BAML_TEST(host_callables_call_repeatedly_with_zero_n_returns_empty_list) {
 
 BAML_TEST(
     host_callables_call_with_throwing_in_baml_catches_host_callable_error) {
-  // The BAML `catch (e)` around a host-callable invocation intercepts a
-  // host-thrown baml.errors.HostCallable; class_name carries the host
-  // exception's (demangled) dynamic type.
   const std::string result = baml_sdk::host_callable_tests::call_with_throwing(
       [](int64_t) -> std::string {
         throw std::runtime_error("boom from host");
@@ -355,16 +303,6 @@ BAML_TEST(
       1);
   BAML_ASSERT_EQ(result, std::string("caught:std::runtime_error"));
 }
-
-// ---------------------------------------------------------------------------
-// Optional args x host callables (the combination).
-//
-// A host callable whose own type carries optional parameters
-// (`(x: int, y?: int, z?: int) -> int`). An omitted optional arrives as an
-// unset Arg, so the host's own default is the only source of a value when
-// BAML omits the arg. The callback returns x*100 + y*10 + z so each test
-// can read off exactly which optionals were delivered.
-// ---------------------------------------------------------------------------
 
 static int64_t optional_args_cb(int64_t x, baml::arg<int64_t> y,
                                 baml::arg<int64_t> z) {
@@ -374,8 +312,6 @@ static int64_t optional_args_cb(int64_t x, baml::arg<int64_t> y,
 }
 
 BAML_TEST(host_callables_optional_args_all_unset_apply_host_defaults) {
-  // `callback(x)` supplies neither optional: both arrive unset and the
-  // host defaults fill y/z (8 and 9), yielding 5*100 + 8*10 + 9 = 589.
   const std::vector<int64_t> results =
       baml_sdk::host_callable_tests::call_callback_with_optional_args_all_unset(
           optional_args_cb, 5);
@@ -383,39 +319,20 @@ BAML_TEST(host_callables_optional_args_all_unset_apply_host_defaults) {
 }
 
 BAML_TEST(host_callables_optional_args_partially_set_deliver_by_name) {
-  // Two calls each supplying exactly one optional by name:
-  // `callback(x, y = 2)` -> 529, then `callback(x, z = 3)` -> 583 --
-  // including the case where the leading optional y is skipped while z
-  // is supplied.
   const std::vector<int64_t> results = baml_sdk::host_callable_tests::
       call_callback_with_optional_args_partially_set(optional_args_cb, 5);
   BAML_ASSERT((results == std::vector<int64_t>{529, 583}));
 }
 
 BAML_TEST(host_callables_optional_args_all_set_deliver_both) {
-  // `callback(x, y = 2, z = 3)` supplies both optionals; both arrive set
-  // and override the host defaults, yielding 500 + 20 + 3 = 523.
   const std::vector<int64_t> results =
       baml_sdk::host_callable_tests::call_callback_with_optional_args_all_set(
           optional_args_cb, 5);
   BAML_ASSERT((results == std::vector<int64_t>{523}));
 }
 
-// ---------------------------------------------------------------------------
-// How a callback's call completes.
-//
-// The outcome the bridge sends decides what BAML sees: a value BAML threw
-// and the callback let through goes back as that value (a panic stays a
-// panic whatever the callback declares), an exception of the callback's own
-// becomes a catchable baml.errors.HostCallable, a value that does not fit
-// the declared type is the callback's breach of contract
-// (baml.panics.HostContractViolation), and a value the bridge itself cannot
-// carry fails the call as the bridge's own (baml.panics.SdkPanic).
-// ---------------------------------------------------------------------------
-
 namespace {
 
-// `1` inside `levels` single-item lists.
 baml_sdk::baml::json::json nested_list(std::size_t levels) {
   baml_sdk::baml::json::json value{int64_t{1}};
   for (std::size_t i = 0; i < levels; ++i) {
@@ -426,8 +343,6 @@ baml_sdk::baml::json::json nested_list(std::size_t levels) {
   return value;
 }
 
-// Runs `call`, which must fail with the panic `class_name`, its message
-// containing `detail`.
 template <typename Call>
 void expect_panic(const Call& call, const std::string& class_name,
                   const std::string& detail) {
@@ -446,13 +361,9 @@ void expect_panic(const Call& call, const std::string& class_name,
   baml_test::fail("expected " + class_name + ", the call returned");
 }
 
-}  // namespace
+}
 
-// SDK_PARITY_LINT(skip): C++ can return only a malformed bigint as unfit.
 BAML_TEST(host_callables_unfit_callback_result_is_a_contract_violation) {
-  // C++'s types admit every value the slot does, except a bigint whose text
-  // is not a decimal integer: the bridge sees it does not fit and reports
-  // the callback's breach, never a catchable host exception.
   expect_panic(
       [] {
         baml_sdk::host_callable_tests::call_float_bigint_union_callback([] {
@@ -463,11 +374,7 @@ BAML_TEST(host_callables_unfit_callback_result_is_a_contract_violation) {
       "baml.panics.HostContractViolation", "malformed decimal bigint");
 }
 
-// SDK_PARITY_LINT(skip): C++ throws a BAML value with baml::host_throw.
 BAML_TEST(host_callables_typed_throw_too_deep_is_a_bridge_failure) {
-  // The thrown value goes through the same encoder and the same measure as
-  // a result: past what the wire carries it is the bridge's own failure,
-  // reported as such rather than as a fault outside the callable.
   expect_panic(
       [] {
         baml_sdk::host_callable_tests::call_with_callback(
@@ -480,10 +387,7 @@ BAML_TEST(host_callables_typed_throw_too_deep_is_a_bridge_failure) {
       "baml.panics.SdkPanic", "deeper than the 100 nested messages the wire");
 }
 
-// SDK_PARITY_LINT(skip): pins a forwarded BAML error completed as thrown
 BAML_TEST(host_callables_forwarded_baml_error_is_thrown_as_itself) {
-  // A callback that lets a nested BAML call's error through sends that
-  // value back: BAML sees the class it threw, not a host exception.
   bool threw = false;
   try {
     baml_sdk::host_callable_tests::call_with_callback(
@@ -500,17 +404,12 @@ BAML_TEST(host_callables_forwarded_baml_error_is_thrown_as_itself) {
     BAML_ASSERT_EQ(e.class_name(), std::string("user.throws_test.MyError"));
     BAML_ASSERT(e.is<MyError>());
     BAML_ASSERT((e.get<MyError>() == MyError{42, "boom"}));
-    // The value can be read again: reading decodes a copy of its own.
     BAML_ASSERT((e.get<MyError>() == MyError{42, "boom"}));
   }
   BAML_ASSERT(threw);
 }
 
-// SDK_PARITY_LINT(skip): C++ surfaces BAML cancellation as baml::cancelled.
 BAML_TEST(host_callables_forwarded_cancellation_stays_a_panic_under_throws) {
-  // A nested call's cancellation is a panic: forwarded through a callback
-  // that declares `throws ValidationError` it is still a panic, never held
-  // to the declared type as the callback's breach of contract.
   bool cancelled = false;
   try {
     baml_sdk::host_callable_tests::call_with_typed_throws_propagating(

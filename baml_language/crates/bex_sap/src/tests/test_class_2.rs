@@ -1,11 +1,6 @@
 use super::*;
 use crate::{baml_db, baml_ty};
 
-// --- Task classes ---
-// class ServerActionTask { type "server_action", name string, description string, signature string @alias("function_signature") }
-// class PageTask { type "page", name string, description string, required_components string[], required_actions string[], route string }
-// class ComponentTask { type "component", name string, description string, props string }
-
 fn make_task_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
         class ServerActionTask {
@@ -506,9 +501,3 @@ Actions:
     ]
 );
 
-// Skipped tests:
-// - test_streaming_not_null_list (uses streaming behavior annotations)
-// - test_streaming_not_null_list_partial (uses streaming behavior annotations)
-// - test_streaming_not_null_list_partial_2 (uses streaming behavior annotations)
-// - test_streaming_not_null_list_partial_3_0 (uses streaming behavior annotations)
-// - test_streaming_not_null_list_partial_3_1 (uses streaming behavior annotations)

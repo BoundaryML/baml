@@ -32,7 +32,6 @@ export async function generateMetadata({
     };
   }
 
-  // The per-post share card (app/api/og), resolved against the layout's metadataBase.
   const ogImage = `/api/og?slug=${encodeURIComponent(post.slug)}`;
 
   return {
@@ -66,8 +65,6 @@ export default async function BlogPost({ params }: BlogPostPageProps) {
   const post = await getPost(slug);
   if (!post) notFound();
 
-  // "Read next": the two newest listed posts that share this post's first topic, topped up with the
-  // newest listed posts of any topic. A release suggests other releases.
   const others = (await getPosts()).filter(
     (p) => isListed(p) && p.slug !== post.slug,
   );
@@ -96,8 +93,6 @@ export default async function BlogPost({ params }: BlogPostPageProps) {
       />
       <BlogShell>
         <div className={BLOG_WRAP}>
-          {/* One measure for the whole article, about 66 characters of 20px body text, so the rules
-                under the header line up with the end of the body copy. */}
           <div className="max-w-[720px] mx-auto">
             <nav aria-label="Breadcrumb" className="pt-8 md:pt-12">
               <Link
@@ -135,7 +130,6 @@ export default async function BlogPost({ params }: BlogPostPageProps) {
                 </span>
                 <h1 className="v4-h2">{post.title}</h1>
                 <p className="v4-body text-body">
-                  {/* Odd parts were wrapped in __...__ in the frontmatter. */}
                   {post.descriptionMarked.split('__').map((part, i) =>
                     i % 2 ? (
                       <u

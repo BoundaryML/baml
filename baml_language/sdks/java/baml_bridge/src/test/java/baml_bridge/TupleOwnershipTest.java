@@ -17,12 +17,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/**
- * Offline ownership checks for tuple decoding: the engine references a
- * tuple's slots carry are owned exactly once, whichever host representation
- * the tuple takes, and a tuple that fails part-way releases what its earlier
- * slots already took instead of leaving them to the {@code Cleaner}.
- */
 class TupleOwnershipTest {
     private static final int OV_INT = 4;
     private static final int OV_LIST = 11;
@@ -30,7 +24,6 @@ class TupleOwnershipTest {
     private static final int OV_TUPLE = 23;
     private static final BamlType IMAGE = BamlType.media(1);
 
-    /** A generated tuple record for {@code (image, string)}. */
     public record Tuple2_ImageString(Image item0, String item1) {}
 
     private final List<Long> released = new ArrayList<>();
@@ -51,7 +44,6 @@ class TupleOwnershipTest {
         BamlHandle.releaseObserver = null;
     }
 
-    /** This test's releases: the Cleaner may release other tests' keys meanwhile. */
     private List<Long> released() {
         synchronized (released) {
             return released.stream().filter(key -> key >= 71 && key <= 83).toList();
@@ -66,8 +58,8 @@ class TupleOwnershipTest {
 
     private static byte[] ovImage(long key) {
         WireWriter handle = new WireWriter();
-        handle.writeInt64(1, key); // key = 1
-        handle.writeInt64(2, BamlHandle.ADT_MEDIA_IMAGE); // handle_type = 2
+        handle.writeInt64(1, key);
+        handle.writeInt64(2, BamlHandle.ADT_MEDIA_IMAGE);
         WireWriter ov = new WireWriter();
         ov.writeMessage(OV_HANDLE, handle.toByteArray());
         return ov.toByteArray();
@@ -135,7 +127,7 @@ class TupleOwnershipTest {
 
         BamlType imageString = BamlType.tuple(IMAGE, BamlType.STRING);
         WireWriter s = new WireWriter();
-        s.writeString(3, "a"); // string_value = 3
+        s.writeString(3, "a");
         Object record = ProtoReader.decodeWithDesc(ovCarriedTuple(imageString, ovImage(83), s.toByteArray()), imageString, false);
         Tuple2_ImageString tuple = assertInstanceOf(Tuple2_ImageString.class, record);
         assertEquals(83L, tuple.item0().bamlHandle().key());

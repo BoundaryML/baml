@@ -1,75 +1,3 @@
-//! WASM host-value registry and `IoNamespaceHost` impl.
-//!
-//! When JavaScript passes a callable as an argument to a BAML function, the
-//! JS encoder calls [`register_host_callable`] (exposed via wasm-bindgen
-//! as `registerHostCallable`) with the user's [`js_sys::Function`]. The
-//! registry stores it under a freshly-allocated `u64` key and the encoder
-//! emits an `InboundValue::Handle { key, handleType: HOST_VALUE_CALLABLE }`.
-//!
-//! When BAML invokes the host value, the [`WasmHost`] impl of
-//! [`IoNamespaceHost::_call_host_value`] encodes the call arguments as a
-//! protobuf-encoded `BamlOutboundValue` list, allocates a call id, installs
-//! a `CompletionHandle` in the in-flight call table, and fires *this
-//! runtime's* JS-supplied `host_dispatch` callback with `(key, callId,
-//! argsBytes)`.
-//!
-//! The JS dispatch wrapper decodes args, invokes the user function (await-ing
-//! a returned Promise if any), encodes the result, and calls the wasm-exported
-//! [`complete_host_call`] which resolves the `CompletionHandle`.
-//!
-//! The registry counts the references to each key handed to the engine: one
-//! for the send a key is registered for, one more for each later send of a
-//! key the host still holds ([`send_host_value_again`]). The engine gives
-//! references back through the global `host_release_dispatch`, which fires
-//! [`host_release_callback`]; a send rolled back before it reached the engine
-//! gives back its own ([`release_host_value`]). At the last one the entry is
-//! removed — the user's JS callable becomes GC-eligible.
-//!
-//! ## Per-runtime dispatch, global registry
-//!
-//! Dispatch is per-runtime: the JS `host_dispatch` callback — supplied *per*
-//! [`BamlWasmRuntime`] at `create` time — lives on the per-runtime [`WasmHost`]
-//! (one instance per `BamlWasmRuntime`, wired into its `SysOps`).
-//! `IoNamespaceHost::_call_host_value` runs on the `WasmHost` that owns the
-//! originating runtime, so the dispatch always fires through *that* runtime's
-//! wrapper. This is the engine→host path and it is unambiguous because the impl
-//! already knows its own runtime; no global routing is needed in this
-//! direction. Storing the callback globally instead would let a second runtime
-//! clobber the first's wrapper, so a host call from runtime A would dispatch
-//! through runtime B's JS wrapper (wrong closure / wrong `completeHostCall`
-//! wiring) — which is why it lives on `WasmHost` rather than a `thread_local`.
-//!
-//! The `callables` map and the `in_flight` call table stay **process-global**
-//! and are routed purely by id (mirroring the Node bridge's process-global
-//! registry):
-//!
-//! * The [`HOST_VALUES`] registry keeps each JS `Function` alive and counts its
-//!   references. Keys are minted by the process-global registry and are
-//!   therefore **globally unique**, so releasing by key drops exactly the
-//!   right entry regardless of which runtime registered it. There
-//!   is no per-runtime ambiguity to resolve. (In WASM, `registerHostCallable`
-//!   is a free function the JS encoder calls *while building the proto args*,
-//!   before a `RunStore` start command is invoked — there is no runtime receiver to
-//!   attribute the registration to. A global registry sidesteps that entirely.)
-//! * The `in_flight` table holds only a `CompletionHandle` (a oneshot sender).
-//!   Resolving it is fully self-contained — it needs no runtime context — and
-//!   call ids are globally unique, so `complete_host_call(callId)` from runtime
-//!   A can never resolve runtime B's pending call.
-//!
-//! `Function` / the table state are `!Send`, so they live in `thread_local!`;
-//! `wasm32-unknown-unknown` is single-threaded.
-//!
-//! ## In-flight lifetime: RAII eviction on cancel, no timeout
-//!
-//! An `IN_FLIGHT` entry is removed by exactly one of: the JS wrapper calling
-//! `completeHostCall(callId, ...)` (normal completion), or cancellation of the
-//! BAML call. On cancel the engine drops the async future returned by
-//! [`drain_pending`], which drops the [`WasmInflightGuard`] moved into it; the
-//! guard removes the dangling entry so it does not leak. There is **no
-//! wall-clock timeout** — a host that never completes a call and is never
-//! cancelled leaves the entry pending forever (matching the native bridge; see
-//! `sys_native::host_dispatch`).
-
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -90,54 +18,24 @@ use wasm_bindgen::prelude::*;
 
 use crate::send_wrapper::SendWrapper;
 
-// ============================================================================
-// Process-global, id-routed WASM host-value state
-// ============================================================================
-//
-// Keyed by globally-unique ids (see [`HOST_VALUES`] / `next_call_id`), so neither
-// table needs a per-runtime split to route correctly: a key/call-id maps to at
-// most one entry across the whole process. Only the *dispatch callback* is
-// per-runtime (see `WasmHost`).
-
-/// What a dispatched host call keeps alive until it completes.
 struct HostExecution {
-    /// The callable's key, so the completion can find what it was bound to.
     key: HostKey,
-    /// The invocation context, callable and arguments the call reads; held
-    /// only so they outlive the dispatch.
     _retained: Box<dyn Send + Sync>,
-    /// The runtime's cancellation observer, if it installed one.
     cancel: Option<SendWrapper<Function>>,
 }
 
 thread_local! {
-    /// Host key → user JS callable, with the references to each key handed to
-    /// the engine. Populated by [`register_host_callable`] from the JS
-    /// encoder; an opaque value's key ([`mint_host_value_key`]) is registered
-    /// with no value, as its value lives in the SDK's JS-side registry. An
-    /// entry is removed when its last reference is given back. Keys are
-    /// globally unique, so release-by-key is unambiguous across runtimes.
     static HOST_VALUES: HostValueRegistry<SendWrapper<Function>> = HostValueRegistry::default();
 
-    /// Optional SDK callback told of every key whose last reference was given
-    /// back, so it can drop what it keeps for the key (an opaque value in its
-    /// JS-side registry). Playground consumers do not need to install one.
     static HOST_VALUE_RELEASE_CALLBACK: RefCell<Option<SendWrapper<Function>>> = const { RefCell::new(None) };
 
-    /// `call_id → CompletionHandle`. Populated by [`WasmHost::_call_host_value`]
-    /// before firing `host_dispatch`; removed by [`complete_host_call`] when
-    /// the JS dispatch wrapper completes the invocation. Call ids are globally
-    /// unique, so a completion can never resolve a different runtime's call.
     static HOST_CANCEL_CALLBACK: RefCell<Option<SendWrapper<Function>>> = const { RefCell::new(None) };
     static EXECUTIONS: RefCell<HashMap<u32, HostExecution>> = RefCell::new(HashMap::new());
 
     static IN_FLIGHT: RefCell<HashMap<u32, InFlightHostCall>> = RefCell::new(HashMap::new());
 
-    /// Process-global call-id minter. Globally unique so completion routing is
-    /// unambiguous. Zero is reserved as "invalid"; wrap-around skips 0.
     static NEXT_CALL_ID: RefCell<u32> = const { RefCell::new(1) };
 
-    /// Nesting depth for the bounded Web synchronous-call policy.
     static WEB_SYNC_MODE_DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -149,10 +47,6 @@ impl Drop for WebSyncModeGuard {
     }
 }
 
-/// Run `operation` under the bounded Web synchronous-call policy.
-///
-/// The guard is nesting-safe and restores state during panic unwinding. Host
-/// operations consult this mode before dispatching into JavaScript.
 pub fn with_web_sync_mode<R>(operation: impl FnOnce() -> R) -> R {
     WEB_SYNC_MODE_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
     let _guard = WebSyncModeGuard;
@@ -185,8 +79,6 @@ fn next_call_id() -> u32 {
     })
 }
 
-/// The key of the host callable an in-flight call `call_id` was dispatched
-/// to, or `None` once the call has completed or was never dispatched.
 pub fn host_callable_key_for_call(call_id: u32) -> Option<HostKey> {
     EXECUTIONS.with(|cell| cell.borrow().get(&call_id).map(|execution| execution.key))
 }
@@ -204,24 +96,6 @@ pub fn register_host_cancel_callback(callback: Function) -> bool {
     })
 }
 
-/// Register a `CompletionHandle` for an in-flight host call.
-///
-/// `call_id` must be freshly minted by [`next_call_id`] and not already
-/// present. The table is keyed by a *wrapping* `u32`; with RAII eviction of
-/// cancelled calls (see [`WasmInflightGuard`]) entries no longer leak, so the
-/// live set stays bounded and a wrap-around collision is effectively
-/// impossible.
-///
-/// We never silently overwrite a live entry (that would strand the previous
-/// call's `CompletionHandle` and let a late completion resolve the wrong call).
-/// A collision is caught at runtime by refusing the insert and completing the
-/// new call with a bridge failure.
-///
-/// Returns `true` when `completion` was inserted, `false` on collision. On
-/// `false` the caller **must not** fire the JS dispatch (the call has already
-/// failed) and **must not** build a [`WasmInflightGuard`] for `call_id` — the
-/// live entry under that id belongs to the *other* call, so a guard drop would
-/// evict it.
 #[must_use]
 fn insert_in_flight(call_id: u32, operation: SysOp, completion: CompletionHandle) -> bool {
     let collision = call_id == 0
@@ -252,18 +126,6 @@ fn insert_in_flight(call_id: u32, operation: SysOp, completion: CompletionHandle
     true
 }
 
-/// RAII guard that evicts an in-flight call's `IN_FLIGHT` entry when dropped.
-///
-/// Owned by the async future returned by [`drain_pending`]. Carries only the
-/// `Copy` `call_id`, never the `CompletionHandle` (which lives in the table).
-/// On drop it removes the entry if still present:
-///
-/// * **After normal completion** this is a no-op — `complete_host_call` already
-///   removed and fired the handle.
-/// * **On cancellation** the future is dropped before completion, so the guard
-///   removes the dangling entry. Dropping the removed `CompletionHandle` closes
-///   the oneshot, so a later `completeHostCall` for that id hits the benign
-///   unknown-id path. No leak.
 struct WasmInflightGuard {
     call_id: u32,
 }
@@ -284,16 +146,6 @@ impl Drop for WasmInflightGuard {
     }
 }
 
-// ============================================================================
-// JS-facing wasm-bindgen exports
-// ============================================================================
-
-/// Register a JS callable in the WASM host-value table and return its key.
-///
-/// Exposed to JS as `registerHostCallable(fn) -> bigint`. The key is then
-/// embedded in `InboundValue::Handle { key, handleType: HOST_VALUE_CALLABLE }`
-/// by the JS encoder. The returned value is a `BigInt` because `u64` does not
-/// fit into JS's safe-integer range.
 #[wasm_bindgen(js_name = registerHostCallable)]
 pub fn register_host_callable(callable: Function) -> u64 {
     HOST_VALUES
@@ -301,8 +153,6 @@ pub fn register_host_callable(callable: Function) -> u64 {
         .get()
 }
 
-/// Retain an existing registered callable as an engine host value, taking one
-/// more of its references for the identity that holds it.
 pub(crate) fn retain_host_callable(key: u64) -> Result<Arc<HostValueArc>, String> {
     let key = HostKey::new(key).ok_or_else(|| "host callable key 0 names nothing".to_string())?;
     let registered = HOST_VALUES.with(|registry| registry.with(key, |_| ()).is_some());
@@ -312,22 +162,16 @@ pub(crate) fn retain_host_callable(key: u64) -> Result<Arc<HostValueArc>, String
     send_host_value_again(key).map_err(|dead| dead.to_string())?;
     ensure_release_dispatch_installed();
     HostValueArc::try_intern(key, HostValueKind::Callable).map_err(|_live| {
-        // The engine refused the reference this retain took: give it back.
         release_host_value(key, 1);
         format!("host value key {key} is live as an opaque value")
     })
 }
 
-/// Mint a key for a JS-owned opaque value from the same keyspace used by
-/// callable host values: both are the engine's references to host objects.
-/// The key holds the one reference the send it is minted for takes.
 #[wasm_bindgen(js_name = mintHostValueKey)]
 pub fn mint_host_value_key() -> u64 {
     HOST_VALUES.with(HostValueRegistry::mint_key).get()
 }
 
-/// Register the JS callback told of every key whose last reference was given
-/// back, so the SDK can drop what it keeps for the key.
 #[wasm_bindgen(js_name = registerHostValueReleaseCallback)]
 pub fn register_host_value_release_callback(callback: Function) -> bool {
     HOST_VALUE_RELEASE_CALLBACK.with(|cell| {
@@ -341,22 +185,14 @@ pub fn register_host_value_release_callback(callback: Function) -> bool {
     })
 }
 
-/// Take one more reference to `key` for sending it to the engine again (a key
-/// the host received back and passes in). Refused when every reference has
-/// been given back: the key names nothing any more.
 pub fn send_host_value_again(key: HostKey) -> Result<(), DeadHostKey> {
     HOST_VALUES.with(|registry| registry.send_again(key))
 }
 
-/// Give back `count` references to `key`: the engine's release, or a send
-/// rolled back before it reached the engine. Returns whether that was the
-/// last one, in which case the entry is removed and the SDK's release
-/// callback is told.
 pub fn release_host_value(key: HostKey, count: u64) -> bool {
     match HOST_VALUES.with(|registry| registry.release(key, count)) {
         Released::Held => false,
         Released::Last(value) => {
-            // The callable drops before the SDK hears of it, outside any lock.
             drop(value);
             notify_released(key);
             true
@@ -368,7 +204,6 @@ pub fn release_host_value(key: HostKey, count: u64) -> bool {
     }
 }
 
-/// Tell the SDK's release callback, if one is installed, that `key` is gone.
 fn notify_released(key: HostKey) {
     let callback = HOST_VALUE_RELEASE_CALLBACK.with(|cell| {
         cell.borrow()
@@ -382,13 +217,11 @@ fn notify_released(key: HostKey) {
     }
 }
 
-/// How many host-value keys (callable and opaque) are registered.
 #[doc(hidden)]
 pub fn test_host_value_count() -> u32 {
     HOST_VALUES.with(|registry| registry.len().try_into().unwrap_or(u32::MAX))
 }
 
-/// Whether `key` is registered.
 #[doc(hidden)]
 pub fn test_host_value_registered(key: u64) -> bool {
     HostKey::new(key).is_some_and(|key| HOST_VALUES.with(|registry| registry.contains(key)))
@@ -453,24 +286,12 @@ pub fn test_sync_pending_host_callable_error(key: u64) -> String {
     })
 }
 
-/// Complete an in-flight host call from the JS dispatch wrapper with a
-/// protobuf-encoded `HostCallCompletion`: the callable's result or thrown
-/// value encoded against its declared types, an exception of the host's own,
-/// a broken contract, or a bridge failure. The engine holds the values to the
-/// declared types and builds every panic itself.
-///
-/// Returns `true` when the id named an in-flight call. An unknown id is a
-/// late completion: its transfers are still consumed and released, and it
-/// returns `false` after a bounded warning, making a Promise settlement racing
-/// cancellation an observable benign stale completion.
 #[wasm_bindgen(js_name = completeHostCall)]
 pub fn complete_host_call(call_id: u32, content: &[u8]) -> bool {
-    // Actual exit retires execution independently of waiter delivery.
     let _execution = EXECUTIONS.with(|cell| cell.borrow_mut().remove(&call_id));
     let completion = IN_FLIGHT.with(|cell| cell.borrow_mut().remove(&call_id));
     let decoded = decode_host_call_completion(content, &HANDLE_TABLE);
     let Some(in_flight) = completion else {
-        // Late payloads still transfer wire owners, including host-owned values.
         drop(decoded);
         host_release_dispatch::drain();
         log::warn!("completeHostCall for unknown call id {call_id}");
@@ -484,21 +305,6 @@ pub fn complete_host_call(call_id: u32, content: &[u8]) -> bool {
     true
 }
 
-// ============================================================================
-// host_release_dispatch wiring (drop of last HostValueArc clone)
-// ============================================================================
-
-/// `HostReleaseFn` C-ABI handler installed via [`host_release_dispatch::install`].
-///
-/// Fires (via the engine's `host_release_dispatch::drain()` at a safepoint)
-/// when the engine gives back `count` references to `key` — see
-/// `bex_project::host_release_dispatch`. At the last one, dropping the
-/// [`SendWrapper<Function>`] releases the underlying `js_sys::Function`,
-/// allowing the user's JS callable to become GC-eligible.
-///
-/// Routes by the bare `key` against the process-global [`HOST_VALUES`] table.
-/// Keys are globally unique, so this releases exactly the right entry
-/// regardless of which runtime registered the callable.
 extern "C" fn host_release_callback(key: u64, count: u64) {
     match HostKey::new(key) {
         Some(key) => {
@@ -508,30 +314,10 @@ extern "C" fn host_release_callback(key: u64, count: u64) {
     }
 }
 
-/// Install the global release-dispatch callback. Idempotent (first call wins).
-///
-/// Called from [`WasmHost::new`] so the wiring is present whenever a runtime
-/// that supports host callables is active.
 fn ensure_release_dispatch_installed() {
-    // First-call-wins: subsequent installs return `Err(AlreadyInstalled)`
-    // which we ignore (the same fn pointer is being installed every time).
     let _ = host_release_dispatch::install(host_release_callback);
 }
 
-// ============================================================================
-// WasmHost: IoNamespaceHost impl
-// ============================================================================
-
-/// WASM host-value dispatch sysop impl.
-///
-/// One instance per `BamlWasmRuntime`, wired into its `SysOps`. Holds *this*
-/// runtime's JS `host_dispatch` callback (supplied at `BamlWasmRuntime::create`).
-/// Implements [`IoNamespaceHost::_call_host_value`] by encoding the inbound BAML
-/// args to a `BamlOutboundValue` list, allocating a fresh (globally-unique)
-/// call id, installing a `CompletionHandle`, and firing *this runtime's* JS
-/// dispatch callback. Because the impl runs on the `WasmHost` that owns the
-/// originating runtime, the dispatch always reaches the correct wrapper — no
-/// global routing is needed for the engine→host direction.
 #[doc(hidden)]
 pub struct WasmHost {
     dispatch: WasmHostDispatch,
@@ -543,9 +329,6 @@ enum WasmHostDispatch {
 }
 
 impl WasmHost {
-    /// Construct a new `WasmHost` bound to this runtime's `host_dispatch`
-    /// callback, and install the global release callback (idempotent — only the
-    /// first installation wins; the same fn pointer is installed each time).
     pub fn new(host_dispatch: Function, dispatch_registered_directly: bool) -> Self {
         ensure_release_dispatch_installed();
         let dispatch = if dispatch_registered_directly {
@@ -556,7 +339,6 @@ impl WasmHost {
         Self { dispatch }
     }
 
-    /// Construct an SDK host that dispatches only callables in [`HOST_VALUES`].
     #[allow(dead_code)]
     pub(crate) fn direct() -> Self {
         ensure_release_dispatch_installed();
@@ -565,7 +347,6 @@ impl WasmHost {
         }
     }
 
-    /// Invoke a registered callable through the existing host-value wire and completion path.
     pub(crate) fn call_registered_callable(
         &self,
         originating_sysop: SysOp,
@@ -646,8 +427,6 @@ impl WasmHost {
                     call_id,
                     HostExecution {
                         key: callable.key,
-                        // The callable outlives the dispatch: the engine's
-                        // reference is held here until the call exits.
                         _retained: Box::new((
                             ctx.cloned(),
                             Arc::clone(callable),
@@ -746,11 +525,6 @@ impl io::IoNamespaceHost for WasmHost {
         _type_arg_1: ::sys_types::SapTy,
         ctx: &SysOpContext,
     ) -> SysOpOutput<BexExternalValue> {
-        // Extract the HostValueArc from the incoming handle. Only
-        // compiler-synthesized wrapper closures reach this sysop and they
-        // always pass a `HostValue`, so anything else is an engine fault —
-        // and the `throws` clause here is the callable's own `E`, which
-        // cannot carry a `baml.errors.*` of our choosing.
         let host_arc = match handle {
             BexExternalValue::HostValue(arc) => arc,
             other => {
@@ -760,13 +534,6 @@ impl io::IoNamespaceHost for WasmHost {
             }
         };
 
-        // The VM split the call's args by the callable's declared params and
-        // packed them as `[positional_array, optional_map]` (see
-        // `host_closure_call_sysop`). Unpack and encode them into the
-        // `BamlToHostCall`'s flat `args` list (mirrors
-        // `sys_native::host_impls::_call_host_value`): required args first, then
-        // the supplied optionals (tagged + keyed by name). The JS dispatch
-        // wrapper applies its calling convention.
         let mut pack = args.into_iter();
         let positional = match pack.next() {
             Some(BexExternalValue::Array { items, .. }) => items,
@@ -788,8 +555,6 @@ impl io::IoNamespaceHost for WasmHost {
                 });
             }
         };
-        // The engine admits the returned value to the declared return type
-        // where it lands.
         self.call_registered_callable_with_context(
             SysOp::BamlHostCallHostValue,
             &host_arc,
@@ -800,20 +565,6 @@ impl io::IoNamespaceHost for WasmHost {
     }
 }
 
-/// Convert a host completion from `CompletionHandle::pending` into a
-/// `SysOpOutput` suitable for the trait return type. The host's result lands
-/// as a `BexExternalValue`.
-///
-/// The returned value is not judged here: the engine admits it to the
-/// declared return type where it lands.
-///
-/// When `install_guard` is true, `call_id` owns the in-flight entry installed
-/// by the caller, and a [`WasmInflightGuard`] for it is moved into the async
-/// future so that cancellation (the future being dropped before completion)
-/// evicts the dangling entry. `install_guard` is `false` on the id-collision
-/// path, where the live entry under `call_id` belongs to another call — guarding
-/// it would evict that entry, so no guard is built and `completion` simply
-/// resolves to the collision error.
 fn drain_pending_unvalidated(
     completion: sys_types::HostCompletion,
     call_id: u32,
@@ -821,29 +572,13 @@ fn drain_pending_unvalidated(
 ) -> SysOpOutput<BexExternalValue> {
     let guard = install_guard.then_some(WasmInflightGuard { call_id });
     SysOpOutput::Async(Box::pin(crate::send_wrapper::SendFuture(async move {
-        // Move the guard into the future so cancellation (future drop)
-        // evicts the in-flight entry. `None` on the collision path — there is
-        // no entry of ours to evict and `completion` resolves to the
-        // collision error.
         let _guard = guard;
-        // `?` propagates `OpError → OpErrorBody` while preserving
-        // host-thrown payloads.
         Ok(completion.await?)
     })))
 }
 
 #[cfg(test)]
 mod tests {
-    //! Host-target unit tests for the id-routing layer.
-    //!
-    //! The full BAML→host round trip is exercised by the `wasm_bindgen_test`
-    //! suite in `tests/host_callable.rs` (including the two-runtime
-    //! `two_runtimes_dispatch_through_their_own_wrapper` test), which needs a
-    //! wasm runtime (`wasm-pack test --node`). These plain `#[test]`s
-    //! cover what the routing layer guarantees *without* JS: globally-unique id
-    //! minting and `complete_host_call`'s by-id resolution against the shared
-    //! in-flight table — the property that lets two runtimes share one global
-    //! table yet never resolve each other's pending calls.
 
     use std::collections::HashSet;
 
@@ -854,7 +589,6 @@ mod tests {
 
     use super::*;
 
-    /// A completion whose callable returned `null`.
     fn returned_null() -> Vec<u8> {
         HostCallCompletion {
             outcome: Some(Outcome::Returned(InboundValue::default())),
@@ -873,9 +607,6 @@ mod tests {
         (call_id, result)
     }
 
-    /// Minted keys must be unique and nonzero.
-    /// Globally-unique keys are what make release-by-key routing unambiguous
-    /// across runtimes.
     #[test]
     fn minted_keys_are_unique() {
         let mut seen = HashSet::new();
@@ -886,7 +617,6 @@ mod tests {
         }
     }
 
-    /// Same invariants for call ids.
     #[test]
     fn next_call_id_is_unique_and_nonzero() {
         let mut seen = HashSet::new();
@@ -897,15 +627,8 @@ mod tests {
         }
     }
 
-    /// `complete_host_call` must resolve *only* the in-flight entry whose id
-    /// matches, leaving other runtimes' entries untouched. This is the
-    /// table-level guarantee behind two-runtime independence: both runtimes
-    /// share the one global `IN_FLIGHT` table but mint disjoint globally-unique
-    /// ids, so a completion for runtime A's id can never resolve runtime B's
-    /// pending call.
     #[test]
     fn complete_host_call_resolves_only_the_matching_id() {
-        // Two pending calls standing in for two different runtimes.
         let id_a = next_call_id();
         let id_b = next_call_id();
         let (result_a, completion_a) = CompletionHandle::pending(SysOp::BamlHostCallHostValue);
@@ -931,10 +654,8 @@ mod tests {
         let fut_a = result_a;
         let mut fut_b = result_b;
 
-        // Complete A with a null return. B must stay pending.
         complete_host_call(id_a, &returned_null());
 
-        // A's future is now resolved with Null; B's table entry is still present.
         let a = futures::executor::block_on(fut_a).expect("A completes successfully");
         assert!(matches!(a, BexExternalValue::Null), "A resolved with Null");
         IN_FLIGHT.with(|cell| {
@@ -948,10 +669,8 @@ mod tests {
             );
         });
 
-        // An unknown id is a silent no-op (stale completion / dropped runtime).
         complete_host_call(u32::MAX, &returned_null());
 
-        // B's future must still be pending (not yet polled to completion).
         let waker = futures::task::noop_waker();
         let mut cx = std::task::Context::from_waker(&waker);
         assert!(
@@ -959,15 +678,11 @@ mod tests {
             "B must remain pending until its own id is completed"
         );
 
-        // Now complete B and confirm it resolves independently.
         complete_host_call(id_b, &returned_null());
         let b = futures::executor::block_on(fut_b).expect("B completes successfully");
         assert!(matches!(b, BexExternalValue::Null), "B resolved with Null");
     }
 
-    /// Cancellation: the async future returned by `drain_pending` carries a
-    /// [`WasmInflightGuard`]. Dropping the future before completion (the engine's
-    /// cancel arm) must evict the in-flight entry so it does not leak.
     #[test]
     fn guard_drop_evicts_in_flight_entry_on_cancel() {
         let call_id = next_call_id();
@@ -981,12 +696,10 @@ mod tests {
             "entry must be present after insert"
         );
 
-        // `drain_pending_unvalidated` wraps the result + guard into the returned future.
         let SysOpOutput::Async(fut) = drain_pending_unvalidated(result, call_id, true) else {
             panic!("pending() must yield an async output");
         };
 
-        // Model the engine dropping the cancelled future.
         drop(fut);
 
         assert!(
@@ -995,8 +708,6 @@ mod tests {
         );
     }
 
-    /// Normal completion removes the entry; a later guard drop is a benign
-    /// no-op (no double-remove, no panic).
     #[test]
     fn guard_drop_after_normal_completion_is_noop() {
         let call_id = next_call_id();
@@ -1010,14 +721,12 @@ mod tests {
             panic!("pending() must yield an async output");
         };
 
-        // Host completes normally — this removes-and-fires the handle.
         complete_host_call(call_id, &returned_null());
         assert!(
             !IN_FLIGHT.with(|c| c.borrow().contains_key(&call_id)),
             "completion must remove the in-flight entry"
         );
 
-        // The future resolves (Null) and its guard drop is a no-op.
         let value = futures::executor::block_on(fut).expect("completes successfully");
         assert!(matches!(value, BexExternalValue::Null));
         assert!(

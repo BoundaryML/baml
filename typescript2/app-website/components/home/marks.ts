@@ -1,12 +1,3 @@
-// Product and language marks for the v4 hero and the animation under it, as 24-unit SVG paths from
-// Simple Icons 16.34.0 (CC0; each mark is its owner's trademark). npm, pnpm, Yarn, C, TypeScript, Go,
-// and Rust
-// come from the Simple Icons set bundled in react-icons 5.5.0. LangSmith uses LangChain's mark and
-// Logfire uses Pydantic's, the companies that make them. Anthropic and OpenAI come from the Simple Icons set
-// bundled in react-icons 5.5.0. Honeycomb, LaunchDarkly, and Statsig aren't in
-// Simple Icons, so their symbols are cut from the logos on their own sites, each with its own viewBox.
-// An entry with `letters` instead of a path is drawn as a lettered tile.
-
 export type Mark = {
   letters?: string;
   name: string;

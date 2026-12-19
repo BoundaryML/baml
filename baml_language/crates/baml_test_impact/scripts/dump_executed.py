@@ -1,10 +1,3 @@
-"""Dump, per test lambda, the user functions executed under it, located in source.
-
-A function the compiler synthesizes without a span (a tagged-template thunk, a
-client-shorthand lambda) is located at the nearest enclosing function that has
-one. A file's `$init_test` registrar has no span and no parent; it runs at
-registration, never under a test, and is reported as `registrar`.
-"""
 import json, sqlite3, sys
 from collections import defaultdict
 db = sqlite3.connect(sys.argv[1]); out = sys.argv[2]
@@ -15,7 +8,6 @@ for fqn, f, a, b, parent, lpath in db.execute(
     rows[fqn].add((f, a or 0, b or 0, parent or '', lpath or ''))
 
 def locate(fqn, depth=0):
-    """Source locations (file, offset) of fqn, through parents for empty spans."""
     found = set()
     for f, a, b, parent, _ in rows.get(fqn, ()):
         if b > a:

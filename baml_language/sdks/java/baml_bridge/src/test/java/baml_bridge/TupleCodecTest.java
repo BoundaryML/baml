@@ -19,13 +19,6 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/**
- * Offline tuple codec tests — no native library required. A tuple crosses
- * outbound as {@code BamlOutboundValue.tuple_value} and inbound as a list
- * stating its tuple type; the Java host type is the generated record
- * registered for the tuple identity, then a list of the join of its slot
- * types, then a plain {@code List<Object>}.
- */
 class TupleCodecTest {
     private static final int OV_STRING = 3;
     private static final int OV_INT = 4;
@@ -37,16 +30,12 @@ class TupleCodecTest {
     private static final int IV_LIST = 6;
     private static final int LIST_VALUES = 1;
 
-    /** A generated tuple record for {@code (int, string)}, as the generator emits it. */
     public record Tuple2_IntString(long item0, String item1) {}
 
-    /** {@code (string, int)}: the same slot types in another order, another identity. */
     public record Tuple2_StringInt(String item0, long item1) {}
 
-    /** {@code ((int, string), bool)}: a tuple slot holds its own record. */
     public record Tuple2_Tuple2_IntStringBoolean(Tuple2_IntString item0, boolean item1) {}
 
-    /** {@code (int, string?)}: an optional slot still occupies its position. */
     public record Tuple2_IntOptionalString(long item0, String item1) {}
 
     private static final BamlType INT_STRING = BamlType.tuple(BamlType.INT, BamlType.STRING);
@@ -84,11 +73,10 @@ class TupleCodecTest {
 
     private static byte[] ovNull() {
         WireWriter w = new WireWriter();
-        w.writeMessage(2, new byte[0]); // null_value = 2
+        w.writeMessage(2, new byte[0]);
         return w.toByteArray();
     }
 
-    /** A {@code tuple_value} (=23): {@code BamlValueTuple.items} (=1), one per slot. */
     private static byte[] ovTuple(byte[]... items) {
         WireWriter tuple = new WireWriter();
         for (byte[] item : items) {
@@ -99,10 +87,6 @@ class TupleCodecTest {
         return ov.toByteArray();
     }
 
-    /**
-     * A {@code tuple_value} (=23) carrying its type, as the engine sends every
-     * tuple: {@code BamlValueTuple.items} (=1) and {@code tuple_type} (=2).
-     */
     private static byte[] ovCarriedTuple(BamlType tupleType, byte[]... items) {
         WireWriter tuple = new WireWriter();
         for (byte[] item : items) {
@@ -114,7 +98,6 @@ class TupleCodecTest {
         return ov.toByteArray();
     }
 
-    /** An untyped {@code list_value} (=11): {@code BamlValueList.items} (=2). */
     private static byte[] ovList(byte[]... items) {
         WireWriter list = new WireWriter();
         for (byte[] item : items) {
@@ -125,7 +108,6 @@ class TupleCodecTest {
         return ov.toByteArray();
     }
 
-    /** A {@code union_variant_value} (=13) with self_type (=4) and value (=6). */
     private static byte[] ovUnion(BamlType selfType, byte[] inner) {
         WireWriter uv = new WireWriter();
         uv.writeMessage(4, selfType.toWireTy());
@@ -139,7 +121,6 @@ class TupleCodecTest {
         return ProtoReader.decodeWithDesc(value, desc, false);
     }
 
-    /** The bytes of the first occurrence of length-delimited {@code field}, or null. */
     private static byte[] fieldOf(byte[] message, int field) {
         WireReader r = new WireReader(message);
         while (r.hasRemaining()) {
@@ -152,7 +133,6 @@ class TupleCodecTest {
         return null;
     }
 
-    /** Every occurrence of length-delimited {@code field}. */
     private static List<byte[]> fieldsOf(byte[] message, int field) {
         List<byte[]> found = new ArrayList<>();
         WireReader r = new WireReader(message);
@@ -190,7 +170,7 @@ class TupleCodecTest {
         byte[] items = fieldOf(INT_STRING.toWireTy(), 25);
         assertEquals(2, fieldsOf(items, 1).size());
         WireWriter future = new WireWriter();
-        future.writeMessage(16, new byte[0]); // rust_type
+        future.writeMessage(16, new byte[0]);
         WireWriter tuple = new WireWriter();
         tuple.writeMessage(1, BamlType.INT.toWireTy());
         tuple.writeMessage(1, future.toByteArray());

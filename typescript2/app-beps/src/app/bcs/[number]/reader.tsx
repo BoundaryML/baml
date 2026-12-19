@@ -1,8 +1,5 @@
 "use client";
 
-// A proposal page and its comments: the sandboxed frame, and beside it the page's threads. A
-// thread is on the whole page or on one block of a Markdown page; hovering a block in the frame
-// offers to start one, and a block's badge or a thread's quote brings the other into view.
 import { createContext, useActionState, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { formatDistanceToNow } from "date-fns";
 import { AlertCircle, Brain, Heart, HelpCircle, ThumbsDown, ThumbsUp } from "lucide-react";
@@ -24,7 +21,6 @@ export type Comment = {
   version: number;
   anchor?: { block: string; text: string };
   author: string;
-  /** The coding agent that wrote it for the author, when one said so. */
   agent?: string;
   body: string;
   type: "discussion" | "concern" | "question";
@@ -43,27 +39,20 @@ type Props = {
   title: string;
   document: string;
   number: number;
-  /** Ids of the page's commentable blocks; empty for an HTML page, which takes page comments only. */
   blocks: string[];
   version: number;
   threads: Thread[];
-  /** The thread a link pointed at (?comment=). */
   focusThread?: string;
-  /** Why the comments could not be loaded; the page still shows, without them. */
   commentsError?: string;
   addComment: CommentAction;
-  /** Server actions that read the thread from the form's commentId (and resolved). */
   reply: CommentAction;
   resolve: CommentAction;
-  /** Server actions on one comment, named by the form's commentId. */
   edit: CommentAction;
   remove: CommentAction;
   react: CommentAction;
-  /** The viewer's GitHub login: their own comments can be edited and deleted. */
   viewer: string;
 };
 
-/** What every comment needs to offer reactions, and editing and deleting to its author. */
 const CommentTools = createContext<{
   edit: CommentAction;
   remove: CommentAction;
@@ -89,7 +78,6 @@ export function BcsReader(props: Props) {
     return result;
   }, [props.threads, onPage]);
 
-  // A ?comment= link: show its thread, and its block once the page's bridge is listening.
   const linkedBlock = props.threads.find((each) => each.id === props.focusThread)?.anchor?.block;
   const pendingFocus = useRef(linkedBlock);
   const onReady = () => {
@@ -294,7 +282,6 @@ function Composer({
   );
 }
 
-/** A thread's kind badge, as BEP comments show it. */
 export function KindBadge({ type }: { type: Comment["type"] }) {
   if (type === "concern") {
     return (
@@ -313,7 +300,6 @@ export function KindBadge({ type }: { type: Comment["type"] }) {
   return null;
 }
 
-/** A new thread's kind, as on BEPs. */
 function TypeSelect({ value = "discussion" }: { value?: string }) {
   return (
     <select
@@ -341,10 +327,6 @@ function Meta({ comment, version, thread }: { comment: Comment; version: number;
   );
 }
 
-/**
- * The reactions BEP comments offer, with their icons and the color of one's own; "thinking", which
- * BCS offered before, shows only on comments that still have it, so it can be taken back.
- */
 const REACTIONS = [
   { key: "thumbsUp", Icon: ThumbsUp, mine: "text-blue-500", label: "Thumbs up", always: true },
   { key: "thumbsDown", Icon: ThumbsDown, mine: "text-blue-500", label: "Thumbs down", always: true },
@@ -352,7 +334,6 @@ const REACTIONS = [
   { key: "thinking", Icon: Brain, mine: "text-blue-500", label: "Thinking", always: false },
 ] as const;
 
-/** A comment's reactions, and the buttons to add or take back the viewer's. */
 function ReactionBar({ comment }: { comment: Comment }) {
   const tools = useContext(CommentTools)!;
   const [state, submit, pending] = useActionState(tools.react, {});
@@ -387,7 +368,6 @@ function ReactionBar({ comment }: { comment: Comment }) {
   );
 }
 
-/** A comment's text, with editing and deleting for its author. */
 function CommentBody({ comment, thread }: { comment: Comment; thread?: boolean }) {
   const tools = useContext(CommentTools)!;
   const [editing, setEditing] = useState(false);
@@ -463,7 +443,6 @@ function CommentBody({ comment, thread }: { comment: Comment; thread?: boolean }
   );
 }
 
-/** Turning a thread into a recorded decision or an open issue, on their pages. */
 function ThreadLinks({ threadId }: { threadId: string }) {
   const tools = useContext(CommentTools)!;
   return (

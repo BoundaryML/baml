@@ -1,35 +1,3 @@
-//! Type-directed encoding of host values for the engine's inbound wire.
-//!
-//! A host hands the engine a value for a slot the program declares: a
-//! parameter, a class field, an element, a callback's result. This crate
-//! walks the host value against that declared type and produces the exact
-//! wire value the slot takes, so the engine only has to check and hydrate it.
-//! Every conversion a language allows (an `int` where a `float` is declared, a
-//! string naming an enum variant, a dictionary standing in for a class) is
-//! decided here, on the host's side, by the host's own rules ([`Rules`]).
-//!
-//! One encode has three phases, each with one job:
-//!
-//! 1. **Read.** The host value is read once into a snapshot. This is the only
-//!    phase that runs host code, so it is the only phase a host exception can
-//!    come from.
-//! 2. **Plan.** The snapshot is planned against the declared type. Planning
-//!    is pure: it has no access to the host, so a union can try every member
-//!    and a generic class can be solved and restated with nothing to undo.
-//! 3. **Commit.** The plan is measured against the wire's nesting limit,
-//!    then lowered to the wire through [`Host`], which registers each shipped
-//!    callable and clones each shipped handle exactly once. What it creates
-//!    is recorded in an [`Owners`] guard that releases everything unless the
-//!    caller keeps it once the engine has the request.
-//!
-//! Every node leaves with its concrete type on the wire. A list, map, class or
-//! callable node states it in `value_type`: the slot's type where the slot is
-//! realized, the type the value itself has where the slot fixes none. A
-//! scalar, null, enum variant, media value or handle implies its type and
-//! carries nothing. That is the whole contract between this encoder and the
-//! engine, which builds exactly the value stated and checks it against the
-//! slot.
-
 use std::collections::HashMap;
 
 use baml_type::{Name, ParamTy};
@@ -66,10 +34,6 @@ use crate::{
     read::NODE_BUDGET,
 };
 
-/// Everything one request created on the host's side. Released on drop
-/// unless [`keep`](Self::keep) is called once the engine has accepted the
-/// request, at which point the decoder owns the handles and the engine the
-/// registrations.
 #[must_use = "an encode's owners are released when this is dropped; call `keep` once the engine has the request"]
 pub struct Owners<'h, V: HostValue, H: Host<V>> {
     host: &'h H,
@@ -86,12 +50,10 @@ impl<'h, V: HostValue, H: Host<V>> Owners<'h, V, H> {
         }
     }
 
-    /// The engine has the request: what was created is its now.
     pub fn keep(mut self) {
         self.created.clear();
     }
 
-    /// How many owners this request has created so far.
     pub fn created(&self) -> usize {
         self.created.len()
     }
@@ -105,10 +67,6 @@ impl<V: HostValue, H: Host<V>> Drop for Owners<'_, V, H> {
     }
 }
 
-/// A call's explicit type arguments on the wire, in the order given: each
-/// runtime declaration they name referenced afresh, one reference per
-/// occurrence, so the host keeps the rows it holds and the engine takes
-/// these.
 pub fn state_type_args<V: HostValue, H: Host<V>>(
     type_args: &[(String, StatedTy)],
     owners: &mut Owners<'_, V, H>,
@@ -124,14 +82,6 @@ pub fn state_type_args<V: HostValue, H: Host<V>>(
         .collect()
 }
 
-/// Encode a function's arguments against its signature.
-///
-/// `arguments` are `(declared parameter name, value)`; `type_args` are the
-/// caller's explicit type-parameter bindings by name. A type variable the
-/// caller did not bind stays open and the value states its type. Names and
-/// arity are the engine's to judge: an argument no parameter declares goes
-/// as the type its value has, and the engine reports it. Every argument is
-/// read and planned before any is committed, so a refusal creates nothing.
 pub fn encode_arguments<V: HostValue, H: Host<V>>(
     facts: &Facts,
     signature: &FunctionSig,
@@ -139,8 +89,6 @@ pub fn encode_arguments<V: HostValue, H: Host<V>>(
     arguments: Vec<(String, V)>,
     owners: &mut Owners<'_, V, H>,
 ) -> Result<Vec<InboundMapEntry>, Error<V::Error>> {
-    // The caller's type arguments are realized types, in stated form: a host
-    // never names a type variable, so no host-chosen variable reaches a solve.
     let resolve = |param: &ParamTy| {
         type_args
             .get(&Name::new(param.as_str()))
@@ -180,8 +128,6 @@ pub fn encode_arguments<V: HostValue, H: Host<V>>(
         .collect()
 }
 
-/// `error` with `segment` as its root where it has none: a failure at
-/// commit knows no path, only the argument or result it was about.
 fn rooted<E>(error: Error<E>, segment: PathSegment) -> Error<E> {
     match error {
         Error::Value(mut error) if error.path.is_empty() => {
@@ -192,7 +138,6 @@ fn rooted<E>(error: Error<E>, segment: PathSegment) -> Error<E> {
     }
 }
 
-/// Encode one value against `slot`, rooted at `root`.
 pub fn encode<V: HostValue, H: Host<V>>(
     facts: &Facts,
     value: V,
@@ -214,8 +159,6 @@ pub fn encode<V: HostValue, H: Host<V>>(
     ship(&node, depth, owners).map_err(|error| rooted(error, segment))
 }
 
-/// Commit `node` and measure the wire it makes against the decoder's limit:
-/// once from the plan, before anything is created, and once exactly, after.
 fn ship<V: HostValue, H: Host<V>>(
     node: &Node<'_, V, StatedTy>,
     enclosing: usize,
@@ -239,26 +182,14 @@ fn ship<V: HostValue, H: Host<V>>(
     Ok(value)
 }
 
-/// What a host does with a callback's result or thrown value once encoded
-/// against the declared type: the one mapping every bridge uses.
 #[derive(Debug)]
 pub enum Completion<E> {
-    /// The value fits: complete the call with it.
     Wire(InboundValue),
-    /// The value is not a member of the declared type: the callable broke its
-    /// contract, a `baml.panics.HostContractViolation`.
     ContractViolation(EncodeError),
-    /// The callback's own code raised while the value was read: a thrown host
-    /// error, as any exception the callback raises.
     HostError(E),
-    /// The bridge could not carry a value the callable produced in good
-    /// faith: a bridge failure, `baml.panics.SdkPanic`.
     BridgeFailure(BridgeFault<E>),
 }
 
-/// Why the bridge could not carry a value: a fault the walker found (too
-/// deep, a declaration the facts do not reach) or the host's own exception
-/// while a decided plan was committed (a handle that could not be cloned).
 #[derive(Debug)]
 pub enum BridgeFault<E> {
     Value(EncodeError),
@@ -272,10 +203,6 @@ impl<E> From<Result<InboundValue, Error<E>>> for Completion<E> {
             Err(Error::Host(error)) => Completion::HostError(error),
             Err(Error::Commit(error)) => Completion::BridgeFailure(BridgeFault::Host(error)),
             Err(Error::Value(error)) => match &*error.kind {
-                // The value inhabits its declared type and only the bridge
-                // cannot state it (two members fit, a type argument nothing
-                // binds, a callable with no slot type): the bridge's failure,
-                // never the callable's breach.
                 Kind::Unfit(
                     UnfitKind::Ambiguous { .. }
                     | UnfitKind::MissingTypeArgs(_)

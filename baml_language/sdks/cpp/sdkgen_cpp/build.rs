@@ -1,8 +1,3 @@
-//! Gzips the checked-in generated protobuf sources (~1.9 MB of text) so the
-//! emitter embeds ~150 KB instead: `baml-cli` carries every generator, and
-//! the size gate budgets binary growth. The vendored bridge headers stay
-//! plain `include_str!` (they are ~60 KB total and greppable in the binary).
-
 use std::{env, fs, io::Write as _, path::Path};
 
 const PB_DIR: &str = "../bridge_cpp/pb/baml_bridge/cffi/v1";

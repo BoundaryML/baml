@@ -1,11 +1,3 @@
-//! Method resolution off an impl rule is TOTAL: for an accepted program every
-//! answer other than a callee is an invariant break, reported as the
-//! `VmInternalError` naming its kind — never a "not found" a caller could
-//! read as a benign neighbor (no impl, structural fallback, unresolved call).
-//! BAML cannot write a rule that lacks a required method (the compiler
-//! rejects the impl), so the table is corrupted AFTER compilation — the shape
-//! a stale or corrupt cached unit produces.
-
 use baml_tests::engine::{OptLevel, compile_source_with_opt, try_call_by_name};
 use bex_engine::{BexExternalValue, EngineError};
 use bex_vm::errors::VmInternalError;
@@ -31,8 +23,6 @@ function main() -> string throws never {
 }
 "#;
 
-/// Strip the provided `greet` row from `Dog`'s `Greeter` rule, leaving a rule
-/// whose interface requires a method nothing supplies.
 fn strip_provided_greet(program: &mut Program) {
     let Program {
         packages, objects, ..
@@ -57,7 +47,6 @@ fn strip_provided_greet(program: &mut Program) {
 
 #[tokio::test]
 async fn a_rule_missing_a_required_method_is_an_internal_error_not_a_miss() {
-    // Positive control: the untouched program dispatches to the provided body.
     let program = compile_source_with_opt(SOURCE, OptLevel::One);
     match try_call_by_name(program, "user.main").await {
         Ok(BexExternalValue::String(s)) => assert_eq!(&*s, "woof"),

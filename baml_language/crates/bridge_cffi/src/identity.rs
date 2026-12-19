@@ -1,10 +1,5 @@
-//! Registered host-bridge identity shared by native and WebAssembly builds.
-
 use std::sync::OnceLock;
 
-/// Stable identity of an official host-language bridge.
-///
-/// Discriminants are part of the C ABI and may never be reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum BridgeLanguage {
@@ -102,7 +97,6 @@ impl TryFrom<u32> for BridgeLanguage {
     }
 }
 
-/// Host bridge metadata retained by the runtime for diagnostics and telemetry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeInfo {
     pub language: BridgeLanguage,
@@ -172,9 +166,6 @@ pub fn ensure_version_compatible(expected_version: &str) -> Result<(), String> {
     }
 }
 
-/// Env var that lets a locally built library load under a bridge stamped with
-/// a different toolchain version. Dev-only; the ABI table check is never
-/// skipped.
 pub const SKIP_VERSION_CHECK_ENV: &str = "DEV_BAML_BRIDGE_SKIP_VERSION_CHECK";
 
 fn skip_version_check() -> Result<bool, String> {

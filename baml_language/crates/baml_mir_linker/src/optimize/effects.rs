@@ -1,9 +1,3 @@
-//! Evaluation-site proofs for dead-code elimination. Facts are intersected at
-//! joins and invalidated by writes/calls; a proof never classifies a whole local
-//! as nontrapping across its other definitions or uses.
-//!
-//! Pure, Salsa-free port of `baml_compiler2_mir::optimize::effects`.
-
 use std::collections::VecDeque;
 
 use baml_bcu::mir::{
@@ -88,7 +82,6 @@ impl Range {
 enum Number {
     Constant(i64),
     Local(Local),
-    /// Current container length minus a nonnegative constant.
     Length(Local, i64),
 }
 
@@ -124,7 +117,6 @@ struct Condition {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Facts {
-    // Copies refer to the same current value only until either slot is written.
     aliases: FxHashMap<Local, Local>,
     reads: FxHashMap<ReadKey, Local>,
     integers: FxHashMap<Local, Range>,
@@ -569,13 +561,6 @@ fn invert(op: BinOp) -> BinOp {
     }
 }
 
-/// Returns `true` iff `Analysis` could possibly prove `value` discardable
-/// beyond context-free `value.can_discard_with(|_| false)`.
-///
-/// Soundness: `Facts::can_discard` only extends context-free discardability via
-/// `in_bounds` (which only accepts `Place::Index { kind: IndexKind::Array, .. }`)
-/// and `integer_value` (which only accepts `Rvalue::BinaryOp` and
-/// `Rvalue::UnaryOp { op: UnaryOp::Neg(_), .. }`).
 pub(super) fn might_prove_discardable(value: &Rvalue) -> bool {
     matches!(
         value,
@@ -607,7 +592,6 @@ impl Analysis {
         let mut entries = vec![None; body.blocks.len()];
         let mut in_work = vec![false; body.blocks.len()];
         let mut work = VecDeque::new();
-        // Seed in deterministic order: entry first, then handlers in block order.
         for entry in std::iter::once(body.entry).chain(handler_list.iter().copied()) {
             if entries[entry.0].is_none() {
                 entries[entry.0] = Some(Facts::default());
@@ -693,9 +677,6 @@ impl Analysis {
     }
 }
 
-/// A local read used only to discard its result has no effect itself. Removing
-/// these sinks lets DCE reconsider their producers; potentially trapping
-/// producers will get an explicit discard again in `eliminate_dead_locals`.
 pub(super) fn remove_trivial_drops(body: &mut MirFunctionBody) {
     if !body.blocks.iter().any(|block| {
         block
@@ -737,12 +718,8 @@ mod tests {
 
     #[test]
     fn diamond_chain_worklist_dedup_converges_in_linear_time() {
-        // Without worklist deduplication (`in_work`), N chained diamonds whose
-        // two arms assign different constants to distinct locals enqueue the
-        // join block twice per diamond, producing O(2^N) pops. With N = 26,
-        // 2^26 = 67M pops would hang; with deduplication this runs in <10ms.
         const DIAMONDS: usize = 26;
-        let mut locals = vec![int_local(), int_local()]; // _0 ret, _1 cond/int
+        let mut locals = vec![int_local(), int_local()];
         let mut blocks = Vec::new();
         for d in 0..DIAMONDS {
             let head = BlockId(d * 3);

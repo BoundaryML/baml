@@ -1,37 +1,3 @@
-# Sync the BAML grammar packages to their read-only mirror repos.
-#
-# The mirrors are the single external artifacts for every third-party consumer
-# of BAML syntax highlighting. Grammar edits land in typescript2/pkg-grammar*
-# packages; this workflow propagates them, so the mirrors must never be edited
-# by hand:
-#
-#   pkg-grammar            → BoundaryML/textMate-baml
-#       npm @boundaryml/baml-grammar (published by the mirror's own
-#       publish.yml, which this sync also ships), the repo GitHub Linguist
-#       vendors for .baml highlighting on github.com, the source URL the Shiki
-#       grammar registry fetches from, and grammars/baml.sublime-syntax for
-#       bat/Sublime Package Control.
-#   pkg-grammar-hljs       → BoundaryML/baml-highlightjs
-#       npm @boundaryml/baml-highlightjs (same publish.yml pattern).
-#   pkg-grammar-treesitter → BoundaryML/baml-treesitter
-#       consumed as a git repo (nvim-treesitter revisions, Zed grammar pins,
-#       Helix); ships the generated src/parser.c.
-#
-# Auth: all mirror jobs use the shared GitHub token synced from Infisical's
-# gh-baml-language-release environment. The token needs Contents write access
-# to every mirror and Workflows write access because syncs can update each
-# mirror's publish workflow.
-#
-# Versioning: npm-published mirrors get a patch bump + a v<version> git tag on
-# every content change. The treesitter mirror is consumed by commit pin, so it
-# gets commits only.
-#
-# Bootstrap note: npm OIDC trusted publishing cannot create a brand-new
-# package. The first-ever npm publish must be done once by hand from a mirror
-# checkout, then the trusted publisher (mirror repo + workflow publish.yml)
-# configured in the npm package settings. Until then the final verify step
-# fails; that is expected and is the reminder to finish setup.
-
 name: Sync grammar mirror
 
 on:

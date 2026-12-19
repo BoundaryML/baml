@@ -1,9 +1,3 @@
-//! WASM env implementation via JS callback.
-//!
-//! `WasmEnv` holds the JS `env_vars` function and implements the env `sys_ops`.
-//! The JS callback returns a `Promise<string | undefined>`, allowing the
-//! host page to show an interactive prompt and resolve when the user submits.
-
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -18,11 +12,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::send_wrapper::{SendFuture, SendWrapper};
 
-/// WASM env implementation that holds the JS `env_vars` callback.
-///
-/// Signature of the JS function: `(var: string, requestId: number) => Promise<string | undefined>`
 pub(crate) struct WasmEnv {
-    /// The JS function to call for env lookups.
     env_fn: SendWrapper<Function>,
     run_store: Arc<InMemoryRunStore>,
     notification_callback: SendWrapper<Function>,

@@ -24,7 +24,7 @@ interface Version {
   _id: Id<"bepVersions">;
   version: number;
   title: string;
-  content?: string;  // Optional during migration
+  content?: string;
   pagesSnapshot?: PageSnapshot[];
   editedBy: Id<"users">;
   editNote?: string;
@@ -71,7 +71,6 @@ export function BepVersionHistory({
         </DialogHeader>
 
         <div className="flex-1 overflow-hidden flex gap-4">
-          {/* Version list */}
           <div className="w-64 border-r pr-4 overflow-y-auto">
             <div className="space-y-2">
               {versions.map((version) => (
@@ -98,7 +97,6 @@ export function BepVersionHistory({
             </div>
           </div>
 
-          {/* Version content */}
           <div className="flex-1 overflow-y-auto">
             {selectedVersion ? (
               <div className="space-y-4">
@@ -113,7 +111,6 @@ export function BepVersionHistory({
                   )}
                 </div>
 
-                {/* Main content section */}
                 <div className="border rounded-lg">
                   <button
                     onClick={() =>
@@ -143,7 +140,6 @@ export function BepVersionHistory({
                   )}
                 </div>
 
-                {/* Pages sections */}
                 {selectedVersion.pagesSnapshot?.map((page) => (
                   <div key={page.slug} className="border rounded-lg">
                     <button

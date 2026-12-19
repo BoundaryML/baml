@@ -1,28 +1,3 @@
-//! Native handlers for `baml.csv` (BEP-060).
-//!
-//! Architecture: the streaming reader is the only parser. All tokenization,
-//! typed decoding, and encoding happens here, synchronously, against an
-//! in-memory byte buffer held in the reader's `rust class` state. File IO is
-//! *not* done here: the BAML-level method bodies in `csv/csv.baml` pump
-//! chunks from a `baml.fs.File` into `_feed` / `_feed_eof` whenever a native
-//! poll returns the `_NeedData` marker. That keeps every heap `Value` (the
-//! `File` handle, the `on_skip` closure) in regular GC-traced instance
-//! fields — the `rust class` state holds plain Rust data only.
-//!
-//! Error values are `baml.csv.Error` instances built from plain-Rust
-//! [`ErrInfo`] records; skip diagnostics are retained as `ErrInfo` and
-//! materialized on demand by `skipped()`.
-
-// Pedantic-lint posture for this module:
-// - `struct_excessive_bools`: the option structs mirror `ReaderOptions` /
-//   `WriterOptions`, whose independent boolean knobs are fixed by BEP-060.
-// - `cast_possible_wrap`: every `usize as i64` here is a cell/record/byte
-//   count bounded far below 2^63.
-// - `result_large_err`: error values are cold-path BAML exception payloads;
-//   boxing them would only add noise on the hot Ok path.
-// - `used_underscore_items`: internal stdlib methods carry a leading
-//   underscore (`_poll`, `_feed`); calling them is the entire point of this
-//   module.
 #![allow(
     clippy::struct_excessive_bools,
     clippy::cast_possible_wrap,
@@ -58,10 +33,6 @@ use crate::{
 
 const CSV_ERROR_KIND: baml_base::LangItem = crate::lang_items::BAML_CSV_ERROR_KIND;
 const ITER_DONE: baml_base::LangItem = crate::lang_items::BAML_ITER_DONE;
-
-// =============================================================================
-// Error plumbing
-// =============================================================================
 
 fn opt_int_value(vm: &mut BexVm, o: Option<i64>) -> Value {
     o.map_or(Value::NULL, |i| vm.int_value(i))
@@ -115,11 +86,6 @@ fn done_value(vm: &mut BexVm) -> Value {
     Value::object(vm.alloc_instance(class_ptr, vec![]))
 }
 
-// =============================================================================
-// Handle-state access
-// =============================================================================
-
-/// The state a reader's `_state` instance holds.
 fn reader_state_in(vm: &BexVm, state: Value) -> payload::CsvReader {
     match vm
         .as_rust_instance(&state)
@@ -130,12 +96,10 @@ fn reader_state_in(vm: &BexVm, state: Value) -> payload::CsvReader {
     }
 }
 
-/// The state of the reader `reader`.
 fn reader_state_of(vm: &BexVm, reader: Value) -> Result<payload::CsvReader, VmInternalError> {
     Ok(reader_state_in(vm, vm.as_instance(&reader)?.load_value(0)))
 }
 
-/// The state a writer's `_state` instance holds.
 fn writer_state_in(vm: &BexVm, state: Value) -> payload::CsvWriter {
     match vm
         .as_rust_instance(&state)
@@ -146,12 +110,10 @@ fn writer_state_in(vm: &BexVm, state: Value) -> payload::CsvWriter {
     }
 }
 
-/// The state of the writer `writer`.
 fn writer_state_of(vm: &BexVm, writer: Value) -> Result<payload::CsvWriter, VmInternalError> {
     Ok(writer_state_in(vm, vm.as_instance(&writer)?.load_value(0)))
 }
 
-/// A writer's `_state` instance, holding `state`.
 fn new_writer_state(vm: &mut BexVm, state: WriterState) -> Value {
     copy::csv::WriterState {
         payload: Arc::new(MeteredMutex::new(state)),
@@ -159,22 +121,14 @@ fn new_writer_state(vm: &mut BexVm, state: WriterState) -> Value {
     .to_value(vm)
 }
 
-/// Lock a reader's or writer's state, charging what it grew by since the
-/// last call to the VM's allocation account.
 fn lock<'a, T: RetainedFootprint>(m: &'a MeteredMutex<T>, vm: &BexVm) -> MeteredGuard<'a, T> {
     m.lock(vm.tlab.alloc_debt())
 }
-
-// =============================================================================
-// Options
-// =============================================================================
 
 fn options_err(vm: &mut BexVm, message: impl Into<String>) -> VmRustFnError {
     throw_err(vm, &ErrInfo::new(Kind::Options, message))
 }
 
-/// Read an instance field by name (instance fields are positional; the class
-/// declaration provides the name → index mapping).
 fn field_by_name(vm: &BexVm, inst_val: Value, name: &str) -> Result<Value, VmRustFnError> {
     let inst = vm.as_instance(&inst_val)?;
     let idx = inst
@@ -443,10 +397,6 @@ fn parse_writer_options(
     Ok(o)
 }
 
-// =============================================================================
-// Reader state and tokenizer
-// =============================================================================
-
 struct RawCell {
     bytes: Vec<u8>,
     quoted: bool,
@@ -455,7 +405,6 @@ struct RawCell {
 enum Scan {
     NeedData,
     Eof,
-    /// A non-data line (blank record or comment line).
     Skip {
         consumed: usize,
         lines: i64,
@@ -474,8 +423,6 @@ enum Scan {
     },
 }
 
-/// Find the end of a raw (not quote-aware) line starting at `start`.
-/// Returns `(consumed_including_terminator, terminator_count)`.
 fn find_raw_line_end(buf: &[u8], start: usize, eof: bool) -> Option<(usize, i64)> {
     let mut i = start;
     while i < buf.len() {
@@ -489,7 +436,7 @@ fn find_raw_line_end(buf: &[u8], start: usize, eof: bool) -> Option<(usize, i64)
                 if eof {
                     return Some((i + 1 - start, 1));
                 }
-                return None; // need to see whether \n follows
+                return None;
             }
             _ => i += 1,
         }
@@ -517,8 +464,6 @@ fn finish_cell(
         while bytes.last().copied().is_some_and(is_ws) {
             bytes.pop();
         }
-        // One drain, not remove(0) per byte: a multi-MB run of leading
-        // whitespace must stay O(n), not O(n^2), inside this native call.
         let lead = bytes.iter().position(|b| !is_ws(*b)).unwrap_or(bytes.len());
         bytes.drain(..lead);
     }
@@ -530,15 +475,12 @@ fn finish_cell(
     *after_close = false;
 }
 
-/// Scan one record starting at `start`, quote-aware. Does not mutate state;
-/// the caller consumes the reported byte count.
 #[allow(clippy::too_many_lines)]
 fn scan_record(buf: &[u8], start: usize, eof: bool, o: &ReaderOpts, trim: bool) -> Scan {
     if start >= buf.len() {
         return if eof { Scan::Eof } else { Scan::NeedData };
     }
 
-    // Comment lines are raw lines: a comment is not valid CSV.
     if let Some(c) = o.comment {
         if buf[start] == c {
             return match find_raw_line_end(buf, start, eof) {
@@ -616,7 +558,7 @@ fn scan_record(buf: &[u8], start: usize, eof: bool, o: &ReaderOpts, trim: bool) 
             if b == o.quote {
                 if o.escape.is_none() {
                     if i + 1 >= buf.len() && !eof {
-                        return Scan::NeedData; // `""` vs closing quote undecided
+                        return Scan::NeedData;
                     }
                     if i + 1 < buf.len() && buf[i + 1] == o.quote {
                         cell.push(o.quote);
@@ -650,7 +592,7 @@ fn scan_record(buf: &[u8], start: usize, eof: bool, o: &ReaderOpts, trim: bool) 
         }
         if b == b'\r' {
             if i + 1 >= buf.len() && !eof {
-                return Scan::NeedData; // need to see whether \n follows
+                return Scan::NeedData;
             }
             span_end = i;
             finish_cell(
@@ -723,7 +665,6 @@ fn scan_record(buf: &[u8], start: usize, eof: bool, o: &ReaderOpts, trim: bool) 
         };
     }
 
-    // Blank-record detection on the raw span (before ragged / decode).
     let raw = &buf[start..span_end];
     let blank = raw.is_empty() || (trim && raw.iter().copied().all(is_ws));
     if blank && o.skip_blank {
@@ -766,8 +707,6 @@ enum HeadersPolled {
     Ready(Option<Vec<String>>),
 }
 
-/// Consume the BOM and `skip_lines` preamble. Returns `false` when more input
-/// is required.
 fn ensure_preamble(s: &mut ReaderState) -> bool {
     if !s.bom_done {
         if s.opts.strip_bom {
@@ -785,12 +724,9 @@ fn ensure_preamble(s: &mut ReaderState) -> bool {
         match find_raw_line_end(&s.buf, s.pos, s.eof) {
             None => return false,
             Some((consumed, nl)) => {
-                // A preamble line with no trailing terminator still counts as
-                // a consumed line.
                 s.consume(consumed, if nl > 0 { nl } else { 1 });
                 s.lines_to_skip -= 1;
                 if consumed == 0 {
-                    // EOF with nothing left.
                     s.lines_to_skip = 0;
                 }
             }
@@ -799,8 +735,6 @@ fn ensure_preamble(s: &mut ReaderState) -> bool {
     true
 }
 
-/// Resolve the header (consuming the header record if necessary).
-/// `Ok(None)` means more input is required.
 fn ensure_header(s: &mut ReaderState) -> Result<Option<()>, ErrInfo> {
     if let Some(info) = &s.header_error {
         return Err(info.clone());
@@ -824,8 +758,6 @@ fn ensure_header(s: &mut ReaderState) -> Result<Option<()>, ErrInfo> {
         match scan_record(&s.buf, s.pos, s.eof, &s.opts.clone(), s.opts.trim_headers) {
             Scan::NeedData => return Ok(None),
             Scan::Eof => {
-                // Empty input: no header row exists. The `headers` option
-                // still names columns for typed decode.
                 s.header = s
                     .opts
                     .headers_override
@@ -846,11 +778,6 @@ fn ensure_header(s: &mut ReaderState) -> Result<Option<()>, ErrInfo> {
             } => {
                 let line = s.line;
                 s.consume(consumed, lines);
-                // A header parse error exhausts the reader: continuing would
-                // install the FIRST DATA ROW as the header, silently
-                // swallowing it and mis-mapping every name-based access.
-                // Header errors are always thrown; `on_error` governs data
-                // iteration only.
                 let mut info = ErrInfo::new(kind, format!("in header record: {message}"));
                 info.line = Some(line);
                 s.finished = true;
@@ -961,7 +888,6 @@ fn poll_record(s: &mut ReaderState) -> Result<Polled, ErrInfo> {
                     }
                 };
 
-                // Ragged policy against the expected width.
                 let expected = *s.expected_width.get_or_insert(cells.len());
                 if cells.len() != expected {
                     let fail = match s.opts.ragged {
@@ -1041,10 +967,6 @@ fn poll_headers(s: &mut ReaderState) -> Result<HeadersPolled, ErrInfo> {
     }
 }
 
-// =============================================================================
-// Typed cell decoding
-// =============================================================================
-
 #[derive(Clone)]
 enum Target {
     Str,
@@ -1052,10 +974,6 @@ enum Target {
     Bigint,
     Float,
     Bool,
-    // The enum's head: it *is* the declaration pointer, so decoding a cell
-    // dereferences it rather than resolving a name — which also means a
-    // runtime-declared enum decodes, where a package-index lookup could not
-    // find one.
     Enum(bex_vm_types::TypeHead),
     Time(TimeClass),
 }
@@ -1065,7 +983,6 @@ struct CellTy {
     nullable: bool,
 }
 
-/// A class head's dotted name — for error text only, never as a key.
 fn head_key(head: &bex_vm_types::TypeHead) -> String {
     baml_type::HeadDisplay::head_display_name(head)
 }
@@ -1201,8 +1118,6 @@ fn convert_cell(vm: &mut BexVm, text: &str, target: &Target) -> Result<Conv, VmR
     })
 }
 
-/// Null-cell classification per BEP-060: an empty unquoted cell, or an
-/// unquoted cell matching `null_values`.
 fn null_cell_state(cell: &CsvCell, null_values: &[String]) -> NullState {
     if cell.quoted {
         return NullState::Data;
@@ -1238,12 +1153,10 @@ fn record_arc(vm: &BexVm, rec: Value) -> Result<Arc<CsvRecord>, VmRustFnError> {
     Ok(Arc::clone(view::csv::Record { instance }.payload()))
 }
 
-/// The error for a decode target only the runtime builds.
 fn runtime_owned_target(key: &str) -> String {
     format!("`{key}` is built only by the runtime; CSV decodes into flat classes")
 }
 
-/// Decode a whole record into an instance of class `ty`.
 fn decode_record_to_instance(
     vm: &mut BexVm,
     rd: &CsvRecord,
@@ -1279,7 +1192,6 @@ fn decode_record_to_instance(
             ))
         })?;
 
-        // Locate the cell: by header name, or positionally without headers.
         let col = match &rd.header {
             Some(h) => {
                 if h.dup.contains(&cf.name) {
@@ -1381,11 +1293,6 @@ fn decode_record_to_instance(
 }
 
 fn current_type_arg(vm: &mut BexVm, who: &str) -> Result<bex_vm_types::RealizedTy, VmRustFnError> {
-    // `.first()` is the method's own first generic only because `Record` is
-    // non-generic, so MIR's receiver-class-type-arg prepend (which would push
-    // class args ahead of the method's) contributes nothing here. A generic
-    // receiver class would shift the index — see `map_result_element_ty`'s
-    // back-indexing in `array.rs`.
     vm.current_call_type_args().first().cloned().ok_or_else(|| {
         VmRustFnError::InternalError(VmInternalError::MissingNativeFunction {
             name: format!("{who}: missing type argument"),
@@ -1393,7 +1300,6 @@ fn current_type_arg(vm: &mut BexVm, who: &str) -> Result<bex_vm_types::RealizedT
     })
 }
 
-/// Convert one cell to `T?` per the `get<T>` / `get_at<T>` rules.
 fn cell_to_optional(
     vm: &mut BexVm,
     rd: &CsvRecord,
@@ -1434,10 +1340,6 @@ fn cell_to_optional(
         }
     }
 }
-
-// =============================================================================
-// Writer state and encoding
-// =============================================================================
 
 const FORMULA_TRIGGERS: [char; 10] = ['=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－'];
 
@@ -1500,10 +1402,6 @@ fn encode_cell_into(out: &mut String, cell: &str, o: &WriterOpts) -> Result<(), 
     Ok(())
 }
 
-/// Encode one record line. Pure: writer state (BOM, counters, header flag)
-/// is committed only by [`commit_batch`], after the whole call's output has
-/// encoded successfully — a thrown `Encode` error must leave the writer
-/// exactly as it was.
 fn encode_line(o: &WriterOpts, cells: &[String]) -> Result<String, ErrInfo> {
     let mut out = String::new();
     for (i, cell) in cells.iter().enumerate() {
@@ -1516,8 +1414,6 @@ fn encode_line(o: &WriterOpts, cells: &[String]) -> Result<String, ErrInfo> {
     Ok(out)
 }
 
-/// Start an output batch: the BOM is prepended speculatively and only
-/// marked consumed when the batch commits.
 fn begin_batch(s: &WriterState) -> (String, bool) {
     if s.bom_pending {
         ('\u{FEFF}'.to_string(), true)
@@ -1526,8 +1422,6 @@ fn begin_batch(s: &WriterState) -> (String, bool) {
     }
 }
 
-/// Commit a successfully encoded batch: all writer-state mutations happen
-/// here, atomically with handing the text to the buffer/file.
 fn commit_batch(
     s: &mut WriterState,
     out: String,
@@ -1546,8 +1440,6 @@ fn commit_batch(
     dispatch_output(s, out)
 }
 
-/// Append to the buffer (buffer writers) or hand back for the BAML `_emit`
-/// body to write to the file.
 fn dispatch_output(s: &mut WriterState, out: String) -> String {
     match &mut s.buffer {
         Some(buf) => {
@@ -1570,8 +1462,6 @@ fn float_cell_text(f: f64) -> Result<String, CellTextErr> {
     Ok(format_float(f))
 }
 
-/// Shortest round-trip float text (Rust's `{}` is shortest round-trip), with
-/// a `.0` suffix for integral values so the cell round-trips as a float.
 fn format_float(f: f64) -> String {
     let s = format!("{f}");
     if s.contains(['.', 'e', 'E']) {
@@ -1617,7 +1507,6 @@ fn instant_cell_text(inst: InstanceRef) -> Result<String, CellTextErr> {
         .map_err(|_| CellTextErr::Unsupported("Instant out of RFC 3339 range".to_string()))
 }
 
-/// Canonical cell text for a BAML value (`Value` or a typed-row field).
 fn value_cell_text(vm: &BexVm, v: Value, null_value: &str) -> Result<String, CellTextErr> {
     Ok(match v.kind() {
         ValueKind::Null => null_value.to_string(),
@@ -1643,9 +1532,6 @@ fn value_cell_text(vm: &BexVm, v: Value, null_value: &str) -> Result<String, Cel
             }
             Object::Instance => {
                 let inst = vm.get_instance(ptr).expect("an instance pointer");
-                // Match the instance's class against the stdlib time classes
-                // by head — an integer compare per cell, with no name rendered
-                // and no package-index lookup.
                 let class_head = inst.head();
                 match vm.stdlib_heads().time_class(class_head) {
                     Some(TimeClass::Instant) => instant_cell_text(inst)?,
@@ -1677,9 +1563,7 @@ fn cell_text_err_info(e: CellTextErr, context: &str) -> ErrInfo {
     }
 }
 
-/// Field names and per-row field values for a typed row instance.
 fn row_fields(vm: &BexVm, row: Value) -> Result<(Vec<String>, Vec<Field>), ErrInfo> {
-    // A `rust class` instance holds native state, not fields.
     if let Some(ptr) = row.as_object_ptr()
         && let Object::RustInstance(inst) = vm.get_object(ptr)
     {
@@ -1709,9 +1593,6 @@ fn row_fields(vm: &BexVm, row: Value) -> Result<(Vec<String>, Vec<Field>), ErrIn
     Ok((names, inst.fields().collect()))
 }
 
-/// Encode one typed row (plus the auto-header when `header_pending`), into
-/// the batch-local `out`. Pure with respect to writer state; the caller
-/// commits via [`commit_batch`].
 fn encode_typed_row(
     vm: &BexVm,
     o: &WriterOpts,
@@ -1739,10 +1620,6 @@ fn encode_typed_row(
     Ok(())
 }
 
-// =============================================================================
-// Markdown rendering
-// =============================================================================
-
 fn md_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -1756,14 +1633,12 @@ fn md_escape(text: &str) -> String {
 }
 
 fn md_value_text(vm: &mut BexVm, v: Value, json_fallback: bool) -> String {
-    // Prompt text is not meant to round-trip: non-finite floats render as-is.
     if let Some(f) = v.as_float() {
         return format_float_md(f);
     }
     match value_cell_text(vm, v, "") {
         Ok(t) => t,
         Err(_) => {
-            // Nested values in a class row's fields: fall back to JSON.
             if json_fallback {
                 if let Ok(json) = super::json::structural_json_text(vm, v) {
                     return json;
@@ -1811,10 +1686,6 @@ fn render_markdown(headers: &[String], rows: &[Vec<String>], total_rows: usize) 
     }
     out
 }
-
-// =============================================================================
-// Trait implementations
-// =============================================================================
 
 impl BamlClassCsvReader for PackageBamlImpl {
     fn skipped(vm: &mut BexVm, csvreader: &Value) -> Result<Vec<Value>, VmRustFnError> {
@@ -1891,7 +1762,6 @@ impl BamlClassCsvReader for PackageBamlImpl {
                             .into_iter()
                             .map(|n| Value::object(vm.alloc_string(n)))
                             .collect();
-                        // CSV header names are always strings.
                         Value::object(vm.alloc_array(bex_vm_types::RealizedTy::string(), items))
                     }
                 };
@@ -2400,7 +2270,6 @@ impl BamlNamespaceCsv for PackageBamlImpl {
         let ty = vm.current_call_type_args().first().cloned();
         let max = usize::try_from(max_rows).unwrap_or(0);
 
-        // CsvHeader names from T's fields.
         let class_info = match &ty {
             Some(RealizedTy::Class(head, _)) => match vm.get_object(head.ptr()) {
                 Object::Class(c) => Some(

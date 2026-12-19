@@ -1,5 +1,3 @@
-// Wrapper help, CLI delegation, argument validation, and standard streams.
-
 testset "CLI delegation" {
     let candidate = root.harness.Candidate.from_environment();
 
@@ -220,10 +218,8 @@ testset "CLI delegation" {
     test "help after toolchain arguments changes nothing" {
         let fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        // A newer canary release gives update something to advance.
         fixture.config("canary");
         fixture.channel("canary", NEXT_VERSION);
-        // File contents also catch rewrites within one timestamp tick.
         let state = () -> string {
             baml.json.stringify(
                 fixture.tree("baml").concat(

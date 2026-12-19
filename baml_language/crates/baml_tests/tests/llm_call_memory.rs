@@ -1,17 +1,3 @@
-//! The bytes the runtime allocates for one LLM call stay small.
-//!
-//! A Rust test because BAML cannot observe allocations. Each parse used to build
-//! a schema-aligned-parsing model of every type in the program, the standard
-//! library included: about 5 MB per call for a one-function program, kept alive
-//! until the VM collected it. And every `match` type test that failed
-//! canonicalized the recursive `json` alias: the request builder tests each
-//! node of the request JSON that way, so the cost grew with the conversation.
-//! Parsing a reply also used to build a second, external copy of the parsed
-//! value and land it on the heap by name, so the parse cost of a large or
-//! streamed output was larger than it needs to be.
-//! A counting global allocator measures every byte allocated while the calls
-//! run, on every thread, so the bounds do not depend on when the GC runs.
-
 #![allow(
     unsafe_code,
     reason = "a counting global allocator forwards every call to `System`"
@@ -33,40 +19,29 @@ use wiremock::{
     matchers::{method, path},
 };
 
-/// Every byte handed out since the process started.
 static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
 
-/// Held for the whole of each test. `ALLOCATED` counts every thread, so a test
-/// running beside a measurement (`cargo test` runs this binary's tests on
-/// parallel threads; nextest gives each its own process) would add its bytes
-/// to that measurement.
 static MEASURING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct CountingAllocator;
 
-// SAFETY: every method forwards its arguments unchanged to `System`, which
-// upholds the `GlobalAlloc` contract; the counter has no effect on memory.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCATED.fetch_add(layout.size(), Ordering::Relaxed);
-        // SAFETY: the caller's contract for `alloc` is forwarded unchanged.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         ALLOCATED.fetch_add(layout.size(), Ordering::Relaxed);
-        // SAFETY: the caller's contract for `alloc_zeroed` is forwarded unchanged.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         ALLOCATED.fetch_add(new_size.saturating_sub(layout.size()), Ordering::Relaxed);
-        // SAFETY: the caller's contract for `realloc` is forwarded unchanged.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: the caller's contract for `dealloc` is forwarded unchanged.
         unsafe { System.dealloc(ptr, layout) }
     }
 }
@@ -74,32 +49,15 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
-/// Calls before measuring: the first ones pay one-time setup (lazy statics,
-/// the HTTP connection pool).
 const WARM_UP_CALLS: usize = 3;
-/// Calls measured.
 const MEASURED_CALLS: usize = 20;
-/// The ceiling for one small LLM call. A debug build allocates about 0.7 MB; it
-/// allocated about 3.4 MB while failed type tests expanded `json`, and about
-/// 13 MB while each parse converted the whole program.
 const MAX_BYTES_PER_CALL: usize = 2 * 1024 * 1024;
-/// The extra bytes per call that 400 unrelated classes may cost: about 22 KB with
-/// the fix, about 6.3 MB before it (each call converted every class twice).
 const MAX_UNRELATED_GROWTH_PER_CALL: usize = 256 * 1024;
-/// User/assistant exchanges in the long conversation.
 const LONG_CONVERSATION_TURNS: usize = 10;
-/// Items in the large parsed output, and the characters a stream adds per batch.
 const PARSED_ITEMS: i64 = 200;
 const STREAM_STEP: usize = 256;
-/// The ceiling for parsing a 13 KB reply of 200 items: about 665 KB; about
-/// 1.15 MB while each parse built an external copy of the value.
 const MAX_FINAL_PARSE_BYTES: usize = 900 * 1024;
-/// The ceiling for the same reply streamed in 52 batches, each reparsed from
-/// the start: about 32.3 MB; about 45.4 MB with the external copy.
 const MAX_STREAMED_PARSE_BYTES: usize = 40 * 1024 * 1024;
-/// The extra bytes per call that one more prompt message may cost: about 35 KB,
-/// and about 1.56 MB while every failed type test on the request JSON expanded
-/// `json`.
 const MAX_BYTES_PER_MESSAGE: usize = 128 * 1024;
 
 fn completed_json(text: &str) -> String {
@@ -111,8 +69,6 @@ fn completed_json(text: &str) -> String {
     )
 }
 
-/// A program with `functions` and a Responses client named `Fake` that a mock
-/// server answers with `reply`. Keep the server alive while calling.
 async fn engine_for(functions: &str, reply: &str) -> (MockServer, Arc<BexEngine>) {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -134,7 +90,6 @@ const Fake = openai.ResponsesClient.new(model = "fake", api_key = "test-key", ba
     (server, engine(&source))
 }
 
-/// An engine running `source` with the native sys ops.
 fn engine(source: &str) -> Arc<BexEngine> {
     let engine = BexEngine::new_with_runtime_compiler(
         compile_source(source),
@@ -158,9 +113,6 @@ async fn call(engine: &Arc<BexEngine>, function: &str) -> BexExternalValue {
         .expect("the LLM call succeeds")
 }
 
-/// The average bytes allocated per call of `function` (a plain function that
-/// makes one LLM call: an LLM function's own hidden parameters are not passed
-/// here), after warm-up.
 async fn bytes_per_call(engine: &Arc<BexEngine>, function: &str) -> usize {
     for _ in 0..WARM_UP_CALLS {
         call(engine, function).await;
@@ -172,8 +124,6 @@ async fn bytes_per_call(engine: &Arc<BexEngine>, function: &str) -> usize {
     (ALLOCATED.load(Ordering::Relaxed) - before) / MEASURED_CALLS
 }
 
-/// Request assembly traverses maps through these adapters. Pulling one pair
-/// must not snapshot every entry, even in the native argument-conversion glue.
 #[tokio::test]
 async fn map_iterator_pull_cost_does_not_grow_with_map_size() {
     let _measuring = MEASURING.lock().await;
@@ -215,8 +165,6 @@ function pull_large() -> int {
     );
 }
 
-/// `count` classes that nothing in the parse target refers to, each with a few
-/// fields and a reference to the one before it.
 fn unrelated_classes(count: usize) -> String {
     (0..count)
         .map(|index| {
@@ -232,8 +180,6 @@ fn unrelated_classes(count: usize) -> String {
         .collect()
 }
 
-/// A chat program whose prompt holds `turns` user/assistant exchanges before
-/// the last question.
 fn chat_program(turns: usize) -> String {
     let history: String = (0..turns)
         .map(|turn| {
@@ -254,9 +200,6 @@ function main() -> string {{
     )
 }
 
-/// A program that parses a 13 KB JSON reply of `PARSED_ITEMS` items: whole in
-/// `final_parse`, and in `stream_parse` the way `ai.stream.Stream` does, one
-/// growing prefix per batch through one parse cache.
 fn parse_program() -> String {
     let items: Vec<String> = (0..PARSED_ITEMS)
         .map(|i| format!(r#"{{"id": {i}, "name": "item number {i}", "tags": ["alpha", "beta"]}}"#))
@@ -407,8 +350,6 @@ async fn streamed_parse_allocates_little() {
     );
 }
 
-/// The parser drops a `@skip` field, so the types only a skipped field names
-/// cost a parse nothing.
 #[tokio::test]
 async fn call_cost_does_not_grow_with_types_only_skipped_fields_name() {
     let _measuring = MEASURING.lock().await;

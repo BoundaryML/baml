@@ -1,11 +1,3 @@
-//! Typed SPSC telemetry transport. No VM, record processor, or storage format.
-//!
-//! A producer writes synchronously: a full ring wakes its consumer and SPINS,
-//! never yielding, parking, or dropping records. Idle consumers may park. A
-//! terminal registry failure panics with [`TransportFailed`]; engine integration
-//! must treat that as terminal execution failure, never as a catchable BAML error.
-//! Endpoints are OS-thread-bound. Single-threaded WASM can compile this crate but
-//! must not use a full-buffer write without an independently progressing consumer.
 #![allow(unsafe_code)]
 #![allow(
     clippy::inline_always,
@@ -27,11 +19,9 @@ const ACTIVE: usize = 0;
 const DETACHED: usize = 1;
 const REUSABLE: usize = 2;
 
-/// Stable index of one processor within a registry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProcessorId(pub usize);
 
-/// Stable allocation identity within a registry, retained across producer reuse.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PairId(usize);
 
@@ -48,19 +38,15 @@ pub enum SetupError {
     Failed,
 }
 
-/// Out-of-band terminal signal; not an ordinary runtime/BAML exception.
 #[derive(Debug)]
 pub struct TransportFailed;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DrainStatus {
     pub records: usize,
-    /// Admission is closed and this processor has drained all released producers.
     pub complete: bool,
 }
 
-/// Reader context is separate for each stream and reset before pair reuse.
-/// A concrete record processor updates it when decoding its context record.
 #[derive(Default)]
 pub struct ReadContext {
     pub thread: Option<TelemetryId>,
@@ -111,7 +97,6 @@ fn terminal_failure() -> ! {
     std::panic::panic_any(TransportFailed)
 }
 
-/// Engine-owned inventory. Clones refer to the same registry.
 pub struct RingRegistry<T, S> {
     shared: Arc<Shared<T, S>>,
 }
@@ -149,8 +134,6 @@ impl<T: Send, S: Send> RingRegistry<T, S> {
         })
     }
 
-    /// Cold operation, once per engine/OS-thread binding. A logical VM thread
-    /// must use the destination OS thread's lease after migration.
     pub fn register_producer(&self) -> Result<ProducerLease<T, S>, SetupError> {
         let mut inventory = self
             .shared
@@ -209,8 +192,6 @@ impl<T: Send, S: Send> RingRegistry<T, S> {
         Ok(writer)
     }
 
-    /// Bind on the actual processor thread, before entering its drain/wait loop.
-    /// Each processor is bound at most once, including after failure.
     pub fn bind_consumer(&self, processor: ProcessorId) -> Result<Consumer<T, S>, SetupError> {
         let mut inventory = self
             .shared
@@ -239,8 +220,6 @@ impl<T: Send, S: Send> RingRegistry<T, S> {
         })
     }
 
-    /// Stops admission, not existing writes. Consumers must remain alive until
-    /// all leases are released and their final records have been drained.
     pub fn close_admission(&self) {
         let inventory = self
             .shared
@@ -265,8 +244,6 @@ impl<T: Send, S: Send> RingRegistry<T, S> {
     }
 }
 
-/// Exclusive producer access. Neither Send nor Sync: it belongs to an OS thread,
-/// not a logical BAML thread, and must not be carried across async suspension.
 pub struct ProducerLease<T, S> {
     shared: Arc<Shared<T, S>>,
     pair: Arc<Pair<T, S>>,
@@ -287,7 +264,6 @@ impl<T, S> ProducerLease<T, S> {
         &self.wake
     }
 
-    /// Publishes before returning. Full means spin, never yield or park.
     #[inline(always)]
     pub fn write_timing(&mut self, record: T) {
         write(
@@ -299,7 +275,6 @@ impl<T, S> ProducerLease<T, S> {
         );
     }
 
-    /// Publishes before returning. Full means spin, never yield or park.
     #[inline(always)]
     pub fn write_span(&mut self, record: S) {
         write(
@@ -311,9 +286,6 @@ impl<T, S> ProducerLease<T, S> {
         );
     }
 
-    /// The context constructor is called only when this stream changes thread.
-    /// Exclusive ownership is retained through BOTH publications, even if full
-    /// after writing context. Records carrying their own context use `write_timing`.
     #[inline(always)]
     pub fn write_timing_in(
         &mut self,
@@ -359,9 +331,6 @@ fn write<T, S, R>(
     wake.notify();
 }
 
-/// A full producer wakes once, then exclusively spins until its slot is free.
-/// Outlining keeps this retry loop and terminal failure handling off the normal
-/// write instruction path. No scheduler yield, sleep, or producer parking.
 #[cold]
 #[inline(never)]
 fn wait_for_space<T, S, R>(
@@ -404,8 +373,6 @@ struct Reader<T, S> {
     span_context: ReadContext,
 }
 
-/// One OS-thread-bound consumer for a fixed assignment of ring pairs.
-/// Dropping without observing complete draining fails the entire registry.
 pub struct Consumer<T, S> {
     shared: Arc<Shared<T, S>>,
     processor: ProcessorId,
@@ -443,17 +410,12 @@ impl<T, S> Consumer<T, S> {
         if !self.shared.closed.load(Ordering::Acquire) {
             return false;
         }
-        // Admission's release precedes this refresh: no last registration can
-        // be omitted just because this worker previously observed empty storage.
         self.refresh();
         self.pairs
             .iter()
             .all(|reader| reader.pair.state.0.load(Ordering::Acquire) == REUSABLE)
     }
 
-    /// One fair sweep: at most `batch` records from EACH stream of EACH pair.
-    /// Payload ownership passes to callbacks; no registry lock/heap permit is
-    /// held. A callback panic fails the registry even if caught by its caller.
     pub fn drain(
         &mut self,
         batch: NonZeroUsize,
@@ -468,8 +430,6 @@ impl<T, S> Consumer<T, S> {
         };
         let mut records = 0;
         for reader in &mut self.pairs {
-            // Observe detachment BEFORE reading final tails; a previous empty
-            // observation alone must never certify reuse.
             let detached = reader.pair.state.0.load(Ordering::Acquire) == DETACHED;
             for _ in 0..batch.get() {
                 let Some(value) = reader.pair.timing.read(&mut reader.timing) else {
@@ -512,17 +472,11 @@ impl<T, S> Consumer<T, S> {
         })
     }
 
-    /// Briefly spin, then park only the idle CONSUMER. Arm then recheck all
-    /// assigned queues and lifecycle state; a racing write deposits a token
-    /// before or during park. Spurious returns are allowed.
     pub fn wait(&mut self) {
         self.shared.check();
         if self.finished {
             return;
         }
-        // Fixed probe budget, no clock read. This avoids park/unpark ping-pong
-        // during short producer gaps without permanently consuming an idle CPU.
-        // Loom needs only one probe to explore the same arm/recheck protocol.
         let probes = if cfg!(baml_loom) {
             btel_settings::transport::MODEL_IDLE_PROBES
         } else {

@@ -150,8 +150,6 @@ internal static unsafe class NativeCallbacks
             wire = global::BamlBridge.Cffi.V1.HostInvocation.Parser.ParseFrom(new ReadOnlySpan<byte>(content, (int)length));
             state = api.OwnHandle(wire.EffectiveState);
             controls = OutboundOwnershipScope.Create(new global::BamlBridge.Cffi.V1.BamlOutboundResult { Ok = wire.Cancel }, api);
-            // The adapter owns the arguments' references from here on, so
-            // every exit below releases them unless an invocation takes them.
             arguments = HostCallArguments.Parse(wire.ApplicationArgs.Span, api);
             if (wire.CallbackId == 0 || wire.HostValueKey == 0 || wire.Cancel is null)
                 throw new InvalidDataException("Incomplete host invocation controls.");
@@ -199,7 +197,6 @@ internal static unsafe class NativeCallbacks
             switch (item.ValueCase)
             {
                 case global::BamlBridge.Cffi.V1.BamlOutboundValue.ValueOneofCase.HandleValue:
-                    // A host value's own key is the host's; the clone takes its own pin.
                     if (item.HandleValue.HandleType is global::BamlBridge.Cffi.V1.BamlHandleType.HostValueCallable or global::BamlBridge.Cffi.V1.BamlHandleType.HostValueOpaque)
                     {
                         if (item.HandleValue.Pin != 0) item.HandleValue.Pin = CloneRow(item.HandleValue.Pin);
@@ -289,7 +286,6 @@ internal static unsafe class NativeCallbacks
         }
         catch
         {
-            // No managed exception may unwind across the unmanaged callback boundary.
         }
     }
 

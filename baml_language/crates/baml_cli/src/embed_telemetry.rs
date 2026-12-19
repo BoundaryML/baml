@@ -1,4 +1,3 @@
-//! Build-time API-key embedding shared by pack and generate.
 use std::ffi::OsString;
 
 use anyhow::{Context, Result};
@@ -9,7 +8,6 @@ use clap::Args;
 
 #[derive(Args, Clone, Debug, Default)]
 pub struct EmbedTelemetryArgs {
-    /// Verify exclusive write access to the configured environment and embed its API key.
     #[arg(long, help_heading = "Telemetry options")]
     pub embed_telemetry: bool,
 }

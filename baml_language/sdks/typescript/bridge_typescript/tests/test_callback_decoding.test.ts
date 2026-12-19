@@ -71,10 +71,8 @@ describe('host argument decoding ownership', () => {
             try {
                 expect(() => decodeHostCall(encode(args))).toThrow('deliberate argument');
                 expect(captured).toHaveLength(1);
-                expect(_handleRefcount(original[0])).toBe(2); // Original plus captured wrapper.
+                expect(_handleRefcount(original[0])).toBe(2);
             } finally {
-                // Release only untransferred/original wire owners. The captured
-                // wrapper owns its reference until Node finalizes it.
                 while ((_handleRefcount(original[0]) ?? 0) > 1) _discardHostCallArgs(encode([wire(original)]));
             }
         },
@@ -89,7 +87,7 @@ describe('host argument decoding ownership', () => {
         try {
             expect(() => decodeHostCall(encode([rejected, ...owners.map(wire), ...borrowed])))
                 .toThrow('deliberate argument');
-            expect(_handleRefcount(original[0])).toBe(1); // Only the original owner remains.
+            expect(_handleRefcount(original[0])).toBe(1);
         } finally {
             while (_handleRefcount(original[0]) !== null) _discardHostCallArgs(encode([wire(original)]));
         }

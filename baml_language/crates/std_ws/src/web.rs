@@ -1,8 +1,3 @@
-//! `baml.ws` on the host's `WebSocket` (`baml_native_rt::host::ws_*`).
-//!
-//! Exported on wasm; compiled into native test builds (`web_tests.rs`).
-//! Shares URL, userinfo, header, and close-code validation with `os.rs`.
-
 #![allow(clippy::unused_async_trait_impl)]
 
 use std::{
@@ -18,22 +13,16 @@ use baml_native_rt::host::{self, HostOp, Message, Status, WsSocket};
 pub(crate) use crate::{base64_encode as base64, percent_decode, sendable_close_code};
 pub(crate) use crate::{check_close_args, validate_ws_headers, validate_ws_url};
 
-/// This backend's implementation of the `baml.ws` natives.
 pub struct Natives;
 
 pub mod ws {
-    /// An open (or closed) WebSocket. Dropping it releases the host socket.
     pub struct WebSocket {
         pub(crate) inner: super::Socket,
     }
 }
 
-/// First byte of a `ws_recv` completion payload: a text message (UTF-8).
 pub(crate) const EVENT_TEXT: u8 = 1;
-/// First byte of a `ws_recv` completion payload: a binary message.
 pub(crate) const EVENT_BINARY: u8 = 2;
-/// First byte of a `ws_recv` completion payload: the connection closed. Then
-/// the code (`u16` LE), `was_clean` (one byte, 0 or 1), and the reason.
 pub(crate) const EVENT_CLOSE: u8 = 3;
 
 const SEND_CLOSED: &str = "WebSocket send failed: the connection is closed";
@@ -57,8 +46,6 @@ fn duration_ms(d: Duration) -> u64 {
     u64::try_from(d.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
 }
 
-/// Validates the URL and headers using the shared helpers and encodes the
-/// `ws_open` request: `{"url", "headers": [[name, value], ...], "timeout_ms"}`.
 #[cfg(test)]
 pub(crate) fn encode_open_request(
     url_str: &str,
@@ -76,9 +63,6 @@ fn encode_open_request_with_clean_url(
     let (parsed, _, _) = validate_ws_url(url_str)?;
     let validated = validate_ws_headers(headers, &parsed)?;
 
-    // Reject plaintext `ws://` endpoints whenever credentials are present
-    // (including Basic auth derived from URL userinfo or sensitive headers),
-    // preventing cleartext credential transmission (CWE-319) on Node/Undici.
     let has_credentials = !parsed.username().is_empty()
         || parsed.password().is_some()
         || validated.headers.iter().any(|(n, _)| {
@@ -402,8 +386,6 @@ mod natives {
             }
         }
 
-        /// `baml.http.Server` does not run in the browser, so nothing here
-        /// makes the connections this takes.
         async fn _accept_upgraded<'s>(
             cx: &mut AsyncCx<'s>,
             _conn: AsyncRoot<'s, crate::bindings::http::_Upgraded::Instance>,

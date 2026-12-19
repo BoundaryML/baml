@@ -1,10 +1,3 @@
-//! `baml.http` on the host's `fetch` (`baml_native_rt::host::http_start` +
-//! pull-based `http_pull`).
-//!
-//! Exported on wasm; compiled into native test builds (`fetch_tests.rs` and
-//! `fetch_adversarial_tests.rs`). Shares URL/header/method validation and the
-//! WHATWG `SseParser` with `native.rs`.
-
 #![allow(clippy::used_underscore_items)]
 
 use std::{
@@ -39,7 +32,6 @@ use crate::{
     collect_response_headers, duration_to_owned, optional_timeout_from_le_bytes,
 };
 
-/// RFC 9110 HTTP token byte (`tchar`).
 const fn is_http_tchar(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(
@@ -61,7 +53,6 @@ const fn is_http_tchar(b: u8) -> bool {
         )
 }
 
-/// Validates an HTTP method token without pulling the `::http` crate into wasm32.
 fn parse_fetch_method(method: &str) -> Result<&str, String> {
     if method.is_empty() {
         return Err(crate::messages::NO_METHOD.to_string());
@@ -74,7 +65,6 @@ fn parse_fetch_method(method: &str) -> Result<&str, String> {
     Ok(method)
 }
 
-/// Validates HTTP header names and values per RFC 9110 without pulling `::http`.
 fn validate_fetch_headers(headers: &[(String, String)]) -> Result<(), String> {
     for (k, v) in headers {
         if k.is_empty() || !k.bytes().all(is_http_tchar) {
@@ -94,12 +84,6 @@ fn validate_fetch_headers(headers: &[(String, String)]) -> Result<(), String> {
     Ok(())
 }
 
-/// Lightweight zero-dependency HTTP URL validator for the host `fetch()` backend.
-///
-/// Validates scheme (`http` / `https`), authority (`//host[:port]`), and rejects
-/// whitespace / ASCII control characters without pulling the `url` / `idna` /
-/// ICU Unicode tables (~230 KiB) into `libstd_http.a`; the host engine's
-/// built-in WHATWG `fetch()` parser performs full URL normalization.
 fn validate_fetch_url(url_str: &str) -> Result<String, String> {
     let trimmed = url_str.trim();
     if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_control() || b == b' ') {
@@ -142,7 +126,6 @@ fn validate_fetch_url(url_str: &str) -> Result<String, String> {
         .find(['/', '?', '#'])
         .unwrap_or(after_slashes.len());
     let authority = &after_slashes[..auth_end];
-    // Strip optional userinfo (`user:pass@`).
     let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
     if hostport.is_empty() {
         return Err(format!(
@@ -188,7 +171,6 @@ fn validate_fetch_url(url_str: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
-/// This backend's implementation of the `baml.http` natives.
 pub struct Natives;
 
 pub mod http {
@@ -196,8 +178,6 @@ pub mod http {
 
     use super::{BodyState, SseInner};
 
-    /// Body of a response: a live host stream, a buffered body built by
-    /// `Response.new`, or consumed.
     pub struct _ResponseBody {
         pub(crate) state: Arc<Mutex<BodyState>>,
     }
@@ -210,16 +190,12 @@ pub mod http {
         }
     }
 
-    /// An open server-sent-events stream.
     pub struct _SseState {
         pub(crate) inner: Arc<Mutex<SseInner>>,
     }
 
-    /// Never constructed: `Server.bind` raises `HostUnavailable`.
     pub struct _ServerState;
-    /// Never constructed: `TlsConfig` raises `HostUnavailable`.
     pub struct _TlsKeys;
-    /// Never constructed: `Server.serve` raises `HostUnavailable`.
     pub struct _Upgraded;
 }
 
@@ -260,9 +236,6 @@ fn duration_ms(d: Duration) -> u64 {
     u64::try_from(d.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
 }
 
-/// Encodes a request for the host: a little-endian `u32` length, that many
-/// bytes of JSON (`method`, `url`, `headers` as `[name, value]` pairs,
-/// `timeout_ms`, `connect_timeout_ms`), then the raw body bytes.
 pub(crate) fn encode_request(
     method: &str,
     url: &str,
@@ -310,7 +283,6 @@ pub(crate) fn encode_request(
     out
 }
 
-/// A decoded response head: `{"status": 200, "url": "...", "headers": [[name, value], ...]}`.
 pub(crate) struct ResponseHead {
     pub(crate) status: i64,
     pub(crate) url: Option<String>,
@@ -635,16 +607,6 @@ pub(crate) fn decode_response_head(bytes: &[u8]) -> Result<ResponseHead, String>
     })
 }
 
-/// Sends a request through the host and waits for the response head. The
-/// body stays on the host until pulled via `http_pull`.
-/// Sends an HTTP request through the JS host `fetch` bridge.
-///
-/// # Wasm `connect_timeout` semantics
-/// Web `fetch()` cannot separately measure TCP/TLS handshake time versus
-/// response-header latency. `connect_timeout` is forwarded in the wire header
-/// for custom hosts that can enforce it, while standard JS hosts (`loader.mjs`
-/// / Cloudflare Workers / browsers) enforce only `total_timeout` rather than
-/// repurposing `connect_timeout` as a response-header deadline.
 pub(crate) async fn execute_http_request(
     method: impl AsRef<str>,
     url_str: String,
@@ -730,8 +692,6 @@ fn body_message_error(msg: &Message, total_timeout: Option<Duration>) -> Option<
     }
 }
 
-/// Reads the whole body, issuing pull credits so the host streams bounded chunks.
-/// Returns the bytes and whether they were buffered (`Response.new`) rather than received.
 pub(crate) async fn consume_response_bytes(
     state_arc: Arc<Mutex<BodyState>>,
 ) -> Result<(Vec<u8>, bool), HttpRequestError> {
@@ -767,9 +727,6 @@ pub(crate) async fn consume_response_bytes(
     }
 }
 
-/// Reads at most `max_bytes` from a response body for error diagnostics, then
-/// drops the host stream immediately so oversized error payloads are never
-/// buffered in linear memory.
 async fn consume_response_preview(
     body_state: BodyState,
     max_bytes: usize,
@@ -808,8 +765,6 @@ async fn consume_response_preview(
                     break;
                 }
                 if body.len() == max_bytes {
-                    // One more pull only if we haven't seen End yet, or stop immediately
-                    // to avoid pulling an extra chunk past the diagnostic budget.
                     truncated = true;
                     break;
                 }
@@ -820,21 +775,14 @@ async fn consume_response_preview(
     }
 }
 
-// ── Server-sent events ──────────────────────────────────────────────────────
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SsePhase {
-    /// Live host stream still open (not yet at EOF).
     Live { pulled: bool, has_more: bool },
-    /// Host reached EOF (or buffered body), still draining paused batches.
     DrainingEof,
-    /// All events parsed; `next()` returns `pending`, then `error`, then `None`.
     Done,
-    /// Explicitly closed by caller; `next()` immediately returns `None`.
     Closed,
 }
 
-/// State behind `_SseState`.
 pub(crate) struct SseInner {
     op: Option<HostOp>,
     total_timeout: Option<Duration>,
@@ -892,8 +840,6 @@ impl SseInner {
     fn apply_parse_result(&mut self, res: crate::sse::SseFeedResult, eof: bool) {
         self.pending.extend(res.events);
         if let Some(err_msg) = res.error {
-            // Drop the host stream op and release parser allocations on overflow
-            // while keeping any valid preceding events in `self.pending`.
             self.parser.reset();
             self.error = Some(HttpRequestError::Io(err_msg));
             self.phase = SsePhase::Done;
@@ -920,9 +866,6 @@ impl SseInner {
         match msg {
             Some(msg) => {
                 if let Some(err) = body_message_error(&msg, self.total_timeout) {
-                    // Do NOT call `self.parser.finish()` on error: a truncated
-                    // partial line must not be dispatched as a spurious event,
-                    // and release parser allocations immediately.
                     self.parser.reset();
                     self.error = Some(err);
                     self.phase = SsePhase::Done;
@@ -946,8 +889,6 @@ impl SseInner {
         self.apply_parse_result(res, eof);
     }
 
-    /// Ends the stream and tells the host to abort the request.
-    /// Dropping `self.op` wakes any parked concurrent `next()` waiters via `HostOp::drop`.
     pub(crate) fn close(&mut self) {
         self.phase = SsePhase::Closed;
         self.parser.reset();
@@ -957,8 +898,6 @@ impl SseInner {
     }
 }
 
-/// Waits for the next batch of events. `Ok(None)` once the stream is done
-/// or closed; events received before an error are returned before it.
 pub(crate) async fn next_sse_batch(
     inner: &Arc<Mutex<SseInner>>,
 ) -> Result<Option<String>, HttpRequestError> {
@@ -1008,8 +947,6 @@ pub(crate) async fn next_sse_batch(
     })
     .await
 }
-
-// ── GC-side glue ────────────────────────────────────────────────────────────
 
 fn alloc_http_response<'s>(
     gc: &mut AsyncGc<'s, '_>,
@@ -1065,7 +1002,6 @@ fn timeout_owned(message: String, duration: Option<Duration>, kind: &str) -> Tim
     }
 }
 
-/// Reads the request and limits out of the GC heap.
 fn decode_request<'s>(
     cx: &mut AsyncCx<'s>,
     request: &AsyncRoot<'s, Request::Instance>,
@@ -1199,8 +1135,6 @@ impl crate::bindings::http::Rust for Natives {
     }
 }
 
-/// Sends the request for an event stream. A non-2xx response is an `Io`
-/// error carrying the response body, as in the VM.
 pub(crate) async fn open_sse(
     method: impl AsRef<str>,
     url: String,

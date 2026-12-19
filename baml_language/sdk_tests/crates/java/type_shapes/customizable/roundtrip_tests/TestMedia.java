@@ -1,15 +1,3 @@
-// Roundtrip coverage for `baml_sdk.media`.
-//
-// Media wrappers are native-backed inside Java, while bridge traffic uses the
-// canonical portable kind + URL/base64 representation. These tests verify
-// both wrapper reification and preservation of the portable URL payload.
-//
-// Port of python_pydantic2/type_shapes/customizable/roundtrip_tests/
-// test_media.py — same core cases and inputs, with payload assertions.
-//
-// java-port note: `Image`/`Audio`/`Video`/`Pdf` are runtime-owned
-// handle-backed classes per the conventions doc ("Media" row), re-exported
-// under `baml_sdk.baml.media` rather than code-generated per fixture.
 package roundtrip_tests;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -35,8 +23,6 @@ import org.junit.jupiter.api.Test;
 class TestMedia {
 
     private static final String URL = "https://example.com/asset";
-
-    // --- decode path (return_*) works ---------------------------------------
 
     @Test
     void test_media_return_image() {
@@ -65,8 +51,6 @@ class TestMedia {
         assertNotNull(pdf);
         assertEquals(URL, pdf.url());
     }
-
-    // --- encode path (round_trip_*) -----------------------------------------
 
     @Test
     void test_media_round_trip_image() {
@@ -106,11 +90,6 @@ class TestMedia {
         assertEquals(URL, roundTripped.video_field().url());
         assertEquals(URL, roundTripped.pdf_field().url());
     }
-
-    // --- media under a union ------------------------------------------------
-    //
-    // A union member that is media crosses as a media value, not a class or
-    // scalar: it must decode into its own arm, never into `null`.
 
     @Test
     void test_media_round_trip_image_or_audio() {
@@ -170,8 +149,6 @@ class TestMedia {
 
     @Test
     void test_media_round_trip_media_or_image_class() {
-        // `image | Image`: the media type and a user class whose name collides
-        // with it stay distinct arms.
         Union2<Image, baml_sdk.media.Image> media = Fns.round_trip_media_or_image_class(
                 new Union2.Arm0<Image, baml_sdk.media.Image>(Fns.return_image(URL, null)));
         if (!(media instanceof Union2.Arm0<Image, baml_sdk.media.Image> mediaArm)) {
@@ -190,23 +167,16 @@ class TestMedia {
         assertEquals(labelled, classArm.value());
     }
 
-    // --- from_file: BAML's from_file, which reads the file now ---------------
-
-    // SDK_PARITY_LINT(skip): validates the Java media wrapper's from_file, which is BAML's from_file
     @Test
     void test_media_from_file_reads_now_and_keeps_the_base_name() throws Exception {
         Path path = Files.createTempFile("baml-media-", ".pdf");
         Files.write(path, "%PDF-1.7".getBytes(StandardCharsets.UTF_8));
         Pdf pdf = Pdf.from_file(path.toString());
-        // The file can go: the value holds its content.
         Files.delete(path);
         assertEquals(path.getFileName().toString(), pdf.name());
         assertEquals("application/pdf", pdf.mime_type());
         assertNull(pdf.url());
-        // The name crosses the call boundary both ways.
         assertEquals(pdf.name(), Fns.round_trip_pdf(pdf).name());
-        // A file that cannot be read fails when the value is built, with the
-        // error BAML code would get.
         assertThrows(BamlError.class, () -> Pdf.from_file(path.toString()));
     }
 }

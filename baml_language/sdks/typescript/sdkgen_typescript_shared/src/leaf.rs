@@ -1,20 +1,3 @@
-//! Shared per-leaf body grouping and TypeScript rendering.
-//!
-//! `group_and_sort` buckets the emitted symbols by leaf and orders them
-//! within each leaf. `render_index_ts` emits the full `index.ts` for a
-//! directory: runtime/cross-leaf imports, child-namespace re-exports, and
-//! real TS bodies for every top — classes, enums, type aliases, and
-//! `defineFunction(...)` / `defineInstanceFunction(...)` bindings. The five
-//! runtime-owned stdlib types re-export from the configured runtime package instead
-//! of getting a generated body.
-//!
-//! Codegen emits only `index.ts` — no sibling `index.d.ts`. The generated
-//! `.ts` is fully typed (real `export class`, typed `as` casts on every
-//! `defineFunction` binding), so a separate declaration file is redundant;
-//! `tsc` and editors read types straight from the `.ts`.
-//!
-//! Output shapes follow `00a-example-ts-codegen-type-shapes.md`.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -36,14 +19,12 @@ use crate::{
     translate_ty::{TranslateCtx, TranslatedType, translate_ty},
 };
 
-/// All symbols that land in one leaf's body, in final render order.
 pub(crate) struct LeafBody {
     pub(crate) leaf: LeafPath,
     pub(crate) symbols: Vec<(EmittedSymbol, SortKey)>,
 }
 
 impl LeafBody {
-    /// Every name this leaf declares at module scope.
     fn local_names(&self) -> BTreeSet<String> {
         self.symbols
             .iter()
@@ -62,9 +43,6 @@ impl LeafBody {
             let EmittedSymbol::Function(f) = sym else {
                 continue;
             };
-            // Either binding can share its name with a child namespace:
-            // the async plain name, or the `_sync` twin (`id_sync` next to
-            // an `id_sync` namespace). Compose whichever one collides.
             if kids.contains(&f.name) {
                 out.insert(
                     f.name.clone(),
@@ -86,13 +64,10 @@ pub(crate) fn group_and_sort(
 
     let mut out: BTreeMap<LeafPath, LeafBody> = BTreeMap::new();
     for (leaf, mut pairs) in buckets {
-        // Primary: source (file, span). Tertiary tie-break: type aliases
-        // last so a forward reference to a same-leaf class resolves.
         pairs.sort_by(|a, b| {
             a.1.cmp(&b.1)
                 .then_with(|| symbol_kind_ord(&a.0).cmp(&symbol_kind_ord(&b.0)))
         });
-        // Stable hoist: recursive aliases to the very front of the leaf.
         pairs.sort_by_key(|(sym, _)| match sym {
             EmittedSymbol::TypeAlias(a) if a.recursive => 0u8,
             _ => 1,
@@ -115,8 +90,6 @@ fn symbol_kind_ord(sym: &EmittedSymbol) -> u8 {
     }
 }
 
-/// Authoritative engine-FQN → runtime-export mapping for classes whose
-/// JavaScript identity is owned by the bridge package rather than codegen.
 const RUNTIME_OWNED_CLASS_REEXPORTS: &[(&str, &str)] = &[
     ("baml.media.Image", "BamlImage"),
     ("baml.media.Audio", "BamlAudio"),
@@ -142,7 +115,6 @@ fn mode_str(mode: SyncAsync) -> &'static str {
     }
 }
 
-/// ECMAScript reserved words that cannot be a `const`/binding identifier.
 const JS_RESERVED: &[&str] = &[
     "break",
     "case",
@@ -190,9 +162,6 @@ const JS_RESERVED: &[&str] = &[
     "static",
     "yield",
     "await",
-    // Restricted binding identifiers in strict mode. TypeScript modules are
-    // always strict, so these are illegal as parameters and top-level consts
-    // even though they are not ordinary ECMAScript keywords.
     "arguments",
     "eval",
 ];
@@ -201,28 +170,15 @@ fn is_js_reserved(name: &str) -> bool {
     JS_RESERVED.contains(&name)
 }
 
-/// State accumulated while rendering a leaf's symbol bodies, used to build
-/// the file's import preamble.
-// Each flag tracks a distinct runtime import the leaf may need; they're
-// independent presence bits, not a state enum, so the bool-count lint
-// (`struct_excessive_bools`) doesn't apply cleanly here.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 struct RenderState {
-    /// Cross-leaf references, as routed `LeafPath`s (root-relative).
     imports: BTreeSet<LeafPath>,
     uses_define_function: bool,
     uses_define_instance: bool,
-    /// Set when any rendered type expression references the runtime opaque
-    /// handle token `_BamlHandle` (a host's own value).
     uses_baml_handle: bool,
-    /// Set when a generic class/call emits `$types`, which accepts both opaque
-    /// reflected definitions and statically-known host tokens.
     uses_baml_type: bool,
-    /// Set when a BAML `type` appears in a public signature.
     uses_baml_type_handle: bool,
-    /// Set when the leaf declares a class the engine keeps for itself, which
-    /// extends the runtime's `BamlReference`.
     uses_baml_reference: bool,
 }
 
@@ -331,7 +287,6 @@ fn write_enum_doc(out: &mut String, e: &TypeScriptEnum) {
     out.push_str(" */\n");
 }
 
-/// `<T, U>` generic-parameter list, or empty.
 fn generic_decl(params: &[String]) -> String {
     if params.is_empty() {
         String::new()
@@ -340,10 +295,6 @@ fn generic_decl(params: &[String]) -> String {
     }
 }
 
-/// A function-type parameter name is cosmetic (it never affects call sites),
-/// but it must be a legal identifier. Append `_` to reserved words so
-/// `(default: V)` becomes `(default_: V)`. The real BAML name still travels in
-/// the `defineFunction` `paramNames` array for marshalling.
 pub(crate) fn safe_param_name(name: &str) -> String {
     if is_js_reserved(name) {
         format!("{name}_")
@@ -389,10 +340,6 @@ fn is_ts_property_identifier(name: &str) -> bool {
     chars.all(|c| c == '_' || c == '$' || c.is_ascii_alphanumeric())
 }
 
-/// Build the surface function-type `<G>(a: A, b: B) => R` (or `Promise<R>`
-/// for async), given the function's own generic params, parallel
-/// `names`/`tys`, and a return type. `generics` are the callable's OWN type
-/// vars; a class type var is already in scope on the enclosing class.
 fn fn_type_sig(
     generics: &[String],
     type_binding_params: &[String],
@@ -437,9 +384,6 @@ fn fn_type_sig(
     format!("{}({}) => {ret}", generic_decl(generics), params.join(", "))
 }
 
-// ── Public entry point ──
-
-/// Render the full `index.ts` for a directory.
 pub(crate) fn render_index_ts(
     body: &LeafBody,
     kids: &BTreeSet<String>,
@@ -454,7 +398,6 @@ pub(crate) fn render_index_ts(
     let mut state = RenderState::default();
     let callable_child_aliases = body.callable_child_aliases(kids);
 
-    // Render symbol bodies first so the import preamble can be computed.
     let mut body_str = String::new();
     let mut prev: Option<&SortKey> = None;
     for (sym, key) in &body.symbols {
@@ -498,12 +441,6 @@ pub(crate) fn render_index_ts(
     out
 }
 
-// ── Preamble ──
-
-/// Emit type-only `import type * as <seg0> from "<rel>"` lines for each
-/// distinct top-level namespace referenced cross-leaf. Reserved-word
-/// segments never reach here in practice (they hold functions, not the
-/// classes/enums/aliases that get cross-referenced).
 fn cross_leaf_imports(state: &RenderState, leaf: &LeafPath) -> String {
     use crate::translate_ty::ROOT_ALIAS;
     let mut seg0s: BTreeSet<&str> = BTreeSet::new();
@@ -513,8 +450,6 @@ fn cross_leaf_imports(state: &RenderState, leaf: &LeafPath) -> String {
             Some(first) => {
                 seg0s.insert(first.as_str());
             }
-            // Empty routed path = the package root (a root-namespace symbol
-            // referenced from a non-root leaf).
             None => needs_root = true,
         }
     }
@@ -553,12 +488,7 @@ fn leaf_module_specifier(from: &LeafPath, to: &LeafPath) -> String {
     }
 }
 
-/// Child-namespace re-exports. `export * as <kid>` works for nearly every
-/// segment (including `void`), but a reserved word like `default` is not a
-/// legal `export * as` alias — bind a mangled local and re-export under the
-/// reserved name (legal as an export name).
 fn child_namespace_alias(kid: &str, taken: &BTreeSet<String>) -> String {
-    // A local binding, so it must not shadow anything the leaf declares.
     let mut alias = format!("__ns_{kid}");
     while taken.contains(&alias) {
         alias.push('_');
@@ -595,9 +525,6 @@ fn runtime_import_line(state: &RenderState, extra: &[&str], runtime_package: &st
     if state.uses_define_instance {
         names.push("defineInstanceFunction");
     }
-    // Type-only import (inline `type` modifier) for the generic `$types` field
-    // token. Sorted alongside the value imports; TS accepts a mixed
-    // value/type-only named import.
     if state.uses_baml_type {
         names.push("type BamlType");
         names.push("type BamlTypeToken");
@@ -666,8 +593,6 @@ fn write_preamble_ts(
     }
 }
 
-// ── Per-symbol rendering ──
-
 fn render_symbol_ts(
     out: &mut String,
     sym: &EmittedSymbol,
@@ -707,12 +632,6 @@ fn render_symbol_ts(
 }
 
 fn render_media_reexport_ts(out: &mut String, local: &str, rust_name: &str, runtime_package: &str) {
-    // Import-then-export (rather than a bare `export { … } from`) so the
-    // aliased name is also a usable LOCAL binding: other symbols in the same
-    // leaf (e.g. `baml.llm` functions returning `Stream<…>`) reference it. A
-    // bare re-export would only create an export, not a local binding. The
-    // class binding is both a value (constructors, `instanceof`) and a type,
-    // so no separate `export type` is needed (that would conflict, TS2484).
     let _ = writeln!(
         out,
         "import {{ {rust_name} as {local} }} from \"{runtime_package}\";"
@@ -737,7 +656,6 @@ fn render_type_alias(
 ) {
     let rhs = translate_ty(&a.resolves_to, ctx);
     state.merge(&rhs);
-    // TS resolves recursive aliases natively; same shape for both.
     let _ = writeln!(out, "export type {} = {};", a.name, rhs.expr);
 }
 
@@ -750,12 +668,6 @@ fn render_class_ts(
     write_class_doc(out, c);
     let generics = generic_decl(&c.generic_params);
 
-    // Translate each property type once; reuse for field + constructor. A
-    // nullable field's key is optional (`name?: T | null`): the runtime reads
-    // an omitted nullable field as `null`, so callers may leave it out of the
-    // constructor init or of a plain object passed where the class is expected.
-    // Reading the property is then typed `T | null | undefined`, although a
-    // value decoded from BAML always carries the key.
     let props: Vec<(&str, bool, TranslatedType)> = c
         .properties
         .iter()
@@ -766,11 +678,6 @@ fn render_class_ts(
         })
         .collect();
 
-    // A generic class carries its concrete TypeVar bindings in an optional
-    // `$types` field — the value-level type channel the inbound encoder reads to
-    // build `class_ty` (TS erases generics, so the metadata Python recovers from
-    // Pydantic must be spelled explicitly here). It is optional: an absent
-    // binding lowers to the unknown/top type at encode time.
     let is_generic = !c.generic_params.is_empty();
     let types_field = is_generic.then(|| {
         let fields = c
@@ -784,9 +691,6 @@ fn render_class_ts(
 
     let _ = writeln!(out, "export class {}{generics} {{", c.name);
     for (name, nullable, t) in &props {
-        // Nullable fields are optional (`?`). The rest use `!`, the
-        // definite-assignment assertion: they are populated via the
-        // constructor's `Object.assign`, which tsc's flow analysis can't see.
         let marker = if *nullable { "?" } else { "!" };
         let _ = writeln!(out, "  {name}{marker}: {};", t.expr);
     }
@@ -795,7 +699,6 @@ fn render_class_ts(
         let _ = writeln!(out, "  $types?: {types_ty};");
     }
 
-    // Constructor.
     if props.is_empty() && types_field.is_none() {
         out.push_str("  constructor(init: {}) {\n    Object.assign(this, init);\n  }\n");
     } else {
@@ -810,8 +713,6 @@ fn render_class_ts(
         out.push_str("  }) {\n    Object.assign(this, init);\n  }\n");
     }
 
-    // Static `$generic`: the TypeVar names in declaration order, read back by
-    // the inbound encoder to position the `$types` bindings as `class_ty` args.
     if is_generic {
         let params = c
             .generic_params
@@ -822,7 +723,6 @@ fn render_class_ts(
         let _ = writeln!(out, "  static readonly $generic = [{params}] as const;");
     }
 
-    // Static + instance method bindings, as class fields.
     for m in &c.static_methods {
         render_method_binding_ts(out, m, &c.generic_params, ctx, state);
     }
@@ -833,16 +733,6 @@ fn render_class_ts(
     out.push_str("}\n");
 }
 
-/// A class the engine keeps for itself (`reflect.Package`, …): an instance
-/// crosses as a reference to the engine's own, which the runtime's decoder
-/// wraps in this class. So it has no public constructor and no fields (its
-/// declared fields are the runtime's internals), only its methods, which send
-/// the reference as the receiver.
-///
-/// A generic one lists its params in `$generic`, as a generic data class does.
-/// The decoder fills the reference's `$types` from the class type the engine
-/// sent with it, so an instance method binds the class's params from its
-/// receiver.
 fn render_reference_class_ts(
     out: &mut String,
     c: &TypeScriptClass,
@@ -875,10 +765,6 @@ fn render_reference_class_ts(
     out.push_str("}\n");
 }
 
-/// The generic params a method's surface function-type should declare. A
-/// STATIC member cannot reference the class's type parameters (TS2302), so a
-/// static method on a generic class re-declares them as its own fresh params.
-/// An instance method has the class params already in scope.
 fn method_sig_generics(m: &TypeScriptMethodBinding, class_generics: &[String]) -> Vec<String> {
     match m.kind {
         MethodKind::Static => {
@@ -890,8 +776,6 @@ fn method_sig_generics(m: &TypeScriptMethodBinding, class_generics: &[String]) -
     }
 }
 
-/// Translate a binding's surface params (skipping the synthetic `self`
-/// receiver for instance methods) and return type.
 fn binding_surface<'a>(
     m: &'a TypeScriptMethodBinding,
     ctx: &TranslateCtx,
@@ -962,10 +846,6 @@ fn render_method_binding_ts(
     let optional_params = m.optional_names();
     let required_params_lit = param_names_literal(&required_params);
     let optional_arg = optional_param_names_arg(&optional_params);
-    // A static method binds only its own `<...>` params (a generic static never
-    // re-binds the class params — the compiler forbids that ambiguity); an
-    // instance method also binds the enclosing class's params, recovered from
-    // the `self` receiver. Mirrors the Python SDK's `class_type_params` rule.
     let class_type_params: &[String] = match m.kind {
         MethodKind::Static => &[],
         MethodKind::Instance => class_generics,
@@ -1032,7 +912,6 @@ fn render_function_ts(
     let (required_params, optional_params) = split_param_names(&f.param_names, &f.arg_defaults, 0);
     let required_params_lit = param_names_literal(&required_params);
     let optional_arg = optional_param_names_arg(&optional_params);
-    // Free functions bind only their own `<...>` params (no generic receiver).
     let tail = factory_tail(&optional_arg, &f.generic_params, &[]);
     let mut factory = format!(
         "defineFunction(\"{}\", \"{}\", {required_params_lit}{tail}) as {sig}",
@@ -1045,16 +924,12 @@ fn render_function_ts(
         } else {
             "_currentTraceContext"
         };
-        // Dynamic import paths are computed by the surrounding generator;
-        // the runtime facade never imports a generated application package.
         factory = format!("{binding} as {sig}");
     }
     if let Some(alias) = child_namespace_alias {
         factory = format!("Object.assign({factory}, {alias})");
     }
     if is_js_reserved(&f.name) {
-        // `export const new = …` is a syntax error; bind a mangled local
-        // and re-export under the reserved name.
         let local = format!("__baml_{}", f.name);
         let _ = writeln!(out, "const {local} = {factory};");
         let _ = writeln!(out, "export {{ {local} as {} }};", f.name);
@@ -1076,12 +951,6 @@ fn optional_param_names_arg(names: &[String]) -> String {
     }
 }
 
-/// The `{ typeParams, classTypeParams }` literal passed to the runtime factory
-/// to turn on host-side `TypeVar` binding. `type_params` are the callee's own
-/// `<...>` params (bound via the caller's `$types` option); `class_type_params`
-/// are the enclosing generic class's params (bound from the `self` receiver).
-/// `None` when the callee binds nothing (the non-generic fast path). Mirrors
-/// the Python SDK's `render_generic_kwargs`.
 fn generics_object_literal(type_params: &[String], class_type_params: &[String]) -> Option<String> {
     if type_params.is_empty() && class_type_params.is_empty() {
         return None;
@@ -1099,11 +968,6 @@ fn generics_object_literal(type_params: &[String], class_type_params: &[String])
     Some(format!("{{ {} }}", parts.join(", ")))
 }
 
-/// The trailing factory arguments after the required-param-names list: the
-/// optional-param-names list (if any) followed by the generics object (if the
-/// callee is generic). When a callee is generic but has no optional params, the
-/// optional slot is filled with `undefined` so the generics object lands in the
-/// correct positional slot.
 fn factory_tail(
     optional_arg: &str,
     type_params: &[String],
@@ -1517,8 +1381,6 @@ mod tests {
 
     #[test]
     fn callable_child_collision_composes_sync_twin_with_namespace() {
-        // `id`'s blocking twin `id_sync` shares its name with an `id_sync`
-        // child namespace: compose them, exactly as for the plain name.
         let b = body(
             &["vendor", "factory"],
             vec![

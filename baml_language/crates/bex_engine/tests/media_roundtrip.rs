@@ -1,14 +1,3 @@
-//! Inbound + outbound round-trip for `BexExternalAdt::Media` values
-//! through the engine.
-//!
-//! Pre-15d, `convert_external_to_vm_value` panicked on
-//! `Adt(Media(_))`, so any inbound media argument bottomed out at
-//! `bex_engine/src/conversion.rs:317-319`. This test synthesizes the
-//! payload shell the Python bridge encoder produces —
-//! `Instance{fields:{_data: Adt(Media(arc))}}` under a sparse exact `pdf`
-//! annotation — sends it as a function arg, and asserts the engine returns the
-//! canonical media value.
-
 mod common;
 
 use std::sync::Arc;
@@ -32,15 +21,10 @@ fn pdf_media() -> Arc<MediaValue> {
     ))
 }
 
-/// A media value crosses the boundary as itself: the portable payload, not a
-/// shell of the standard library's wrapper class.
 fn pdf_instance(arc: Arc<MediaValue>) -> BexExternalValue {
     BexExternalValue::Adt(BexExternalAdt::Media(arc))
 }
 
-/// Identity round-trip — the simplest assertion that the engine
-/// accepts `Adt(Media(_))` on the inbound path and emits an
-/// equivalent value on the outbound path.
 #[tokio::test]
 async fn media_pdf_roundtrips_through_engine() {
     let source = r#"

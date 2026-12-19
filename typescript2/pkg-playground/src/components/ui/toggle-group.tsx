@@ -4,7 +4,6 @@ import { cn } from '../../lib/utils';
 interface ToggleGroupProps<T extends string> {
   value: T;
   onValueChange: (value: T) => void;
-  /** `title` is the native tooltip: the long form of a shortened label. */
   options: { value: T; label: React.ReactNode; title?: string }[];
   className?: string;
   size?: 'sm' | 'default';

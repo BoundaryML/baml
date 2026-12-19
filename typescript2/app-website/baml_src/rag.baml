@@ -48,7 +48,6 @@ function AnswerQuestion(question: string, context: Context) -> Answer {
   "#
 }
 
-// open this in the playground to run it instantly
 test SampleTest {
   functions [AnswerQuestion]
   args {

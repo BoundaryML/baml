@@ -1,14 +1,8 @@
-//! Owned, engine-scoped function identity and metadata. No VM heap references.
-
 use std::{
     num::NonZeroU64,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-/// Eight-byte runtime function identity, scoped by its engine. Never reused.
-/// `Option<FunctionId>` is also eight bytes; `None` means telemetry unsupported.
-/// Compiler templates and deserialized functions receive an ID when loaded as
-/// executable definitions; telemetry lookup registration can happen later.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FunctionId(NonZeroU64);
@@ -22,7 +16,6 @@ impl FunctionId {
 const _: () = assert!(std::mem::size_of::<FunctionId>() == 8);
 const _: () = assert!(std::mem::size_of::<Option<FunctionId>>() == 8);
 
-/// The engine cannot allocate another function ID without reusing an identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FunctionIdExhausted;
 
@@ -33,7 +26,6 @@ impl std::fmt::Display for FunctionIdExhausted {
 }
 impl std::error::Error for FunctionIdExhausted {}
 
-/// Stable key naming a definition site (`function:pkg.f`, `class:pkg.C`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefinitionKey(pub String);
 
@@ -61,25 +53,17 @@ pub enum RuntimeFunctionOrigin {
     AutoDerive,
 }
 
-/// One captured argument slot, in the callee's parameter-slot order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArgumentSlot {
-    /// Declared parameter name. `None` when the slot has no recorded name.
     pub name: Option<String>,
-    /// The method receiver slot.
     pub receiver: bool,
 }
 
-/// Names for the slots of a captured argument snapshot. Cold definition
-/// metadata only: the VM captures slots, never names. An empty layout is a
-/// known zero-slot function, distinct from `FunctionMetadata::argument_layout`
-/// being `None` (layout unknown).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ArgumentLayout {
     pub slots: Vec<ArgumentSlot>,
 }
 
-/// Metadata for one compiled function, identified within this program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionMetadata {
     pub function_id: FunctionId,
@@ -94,34 +78,16 @@ pub struct FunctionMetadata {
     pub lambda_path: Option<String>,
     pub definition_key: Option<DefinitionKey>,
     pub package_name: Option<String>,
-    /// Hash of the compiled package that owns the function (BEP-085's
-    /// compilation unit hash): which build of the package a span of this
-    /// function ran. `None` for a function no compiled package owns (host
-    /// and native functions, named spans).
     pub compilation_unit_hash: Option<[u8; 32]>,
-    /// The build that produced the function's package, when the package
-    /// carries one: a package compiled at run time, which the recording's
-    /// header does not name. `None` leaves the header's build to stand for
-    /// the function when the header's is of its package.
     pub build_id: Option<[u8; 16]>,
     pub namespace: Vec<String>,
-    /// Slot names for captured inputs; `None` when they cannot be determined.
     pub argument_layout: Option<ArgumentLayout>,
-    /// PC-to-source table of the code the VM executes; `None` when the
-    /// function has no compact code (native functions, unlowered bytecode).
     pub source_map: Option<SourceMap>,
-    /// An `ai.Client.invoke` implementation or a stream's settle step: the
-    /// model calls its returned turn made are its own usage.
     pub model_invoke: bool,
 }
 
-/// Line table of one function's compact bytecode. PCs are byte offsets into
-/// that code, the same coordinate as call-path and error PCs. Entries are
-/// sorted by PC and each applies until the next one. Cold metadata: copied
-/// once per recording, never consulted by the VM.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourceMap {
-    /// Length of the compact code; a valid PC is below it.
     pub code_bytes: u32,
     pub entries: Vec<SourceMapEntry>,
 }
@@ -129,16 +95,12 @@ pub struct SourceMap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceMapEntry {
     pub pc: u32,
-    /// Compiler-local file of this span; normally the function's own file.
     pub file_id: u32,
-    /// Half-open byte range in that file.
     pub start: u32,
     pub end: u32,
-    /// One-based line of `start`.
     pub line: u32,
 }
 
-/// Owned snapshot of available functions, sorted by ID. Collected IDs may be absent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FunctionMetadataTable {
     pub functions: Vec<FunctionMetadata>,
@@ -154,8 +116,6 @@ impl FunctionMetadataTable {
     }
 }
 
-/// Allocates engine-scoped function identities without retaining definitions.
-/// Exhaustion is permanent: collection never makes an ID available for reuse.
 #[derive(Debug, Default)]
 pub struct FunctionIdAllocator {
     last: AtomicU64,
@@ -185,7 +145,6 @@ mod tests {
         let static_id = lookup
             .register_static(10, &crate::FunctionRegistration::default())
             .unwrap();
-        // Low 32 bits equal the static ID: truncation on wasm32 would alias it.
         let high_id = FunctionId(NonZeroU64::new((1u64 << 32) | static_id.get()).unwrap());
         assert_eq!(lookup.get(high_id), None);
         lookup.register(high_id, 20, &crate::FunctionRegistration::default());

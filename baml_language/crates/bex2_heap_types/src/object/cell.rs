@@ -1,6 +1,5 @@
 use crate::{ObjectHeader, ObjectLayout, SharedValue, Value};
 
-/// A local variable that a closure captures.
 #[repr(C, align(16))]
 pub struct CellObject {
     pub(crate) header: ObjectHeader,

@@ -17,8 +17,6 @@ fn parse(source: &str) -> (FileTree, TreeIndex) {
     (parsed.tree, index)
 }
 
-/// Every comment of `source` as `text -> Position Node [Placement]`, in
-/// source order; a dangling comment names the token it follows.
 fn attachments(source: &str) -> Vec<String> {
     let (tree, index) = parse(source);
     let comments = Comments::from_tree(&tree, &index);
@@ -44,7 +42,6 @@ fn attachments(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// The first comment of `source` whose text is `text`.
 fn comment_named(tree: &FileTree, comments: &Comments, text: &str) -> SourceComment {
     comments
         .all()
@@ -95,8 +92,6 @@ fn end_of_line_comments_follow_the_separator_or_child_before_them() {
 
 #[test]
 fn a_comment_after_a_separator_dangles_after_it() {
-    // `,` belongs to the argument list, `|` to the union: the comment is
-    // printed right after the separator, whoever owns it.
     assert_eq!(
         attachments("function f() -> int {\n    g(a, // c\n      b)\n}\n"),
         ["// c -> Dangling(after \",\") ArgList [EndOfLine]"]
@@ -109,8 +104,6 @@ fn a_comment_after_a_separator_dangles_after_it() {
 
 #[test]
 fn a_comment_never_crosses_a_token_of_the_enclosing_node() {
-    // Between the doc line and the keyword: it trails the doc line rather
-    // than leading the name on the far side of `function`.
     assert_eq!(
         attachments("/// a\n// c\nfunction f() -> int { 1 }\n"),
         ["// c -> Trailing DocLine [OwnLine]"]
@@ -164,9 +157,6 @@ fn a_comment_after_an_opening_bracket_dangles_after_it_unless_on_its_own_line() 
 
 #[test]
 fn same_line_block_comments_attach_to_the_child_they_touch_or_the_separator_before_them() {
-    // After a separator a comment dangles after it, as one ending the
-    // separator's line does: printed right after the `,`, it stays on that
-    // line when the list breaks and is read the same way on the next pass.
     assert_eq!(
         attachments(
             "function f(a: int, b: int) -> int[] {\n    let x = 2;\n    [a /* p */, b, /* q */ x, /* r */]\n}\n"
@@ -225,8 +215,6 @@ fn comments_at_the_edges_of_the_file_belong_to_the_outermost_item_or_the_root() 
 
 #[test]
 fn owned_comment_tokens_are_not_placed() {
-    // A `//#` line in a block is a statement, so the plain comment after it
-    // leads the next statement. A `///` line is the declaration's own.
     assert_eq!(
         attachments(
             "/// doc\n// plain between docs\n/// more\nfunction f() -> int {\n    //# section // not a comment\n    // after the header\n    g()\n}\n"
@@ -365,8 +353,6 @@ fn two_end_of_line_comments_never_merge_into_one() {
     let else_block = comment_named(&tree, &comments, "// else").node;
     let bump = Bump::new();
     let d = Docs::new(&bump);
-    // A rule that keeps `else {` on the `}` line: the second comment ends
-    // the line the first is pending on instead of joining it.
     let root = d.concat([
         d.text("}"),
         docs::trailing(d, &tree, comments.trailing(then_block)),

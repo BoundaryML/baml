@@ -1,5 +1,3 @@
-//! Raw ordinary handle-table bindings.
-
 use bridge_cffi::handle_cffi::{self, HandleError, HandleParts};
 use bridge_ctypes::baml_bridge::cffi::BamlHandleType;
 use wasm_bindgen::prelude::*;
@@ -42,7 +40,6 @@ pub fn test_handle_table_entry_count() -> Result<u32, JsError> {
         .map_err(|_| JsError::new("handle table entry count exceeds uint32"))
 }
 
-/// Test-only: seed an image media entry into the handle table.
 #[wasm_bindgen(js_name = seedMediaHandle)]
 pub fn seed_media_handle() -> Result<u64, JsError> {
     key_with_expected_type(

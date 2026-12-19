@@ -1,5 +1,3 @@
-//! One generated Go package per BAML package.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -61,8 +59,6 @@ impl GoPackages {
         baml_names.extend(interface_tokens.iter().map(|name| name.package().clone()));
         baml_names.insert(Name::new("user"));
 
-        // `project_package_name` has already escaped every shared protected
-        // identifier. Only the SDK root's package name remains unavailable.
         let reserved = BTreeSet::from([root_package_name.to_string()]);
         let mut groups = BTreeMap::<String, Vec<Name>>::new();
         for baml_name in baml_names {
@@ -158,8 +154,6 @@ fn project_package_name(name: &Name) -> String {
     result
 }
 
-/// Directory names the `go` tool treats specially: `internal` restricts
-/// importers, and `vendor` and `testdata` are skipped by `./...` patterns.
 pub(crate) fn is_special_go_directory(value: &str) -> bool {
     matches!(value, "internal" | "vendor" | "testdata")
 }

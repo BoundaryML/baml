@@ -1,12 +1,3 @@
-/** BEP-081 invocation audit spec for the function_calls fixture.
- * Place beside that fixture's generated baml_sdk when the API exists.
- * No runner, mock runtime, dispatch helpers, instrumentation, or flush.
- * Shared names/groups match invocation.py; language-only names use a suffix.
- * Existing callable suites cover execution patterns. Use an external process
- * deadline for blocking cases. See invocation.py's boundary-only requirements:
- * those need raw ABI tests, not invented public observation APIs.
- * No promised stream producer cancellation or defaults/hooks visibility.
- */
 import assert from "node:assert/strict";
 import { BamlAbortError, BamlCancelledError } from "@boundaryml/baml-bridge";
 import {
@@ -14,12 +5,10 @@ import {
   optional_args_probe, optional_args_probe_async, trace,
 } from "./baml_sdk/index.js";
 import { invokeSync } from "./baml_sdk/experimental.js";
-// Private carrier access is for execution-context conformance only.
 import { _currentExecutionContext as currentExecutionContext, _withExecutionContext as withExecutionContext } from "@boundaryml/baml-bridge";
 import * as baml from "./baml_sdk/host_callable_tests/index.js";
 import { CancelToken } from "./baml_sdk/baml/spawn/index.js";
 
-// invocation_options
 export function four_call_forms() {
   const opts: BamlOptions = { timeoutMs: 1000 };
   assert.deepEqual(optional_args_probe(1), [1, 5, 99]);
@@ -49,10 +38,8 @@ export function omitted_argument_is_not_null() {
 }
 
 export function unknown_control_rejected() {
-  // Deliberately bypass static checking to exercise runtime validation.
   const opts = { unknown: true } as unknown as BamlOptions;
   assert.throws(() => hello_world({ $baml: opts }));
-  // Must be a preparation usage error, not target execution failure.
 }
 
 export function invalid_timeout_rejected() {
@@ -65,7 +52,6 @@ export function timeout_upper_bound_accepted() {
   assert.equal(hello_world({ $baml: { timeoutMs: 2147483647 } }), "hello world");
 }
 
-// invocation_surfaces
 export function methods_accept_controls() {
   const box = OptBox.make(1, { $baml: {} });
   assert.equal(box.base, 8);
@@ -88,11 +74,8 @@ export async function returned_callable_accepts_controls() {
 export function dynamic_call_accepts_controls() {
   assert.deepEqual(invokeSync("user.optional_args_probe", { arg0: 1 }, { $baml: {} }), [1, 5, 99]);
   assert.deepEqual(invokeSync("user.optional_args_probe", { arg0: 1, opt1: null }, { $baml: {} }), [1, null, 99]);
-  // Dynamic application maps never strip $baml as a control.
-  // Generic $types is separate; specialized handles reject new type bindings.
 }
 
-// invocation_lifecycle
 export async function pre_cancelled_call_does_not_enter_callback() {
   const token = CancelToken.new();
   token.cancel();
@@ -135,7 +118,6 @@ export async function child_cancellation_does_not_cancel_input() {
     const active = currentExecutionContext();
     assert.ok(active);
     active.run(() => trace.current_cancel_token()!).cancel();
-    // Exact token operations remain serviceable under ambient cancellation.
     assert.equal(active.run(() => trace.current_cancel_token()!).is_cancelled(), true);
     assert.equal(upstream.is_cancelled(), false);
     return value;
@@ -145,7 +127,6 @@ export async function child_cancellation_does_not_cancel_input() {
   } catch (error) {
     assert.ok(error instanceof BamlAbortError && error.reason instanceof BamlCancelledError);
   }
-  // Callback success may win the completion race; either outcome is valid.
   assert.equal(upstream.is_cancelled(), false);
   assert.equal(await hello_world_async({ $baml: { cancel: upstream } }), "hello world");
 }
@@ -169,10 +150,8 @@ export async function concurrent_reservation_attaches_once() {
   ]);
   assert.equal(results.filter(result => result.status === "fulfilled" && result.value === "hello world").length, 1);
   assert.equal(results.filter(result => result.status === "rejected").length, 1);
-  // Losing call must have the documented attachment failure, never enter body.
 }
 
-// invocation_callbacks
 export async function callback_frame_and_reentry() {
   assert.equal(trace.current_cancel_token(), null);
   const upstream = CancelToken.new();
@@ -181,7 +160,6 @@ export async function callback_frame_and_reentry() {
     const active = currentExecutionContext();
     assert.ok(active);
     assert.equal(active.run(() => trace.current_cancel_token()!).is_cancelled(), false);
-    // Re-entry has a fresh execution identity; wrapper identity is unspecified.
     return value + 1;
   };
   const callback = async (value: number) => {
@@ -196,7 +174,6 @@ export async function callback_frame_and_reentry() {
   assert.equal(await baml.call_int_callback_async(callback, 6, { $baml: { cancel: upstream } }), 7);
   assert.equal(trace.current_cancel_token(), null);
   assert.equal(upstream.is_cancelled(), false);
-  // Node ambient carrier; Web must port this through the private execution carrier.
 }
 
 export async function null_controls_preserve_inherited_context() {
@@ -208,7 +185,6 @@ export async function null_controls_preserve_inherited_context() {
   assert.equal(await baml.call_int_callback_async(callback, 1, {
     $baml: { trace: trace.hidden().context({ metadata: { request: 7 } }) },
   }), 7);
-  // Context survives even with recording disabled; no extra plumbing span.
 }
 
 export async function configuration_snapshot_is_not_live() {
@@ -252,7 +228,6 @@ export async function live_token_cancels_after_admission() {
     return value;
   };
   const pending = baml.call_int_callback_async(callback, 1, { $baml: { cancel: combined } });
-  // Register rejection handling immediately, before asking for cancellation.
   const completion = assert.rejects(pending,
     (error: unknown) => error instanceof BamlAbortError && error.reason instanceof BamlCancelledError);
   await started;
@@ -261,7 +236,6 @@ export async function live_token_cancels_after_admission() {
   assert.equal(didExit, false);
   releaseCleanup();
   await exited;
-  // Waiter cancellation precedes actual host exit; cleanup still has an owner.
 }
 
 export async function retained_effective_token_stays_live_after_callback() {
@@ -277,10 +251,8 @@ export async function retained_effective_token_stays_live_after_callback() {
   assert.equal(trace.current_cancel_token(), null);
   source.cancel();
   assert.equal(retained[0]!.is_cancelled(), true);
-  // Keeping the token does not restore the frame or callback completion ID.
 }
 
-// invocation_callbacks_typescript_only
 export async function native_signal_cancels_admission_typescript_only() {
   const controller = new AbortController();
   controller.abort();
@@ -296,7 +268,6 @@ export function sync_callback_entry_rejected_typescript_only() {
     (value: number) => { calls.push(value); return value; }, 1, { $baml: {} },
   ));
   assert.deepEqual(calls, []);
-  // Unsupported execution; also reject callbacks hidden in returned handles.
 }
 
 export async function explicit_callback_carrier_typescript_only() {
@@ -305,5 +276,4 @@ export async function explicit_callback_carrier_typescript_only() {
     return await active.run(() => hello_world_async({ $baml: {} })).then(() => value);
   });
   assert.equal(await baml.call_int_callback_async(callback, 7), 7);
-  // Works on Web without relying on ambient state across Promise continuations.
 }

@@ -1,6 +1,3 @@
-//! The dispatch rewrite: [`super::decide`] applied at every dispatch of a
-//! body.
-
 use baml_compiler2_hir::loc::FunctionLoc;
 use baml_compiler2_hir_ty::extern_loc::FunctionRef;
 use baml_type::{DeclName, ParamTy, Ty};
@@ -12,12 +9,6 @@ use crate::{
     Terminator, TyTemplate, TypeTest, optimize::contract,
 };
 
-/// The value arguments of a call laid out as `layout` (positional when
-/// `None`), placed in `func`'s own layout ([`crate::function_layout`]): what
-/// a direct call to `func` passes. A defaulted parameter the call does not
-/// supply, such as one an implementation declares beyond its interface's
-/// method, is passed `<omitted>`. A traced call's trailing trace attachment
-/// stays last. The one place a call whose callee is known is padded.
 pub(crate) fn arguments_for_callee<'db>(
     db: &'db dyn crate::Db,
     func: FunctionRef<'db>,
@@ -55,17 +46,12 @@ pub(crate) fn arguments_for_callee<'db>(
     arguments
 }
 
-/// What a rewrite reads a body's types in: the frame its type variables are
-/// slots of, and its package's aliases.
 pub(crate) struct Frame<'a> {
     runtime: RuntimeLowering<'a>,
     params: Vec<ParamTy>,
 }
 
 impl<'a> Frame<'a> {
-    /// The frame of the function `root` (a lambda's is its enclosing
-    /// function's), or of a global initializer when `None`, for a body
-    /// written in `file`, whose package's aliases it reads.
     pub(crate) fn of(
         db: &'a dyn crate::Db,
         root: Option<FunctionLoc<'a>>,
@@ -95,7 +81,6 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// Apply [`decide`] at every dispatch of `body`. Whether anything changed.
 pub(crate) fn resolve_dispatches(
     interner: &mut ModuleInterner<'_>,
     frame: &Frame<'_>,
@@ -110,10 +95,6 @@ pub(crate) fn resolve_dispatches(
     changed
 }
 
-/// Apply [`decide`] at the dispatches of one block. A union's arms are new
-/// blocks appended to the body, and a statement's continuation moves to one,
-/// so a caller walking the blocks by index reaches the rest. Whether the
-/// block changed.
 pub(crate) fn resolve_block(
     interner: &mut ModuleInterner<'_>,
     frame: &Frame<'_>,
@@ -222,7 +203,6 @@ fn resolve_statement<'db>(
             else {
                 return false;
             };
-            // The value one arm binds, on `receiver` declared `receiver_ty`.
             let bound = |interner: &mut ModuleInterner<'db>,
                          decision: &Decision<'db>,
                          receiver: Operand,
@@ -290,9 +270,6 @@ fn resolve_statement<'db>(
             type_args,
         } => match decide_type_keyed(interner, &frame.params, &self_ty, &iface, &method) {
             Decision::Stays => false,
-            // Lowering names a type-keyed reference whose `Self` decides it,
-            // own type arguments included, and the inliner copies none whose
-            // `Self` it would decide while those are operands.
             Decision::Direct(resolved) => {
                 assert!(
                     type_args.is_empty(),
@@ -317,10 +294,6 @@ fn resolve_statement<'db>(
     }
 }
 
-/// The direct call `call`, a `virtual_call`, becomes on `receiver` once
-/// `resolved` names its function, emitted at the end of `at`: the callee's
-/// owner frame loaded there, then the call's own type arguments, then its
-/// value arguments in the callee's parameter order.
 pub(crate) fn direct_call<'db>(
     interner: &mut ModuleInterner<'db>,
     frame: &Frame<'_>,
@@ -375,8 +348,6 @@ pub(crate) fn direct_call<'db>(
     let callee = Operand::Constant(Constant::Function(func_id));
     let (args, ntypeargs) =
         crate::signature::direct_call_operands(interner, &callee, type_args, values);
-    // The function named may return `never` where the interface's method
-    // does not.
     let (destination, target) =
         never_continuation(interner, body, at, resolved.func, destination, target);
     Terminator::Call {
@@ -390,11 +361,6 @@ pub(crate) fn direct_call<'db>(
     }
 }
 
-/// Where a direct call of `function` from the block `at` writes and
-/// continues, given where the call it replaces did. A function declared to
-/// return `never` writes a `never` local and continues nowhere, whatever the
-/// replaced call's callee type said: a new local and an `unreachable` block.
-/// Any other call keeps `destination` and `target`.
 pub(crate) fn never_continuation<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     body: &mut MirFunctionBody,
@@ -413,8 +379,6 @@ pub(crate) fn never_continuation<'db>(
     (Place::Local(push_local(body, RuntimeTy::Never)), dead)
 }
 
-/// Whether `function` is declared to return `never`, once the aliases of
-/// its return type are expanded as lowering expands them.
 pub(crate) fn returns_never(db: &dyn crate::Db, function: FunctionRef<'_>) -> bool {
     let ty = &baml_compiler2_hir_ty::callable::callable_signature(db, function).return_type;
     match ty {
@@ -427,7 +391,6 @@ pub(crate) fn returns_never(db: &dyn crate::Db, function: FunctionRef<'_>) -> bo
     }
 }
 
-/// `call`, a `virtual_call`, dispatching on `receiver` instead.
 fn with_receiver(call: &Terminator, receiver: Operand) -> Terminator {
     let mut call = call.clone();
     let Terminator::VirtualCall {
@@ -443,8 +406,6 @@ fn with_receiver(call: &Terminator, receiver: Operand) -> Terminator {
     call
 }
 
-/// The test of each arm but the last, worked out before the body changes:
-/// what a `match` arm `let v: Member` tests ([`crate::lower::arm_test_template`]).
 fn arm_tests(
     interner: &mut ModuleInterner<'_>,
     frame: &Frame<'_>,
@@ -466,8 +427,6 @@ fn arm_tests(
         .collect()
 }
 
-/// The local `receiver` is, or a new one declared `ty` holding it, copied at
-/// the end of `block`.
 fn receiver_local(
     body: &mut MirFunctionBody,
     block: BlockId,
@@ -496,11 +455,6 @@ type SplitArmFn<'a, 'db> = &'a mut dyn FnMut(
     &DeclRuntimeTy,
 );
 
-/// Make `block` end in the per-member test of `receiver` and give each arm a
-/// block: `arm(interner, body, arm_block, decision, narrowed, narrowed_ty)` fills it,
-/// where `narrowed` holds the value as the arm's member. `tests` are the
-/// tests of every arm but the last ([`arm_tests`]); the last arm takes what
-/// is left.
 #[expect(clippy::too_many_arguments)]
 fn split<'db>(
     interner: &mut ModuleInterner<'db>,
@@ -544,9 +498,6 @@ fn split<'db>(
             }
         };
         let narrowed_decl_ty = frame.runtime.convert(&member.member);
-        // The arm's test, or the arms before it, have shown the value is of
-        // the member's type; when the member is not a subtype of the union
-        // (a literal's primitive), through the union's members it covers.
         let source_decl_ty = interner.resolve_runtime_ty(&body.local(source).ty);
         let facts = baml_compiler2_hir_ty::facts::Facts::new(db, BcuLookup::root(interner));
         let source = match contract::meet(&facts, &source_decl_ty, &narrowed_decl_ty) {
@@ -595,7 +546,6 @@ fn push_local(body: &mut MirFunctionBody, ty: RuntimeTy) -> Local {
     local
 }
 
-/// A new block under the same handler, shielding and inline scope as `like`.
 fn push_block_like(body: &mut MirFunctionBody, like: BlockId) -> BlockId {
     let id = BlockId(body.blocks.len());
     let model = &body.blocks[like.0];
@@ -626,9 +576,6 @@ fn set_value(body: &mut MirFunctionBody, block: BlockId, index: usize, new: Rval
     }
 }
 
-/// Move what follows statement `index` of `block`, its terminator included,
-/// to a new block, and drop the statement itself; `block` is left without a
-/// terminator. The new block.
 fn split_block_after(body: &mut MirFunctionBody, block: BlockId, index: usize) -> BlockId {
     let continuation = push_block_like(body, block);
     let rest = body.blocks[block.0].statements.split_off(index + 1);

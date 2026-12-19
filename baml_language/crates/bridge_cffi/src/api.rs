@@ -1,44 +1,8 @@
-//! Versioned public C ABI for dynamically loaded host bridges.
-//!
-//! This module is the source consumed by cbindgen to produce
-//! `include/baml_cffi.h`. Keep public C-facing declarations here so the Rust
-//! implementation and the checked-in header cannot evolve independently.
-
 use super::{BamlBridgeInfoV1, ffi::handle::BamlCffiStatus};
 use crate::Buffer;
 
-/// ABI revision represented by `BamlApiV1`.
-///
-/// This identifies the function-table contract, not the BAML product release.
-///
-/// Revision 2 changes the `call_function` slot from the legacy four-argument
-/// name-plus-payload signature to the unified three-argument payload signature.
-/// Hosts and runtimes built against different revisions must reject one another
-/// before reading that slot. Revision 3 requires runtime-bound allocations,
-/// an invocation clock, allocation release and V2 host dispatch/cancellation.
-///
-/// Revision 4: a media value holds content, never a file path.
-/// `media_from_file` always fails and `media_file` is always absent;
-/// `media_name` and `media_from_file_content` are required.
-///
-/// Revision 5: `complete_host_call` takes `(call_id, content, length)`, the
-/// payload a `HostCallCompletion` with one of five outcomes; the `is_error`
-/// flag is gone. The slot changed in place, which is why the revision is
-/// required exactly rather than as a minimum.
-///
-/// Revision 6: host-value keys are counted. The release callback takes
-/// `(host_value_key, count)` and gives back that many references; an
-/// outbound host value carries a `HOST_VALUE_PIN` row the host releases.
-///
-/// Revision 6 also reserves media kind 5 and handle type 10: a media value
-/// always has a concrete kind.
 pub const BAML_API_V1_ABI_VERSION: u32 = 6;
 
-/// Valid `media_kind` values for media constructors.
-///
-/// These values are shared with the V1 protobuf `MediaTypeEnum` wire contract.
-/// Zero is not a constructible media kind, and 5 is permanently reserved: a
-/// media value always has one of the kinds below.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(i32)]
 pub enum BamlCffiMediaKind {
@@ -49,10 +13,6 @@ pub enum BamlCffiMediaKind {
     Video = 4,
 }
 
-/// Handle-type values returned by media constructors and carried on the wire.
-///
-/// Values 1, 3, 4, 10 and 13 are permanently reserved. Host-value handle keys use their
-/// own registry and release callback rather than `handle_release`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(i32)]
 pub enum BamlCffiHandleType {
@@ -74,45 +34,13 @@ pub enum BamlCffiHandleType {
     HostValuePin = 21,
 }
 
-/// Receives the completed result of `call_function`.
-///
-/// `content` points to a protobuf-encoded `BamlOutboundResult`. It is borrowed,
-/// read-only, and valid only until the callback returns. A zero length permits
-/// a null pointer. Copy any bytes that must outlive the callback. Calls for
-/// different IDs may arrive concurrently, and the callback must not unwind or
-/// throw across the C boundary.
 pub type BamlResultCallback = extern "C" fn(call_id: u32, content: *const i8, length: usize);
 
-/// Receives a BAML invocation of a host-owned value.
-///
-/// `args` points to a protobuf-encoded argument payload. It is borrowed,
-/// read-only, and valid only until the callback returns. A zero length permits
-/// a null pointer. The callback must copy retained bytes, return promptly, and
-/// eventually call `complete_host_call` exactly once unless the BAML call is
-/// cancelled. Dispatches may be concurrent. Synchronous, blocking re-entry
-/// into BAML is unsupported. The callback must not unwind or throw across the
-/// C boundary.
 pub type BamlHostDispatchCallback =
     extern "C" fn(host_value_key: u64, call_id: u32, args: *const u8, length: usize);
 
-/// Gives a host back `count` references to the host value `host_value_key`.
-///
-/// A host counts references per key: it takes one each time it sends the key
-/// to the engine (a fresh registration or a key it sends again), and drops its
-/// object when the engine has given them all back. A notification may batch
-/// several references to one key.
-///
-/// Notifications are deferred until an engine safepoint, may occur on any
-/// runtime thread, and may be concurrent. The callback must not unwind or
-/// throw across the C boundary.
 pub type BamlHostReleaseCallback = extern "C" fn(host_value_key: u64, count: u64);
 
-/// Receives an error from spawned work whose future became unreachable.
-///
-/// `content` follows the same borrowed `BamlOutboundResult` contract as
-/// `BamlResultCallback`. `cancelled` is nonzero when shutdown cancellation
-/// caused the error. The callback must not unwind or throw across the C
-/// boundary.
 pub type BamlUnhandledSpawnErrorCallback =
     extern "C" fn(content: *const i8, length: usize, cancelled: i32);
 
@@ -132,14 +60,9 @@ pub type BamlRegisterHostReleaseCallbackFn = extern "C" fn(callback: BamlHostRel
 pub type BamlRegisterUnhandledSpawnErrorCallbackFn =
     extern "C" fn(callback: BamlUnhandledSpawnErrorCallback);
 pub type BamlShutdownRuntimeFn = extern "C" fn() -> Buffer;
-/// Completes a BAML→host callback with a protobuf-encoded `HostCallCompletion`:
-/// the callable's result or thrown value encoded against its declared types,
-/// an exception of the host's own, a broken contract, or a bridge failure.
-/// `content` is borrowed only for the call.
 pub type BamlCompleteHostCallFn = extern "C" fn(call_id: u32, content: *const i8, length: usize);
 pub type BamlHandleCloneFn = unsafe extern "C" fn(key: u64, out_key: *mut u64) -> BamlCffiStatus;
 pub type BamlHandleReleaseFn = unsafe extern "C" fn(key: u64) -> BamlCffiStatus;
-/// Construct media using a raw `BamlCffiMediaKind` value.
 pub type BamlMediaConstructorFn = unsafe extern "C" fn(
     media_kind: i32,
     value: *const libc::c_char,
@@ -147,8 +70,6 @@ pub type BamlMediaConstructorFn = unsafe extern "C" fn(
     out_key: *mut u64,
     out_handle_type: *mut i32,
 ) -> BamlCffiStatus;
-/// Construct media from base64 content read from a file, using a raw
-/// `BamlCffiMediaKind` value.
 pub type BamlMediaFromFileContentFn = unsafe extern "C" fn(
     media_kind: i32,
     file: *const libc::c_char,
@@ -157,7 +78,6 @@ pub type BamlMediaFromFileContentFn = unsafe extern "C" fn(
     out_key: *mut u64,
     out_handle_type: *mut i32,
 ) -> BamlCffiStatus;
-/// Read media using a raw `BamlCffiHandleType` value; zero accepts any type.
 pub type BamlMediaAccessorFn =
     unsafe extern "C" fn(key: u64, handle_type: i32, out: *mut Buffer) -> BamlCffiStatus;
 pub type BamlRegisterBridgeFn = unsafe extern "C" fn(info: *const BamlBridgeInfoV1) -> Buffer;
@@ -180,170 +100,41 @@ pub type BamlTraceSelectionFn = unsafe extern "C" fn(
 pub type BamlInvocationContextFn =
     unsafe extern "C" fn(key: u64, out_context: *mut Buffer) -> BamlCffiStatus;
 
-/// First version of the shared BAML C API.
-///
-/// The table is immutable runtime-owned storage and remains valid until the
-/// native library is unloaded. All function pointers are required and use the
-/// C calling convention. The functions are safe to invoke from multiple
-/// threads subject to the per-function ownership rules below; callbacks may be
-/// invoked concurrently.
-///
-/// A host must not unload the native library while a returned buffer, owned
-/// handle, registered callback, or asynchronous call can still reach it. The
-/// ABI has no callback-unregistration operation in V1. Hosts must call
-/// `shutdown_runtime` before unloading the native library.
-///
-/// No Rust panic may unwind across this ABI. Operations with a diagnostic or
-/// callback result channel catch and translate expected implementation panics.
-/// An otherwise unexpected panic aborts the process rather than crossing into
-/// foreign frames. Likewise, host callbacks must not unwind or throw into Rust.
-///
-/// Fields are never reordered or removed, and a field changes type or
-/// semantics only with a new ABI revision, which every SDK in this repository
-/// requires exactly (`BAML_API_V1_ABI_VERSION`) and ships lockstep with. Within
-/// a revision new fields may only be appended. Before reading a field,
-/// consumers must verify that `struct_size` reaches the end of that field.
-/// `baml_api_v1_is_compatible` performs the check for the fields this revision
-/// requires. A larger unknown size is compatible; a truncated prefix is not.
 #[repr(C)]
 pub struct BamlApiV1 {
-    /// Function-table ABI version. Always `BAML_API_V1_ABI_VERSION`.
     pub abi_version: u32,
-    /// Actual byte size of this runtime's table.
     pub struct_size: usize,
-    /// Return the canonical BAML product version as owned UTF-8 bytes.
-    /// Release the result exactly once with this table's `free_buffer`.
     pub version: BamlVersionFn,
-    /// Replace the process-wide runtime from borrowed serialized bytecode.
-    ///
-    /// The input is read only during the call; zero length permits null. The
-    /// returned owned buffer is empty on success or a UTF-8 diagnostic on
-    /// failure and must always be passed once to `free_buffer`. Concurrent
-    /// calls are serialized only while replacing the global runtime; calls
-    /// already in progress retain their previous runtime instance.
     pub initialize_runtime_from_blob: BamlInitializeRuntimeFromBlobFn,
-    /// Release exactly one runtime-owned buffer returned through this table.
-    ///
-    /// Do not use a different library instance's function, release a copied
-    /// buffer twice, or pass host-allocated memory. A zero-length buffer may
-    /// have either a null or non-null pointer and must still be released.
     pub free_buffer: BamlFreeBufferFn,
-    /// Install the process-global result callback; the first call wins.
-    ///
-    /// Later registrations are ignored. The function pointer must remain valid
-    /// until the native library is unloaded.
     pub register_callback: BamlRegisterCallbackFn,
-    /// Enqueue a BAML function call and return immediately.
-    ///
-    /// `encoded_args` is a borrowed protobuf-encoded `CallFunctionArgs` whose
-    /// `call_target` selects either a function name or an owned function handle.
-    /// It is borrowed for `length` bytes and need remain valid only for this
-    /// call. Completion is delivered later to the registered result callback
-    /// using `callback_id`.
     pub call_function: BamlCallFunctionFn,
-    /// Allocate a nonzero process-unique BAML function-call identifier.
     pub new_function_call: BamlNewFunctionCallFn,
-    /// Request cancellation of a BAML function call.
-    ///
-    /// Returns 0 on success and 1 when the ID is zero, unknown, completed, or
-    /// the runtime is unavailable.
     pub cancel_function_call: BamlCancelFunctionCallFn,
-    /// Install the process-global host-dispatch callback; the first call wins.
-    /// Later registrations are ignored. The pointer remains borrowed until
-    /// the native library is unloaded.
     pub register_host_dispatch_callback: BamlRegisterHostDispatchCallbackFn,
-    /// Install the process-global host-release callback; the first call wins.
-    /// Later registrations are ignored after logging a diagnostic. The pointer
-    /// remains borrowed until the native library is unloaded.
     pub register_host_release_callback: BamlRegisterHostReleaseCallbackFn,
-    /// Complete one outstanding host-value call synchronously.
-    ///
-    /// `content` is borrowed only for this call and may be null only when
-    /// `length` is zero. The payload is a protobuf-encoded
-    /// `HostCallCompletion` with one of `returned`, `thrown`, `raised`,
-    /// `contract_violation` or `bridge_failure`; a payload with no outcome,
-    /// an empty one included, is a bridge failure (`baml.panics.SdkPanic`).
-    /// A `returned` null is an `InboundValue` with no arm. Unknown or
-    /// cancelled call IDs are ignored after a diagnostic.
     pub complete_host_call: BamlCompleteHostCallFn,
-    /// Take one more ownership of an engine handle, writing the key to release
-    /// it through into `out_key`.
-    ///
-    /// On `BAML_CFFI_STATUS_OK` the host owns one more release of that key and
-    /// must perform it exactly once with `handle_release`. `out_key` is a
-    /// fresh key for identity-free handles (media, function refs) and the
-    /// SAME key for an engine-heap handle (one key per heap object), so a
-    /// host must not assume the two keys differ. `out_key` must be writable.
     pub handle_clone: BamlHandleCloneFn,
-    /// Release one owned engine handle key. Host-value keys are instead
-    /// released in response to the host-release callback.
     pub handle_release: BamlHandleReleaseFn,
-    /// Create an owned media handle from a borrowed NUL-terminated URL.
-    ///
-    /// The optional MIME type may be null. On success, both output pointers are
-    /// written and the returned key must be released with `handle_release`.
     pub media_from_url: BamlMediaConstructorFn,
-    /// Always `UnsupportedHandleType`: a media value is built from content,
-    /// never from a file path, and this library reads no file. A host reads
-    /// the file itself and calls `media_from_file_content`, or calls
-    /// `baml.media.<Kind>.from_file`. The slot stays so the table's offsets
-    /// are stable within a revision.
     pub media_from_file: BamlMediaConstructorFn,
-    /// Create an owned media handle from borrowed NUL-terminated base64 data.
-    /// Ownership and output rules match `media_from_url`.
     pub media_from_base64: BamlMediaConstructorFn,
-    /// Read a media URL into `out`.
-    ///
-    /// On success, `out` receives an owned buffer. An absent optional value is
-    /// represented by a zero-length buffer. Release every successful output
-    /// once with `free_buffer`.
     pub media_url: BamlMediaAccessorFn,
-    /// Always absent: a media value holds content, never a file path. The
-    /// slot stays so the table's offsets are stable within a revision.
-    /// Ownership rules match `media_url`.
     pub media_file: BamlMediaAccessorFn,
-    /// Read media base64 data. Ownership rules match `media_url`.
     pub media_base64: BamlMediaAccessorFn,
-    /// Read a media MIME type. Ownership rules match `media_url`.
     pub media_mime_type: BamlMediaAccessorFn,
-    /// Register the calling bridge and require an exact toolchain-version match.
-    ///
-    /// `info` and its version bytes are borrowed only for this call. The
-    /// returned owned buffer is empty on success or a UTF-8 diagnostic on
-    /// failure and must always be released with `free_buffer`. Registration is
-    /// process-global, thread-safe, first-successful-call-wins, and idempotent
-    /// only for an identical language/version pair.
     pub register_bridge: BamlRegisterBridgeFn,
-    /// Install the process-global unhandled-spawn callback; the first call wins.
     pub register_unhandled_spawn_error_callback: BamlRegisterUnhandledSpawnErrorCallbackFn,
-    /// Wait for spawned work, report unreachable errors, and release the runtime.
     pub shutdown_runtime: BamlShutdownRuntimeFn,
-    /// Replace the runtime from bytecode after validating embedded generation metadata.
     pub initialize_runtime_from_blob_with_metadata: BamlInitializeRuntimeFromBlobWithMetadataFn,
-    /// Native invocation contract; protobuf carries no version negotiation.
     pub invocation_protocol_version: BamlInvocationProtocolVersionFn,
-    /// Read the allocated call's original runtime clock, in nanoseconds.
     pub invocation_clock_ns: BamlInvocationClockNsFn,
-    /// Release an unsubmitted allocation; zero means success.
     pub release_function_call: BamlReleaseFunctionCallFn,
-    /// Install the envelope dispatcher. Revision 3 never dispatches through V1.
     pub register_host_dispatch_v2: BamlRegisterHostDispatchV2Fn,
-    /// Request cooperative cancellation; completion still reports actual exit.
     pub register_host_cancel_callback: BamlRegisterHostCancelCallbackFn,
-    /// Project generated trace options without admitting another invocation.
-    /// The caller owns the returned buffer and optional reservation handle.
     pub trace_selection: BamlTraceSelectionFn,
-    /// Read a detached generated trace.Context; key zero reads empty context.
-    /// The caller owns the returned buffer. This never admits an invocation.
     pub invocation_context: BamlInvocationContextFn,
-    /// Read a media value's name: the base name of the file its content was
-    /// read from, absent otherwise. Ownership rules match `media_url`.
     pub media_name: BamlMediaAccessorFn,
-    /// Create an owned media handle from borrowed NUL-terminated base64
-    /// content that was read from the file at `file`: the value is named by
-    /// its base name, and its MIME type, when not given, is what the name
-    /// implies. Nothing is read. Ownership and output rules match
-    /// `media_from_url`.
     pub media_from_file_content: BamlMediaFromFileContentFn,
 }
 
@@ -384,11 +175,6 @@ static BAML_API_V1: BamlApiV1 = BamlApiV1 {
     media_from_file_content: crate::baml_media_from_file_content,
 };
 
-/// Return the immutable version-1 BAML C API function table.
-///
-/// The returned pointer is non-null, owned by the runtime, and valid until the
-/// dynamic library is unloaded. It must not be modified or freed. This is the
-/// only symbol a dynamically loaded host bridge needs to resolve.
 #[unsafe(no_mangle)]
 pub extern "C" fn baml_get_api_v1() -> *const BamlApiV1 {
     &BAML_API_V1
@@ -407,7 +193,6 @@ mod tests {
 
     #[test]
     fn a_changed_contract_uses_a_new_abi_revision() {
-        // Revision 6: counted host-value keys and pins.
         assert_eq!(BAML_API_V1_ABI_VERSION, 6);
     }
 

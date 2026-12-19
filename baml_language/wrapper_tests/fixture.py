@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""OS fixtures only. Tests, wrapper invocations and assertions live in BAML."""
 
 from dataclasses import dataclass
 from enum import Enum
@@ -38,8 +37,6 @@ SUFFIX = ".exe" if os.name == "nt" else ""
 
 class FixtureHTTPServer(http.server.ThreadingHTTPServer):
     def server_bind(self):
-        # This server only binds loopback. HTTPServer's reverse-DNS lookup is
-        # unnecessary and can stall every fixture on macOS CI runners.
         socketserver.TCPServer.server_bind(self)
         self.server_name = "localhost"
         self.server_port = self.server_address[1]
@@ -176,7 +173,6 @@ class FixtureCommand(str, Enum):
 
 @dataclass
 class FixtureFiles:
-    """Own fixture files and OS resources; wrapper decisions stay in BAML tests."""
 
     root: Path
 
@@ -305,8 +301,6 @@ class FixtureFiles:
                 if not path.is_relative_to(server_root):
                     self.send_error(404)
                     return
-                # Simulate an editor saving configuration while an archive is
-                # downloading, after the wrapper has completed its preflight.
                 edit = path.with_name(path.name + ".edit")
                 if edit.is_file():
                     change = json.loads(edit.read_text())
@@ -315,7 +309,6 @@ class FixtureFiles:
                         self.send_error(500)
                         return
                     destination.parent.mkdir(parents=True, exist_ok=True)
-                    # Preserve CRLF supplied by the editor instead of translating it again.
                     destination.write_bytes(change["text"].encode("utf-8"))
                     edit.unlink()
                 if path.with_name(path.name + ".status").exists():
@@ -374,9 +367,6 @@ class FixtureFiles:
                     shutil.rmtree(path, onerror=writable)
                     break
                 except OSError as error:
-                    # Detached telemetry helpers can finish creating lock files
-                    # during final teardown. Retry only these directory races
-                    # for whole-fixture cleanup, preserving other I/O failures.
                     teardown_race = args == ["."] and error.errno in (
                         errno.ENOTEMPTY,
                         errno.ENOENT,

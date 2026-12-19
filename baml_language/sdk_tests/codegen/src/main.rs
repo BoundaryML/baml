@@ -1,11 +1,3 @@
-//! Command-line driver for sdk-test codegen.
-//!
-//! Generator crates under `sdk_tests/crates/` invoke this from their
-//! `setup.sh` / `setup.ps1` before their tests run. It is deliberately a
-//! normal binary rather than a build script: `cargo check` and `cargo clippy`
-//! only *check* this crate's compiler and sdkgen closure instead of building
-//! it, and an ordinary workspace build regenerates nothing.
-
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -14,14 +6,8 @@ use std::{
 
 use sdk_test_codegen::CodegenCtx;
 
-/// A generator's codegen entry point.
 type RunAll = fn(&CodegenCtx);
 
-/// The generators this binary drives, and their entry points.
-///
-/// A generator joins this table when its `build.rs` is deleted and its
-/// `setup.sh` starts invoking us instead; until then it is still driven by
-/// cargo and naming it here would run its codegen twice.
 const GENERATORS: &[(&str, RunAll)] = &[
     ("cpp", sdk_test_codegen::cpp::run_all),
     ("csharp", sdk_test_codegen::csharp::run_all),
@@ -72,8 +58,6 @@ fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Run each named generator in turn. Resolving every name before running any
-/// of them keeps a typo from leaving the tree half-generated.
 fn generate(names: &[String]) -> Result<(), String> {
     let selected = names
         .iter()
@@ -99,11 +83,6 @@ fn generate(names: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Compile one fixture and write its encoded program to `--out`.
-///
-/// The C# product workflow and the Ruby bridge loader test both need a real
-/// `Program` artifact for a known fixture, without running a generator or
-/// installing anything into the fixture's crate.
 fn emit_bytecode(args: &[String]) -> Result<(), String> {
     let mut fixture: Option<&str> = None;
     let mut out: Option<PathBuf> = None;
@@ -122,9 +101,6 @@ fn emit_bytecode(args: &[String]) -> Result<(), String> {
     }
     let fixture = fixture.ok_or_else(|| format!("`--fixture` is required\n\n{USAGE}"))?;
     let out = out.ok_or_else(|| format!("`--out` is required\n\n{USAGE}"))?;
-    // Callers write into their own scratch directory; a relative path would
-    // resolve against whatever working directory the setup script happened to
-    // be in, silently landing the artifact somewhere the caller never reads.
     if !out.is_absolute() {
         return Err(format!(
             "`--out` must be an absolute path, got `{}`",
@@ -137,8 +113,6 @@ fn emit_bytecode(args: &[String]) -> Result<(), String> {
         .map_err(|error| format!("failed to write bytecode to {}: {error}", out.display()))
 }
 
-/// `<workspace>/sdk_tests`, resolved from the compile-time manifest directory
-/// so the binary behaves the same from any working directory.
 fn sdk_tests_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()

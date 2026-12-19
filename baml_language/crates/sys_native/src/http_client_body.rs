@@ -1,4 +1,3 @@
-//! One reader owns each fetch/send body; task references never own VM carriers.
 use std::{
     sync::{
         Arc, Mutex,
@@ -16,7 +15,6 @@ use tokio::sync::Notify;
 
 use crate::io_impls::{HttpTimeoutOptions, http_transport_error};
 
-/// Explicit BAML allowance, independent of Hyper's internal buffering.
 pub(crate) const HTTP_EAGER_BODY_BYTES: usize = 8 * 1024;
 const OWNERSHIP_DRAIN_BUDGET: Duration = Duration::from_millis(100);
 const BOUNDARY_LOOKAHEAD_BUDGET: Duration = Duration::from_millis(10);
@@ -67,8 +65,6 @@ impl ClientBody {
             network: network.clone(),
         };
         if !readers.spawn(release, async move {
-            // Abort/panic must wake an application already waiting for this
-            // reader, rather than leaving its body sys-op pending forever.
             let _finished = finished;
             reader.run(response, options, network).await;
         }) {
@@ -137,9 +133,6 @@ struct ReaderFinished {
 }
 impl Drop for ReaderFinished {
     fn drop(&mut self) {
-        // An abort can drop the last lifecycle reference after GC released its
-        // carrier. Preserve the terminal drop before the weak registry loses it.
-        // A known/queued EOF or transport error wins the lifecycle CAS.
         if let Some(network) = &self.network {
             network.abandon();
         }
@@ -167,8 +160,6 @@ impl State {
                 Err(error) => network.complete(
                     None,
                     Some(NetworkError {
-                        // Body transport errors contain no application body; omit
-                        // reqwest's raw URL entirely from the owned capture.
                         message: if matches!(error, VmBamlError::Timeout { .. }) {
                             "HTTP response body deadline elapsed".into()
                         } else {
@@ -224,8 +215,6 @@ impl State {
                 release_deadline
                     .get_or_insert_with(|| tokio::time::Instant::now() + OWNERSHIP_DRAIN_BUDGET);
             }
-            // At the boundary, one bounded lookahead establishes framed EOF.
-            // Any already delivered overflow remains available to the app.
             let boundary = !application && prefix.len() >= HTTP_EAGER_BODY_BYTES;
             if boundary {
                 boundary_deadline
@@ -296,8 +285,6 @@ mod tests {
 
     use super::*;
 
-    // Raw framing is intentional: BAML cannot force the exact chunk/window,
-    // truncated transport, or reader/GC races exercised by these regressions.
     async fn response(
         wire: Vec<u8>,
         hold: Duration,
@@ -576,7 +563,6 @@ mod tests {
                     .write_all(b"HTTP/1.1 500 Error\r\nContent-Length: 2\r\n\r\n")
                     .await
                     .unwrap();
-                // The test gets headers before permitting any body byte.
                 receive.await.unwrap();
                 if finish {
                     socket.write_all(b"ok").await.unwrap();
@@ -684,8 +670,6 @@ mod tests {
             &readers,
         );
         drop(body);
-        // Expire the overall budget before the per-reader drain budget. No
-        // application carrier survives for the weak shutdown sweep to find.
         readers.shutdown(Duration::from_millis(10)).await;
         queue.abandon_open();
         let events = queue.drain();
@@ -715,7 +699,6 @@ mod tests {
                 .await
                 .is_err()
         );
-        // The carrier remains reachable, so ownership-loss cleanup cannot help.
         tokio::time::timeout(Duration::from_secs(1), async {
             while !body.state.finished.load(Ordering::Acquire) {
                 tokio::time::sleep(Duration::from_millis(1)).await;

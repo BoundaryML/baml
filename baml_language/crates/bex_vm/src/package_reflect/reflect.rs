@@ -1,13 +1,3 @@
-//! Native implementations for the root `reflect` package: `reflect.signature`,
-//! `reflect.call_any`, and runtime package compilation.
-//!
-//! Dispatch and the class constructors are generated from
-//! `baml_std/reflect/reflect.baml` by `baml_builtins2_codegen`: declaring a
-//! `rust function` there adds a required [`BamlPackageReflect`] method here,
-//! and each class gets a `copy::` struct whose fields are compiler-checked.
-//! `reflect.Type.of` is a compiler intrinsic; `reflect.Type.of_value` lives in
-//! [`crate::package_reflect::type_class`].
-
 use baml_compiler_diagnostics::{
     DiagnosticId, DiagnosticPhase,
     runtime_type::{self, InvalidIdentifierKind},
@@ -43,13 +33,8 @@ fn compilation_error(vm: &mut BexVm, id: DiagnosticId, message: String) -> VmRus
     ))
 }
 
-/// Element tag for the `Arg[]` / `map<string, Arg>` containers. The class
-/// instances themselves are built through the generated `copy::` structs.
 const ARG: baml_base::LangItem = crate::lang_items::REFLECT_ARG;
 
-/// Materialize the public wrapper for the package selected by the lexical
-/// `Package.current()` instruction. Dynamic code uses its owning package;
-/// static code uses the package ordinal the linker wrote at the call site.
 pub(crate) fn current_package_value(vm: &mut BexVm, ordinal: usize) -> Value {
     let runtime = vm.current_runtime_package();
     let package = if runtime.is_null() {
@@ -83,11 +68,6 @@ impl BamlPackageReflect for PackageReflectImpl {
     }
 }
 
-/// A runtime package's edge table: its declared dependencies under their
-/// aliases, then the language packages under their fixed names as the host
-/// image's root reaches them — the runtime mirror of the compiler's edge
-/// table for a package without a manifest, so the package can name exactly
-/// what its compile could.
 pub(crate) fn runtime_edges(
     vm: &BexVm,
     declared: &IndexMap<String, HeapPtr>,
@@ -108,15 +88,6 @@ pub(crate) fn runtime_edges(
     edges
 }
 
-/// A `with_types` view's edge table: `base` under `$base`, re-exported
-/// (every export of the base is the view's); everywhere else the view's
-/// additions are defined under a name of its own, `$0`, `$1`, … in
-/// first-reach order — a package under a declared edge, an anonymous
-/// declaration under an anonymous edge to the declaration itself; a name no
-/// source can write, so a consumer spells such a declaration only through
-/// the re-export that reaches it; then the prelude by its fixed names. A
-/// prelude package is never an edge of its own, since every package reaches
-/// it under its fixed name.
 fn view_edges(
     vm: &BexVm,
     base: HeapPtr,
@@ -156,15 +127,8 @@ fn view_edges(
     edges
 }
 
-/// The edge name a view reaches its base under.
 const REEXPORTED_BASE_EDGE: &str = "$base";
 
-/// The `Object::Package` a `reflect.Package` value holds, or why it holds
-/// none.
-// BUG: the infallible readers (`find_*`, `classes`, `enums`, `interfaces`,
-// `functions`, `diagnostics`) answer a forged payload with "nothing", where
-// the fallible ones report `VmInternalError::MalformedArgument`; they need the
-// fallible builtin signature so the invariant violation is loud everywhere.
 fn package_object(vm: &BexVm, value: Value) -> Result<HeapPtr, &'static str> {
     let Some(wrapper_ptr) = value.as_object_ptr() else {
         return Err("reflect.Package receiver is not an instance");
@@ -181,14 +145,10 @@ fn package_object(vm: &BexVm, value: Value) -> Result<HeapPtr, &'static str> {
     Ok(ptr)
 }
 
-/// [`package_object`], failing for a value that holds no package. The
-/// compiler admitted the call against `reflect.Package`, so a payload that is
-/// not the runtime's was forged or corrupted: an internal error.
 fn package_ptr(vm: &BexVm, value: Value) -> Result<HeapPtr, VmRustFnError> {
     package_object(vm, value).map_err(malformed_argument)
 }
 
-/// An argument whose object is not what its declared type guarantees.
 fn malformed_argument(message: impl Into<String>) -> VmRustFnError {
     bex_vm_types::errors::VmInternalError::MalformedArgument {
         message: message.into(),
@@ -196,9 +156,6 @@ fn malformed_argument(message: impl Into<String>) -> VmRustFnError {
     .into()
 }
 
-/// Take the compiled artifact out of its `reflect.CompileArtifact` wrapper,
-/// or say why it cannot be taken; the caller reports the message as a
-/// malformed argument, since only the runtime builds and consumes artifacts.
 fn take_compile_artifact(
     vm: &BexVm,
     value: Value,
@@ -235,9 +192,6 @@ fn display_local_name(name: &LocalName) -> String {
         .join(".")
 }
 
-/// The packages whose exports are `package`'s: itself, then — for a
-/// `with_types` view — its re-exported base, transitively, in first-visit
-/// order.
 fn export_chain(vm: &BexVm, package_ptr: HeapPtr) -> Vec<HeapPtr> {
     let mut chain = vec![package_ptr];
     let mut index = 0;
@@ -255,9 +209,6 @@ fn export_chain(vm: &BexVm, package_ptr: HeapPtr) -> Vec<HeapPtr> {
     chain
 }
 
-/// The first answer `f` gives along `package`'s export chain: what a
-/// package exports under a name is its own entry, else the entry of the
-/// base it re-exports.
 fn find_export<T>(
     vm: &BexVm,
     package_ptr: HeapPtr,
@@ -271,8 +222,6 @@ fn find_export<T>(
         })
 }
 
-/// What a package exports under `name`, if anything: a declaration by its
-/// pointer, or a cell (a function or a `let`).
 fn exported_under(package: &Package, name: &LocalName) -> Option<Export> {
     package
         .classes
@@ -290,15 +239,12 @@ fn exported_under(package: &Package, name: &LocalName) -> Option<Export> {
         })
 }
 
-/// One export of a package, by what it is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Export {
     Declaration(HeapPtr),
     Cell,
 }
 
-/// The declarations of one kind a package exports, along its export chain:
-/// each name under the first package that exports it.
 fn exported_declarations(
     vm: &BexVm,
     package_ptr: HeapPtr,
@@ -315,9 +261,6 @@ fn exported_declarations(
     entries
 }
 
-/// The declaration a `with_types` value re-exports, if it is a bare nominal:
-/// a class, enum, or interface at no arguments, or an alias declaration.
-/// Any other type is declared as an alias of the view.
 fn reexported_declaration(ty: &RealizedTy) -> Option<HeapPtr> {
     match ty {
         RealizedTy::Class(head, args) if args.is_empty() => Some(head.ptr()),
@@ -329,43 +272,29 @@ fn reexported_declaration(ty: &RealizedTy) -> Option<HeapPtr> {
     }
 }
 
-/// What a `with_types` view adds to its base's exports.
 #[derive(Default)]
 struct Additions {
     classes: IndexMap<LocalName, HeapPtr>,
     enums: IndexMap<LocalName, HeapPtr>,
     interfaces: IndexMap<LocalName, HeapPtr>,
     type_aliases: IndexMap<LocalName, HeapPtr>,
-    /// The aliases the view declares, allocated once the view exists to own
-    /// them.
     aliases: Vec<(LocalName, RealizedTy)>,
 }
 
 enum Addition {
-    /// A declaration re-exported under the name.
     Declaration(HeapPtr),
-    /// An alias of the type, declared by the view.
     Alias(RealizedTy),
 }
 
-/// Where a name stands when a `with_types` call states an export under it.
 enum Standing {
-    /// Nothing exports the name.
     New,
-    /// The name already exports exactly this, where stating it again is
-    /// allowed.
     Restated,
-    /// The name is taken.
     Taken,
 }
 
-/// How a `with_types` call comes to export a name.
 #[derive(Clone, Copy)]
 enum Stated {
-    /// By a key of the call's map.
     ByKey,
-    /// By a type the call mounts reaching the declaration, under the
-    /// declaration's own name.
     ByReach,
 }
 
@@ -385,18 +314,6 @@ impl Additions {
             })
     }
 
-    /// Add `addition` under `name`, stated as `stated`.
-    ///
-    /// Among one call's additions, an export stated twice is stated once: a
-    /// key naming the declaration a sibling entry reached, or one declaration
-    /// reached through two types, is one export whichever the call met
-    /// first. A name the additions give to anything else is a collision.
-    ///
-    /// Against the base's chain (`chain`), a key is refused for every name
-    /// the base already exports, and a reached declaration only for a name
-    /// the base exports as something else — the base's own class named by a
-    /// field adds nothing. No addition is ever made under a name the chain
-    /// exports, so the two tables never disagree.
     fn add(
         &mut self,
         vm: &mut BexVm,
@@ -454,19 +371,12 @@ impl Additions {
     }
 }
 
-/// Runtime type facts rooted at the Package being inspected, not at the code
-/// that happened to call the reflection API. This distinction is observable
-/// when a generated package's return class implements an interface imported
-/// from one of its live dependencies.
 struct PackageSubtypeContext<'a> {
     vm: &'a BexVm,
     package: HeapPtr,
 }
 
 impl TypeContext<bex_vm_types::TypeHead> for PackageSubtypeContext<'_> {
-    /// Resolution is the VM's: a head is a pointer into the one heap this
-    /// package lives on, so scoping the *facts* to a package does not change
-    /// how a name becomes a head.
     fn well_known(
         &self,
         head: baml_type::normalize::WellKnownHead,
@@ -572,15 +482,11 @@ fn package_interface_type(vm: &mut BexVm, interface_ptr: HeapPtr) -> Value {
 }
 
 fn package_function_value(vm: &mut BexVm, package_ptr: HeapPtr, name: &LocalName) -> Option<Value> {
-    // The slot map is the one road for both kinds of package; `slots` says
-    // which table its ordinal addresses.
     let (slot, runtime_package) = match vm.get_object(package_ptr) {
         Object::Package(package) => {
             let slot = *package
                 .globals
                 .get(&DeclPath::Function(FnPath::Free(name.clone())))?;
-            // The index addresses whichever table the package's cells live
-            // in: the program pool (no owner) or the package's own (owner).
             let (index, owner) = match &package.slots {
                 Slots::Program { base } => (base.raw() + slot as usize, HeapPtr::null()),
                 Slots::Own { .. } => (slot as usize, package_ptr),
@@ -610,13 +516,6 @@ fn function_type(vm: &mut BexVm, package: HeapPtr, name: &LocalName) -> Option<V
     ))
 }
 
-/// The `F` contract check `Package.get_function` and `find_function` run: the
-/// callable's reconstructed function type must be a subtype of the contract
-/// the caller asked for.
-///
-/// A runtime package roots the subtype context at itself so its own impls are
-/// visible; a statically compiled callable has no such root and uses the VM's
-/// lexical world.
 fn check_function_contract(
     vm: &mut BexVm,
     package: HeapPtr,
@@ -624,10 +523,6 @@ fn check_function_contract(
     signature: &CallableSignature,
 ) -> Result<(), VmRustFnError> {
     let actual = callee_fn_ty(signature);
-    // The caller's `F`. Erasing a missing one to `unknown` would make the
-    // subtype check below vacuously true — every function would satisfy every
-    // requested signature — so an absent type argument is reported as the
-    // frame-seeding bug it is.
     let Some(expected) = vm.current_call_type_args().first().cloned() else {
         return Err(VmRustFnError::InternalError(
             bex_vm_types::errors::VmInternalError::MissingNativeFunction {
@@ -654,7 +549,6 @@ fn check_function_contract(
     ))
 }
 
-/// The exported class `Package.find_class` answers with, or `None` for a miss.
 fn find_class(vm: &mut BexVm, ptr: HeapPtr, name: &str) -> Option<Value> {
     let local = local_name(name)?;
     let class_ptr = find_export(vm, ptr, |_, _, package| {
@@ -663,15 +557,12 @@ fn find_class(vm: &mut BexVm, ptr: HeapPtr, name: &str) -> Option<Value> {
     Some(package_class_type(vm, class_ptr))
 }
 
-/// The exported enum `Package.find_enum` answers with, or `None` for a miss.
 fn find_enum(vm: &mut BexVm, ptr: HeapPtr, name: &str) -> Option<Value> {
     let local = local_name(name)?;
     let enum_ptr = find_export(vm, ptr, |_, _, package| package.enums.get(&local).copied())?;
     Some(package_enum_type(vm, enum_ptr))
 }
 
-/// The exported interface `Package.find_interface` answers with, or `None`
-/// for a miss.
 fn find_interface(vm: &mut BexVm, ptr: HeapPtr, name: &str) -> Option<Value> {
     let local = local_name(name)?;
     let interface_ptr = find_export(vm, ptr, |_, _, package| {
@@ -680,9 +571,6 @@ fn find_interface(vm: &mut BexVm, ptr: HeapPtr, name: &str) -> Option<Value> {
     Some(package_interface_type(vm, interface_ptr))
 }
 
-/// The exported function `Package.find_function<F>` answers with, or `None`
-/// for a miss. A function that exists but does not satisfy the caller's `F`
-/// is an error, not a miss.
 fn find_function(
     vm: &mut BexVm,
     package: Value,
@@ -692,7 +580,6 @@ fn find_function(
     let Some(local) = local_name(name.as_str()) else {
         return Ok(None);
     };
-    // The package the function lives in: a view answers with its base's.
     let path = DeclPath::Function(FnPath::Free(local.clone()));
     let Some((package_ptr, function)) = find_export(vm, package_ptr, |vm, ptr, package| {
         let cell = *package.globals.get(&path)?;
@@ -724,11 +611,6 @@ fn find_function(
         }
         return Ok(None);
     };
-    // Signature reconstruction only sees the declared surface. A companion
-    // whose surface is free of its parent's `T` gets this far and would be
-    // handed out as an ordinary function value — and calling one directly
-    // fails inside its body as a VM internal error no `catch` can see. Refuse
-    // it here, where the caller still has a diagnostic channel.
     if let Some(name) = vm.generic_callable_body_needs_type_args(function_value) {
         let diagnostic = runtime_type::unspecialized_reflected_generic_call(&name);
         return Err(VmRustFnError::thrown_fresh(
@@ -739,15 +621,11 @@ fn find_function(
     Ok(Some(function_value))
 }
 
-/// A global's cell, read for reflection.
 enum GlobalCell {
     Value(Value),
-    /// A program global `$init` has not initialized yet.
     Pending(bex_vm_types::GlobalIndex),
 }
 
-/// The cell at `ordinal` of `package`, read as a global: its value, or the
-/// slot `$init` has not reached yet (only a program's own slots are tracked).
 fn global_cell(vm: &BexVm, package: &Package, ordinal: u32) -> Option<GlobalCell> {
     if let Slots::Program { base } = &package.slots {
         let slot = bex_vm_types::GlobalIndex::from_raw(base.raw() + ordinal as usize);
@@ -758,9 +636,6 @@ fn global_cell(vm: &BexVm, package: &Package, ordinal: u32) -> Option<GlobalCell
     super::graft::cell_value(vm, package, ordinal).map(GlobalCell::Value)
 }
 
-/// The value `Package.find_global<T>` answers with, or `None` for a miss.
-/// Reading a global whose initializer has not run yet is the error a direct
-/// read is; a value that is not a `T` is a `reflect.errors.TypeMismatch`.
 fn find_global(
     vm: &mut BexVm,
     package: Value,
@@ -783,8 +658,6 @@ fn find_global(
         }
         Some(GlobalCell::Value(value)) => value,
     };
-    // The caller's `T`. Erasing a missing one to `unknown` would admit any
-    // value; an absent type argument is a frame-seeding bug.
     let Some(expected) = vm.current_call_type_args().first().cloned() else {
         return Err(VmRustFnError::InternalError(
             bex_vm_types::errors::VmInternalError::MissingNativeFunction {
@@ -815,8 +688,6 @@ fn find_global(
     Ok(Some(value))
 }
 
-/// The `reflect.errors.NotFound` a `get_*` lookup throws where its `find_*`
-/// counterpart returns `null`.
 fn not_found(vm: &mut BexVm, kind: &str, name: &bex_str::BexStr) -> VmRustFnError {
     let message = Value::object(
         vm.alloc_string(format!("no {kind} named {} in this package", name.as_str())),
@@ -1013,10 +884,6 @@ impl RootHaver for FinishPackage {
 
 impl Continuation for FinishPackage {
     fn call(self: Box<Self>, vm: &mut BexVm, _value: Value) -> NativeCallResult {
-        // SAFETY: this only marks the package initialized, but through a `&mut`
-        // over the whole package while anything its `$init` spawned may be
-        // reading it, which the contract forbids: see the `BUG:` on
-        // `BexVm::get_object_mut`.
         #[expect(unsafe_code, reason = "mark a package initialized after its `$init`")]
         let mut metered = unsafe { vm.get_object_mut(self.package) };
         let Object::Package(package) = &mut *metered else {
@@ -1043,9 +910,6 @@ impl BamlClassPackage for PackageReflectImpl {
             "Package compile artifact has already been consumed",
         ) {
             Ok(artifact) => artifact,
-            // A consumed or foreign artifact is a well-typed value misused: a
-            // program can write it, so it is the program's catchable error
-            // (`_finish` declares `throws unknown`), not a runtime fault.
             Err(message) => return invalid_argument(vm, message).into(),
         };
         let dependencies = match pinned_dependencies(vm, &pins, packages) {
@@ -1088,8 +952,6 @@ impl BamlClassPackage for PackageReflectImpl {
             Err(error) => return error.into_native_error(vm).into(),
         };
 
-        // Linking is complete. First telemetry observation may now register
-        // owned definitions; imported functions keep their IDs and registration.
         let wrapper = copy::Package {
             _inner: Value::object(package_ptr),
         }
@@ -1108,9 +970,6 @@ impl BamlClassPackage for PackageReflectImpl {
                 }),
             }
         } else {
-            // SAFETY: the package was allocated above and has no `$init`, and
-            // the wrapper that would make it reachable has not been returned,
-            // so nothing else can reach it.
             #[expect(unsafe_code, reason = "write a package nothing else can reach yet")]
             let mut metered = unsafe { vm.get_object_mut(package_ptr) };
             let Object::Package(package) = &mut *metered else {
@@ -1157,13 +1016,6 @@ impl BamlClassPackage for PackageReflectImpl {
         types: &IndexMap<bex_str::BexStr, Value>,
     ) -> Result<Value, VmRustFnError> {
         let base_ptr = package_ptr(vm, *package)?;
-        // A view is a new package that re-exports its base wholesale and
-        // adds the given names: a bare nominal is re-exported, possibly
-        // renamed, under its export name; any other type is an alias the
-        // view declares; and every runtime declaration a mounted type
-        // reaches is re-exported under its item name, as the type reaches
-        // it. Nothing of the base is copied — a name the view does not add
-        // is read from the base at the time it is asked for.
         let chain = export_chain(vm, base_ptr);
         let mut additions = Additions::default();
         let mut reached: Vec<crate::reachable::Reached> = Vec::new();
@@ -1232,8 +1084,6 @@ impl BamlClassPackage for PackageReflectImpl {
             };
             base.name.clone()
         };
-        // The view's own aliases name it as their owner, so its address is
-        // reserved first and the package published complete.
         let reservation = vm.tlab.reserve();
         let view_ptr = reservation.ptr();
         let mut type_aliases = additions.type_aliases;
@@ -1258,8 +1108,6 @@ impl BamlClassPackage for PackageReflectImpl {
             type_aliases,
             impl_rules: IndexMap::new(),
             globals: IndexMap::new(),
-            // A view runs nothing: its base's functions and `let`s run in
-            // the base.
             slots: Slots::Own {
                 cells: Box::new([]),
                 initialized: true,
@@ -1269,8 +1117,6 @@ impl BamlClassPackage for PackageReflectImpl {
             init: None,
             diagnostics: Vec::new(),
         };
-        // SAFETY: building the view ran no code and reached no safepoint, so
-        // no collection has run since its slot was reserved.
         #[expect(unsafe_code, reason = "publish a reserved view package")]
         unsafe {
             vm.tlab
@@ -1348,8 +1194,6 @@ impl BamlClassPackage for PackageReflectImpl {
         let Ok(ptr) = package_object(vm, *package) else {
             return Ok(IndexMap::new());
         };
-        // Every free function along the export chain, each under the first
-        // package that exports its name, with the package it lives in.
         let mut functions: IndexMap<LocalName, HeapPtr> = IndexMap::new();
         for package_ptr in export_chain(vm, ptr) {
             let Object::Package(package) = vm.get_object(package_ptr) else {
@@ -1392,9 +1236,6 @@ impl BamlClassPackage for PackageReflectImpl {
         let Ok(ptr) = package_object(vm, *package) else {
             return Ok(IndexMap::new());
         };
-        // Every top-level binding along the export chain, each under the
-        // first package that exports its name. One `$init` has not reached
-        // yet has no value to list.
         let mut globals: IndexMap<bex_str::BexStr, Value> = IndexMap::new();
         for package_ptr in export_chain(vm, ptr) {
             let Object::Package(package) = vm.get_object(package_ptr) else {
@@ -1455,12 +1296,6 @@ impl BamlClassPackage for PackageReflectImpl {
     }
 }
 
-/// The dependencies a `Package._finish` binds: the packages the artifact was
-/// compiled against, by the alias the compile spelled each under. The
-/// caller's `packages` must be exactly that map — same aliases, same package
-/// objects — or the artifact's references would bind to declarations the
-/// compiler never read. A mismatch is a message the caller throws as
-/// `reflect.errors.InvalidArgument`.
 fn pinned_dependencies(
     vm: &BexVm,
     pins: &IndexMap<String, bex_heap::Handle>,
@@ -1501,25 +1336,12 @@ fn ty_never() -> RealizedTy {
     RealizedTy::Never
 }
 
-/// The two natives' parameters are statically `reflect.AnyFunction`, so a
-/// non-callable here means the coercion rule and the runtime disagree — an
-/// internal invariant break, not a user error.
-/// A reflection entry point was handed a value that is not callable.
-///
-/// Both callers take an `AnyFunction`-typed parameter, so the type checker has
-/// already proved the argument is callable: `reflect.signature` declares
-/// `throws never` and `reflect.call_any`'s only argument-shaped throw is
-/// `reflect.InvalidArgumentError` (which describes an argument that does not
-/// fit a *parameter*, not a non-callable callee). Neither contract can carry
-/// this, and neither is user-reachable, so it is an internal inconsistency.
 fn non_callable_error(what: &str) -> VmRustFnError {
     VmRustFnError::InternalError(crate::errors::VmInternalError::MissingNativeFunction {
         name: format!("{what} expects a function value"),
     })
 }
 
-/// The `reflect.Arg` class type, for array/map element tags: the class by
-/// identity, its head off the declaration.
 fn ty_arg(vm: &BexVm) -> RealizedTy {
     let head = vm
         .lang_head(ARG)
@@ -1527,11 +1349,6 @@ fn ty_arg(vm: &BexVm) -> RealizedTy {
     RealizedTy::Class(head, Box::new([]))
 }
 
-/// Build one `reflect.Arg`. A nameless positional (a host callable from a
-/// language without parameter-name introspection) gets the `$argN`
-/// placeholder for its position: `$` is unwritable in user identifiers, so a
-/// placeholder can never collide with a declared parameter or a
-/// named-argument key.
 fn alloc_arg(
     vm: &mut BexVm,
     name: Option<&baml_type::Name>,
@@ -1546,7 +1363,6 @@ fn alloc_arg(
     copy::Arg { name, r#type: ty }.to_value(vm)
 }
 
-/// A `string?` field: the string, or null.
 fn opt_string(vm: &mut BexVm, value: Option<&String>) -> Value {
     match value {
         Some(v) => Value::object(vm.alloc_string(v.as_str())),
@@ -1554,7 +1370,6 @@ fn opt_string(vm: &mut BexVm, value: Option<&String>) -> Value {
     }
 }
 
-/// `reflect.signature(f) -> reflect.Signature`.
 fn signature_impl(vm: &mut BexVm, f_val: Value) -> Result<Value, VmRustFnError> {
     use baml_type::FunctionParamMode;
     let Some(sig) = vm.callable_signature(f_val) else {
@@ -1570,10 +1385,6 @@ fn signature_impl(vm: &mut BexVm, f_val: Value) -> Result<Value, VmRustFnError> 
                 positional.push(arg);
             }
             FunctionParamMode::Optional => {
-                // An optional parameter always has a source name; a nameless
-                // one is unaddressable by callers (there is nothing to pass
-                // it by), so it is simply absent from `opts`. Placeholders
-                // are for positionals only and never enter by-name matching.
                 if let Some(name) = &param.name {
                     let arg = alloc_arg(vm, Some(name), positional.len(), param.ty.clone());
                     opts.insert(bex_str::BexStr::from(name.as_str()), arg);
@@ -1600,7 +1411,6 @@ fn signature_impl(vm: &mut BexVm, f_val: Value) -> Result<Value, VmRustFnError> 
     .to_value(vm))
 }
 
-/// Throw `reflect.InvalidArgumentError { argument, expected, got }`.
 fn raise_invalid_argument(
     vm: &mut BexVm,
     argument: &str,
@@ -1619,7 +1429,6 @@ fn raise_invalid_argument(
     NativeCallResult::Error(VmRustFnError::thrown_fresh(err))
 }
 
-/// The callee's whole function type, for arity / unknown-name mismatches.
 fn callee_fn_ty(sig: &CallableSignature) -> RealizedTy {
     RealizedTy::Function {
         params: sig.params.clone(),
@@ -1628,8 +1437,6 @@ fn callee_fn_ty(sig: &CallableSignature) -> RealizedTy {
     }
 }
 
-/// Why `replacement`'s type is not exactly `target`'s, or `None` when it is:
-/// each must be a subtype of the other, `throws` included.
 pub(crate) fn replacement_type_problem(
     vm: &BexVm,
     target: &bex_vm_types::Function,
@@ -1650,34 +1457,16 @@ pub(crate) fn replacement_type_problem(
     (!same).then(|| format!("the replacement has type `{actual}`, not `{expected}`"))
 }
 
-/// A value's reconstructed type, `unknown` when it has none (a bound method, an
-/// opaque handle). A future reconstructs to the `Future<T, E>` it was spawned at.
 fn value_realized_ty(vm: &BexVm, value: Value) -> RealizedTy {
     vm.value_concrete_ty(value)
         .map_or_else(RealizedTy::unknown, RealizedTy::from)
 }
 
-/// Whether `value` fits the parameter type `expected`: the membership test
-/// `is` asks ([`crate::type_match::value_is_member`]), so the string `"auto"`
-/// fits a parameter typed `"auto" | "manual"`. Fails OPEN when the value has
-/// no BAML type to compare — a compile-time definition object (see
-/// `value_concrete_ty`) — because refusing what we cannot check would reject
-/// working calls; the callee remains dynamically safe either way (values stay
-/// tagged). `reflect.Class.instantiate` uses the same test but fails closed:
-/// the instance it builds outlives the call, so nothing would catch the bad
-/// value later.
 fn value_fits(vm: &BexVm, value: Value, expected: &RealizedTy) -> bool {
-    // No convention patching is needed on the way in: a reconstructed
-    // signature spells "cannot throw" as `never`, exactly as the static
-    // algebra does.
     let expected: Ty = expected.clone().into();
     crate::type_match::value_is_member(vm, value, &expected).unwrap_or(true)
 }
 
-/// `reflect.call_any` mirrors the ordinary call boundary's one numeric
-/// conversion: an exactly representable `int` may enter a `float` (or
-/// `float?`) slot. Materialize the float before dispatch so the callee
-/// receives the runtime representation its signature promises.
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -1701,8 +1490,6 @@ fn prepare_call_any_argument(vm: &mut BexVm, value: Value, expected: &RealizedTy
         && is_float_slot(expected)
     {
         let widened = number as f64;
-        // Compared in a wider type: `i64::MAX` rounds up to 2^63, which a
-        // cast back to `i64` would saturate to `i64::MAX` again.
         if widened as i128 != i128::from(number) {
             return None;
         }
@@ -1711,10 +1498,6 @@ fn prepare_call_any_argument(vm: &mut BexVm, value: Value, expected: &RealizedTy
     value_fits(vm, value, expected).then_some(value)
 }
 
-/// Checks the result of the dynamically dispatched call against the `R` that
-/// typed `reflect.call_any<R, E>`. The callee runs after the native yields, so
-/// this continuation is the first point where both the promised type and the
-/// returned value are available together.
 struct CallAnyContinuation {
     expected: RealizedTy,
 }
@@ -1751,17 +1534,6 @@ impl Continuation for CallAnyContinuation {
     }
 }
 
-/// `reflect.call_any<R, E>(f, args) -> R throws E | InvalidArgumentError | CompilationError`.
-///
-/// Every argument is keyed by parameter name; a nameless positional is
-/// addressed by the same `$argN` placeholder `reflect.signature` reports, so
-/// the signature's keys are exactly the accepted keys. Checks the map
-/// against `f`'s runtime signature (a missing required parameter, a key
-/// naming no parameter, or an ill-typed value throws `InvalidArgumentError`),
-/// then dispatches through the CPS trampoline. Absent optionals are passed
-/// as `OMITTED_ARG`, so a bytecode callee's own default prologue fires; the
-/// callee's throw unwinds transparently past the native frame to the caller,
-/// which is exactly the declared `throws E` channel.
 fn call_any_impl(
     vm: &mut BexVm,
     f_val: Value,
@@ -1782,9 +1554,6 @@ fn call_any_impl(
         }
         return non_callable_error("reflect.call_any").into();
     };
-    // A generic whose signature happens to be free of its own type parameters
-    // reconstructs above and would otherwise be entered with an empty frame,
-    // failing inside its body as a VM internal error.
     if let Some(name) = vm.generic_callable_body_needs_type_args(f_val) {
         let diagnostic = runtime_type::unspecialized_reflected_generic_call(&name);
         return VmRustFnError::thrown_fresh(super::type_kinds::alloc_compilation_error(
@@ -1794,11 +1563,6 @@ fn call_any_impl(
         .into();
     }
 
-    // Walk the parameters in declaration order, resolving each from the map
-    // by its addressable name and assembling the callee's frame as we go.
-    // Absent optionals become `OMITTED_ARG`: a bytecode callee's default
-    // prologue replaces them; a native callee's glue reads them as "not
-    // supplied". A nameless optional is unaddressable and always omitted.
     let mut final_args = Vec::with_capacity(sig.params.len());
     let mut addressable: Vec<String> = Vec::with_capacity(sig.params.len());
     let mut matched = 0usize;
@@ -1827,8 +1591,6 @@ fn call_any_impl(
                 final_args.push(value);
             }
             (FunctionParamMode::Required, None) => {
-                // Missing required parameter: its type against `never` (no
-                // value was supplied at all).
                 return raise_invalid_argument(
                     vm,
                     key.as_deref().unwrap_or(""),
@@ -1840,9 +1602,6 @@ fn call_any_impl(
         }
     }
 
-    // Every provided key must have matched a parameter (names are unique, so
-    // the counts agree exactly when no key was extraneous). Name the first
-    // key that addresses no parameter.
     if matched != provided.len() {
         let unknown = provided
             .keys()
@@ -1857,9 +1616,6 @@ fn call_any_impl(
         return raise_invalid_argument(vm, &unknown, expected, got);
     }
 
-    // Read `R` only after argument validation has finished allocating: once
-    // captured below, the continuation owns and roots every declaration head
-    // the realized type refers to while the callee is running.
     let expected_return = vm
         .current_call_type_args()
         .first()

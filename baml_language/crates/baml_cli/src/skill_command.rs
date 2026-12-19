@@ -21,14 +21,12 @@ pub(crate) enum SkillCommand {
     Add(SkillAddArgs),
 }
 
-/// Hidden backwards-compatible alias for `baml skill add`.
 #[derive(clap::Subcommand, Clone, Debug)]
 pub(crate) enum AgentCommand {
     #[command(about = "Deprecated alias for `baml skill add`")]
     Install(SkillAddArgs),
 }
 
-/// Add or refresh the BAML agent skill bundled with this toolchain.
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = "\
 Examples:
@@ -39,7 +37,6 @@ Examples:
     baml skill add --project-dir ./my-project")]
 pub(crate) struct SkillAddArgs {}
 
-/// Wrapper around [`SkillAddArgs`] for the deprecated `baml agent install` alias.
 pub(crate) struct DeprecatedAgentInstall<'a>(pub(crate) &'a SkillAddArgs);
 
 #[derive(Debug)]
@@ -48,11 +45,9 @@ struct Skill<'a> {
     content: &'a str,
 }
 
-/// Where the skill was installed.
 #[derive(Debug, Serialize)]
 pub(crate) struct SkillAdded {
     pub root: PathBuf,
-    /// Skill files written, relative to `root`.
     pub skills: Vec<PathBuf>,
 }
 
@@ -131,22 +126,7 @@ fn detect_install_root() -> Result<PathBuf> {
     ))
 }
 
-/// Pick the install root for project-local agent skills.
-///
-/// Inside a git repo, the top of the workspace wins, else the nearest baml.toml
-/// (else baml_src) owner, but the walk never leaves the repo; with no project
-/// marker the repo root is used, since that is where agent harnesses discover `.claude/skills/`.
-/// Outside a git repo the walk stops before the user's home directory —
-/// a stray `~/baml_src` must not pull installs into `$HOME` — or, when no
-/// home directory is known, doesn't leave the current directory at all; the
-/// fallback is always the current directory. All inputs must be
-/// pre-canonicalized.
 fn detect_install_root_in(cwd: &Path, git_toplevel: Option<&Path>, home: Option<&Path>) -> PathBuf {
-    // A toplevel that doesn't contain cwd (an exported GIT_DIR/GIT_WORK_TREE
-    // pointing at a dotfiles worktree in $HOME) is not the project being
-    // worked in; neither is one rooted at — or containing — the home
-    // directory itself, which would reopen the stray-~/baml_src hole this
-    // function exists to close. Ignore both rather than install there.
     let git_toplevel = git_toplevel.filter(|toplevel| {
         cwd.starts_with(toplevel) && !home.is_some_and(|home| home.starts_with(toplevel))
     });
@@ -161,9 +141,6 @@ fn detect_install_root_in(cwd: &Path, git_toplevel: Option<&Path>, home: Option<
             .take_while(|dir| *dir != home)
             .map(Path::to_path_buf)
             .collect(),
-        // No git scope and no known home boundary: a walk could climb
-        // arbitrarily far and adopt a stray marker directory, so don't walk
-        // at all. Installing at cwd is always safe.
         (None, None) => vec![cwd.to_path_buf()],
     };
     if let Some(top) = ancestors
@@ -183,7 +160,6 @@ fn detect_install_root_in(cwd: &Path, git_toplevel: Option<&Path>, home: Option<
     })
 }
 
-/// Canonicalized toplevel of the git repo containing `dir`, if any.
 fn git_toplevel(dir: &Path) -> Option<PathBuf> {
     let output = process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
@@ -201,9 +177,6 @@ fn git_toplevel(dir: &Path) -> Option<PathBuf> {
     PathBuf::from(root).canonicalize().ok()
 }
 
-/// The user's canonicalized home directory (`HOME`, or `USERPROFILE` on
-/// Windows). Not [`baml_release::baml_home`], which is `~/.baml` state
-/// storage and overridable via `BAML_HOME`.
 fn user_home_dir() -> Option<PathBuf> {
     baml_env::os_var("HOME")
         .or_else(|| baml_env::os_var("USERPROFILE"))
@@ -211,7 +184,6 @@ fn user_home_dir() -> Option<PathBuf> {
         .and_then(|home| home.canonicalize().ok())
 }
 
-/// Claude Code reads `.claude/skills`; Codex and OpenCode read `.agents/skills`.
 const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
 
 fn install_skills(root: &Path, skills: &[Skill<'_>]) -> Result<()> {
@@ -262,11 +234,6 @@ fn install_skills_to(
     }
 }
 
-/// Directory (inside each skills dir) where the previous version of a skill
-/// is kept when an install replaces it. One slot per skill: each install
-/// overwrites the slot with the version it just replaced. The name doesn't
-/// clash with real skills because archived copies sit one level deeper than
-/// the `<skills>/<name>/SKILL.md` layout agent harnesses discover.
 const OLD_SKILLS_DIR: &str = "baml-old_skills";
 
 fn replace_skill_dir(skills_dir: &Path, tmp_dir: &Path, skill: &Skill<'_>) -> Result<()> {
@@ -452,7 +419,6 @@ mod tests {
     fn install_root_never_escapes_git_repo() {
         let tmp = tempfile::tempdir().unwrap();
         let outer = tmp.path().canonicalize().unwrap();
-        // A baml_src above the repo must not pull the install outside it.
         fs::create_dir_all(outer.join("baml_src")).unwrap();
         let toplevel = outer.join("repo");
         let cwd = toplevel.join("sub");
@@ -467,9 +433,6 @@ mod tests {
     fn install_root_ignores_git_toplevel_that_is_not_an_ancestor() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
-        // Dotfiles bare-repo pattern: exported GIT_DIR/GIT_WORK_TREE make git
-        // report a worktree (often $HOME) unrelated to the directory the user
-        // is actually in. The project markers next to cwd must still win.
         let foreign_worktree = base.join("home");
         let project = base.join("opt/project");
         let cwd = project.join("sub");
@@ -486,8 +449,6 @@ mod tests {
     fn install_root_ignores_git_toplevel_at_or_above_home() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
-        // A repo rooted at $HOME (dotfiles-as-git-repo) must not turn the
-        // stray-marker hole back on: the home boundary still applies.
         fs::create_dir_all(home.join("baml_src")).unwrap();
         let cwd = home.join("nomad");
         fs::create_dir_all(&cwd).unwrap();
@@ -501,7 +462,6 @@ mod tests {
     fn install_root_without_known_home_stays_at_cwd() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
-        // No git scope and no home boundary: never adopt a marker above cwd.
         fs::create_dir_all(base.join("baml_src")).unwrap();
         let cwd = base.join("a/b");
         fs::create_dir_all(&cwd).unwrap();
@@ -515,8 +475,6 @@ mod tests {
     fn install_root_ignores_stray_baml_src_at_home() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
-        // Regression: a stray ~/baml_src used to make installs from ~/some/dir
-        // land the skills in $HOME.
         fs::create_dir_all(home.join("baml_src")).unwrap();
         let cwd = home.join("nomad");
         fs::create_dir_all(&cwd).unwrap();

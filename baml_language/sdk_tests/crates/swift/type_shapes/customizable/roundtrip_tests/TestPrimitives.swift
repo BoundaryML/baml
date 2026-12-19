@@ -1,12 +1,3 @@
-// Roundtrip coverage for `Baml.primitives` — port of
-// python_pydantic2 `roundtrip_tests/test_primitives.py`.
-//
-// Ported 1:1 where the capability exists.
-// test_round_trip_float_accepts_int is Python-only (Swift's type
-// system forbids passing Int where Double is declared); its class
-// sibling test_round_trip_primitives_float_field_accepts_int maps to
-// Swift's literal inference (an integer literal in Double position IS
-// a Double — the coercion happens in the compiler, not pydantic).
 import XCTest
 import Foundation
 import Baml
@@ -73,10 +64,6 @@ final class TestPrimitives: XCTestCase {
     }
 
     func test_primitives_round_trip_primitives_float_field_accepts_int() throws {
-        // Python pins pydantic's int→float coercion at construction;
-        // Swift's equivalent contract is literal inference — `2` in a
-        // Double position is a Double. The wire must carry a float and
-        // hand back 2.0.
         let p = Baml.primitives.Primitives(
             int_field: 1,
             float_field: 2,
@@ -89,9 +76,6 @@ final class TestPrimitives: XCTestCase {
         XCTAssertEqual(result.float_field, 2.0)
     }
 
-    // Swift-specific: exercises the async completion-callback path,
-    // which the sync-only Python module covers elsewhere via
-    // pytest-asyncio suites.
     func test_primitives_round_trip_int_async() async throws {
         let result = try await Baml.primitives.round_trip_int(x: 7)
         XCTAssertEqual(result, 7)

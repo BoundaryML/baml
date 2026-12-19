@@ -25,8 +25,6 @@ pub(super) struct Probe {
     pub uncertainty: u64,
 }
 
-/// Take the narrowest of three OS brackets; a descheduled sample contributes
-/// its measured uncertainty rather than looking like a counter discontinuity.
 pub(super) fn probe(clock: &Clock, reference: &Clock, resolution: u64) -> Probe {
     let mut best = Probe {
         ticks: ClockInstant::default(),
@@ -46,8 +44,6 @@ pub(super) fn probe(clock: &Clock, reference: &Clock, resolution: u64) -> Probe 
         if sample.uncertainty < best.uncertainty {
             best = sample;
         }
-        // The first tight bracket is sufficient; repeated queries primarily
-        // help when a sample was descheduled. No need to optimize for perfect phase.
         if width <= resolution.max(settings::EARLY_PROBE_WIDTH_NS) {
             break;
         }
@@ -83,8 +79,6 @@ impl Calibrated {
         let reference = Clock::monotonic();
         let resolution = narrow(clock.reference_resolution().as_nanos());
         let start = probe(&clock, &reference, resolution);
-        // Holdout validation only. The scale still comes entirely from Quanta's
-        // unchanged calibration algorithm; we do not fit a second ratio.
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::sleep(SCALE_CHECK_INTERVAL_DURATION);
         let end = probe(&clock, &reference, resolution);
@@ -129,9 +123,6 @@ pub(super) fn acceptable_calibration(metadata: CalibrationMetadata) -> bool {
             < f64::from(settings::CALIBRATION_MAX_ERROR_NS)
 }
 
-// Calibrated slope uncertainty is estimated from both Quanta's residual over
-// its measurement interval and an independent 50 ms OS bracket. It is not a
-// proof of future scale stability. Poor scheduling/precision chooses OS fallback.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

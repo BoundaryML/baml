@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Run identical offline streaming code on installed nightly and local BAML."""
 import argparse
 import json
 import os
@@ -29,16 +28,13 @@ def main():
         (project / "baml_src").mkdir(parents=True)
         for file in ["baml.toml", "baml_src/main.baml"]:
             shutil.copyfile(HERE / file, project / file)
-        # The pinned nightly predates the CI=true skill-check silence.
         run_env = (
             dict(env, BAML_TOOLCHAIN=args.nightly, DEV_BAML_CLI_DISABLE_AGENT_DETECTION="1")
             if name == "nightly"
             else env
         )
-        # Run from the project directory: the pinned nightly predates `--project-dir`.
         subprocess.run(command + ["run", "main"],
             cwd=project, env=run_env, check=True)
-        # Read both formats with the updated local reader.
         result = subprocess.run([local, "local", "recordings", "query", "--project-dir", str(project),
             "--output-format", "json", SQL],
             env=env, check=True, capture_output=True, text=True)

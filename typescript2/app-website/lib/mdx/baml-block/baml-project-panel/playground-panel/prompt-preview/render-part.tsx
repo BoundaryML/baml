@@ -16,7 +16,6 @@ export const RenderPart: React.FC<{
       return inputs.flatMap((input) => {
         if (typeof input.value === 'string') {
           try {
-            // Try to parse the string as JSON
             const parsed = JSON.parse(input.value);
             if (typeof parsed === 'object') {
               return Object.values(parsed).filter(
@@ -26,7 +25,6 @@ export const RenderPart: React.FC<{
               return [parsed];
             }
           } catch {
-            // If parsing fails, treat it as a regular string
             return [input.value];
           }
         }
@@ -44,12 +42,9 @@ export const RenderPart: React.FC<{
     const highlightChunks = allChunks.filter((chunk) => {
       if (!chunk || !text) return false;
       try {
-        // Escape special regex characters in the chunk
         const escapedChunk = chunk.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        // Use unicode flag to handle emojis correctly
         const regex = new RegExp(escapedChunk, 'gu');
         const matches = text.match(regex);
-        // Only include chunks that appear at least once in the text
         return matches && matches.length === 1;
       } catch (e) {
         return false;

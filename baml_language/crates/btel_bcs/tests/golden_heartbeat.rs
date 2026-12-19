@@ -47,7 +47,6 @@ async fn actual_sender_matches_fixed_heartbeat_wire_examples() {
         Mock::given(method(fixture["method"].as_str().unwrap()))
             .and(path(url.path()))
             .respond_with(move |_: &Request| {
-                // A second request proves the first response was fully consumed.
                 if count.fetch_add(1, Ordering::Relaxed) == 1 {
                     notify.notify_one();
                 }
@@ -101,7 +100,6 @@ async fn actual_sender_matches_fixed_heartbeat_wire_examples() {
             );
             assert!(message.liveness_sequence > previous_sequence);
             previous_sequence = message.liveness_sequence;
-            // These are the only nondeterministic wire fields.
             message.producer_session_id = expected.producer_session_id;
             message.liveness_sequence = expected.liveness_sequence;
             assert_eq!(serde_json::to_value(message).unwrap(), *request);
@@ -111,7 +109,6 @@ async fn actual_sender_matches_fixed_heartbeat_wire_examples() {
 
 #[test]
 fn duplicate_and_reordered_messages_preserve_the_latest_observation() {
-    // This reference fold is a proposed server contract, not BCS server coverage.
     let messages: Vec<Liveness> = serde_json::from_str(MESSAGES).unwrap();
     let observations: Vec<Value> = serde_json::from_str(OBSERVATIONS).unwrap();
     assert_eq!(messages.len(), observations.len());

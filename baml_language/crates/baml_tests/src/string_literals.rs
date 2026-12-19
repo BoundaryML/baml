@@ -1,10 +1,3 @@
-//! Regression tests for BAML string-literal escape decoding.
-//!
-//! Context: "..." strings used to pass backslash sequences through literally,
-//! so `"\n".length()` returned 2 and `"{\"foo\":1}"` produced wire bytes
-//! containing an actual backslash before the quote (breaking JSON for any
-//! HTTP callee). These tests compile and execute BAML at runtime and check
-//! exact string values so any regression in the escape decoder fails here.
 #[cfg(test)]
 mod tests {
     use bex_engine::BexExternalValue;
@@ -51,9 +44,6 @@ function replace_backslash() -> string { "a\\b\\c".replace_all("\\", "/") }
 
     #[tokio::test]
     async fn json_body_is_parseable_by_serde() {
-        // Surefire regression test for the OpenAI pain point: the string
-        // produced by a `"..."` literal must be valid JSON on the wire.
-        // If `\"` or `\\` regress, serde_json::from_str will fail.
         let body = run_str!("json_body");
         let parsed: serde_json::Value =
             serde_json::from_str(&body).expect("body must be valid JSON");

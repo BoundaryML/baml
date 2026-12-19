@@ -1,6 +1,3 @@
-//! Small stdlib plumbing stays hidden without changing dynamic dispatch or
-//! suppressing spans selected by user callbacks.
-
 use baml_tests::{
     engine::{named_and_interface_body_functions, run_test},
     stdlib_prefix::{OptLevel, compile_source_with_opt},
@@ -29,8 +26,6 @@ fn primitive_stdlib_helpers_select_hidden_tracing() {
             })
             .collect();
 
-        // `baml.String.length` is a native: it runs no bytecode, so it
-        // records no span to hide.
         for name in [
             "baml.String.is_empty",
             "baml.iter.ArrayIterator.new",

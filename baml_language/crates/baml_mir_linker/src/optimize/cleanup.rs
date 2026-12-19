@@ -1,10 +1,3 @@
-//! CFG cleanup, copy propagation, dead local elimination, closure-cell
-//! release, and RPO block reordering over a [`MirFunctionBody`].
-//!
-//! Pure, Salsa-free port of the cleanup phases of
-//! `baml_compiler2_mir::optimize`, plus linear-block chain merging and
-//! uncaptured-cell demotion.
-
 use std::{collections::VecDeque, convert::Infallible, ops::ControlFlow};
 
 use baml_bcu::mir::{
@@ -20,7 +13,6 @@ use super::{
     rewrite_locals_in_statement, rewrite_locals_in_terminator, terminator_defined_local,
 };
 
-/// Remove explicit [`StatementKind::Nop`] statements.
 pub(crate) fn strip_nops(body: &mut MirFunctionBody) {
     for block in &mut body.blocks {
         block
@@ -29,8 +21,6 @@ pub(crate) fn strip_nops(body: &mut MirFunctionBody) {
     }
 }
 
-/// Remove unreachable blocks via BFS from `body.entry`, preserving handler
-/// `unwind` and `handling` targets and renumbering surviving blocks densely.
 pub(crate) fn eliminate_dead_blocks(body: &mut MirFunctionBody) {
     if body.blocks.is_empty() {
         return;
@@ -92,8 +82,6 @@ fn rewrite_handler_refs(block: &mut BasicBlock, map: &[Option<BlockId>]) {
     block.handling = block.handling.map(remap);
 }
 
-/// Collapse empty passthrough `Goto` blocks (excluding `entry` and handler
-/// landing blocks) by redirecting incoming edges to the end of the goto chain.
 pub(crate) fn merge_passthrough_blocks(body: &mut MirFunctionBody) {
     let mut redirect: FxHashMap<BlockId, BlockId> = FxHashMap::default();
     for block in &body.blocks {
@@ -111,7 +99,6 @@ pub(crate) fn merge_passthrough_blocks(body: &mut MirFunctionBody) {
         return;
     }
 
-    // Resolve chains A -> B -> C to A -> C with cycle detection.
     let mut resolved: FxHashMap<BlockId, BlockId> = FxHashMap::default();
     for block in &body.blocks {
         let Some(&initial) = redirect.get(&block.id) else {
@@ -142,10 +129,6 @@ pub(crate) fn merge_passthrough_blocks(body: &mut MirFunctionBody) {
     eliminate_dead_blocks(body);
 }
 
-/// Merge full linear `A -> B -> C -> ...` goto chains in a single O(B + S)
-/// pass whenever each successor has sole predecessor in the chain, is neither
-/// `entry` nor a handler landing block, and carries identical metadata
-/// (`inline`, `unwind`, `handling`, `shielded`).
 pub(crate) fn merge_linear_blocks(body: &mut MirFunctionBody) {
     let preds = predecessors(body);
     let n = body.blocks.len();
@@ -201,13 +184,6 @@ pub(crate) fn merge_linear_blocks(body: &mut MirFunctionBody) {
     eliminate_dead_blocks(body);
 }
 
-// ============================================================================
-// Copy propagation
-// ============================================================================
-
-/// Collect locals used in positions that require a `Place` rather than an
-/// `Operand` (projection bases, index locals, deref locals, and direct `Place`
-/// rvalues such as `Len(local)`). A constant cannot replace these reads.
 fn collect_place_bound_locals(body: &MirFunctionBody) -> FxHashSet<Local> {
     struct PlaceBound(FxHashSet<Local>);
 
@@ -237,7 +213,6 @@ fn collect_place_bound_locals(body: &MirFunctionBody) -> FxHashSet<Local> {
     bound.0
 }
 
-/// Propagate trivial parameter copies and single-use constants.
 pub(crate) fn propagate_copies(body: &mut MirFunctionBody, arity: usize) {
     propagate_block_param_copies(body, arity);
     let uses = count_local_uses(body);
@@ -288,7 +263,6 @@ pub(crate) fn propagate_copies(body: &mut MirFunctionBody, arity: usize) {
         return;
     }
 
-    // Resolve transitive chains in deterministic local-index order.
     for idx in 0..body.locals.len() {
         let key = Local(idx);
         let Some(mut resolved) = subst.get(&key).cloned() else {
@@ -388,8 +362,6 @@ fn propagate_block_param_copies(body: &mut MirFunctionBody, arity: usize) {
     }
 }
 
-/// Demote captured locals that no remaining `MakeClosure` captures back into
-/// plain locals.
 pub(crate) fn release_body_cells(body: &mut MirFunctionBody) {
     let mut plain: Vec<bool> = body.locals.iter().map(|l| l.is_captured).collect();
     for block in &body.blocks {
@@ -446,13 +418,9 @@ pub(crate) fn release_body_cells(body: &mut MirFunctionBody) {
     }
 }
 
-/// Remove dead locals and renumber surviving locals densely, pinning
-/// potentially trapping dead assignments with an explicit `Drop`.
 pub(crate) fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
     let mut uses = count_local_uses(body);
 
-    // Fast path: if every local above `_0` and parameters is already used,
-    // no local can be dead and we can skip building `effects::Analysis`.
     if (arity + 1..body.locals.len()).all(|i| uses[i] > 0) {
         return;
     }
@@ -490,7 +458,6 @@ pub(crate) fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
         block.statements = statements;
     }
 
-    // Force-alive: terminator destination locals cannot be removed.
     for block in &body.blocks {
         if let Some(l) = block.terminator.as_ref().and_then(terminator_defined_local) {
             uses[l.0] = uses[l.0].max(1);
@@ -545,8 +512,6 @@ pub(crate) fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
     body.locals = new_locals;
 }
 
-/// Reorder basic blocks into reverse post-order (RPO) seeded from `entry` and
-/// handler landing blocks.
 pub(crate) fn reorder_blocks_rpo(body: &mut MirFunctionBody) {
     let num_blocks = body.blocks.len();
     if num_blocks <= 1 {

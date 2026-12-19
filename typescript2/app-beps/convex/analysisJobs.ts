@@ -3,13 +3,6 @@ import { mutation, query, internalMutation, internalQuery } from "./_generated/s
 import { internal } from "./_generated/api";
 import { Id } from "./_generated/dataModel";
 
-// ─────────────────────────────────────────────────────────────────────────────
-// QUERIES
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Get the latest analysis job for a specific version
- */
 export const getByVersion = query({
   args: { versionId: v.id("bepVersions") },
   handler: async (ctx, args) => {
@@ -21,9 +14,6 @@ export const getByVersion = query({
   },
 });
 
-/**
- * Get all analysis jobs for a BEP
- */
 export const getByBep = query({
   args: { bepId: v.id("beps") },
   handler: async (ctx, args) => {
@@ -35,9 +25,6 @@ export const getByBep = query({
   },
 });
 
-/**
- * Internal query to get job by ID
- */
 export const getById = internalQuery({
   args: { jobId: v.id("versionAnalysisJobs") },
   handler: async (ctx, args) => {
@@ -45,13 +32,6 @@ export const getById = internalQuery({
   },
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// MUTATIONS
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Create a new analysis job and schedule the background analysis
- */
 export const create = internalMutation({
   args: {
     bepId: v.id("beps"),
@@ -61,7 +41,6 @@ export const create = internalMutation({
   handler: async (ctx, args) => {
     const now = Date.now();
 
-    // Create the job record
     const jobId = await ctx.db.insert("versionAnalysisJobs", {
       bepId: args.bepId,
       versionId: args.versionId,
@@ -70,7 +49,6 @@ export const create = internalMutation({
       createdAt: now,
     });
 
-    // Schedule the background analysis (Node.js action for BAML support)
     await ctx.scheduler.runAfter(0, internal.analysisJobsNode.runAnalysis, {
       jobId,
     });
@@ -79,9 +57,6 @@ export const create = internalMutation({
   },
 });
 
-/**
- * Internal mutation to update job status
- */
 export const updateStatus = internalMutation({
   args: {
     jobId: v.id("versionAnalysisJobs"),
@@ -116,35 +91,24 @@ export const updateStatus = internalMutation({
   },
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// INTERNAL QUERIES FOR ANALYSIS
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Get all context needed for analysis
- */
 export const getAnalysisContext = internalQuery({
   args: { jobId: v.id("versionAnalysisJobs") },
   handler: async (ctx, args) => {
     const job = await ctx.db.get(args.jobId);
     if (!job) throw new Error("Job not found");
 
-    // Get BEP
     const bep = await ctx.db.get(job.bepId);
     if (!bep) throw new Error("BEP not found");
 
-    // Get versions
     const newVersion = await ctx.db.get(job.versionId);
     const previousVersion = await ctx.db.get(job.previousVersionId);
     if (!newVersion || !previousVersion) throw new Error("Versions not found");
 
-    // Get editor names
     const [newEditor, prevEditor] = await Promise.all([
       ctx.db.get(newVersion.editedBy),
       ctx.db.get(previousVersion.editedBy),
     ]);
 
-    // Get comments from previous version (focus on unresolved)
     const comments = await ctx.db
       .query("comments")
       .withIndex("by_bep_version", (q) =>
@@ -152,19 +116,16 @@ export const getAnalysisContext = internalQuery({
       )
       .collect();
 
-    // Get open issues
     const issues = await ctx.db
       .query("openIssues")
       .withIndex("by_bep", (q) => q.eq("bepId", job.bepId))
       .collect();
 
-    // Get decisions
     const decisions = await ctx.db
       .query("decisions")
       .withIndex("by_bep", (q) => q.eq("bepId", job.bepId))
       .collect();
 
-    // Get author names for comments and issues
     const userIds = new Set<Id<"users">>();
     comments.forEach(c => userIds.add(c.authorId));
     issues.forEach(i => userIds.add(i.raisedBy));
@@ -199,7 +160,7 @@ export const getAnalysisContext = internalQuery({
         content: c.content,
         author: userMap.get(c.authorId) ?? "Unknown",
         resolved: c.resolved,
-        resolution: undefined, // Comments don't have resolution field
+        resolution: undefined,
       })),
       issues: issues.map(i => ({
         id: i._id,
@@ -213,19 +174,14 @@ export const getAnalysisContext = internalQuery({
         id: d._id,
         type: "decision",
         content: `${d.title}: ${d.description}${d.rationale ? ` (Rationale: ${d.rationale})` : ""}`,
-        author: "Team", // Decisions are made by participants
-        resolved: true, // Decisions are inherently "resolved"
+        author: "Team",
+        resolved: true,
         resolution: undefined,
       })),
     };
   },
 });
 
-// Note: runAnalysis is in analysisJobsNode.ts (Node.js action with BAML)
-
-/**
- * Retry a failed analysis job
- */
 export const retry = mutation({
   args: { jobId: v.id("versionAnalysisJobs") },
   handler: async (ctx, args) => {
@@ -233,7 +189,6 @@ export const retry = mutation({
     if (!job) throw new Error("Job not found");
     if (job.status !== "failed") throw new Error("Can only retry failed jobs");
 
-    // Reset job status
     await ctx.db.patch(args.jobId, {
       status: "pending",
       error: undefined,
@@ -241,7 +196,6 @@ export const retry = mutation({
       completedAt: undefined,
     });
 
-    // Re-schedule the analysis (Node.js action for BAML support)
     await ctx.scheduler.runAfter(0, internal.analysisJobsNode.runAnalysis, {
       jobId: args.jobId,
     });

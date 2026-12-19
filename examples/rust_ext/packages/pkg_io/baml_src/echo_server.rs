@@ -7,7 +7,6 @@ use tokio::{
     task::JoinHandle,
 };
 
-/// Answers each line it gets with the same line after a prefix.
 pub struct EchoServer {
     port: u16,
     task: JoinHandle<()>,

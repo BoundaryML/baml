@@ -1,22 +1,9 @@
-//! C# fixture codegen.
-//!
-//! Unlike every other generator, the C# fixtures live in-crate under
-//! `crates/csharp/<fixture>/baml_src/` rather than in the shared
-//! `sdk_tests/fixtures/` corpus: each one pairs a `.baml` project with a
-//! hand-written `Program.cs` consumer and its own `.csproj`, so it is not
-//! generator-agnostic input.
-
 use std::{fs, path::Path};
 
 use baml_db::{ProjectDatabase, SourceRootSpec, baml_compiler_diagnostics::Severity};
 
 use crate::CodegenCtx;
 
-/// Every fixture directory under `crates/csharp/`. Kept sorted so a missing
-/// or extra row reads as a one-line diff against [`discover_fixtures`].
-///
-/// The crate also holds retired `phase*` and `*_slice` directories that carry
-/// no `baml_src/`; those are not fixtures and the oracle below ignores them.
 const FIXTURES: &[&str] = &[
     "basic_calls",
     "dynamic_values",
@@ -32,17 +19,10 @@ const FIXTURES: &[&str] = &[
     "type_roundtrips",
 ];
 
-/// The `program_identity` stamped into a fixture's generated client.
-///
-/// Derived from the directory name rather than tabulated alongside it: the
-/// identity is baked into the emitted C# and a drifted pair would only show up
-/// as a confusing runtime mismatch.
 fn program_identity(fixture: &str) -> String {
     format!("sdk_test_csharp.{fixture}")
 }
 
-/// The fixture directories actually present on disk — every child of
-/// `crates/csharp/` holding a `baml_src/`.
 fn discover_fixtures(crate_dir: &Path) -> Vec<String> {
     let mut found: Vec<String> = fs::read_dir(crate_dir)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", crate_dir.display()))
@@ -54,9 +34,6 @@ fn discover_fixtures(crate_dir: &Path) -> Vec<String> {
     found
 }
 
-/// Generate every C# fixture client. Called by the `csharp` subcommand of the
-/// `sdk_test_codegen` binary, which `crates/csharp/setup.sh` runs before
-/// `dotnet build`.
 pub fn run_all(ctx: &CodegenCtx) {
     let discovered = discover_fixtures(&ctx.crate_dir);
     assert_eq!(
@@ -427,9 +404,6 @@ fn verify_stdlib_resources_surface(fixture: &std::path::Path) {
             ],
         ),
         (
-            // `iter` / `next` come from `implements root.iter.Iterable` /
-            // `Iterator`; interface-impl methods are not generated, so the
-            // reader handle is the whole surface here.
             "Csv/Rows.g.cs",
             vec![" Reader { get; }"],
         ),
@@ -481,8 +455,6 @@ fn verify_stdlib_resources_surface(fixture: &std::path::Path) {
         }
     }
 
-    // A `@@rust_type` class is the runtime's own instance, held by reference:
-    // an opaque wrapper with value equality, never a resource carrier.
     let opaque_surfaces = [
         (
             "Glob/Glob.g.cs",
@@ -545,9 +517,6 @@ fn verify_stdlib_resources_surface(fixture: &std::path::Path) {
             ],
         ),
         (
-            // `baml.sync` types cross as handles only: a host gets no
-            // operations on them (`build_symbol_pool`). Like `baml.sap`'s,
-            // their namespace is their own, beside `Baml`.
             "../Sync/Semaphore.g.cs",
             vec![],
         ),
@@ -753,9 +722,6 @@ mod tests {
             .join("csharp")
     }
 
-    /// The same drift check [`super::run_all`] makes before generating, as a
-    /// test — so a fixture added or removed without a table row fails an
-    /// ordinary `cargo test` instead of waiting for someone to run setup.sh.
     #[test]
     fn fixture_table_matches_disk() {
         assert_eq!(super::discover_fixtures(&crate_dir()), super::FIXTURES);

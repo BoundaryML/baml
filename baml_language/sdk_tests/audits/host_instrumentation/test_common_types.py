@@ -1,4 +1,3 @@
-"""Exact recorded host projections, including parity with native BAML classes."""
 
 import json
 import os

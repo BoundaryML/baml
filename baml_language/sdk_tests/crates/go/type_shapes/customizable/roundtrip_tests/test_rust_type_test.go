@@ -145,7 +145,6 @@ func Test_opaque_rust_type_default_and_host_callback_positions(t *testing.T) {
 	if err != nil || text != "callback body" {
 		t.Fatalf("callback response: body=%q err=%v", text, err)
 	}
-	// Both the callback result and the original remain independently reusable.
 	text, err = b.GoCodegenRustTypeEdgesReadOpaqueResponse(ctx, original)
 	if err != nil || text != "callback body" {
 		t.Fatalf("original after callback: body=%q err=%v", text, err)

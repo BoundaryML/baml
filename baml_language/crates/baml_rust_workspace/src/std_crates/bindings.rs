@@ -1,9 +1,3 @@
-//! `bindings.rs` of a standard library crate: everything in
-//! `std_common_bindings`, and the traits that the crate implements.
-//!
-//! The traits are in the same modules as the types. A class with a trait gets a
-//! module of its own for it, with the items of the class in the same place.
-
 use std::collections::BTreeSet;
 
 use proc_macro2::{Ident, TokenStream};
@@ -19,7 +13,6 @@ use crate::ident::rust_ident;
 
 #[derive(Default)]
 struct Content<'a> {
-    /// The types that are directly in this module.
     types: BTreeSet<&'a str>,
     functions: Option<(&'a TraitOwner, &'a [RustFn])>,
 }
@@ -93,7 +86,6 @@ fn trait_def(owner: &TraitOwner, functions: &[RustFn]) -> TokenStream {
     }
 }
 
-/// The enum with the errors of a function that throws several classes.
 fn error_enum(function: &RustFn) -> Option<TokenStream> {
     let Throws::Many { enum_name, classes } = &function.throws else {
         return None;
@@ -119,7 +111,6 @@ fn error_enum(function: &RustFn) -> Option<TokenStream> {
         _ => quote! { #root::OwnedPanic },
     };
 
-    // Only a task that works with BAML objects also needs the operation.
     let is_async = mode == CallMode::GcAsync;
     let prefix = if is_async { "Async" } else { "" };
     let to_raw_trait = format_ident!("__{}ToRawVal", prefix);

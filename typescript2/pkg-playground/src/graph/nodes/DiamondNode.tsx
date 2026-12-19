@@ -13,9 +13,7 @@ export const DiamondNode: ComponentType<NodeProps> = memo(({ data }) => {
   const theme = useGraphThemeContext();
   const chrome = getChrome(theme);
   const branch = chrome.branch;
-  // Deeper nodes render smaller (semantic-zoom hierarchy).
   const s = depthScale(typeof d.depth === 'number' ? d.depth : 0);
-  // Conditionals are visually distinct via amber accent regardless of state.
   const base = stateStyle(theme, d.executionState);
   const colors = {
     ...base,

@@ -1,50 +1,5 @@
 name: BAML Release - Build bridge_cffi
 
-# Builds the standalone `bridge_cffi` engine cdylib, one per target. This is a
-# LANGUAGE-NEUTRAL artifact: every dylib-loader SDK dlopens the same library at
-# runtime (including the Rust `baml_bridge` crate and public `baml-go` module),
-# so it is built once here rather than inside any one language's SDK workflow.
-#
-# Adapts the legacy `libbaml-cffi` job shape (build -> rename to the loader's
-# expected asset name -> `.sha256` sidecar) but repointed at
-# `baml_language/crates/bridge_cffi`, stamped from the frozen plan, and built
-# with `--release` (`panic = "unwind"` workspace-wide — the dylib loads into
-# the user's process, so `bridge_cffi`'s catch_unwind boundary must be able to
-# unwind). Unlike the legacy engine's `baml_cffi`, `bridge_cffi` vendors protoc
-# and has no Go bindings, so no protoc/protoc-gen-go/Go setup is needed.
-#
-# The smoke is language-neutral too: strict C11 and C++17 programs include only
-# the checked-in public header, load the artifact, resolve `baml_get_api_v1`,
-# validate the append-only table prefix, and call/free `version()` while also
-# asserting the product version stamped into the release plan.
-#
-# Consumer contract (for other bridges): one artifact per target named
-# `bridge-cffi-<target>`, each containing the cdylib plus its `.sha256`. The
-# cdylib filename matches `baml_bridge::loader::target_lib_filename`
-# (`libbaml_cffi-<triple>.{so,dylib}` on Unix, `baml_cffi-<triple>.dll` on
-# Windows); its C ABI `version()` returns the plan's canonical version. A Go
-# (or any) dylib-loader SDK consumes these the same way.
-#
-# NOTE (open question): the filename reuses the legacy `baml_cffi` convention;
-# the two families never collide because new-graph assets live under
-# `baml-language-<version>` tags, but a distinguishing name
-# (`bridge_cffi-<triple>`) is still on the table — it would change the loader
-# and this job together.
-#
-# Cross-compilation status (validate the full matrix with a `workflow_dispatch`
-# dry-run before other bridges depend on this):
-#   - darwin x86_64/aarch64: native cargo, aws-lc-sys cross-compile confirmed.
-#   - linux gnu x86_64/aarch64: `cross` with prebuilt aws-lc-sys bindings.
-#   - linux musl x86_64/aarch64: `cross`, aws-lc-sys builds fine. musl defaults
-#     to `+crt-static`, which cannot emit a cdylib, so the build disables
-#     `crt-static` (RUSTFLAGS in the build step + `Cross.toml` passthrough) to
-#     produce a musl `.so` dynamically linked against musl libc. The C++ and C#
-#     release consumers execute it in real musl userspace.
-#   - windows aarch64: required after native C++ and C# consumer execution on
-#     the windows-11-arm runner.
-#   - windows x86_64: `AWS_LC_SYS_PREBUILT_NASM=1` (below) lets aws-lc-sys use
-#     its prebuilt NASM objects if the runner has no NASM.
-
 on:
   workflow_call:
     inputs:
@@ -58,13 +13,9 @@ on:
         type: string
         default: ""
         required: false
-  # Manual-only standalone trigger for testing this reusable workflow before it
-  # is wired into the release graph (with no inputs it builds a canary-stamped
-  # artifact). It is otherwise invoked via `workflow_call`.
   workflow_dispatch:
 
 concurrency:
-  # suffix is important to prevent a concurrency deadlock with the calling workflow
   group: ${{ github.workflow }}-${{ github.ref }}-build-bridge-cffi
   cancel-in-progress: true
 
@@ -73,11 +24,6 @@ defaults:
     shell: bash
 
 jobs:
-  # The cffi build matrix is generated from the repository's platform contract
-  # (`release/platforms.json`) so the target set + per-target build config live
-  # in one machine-readable place, not a hand-copied YAML list. Any future
-  # experimental target carries that tier in the contract, which drives
-  # `continue-on-error` on the build job below.
   matrix:
     name: Compute target matrix
     runs-on: ubuntu-latest
@@ -116,12 +62,9 @@ jobs:
 
     name: ${{ matrix._.target }}
     runs-on: ${{ matrix._.os }}
-    # Experimental targets are built when possible but never block the release.
     continue-on-error: ${{ matrix._.experimental || false }}
     env:
       CARGO: cargo
-      # Let aws-lc-sys use its prebuilt NASM objects on Windows x86-64 if the
-      # runner has no NASM installed (consulted only there; harmless elsewhere).
       AWS_LC_SYS_PREBUILT_NASM: "1"
     steps:
       - name: Setup build environment (ARM64 Windows)

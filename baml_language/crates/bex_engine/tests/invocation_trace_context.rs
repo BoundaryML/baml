@@ -1,5 +1,3 @@
-//! Real VM → V2 callback frame → retained handle → new VM → recording files.
-//! No trace hooks or host instrumentation participate in these tests.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(unsafe_code)]
 
@@ -27,7 +25,6 @@ use sys_native::SysOpsExt;
 static CAPTURED: OnceLock<Mutex<HashMap<u64, OwnedHostInvocation>>> = OnceLock::new();
 
 extern "C" fn dispatch(request: *const u8, length: usize) {
-    // SAFETY: bytes are borrowed for the native trampoline; decode before returning.
     let bytes = unsafe { std::slice::from_raw_parts(request, length) };
     let frame = OwnedHostInvocation(HostInvocation::decode(bytes).unwrap());
     let callback_id = frame.0.callback_id;
@@ -36,7 +33,6 @@ extern "C" fn dispatch(request: *const u8, length: usize) {
         .lock()
         .unwrap()
         .insert(frame.0.host_value_key, frame);
-    // The body has actually returned. Retaining its context must not retain execution.
     sys_native::host_dispatch::complete_with_value(callback_id, BexExternalValue::Int(7));
 }
 
@@ -133,7 +129,6 @@ async fn retained_callback_context_and_ancestry_survive_parent_completion() {
         ContextValue::String("inner".into())
     );
     assert!(!state.is_cancelled());
-    // New execution uses the retained environment, not an active parent lookup.
     assert_eq!(
         engine
             .call_function(
@@ -160,7 +155,6 @@ async fn retained_callback_context_and_ancestry_survive_parent_completion() {
         .await
         .expect("retained handles must not hold active execution or recording open");
 
-    // Inspect actual persisted records, including the child's inherited parent.
     if let Some(path) = engine.telemetry_recording_directory() {
         assert_eq!(engine.telemetry_result(), Some(Ok(())));
         let mut entries = Vec::new();
@@ -218,8 +212,6 @@ async fn retained_callback_context_and_ancestry_survive_parent_completion() {
         assert!(completion(parent.id).value_cas_id.is_some());
         assert!(completion(child.id).value_cas_id.is_none());
     }
-    // Reading a retained immutable frame still works after shutdown; invoking
-    // its closed runtime is a separate operation and must fail normally.
     assert_eq!(state.trace_context().distinct_id(), Some("inner-id"));
     assert!(matches!(
         tokio::time::timeout(

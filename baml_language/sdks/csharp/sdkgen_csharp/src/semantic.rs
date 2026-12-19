@@ -1,5 +1,3 @@
-//! Deterministic C# generation for the managed bridge's typed value slice.
-
 #![allow(
     clippy::format_push_string,
     reason = "generated C# source is assembled incrementally"
@@ -128,23 +126,16 @@ struct ClassSpec<'a> {
     generic_codec_request: CSharpNameRequest,
     generic_factory_request: CSharpNameRequest,
     properties: Vec<PropertySpec<'a>>,
-    /// The members `render_class` gives a reference wrapper, which keep their
-    /// spelling: a BAML member that projects onto one is renamed.
     wrapper_members: Vec<CSharpNameRequest>,
     methods: Vec<MethodSpec<'a>>,
-    /// The methods of an opaque standard-library class a host cannot call,
-    /// each with why: the class's C# documentation lists them.
     unavailable_methods: Vec<UnavailableMethod>,
 }
 
-/// A method of an opaque standard-library class with no C# projection.
 struct UnavailableMethod {
     name: String,
     reason: String,
 }
 
-/// The methods collected for a class: those it projects, and those of an
-/// opaque owner it cannot.
 struct CollectedMethods<'a> {
     methods: Vec<MethodSpec<'a>>,
     unavailable: Vec<UnavailableMethod>,
@@ -235,24 +226,13 @@ enum BuiltinProjection {
     UnsupportedInternal,
 }
 
-/// How a standard-library class or enum projects into C#. How an instance
-/// crosses is the compiler's decision, read from the class's
-/// [`ClassCrossing`]: a `FunctionSpec` or `Prompt` capability has its runtime
-/// wrapper, a stream has no type of its own here (its companions return the
-/// stream's item type), and an opaque class is an engine reference (see
-/// [`crosses_opaque`]). Only a class that crosses by its fields consults the
-/// curated table of which standard-library shapes the C# surface exposes.
 fn builtin_projection(model: &CodegenModel, name: &Name) -> Option<BuiltinProjection> {
     if let Some(Symbol::Class(class)) = model.symbols.get(name) {
         match class.crossing {
             ClassCrossing::FunctionSpec => return Some(BuiltinProjection::FunctionSpec),
             ClassCrossing::Prompt => return Some(BuiltinProjection::Prompt),
             ClassCrossing::Stream => return Some(BuiltinProjection::UnsupportedInternal),
-            // C# has no handle type yet: a host's own value has no C# shape,
-            // and the class no definition.
             ClassCrossing::HostValue => return Some(BuiltinProjection::UnsupportedInternal),
-            // A media value is `Ty::Media`, and an opaque class is its own
-            // projection: neither is a builtin nominal.
             ClassCrossing::Media(_) | ClassCrossing::Opaque => return None,
             ClassCrossing::Fields => {}
         }
@@ -260,10 +240,6 @@ fn builtin_projection(model: &CodegenModel, name: &Name) -> Option<BuiltinProjec
     fields_projection(name)
 }
 
-/// The C# projection of a standard-library declaration that crosses by its
-/// fields: a structural shape a host reads and builds, a resource whose
-/// runtime payload a host holds, or an internal shape no host signature may
-/// name.
 fn fields_projection(name: &Name) -> Option<BuiltinProjection> {
     match name.to_string().as_str() {
         "trace.Capture" | "trace.Settings" | "trace.ContextOptions" | "trace.Context"
@@ -280,8 +256,6 @@ fn fields_projection(name: &Name) -> Option<BuiltinProjection> {
         | "baml.csv.Position"
         | "baml.csv.ReaderOptions"
         | "baml.csv.WriterOptions"
-        // A field-less marker a user signature can pass around, like
-        // `baml.iter.Done`.
         | "baml.spawn.Root"
         | "baml.ws.CloseEvent" => Some(BuiltinProjection::StructuralClass),
         "trace.Mode" | "baml.csv.ErrorKind" => Some(BuiltinProjection::StructuralEnum),
@@ -292,8 +266,6 @@ fn fields_projection(name: &Name) -> Option<BuiltinProjection> {
         | "baml.csv.Reader"
         | "baml.csv.Rows"
         | "baml.csv.Writer" => Some(BuiltinProjection::Resource),
-        // A plan holds a BAML closure: no host can build or run one, so a
-        // signature that mentions it has no host shape.
         "baml.spawn.Plan"
         | "baml.csv._NeedData"
         | "baml.csv._Skip"
@@ -331,15 +303,10 @@ fn is_resource_projection(name: &Name) -> bool {
     fields_projection(name) == Some(BuiltinProjection::Resource)
 }
 
-/// Whether `class` is a standard-library handle a host holds — a resource or
-/// a reference to the engine's instance — whose methods take a string choice
-/// as a `string`, checked against its choices.
 fn is_stdlib_handle_class(class: &ClassSpec<'_>) -> bool {
     is_resource_projection(class.name) || crosses_opaque(class.class)
 }
 
-/// Whether `name` is a trace selection: the options or reservation a call is
-/// traced with.
 fn is_trace_selection(name: &Name) -> bool {
     matches!(
         name.to_string().as_str(),
@@ -347,8 +314,6 @@ fn is_trace_selection(name: &Name) -> bool {
     )
 }
 
-/// The members `render_class` writes into the wrapper for `name`, besides its
-/// methods and properties.
 fn wrapper_members(
     name: &Name,
     opaque: bool,
@@ -391,8 +356,6 @@ fn is_public_resource_stdlib_function(name: &Name) -> bool {
         return false;
     }
     if name.package().as_str() == "trace" {
-        // A `trace.Span` is driven by a BAML closure (`Span.run`), so a host
-        // has no shape for one.
         return name.to_string() != "trace.start_span";
     }
     name.package().as_str() == "baml"
@@ -415,9 +378,6 @@ fn is_runtime_class_projection(model: &CodegenModel, name: &Name) -> bool {
     )
 }
 
-/// Whether an instance of `class` crosses as a reference to the engine's own
-/// instance: a host holds it and passes it back, and never reads or builds its
-/// fields (they are the runtime's internals).
 fn crosses_opaque(class: &Class) -> bool {
     match class.crossing {
         ClassCrossing::Opaque => true,
@@ -438,7 +398,6 @@ fn is_host_callable_error(ty: &Ty) -> bool {
     )
 }
 
-/// Generate a complete transaction-ready C# SDK tree.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn generate_program(
@@ -1333,9 +1292,6 @@ fn collect_classes<'a>(
                 ),
             })
             .collect::<Vec<_>>();
-        // An opaque class's declared fields are the runtime's internals: its
-        // C# type has none. A resource's `_` fields are its runtime state and
-        // have no C# surface either, so they take no names from its members.
         let resource = is_resource_projection(name);
         let properties = class
             .properties
@@ -1396,15 +1352,6 @@ fn collect_methods<'a>(
     class_params: &[GenericParamSpec<'a>],
 ) -> Result<CollectedMethods<'a>, CSharpGenerationError> {
     let resource_owner = is_resource_projection(owner);
-    // An opaque standard-library class's C# surface is the methods a host can
-    // express and call. The rest (a `reflect.Class` result, a compiler
-    // intrinsic with no runtime callable) stay BAML-side, each listed with
-    // why in the class's documentation, instead of failing the whole
-    // generation; every other owner's unsupported method is an error.
-    // BUG: `reflect.Package.get_function<F>` / `find_function<F>` are emitted,
-    // but a C# generic binding cannot name a function type: binding `F` to a
-    // `Func<..>` delegate throws "not a registered canonical BAML type" at
-    // call time, so neither is callable from C#.
     let opaque_owner = crosses_opaque(class);
     let mut unavailable = Vec::new();
     let helper_owner = if resource_owner || opaque_owner {
@@ -1419,10 +1366,6 @@ fn collect_methods<'a>(
         .map(|method| (true, method))
         .chain(class.instance_methods.iter().map(|method| (false, method)))
     {
-        // BUG: a `_` prefix is a convention, not a visibility, yet a
-        // standard-library handle's (a resource's or an opaque class's) `_`
-        // methods are left off its C# surface. C# drops the underscore when it
-        // spells a name, so `_connect` would otherwise collide with `connect`.
         if (resource_owner || opaque_owner) && method.name.as_str().starts_with('_') {
             continue;
         }
@@ -1440,8 +1383,6 @@ fn collect_methods<'a>(
         let identity = model.callable(&key).ok_or_else(|| {
             CSharpGenerationError::MissingCallable(format!("{owner}.{}", method.name))
         })?;
-        // A stream callable's result is the stream's one type: partials and the
-        // settled value share it.
         let result = if is_stream_callable_variant(identity.variant) {
             let Ty::Class(stream_name, stream_types) = &method.return_type else {
                 return Err(CSharpGenerationError::Unsupported(format!(
@@ -1796,8 +1737,6 @@ fn collect_functions<'a>(
                 "C# generation expected a free function without a receiver for `{name}`"
             )));
         }
-        // A stream callable's result is the stream's one type: partials and the
-        // settled value share it.
         let result = if is_stream_callable_variant(identity.variant) {
             let Ty::Class(stream_name, stream_types) = &function.return_type else {
                 return Err(CSharpGenerationError::Unsupported(format!(
@@ -2712,7 +2651,6 @@ fn render_functions(
             let raw = render.type_source_for(&function.result, &function.generic_params);
             let method = allocated(render.names, &function.method_request).source();
             let async_method = allocated(render.names, &function.async_request).source();
-            // Restrict edits to this callable's two bodies; other symbols may share a return shape.
             for (name, asynchronous) in [(method, false), (async_method, true)] {
                 let start = source
                     .find(&format!(" {name}(\n"))
@@ -2974,15 +2912,6 @@ fn render_slot_tuple_token(
     )
 }
 
-/// The throws-type argument of a generated `HostCallable(...)` call. A throws
-/// clause the declaration left open is an implicit effect parameter the caller
-/// never binds; a host callable may throw anything, so it is stated as
-/// `unknown`. A throws type no BAML error a host builds inhabits (`never`;
-/// `baml.errors.HostCallable`, which only the engine builds) is stated as its
-/// wire metadata alone. Any other throws type is stated through the same
-/// `type_token` the parameters and result use (the type the call binds a
-/// callee's type parameters to), so a BAML error the callback throws is
-/// restated under it by its codec.
 fn host_callable_throws(
     render: &RenderContext<'_>,
     throws: &Ty,
@@ -3117,9 +3046,6 @@ fn render_argument_builder(
     body
 }
 
-/// The documentation that opens a class: a blank line, then, for an opaque
-/// standard-library class some of whose methods have no C# projection, the
-/// list of those methods and why, so the gap is stated where a host looks.
 fn unavailable_methods_doc(unavailable: &[UnavailableMethod]) -> String {
     if unavailable.is_empty() {
         return "\n".to_string();
@@ -3138,7 +3064,6 @@ fn unavailable_methods_doc(unavailable: &[UnavailableMethod]) -> String {
     doc
 }
 
-/// `text` as XML documentation character data.
 fn xml_text(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -3168,8 +3093,6 @@ fn render_class(render: &RenderContext<'_>, class: &ClassSpec<'_>) -> String {
     };
     let resource = is_resource_projection(class.name);
     let opaque = crosses_opaque(class.class);
-    // A trace selection is the options or reservation a call is traced with:
-    // the reference the runtime reads them through.
     let trace_selection = is_trace_selection(class.name);
     let implements = if resource {
         " : global::System.IDisposable".to_string()
@@ -3245,8 +3168,6 @@ fn render_class(render: &RenderContext<'_>, class: &ClassSpec<'_>) -> String {
             properties = clone_properties.join(",\n        "),
         ));
     } else if opaque {
-        // A reference to the engine's own instance: no public constructor and
-        // no fields; equal when it is the same engine reference.
         source.push_str(&format!(
             "    private readonly global::Baml.Generated.V1.BamlGeneratedOpaque opaque;\n\n    internal {name}(global::Baml.Generated.V1.BamlGeneratedOpaque opaque)\n    {{\n        this.opaque = opaque ?? throw new global::System.ArgumentNullException(nameof(opaque));\n    }}\n\n    internal global::Baml.Generated.V1.BamlGeneratedOpaque Opaque => opaque;\n\n    public bool IsClosed => opaque.IsClosed;\n\n    public {name}{generic_params} Clone() => new(opaque.Clone());\n\n    public void Dispose() => opaque.Dispose();\n\n    public bool Equals({name}{generic_params}? other) => other is not null && opaque.Equals(other.opaque);\n\n    public override bool Equals(object? obj) => Equals(obj as {name}{generic_params});\n\n    public override int GetHashCode() => opaque.GetHashCode();\n\n"
         ));
@@ -4096,8 +4017,6 @@ fn render_function_codec(
     (encode, decode)
 }
 
-/// An opaque class's instance crosses as the engine reference it holds, in
-/// both directions.
 fn render_opaque_codec(render: &RenderContext<'_>, ty: &Ty, name: &Name) -> (String, String) {
     let identity = csharp_string(&name.to_string());
     let source = render.type_source(ty);
@@ -4199,8 +4118,6 @@ fn render_builtin_codec(render: &RenderContext<'_>, ty: &Ty, name: &Name) -> (St
     }
 }
 
-/// The type factory and codec of a generic class that crosses by reference:
-/// its instance at given type arguments is the engine reference it holds.
 fn render_generic_opaque_support(render: &RenderContext<'_>, class: &ClassSpec<'_>) -> String {
     let codec = allocated(render.names, &class.generic_codec_request).source();
     let factory = allocated(render.names, &class.generic_factory_request).source();
@@ -5175,8 +5092,6 @@ fn generated_program_fqn() -> BamlFqn {
 }
 
 fn namespace_requests(name: &Name, origin: CSharpNameOrigin) -> Vec<CSharpNameRequest> {
-    // A root standard-library package's declarations live under its own
-    // namespace, never beside the user's.
     let package_root = match name.package().as_str() {
         "trace" => Some("Trace"),
         "reflect" => Some("Reflect"),
@@ -5851,7 +5766,6 @@ mod tests {
         crossing_class(name, generic_params, ClassCrossing::Fields)
     }
 
-    /// A standard-library class the compiler decided crosses as `crossing`.
     fn crossing_class(
         name: Name,
         generic_params: Vec<BaseName>,
@@ -6286,9 +6200,6 @@ mod tests {
             .join("\n")
     }
 
-    /// `function CallThrowing<E>(f: () -> int throws E) -> int throws E`: the
-    /// callback's throws type is the callee's own type parameter, bound by the
-    /// call.
     fn explicit_throws_host_callable_source() -> String {
         let function_name = Name::new(
             BaseName::new("user"),
@@ -6348,7 +6259,6 @@ mod tests {
             .join("\n")
     }
 
-    /// `function CallThrowing(f: () -> int throws <throws>) -> int`.
     fn concrete_throws_host_callable_source(throws: Ty) -> String {
         let function_name = Name::new(
             BaseName::new("user"),
@@ -6689,10 +6599,6 @@ mod tests {
         assert!(!source.contains("ResolveType<global::System.Func<"));
     }
 
-    /// A callback's declared `throws E` is the type the call binds `E` to,
-    /// stated through `E`'s type token like the parameters and result; the
-    /// static metadata would spell the unbound variable, which the decoder
-    /// refuses.
     #[test]
     fn generic_host_callable_states_its_bound_throws_type() {
         let source = explicit_throws_host_callable_source();
@@ -6701,9 +6607,6 @@ mod tests {
         assert!(!source.contains(".UnknownThrows()"), "{source}");
     }
 
-    /// A callback's concrete throws type is stated through its registered
-    /// type, whose codec restates a BAML error the callback throws; a throws
-    /// type no host-built error inhabits is stated by its metadata alone.
     #[test]
     fn concrete_host_callable_throws_type_is_stated_through_its_codec() {
         let typed = concrete_throws_host_callable_source(primitive_string());
@@ -6713,15 +6616,12 @@ mod tests {
         assert!(never.contains(".Throws(new byte[]"), "{never}");
     }
 
-    /// The implicit effect parameter of an open throws clause is recognized by
-    /// its exact spelling, the same test `host_callable_throws` routes by.
     #[test]
     fn synthetic_effect_params_are_recognized_by_their_exact_spelling() {
         let effect = Ty::TypeVar(ParamTy::new(1, BaseName::new("__effect_param_0")));
         let named = Ty::TypeVar(ParamTy::new(0, BaseName::new("E")));
         assert!(is_synthetic_effect_type(&effect));
         assert!(!is_synthetic_effect_type(&named));
-        // A name that merely starts like an effect parameter is a user's own.
         let lookalike = Ty::TypeVar(ParamTy::new(0, BaseName::new("__effect_param_x")));
         assert!(!is_synthetic_effect_type(&lookalike));
     }
@@ -6877,8 +6777,6 @@ mod tests {
 
     #[test]
     fn unit_returning_callback_is_a_plain_task() {
-        // A callback returning the unit type (`null`, also spelled `void`) is
-        // a value-less `Task`, never a `Task<BamlValue>`.
         let unit = Ty::Null;
         let source = function_type_source(&[], &unit, |_| {
             unreachable!("a unit result is never projected")
@@ -6953,8 +6851,6 @@ mod tests {
         );
     }
 
-    /// C# has no handle type yet: a host's own value has no C# shape, and its
-    /// class no definition.
     #[test]
     fn host_value_class_is_unsupported() {
         let host_value = stdlib_name("host", "Value");
@@ -7549,7 +7445,6 @@ mod tests {
             ],
             instance_methods: vec![
                 method("describe", vec![], primitive_string()),
-                // No C# shape for a reflected class: listed as unavailable.
                 method(
                     "get_class",
                     vec![argument("name", primitive_string())],
@@ -7606,8 +7501,6 @@ mod tests {
                 "generated Package omitted `{expected}`:\n{package_source}"
             );
         }
-        // A standard-library handle's `_` methods are left off its surface
-        // (see the `// BUG:` in `collect_methods`): `compile` alone is there.
         assert_eq!(
             package_source
                 .matches("public static global::Reflect.Package Compile")
@@ -7745,7 +7638,6 @@ fn render_returned_callable_wrappers(render: &RenderContext<'_>) -> String {
         }
         let name = render.returned_callable_name(&spec.ty);
         let delegate = render.type_source(&spec.ty);
-        // Same decision as `function_type_source`: a unit result is a plain `Task`.
         let returns_unit = ret.is_unit();
         let (result, task) = if returns_unit {
             (

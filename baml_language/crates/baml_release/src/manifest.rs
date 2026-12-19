@@ -30,16 +30,9 @@ pub struct BamlBridgePypi {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SdkPackage {
-    /// Registry the package was published to, e.g. `crates_io`.
     pub registry: String,
-    /// Package name as it appears on the registry, e.g. `baml_bridge`.
     pub package: String,
-    /// Registry-encoded version (the identity of the canonical version for
-    /// crates.io; pypi/npm have their own encodings).
     pub version: String,
-    /// Digest of the exact pre-publication package exercised by release
-    /// consumers. Optional for older SDK entries whose manifest contract has
-    /// not migrated yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_package_sha256: Option<String>,
 }
@@ -55,21 +48,10 @@ pub struct ToolchainManifest {
     pub vsix: Option<VsixArtifact>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub baml_bridge_pypi: Option<BamlBridgePypi>,
-    /// Engine cdylib assets (`target -> {url, sha256}`), recorded for
-    /// completeness. The dylib-loader SDKs construct these GitHub-release URLs
-    /// directly, so the loader never consults the manifest for them; `default`
-    /// keeps older manifests without this field deserializable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cffi: Option<BTreeMap<String, Artifact>>,
-    /// Generated-SDK registry coordinates (`language -> {registry, package,
-    /// version}`), e.g. `rust -> crates_io/baml_bridge`. Recorded once a
-    /// language's registry publisher lands; `default` keeps older manifests
-    /// deserializable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sdks: Option<BTreeMap<String, SdkPackage>>,
-    /// Target-only compilation library archives (`target -> {url, sha256}`),
-    /// such as `wasm32-unknown-unknown`, fetched on demand into
-    /// `<toolchain>/lib/<target>/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_libs: Option<BTreeMap<String, Artifact>>,
 }
@@ -265,7 +247,6 @@ mod tests {
 
     #[test]
     fn older_manifest_without_cffi_deserializes() {
-        // A manifest predating the cffi field must still load (serde default).
         let json =
             r#"{"schema":1,"version":"0.1.0","channel":"canary","released_at":"t","artifacts":{}}"#;
         let manifest: ToolchainManifest = serde_json::from_str(json).unwrap();

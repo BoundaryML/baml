@@ -1,16 +1,3 @@
-// Host callables — port of python_pydantic2 `test_host_callables.py`.
-// BAML invoking Swift closures, including throws crossing both ways.
-//
-// Adaptations from Python noted inline:
-// - Python asserts thrown-exception *identity* (`exc.value is raised`);
-//   Swift errors are values, so identity becomes structural equality
-//   on a unique payload.
-// - Python's `BamlError(ValidationError(...))` raised inside a
-//   callback is Swift's `BamlThrownValue(ValidationError(...))`.
-// - test_release_fires_on_drop_of_callable is xfail even in Python
-//   (GC-timing dependent); not ported.
-// - Async callables are native here (the generated closure type is
-//   `async throws`), so the async cases are plain ports.
 import XCTest
 import Baml
 import BamlBridge
@@ -20,7 +7,6 @@ private struct TestError: Error, Equatable {
     var code: Int = 0
 }
 
-/// Shared mutable state for callbacks under Swift 6 strict concurrency.
 private final class LockedBox<T>: @unchecked Sendable {
     private let lock = NSLock()
     private var value: T
@@ -104,7 +90,6 @@ final class TestHostCallables: XCTestCase {
             )
             XCTFail("expected TestError")
         } catch let error as TestError {
-            // Same-process rehydration: the ORIGINAL Swift error value.
             XCTAssertEqual(error, raised)
         }
     }
@@ -234,10 +219,6 @@ final class TestHostCallables: XCTestCase {
     }
 
     func test_host_callables_literal_union_callback_states_its_literal_types() throws {
-        // `("first" | "second" | int) -> "first" | "second" | int`: Swift
-        // spells the literals as `String`, but the callable is stated with
-        // the literal union. The return is covariant, so `-> string | int`
-        // would not fit the declared callback type.
         let result = try Baml.host_callable_tests.call_literal_union_roundtrip_callback_sync(
             callback: { value in value },
             value: .t0("second")
@@ -246,8 +227,6 @@ final class TestHostCallables: XCTestCase {
     }
 
     func test_host_callables_overlapping_container_union_callback_states_the_selected_list() throws {
-        // `int[] | string[]`: the case names the arm, so even an empty list
-        // states the arm's exact type.
         let strings = try Baml.host_callable_tests.call_overlapping_container_union_callback_sync(
             callback: { value in value },
             value: .t1(["a", "b"])
@@ -261,8 +240,6 @@ final class TestHostCallables: XCTestCase {
     }
 
     func test_host_callables_media_callback_states_the_media_type() throws {
-        // `(image) -> image`: media is the type `image`, never the stdlib
-        // class wrapping it, in the stated function type and on the wire.
         let image = Baml.baml.media.Image(
             _data: try BamlMedia.fromUrl(.image, "https://example.com/a.png", mimeType: "image/png")
         )
@@ -317,7 +294,6 @@ final class TestHostCallables: XCTestCase {
             callback: { _ in throw TestError(tag: "boom from host") },
             x: 1
         )
-        // BAML's catch reads the host error's class name.
         XCTAssertEqual(result, "caught:TestError")
     }
 
@@ -346,8 +322,6 @@ final class TestHostCallables: XCTestCase {
     }
 
     func test_host_callable_two_cbs_callbacks_named_f_and_f_returns_both_run() throws {
-        // Two callback parameters whose names differ by a `_returns` suffix
-        // each keep their own closure: `f(1) + f_returns(2)`.
         let result = try Baml.host_callable_tests.two_cbs_sync(
             f: { x in x * 10 },
             f_returns: { x in x * 100 }
@@ -356,10 +330,6 @@ final class TestHostCallables: XCTestCase {
     }
 
     func test_host_callable_hof_receives_a_baml_closure() throws {
-        // BAML hands the callback a closure of its own (`x + 1`); it arrives
-        // as a callable like any BAML closure returned to Swift, calls back
-        // into BAML each time (twice), and its result flows back through
-        // `hof`.
         let calls = LockedBox<Int>(0)
         let result = try Baml.host_callable_tests.hof_sync(cb: { f in
             calls.with { $0 += 1 }
@@ -371,11 +341,7 @@ final class TestHostCallables: XCTestCase {
         XCTAssertEqual(calls.snapshot, 1)
     }
 
-    // SDK_PARITY_LINT(skip): pins a typed SDK's completion of a forwarded panic under a single-class throws
     func test_host_callables_forwarded_panic_stays_a_panic_under_a_declared_throws_class() throws {
-        // A panic from a nested BAML call, let escape the callback, is thrown
-        // back as the panic it is: under `throws ValidationError` too, since a
-        // panic is a panic whatever the callable declares.
         do {
             _ = try Baml.host_callable_tests.call_with_typed_throws_propagating_sync(
                 callback: { _ in
@@ -391,12 +357,7 @@ final class TestHostCallables: XCTestCase {
         }
     }
 
-    // SDK_PARITY_LINT(skip): pins a typed SDK's completion of a nested call's cancellation, which it surfaces as its native cancellation
     func test_host_callables_forwarded_async_cancellation_stays_a_panic() throws {
-        // A nested async call cancelled by its task surfaces in Swift as a
-        // `CancellationError`; let escape the callback, it goes back as the
-        // `baml.panics.Cancelled` it stands for, a panic under any declared
-        // throws type, never raised as a host exception.
         do {
             _ = try Baml.host_callable_tests.call_with_typed_throws_propagating_sync(
                 callback: { _ in
@@ -414,11 +375,7 @@ final class TestHostCallables: XCTestCase {
         }
     }
 
-    // SDK_PARITY_LINT(skip): pins a forwarded BAML error completed as thrown
     func test_host_callables_forwarded_baml_error_is_thrown_as_itself() throws {
-        // A nested BAML call's error, let escape the callback, is thrown back
-        // as the value it carried, so BAML's typed catch arm matches it; a
-        // `HostCallable` wrapping it would not.
         let result = try Baml.host_callable_tests.call_with_typed_throws_sync(
             callback: { x in
                 try await Baml.host_callable_tests.call_with_typed_throws_propagating(

@@ -1,11 +1,3 @@
-// Host-supplied json must materialize with `json` container typing.
-// Port of go/function_calls/customizable/test_json_test.go (the typed
-// narrowing subset). Inbound json values from the C++ bridge carry no
-// element-type annotation on the wire; the engine must re-annotate them
-// with the `baml.json.json` alias so typed narrowing inside BAML --
-// `match (j) { let m: map<string, json> => ... }`, and therefore
-// `baml.json.path` / `path_or` -- treats them exactly like BAML-born
-// `baml.json.parse` values.
 #include <baml_sdk.h>
 #include <baml_test.h>
 
@@ -25,7 +17,6 @@ using JsonList = std::vector<::baml::box<json>>;
 
 json jstr(const char* s) { return json{std::string(s)}; }
 
-// `1` inside `levels` single-item lists.
 json nested_json_list(std::size_t levels) {
   json value{int64_t{1}};
   for (std::size_t i = 0; i < levels; ++i) {
@@ -36,7 +27,6 @@ json nested_json_list(std::size_t levels) {
   return value;
 }
 
-// `1` inside `levels` single-field objects.
 json nested_json_object(std::size_t levels) {
   json value{int64_t{1}};
   for (std::size_t i = 0; i < levels; ++i) {
@@ -47,9 +37,6 @@ json nested_json_object(std::size_t levels) {
   return value;
 }
 
-// Runs `call`, which must throw the SDK's refusal of an argument nested past
-// what the wire carries: an ordinary baml::error naming the wire, raised
-// before anything is sent, never a panic and never by exhausting the stack.
 template <typename Call>
 void expect_argument_refusal(const Call& call) {
   try {
@@ -68,10 +55,6 @@ void expect_argument_refusal(const Call& call) {
   baml_test::fail("a value nested past the wire limit crossed");
 }
 
-// Runs `call`, whose callback returns a value nested past what the wire
-// carries: the bridge cannot carry it, so the call fails with the panic BAML
-// raises for a bridge failure, `baml.panics.SdkPanic` -- never a host
-// contract violation and never a catchable host-callable error.
 template <typename Call>
 void expect_bridge_failure(const Call& call) {
   try {
@@ -91,7 +74,6 @@ void expect_bridge_failure(const Call& call) {
   baml_test::fail("a callback result nested past the wire limit crossed");
 }
 
-// {"type": "ok", "nested": {"list": [1, {"deep": "found"}]}}
 json narrowing_fixture() {
   json deep = json{JsonMap{{"deep", ::baml::box<json>(jstr("found"))}}};
   json list = json{JsonList{::baml::box<json>(json{int64_t{1}}),
@@ -101,7 +83,7 @@ json narrowing_fixture() {
                       {"nested", ::baml::box<json>(std::move(nested))}}};
 }
 
-}  // namespace
+}
 
 BAML_TEST(host_supplied_json_supports_typed_narrowing) {
   const json object = narrowing_fixture();
@@ -139,8 +121,6 @@ BAML_TEST(host_supplied_json_supports_typed_narrowing) {
 }
 
 BAML_TEST(json_returned_from_host_callback_supports_typed_narrowing) {
-  // json returned from a host callback converts on the host-return path
-  // (no argument coercion pass); it must narrow identically.
   const std::string got = baml_sdk::go_json_tests::json_callback_kind(
       [](json value) {
         return json{JsonMap{{"wrapped", ::baml::box<json>(std::move(value))}}};
@@ -150,12 +130,8 @@ BAML_TEST(json_returned_from_host_callback_supports_typed_narrowing) {
 }
 
 BAML_TEST(json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument) {
-  // Well inside the bound, the value crosses both ways.
   BAML_ASSERT(baml_sdk::go_json_tests::round_trip_json(nested_json_list(30)) ==
               nested_json_list(30));
-  // Just past it, and far past it: refused before anything is sent, with the
-  // error an argument that cannot be encoded raises, never by exhausting the
-  // stack.
   for (const std::size_t levels : {std::size_t{60}, std::size_t{1000}}) {
     expect_argument_refusal([levels] {
       baml_sdk::go_json_tests::round_trip_json(nested_json_list(levels));
@@ -168,12 +144,9 @@ BAML_TEST(json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument) {
 
 BAML_TEST(
     json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result) {
-  // Well inside the bound, the callback's result crosses.
   BAML_ASSERT(baml_sdk::go_json_tests::call_json_callback(
                   [](json) { return nested_json_list(30); },
                   json{int64_t{1}}) == nested_json_list(30));
-  // Past it, the bridge cannot carry the result: it is refused before it is
-  // sent, and the call raises the engine's panic for a bridge failure.
   for (const std::size_t levels : {std::size_t{60}, std::size_t{200}}) {
     expect_bridge_failure([levels] {
       baml_sdk::go_json_tests::call_json_callback(
@@ -188,14 +161,7 @@ BAML_TEST(
   }
 }
 
-// SDK_PARITY_LINT(skip): pins the C++ encoder's exact wire measure at its cut.
 BAML_TEST(json_nested_to_the_wire_limit_crosses_and_one_level_more_does_not) {
-  // The wire carries 100 nested messages. A stated json list level costs two
-  // (the list and its item), a map level three (the map, its entry, the
-  // value), and the outermost statement two more; an argument sits two
-  // messages below the call, a callback's result one below the completion.
-  // So 48 list levels or 32 map levels cross either way, and one more is
-  // refused, as an argument and as a result alike.
   BAML_ASSERT_EQ(baml_sdk::go_json_tests::json_kind(nested_json_list(48)),
                  std::string("array"));
   BAML_ASSERT_EQ(baml_sdk::go_json_tests::json_kind(nested_json_object(32)),

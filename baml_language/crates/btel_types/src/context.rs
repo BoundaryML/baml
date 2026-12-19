@@ -1,5 +1,3 @@
-//! Owned execution context, independent of whether telemetry is enabled.
-
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -21,13 +19,9 @@ static EMPTY: ContextData = ContextData {
     distinct_id: None,
 };
 
-/// A frame owns one pointer, not a copy of its ancestor's metadata.
-/// Empty roots need no allocation. Published versions are immutable.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Context(Option<Arc<ContextData>>);
 
-/// Missing keys inherit; null values remove keys. A null identity inherits.
-/// Tombstones must survive builder composition until invocation entry.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContextPatch {
     pub metadata: BTreeMap<String, Option<ContextValue>>,
@@ -48,7 +42,6 @@ impl ContextPatch {
 }
 
 impl Context {
-    /// Identity of an immutable version, not value equality (notably for NaN).
     pub fn same_version(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (Some(left), Some(right)) => Arc::ptr_eq(left, right),

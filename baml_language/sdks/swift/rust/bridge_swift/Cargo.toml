@@ -1,8 +1,3 @@
-# Swift-facing FFI artifact. Unlike Python (PyO3) and Node (napi), Swift
-# consumes the C ABI directly: this crate re-exports `bridge_cffi`'s
-# `extern "C"` surface and builds it as a staticlib, which
-# `scripts/build-xcframework.sh` wraps into `BamlBridgeFFI.xcframework`
-# for the SwiftPM package at `sdks/swift/`.
 [package]
 name = "bridge_swift"
 edition.workspace = true
@@ -18,8 +13,6 @@ crate-type = [ "staticlib", "rlib" ]
 default = [ "bundle-http", "aws-crypto" ]
 bundle-http = [ "bridge_cffi/bundle-http" ]
 aws-crypto = [ "bundle-http", "bridge_cffi/aws-crypto" ]
-# Apple targets can also use ring; the iOS feasibility work validated
-# ring + rustls-platform-verifier on-device.
 ring-crypto = [ "bundle-http", "bridge_cffi/ring-crypto" ]
 
 [dependencies]

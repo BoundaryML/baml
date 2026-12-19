@@ -7,11 +7,6 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/**
- * [asFlow]'s drain semantics, exercised through the internal [streamFlow] seam
- * with a fake `next` supplier (a real `BamlStream` is engine-backed and `final`,
- * so it cannot be constructed offline; the seam keeps the loop testable).
- */
 class StreamFlowTest {
 
     @Test
@@ -34,8 +29,6 @@ class StreamFlowTest {
 
     @Test
     fun null_partials_are_emitted_only_the_sentinel_terminates() = runTest {
-        // `null` is a valid partial value (Done, not null, is the
-        // terminator), so it must be emitted.
         val items: List<Any?> = listOf("a", null, "b", Done())
         val cursor = items.iterator()
         val flow: Flow<String?> = streamFlow { cursor.next() }
@@ -50,7 +43,6 @@ class StreamFlowTest {
             pulls++
             Done()
         }
-        // Building the flow drove nothing.
         assertEquals(0, pulls)
         flow.toList()
         assertEquals(1, pulls)

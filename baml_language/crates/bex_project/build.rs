@@ -1,13 +1,3 @@
-//! Embed the stdlib interface blobs this crate's transient runtime compiler
-//! serves its stdlib roots from.
-//!
-//! Cargo keys `OUT_DIR` and reruns this script with the exact compiler
-//! dependency graph, so the embedded bytes cannot outlive the build that
-//! produced their `PackageInterface` layout.
-//!
-//! The interface derivation lives in `baml_db::stdlib_prefix`, shared with
-//! the test-side artifact in `baml_tests`.
-
 use baml_db::{ProjectDatabase, stdlib_prefix::stdlib_interfaces};
 
 #[path = "src/precompiled_stdlib_config.rs"]

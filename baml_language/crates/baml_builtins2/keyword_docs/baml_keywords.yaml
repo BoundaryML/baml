@@ -1090,8 +1090,6 @@ with:
   details: |
     `with` is a contextual keyword, not a general operator — it is only special right after a `test`/`testset` name (selecting the test runner expression) or after `spawn` (listing `baml.spawn.Modifier` values, applied left to right). Everywhere else `with` is an ordinary identifier and may be used as a variable or field name.
 
-# ── Cross-language SDKs (baml bridge build) ──────────────────────────────────
-
 baml_sdk:
   summary: "Call your BAML functions from another language via a generated SDK."
   syntax: |
@@ -1160,8 +1158,6 @@ typescript:
       const ticket = await ClassifyTicket("login is broken");
 
     See also: `baml describe baml_sdk`, `baml describe python`.
-
-# ── Pattern matching (alias topics for `match`) ──────────────────────────────
 
 patterns:
   summary: "Where patterns appear: match arms, the `is` operator, and `if let`."

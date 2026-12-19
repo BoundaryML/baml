@@ -3,11 +3,6 @@ import { ChevronDown } from 'lucide-react';
 
 import { cn } from '../../lib/utils';
 
-/** A native `<select>` styled to match `Input`. Native rather than a radix
- *  popover: option lists here are plain strings, and the native control keeps
- *  keyboard/scroll behavior for free inside webviews. `className` lands on the
- *  `<select>` itself (the kit's override contract — same as `input.tsx`); the
- *  wrapper div only positions the chevron. */
 function Select({ className, ...props }: React.ComponentProps<'select'>) {
   return (
     <div className="relative inline-flex w-full">

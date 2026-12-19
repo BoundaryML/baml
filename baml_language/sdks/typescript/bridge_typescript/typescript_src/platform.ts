@@ -32,7 +32,6 @@ export function observeHostCallbackResult(callId: number, error: boolean, value:
 
 const callbackContexts = new Map<string, AsyncResource>();
 
-/** Capture the SDK entry, rather than the lifetime of a registered callable. */
 export function captureCallbackContext(callId: bigint): () => void {
     const key = callId.toString();
     const entry = new AsyncResource('BamlCall', { requireManualDestroy: true });
@@ -43,8 +42,6 @@ export function captureCallbackContext(callId: bigint): () => void {
     };
 }
 
-// Retain Promise executions even after their BAML entry removes its waiter.
-// This also owns the callback/arguments and causal context through real exit.
 const activeHostExecutions = new Map<number, {
     resource: AsyncResource;
     callback: () => void | Promise<void>;
@@ -53,7 +50,6 @@ const activeHostExecutions = new Map<number, {
     completion?: Promise<void>;
 }>();
 
-/** Each execution owns a child context through Promise settlement/cleanup. */
 export function runHostCallback(
     callId: number, args: Buffer, callback: () => void | Promise<void>, lease?: object, markerIdentity?: object,
 ): void | Promise<void> {
@@ -61,7 +57,7 @@ export function runHostCallback(
     const origin = _startHostCallExecution(lease);
     if (origin === null || origin === undefined) {
         _finishHostCallExecution(lease);
-        return; // Cancellation won before this queued execution started.
+        return;
     }
     const invoke = (): void | Promise<void> => {
         const resource = new AsyncResource('BamlHostCallback', { requireManualDestroy: true });
@@ -91,16 +87,11 @@ export function runHostCallback(
     };
     const entry = callbackContexts.get(origin);
     if (entry) return entry.runInAsyncScope(invoke);
-    return invoke(); // Raw native callers do not install an SDK entry context.
+    return invoke();
 }
 
 export const supportsSyncStreamPulls = true;
 
-/**
- * How the bridge binds a user function as a host callable on this platform.
- * On Node the bridge builds the threadsafe function itself, so it is handed
- * the dispatch wrapper and the host marker.
- */
 export function registerCallableDispatch(
     dispatch: (callId: number, argsBytes: Buffer, execution?: object) => void,
     marker: object | undefined,

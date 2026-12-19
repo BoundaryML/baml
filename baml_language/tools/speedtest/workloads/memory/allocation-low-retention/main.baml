@@ -1,7 +1,3 @@
-// Allocation under retention (from the native-bench allocation_retention
-// case): 128 batches of 2,048 small objects, each with an int array; the last
-// 4 batches stay alive, so the collector or reference counts do real
-// work as the survivors churn.
 class Cell {
   value: int
   payload: int[]

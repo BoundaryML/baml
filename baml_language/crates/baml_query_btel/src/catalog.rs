@@ -1,17 +1,3 @@
-//! The public relations: `processes`, `profiler`, `spans` and
-//! `span_announcements`, the tables local `baml query` and the cloud share.
-//! Each is a TEMP view over the internal tables, created on every query
-//! connection so its definition always matches this binary.
-//!
-//! IDs render as text. `process_id` is 32 hex digits. Spans (function calls,
-//! futures and network requests) are `<recording_id>:<n>`, unique across
-//! recordings, the pair `trace.SpanId` holds. Profiler nodes are 16 hex
-//! digits hashed from the function names on their path, so the same node
-//! has the same ID in every process. Timestamps are RFC 3339 UTC; durations are nanoseconds, NULL
-//! when the clock evidence cannot support them. `type_args`, `input_args`,
-//! `output_value`, `network_event_values`, `error_value`, `context_metadata`,
-//! `status_history`, `self_usage` and `total_usage` are BAML values: navigate
-//! them with `['key']` and `[index]`.
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -19,7 +5,6 @@ pub struct Column {
     pub name: &'static str,
     #[serde(rename = "type")]
     pub sql_type: &'static str,
-    /// A BAML value column: supports bracket navigation, rendered on output.
     pub value: bool,
     pub doc: &'static str,
 }
@@ -34,7 +19,6 @@ pub struct Relation {
 }
 
 impl Relation {
-    /// The `CREATE TEMP VIEW` statement for this relation.
     pub fn create_sql(&self) -> String {
         self.view.to_owned()
     }
@@ -580,11 +564,6 @@ WHERE n.defined = 1 OR n.outcome IS NOT NULL",
 
 pub const RELATIONS: &[Relation] = &[PROCESSES, PROFILER, SPANS, SPAN_ANNOUNCEMENTS];
 
-/// Id columns a filter can use indexes for: `(relation, column, prefix)`.
-/// The relation's view also selects the id's stored parts as hidden columns
-/// `__<column>_rec` and `__<column>_key`, which the SQL translator adds to
-/// `=` and `IN` on the id. The prefix is the id's kind, as `__btel_key`
-/// takes it (empty for spans).
 pub const KEYS: &[(&str, &str, &str)] = &[
     ("spans", "span_id", ""),
     ("spans", "future_id", ""),
@@ -594,7 +573,6 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("span_announcements", "parent_span_id", ""),
 ];
 
-/// The kind of `relation.column` when it is an indexable id.
 pub fn key(relation: &str, column: &str) -> Option<&'static str> {
     KEYS.iter()
         .find(|(r, c, _)| r.eq_ignore_ascii_case(relation) && c.eq_ignore_ascii_case(column))
@@ -622,9 +600,6 @@ mod tests {
             .unwrap()
     }
 
-    /// Whether `step` scans what the query builds itself (a co-routine, a
-    /// materialized subquery, constant rows such as the network provider
-    /// tables): it reads no recording's rows.
     fn scans_built_rows(plan: &[(i64, i64, String)], step: &str) -> bool {
         let Some(scanned) = step.strip_prefix("SCAN ") else {
             return false;
@@ -637,10 +612,6 @@ mod tests {
             })
     }
 
-    /// Without statistics, SQLite may look rows up by recording alone inside
-    /// a loop, rescanning the recording's history once per row. No relation
-    /// may plan that way: every inner lookup narrows past `rec`, and full
-    /// scans only drive the outermost loop of a (non-correlated) query.
     fn assert_no_rescan(name: &str, plan: &[(i64, i64, String)]) {
         let detail = |id: i64| {
             plan.iter()
@@ -655,10 +626,8 @@ mod tests {
                 continue;
             }
             let inner = !outer_loops.insert(*parent) || detail(*parent).starts_with("CORRELATED");
-            // A compound view's second branch is a second outer loop.
             let compound =
                 detail(*parent).starts_with("COMPOUND") || detail(*parent).starts_with("UNION ALL");
-            // json_each walks one row's command arguments.
             let rescans = step.ends_with("(rec=?)")
                 || (inner
                     && !compound
@@ -685,21 +654,17 @@ mod tests {
             let sql = format!("SELECT * FROM {}", relation.name);
             assert_no_rescan(relation.name, &plan(&conn, &sql));
         }
-        // Keyed filters narrow to one row per branch, on an index.
         for (relation, column, _) in super::KEYS {
             let sql = format!(
                 "SELECT * FROM {relation} WHERE __{column}_rec = 1 AND __{column}_key = x'0000000000000001'"
             );
             let plan = plan(&conn, &sql);
-            // A future's own future_id is derived from its parent: that
-            // branch reads the recording's futures once.
             if *column != "future_id" {
                 assert_no_rescan(relation, &plan);
                 assert!(
                     plan.iter()
                         .filter(|(_, _, step)| step.starts_with("SCAN "))
                         .all(|(_, _, step)| {
-                            // Only the view's own rows, already narrowed.
                             step == &format!("SCAN {relation}")
                                 || step.contains("VIRTUAL TABLE")
                                 || scans_built_rows(&plan, step)
@@ -710,7 +675,6 @@ mod tests {
         }
     }
 
-    /// Every relation's documented columns are exactly its view's columns.
     #[test]
     fn documented_columns_match_views() {
         let conn = connection();
@@ -723,7 +687,6 @@ mod tests {
                 names.iter().partition(|name| name.starts_with("__"));
             let documented: Vec<&str> = relation.columns.iter().map(|c| c.name).collect();
             assert_eq!(actual, documented, "{}", relation.name);
-            // Hidden columns are exactly the stored parts of its keyed ids.
             let keyed: Vec<String> = super::KEYS
                 .iter()
                 .filter(|(r, _, _)| *r == relation.name)

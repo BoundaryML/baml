@@ -1,17 +1,7 @@
-/**
- * Shared heading extraction for BEP content.
- *
- * Both the rendered markdown (BepContent) and the table of contents derive
- * heading anchor ids from this module. Keeping one implementation is what
- * guarantees TOC clicks land on an element that actually exists.
- */
-
 export interface HeadingInfo {
-  /** Anchor id (deduped slug) */
   id: string;
   text: string;
   level: number;
-  /** 1-indexed line number within the frontmatter-stripped content */
   line: number;
 }
 
@@ -29,13 +19,6 @@ export function slugifyHeading(value: string): string {
     .replace(/^-|-$/g, "");
 }
 
-/**
- * Extract headings (h1-h4) from markdown, skipping fenced code blocks so
- * `# comment` lines inside ``` fences don't produce phantom TOC entries or
- * shift the duplicate-slug counters.
- *
- * @param content - Markdown WITHOUT frontmatter (see stripFrontmatter)
- */
 export function extractHeadings(content: string): HeadingInfo[] {
   if (!content) return [];
 

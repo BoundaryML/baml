@@ -1,10 +1,3 @@
-// Internal helpers behind `ai.wire.resolve_media`: the url/base64 resolution
-// itself. MIME-type inference is `baml.media.<Kind>.infer_mime_type`. Nothing
-// here is part of the public ai surface.
-
-/// (internal) The content `media` holds, as base64, without fetching; `""`
-/// when it holds none. A URL reference's loaded content counts only when the
-/// provider wants bytes (`fetch_url`): otherwise the URL is what is sent.
 function _held_base64(media: baml.media.Media, fetch_url: bool) -> string {
     if (media._url != null && !fetch_url) {
         return "";
@@ -40,12 +33,6 @@ function _resolve_media_content(
                     mime_type: media_url.slice(5, separator),
                 };
             }
-            // A percent-encoded `data:` URL has no base64 payload to lift out.
-            // Falling through would either hand a provider a URL it cannot
-            // fetch or hand `baml.http.fetch` a scheme it does not speak, both
-            // of which surface as something unrelated to the real problem.
-            // (The Vercel images client rejects the same shape in
-            // `_gw_images_value`.)
             let preview = if (media_url.length() > 48) {
                 `${media_url.slice(0, 48)}...`
             } else {
@@ -62,9 +49,6 @@ function _resolve_media_content(
                 mime_type: mime,
             };
         }
-        // A remote fetch gets a bounded deadline (the default is unbounded).
-        // Preserve Timeout for the invocation boundary; other transport errors
-        // become a typed, classified NetworkFailure.
         let response = baml.http
             .fetch(media_url, timeout = baml.time.Duration.from_seconds(30)) catch_all (e) {
                 let timeout: baml.errors.Timeout => throw timeout,
@@ -105,8 +89,6 @@ function _resolve_media_content(
         return root.wire.ResolvedMedia {
             url: null,
             base64: body.to_base64(),
-            // HTTP allows whitespace around the `;` parameter separator, so the
-            // subtype must be trimmed or providers reject the declared type.
             mime_type: (response_mime.split(";").at(0) ?? mime).trim(),
         };
     }
@@ -115,8 +97,6 @@ function _resolve_media_content(
     };
 }
 
-/// (internal) Preview-only counterpart to `_resolve_media_content`. Ordinary URLs
-/// remain references rather than being passed to `baml.http.fetch`.
 function _resolve_media_preview_content(
     url: string?,
     inline: string,
@@ -155,8 +135,6 @@ function _resolve_media_preview_content(
     };
 }
 
-/// (internal) What `media` is to a model, by its MIME type: `"image"`,
-/// `"audio"`, `"video"` or `"pdf"`, else `""`.
 function modality(media: baml.media.Media) -> string throws never {
     let mime = media.effective_mime_type().to_lower_case();
     if (mime == "application/pdf") {

@@ -6,7 +6,6 @@ export const dynamic = 'force-dynamic';
 
 type Context = { params: Promise<{ id: string }> };
 
-/** Marks a question answered or open again. Admin only. */
 export async function PATCH(request: NextRequest, { params }: Context) {
   if (!isAdmin(request.headers.get('authorization'))) {
     return error('Unauthorized', 401);
@@ -24,7 +23,6 @@ export async function PATCH(request: NextRequest, { params }: Context) {
   return board(redis);
 }
 
-/** Deletes a question. Admin only. */
 export async function DELETE(request: NextRequest, { params }: Context) {
   if (!isAdmin(request.headers.get('authorization'))) {
     return error('Unauthorized', 401);

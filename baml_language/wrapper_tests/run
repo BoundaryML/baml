@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Build adapters and run the identical BAML suite against each candidate."""
 
 import argparse
 import json
@@ -53,7 +52,6 @@ suffix = ".exe" if os.name == "nt" else ""
 target_suffix = (".exe" if "windows" in args.target else "") if args.target else suffix
 cross_target = args.target
 if args.target:
-    # rustc -vV reports a line such as "host: aarch64-apple-darwin".
     host = re.search(
         r"^host: (.+)$",
         subprocess.check_output(["rustc", "-vV"], cwd=workspace, text=True),
@@ -167,8 +165,6 @@ with tempfile.TemporaryDirectory(prefix="wrapper-suite-") as directory:
     )
     failed = False
     if not args.release_artifacts and not args.filter:
-        # The wrapper's own unit tests, such as its command-line parser, run
-        # from source and need no candidate.
         print("Running wrapper unit tests", flush=True)
         result = subprocess.run(
             [

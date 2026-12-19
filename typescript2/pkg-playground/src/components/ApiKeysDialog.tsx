@@ -35,27 +35,16 @@ interface ApiKeysDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   envVars: Record<string, string>;
-  /** Keys the project is known to need — accumulated from runtime requests. */
   requiredKeys: Set<string>;
-  /** Original process env vars from the server's shell. */
   shellEnvVars: Record<string, string>;
-  /** Shell keys that the user has manually overridden or deleted. */
   shellOverriddenKeys: Set<string>;
-  /** Shell keys that the user has deleted. */
   shellDeletedKeys: Set<string>;
   onSetEnvVar: (key: string, value: string) => void;
   onDeleteEnvVar: (key: string) => void;
   onImportEnvVars: (vars: Record<string, string>) => void;
-  /** Revert a key to its original shell value. */
   onRevertToShell: (key: string) => void;
-  /**
-   * Whether to surface the Boundary gateway toggle. promptfiddle shows it; the
-   * VS Code extension and CLI playground hide it even if present in the env.
-   */
   showProxyEnvVar?: boolean;
-  /** Whether the gateway is on (BOUNDARY_PROXY_URL present in the BAML env). */
   proxyEnabled?: boolean;
-  /** Flip the gateway on/off. */
   onToggleProxy?: (enabled: boolean) => void;
 }
 
@@ -88,18 +77,14 @@ export const ApiKeysDialog: FC<ApiKeysDialogProps> = ({
 
   const missingKeys = new Set([...requiredKeys].filter((k) => !envVars[k]));
 
-  // Primary keys: required by BAML + manually added (not from shell) + overridden/deleted shell keys
   const primaryKeys = useMemo(() => {
     const keys = new Set<string>();
     for (const k of requiredKeys) keys.add(k);
     for (const k of shellDeletedKeys) keys.add(k);
     for (const k of shellOverriddenKeys) keys.add(k);
-    // Manually added keys (in envVars but not from shell and not already required)
     for (const k of Object.keys(envVars)) {
       if (!(k in shellEnvVars)) keys.add(k);
     }
-    // BOUNDARY_PROXY_URL never appears as a normal row: promptfiddle renders it
-    // in its own toggle section, everywhere else it's hidden entirely.
     keys.delete(BOUNDARY_PROXY_URL_KEY);
     return [...keys].sort();
   }, [
@@ -110,8 +95,6 @@ export const ApiKeysDialog: FC<ApiKeysDialogProps> = ({
     shellOverriddenKeys,
   ]);
 
-  // Shell keys not already shown in primary section. The proxy var is never
-  // listed here — it's either pinned to the primary section or fully hidden.
   const shellOnlyKeys = useMemo(() => {
     const primarySet = new Set(primaryKeys);
     const keys = Object.keys(shellEnvVars).filter(
@@ -176,9 +159,6 @@ export const ApiKeysDialog: FC<ApiKeysDialogProps> = ({
         >
           Use Boundary LLM gateway free tier
         </span>
-        {/* Reserve the same trailing width as the two icon buttons (eye +
-            trash) on normal rows so it lines up, and center the switch
-            between those two columns. */}
         <div className="flex items-center justify-center shrink-0 w-16">
           <button
             type="button"
@@ -308,10 +288,8 @@ export const ApiKeysDialog: FC<ApiKeysDialogProps> = ({
         </DialogHeader>
 
         <div className="flex-1 overflow-auto p-4 space-y-3">
-          {/* Proxy toggle: pinned first, always visible (promptfiddle only) */}
           {showProxyEnvVar && renderProxySection()}
 
-          {/* Primary section: required + manually added */}
           {primaryKeys.length > 0 && (
             <div className="space-y-2">{primaryKeys.map(renderRow)}</div>
           )}
@@ -323,7 +301,6 @@ export const ApiKeysDialog: FC<ApiKeysDialogProps> = ({
             </div>
           )}
 
-          {/* Add new key */}
           <div className="flex items-center gap-2 pt-2 border-t border-vsc-border">
             <Input
               placeholder="KEY"
@@ -345,7 +322,6 @@ export const ApiKeysDialog: FC<ApiKeysDialogProps> = ({
             </Button>
           </div>
 
-          {/* .env Import */}
           {importMode ? (
             <div className="space-y-2 pt-2">
               <Textarea
@@ -384,7 +360,6 @@ export const ApiKeysDialog: FC<ApiKeysDialogProps> = ({
             </Button>
           )}
 
-          {/* Shell environment section (collapsible) */}
           {shellVarCount > 0 && (
             <div className="pt-2 border-t border-vsc-border">
               <button
@@ -402,7 +377,6 @@ export const ApiKeysDialog: FC<ApiKeysDialogProps> = ({
 
               {shellExpanded && (
                 <div className="mt-2 space-y-2">
-                  {/* Search filter */}
                   <div className="relative">
                     <Search
                       size={12}

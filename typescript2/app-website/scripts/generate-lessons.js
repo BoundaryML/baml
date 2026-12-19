@@ -2,11 +2,9 @@ const fs = require('fs');
 const path = require('path');
 
 function directoryNameToTitle(dirName) {
-  // Strip numeric prefix and first dash, then convert remaining dashes to spaces
   const withoutPrefix = dirName.replace(/^\d+-/, '');
   const withSpaces = withoutPrefix.replace(/-/g, ' ');
 
-  // Convert to Title Case
   return withSpaces.replace(
     /\w\S*/g,
     (txt) => txt.charAt(0).toUpperCase() + txt.substr(1).toLowerCase(),
@@ -19,14 +17,13 @@ function generateLessonsJson() {
   const lessonsDir = path.join(__dirname, '../lessons');
   const lessons = [];
 
-  // Get all lesson directories
   const lessonDirs = fs
     .readdirSync(lessonsDir)
     .filter((item) => {
       const itemPath = path.join(lessonsDir, item);
       return fs.statSync(itemPath).isDirectory();
     })
-    .sort(); // Sort to ensure consistent order
+    .sort();
 
   lessonDirs.forEach((lessonId) => {
     console.log(`Processing lesson: ${lessonId}`);
@@ -40,13 +37,11 @@ function generateLessonsJson() {
       pages: [],
     };
 
-    // Add lesson overview if it exists
     const overviewPath = path.join(lessonDir, 'index.md');
     if (fs.existsSync(overviewPath)) {
       lesson.overview = fs.readFileSync(overviewPath, 'utf-8');
     }
 
-    // Process pages
     if (fs.existsSync(pagesDir)) {
       const pageDirs = fs
         .readdirSync(pagesDir)
@@ -54,7 +49,7 @@ function generateLessonsJson() {
           const itemPath = path.join(pagesDir, item);
           return fs.statSync(itemPath).isDirectory();
         })
-        .sort(); // Sort to ensure consistent order
+        .sort();
 
       pageDirs.forEach((pageId) => {
         console.log(`  Processing page: ${pageId}`);
@@ -81,13 +76,11 @@ function generateLessonsJson() {
           fileContents: {},
         };
 
-        // Read all files in the page directory
         const pageFiles = fs.readdirSync(pageDir);
         pageFiles.forEach((fileName) => {
           const filePath = path.join(pageDir, fileName);
           const stat = fs.statSync(filePath);
 
-          // Skip directories and config files
           if (
             stat.isDirectory() ||
             fileName === 'page.json' ||
@@ -107,7 +100,6 @@ function generateLessonsJson() {
     lessons.push(lesson);
   });
 
-  // Write the big JSON file
   const outputPath = path.join(__dirname, '../src/lib/lessons.json');
   fs.writeFileSync(outputPath, JSON.stringify(lessons, null, 2));
   console.log('✅ Generated lessons.json');

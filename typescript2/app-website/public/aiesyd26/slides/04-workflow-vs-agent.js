@@ -1,11 +1,8 @@
-// Act 1: static workflow vs agent (Rung 0). Loaded right after the cold open + harness slide.
 (() => {
   Deck.title("act-1", "talk", "Act 1", "Static workflow vs agent", [
     "So if the harness is the program around the model, how much of the work should your code decide ahead of time, and how much should the model decide?",
   ]);
 
-  // Shared layout: a kicker and a heading at the top, a figure below. Arrowheads are per-slide
-  // markers (ids must be unique in the document).
   const css = `
     <style>
       .a3 .kicker{position:absolute;left:140px;top:110px}
@@ -21,7 +18,6 @@
     </style>`;
   const arrowDefs = (id) => `<defs><marker id="${id}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z"/></marker></defs>`;
 
-  // ---- 16: static workflow or agent? ----
   Deck.add({
     id: "workflow-or-agent",
     section: "talk",
@@ -62,7 +58,6 @@
       <div class="node big" style="left:1460px;top:552px" data-at="1"><b>tools</b><small>http, code</small></div>`,
   });
 
-  // ---- 16a: the autonomy ladder ----
   Deck.add({
     id: "autonomy-ladder",
     section: "talk",
@@ -89,15 +84,12 @@
       </div>`,
   });
 
-  // ---- 17-20: the growing workflow ----
-  // The three steps sit in one row; 18-20 reuse the row so slides cross-fade in place.
   const ROW = [["classify", 300], ["template", 760], ["send", 1220]];
   const ROW_Y = 560, NODE_W = 340;
   const rowNodes = (subs, on = ["", "", ""]) => ROW.map(([t, x], i) =>
     `<div class="node main" style="left:${x}px;top:${ROW_Y}px;width:${NODE_W}px" ${on[i]}><b>${t}</b><small>${subs[i]}</small></div>`).join("");
   const rowEdges = (attrs = ["", ""]) => [0, 1].map((i) =>
     `<line x1="${ROW[i][1] + NODE_W + 8}" y1="${ROW_Y + 59}" x2="${ROW[i + 1][1] - 10}" y2="${ROW_Y + 59}" ${attrs[i]}/>`).join("");
-  // the labels the classifier may pick from: the developer wrote this list ahead of time
   const LABELS = ["meeting_notes", "invoice_reminder", "follow_up"];
   const labelList = (attrs = {}, wrap = "") => `<div class="lbls" ${wrap}><span class="lbl">labels you wrote</span>
     ${LABELS.map((l) => `<span class="lab" ${attrs[l] || ""}>${l}</span>`).join("")}</div>`;
@@ -182,8 +174,6 @@
       <div class="why" data-at="2">no branch for this</div>`,
   });
 
-  // 20: branches pile on. Four waves, then the original three steps light up inside the mess.
-  // Twig = [label, x, y]; edges join a twig to a row node or an earlier twig.
   const rnd = ((a) => () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; })(20);
   const twigW = (l) => l.length * 13.3 + 36;
@@ -253,7 +243,6 @@
       ${rowNodes(["pick a label", "fill the blanks", "mail.send"], ['data-on="4:hot"', 'data-on="4:hot"', 'data-on="4:hot"'])}`,
   });
 
-  // ---- 21 ----
   Deck.add({
     id: "cant-predict",
     section: "talk",
@@ -264,9 +253,6 @@
     html: `<h2>You can't predict every input</h2>`,
   });
 
-  // ---- 22-23: ARC ----
-  // ARC-AGI-1 task a5313dff (training set): fill every closed red shape with blue.
-  // From ~/aie-sydney-demos/4-arc-agent/tasks/a5313dff.json. Colours are ARC's own palette.
   const PAL = ["#000000", "#0074D9", "#FF4136", "#2ECC40", "#FFDC00", "#AAAAAA", "#F012BE", "#FF851B", "#7FDBFF", "#870C25"];
   const TASK = {
     train: [
@@ -284,8 +270,6 @@
       o: ["002222200", "002111200", "002111200", "222222200", "211120000", "212120000", "211122222", "222220000", "000020000"],
     },
   };
-  // a grid: one <i> per cell. `from` (optional) is the grid the cells start as; cells that differ
-  // recolour from from to rows when the grid gets the class "solved".
   const grid = (rows, cell, { from = null, attrs = "" } = {}) => {
     let k = 0;
     const cells = rows.map((row, r) => row.split("").map((v, c) => {
@@ -332,7 +316,6 @@
       <span class="lbls lbl">task a5313dff · input → output</span>`,
   });
 
-  // the open region at rows 4-5, cols 5-8 of the test grid: looks like a box, isn't closed
   const TC = 48;
   Deck.add({
     id: "arc-guess",
@@ -370,7 +353,6 @@
       </div>`,
   });
 
-  // the meme, right after the room tries the puzzle
   Deck.add({
     id: "news-for-you",
     section: "talk",
@@ -393,8 +375,6 @@
     html: `<div class="kicker">François Chollet · 2019</div><h2>It measures learning, not knowing</h2>`,
   });
 
-  // ---- 25-26: icecuber ----
-  // The 42 functions registered in icecuber's DSL (top-quarks/ARC-solution, src/brute2.cpp), in source order.
   const FNS = ["filterCol", "eraseCol", "colShape", "compress", "getPos", "getSize", "hull", "toOrigin", "Fill", "interior",
     "border", "center", "majCol", "rigid", "count", "smear", "makeBorder", "makeBorder2", "compress2", "connect", "spreadCols",
     "half", "Move", "embed", "wrap", "broadcast", "repeat", "mirror", "cut", "splitCols", "splitAll", "splitColumns",
@@ -430,7 +410,6 @@
       <div class="chain" data-at="2"><span class="x">image</span>${CHAIN.map((f) => `<span class="ar">→</span><span class="step">${f}</span>`).join("")}<span class="lbl">up to 4 deep</span></div>`,
   });
 
-  // run time by search depth, from the write-up: depth 3 is ~15x depth 2, depth 4 ~20x depth 3
   const DEPTH = [["depth 2", 1, "1×"], ["depth 3", 15, "15×"], ["depth 4", 300, "300×"]];
   Deck.add({
     id: "icecuber-score",
@@ -468,7 +447,6 @@
       </div>`,
   });
 
-  // ---- 27-29: the bitter lesson ----
   Deck.add({
     id: "bitter-lesson",
     section: "talk",
@@ -490,7 +468,6 @@
       </div>`,
   });
 
-  // one figure: performance against compute. Curve paths checked numerically: they cross near (1257, 515).
   const HAND = "M220 880 C 380 600 560 520 820 510 S 1400 520 1700 545";
   const GEN = "M220 905 C 760 900 1000 820 1180 600 S 1500 390 1740 370";
   Deck.add({
@@ -543,7 +520,6 @@
       </svg>`,
   });
 
-  // ---- 30-31: ARC-AGI-3 ----
   Deck.add({
     id: "arc3-page",
     section: "talk",

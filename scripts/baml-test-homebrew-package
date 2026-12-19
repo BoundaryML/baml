@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Install and test the generated formula using the exact local release archives."""
 
 from __future__ import annotations
 
@@ -54,7 +53,6 @@ def main():
         run("git", "-C", str(tap), "-c", "user.name=boundaryml-release-bot", "-c", "user.email=boundaryml-release-bot@users.noreply.github.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-m", "Local wrapper release verification")
         run("brew", "trust", "--formula", FORMULA)
         run("brew", "audit", "--strict", FORMULA)
-        # A separate formula name and no links preserve any installed baml.
         run("brew", "install", "--build-from-source", "--skip-link", FORMULA)
         run("brew", "test", FORMULA)
         run("brew", "linkage", "--test", FORMULA)

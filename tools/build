@@ -36,11 +36,11 @@ while [ $# -gt 0 ]; do
             _test_mode=1
             shift
             ;;
-        --) # End of all options
+        --)
             shift
             break
             ;;
-        *) # No more options
+        *)
             break
             ;;
     esac
@@ -51,7 +51,6 @@ if [ "$_help_mode" -eq 1 ]; then
     exit 0
 fi
 
-# Display the status of flags
 if [ "$_watch_mode" -eq 1 ]; then
     echo "Interactive mode is enabled."
 else

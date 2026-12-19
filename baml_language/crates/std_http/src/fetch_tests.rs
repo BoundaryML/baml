@@ -1,7 +1,3 @@
-//! Host-fetch behaviour against an in-process fake host. Each test runs in
-//! its own process under nextest, so the installed host is per test.
-
-// Links the definitions of the `baml_native_rt_*` hooks this code reaches.
 #[cfg(not(target_family = "wasm"))]
 extern crate bex2_runtime;
 
@@ -16,7 +12,6 @@ use baml_native_rt::host::{self, Host, OpId, Status};
 
 use super::*;
 
-/// Records requests and aborts; tests complete operations by hand.
 #[derive(Default)]
 struct FakeHost {
     started: Mutex<Vec<(OpId, Vec<u8>)>>,
@@ -156,7 +151,6 @@ fn request_encoding_and_response_head() {
     };
     assert_eq!(bytes, b"hello world");
     assert!(!buffered);
-    // A second read reports the body as consumed.
     assert_eq!(
         ready(consume_response_bytes(state)).err(),
         Some(HttpRequestError::Io(
@@ -220,7 +214,6 @@ fn errors_and_timeouts_match_the_native_messages() {
         }) if d == Duration::from_secs(2)
     ));
 
-    // Errors detected before the host is called.
     assert!(matches!(
         ready(get("not a url")),
         Err(HttpRequestError::Io(m)) if m.starts_with("Failed to build HTTP request for 'not a url'")
@@ -244,7 +237,6 @@ fn errors_and_timeouts_match_the_native_messages() {
         Err(HttpRequestError::Io(m)) if m.starts_with("Invalid HTTP header name 'bad header'")
     ));
 
-    // A malformed head is an Io error; so is End before any head.
     let mut fut = pin!(get("https://example.test/"));
     assert!(poll_once(fut.as_mut()).is_pending());
     send(fake.last().0, Status::Data, b"{\"status\":0}");
@@ -302,7 +294,6 @@ fn dropping_the_request_aborts_and_late_completions_are_ignored() {
     assert!(!host::complete(op, Status::Data as u32, head(200, &[])));
     assert_eq!(host::live_op_count(), 0);
 
-    // Dropping an unread live body aborts too.
     let mut fut = pin!(get("https://example.test/"));
     assert!(poll_once(fut.as_mut()).is_pending());
     let op = fake.last().0;
@@ -398,14 +389,12 @@ fn sse_stream_delivers_batches_incrementally() {
     drop(next);
     assert_eq!(batch, r#"[{"event":"message","data":"one","id":null}]"#);
 
-    // Two events in one chunk arrive as one batch.
     send(op, Status::Data, b"o\n\ndata: three\n\n");
     assert_eq!(
         ready(next_sse_batch(&inner)).unwrap().unwrap(),
         r#"[{"event":"message","data":"two","id":null},{"event":"message","data":"three","id":null}]"#
     );
 
-    // A pending event without the blank line is flushed at End.
     send(op, Status::Data, b"data: last");
     send(op, Status::End, b"");
     assert_eq!(
@@ -493,13 +482,11 @@ fn sse_parser_handles_large_chunked_line_and_split_crlf() {
     let mut parser = crate::sse::SseParser::default();
     let r = parser.feed(b"data: ");
     assert!(r.error.is_none() && r.events.is_empty());
-    // Feed 256 KiB in 256-byte chunks: with O(n) scan_pos this completes in < 10ms.
     let chunk = vec![b'x'; 256];
     for _ in 0..1024 {
         let r = parser.feed(&chunk);
         assert!(r.error.is_none() && r.events.is_empty());
     }
-    // Split `\r\n` across chunk boundary right after the huge line.
     let r = parser.feed(b"\r");
     assert!(r.error.is_none() && r.events.is_empty());
     let r = parser.feed(b"\n");
@@ -513,7 +500,6 @@ fn sse_parser_handles_large_chunked_line_and_split_crlf() {
 
 #[test]
 fn sse_parser_rejects_unbounded_line_and_event_overflow() {
-    // 1. Exact MAX_SSE_LINE_BYTES followed by a trailing `\r` across a chunk boundary succeeds.
     let mut p_exact = crate::sse::SseParser::default();
     let mut exact = vec![b'a'; crate::sse::MAX_SSE_LINE_BYTES];
     exact[..6].copy_from_slice(b"data: ");
@@ -528,7 +514,6 @@ fn sse_parser_rejects_unbounded_line_and_event_overflow() {
     assert!(r.error.is_none());
     assert_eq!(r.events.len(), 1);
 
-    // 2. Incomplete line with no newline exceeding MAX_SSE_LINE_BYTES preserves earlier valid events.
     let mut p_line = crate::sse::SseParser::default();
     let mut mixed = b"data: keep-me\n\n".to_vec();
     mixed.resize(mixed.len() + crate::sse::MAX_SSE_LINE_BYTES + 1, b'a');
@@ -537,7 +522,6 @@ fn sse_parser_rejects_unbounded_line_and_event_overflow() {
     assert_eq!(r.events.len(), 1);
     assert_eq!(r.events[0].data, "keep-me");
 
-    // 3. Many `data:` lines without a blank line exceeding MAX_SSE_EVENT_BYTES fails cleanly.
     let mut p_event = crate::sse::SseParser::default();
     let mut line = Vec::with_capacity(6 + 1024 * 1024 + 1);
     line.extend_from_slice(b"data: ");
@@ -548,8 +532,6 @@ fn sse_parser_rejects_unbounded_line_and_event_overflow() {
     }
     assert!(p_event.feed(&line).error.is_some());
 
-    // 4. Sticky large `id:` repeated across many small events splits cleanly into
-    //    bounded batches instead of aborting the stream, delivering all 16 events.
     let mut p_batch = crate::sse::SseParser::default();
     let mut big_id = b"id: ".to_vec();
     big_id.resize(4 + 2 * 1024 * 1024, b'z');
@@ -592,14 +574,12 @@ fn sse_parser_rejects_unbounded_line_and_event_overflow() {
         "expected multiple bounded batches, got {batches}"
     );
 
-    // 5. Leading UTF-8 BOM is stripped even when the very first chunk carries EOF.
     let mut p_bom_eof = crate::sse::SseParser::default();
     let r_bom = p_bom_eof.feed_chunk(b"\xEF\xBB\xBFdata: bom-eof", true);
     assert!(r_bom.error.is_none());
     assert_eq!(r_bom.events.len(), 1);
     assert_eq!(r_bom.events[0].data, "bom-eof");
 
-    // 6. Invalid low surrogate in JSON response head fails without panic.
     let bad = br#"{"status":200,"url":"https://example.test/\uD800\u0041","headers":[]}"#;
     assert!(decode_response_head(bad).is_err());
 }

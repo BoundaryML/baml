@@ -38,7 +38,6 @@ const TestPanel = () => {
   );
   const testHistory = useAtomValue(testHistoryAtom);
 
-  // forgive me for this any
   const getHistoryButtonColor = (test: any, isSelected: boolean) => {
     const status = test.response?.status as TestState['status'];
     const finalState = test.response?.response_status as DoneTestStatusType;
@@ -419,18 +418,6 @@ const RenderDoneResponse: React.FC<{
 
   return null;
 };
-
-// const RenderLLMResponse: React.FC<{ response: WasmLLMFailure }> = ({ response }) => {
-//   return (
-//     <div className="text-xs space-y-0.5">
-//       <div className="text-muted-foreground">Client: <span className="text-foreground">{response.client_name()}</span></div>
-//       <div className="text-muted-foreground">Model: <span className="text-foreground">{response.model || 'N/A'}</span></div>
-//       <div className="text-muted-foreground">Latency: <span className="text-foreground">{response.latency_ms.toString()}ms</span></div>
-//       <div className="text-muted-foreground">Error Code: <span className="text-foreground">{response.code}</span></div>
-//       <div className="text-muted-foreground">Message: <span className="text-foreground">{response.message}</span></div>
-//     </div>
-//   );
-// }
 
 function RenderLLMFailure({ response }: { response: WasmLLMFailure }) {
   const [isExpanded, setIsExpanded] = useState(false);

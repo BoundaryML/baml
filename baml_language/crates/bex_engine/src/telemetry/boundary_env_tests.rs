@@ -21,7 +21,6 @@ fn from_boundary_env() {
         (Some(""), Some(""), false),
         (Some("not a URL"), Some(KEY), true),
         (Some("http://example.invalid/"), Some(KEY), true),
-        // Endpoint validation happens before discovering credentials.
         (Some("http://localhost:1234/"), Some(KEY), true),
         (
             Some("https://user:pass@example.invalid/?q=1#f"),
@@ -71,7 +70,6 @@ fn from_boundary_env() {
 
     let (url, key, enabled) = cases[case.parse::<usize>().unwrap()];
     let recording = if url == Some(URL) && key != Some("local") {
-        // The supported endpoint override wins over the manifest default.
         TelemetryRecording::from_boundary_defaults(None, Some("not a URL"))
     } else {
         TelemetryRecording::from_boundary_env()

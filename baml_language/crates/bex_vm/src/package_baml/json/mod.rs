@@ -1,16 +1,3 @@
-//! Native handlers for the `baml.json` namespace: `parse` and the `_`-prefixed
-//! natives behind `decode<T>`, `from`, `stringify`, `to<T>`, and the
-//! structural decode that `OpenAI` structured outputs use.
-//!
-//! No path goes through a `serde_json::Value`: `text` reads JSON text into
-//! VM values, `decode_text` reads it straight into a declared type,
-//! `decode` decodes `json` values into one, and `encode` writes VM values
-//! as text or as `json` values.
-//!
-//! The generic natives read their type-arg `T` from
-//! `vm.current_call_type_args()`, populated by the call-instruction handler
-//! from the leading `LoadType` operand. See `BexVm::pending_call_type_args`.
-
 mod decode;
 mod decode_text;
 mod encode;
@@ -39,10 +26,6 @@ use crate::{
     errors::{VmInternalError, VmRustFnError},
 };
 
-/// The runtime type of an untyped `json` value: the recursive `baml.json.json`
-/// alias (`null | bool | int | bigint | float | string | json[] | map<string, json>`).
-/// Recursive aliases stay opaque in `RealizedTy`, so this is the most precise
-/// element/value type available for containers parsed from untyped JSON.
 pub(super) fn json_alias_ty(vm: &BexVm) -> RealizedTy {
     let head = vm
         .stdlib_heads()
@@ -53,8 +36,6 @@ pub(super) fn json_alias_ty(vm: &BexVm) -> RealizedTy {
 
 const STRING_MAP_REQUIRED: &str = "JSON requires maps with string keys";
 
-/// The error for a JSON object or array that contains itself: the walks
-/// refuse it where they meet it again instead of descending forever.
 const CYCLIC_JSON: &str = "cyclic json value: the document contains itself";
 
 const JSON_PARSE_ERROR: baml_base::LangItem = crate::lang_items::BAML_JSON_PARSE_ERROR;
@@ -62,9 +43,6 @@ const JSON_DECODE_ERROR: baml_base::LangItem = crate::lang_items::BAML_JSON_DECO
 const JSON_SERIALIZATION_ERROR: baml_base::LangItem =
     crate::lang_items::BAML_JSON_SERIALIZATION_ERROR;
 
-// ─── Trait implementation ─────────────────────────────────────────────────────
-
-/// The call's type argument `T`.
 fn type_arg(vm: &BexVm, native: &str) -> Result<RealizedTy, VmRustFnError> {
     vm.current_call_type_args().first().cloned().ok_or_else(|| {
         VmRustFnError::InternalError(VmInternalError::MissingNativeFunction {
@@ -92,14 +70,12 @@ impl BamlNamespaceJson for PackageBamlImpl {
         let s = normalized.as_ref();
         let naming = JsonNaming::new(aliased);
         let mut lookups = Lookups::take(vm, naming);
-        // With no override in reach, `T` reads the text in one pass.
         if !lookups.reaches_override(vm, &ty)
             && let Some(value) = decode_text::decode(vm, s, &ty, &mut lookups.plans)
         {
             lookups.store(vm);
             return NativeCallResult::Done(value);
         }
-        // `to<T>(parse(s))`: the text decode failed, or an override can run.
         match text::parse(vm, s) {
             Ok(json) => Decoder::new(naming).run(vm, json, &ty, Root::Dispatch, lookups),
             Err(text::Stop) => {
@@ -147,18 +123,12 @@ impl BamlNamespaceJson for PackageBamlImpl {
     }
 }
 
-/// Entry point for `baml._to_json_default`: `from` with the default options.
 pub(super) fn render_to_json_honoring_overrides(vm: &mut BexVm, value: Value) -> NativeCallResult {
     encode::render_json(vm, value, WriteOptions::DEFAULT, Finish::Json)
 }
 
 pub(super) use encode::structural_json_text;
 
-/// Reads the target type `T` from the call's type-args and decodes `j` as it,
-/// the root structurally — the `baml._from_json_structural_default` native,
-/// the body every implicit `baml.FromJson` implementation runs. The root's
-/// own rule is not consulted (it IS this body); its fields, elements and
-/// values honor theirs.
 pub(super) fn json_to_structural_default(vm: &mut BexVm, j: Value) -> NativeCallResult {
     match type_arg(vm, "to") {
         Ok(ty) => {
@@ -169,16 +139,8 @@ pub(super) fn json_to_structural_default(vm: &mut BexVm, j: Value) -> NativeCall
     }
 }
 
-/// The widest indent `stringify` takes, in spaces or characters per level:
-/// JavaScript's `JSON.stringify` stops at the same width. Without a cap, a huge
-/// count would ask the allocator for the whole indent string up front.
 const MAX_INDENT: usize = 10;
 
-/// The text `baml.json.stringify` writes for one nesting level, from its
-/// `indent` argument: that many spaces for an `int`, the string itself for a
-/// `string`. A negative count, anything wider than [`MAX_INDENT`], or a string
-/// holding anything other than JSON whitespace (which would make the text
-/// invalid JSON), is refused.
 fn indent_text(vm: &mut BexVm, indent: Value) -> Result<String, VmRustFnError> {
     let refused = match (indent.as_int(), indent.kind()) {
         (Some(count), _) => match usize::try_from(count) {
@@ -211,16 +173,11 @@ fn indent_text(vm: &mut BexVm, indent: Value) -> Result<String, VmRustFnError> {
     Err(raise_serialize(vm, refused, "", "indent"))
 }
 
-// ─── JSON objects ────────────────────────────────────────────────────────────
-
-/// Whether `map` has string keys, the only keys a JSON object has.
 fn string_keyed(vm: &BexVm, map: &Map) -> bool {
     matches!(*map.key_ty, RealizedTy::String)
         || baml_type::normalize::is_string_key(map.key_ty.as_ty(), vm)
 }
 
-/// The value under `key` (whose map hash is `hash`) in the string-keyed map
-/// at `ptr`.
 fn object_get(vm: &BexVm, ptr: HeapPtr, hash: u64, key: &str) -> Option<Value> {
     let Object::Map(map) = vm.get_object(ptr) else {
         return None;
@@ -231,9 +188,6 @@ fn object_get(vm: &BexVm, ptr: HeapPtr, hash: u64, key: &str) -> Option<Value> {
     })
 }
 
-/// The `map<string, json>` a [`plan::Rest`] field of `plan` holds, read from
-/// the object at `ptr`: a `json` copy, so the instance owns all of it, or why
-/// it can't be copied, as [`copy_json`] refuses.
 fn rest_value(
     vm: &mut BexVm,
     ptr: HeapPtr,
@@ -262,7 +216,6 @@ fn rest_value(
     copy_json(vm, kept)
 }
 
-/// Whether `value` is of `literal`'s JSON kind, and that kind's name.
 fn tag_kind(vm: &BexVm, value: Value, literal: &RealizedTy) -> (bool, &'static str) {
     use baml_type::Literal;
     let kind = decode::kind_of(vm, value);
@@ -279,10 +232,6 @@ fn tag_kind(vm: &BexVm, value: Value, literal: &RealizedTy) -> (bool, &'static s
     }
 }
 
-/// Why the object at `ptr` is not a `@json.fallback` class of `plan`, and the
-/// key that is about when the object holds it: the object has to hold each key
-/// the class's literal fields name, the union's tag, as the JSON kind of its
-/// literal. The value itself is whatever the server sent.
 fn fallback_tag_error(
     vm: &BexVm,
     ptr: HeapPtr,
@@ -300,7 +249,6 @@ fn fallback_tag_error(
     })
 }
 
-/// The entries of the string-keyed map at `ptr`, in order.
 fn string_entries(vm: &BexVm, ptr: HeapPtr) -> Vec<(BexStr, Value)> {
     let Object::Map(map) = vm.get_object(ptr) else {
         return Vec::new();
@@ -311,7 +259,6 @@ fn string_entries(vm: &BexVm, ptr: HeapPtr) -> Vec<(BexStr, Value)> {
         .collect()
 }
 
-/// Whether the JSON key `written` is a value of the map key type `key`.
 fn key_fits(vm: &BexVm, written: &str, key: &RealizedTy) -> bool {
     baml_type::normalize::is_subtype(
         &baml_type::Ty::Literal(
@@ -323,18 +270,9 @@ fn key_fits(vm: &BexVm, written: &str, key: &RealizedTy) -> bool {
     )
 }
 
-/// `json` copied as a `json` value, as it has always been copied into a
-/// `json` or `unknown` target: every array and map is new, leaves are shared
-/// (a float that is not finite too, as `from` keeps it), a bigint that fits
-/// `int` is an `int`, an enum variant is its declared name, and a value with
-/// no JSON form is `null`. A container met again inside itself, or a map
-/// whose keys are not strings, is refused: its message and its path inside
-/// `json`.
 fn copy_json(vm: &mut BexVm, json: Value) -> Result<Value, (&'static str, String)> {
-    /// A container being copied: what it holds and what it has so far.
     struct Copying {
         ptr: HeapPtr,
-        /// Each child, with its key in a map.
         children: Vec<(Option<(u64, Value)>, Value)>,
         copied: Vec<Value>,
         is_map: bool,
@@ -457,7 +395,6 @@ fn copy_json(vm: &mut BexVm, json: Value) -> Result<Value, (&'static str, String
     }
 }
 
-/// A heap leaf of a `json` value, copied by [`copy_json`]'s rules.
 fn copy_leaf(vm: &mut BexVm, value: Value, ptr: HeapPtr) -> Value {
     let name = match vm.get_object(ptr) {
         Object::Float(_) | Object::Int(_) | Object::String(_) => return value,
@@ -480,15 +417,12 @@ fn copy_leaf(vm: &mut BexVm, value: Value, ptr: HeapPtr) -> Value {
     }
 }
 
-/// The containers a walk is inside, by pointer: scanned while few, hashed
-/// once deep, so a deep value costs no more per level than a shallow one.
 #[derive(Default)]
 pub(super) struct OpenSet {
     few: Vec<HeapPtr>,
     many: Option<rustc_hash::FxHashSet<HeapPtr>>,
 }
 
-/// Containers [`OpenSet`] scans before it hashes.
 const OPEN_SCANNED: usize = 32;
 
 impl OpenSet {
@@ -527,10 +461,6 @@ impl OpenSet {
     }
 }
 
-// ─── Shared decode rules ─────────────────────────────────────────────────────
-
-/// Decode signed decimal text without passing through `f64`. Check the size
-/// before parsing so untrusted JSON cannot allocate an unbounded integer.
 fn parse_decimal_bigint(text: &str) -> Option<num_bigint::BigInt> {
     let (negative, digits) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
@@ -548,10 +478,6 @@ fn parse_decimal_bigint(text: &str) -> Option<num_bigint::BigInt> {
     (value.bits() <= baml_type::MAX_BIGINT_BITS).then_some(value)
 }
 
-/// The members a value of `ty` may decode as at one JSON node: with each
-/// union flattened and each recursive alias other than `json` replaced by its
-/// definition. An alias met again while unfolding contributes nothing: it took
-/// no JSON to reach, so it is an unguarded member, which adds no values.
 fn alias_members(
     vm: &BexVm,
     ty: &RealizedTy,
@@ -581,8 +507,6 @@ fn alias_members(
     }
 }
 
-/// The variant of the enum at `head` that JSON writes as `written` under
-/// `naming`, or `Err` when `head` is not an enum.
 fn variant_named(
     vm: &BexVm,
     head: TypeHead,
@@ -598,8 +522,6 @@ fn variant_named(
     }
 }
 
-/// The variant JSON writes as `written`, when that is how it writes the
-/// variant `name` of the enum at `head`.
 fn variant_written_as(
     vm: &BexVm,
     head: TypeHead,
@@ -623,18 +545,11 @@ fn variant_written_as(
     variant_named(vm, head, written, naming).ok().flatten()
 }
 
-// ─── Media ───────────────────────────────────────────────────────────────────
-
-/// The kind of `head` if it is a `baml.media` class. Its `baml.ToJson` and
-/// `baml.FromJson` give its JSON form; a structural read, such as a union's
-/// probe of its members, calls no `from_json` and reads that form here.
 fn json_media(vm: &BexVm, head: TypeHead) -> Option<ConcreteMediaKind> {
     vm.class_media(head)
         .and_then(baml_type::MediaKind::concrete)
 }
 
-/// The string fields of a tagged media object; a field that is absent or not
-/// a string is `None`.
 #[derive(Default)]
 struct MediaFields {
     kind: Option<String>,
@@ -644,8 +559,6 @@ struct MediaFields {
     name: Option<String>,
 }
 
-/// The media value of kind `kind` (an instance of the class at `head`) a
-/// tagged object describes, or the message saying what is wrong with it.
 fn build_media(
     vm: &mut BexVm,
     fields: &MediaFields,
@@ -679,7 +592,6 @@ fn build_media(
         ("base64" | "inline", None) => {
             bex_vm_types::MediaValue::from_base64(kind, value.into(), mime)
         }
-        // Reading a path out of data would let any JSON name a file to read.
         ("file", _) => {
             return Err(
                 "media source `file` is not supported: a file is read when the value \
@@ -703,8 +615,6 @@ fn build_media(
 pub(crate) fn read_media_value(vm: &BexVm, value: Value) -> Option<Arc<bex_vm_types::MediaValue>> {
     super::media::read_media(vm.get_instance(value.as_object_ptr()?)?)
 }
-
-// ─── Error throwers ───────────────────────────────────────────────────────────
 
 fn throw_json_parse_error(vm: &mut BexVm, message: String) -> Value {
     let class_ptr = vm.lang_object(JSON_PARSE_ERROR);

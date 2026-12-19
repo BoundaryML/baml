@@ -1,9 +1,5 @@
 package sdk_test
 
-// A generic class the runtime keeps to itself (`baml.sap._ParseCache<T>`): an
-// instance crosses as a reference at its type arguments, so its methods bind
-// `T` from the receiver, and two references to one engine instance are Equal.
-
 import (
 	"context"
 	"testing"
@@ -23,8 +19,6 @@ func Test_generic_references_method_binds_the_class_type_argument_from_its_recei
 	if err != nil || number != 41 {
 		t.Fatalf("int cache parse = %d, %v", number, err)
 	}
-	// The same text read at another type argument: the binding is the
-	// receiver's, not a default.
 	texts, err := baml.SapNewParseCache[string](ctx)
 	if err != nil {
 		t.Fatalf("new string cache: %v", err)
@@ -46,8 +40,6 @@ func Test_generic_references_reference_carries_its_type_arguments(t *testing.T) 
 	if err != nil {
 		t.Fatalf("new string cache: %v", err)
 	}
-	// A cache built at a type argument stated by name binds its methods to
-	// that argument.
 	texts, err := baml_go.DecodeAs[baml.SapParseCache[string]](value)
 	if err != nil {
 		t.Fatalf("decode string cache: %v", err)

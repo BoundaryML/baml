@@ -113,8 +113,6 @@ export function BepTableOfContents({ content, className }: BepTableOfContentsPro
 
     const observer = observerRef.current;
 
-    // The markdown renders asynchronously, so some headings may not be in
-    // the DOM yet — keep retrying until they appear (or we time out).
     let cancelled = false;
     const pending = new Set(headings.map((h) => h.id));
     const deadline = Date.now() + 5000;
@@ -140,9 +138,6 @@ export function BepTableOfContents({ content, className }: BepTableOfContentsPro
     };
   }, [headings, getActiveHeading]);
 
-  // Honor a #hash on initial load. The markdown renders asynchronously
-  // (MarkdownHooks), so the browser's native anchor jump fires before the
-  // heading exists — retry briefly until it appears.
   const scrolledToHashRef = useRef(false);
   useEffect(() => {
     if (scrolledToHashRef.current || headings.length === 0) return;
@@ -174,22 +169,16 @@ export function BepTableOfContents({ content, className }: BepTableOfContentsPro
     const element = document.getElementById(id);
     if (!element) return;
 
-    // Scroll the element into view with proper offset
-    // Using scrollIntoView with block: "start" and the CSS scroll-mt-24 class on headings
     element.scrollIntoView({ 
       behavior: "smooth", 
       block: "start",
       inline: "nearest"
     });
 
-    // Update active state immediately for better UX
     setActiveId(id);
     
-    // Close mobile menu after navigation
     setIsMobileExpanded(false);
 
-    // Also update the URL hash for better navigation history
-    // This doesn't cause a scroll jump because we already scrolled
     window.history.replaceState(null, "", `#${id}`);
   }, []);
 
@@ -201,7 +190,6 @@ export function BepTableOfContents({ content, className }: BepTableOfContentsPro
 
   return (
     <>
-      {/* Mobile TOC - collapsible at top */}
       <div className={cn("xl:hidden mb-6", className)}>
         <div className="border rounded-lg bg-card">
           <button
@@ -234,7 +222,6 @@ export function BepTableOfContents({ content, className }: BepTableOfContentsPro
         </div>
       </div>
 
-      {/* Desktop TOC - fixed sidebar on right */}
       <nav
         className="hidden xl:block fixed right-8 top-32 w-56 max-h-[calc(100vh-10rem)] overflow-y-auto"
         aria-label="Table of contents"

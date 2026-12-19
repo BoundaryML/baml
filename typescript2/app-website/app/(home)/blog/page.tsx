@@ -34,15 +34,8 @@ export const metadata: Metadata = {
   title: 'Blog',
 };
 
-// The blog index. It opens on the newest article, then a hand-picked "Start here" row (posts with
-// `featured: true`), the latest release notes, and the articles by date, Engineering by default. A
-// filter (`?tags=research`, `?tags=release`, `?tags=all` for everything, ...) changes only that last
-// list; the sections above it stay. /changelog redirects to `?tags=release`. Archived posts aren't
-// listed, and neither are posts from before a fixed cutoff date (INDEX_SINCE in ./_lib/topics).
-
 type Filter = 'all' | 'release' | Topic;
 
-// Everything, then Engineering, the default view at /blog itself, then the rest.
 const FILTERS: { href: string; key: Filter; label: string }[] = [
   { href: '/blog?tags=all', key: 'all', label: 'Everything' },
   ...[...TOPICS]
@@ -65,17 +58,14 @@ const ROW_GRID =
 const ROW_TITLE =
   'max-w-[34ch] font-display font-medium text-[22px] md:text-[26px] leading-[1.2] tracking-[-0.03em] text-head transition-colors';
 
-/** The filter named by `?tags=`, or Engineering, the default. */
 function readFilter(tags: string | string[] | undefined): Filter {
   const key = Array.isArray(tags) ? tags[0] : tags;
   if (key === 'release' || key === 'all') return key;
   return key && isTopic(key) ? key : 'engineering';
 }
 
-/** One row of the list: a post, or Launch Week's posts gathered into one entry. */
 type Row = { kind: 'post'; post: Post } | { kind: 'group'; days: Post[] };
 
-/** The list's rows, with Launch Week's posts folded into one row where its announcement sat. */
 function toRows(posts: Post[]): Row[] {
   const days = posts
     .filter((p) => p.slug.startsWith(LAUNCH_WEEK_PREFIX))
@@ -91,15 +81,12 @@ function toRows(posts: Post[]): Row[] {
   return rows;
 }
 
-/** A post's date as a `<time>`. */
 function PostDate({ post }: { post: Post }) {
   return (
     <time dateTime={isoPostDate(post.date)}>{formatPostDate(post.date)}</time>
   );
 }
 
-/** A post's row in the list: the date, then the title and description, then its topic, author, and
- *  reading time. */
 function PostRow({ post }: { post: Post }) {
   const topic = topicLabel(post);
   return (
@@ -126,7 +113,6 @@ function PostRow({ post }: { post: Post }) {
   );
 }
 
-/** Launch Week as one row: the title links to the announcement, and each day links to its post. */
 function LaunchWeekRow({ days }: { days: Post[] }) {
   const [announcement, ...rest] = days;
   return (
@@ -169,7 +155,6 @@ function LaunchWeekRow({ days }: { days: Post[] }) {
   );
 }
 
-/** The newest article, large, at the top of the unfiltered index. */
 function Lead({ post }: { post: Post }) {
   const topic = topicLabel(post);
   return (
@@ -211,7 +196,6 @@ function Lead({ post }: { post: Post }) {
   );
 }
 
-/** The hand-picked posts to read first: the ones marked `featured`. */
 function StartHere({ posts }: { posts: Post[] }) {
   return (
     <section
@@ -252,7 +236,6 @@ function StartHere({ posts }: { posts: Post[] }) {
   );
 }
 
-/** The latest few releases, with a link to all of them. */
 function ReleaseNotes({ posts }: { posts: Post[] }) {
   return (
     <section
@@ -292,7 +275,6 @@ function ReleaseNotes({ posts }: { posts: Post[] }) {
   );
 }
 
-/** The blog index: the newest article, the start-here picks, release notes, then the filtered list. */
 export default async function BlogIndex({
   searchParams,
 }: {
@@ -304,8 +286,6 @@ export default async function BlogIndex({
   const articles = posts.filter((p) => p.type === 'article');
   const releases = posts.filter((p) => p.type === 'release');
 
-  // The lead, Start here, and release notes stay put under every filter, so picking one changes only
-  // the list below them. "All posts" means all: the lead is listed there too.
   const lead = articles.at(0);
   const featured = articles.filter((p) => p.featured && p !== lead);
   const listed =
@@ -351,7 +331,6 @@ export default async function BlogIndex({
           className={`flex flex-wrap gap-x-6 gap-y-2 text-[15px] ${lead ? 'mt-6' : ''}`}
         >
           {FILTERS.filter(
-            // A topic with nothing on the index has no tab, unless it's the one asked for.
             ({ key }) =>
               key === 'all' ||
               key === 'engineering' ||

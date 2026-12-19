@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Writes the job summary: one row per step, then the codequality report.
 set -euo pipefail
 
 work="${RUNNER_TEMP:?}/baml-action"
@@ -28,7 +27,6 @@ result() {
   echo "| \`baml codequality\` | $(result "${OUTCOME_CODEQUALITY:-}") |"
   echo
   if [[ -f "$work/codequality.md" ]]; then
-    # The comment marker is for finding the PR comment; keep it out of the summary.
     sed '1{/^<!-- baml-action:codequality/d;}' "$work/codequality.md"
   fi
 } >>"$GITHUB_STEP_SUMMARY"

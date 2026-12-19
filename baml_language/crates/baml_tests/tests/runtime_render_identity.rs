@@ -1,11 +1,3 @@
-//! BEP-066 R-3 executable oracles now live in
-//! `baml_src/runtime_render_identity/` as native BAML tests. This file
-//! keeps only the host-boundary case: `ai.OutputFormat._render` declares
-//! `throws never` yet throws `RenderPrompt` for a program the compiler
-//! admitted but cannot render, so the error is uncatchable in BAML and the
-//! runtime reports the undeclared throw as an internal error that still
-//! carries the render diagnostic.
-
 use baml_tests::baml_test;
 
 #[tokio::test]

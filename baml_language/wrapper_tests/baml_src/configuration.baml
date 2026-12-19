@@ -1,5 +1,3 @@
-// Configuration validation, preservation, and diagnostics.
-
 testset "configuration validation" {
     let candidate = root.harness.Candidate.from_environment();
 
@@ -216,8 +214,6 @@ testset "configuration validation" {
         fixture.config("canary");
         fixture.channel("canary", NEXT_VERSION);
         fixture.absent(NEXT_VERSION);
-        // Prime metadata before denying the final state commit. Unique
-        // temporary filenames must not be part of this failure fixture.
         fixture.manage(candidate, ["toolchain", "status"]);
         let blocked = if (fixture.windows) {
             CHANNEL_STATE_FILE
@@ -391,7 +387,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("config.toml"),
             `missing diagnostic config.toml: ${output.stderr.to_string()}`,
@@ -419,7 +414,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("baml.toml"),
             `missing diagnostic baml.toml: ${output.stderr.to_string()}`,
@@ -447,7 +441,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("baml.toml"),
             `missing diagnostic baml.toml: ${output.stderr.to_string()}`,
@@ -475,7 +468,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("baml.toml"),
             `missing diagnostic baml.toml: ${output.stderr.to_string()}`,
@@ -503,7 +495,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("baml.toml"),
             `missing diagnostic baml.toml: ${output.stderr.to_string()}`,
@@ -531,7 +522,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("baml.toml"),
             `missing diagnostic baml.toml: ${output.stderr.to_string()}`,
@@ -559,7 +549,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("baml.toml"),
             `missing diagnostic baml.toml: ${output.stderr.to_string()}`,
@@ -587,7 +576,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("baml.toml"),
             `missing diagnostic baml.toml: ${output.stderr.to_string()}`,
@@ -615,7 +603,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("config.toml"),
             `missing diagnostic config.toml: ${output.stderr.to_string()}`,
@@ -650,7 +637,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("state.toml"),
             `missing diagnostic state.toml: ${output.stderr.to_string()}`,
@@ -685,7 +671,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("state.toml"),
             `missing diagnostic state.toml: ${output.stderr.to_string()}`,
@@ -710,7 +695,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("config.toml"),
             `missing diagnostic config.toml: ${output.stderr.to_string()}`,
@@ -738,7 +722,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("state.toml"),
             `missing diagnostic state.toml: ${output.stderr.to_string()}`,
@@ -763,7 +746,6 @@ testset "configuration validation" {
                 && !baml.fs.exists(`${fixture.root}/baml/toolchains/${NEXT_VERSION}`),
             "write did not preflight complete document",
         );
-        // Observe all preflight effects before accepting the known diagnostic gap.
         root.harness.require(
             output.stderr.to_string().includes("baml.toml"),
             `missing diagnostic baml.toml: ${output.stderr.to_string()}`,

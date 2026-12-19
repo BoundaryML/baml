@@ -12,8 +12,6 @@ export const metadata = createMetadata({
   title: 'Adopting Boundary and BAML',
 });
 
-// Each homepage adoption card links to its route here. How BAML works is its own page.
-
 export default async function Page() {
   const html = await highlightAll();
   return (

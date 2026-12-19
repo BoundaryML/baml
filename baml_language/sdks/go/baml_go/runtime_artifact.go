@@ -26,7 +26,6 @@ const (
 	defaultRuntimeManifestBaseURL  = "https://pkg.boundaryml.com/manifest/v1"
 )
 
-// RuntimeArtifact identifies one immutable native BAML runtime artifact.
 type RuntimeArtifact struct {
 	Version       string
 	Target        string
@@ -37,14 +36,8 @@ type RuntimeArtifact struct {
 	Filename      string
 }
 
-// RuntimeConfig controls how the native BAML runtime is resolved. Configure
-// it before the first generated BAML call. Zero values inherit environment
-// defaults: BAML_BRIDGE_PATH, BAML_BRIDGE_DISABLE_DOWNLOAD and
-// BAML_MANIFEST_BASE_URL. Artifact, Version and Target have no environment
-// form.
 type RuntimeConfig struct {
 	LibraryPath string
-	// CacheDir overrides the derived cache root, $BAML_HOME/bridges.
 	CacheDir        string
 	Version         string
 	Target          string
@@ -61,8 +54,6 @@ var configuredRuntime struct {
 
 var artifactLocks sync.Map
 
-// ConfigureRuntime sets process-wide native-runtime resolution. It may be
-// called repeatedly until a runtime has been loaded.
 func ConfigureRuntime(config RuntimeConfig) error {
 	if err := nativeRuntime.acquire(context.Background()); err != nil {
 		return err
@@ -133,9 +124,6 @@ func currentRuntimeConfig() (RuntimeConfig, error) {
 		return RuntimeConfig{}, err
 	}
 	config.DisableDownload = config.DisableDownload || disabled
-	// The toolchain-version skip itself is applied by the native library when
-	// the bridge registers; this only enforces that it is used with an
-	// explicit library.
 	skip, _, err := envBool("DEV_BAML_BRIDGE_SKIP_VERSION_CHECK")
 	if err != nil {
 		return RuntimeConfig{}, err
@@ -146,15 +134,10 @@ func currentRuntimeConfig() (RuntimeConfig, error) {
 	return config, nil
 }
 
-// envString returns the trimmed value of an environment variable; unset and
-// empty both mean unset.
 func envString(name string) string {
 	return strings.TrimSpace(os.Getenv(name))
 }
 
-// envBool parses a boolean environment variable with the shared BAML rules:
-// case-insensitive 1/true/yes/on or 0/false/no/off, empty means unset, and
-// anything else is an error.
 func envBool(name string) (value bool, present bool, err error) {
 	raw := envString(name)
 	switch strings.ToLower(raw) {
@@ -362,13 +345,6 @@ func safePathSegment(value string) bool {
 	return value != "." && value != ".." && filepath.Base(value) == value
 }
 
-// bamlHome resolves the BAML root the same way baml_release does: BAML_HOME
-// when non-empty, else .baml under the user's home directory (HOME, or
-// USERPROFILE on Windows), else a relative .baml.
-//
-// This is deliberately duplicated: the Go SDK cannot call into Rust before the
-// native library is located. Keep it in sync with baml_env::baml_home_from and
-// the copy in the C++ bridge loader (the Rust loader compiles that function).
 func bamlHome() string {
 	if home := envString("BAML_HOME"); home != "" {
 		return home

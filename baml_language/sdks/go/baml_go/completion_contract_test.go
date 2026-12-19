@@ -12,7 +12,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// completionOutcome names the arm a completion carries.
 func completionOutcome(t *testing.T, completion *cffi.HostCallCompletion) string {
 	t.Helper()
 	switch completion.GetOutcome().(type) {
@@ -31,8 +30,6 @@ func completionOutcome(t *testing.T, completion *cffi.HostCallCompletion) string
 	}
 }
 
-// runCallback runs callable as a dispatched callback whose context is ctx
-// and returns the completion it sent.
 func runCallback(t *testing.T, ctx context.Context, callable HostCallableFunc, args ...*cffi.BamlToHostArg) *cffi.HostCallCompletion {
 	t.Helper()
 	previous := completeNativeHostCall
@@ -252,8 +249,6 @@ func TestResultHandleCloneFailureIsABridgeFailureAndReleasesEarlierClones(t *tes
 	}
 }
 
-// Every arm of the messages the measure walks is accounted for, so a schema
-// change cannot silently measure a new arm as flat.
 func TestWireDepthMeasuresEveryArm(t *testing.T) {
 	for _, message := range []proto.Message{&cffi.InboundValue{}, &cffi.BamlTy{}} {
 		descriptor := message.ProtoReflect().Descriptor()
@@ -288,8 +283,6 @@ func TestWireDepthMeasuresEveryArm(t *testing.T) {
 }
 
 func TestWireDepthMatchesTheDecodersAccounting(t *testing.T) {
-	// A typed list of n levels nests 2n+2 messages; a chain of n classes
-	// ending in a scalar, 3n.
 	for levels, want := range map[int]int{1: 4, 2: 6, 48: 98} {
 		encoded, err := nestedListInput(levels).encodeValue(&inputTransaction{})
 		if err != nil {
@@ -320,8 +313,6 @@ func TestWireDepthMatchesTheDecodersAccounting(t *testing.T) {
 	}
 }
 
-// A result refused for its depth never reaches the engine, so the clones its
-// encoding made are released rather than leaked.
 func TestResultTooDeepForTheWireReleasesItsClones(t *testing.T) {
 	previousClone, previousRelease := cloneInboundHandle, releaseInboundHandle
 	var released []uint64

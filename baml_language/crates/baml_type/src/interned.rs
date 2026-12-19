@@ -1,40 +1,3 @@
-//! Recursive hash-consed type representation - the planned future form of
-//! [`Ty`](crate::Ty), introduced as a sibling so the existing enum (and every
-//! downstream consumer) is untouched until the hir_ty cutover.
-//!
-//! Design (mirrors rust-analyzer's interned `Ty`, see
-//! `baml_compiler2_hir_ty/README.md` for the roadmap):
-//!
-//! - [`Ty`] is a one-word handle into a global hash-cons pool. `Clone` is a
-//!   refcount bump, `==` is a pointer compare, and `Hash` hashes the pointer.
-//!   The pool guarantees structurally-identical kinds share one allocation,
-//!   so pointer identity IS structural identity.
-//! - Children of [`InferTy`] are handles, so interning is recursive: pool
-//!   lookups hash and compare shallowly (child pointers, not child trees),
-//!   and substructure is shared automatically.
-//! - [`TypeFlags`] ("does this contain an inference variable / error /
-//!   type variable...") are computed once at intern time and answered in
-//!   O(1), which is what lets inference fold/resolve loops short-circuit.
-//! - The pool is a global sharded set, NOT salsa: unlike compiler-local
-//!   ids (`FunctionLoc`, `ScopeId`), types must outlive any database - they
-//!   are held by the runtime, serialized, and crossed over FFI. This is the
-//!   same reason rust-analyzer interns its types in a global pool despite
-//!   being salsa-based throughout. Nonprimitive entries are freed when the
-//!   last handle drops. A fixed set of primitive singleton handles lives for
-//!   the process lifetime so common leaf construction needs no pool lock.
-//!
-//! The pool's kind ([`InferTy`]) and its twin satellites are *generated* by
-//! [`ty_family!`](crate::Ty) (the `child: interned(..)` member in
-//! `family.rs`): the finalized axes plus `infer`, children as handles, one
-//! source of truth with the plain members. The spec-driven delta lives in the
-//! axes: [`InferTy::InferVar`] carries an [`InferVar`], ALWAYS — the
-//! syntactic `_` hole is unrepresentable interned (it lives on the `lower`
-//! axis, in [`crate::LoweringTy`], and lowering never interns), so the
-//! inference world is vars-only by construction. The hand-written pieces in
-//! this module — pool, flags, child walkers, boundary conversions, and the
-//! twins' constructor impls — attach to those generated types; the walkers
-//! are exhaustive matches, so variant drift is a compile error.
-
 use std::{
     cmp::Ordering,
     collections::HashSet,
@@ -44,44 +7,18 @@ use std::{
 
 use crate::{DefaultCompilerHead, Freshness, FunctionParamMode, Name};
 
-// -- Flags --------------------------------------------------------------------
-
 bitflags::bitflags! {
-    /// Facts about a type computed once at intern time; the union of each
-    /// node's own bit and all its children's flags.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     pub struct TypeFlags: u16 {
-        /// Contains an `Infer` node (a live inference-table variable).
         const HAS_INFER = 1 << 0;
-        /// Contains an `Error` sentinel.
         const HAS_ERROR = 1 << 1;
-        /// Contains a named `TypeVar`.
         const HAS_TYPEVAR = 1 << 2;
-        /// Contains an unresolved associated-type projection.
         const HAS_PROJECTION = 1 << 3;
-        /// Contains a fresh (unwidened) literal.
         const HAS_FRESH_LITERAL = 1 << 4;
-        /// Contains a union node. Its members may be a spelling inference has
-        /// not canonicalized yet, so consumers that relate or dispatch on
-        /// structure re-canonicalize a ground tree before deciding.
         const HAS_UNION = 1 << 5;
     }
 }
 
-// -- Handle -------------------------------------------------------------------
-
-/// An inference-table variable index. Only ever allocated by the hir_ty
-/// inference table and carried by [`InferTy::InferVar`] (the syntactic `_`
-/// hole is unrepresentable interned: it lives in [`crate::LoweringTy`]).
-///
-/// Deliberately a bare index: the representation carries variable IDENTITY,
-/// the inference table carries variable KIND. Distinctions like effect vars
-/// (throws slots defaulting to `never`), diverging vars, and canonical
-/// placeholders are table-side policy metadata keyed by this index -
-/// rust-analyzer's `diverging_type_vars` side-set pattern - not new `InferTy`
-/// variants. rustc needs kind-in-type (`IntVar`/`FloatVar`) only because
-/// numeric literal defaulting changes structural unification; BAML has no
-/// such rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InferVar(u32);
 
@@ -95,8 +32,6 @@ impl InferVar {
     }
 }
 
-/// A hash-consed type: a one-word handle whose pointer identity is
-/// structural identity. Construct via [`Ty::intern`] or the leaf helpers.
 pub struct Ty(Arc<TyData>);
 
 #[derive(PartialEq, Eq, Hash)]
@@ -106,14 +41,7 @@ struct TyData {
 }
 
 impl Ty {
-    /// Interns `kind`, returning the unique handle for it. Flags are computed
-    /// here; there is no other way to construct a `Ty`.
     pub fn intern(kind: InferTy) -> Ty {
-        // Primitive types have no database-local state. Keep one canonical
-        // handle per kind so repeatedly constructing common leaves neither
-        // contends on the pool lock nor allocates after their last caller drops.
-        // Route through this entry point so direct interning, from_plain, and
-        // leaf helpers all observe the same pointer identity.
         macro_rules! primitive {
             ($kind:ident) => {{
                 static VALUE: OnceLock<Ty> = OnceLock::new();
@@ -162,27 +90,22 @@ impl Ty {
         self.0.flags
     }
 
-    /// Whether this type still contains inference variables.
     pub fn has_infer(&self) -> bool {
         self.0.flags.contains(TypeFlags::HAS_INFER)
     }
 
-    /// Whether this type contains an `Error` sentinel.
     pub fn has_error(&self) -> bool {
         self.0.flags.contains(TypeFlags::HAS_ERROR)
     }
 
-    /// Whether this type contains a rigid type variable.
     pub fn has_typevar(&self) -> bool {
         self.0.flags.contains(TypeFlags::HAS_TYPEVAR)
     }
 
-    /// Whether this type contains an associated-type projection.
     pub fn has_projection(&self) -> bool {
         self.0.flags.contains(TypeFlags::HAS_PROJECTION)
     }
 
-    /// Whether this type contains a union node.
     pub fn has_union(&self) -> bool {
         self.0.flags.contains(TypeFlags::HAS_UNION)
     }
@@ -196,12 +119,6 @@ impl Clone for Ty {
 
 impl Drop for Ty {
     fn drop(&mut self) {
-        // Evict when only this handle and the pool's entry remain. The count
-        // is re-checked under the lock: a concurrent intern of the same kind
-        // bumps the count before we can remove it, and a count of 2 under the
-        // lock proves no other handle exists. The removed entry's `TyData` is
-        // freed after the guard is released (this handle still holds it), so
-        // child handles' recursive drops never run under the pool lock.
         if Arc::strong_count(&self.0) == 2 {
             let mut pool = pool(&self.0).lock().expect("ty intern pool poisoned");
             if Arc::strong_count(&self.0) == 2 {
@@ -211,8 +128,6 @@ impl Drop for Ty {
     }
 }
 
-/// Pointer equality; sound because the pool guarantees structurally equal
-/// kinds share one allocation.
 impl PartialEq for Ty {
     fn eq(&self, other: &Ty) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -220,16 +135,12 @@ impl PartialEq for Ty {
 }
 impl Eq for Ty {}
 
-/// Pointer hash, consistent with `Eq` (and with structural identity, by the
-/// pool invariant).
 impl Hash for Ty {
     fn hash<H: Hasher>(&self, state: &mut H) {
         Arc::as_ptr(&self.0).hash(state);
     }
 }
 
-/// Structural, deterministic ordering (pointer order would vary run to run;
-/// canonical union sorting needs stability). Fast path on pointer identity.
 impl Ord for Ty {
     fn cmp(&self, other: &Ty) -> Ordering {
         if Arc::ptr_eq(&self.0, &other.0) {
@@ -250,10 +161,6 @@ impl std::fmt::Debug for Ty {
     }
 }
 
-/// Equal kinds always select the same shard: their child handles are already
-/// canonical, so hashing a kind visits only this node and its child pointers.
-/// This preserves global pointer identity without forcing unrelated compiler
-/// workers through one lock. Eviction uses the same selection as insertion.
 fn pool(data: &TyData) -> &'static Mutex<HashSet<Arc<TyData>>> {
     const SHARDS: usize = 64;
     static POOL: OnceLock<[Mutex<HashSet<Arc<TyData>>>; SHARDS]> = OnceLock::new();
@@ -263,12 +170,6 @@ fn pool(data: &TyData) -> &'static Mutex<HashSet<Arc<TyData>>> {
     &shards[hasher.finish() as usize % SHARDS]
 }
 
-// -- Kind ---------------------------------------------------------------------
-
-/// The pool's kind and twin satellites, generated by `ty_family!` (the
-/// `InferTy` member declaration in `family.rs`). Re-exported here so the
-/// interned world's vocabulary lives in one namespace with the pool; the
-/// hand-written pieces below attach to the generated types.
 pub use crate::{InferFunctionParamTy, InferInterface, InferTy};
 
 impl InferFunctionParamTy {
@@ -282,9 +183,6 @@ impl InferFunctionParamTy {
 }
 
 impl InferInterface {
-    /// Sorts `associated_types` by name, mirroring the plain satellite's
-    /// order-insensitivity invariant (and `Interface::new`'s signature —
-    /// slices sort in place, no `Vec` needed).
     pub fn new(
         name: DefaultCompilerHead,
         generics: Box<[Ty]>,
@@ -298,9 +196,6 @@ impl InferInterface {
         }
     }
 
-    /// The interface reference an existential type carries, when `ty`
-    /// is one - the single extraction every consumer shares (rustc has
-    /// exactly one `TraitRef`; nobody hand-builds a parallel copy).
     pub fn of_ty(ty: &Ty) -> Option<InferInterface> {
         match ty.kind() {
             InferTy::Interface(name, args, pins) => Some(InferInterface::new(
@@ -312,8 +207,6 @@ impl InferInterface {
         }
     }
 
-    /// From the plain algebra's constraint satellite (the `TypeContext`
-    /// boundary).
     pub fn from_constraint(interface: &crate::Interface) -> InferInterface {
         InferInterface::new(
             interface.name.clone(),
@@ -331,7 +224,6 @@ impl InferInterface {
         )
     }
 
-    /// The existential type this reference denotes (`dyn`-style view).
     pub fn existential(&self) -> Ty {
         Ty::intern(InferTy::Interface(
             self.name.clone(),
@@ -341,10 +233,6 @@ impl InferInterface {
     }
 }
 
-// -- Flag computation ---------------------------------------------------------
-
-/// Calls `visit` on each direct child type of `kind` (including types nested
-/// in satellites: function params, interface generics and bindings).
 pub fn for_each_child(kind: &InferTy, mut visit: impl FnMut(&Ty)) {
     match kind {
         InferTy::Int
@@ -405,11 +293,6 @@ pub fn for_each_child(kind: &InferTy, mut visit: impl FnMut(&Ty)) {
 }
 
 impl InferTy {
-    /// Rebuilds this kind with every direct child type replaced by
-    /// `f(child)` (satellite-nested children included) - the rebuild dual of
-    /// [`for_each_child`]. Leaf kinds clone unchanged. Callers intern the
-    /// result; short-circuit on [`Ty::flags`] first when the fold cannot
-    /// apply (e.g. no `HAS_INFER`).
     pub fn map_children(&self, mut f: impl FnMut(&Ty) -> Ty) -> InferTy {
         match self {
             InferTy::Int
@@ -505,11 +388,7 @@ fn compute_flags(kind: &InferTy) -> TypeFlags {
     flags
 }
 
-// -- Conversions --------------------------------------------------------------
-
 impl Ty {
-    /// Interns the plain enum's structure. `Infer` becomes the var-less hole.
-    ///
     pub fn from_plain(ty: &crate::Ty) -> Ty {
         let interned_all =
             |tys: &[crate::Ty]| -> Box<[Ty]> { tys.iter().map(Ty::from_plain).collect() };
@@ -593,17 +472,10 @@ impl Ty {
         Ty::intern(kind)
     }
 
-    /// Whether every node in this tree is free of live inference
-    /// variables — the [`ClosedTy`] invariant, answered in O(1) by the
-    /// cached flags.
     pub fn is_closed(&self) -> bool {
         !self.has_infer()
     }
 
-    /// The walk behind [`ClosedTy::to_plain`]. PRIVATE: only the checked
-    /// newtype can start it, so an unproven (possibly open) `Ty` can never
-    /// reach the conversion; recursion stays on raw children because the
-    /// pool's flags are subtree unions — a closed root has no open child.
     fn to_plain_closed(&self) -> crate::Ty {
         let plain_all =
             |tys: &[Ty]| -> Box<[crate::Ty]> { tys.iter().map(Ty::to_plain_closed).collect() };
@@ -684,8 +556,6 @@ impl Ty {
             InferTy::Unknown => crate::Ty::Unknown,
             InferTy::Never => crate::Ty::Never,
             InferTy::Error => crate::Ty::Error,
-            // Unreachable BY INVARIANT: `ClosedTy` construction checked the
-            // cached HAS_INFER flag over the whole tree.
             InferTy::InferVar { .. } => {
                 unreachable!("ClosedTy invariant: no live inference variables")
             }
@@ -693,25 +563,9 @@ impl Ty {
     }
 }
 
-/// An interned type PROVEN free of live inference variables — the only
-/// vocabulary that can leave the interned world.
-///
-/// The interned→plain conversion ([`ClosedTy::to_plain`]) is reachable
-/// through this newtype and nowhere else, so "a live variable never
-/// converts" is a type invariant with checked entry points, not a
-/// call-site discipline. The [`TryFrom`] constructor costs one cached-flag
-/// test; its `Err` forces every boundary that can meet an open type to
-/// pick an explicit disposition — defer (relation oracles), suppress
-/// (exhaustiveness columns), rename-for-rendering (diagnostic payloads),
-/// or dispose (inference finalize, which diagnoses and substitutes the
-/// Error sentinel). An `Error` minted anywhere else would be unsound: its
-/// always-compatible algebra is justified only by an already-emitted
-/// fatal diagnostic, and an erased-but-legal variable has none.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ClosedTy(Ty);
 
-/// The type still contains a live inference variable; the boundary must
-/// defer, suppress, rename, or dispose instead of converting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OpenTy;
 
@@ -739,10 +593,6 @@ impl TryFrom<Ty> for ClosedTy {
     }
 }
 
-/// The interface-constraint twin of the [`ClosedTy`] gate: a plain
-/// [`Interface`](crate::Interface) exists for an [`InferInterface`] iff every
-/// carried type is closed. The `Err` forces the boundary to pick a
-/// disposition, exactly like the type-level gate.
 impl TryFrom<&InferInterface> for crate::Interface {
     type Error = OpenTy;
 
@@ -764,13 +614,6 @@ impl TryFrom<&InferInterface> for crate::Interface {
     }
 }
 
-/// The interface-constraint twin of [`ClosedTy`]: an [`InferInterface`]
-/// whose carried types are all free of live inference variables.
-///
-/// Exists for the same reason as `ClosedTy` — so a boundary that stores or
-/// hands out declaration-side interface references converts to the plain
-/// vocabulary TOTALLY, instead of re-deriving "this cannot contain a
-/// variable" with an `unreachable!` at each exit.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ClosedInterface(InferInterface);
 
@@ -800,18 +643,14 @@ impl std::ops::Deref for ClosedInterface {
 }
 
 impl ClosedInterface {
-    /// Interning a plain constraint, TOTAL into the closed world: the plain
-    /// vocabulary has no inference variants.
     pub fn from_constraint(interface: &crate::Interface) -> ClosedInterface {
         ClosedInterface(InferInterface::from_constraint(interface))
     }
 
-    /// The underlying reference.
     pub fn as_reference(&self) -> &InferInterface {
         &self.0
     }
 
-    /// Materializes the plain constraint — total by the closed invariant.
     pub fn to_plain(&self) -> crate::Interface {
         crate::Interface::try_from(&self.0).unwrap_or_else(|_| {
             unreachable!("ClosedInterface invariant: no live inference variables")
@@ -840,53 +679,33 @@ impl std::ops::Deref for ClosedTy {
 }
 
 impl ClosedTy {
-    /// The underlying handle.
     pub fn as_ty(&self) -> &Ty {
         &self.0
     }
 
-    /// Unwrap the handle. Deliberately available: `Ty` is the general
-    /// vocabulary, so re-opening loses only the proof, never soundness.
     pub fn into_ty(self) -> Ty {
         self.0
     }
 
-    /// Materializes the finalized plain structure — THE interned→plain
-    /// conversion, total by the closed invariant.
     pub fn to_plain(&self) -> crate::Ty {
         self.0.to_plain_closed()
     }
 
-    /// Interning a plain type, TOTAL into the closed world: the finalized
-    /// plain vocabulary has no inference variants, so its image cannot
-    /// carry a variable.
     pub fn from_plain(ty: &crate::Ty) -> ClosedTy {
         ClosedTy(Ty::from_plain(ty))
     }
 
-    /// Crate-internal constructor for values closed BY CONSTRUCTION
-    /// (children of a closed node, plain-derived interning). The single
-    /// home of the subtree argument; the O(1) flag check still guards it
-    /// in debug builds.
     pub(crate) fn closed_by_construction(ty: Ty) -> ClosedTy {
         debug_assert!(ty.is_closed(), "closed_by_construction on an open type");
         ClosedTy(ty)
     }
 
-    /// Visits each direct child, closed: `HAS_INFER` is a subtree union,
-    /// so every child of a closed node is closed. This pair of walkers is
-    /// where that argument lives — descents stay in the closed world
-    /// without re-proving it per node.
     pub fn for_each_child(&self, mut f: impl FnMut(&ClosedTy)) {
         for_each_child(self.0.kind(), |child| {
             f(&ClosedTy::closed_by_construction(child.clone()));
         });
     }
 
-    /// Rebuilds the node with each child mapped through `f`, closed on
-    /// both sides: children are closed (subtree union), and the rebuilt
-    /// node's head is this node's head, which the closed invariant says
-    /// is not a variable.
     pub fn map_children(&self, mut f: impl FnMut(&ClosedTy) -> ClosedTy) -> ClosedTy {
         ClosedTy::closed_by_construction(Ty::intern(
             self.0.kind().map_children(|child| {
@@ -896,26 +715,11 @@ impl ClosedTy {
     }
 }
 
-// -- Vocabulary-generic rewriting ---------------------------------------------
-
-/// The two interned type vocabularies a structure-preserving rewrite is
-/// generic over: the open inference family ([`Ty`]) and its closed subset
-/// ([`ClosedTy`]). They share one node shape, and a rewrite that only
-/// replaces subtrees with values of its own vocabulary stays in that
-/// vocabulary — so such walkers (substitution, realization) are written
-/// ONCE, and the closed variant comes with its proof for free instead of
-/// as a hand-maintained twin.
 pub trait TyVocabulary: Clone {
-    /// The node as the general vocabulary, for reading its shape.
     fn as_ty(&self) -> &Ty;
 
-    /// The node rebuilt with each direct child mapped through `f`.
     fn map_children(&self, f: impl FnMut(&Self) -> Self) -> Self;
 
-    /// The node with every type variable `bindings` binds replaced, by
-    /// PARAM IDENTITY (a frame is not positional at use sites, unlike
-    /// signature instantiation). A closed template under closed bindings
-    /// stays closed, the proof carried by the vocabulary.
     fn substitute_bindings<S: std::hash::BuildHasher>(
         &self,
         bindings: &std::collections::HashMap<crate::ParamTy, Self, S>,
@@ -952,17 +756,11 @@ impl TyVocabulary for ClosedTy {
     }
 }
 
-/// The interface-reference twin of [`TyVocabulary`]: [`InferInterface`]
-/// and [`ClosedInterface`], each carrying types of its own vocabulary.
 pub trait InterfaceVocabulary: Clone {
     type Ty: TyVocabulary;
 
-    /// The reference rebuilt with every carried type (generic argument and
-    /// associated-type pin) mapped through `f`; the head is untouched.
     fn map_types(&self, f: impl FnMut(&Self::Ty) -> Self::Ty) -> Self;
 
-    /// The reference realized at `bindings`: every carried type
-    /// substituted by param identity ([`TyVocabulary::substitute_bindings`]).
     fn substitute_bindings<S: std::hash::BuildHasher>(
         &self,
         bindings: &std::collections::HashMap<crate::ParamTy, Self::Ty, S>,
@@ -990,16 +788,12 @@ impl InterfaceVocabulary for ClosedInterface {
     type Ty = ClosedTy;
 
     fn map_types(&self, mut f: impl FnMut(&ClosedTy) -> ClosedTy) -> ClosedInterface {
-        // Every carried type of a closed reference is closed, and a closed
-        // image keeps the reference closed.
         ClosedInterface(
             self.0
                 .map_types(|ty| f(&ClosedTy::closed_by_construction(ty.clone())).into_ty()),
         )
     }
 }
-
-// -- Leaf helpers -------------------------------------------------------------
 
 impl Ty {
     pub fn int() -> Ty {
@@ -1042,7 +836,6 @@ impl Ty {
         Ty::intern(InferTy::Tuple(elements.into_iter().collect()))
     }
 
-    /// `T?` is a flat `T | null` union.
     pub fn optional(inner: Ty) -> Ty {
         match inner.kind() {
             InferTy::Union(members) => {
@@ -1062,8 +855,6 @@ impl Ty {
         }
     }
 }
-
-// -- Tests --------------------------------------------------------------------
 
 #[cfg(all(test, feature = "salsa"))]
 mod tests {
@@ -1134,8 +925,6 @@ mod tests {
 
     #[test]
     fn open_type_cannot_close() {
-        // The boundary is the type system: an open tree never reaches the
-        // conversion — the caller must defer, suppress, rename, or dispose.
         let open = Ty::list(Ty::infer_var(InferVar::new(3)));
         assert!(!open.is_closed());
         assert_eq!(ClosedTy::try_from(&open), Err(OpenTy));
@@ -1171,7 +960,6 @@ mod tests {
             let b = Ty::from_plain(&plain);
             assert!(a == b, "expected pointer-equal handles for {plain:?}");
         }
-        // Substructure is shared too: the element of `int[]` is the `int`.
         let int = Ty::int();
         let list = Ty::list(int.clone());
         let InferTy::List(elem) = list.kind() else {
@@ -1209,7 +997,6 @@ mod tests {
         let resolved = substitute(&nested, &var, &Ty::string());
         assert!(resolved == Ty::list(Ty::union([Ty::int(), Ty::string()])));
         assert!(!resolved.has_infer());
-        // Untouched subtrees keep their identity.
         let unchanged = substitute(&nested, &Ty::infer_var(InferVar::new(8)), &Ty::string());
         assert!(unchanged == nested);
     }
@@ -1231,9 +1018,6 @@ mod tests {
         assert_eq!(plain, materialized);
     }
 
-    /// Whether the pool currently holds an entry for `kind`. Test-only; the
-    /// pool is global and shared with concurrently running tests, so tests
-    /// probe unique keys instead of asserting pool sizes.
     fn pool_contains(kind: &InferTy) -> bool {
         let data = TyData {
             flags: compute_flags(kind),
@@ -1368,7 +1152,6 @@ mod tests {
         );
         drop(second);
         assert!(!pool_contains(&probe_kind), "last drop must evict");
-        // Re-interning after eviction works.
         let again = Ty::intern(probe_kind.clone());
         assert!(pool_contains(&probe_kind));
         drop(again);

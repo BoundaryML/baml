@@ -1,5 +1,3 @@
-/** @type {import('next-sitemap').IConfig} */
-
 const AGENT_PATHS = ['/agent', '/agent.md', '/llms.txt'];
 
 module.exports = {

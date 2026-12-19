@@ -1,6 +1,3 @@
-//! `@trace.redact` and `@@trace.redact` reach the recording: a compiled
-//! program's logged value holds redaction markers where its declarations say,
-//! and nothing a redaction withholds reaches any blob it wrote.
 #![cfg(not(target_arch = "wasm32"))]
 use std::{sync::Arc, time::Duration};
 
@@ -16,7 +13,6 @@ const SECRETS: [&str; 3] = [
     "secret-in-a-copied-field",
 ];
 
-/// Every blob under `directory`, recursively.
 fn blobs(directory: &std::path::Path) -> Vec<Vec<u8>> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(directory).unwrap() {
@@ -56,13 +52,10 @@ async fn declared_redactions_reach_the_recording_and_withhold_their_values() {
     .await
     .unwrap()
     .unwrap();
-    // Redaction changes the recording, never the program.
     assert_eq!(
         result,
         BexExternalValue::String(SECRETS[..2].concat().into())
     );
-    // A class built at run time with `fields_from` keeps a copied field's
-    // redaction.
     let copied = tokio::time::timeout(
         Duration::from_secs(20),
         engine.call_function(
@@ -93,8 +86,6 @@ async fn declared_redactions_reach_the_recording_and_withhold_their_values() {
             );
         }
     }
-    // The logged client: its name as written, its token and credentials
-    // withheld by their declarations.
     let clients: Vec<_> = blobs
         .iter()
         .filter_map(|blob| decode_blob(blob, &DecodeLimits::default()).ok())
@@ -104,7 +95,6 @@ async fn declared_redactions_reach_the_recording_and_withhold_their_values() {
             _ => None,
         })
         .collect();
-    // The client and its run-time copy.
     assert_eq!(clients.len(), 2, "the client and its copy: {clients:?}");
     for fields in &clients {
         let field = |name: &str| &fields.iter().find(|(key, _)| &**key == name).unwrap().1;

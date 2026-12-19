@@ -1,10 +1,3 @@
-//! Host-only interface checks that cannot yet be expressed as native BAML tests.
-//!
-//! The first pair inspects `BexExternalValue::Instance` field maps, including
-//! the absence of interface-view aliases from the concrete runtime shape. The
-//! ignored pair records unsupported first-class interface method dispatch;
-//! native BAML test blocks do not currently have an `ignore` equivalent.
-
 use baml_tests::baml_test;
 use bex_engine::BexExternalValue;
 
@@ -80,7 +73,6 @@ async fn interface_return_uses_concrete_implementor_field_shape() {
     );
 }
 
-/// Finding #1 [crash]: Interface method reference on required (abstract) method crashes at runtime
 #[ignore = "unsupported: taking an interface method as a first-class value \
             (`let f = Interface.method`) and calling it with dynamic dispatch \
             needs a synthesized dispatcher thunk — not implemented"]
@@ -110,7 +102,6 @@ function main() -> string {
     );
 }
 
-/// Finding #2 [wrong-result]: Interface method references (default body) always call the default, never dispatch to overrides
 #[ignore = "unsupported: an interface method taken as a first-class value \
             (`let f = Interface.method`) doesn't dispatch polymorphically on its \
             receiver — needs a synthesized dispatcher thunk — not implemented"]

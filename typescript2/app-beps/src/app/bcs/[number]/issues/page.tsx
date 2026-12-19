@@ -13,7 +13,6 @@ import { IssueActions, IssueForm, RemoveButton } from "../tracking-forms";
 export const dynamic = "force-dynamic";
 export const metadata = { title: "BCS proposal issues" };
 
-/** A proposal's open issues first, then resolved ones, and the form to open one (from a thread with ?from=). */
 export default async function BcsIssues({
   params,
   searchParams,

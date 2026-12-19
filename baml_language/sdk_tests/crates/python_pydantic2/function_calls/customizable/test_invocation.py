@@ -1,4 +1,3 @@
-"""BEP-81 public invocation conformance, through the generated Python SDK."""
 
 from __future__ import annotations
 
@@ -37,7 +36,6 @@ ALLOWED_SYSTEM_CTX_KEYS = {
 
 
 def assert_metadata(actual, expected):
-    """Require native identity and env metadata while comparing authored context."""
     version = actual.get("baml.ctx.baml_version")
     assert isinstance(version, str) and version
     assert isinstance(actual.get("baml.ctx.os"), str) and actual["baml.ctx.os"]
@@ -52,7 +50,6 @@ def assert_metadata(actual, expected):
     assert authored == expected
 
 
-# invocation_options: the four forms, empty controls, and omission.
 def test_four_call_forms():
     opts: BamlOptions = {"timeout_ms": 1000}
     assert optional_args_probe_sync(1) == [1, 5, 99]
@@ -107,7 +104,6 @@ def test_timeout_upper_bound_accepted():
     assert hello_world_sync(_baml={"timeout_ms": 2147483647}) == "hello world"
 
 
-# invocation_surfaces: each surface shares controls and argument binding.
 def test_methods_accept_controls():
     box = OptBox.make_sync(1, _baml={})
     assert box.base == 8
@@ -134,15 +130,12 @@ def test_dynamic_call_accepts_controls():
         None,
         99,
     ]
-    # Dynamic application maps never strip a key named _baml as a control.
-    # Generic _types is separate; specialized handles reject new type bindings.
     from baml_sdk import reflect
 
     for binding in [int, reflect.Type.of(int), None]:
         assert invoke_sync("user.generic_tests.identity", {"x": 17}, _types={"T": binding}, _baml={}) == 17
 
 
-# SDK_PARITY_LINT(skip): Python dynamic type bindings accept Python classes and reflected BamlType handles
 async def test_dynamic_type_bindings_async_python_only():
     from baml_sdk import reflect
 
@@ -150,7 +143,6 @@ async def test_dynamic_type_bindings_async_python_only():
         assert await invoke("user.generic_tests.identity", {"x": 17}, _types={"T": binding}, _baml={}) == 17
 
 
-# invocation_lifecycle: admission, linked sources, and reservation ownership.
 async def test_pre_cancelled_call_does_not_enter_callback():
     token = CancelToken.new_sync()
     token.cancel_sync()
@@ -207,7 +199,6 @@ async def test_child_cancellation_does_not_cancel_input():
         active = trace.current_cancel_token()
         assert active is not None
         active.cancel_sync()
-        # Exact token operations remain serviceable under ambient cancellation.
         assert active.is_cancelled_sync()
         assert not upstream.is_cancelled_sync()
         return value
@@ -216,7 +207,6 @@ async def test_child_cancellation_does_not_cancel_input():
         await baml.call_int_callback(callback, 1, _baml={"cancel": upstream})
     except asyncio.CancelledError as error:
         assert isinstance(error.reason, BamlCancelledError)
-    # Callback success may win the completion race; either outcome is valid.
     assert not upstream.is_cancelled_sync()
     assert await hello_world(_baml={"cancel": upstream}) == "hello world"
 
@@ -243,10 +233,7 @@ async def test_concurrent_reservation_attaches_once():
     )
     assert sum(result == "hello world" for result in results) == 1
     assert sum(isinstance(result, BaseException) for result in results) == 1
-    # Losing call must have the documented attachment failure, never enter body.
 
-
-# invocation_callbacks: state visible to ordinary, uninstrumented callbacks.
 async def test_callback_frame_and_reentry():
     assert trace.current_cancel_token() is None
     upstream = CancelToken.new_sync()
@@ -256,7 +243,6 @@ async def test_callback_frame_and_reentry():
         active = trace.current_cancel_token()
         assert active is not None
         assert not active.is_cancelled_sync()
-        # Re-entry has a fresh execution identity; wrapper identity is unspecified.
         return value + 1
 
     async def callback(value):
@@ -294,8 +280,6 @@ async def test_null_controls_preserve_inherited_context():
         )
         == 7
     )
-    # Context survives even with recording disabled; no extra plumbing span.
-
 
 @pytest.mark.parametrize("async_entry", [False, True], ids=["sync-entry", "async-entry"])
 @pytest.mark.parametrize(
@@ -309,13 +293,9 @@ async def test_null_controls_preserve_inherited_context():
     [{}, {"_baml": {}}, {"_baml": None}, {"_baml": {"trace": None, "cancel": None, "timeout_ms": None}}],
     ids=["omitted-controls", "empty-controls", "none-controls", "null-fields"],
 )
-# SDK_PARITY_LINT(skip): Python sync/async re-entry and ContextVar propagation
 def test_layered_callback_context_inheritance_and_restoration_python_only(
     async_entry, async_callbacks, async_reentry, inherited_controls
 ):
-    # A(3) sets context; B(2) inherits; C(1) patches; D(0) inherits.
-    # Each BAML invocation takes a callback which makes the next BAML call.
-    # Async callbacks also exercise both sync and async re-entry into BAML.
     host_request = contextvars.ContextVar("layered_host_request", default="missing")
     host_token = host_request.set("application")
     root_metadata = {"request": "A", "keep": 7, "remove": 9}
@@ -345,7 +325,6 @@ def test_layered_callback_context_inheritance_and_restoration_python_only(
             return 7
         callback = async_callback if async_callbacks[4 - depth] else sync_callback
         result = baml.call_int_callback_sync(callback, depth - 1, **child_controls(depth))
-        # Descendant overrides must not change this callback's frame.
         assert_layer(depth)
         return result
 
@@ -401,7 +380,6 @@ async def test_layered_callback_context_restores_after_returned_callable(leaf_th
             raise original
         return value + 1
 
-    # Retention must preserve the callable, not the factory's invocation context.
     forward = await baml.make_callback_forwarder(
         leaf, _baml={"trace": trace.context_sync(metadata={"request": "factory"})}
     )
@@ -433,7 +411,6 @@ async def test_layered_callback_context_restores_after_returned_callable(leaf_th
         finally:
             assert trace.current_cancel_token() is not None
             assert_metadata(trace.current_context_sync().metadata, {"request": "A", "keep": 7})
-        # A later sibling inherits A, never the earlier child's C override.
         assert await baml.call_int_callback(sibling, value) == value
         assert len(sibling_requests) == 1
         assert_metadata(sibling_requests[0], {"request": "A", "keep": 7})
@@ -488,8 +465,6 @@ async def test_live_token_cancels_after_admission():
         try:
             await baml.call_int_callback(callback, 1, _baml={"cancel": combined})
         except asyncio.CancelledError as error:
-            # Python 3.10 drops exception attributes at an asyncio.Task boundary.
-            # Verify the SDK's structured cause before crossing that boundary.
             assert isinstance(error.reason, BamlCancelledError)
             raise
 
@@ -505,8 +480,6 @@ async def test_live_token_cancels_after_admission():
     assert not exited.is_set()
     release_cleanup.set()
     await exited.wait()
-    # Waiter cancellation precedes actual host exit; cleanup still has an owner.
-
 
 async def test_retained_effective_token_stays_live_after_callback():
     source = CancelToken.new_sync()
@@ -524,8 +497,6 @@ async def test_retained_effective_token_stays_live_after_callback():
     assert trace.current_cancel_token() is None
     source.cancel_sync()
     assert retained[0].is_cancelled_sync()
-    # Keeping the token does not restore the frame or callback completion ID.
-
 
 async def test_retained_invocation_resolves_token_after_callback():
     source = CancelToken.new_sync()
@@ -544,7 +515,6 @@ async def test_retained_invocation_resolves_token_after_callback():
     assert active.cancel is active.cancel
 
 
-# invocation_options_python_only: execution-time snapshot is Python-specific.
 async def test_options_snapshot_when_coroutine_starts_python_only():
     opts: BamlOptions = {"timeout_ms": 1000}
     pending = hello_world(_baml=opts)

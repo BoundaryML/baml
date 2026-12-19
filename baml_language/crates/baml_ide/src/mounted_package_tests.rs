@@ -1,8 +1,3 @@
-//! The IDE over a package served from its interface: every feature that
-//! reads a member declaration answers for an exported row exactly as for a
-//! source item — completion detail, semantic tokens, hover — except
-//! navigation, since a row has no span in this database by construction.
-
 use std::path::Path;
 
 use baml_base::SourceFile;
@@ -51,9 +46,6 @@ function use_widget(w: app.Widget, g: app.Greeter) -> int throws never {
 }
 "#;
 
-/// A library whose rows carry what the IDE must render from rows alone: a
-/// field docstring, a generic class, an impl-provided method, a free
-/// function.
 const ROW_LIBRARY: &str = r#"
 class Widget {
     /// How wide.
@@ -108,7 +100,6 @@ class Card {
 }
 "#;
 
-/// A consumer over the enum, the interface field, and the required method.
 const MEMBER_CONSUMER: &str = r#"
 function pick(l: app.Labeled) -> string throws never {
     let status = app.Status.Active;
@@ -128,8 +119,6 @@ function use_all(w: app.Widget, b: app.Box<int>, t: app.Tagged) -> int throws ne
 }
 "#;
 
-/// A workspace with the library MOUNTED as `app` from its exported
-/// interface (no source), plus one consumer file with `source`.
 fn mounted(source: &str) -> (ProjectDatabase, SourceFile) {
     mounted_with(LIBRARY, source)
 }
@@ -143,7 +132,6 @@ fn mounted_with(library: &str, source: &str) -> (ProjectDatabase, SourceFile) {
     (db, file)
 }
 
-/// An offset strictly inside the first occurrence of `needle` in `source`.
 fn inside(source: &str, needle: &str) -> TextSize {
     let start = source
         .find(needle)
@@ -224,8 +212,6 @@ fn semantic_tokens_classify_mounted_members_by_dispatch_mode() {
 
 #[test]
 fn goto_definition_on_a_mounted_member_navigates_nowhere() {
-    // Pins the deliberate rule: a row has no `SourceFile` and no span in
-    // this database, so there is nothing to navigate to.
     let (db, file) = mounted(CONSUMER);
     for needle in ["describe", "greet", "size"] {
         assert!(
@@ -233,8 +219,6 @@ fn goto_definition_on_a_mounted_member_navigates_nowhere() {
             "`{needle}` has no definition site in this database"
         );
     }
-    // Positive control: the rule is about rows, not about this database —
-    // a source symbol in the same file still navigates.
     assert!(
         definition_at(&db, file, inside(CONSUMER, "use_widget")).is_some(),
         "the consumer's own function has a definition site"
@@ -279,8 +263,6 @@ fn completion_on_a_mounted_field_carries_its_docstring() {
     );
 }
 
-/// Hover owners render the same shape in both lanes: a class method under
-/// the class's own type, an impl-provided method under the implementor.
 #[test]
 fn hover_owner_of_a_mounted_method_matches_the_source_lane() {
     let (db, file) = mounted_with(ROW_LIBRARY, ROW_CONSUMER);
@@ -292,15 +274,10 @@ fn hover_owner_of_a_mounted_method_matches_the_source_lane() {
     assert_eq!(owner_of("greet()").as_deref(), Some("app.Tagged"));
 }
 
-/// A served package's free function and type names are symbols — each the
-/// row's defining identity — with hover and references, no definition site,
-/// and no rename: there is no source to rewrite.
 #[test]
 fn served_items_are_symbols_with_rows_and_no_location() {
     let (db, file) = mounted_with(ROW_LIBRARY, ROW_CONSUMER);
     let free_fn = inside(ROW_CONSUMER, "free_fn");
-    // The return annotation `-> app.Widget throws never`: a type name in a
-    // position no expression claims.
     let widget = inside(ROW_CONSUMER, "Widget throws");
     assert!(matches!(
         symbol_at(&db, file, free_fn),
@@ -346,9 +323,6 @@ fn served_items_are_symbols_with_rows_and_no_location() {
     assert_eq!(fields, vec![("size".to_string(), "int".to_string())]);
     assert_eq!(canonical_fqn, "app.Widget");
 
-    // Every spelling of the row in the consumer is a reference: the call
-    // `app.free_fn(..)`; the class in a return annotation, a constructor,
-    // and a parameter annotation.
     assert_eq!(usages_at(&db, file, free_fn).len(), 1);
     assert_eq!(usages_at(&db, file, widget).len(), 3);
 
@@ -358,9 +332,6 @@ fn served_items_are_symbols_with_rows_and_no_location() {
     ));
 }
 
-/// A constructor key of a served class is the same field every member
-/// access resolves to — the exported row's — so references on the field
-/// find the key too.
 #[test]
 fn constructor_key_of_a_mounted_class_shares_the_field_identity() {
     let (db, file) = mounted_with(ROW_LIBRARY, ROW_CONSUMER);
@@ -401,8 +372,6 @@ fn hover_on_a_mounted_field_renders_its_type() {
     );
 }
 
-/// A mounted member cannot be renamed: its declaration lives in a row, not
-/// in a workspace file the server can rewrite.
 #[test]
 fn rename_on_a_mounted_member_is_refused_as_outside_the_workspace() {
     let (db, file) = mounted(CONSUMER);
@@ -417,8 +386,6 @@ fn rename_on_a_mounted_member_is_refused_as_outside_the_workspace() {
     }
 }
 
-/// Rows the earlier tests never touched: an enum variant, an interface
-/// field, and a REQUIRED (bodyless) method.
 #[test]
 fn mounted_enum_variants_interface_fields_and_required_methods_render_from_rows() {
     let (db, file) = mounted_with(ROW_LIBRARY, MEMBER_CONSUMER);
@@ -448,10 +415,6 @@ fn mounted_enum_variants_interface_fields_and_required_methods_render_from_rows(
     );
 }
 
-/// The `with_types` shape mounted statically: a view that re-exports the
-/// library's class under its own name. A consumer reaching the class only
-/// as `view.Twin` resolves, hovers, and navigates it as the DEFINING row —
-/// the library's — never as a declaration of the view.
 #[test]
 fn a_class_reached_through_a_re_exporting_view_reads_as_the_defining_row() {
     use baml_base::Name;
@@ -466,8 +429,6 @@ fn a_class_reached_through_a_re_exporting_view_reads_as_the_defining_row() {
     let mut db = ProjectDatabase::new();
     let workspace = db.workspace(Path::new("/ide-view"));
     let lib = db.mount("app", export_blob("app", LIBRARY));
-    // The view's one edge, `app`, is its one direct entry: `Twin` names
-    // `app.Widget` by that slot.
     let twin = ReExport::Type(WireName::qualified(
         DepSlot::of_dependency_index(0),
         Vec::new(),

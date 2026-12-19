@@ -2,26 +2,12 @@
     unsafe_code,
     reason = "fabricates opaque HeapPtr identities for permit-manager tests"
 )]
-//! Direct unit tests for [`HeapPermitManager`] and its [`HeapGuard`].
-//!
-//! These exercise the permit/semaphore coordination primitive in isolation,
-//! using a minimal [`RootHaver`] impl — no heap or VM is involved. We care
-//! about:
-//!
-//! - Permit lifecycle: acquire → release → re-acquire.
-//! - Multiple permits can coexist while no `HeapGuard` is in flight.
-//! - `request_park` blocks while any `ActiveHeapPermit` is outstanding.
-//! - `request_park` is mutually exclusive with `new_permit`.
-//! - `HeapGuard::collect_roots` / `forward_roots` visit every living permit
-//!   holder and skip dropped ones.
 
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 
 use bex_engine::HeapPermitManager;
 use bex_vm_types::{ForwardRoots, HeapPtr, NothingCollected, RootHaver, RootHaverExt, RootVisitor};
 
-/// Minimal `RootHaver` fixture: pretends to hold a single `HeapPtr` root that
-/// can be observed and rewritten via the `RootHaver` trait.
 #[derive(Debug)]
 struct TestHolder {
     root: HeapPtr,
@@ -40,15 +26,8 @@ impl RootHaver for TestHolder {
     }
 }
 
-/// Fabricate a distinct `HeapPtr` from an integer tag. The manager never
-/// dereferences these, so any non-null aligned address is fine.
 fn fake_heap_ptr(tag: usize) -> HeapPtr {
-    // Align to 8 to satisfy any alignment sniffing a future debug build might do.
     let raw = (tag * 8 + 8) as *mut bex_vm_types::Object;
-    // SAFETY: the resulting `HeapPtr` is only used as an opaque identity by the
-    // permit manager under test. It is never dereferenced — `TestHolder` only
-    // stores and rewrites it, and the tests never traverse through it into heap
-    // memory. The manager itself treats roots as opaque `HeapPtr` values.
     #[cfg(feature = "heap_debug")]
     unsafe {
         HeapPtr::from_ptr(raw, 0)
@@ -59,7 +38,6 @@ fn fake_heap_ptr(tag: usize) -> HeapPtr {
     }
 }
 
-/// Run `fut` with a short timeout so a hung test fails fast instead of hanging CI.
 async fn with_timeout<F: Future>(fut: F) -> F::Output {
     tokio::time::timeout(Duration::from_secs(5), fut)
         .await
@@ -73,7 +51,6 @@ async fn permit_acquire_release_re_acquire_cycle() {
 
     let active = inactive.acquire().await;
     let inactive_again = active.release();
-    // Re-acquiring must succeed without a running GC.
     let active_again = with_timeout(inactive_again.acquire()).await;
     drop(active_again);
 }
@@ -112,16 +89,12 @@ async fn request_park_waits_for_all_active_permits() {
         );
     });
 
-    // Give the GC task a chance to reach `acquire_many` and block.
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
         !gc_task.is_finished(),
         "request_park must block while active permits exist"
     );
 
-    // Release one — GC should still be blocked on the other. Keep the
-    // `InactiveHeapPermit` alive so its weak holder entry stays populated
-    // for `HeapGuard::num_permits`.
     let i1 = a1.release();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
@@ -129,11 +102,9 @@ async fn request_park_waits_for_all_active_permits() {
         "request_park must still block while any active permit is outstanding"
     );
 
-    // Release the last — GC can proceed. Again keep the inactive holder alive.
     let i2 = a2.release();
     with_timeout(gc_task).await.expect("GC task panicked");
 
-    // After the guard is dropped the inactive permits can re-acquire.
     drop((i1, i2));
 }
 
@@ -208,11 +179,9 @@ async fn heap_guard_collects_and_forwards_roots_of_live_holders() {
 async fn unit_permit_participates_in_park_as_no_op() {
     let mgr = Arc::new(HeapPermitManager::new());
 
-    // `()` is `RootHaver` with no roots — equivalent to an external-only caller.
     let inactive = mgr.new_permit(()).await;
     let active = inactive.acquire().await;
 
-    // Another party tries to park; it blocks until we release.
     let gc_mgr = Arc::clone(&mgr);
     let gc_task = tokio::spawn(async move {
         let mut guard = gc_mgr.request_park().await;
@@ -226,7 +195,7 @@ async fn unit_permit_participates_in_park_as_no_op() {
         );
 
         let forwarding = HashMap::new();
-        guard.forward_roots(&mut ForwardRoots::new(&forwarding, &NothingCollected)); // must be a no-op with no panic
+        guard.forward_roots(&mut ForwardRoots::new(&forwarding, &NothingCollected));
     });
 
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -251,8 +220,6 @@ async fn heap_guard_skips_dropped_holders() {
     let p_live = mgr.new_permit(TestHolder::new(ptr_live)).await;
     let p_dead = mgr.new_permit(TestHolder::new(ptr_dead)).await;
 
-    // Drop the dead permit before parking — its `Weak` entry in the manager
-    // must be cleaned up by `request_park`'s `retain`.
     drop(p_dead);
 
     let mut guard = mgr.request_park().await;
