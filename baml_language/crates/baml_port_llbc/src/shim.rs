@@ -11,7 +11,7 @@
 //! other value is owned.
 
 use crate::boundary::{self, Access, Boundary};
-use crate::cx::{Adt, Apart, Cx, StdError, Time};
+use crate::cx::{Adt, Apart, Cx, StdError, StdNumber, Time};
 use crate::inst::{FnInst, TypeInst};
 use crate::outline::{self, Exit, Outline, Pass};
 use crate::patch::{Krate, Sources};
@@ -1055,6 +1055,11 @@ impl<'c, 'a> Gen<'c, 'a> {
                 StdError::TryFromInt => "::core::num::TryFromIntError",
             }
             .into(),
+            _ if let Some(n) = self.cx.std_number(r) => match n {
+                StdNumber::NonZero => format!("::core::num::NonZero<{}>", args[0]),
+                StdNumber::Ipv4 => "::core::net::Ipv4Addr".into(),
+                StdNumber::Ipv6 => "::core::net::Ipv6Addr".into(),
+            },
             _ if let Some(t) = self.cx.time(r) => match t {
                 Time::Duration => "::core::time::Duration",
                 Time::Instant => "::std::time::Instant",
@@ -1342,6 +1347,16 @@ impl<'c, 'a> Gen<'c, 'a> {
                             format!("crate::port_shim::try_from_int_error({v}.too_small)")
                         }
                     },
+                    _ if let Some(n) = self.cx.std_number(r) => {
+                        let bits = self.nested(&std_number_ty(n, r), v)?;
+                        match n {
+                            StdNumber::NonZero => format!(
+                                "::core::num::NonZero::new({bits}).expect(\"a zero in a `NonZero`\")"
+                            ),
+                            StdNumber::Ipv4 => format!("::core::net::Ipv4Addr::from_bits({bits})"),
+                            StdNumber::Ipv6 => format!("::core::net::Ipv6Addr::from_bits({bits})"),
+                        }
+                    }
                     _ if let Some(t) = self.cx.time(r) => {
                         let f = match t {
                             Time::Duration => "duration",
@@ -1454,6 +1469,13 @@ impl<'c, 'a> Gen<'c, 'a> {
                             "::baml_bindings::rstd::TryFromIntError::Owned {{ too_small: {v} == crate::port_shim::try_from_int_error(true) }}"
                         ),
                     },
+                    _ if let Some(n) = self.cx.std_number(r) => {
+                        let bits = match n {
+                            StdNumber::NonZero => format!("{v}.get()"),
+                            StdNumber::Ipv4 | StdNumber::Ipv6 => format!("{v}.to_bits()"),
+                        };
+                        self.result(&std_number_ty(n, r), &bits, true)?
+                    }
                     _ if let Some(t) = self.cx.time(r) => {
                         let (class, f) = match t {
                             Time::Duration => ("Duration", "duration_ns"),
@@ -2445,6 +2467,16 @@ pub(crate) fn ident(s: &str) -> String {
         format!("r#{s}")
     } else {
         s.to_owned()
+    }
+}
+
+/// The type of the number that the std type `r`, which is `n`, holds.
+fn std_number_ty(n: StdNumber, r: &TypeDeclRef) -> Ty {
+    let bits = |i| TyKind::Scalar(ScalarTy::Integer(IntegerTy::Unsigned(i))).into_ty();
+    match n {
+        StdNumber::NonZero => r.generics.types[TypeVarId::new(0)].clone(),
+        StdNumber::Ipv4 => bits(charon_lib::ast::UIntTy::U32),
+        StdNumber::Ipv6 => bits(charon_lib::ast::UIntTy::U128),
     }
 }
 

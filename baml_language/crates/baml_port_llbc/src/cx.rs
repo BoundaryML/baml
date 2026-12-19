@@ -321,6 +321,17 @@ pub(crate) enum Time {
     System,
 }
 
+/// A std type that holds one number and is that number in BAML.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StdNumber {
+    /// `NonZero<T>`: its `T`.
+    NonZero,
+    /// `Ipv4Addr`: its bits, a `u32`.
+    Ipv4,
+    /// `Ipv6Addr`: its bits, a `u128`.
+    Ipv6,
+}
+
 /// Standard types that are never `Send`.
 const NOT_SEND: &[&str] = &[
     "alloc::rc::Rc",
@@ -371,6 +382,8 @@ pub(crate) fn foreign_ty(key: &str) -> Option<Foreign> {
         | "std::io::stdio::StdoutLock"
         | "std::io::stdio::Stderr"
         | "std::io::stdio::StderrLock" => Foreign::Support("StdStream"),
+        "core::net::ip_addr::Ipv4Addr" => Foreign::Is(B::Int),
+        "core::net::ip_addr::Ipv6Addr" => Foreign::Is(B::BigInt),
         "core::time::Duration" => Foreign::Is(B::Named("baml.time.Duration".into())),
         // BAML has no monotonic clock: an `Instant` is a wall-clock time.
         "std::time::Instant" | "std::time::SystemTime" => {
@@ -1157,6 +1170,19 @@ impl<'a> Cx<'a> {
                 "core::time::Duration" => Some(Time::Duration),
                 "std::time::Instant" => Some(Time::Instant),
                 "std::time::SystemTime" => Some(Time::System),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The std type `r` is that is a number in BAML, and crosses as one.
+    pub(crate) fn std_number(&self, r: &TypeDeclRef) -> Option<StdNumber> {
+        match self.adt(r) {
+            Adt::Foreign(k) => match k.as_str() {
+                "core::num::nonzero::NonZero" => Some(StdNumber::NonZero),
+                "core::net::ip_addr::Ipv4Addr" => Some(StdNumber::Ipv4),
+                "core::net::ip_addr::Ipv6Addr" => Some(StdNumber::Ipv6),
                 _ => None,
             },
             _ => None,

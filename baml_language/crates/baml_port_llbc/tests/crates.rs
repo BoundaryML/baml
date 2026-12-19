@@ -728,3 +728,17 @@ fn records() {
     let none = "\n# outlined: statements stay in Rust (0)\n";
     assert!(boundary.contains(none), "{boundary}");
 }
+
+/// Plain data that a crate kept in Rust takes and gives crosses by value,
+/// with the std types it holds that are numbers in BAML: `NonZero`,
+/// `Ipv4Addr` and `Ipv6Addr`.
+#[test]
+fn wires() {
+    port_with(
+        "wires",
+        &["--leaf", "vault"],
+        &["wires::main", "wires::describe", "wires::moved"],
+        &[],
+        &["vault::Limits", "vault::Host"],
+    );
+}

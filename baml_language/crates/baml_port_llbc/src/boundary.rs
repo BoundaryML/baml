@@ -1721,7 +1721,11 @@ pub(crate) fn can_clone(cx: &Cx, t: &Ty) -> bool {
                 Adt::Box if r.generics.types.iter().all(unsized_clones) => true,
                 Adt::Unit | Adt::Tuple | Adt::String | Adt::Vec | Adt::Option | Adt::Box => args(),
                 Adt::Foreign(k) if k == "std::process::ExitCode" => true,
-                _ => cx.time(r).is_some() || cx.has_clone(r.id) && args(),
+                _ => {
+                    cx.time(r).is_some()
+                        || cx.std_number(r).is_some()
+                        || cx.has_clone(r.id) && args()
+                }
             }
         }
         _ => false,
@@ -2721,7 +2725,8 @@ impl Sig<'_, '_> {
             }
             _ if self.plain.contains(&r.id)
                 || self.cx.std_error(r).is_some()
-                || self.cx.time(r).is_some() =>
+                || self.cx.time(r).is_some()
+                || self.cx.std_number(r).is_some() =>
             {
                 Ok(())
             }
@@ -2895,6 +2900,7 @@ fn plain_field(cx: &Cx, t: &Ty, set: &BTreeSet<TypeDeclId>) -> bool {
                     cx.os_text(r).is_some()
                         || cx.cow_text(r).is_some()
                         || cx.time(r).is_some()
+                        || cx.std_number(r).is_some()
                         || cx.std_error(r).is_some()
                 }
             }
