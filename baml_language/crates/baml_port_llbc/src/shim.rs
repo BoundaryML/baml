@@ -1048,7 +1048,7 @@ impl<'c, 'a> Gen<'c, 'a> {
             Adt::String => "::std::string::String".into(),
             Adt::Box => format!("::std::boxed::Box<{}>", args[0]),
             Adt::Vec => format!("::std::vec::Vec<{}>", args[0]),
-            Adt::Shared if self.cx.item_key(r.id).starts_with("alloc::rc::") => {
+            Adt::Shared if crate::cx::is_rc(&self.cx.item_key(r.id)) => {
                 format!("::std::rc::Rc<{}>", args[0])
             }
             Adt::Shared => format!("::std::sync::Arc<{}>", args[0]),

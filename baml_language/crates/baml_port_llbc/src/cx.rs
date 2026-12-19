@@ -355,11 +355,18 @@ pub(crate) fn range_bound(t: &B) -> Option<B> {
 const NOT_SEND: &[&str] = &[
     "alloc::rc::Rc",
     "alloc::rc::Weak",
+    "alloc::rcs::rc::Rc",
+    "alloc::rcs::rc::Weak",
     "core::ptr::non_null::NonNull",
     "std::sync::mutex::MutexGuard",
     "std::sync::rwlock::RwLockReadGuard",
     "std::sync::rwlock::RwLockWriteGuard",
 ];
+
+/// Whether `key` names `Rc` or its `Weak`, where one std or another has them.
+pub(crate) fn is_rc(key: &str) -> bool {
+    key.starts_with("alloc::rc::") || key.starts_with("alloc::rcs::rc::")
+}
 
 pub(crate) fn foreign_ty(key: &str) -> Option<Foreign> {
     if let Some(class) = crate::threads::class(key) {
