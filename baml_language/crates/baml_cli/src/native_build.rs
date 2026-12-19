@@ -34,6 +34,7 @@ pub(crate) enum NativeBuildProfile {
 pub(crate) struct NativeBuildConfig<'a> {
     pub target_triple: &'a str,
     pub profile: NativeBuildProfile,
+    pub opt_level: baml_bcu::mir::OptLevel,
     pub runtime_lib: Option<&'a Path>,
     pub std_lib_dir: Option<&'a Path>,
     pub rust: RustOptions,
@@ -70,7 +71,7 @@ pub(crate) fn build_native_artifact(
     config: &NativeBuildConfig<'_>,
 ) -> Result<u64> {
     let options = CompileOptions {
-        opt_level: crate::project_session::CLI_OPT_LEVEL,
+        opt_level: config.opt_level,
         profile: RuntimeProfile::Release,
         emit_clif: false,
         emit_disassembly: false,
@@ -163,7 +164,7 @@ pub(crate) fn build_wasm_linked_module(
     run_wasm_opt: bool,
 ) -> Result<u64> {
     let wasm_opts = baml_wasm::CompileOptions {
-        opt_level: crate::project_session::CLI_OPT_LEVEL,
+        opt_level: config.opt_level,
         profile: baml_wasm::RuntimeProfile::Release,
         emit_names: config.profile == NativeBuildProfile::Dev,
         preemption_polls: true,

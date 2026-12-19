@@ -13,9 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use baml_base::{Name, SourceFile};
 // ── Data types (re-exported from `baml_bcu`) ───────────────────────────────
 pub use baml_bcu::{
-    BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs,
-    ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType, ExportedValue,
-    FunctionThrowSets, PackageInterface, ReExport, ThrowFact, throw_set_key,
+    BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEffectSet,
+    ExportedEffects, ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedImplOrigin,
+    ExportedType, ExportedValue, FunctionThrowSets, PackageInterface, ReExport, ThrowFact,
+    throw_set_key,
 };
 use baml_compiler2_ast::BuiltinKind;
 use baml_compiler2_hir::{
@@ -1256,15 +1257,21 @@ fn exported_function<'db>(
             )
         })
         .collect();
-    let callable_throws =
-        if baml_compiler2_hir::item_data::is_required_interface_method(db, func_loc) {
-            // Total: an interface contract is written or REJECTED to the
-            // error sentinel (already diagnosed as E0170) - never inferred,
-            // so no body run and no Unknown stand-in.
-            sig.throws.clone()
-        } else {
-            crate::callable::callable_throws(db, func_loc).0
-        };
+    let is_required_iface_method =
+        baml_compiler2_hir::item_data::is_required_interface_method(db, func_loc);
+    let callable_throws = if is_required_iface_method {
+        // Total: an interface contract is written or REJECTED to the
+        // error sentinel (already diagnosed as E0170) - never inferred,
+        // so no body run and no Unknown stand-in.
+        sig.throws.clone()
+    } else {
+        crate::callable::callable_throws(db, func_loc).0
+    };
+    let effects = if is_required_iface_method {
+        ExportedEffects::default()
+    } else {
+        crate::effects::exported_function_effects(db, func_loc)
+    };
     let builtin_kind = match body.as_ref() {
         baml_compiler2_hir::body::FunctionBody::Builtin(kind) => Some(*kind),
         _ => None,
@@ -1286,6 +1293,7 @@ fn exported_function<'db>(
         } else {
             ExternalLinkability::Linkable
         },
+        effects,
     }
 }
 

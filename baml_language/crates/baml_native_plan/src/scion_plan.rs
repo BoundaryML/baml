@@ -1900,6 +1900,7 @@ mod tests {
                         function: WireName::own(vec![Name::new("sub")], Name::new("make")),
                     },
                     linkability: baml_bcu::ExternalLinkability::Linkable,
+                    effects: baml_bcu::ExportedEffects::default(),
                 },
             );
 
