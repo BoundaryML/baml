@@ -354,6 +354,8 @@ struct Stage {
     /// The [`Mentioned::version`] it is for.
     version: usize,
     plain: BTreeSet<TypeDeclId>,
+    /// Why each other local type does not cross by value.
+    not_plain: BTreeMap<TypeDeclId, NotPlain>,
     types: Types,
     /// What [`with_handles`] gives for each local function asked about.
     scans: RefCell<FxHashMap<FunDeclId, Option<Rc<Scan>>>>,
@@ -479,15 +481,15 @@ impl<'a> Program<'a, '_> {
             old.used.set(memo.boundaries.get());
             return old;
         }
-        let ((plain, types, clones, ran_drops, held), noted) = Noted::of(cx, || {
-            let plain = plain_types(cx, bound_types, &mentioned.pointed_to, self.open);
+        let ((plain, not_plain, types, clones, ran_drops, held), noted) = Noted::of(cx, || {
+            let (plain, not_plain) = plain_types(cx, bound_types, &mentioned.pointed_to, self.open);
             let lists = cx.conventions.lists.iter();
             let other = lists.chain(&cx.conventions.static_refs).copied();
             let types = (self.scans).types(cx.k, bound_types.keys(), plain.iter(), other);
             let ran_drops = ran_drops(cx, &mentioned.dropped, bound_types, &types, memo);
             let clones = clones(&mentioned.uses, &mentioned.copied, bound_types);
             let held = holders(cx, &mentioned.type_uses, bound_types);
-            (plain, types, clones, ran_drops, held)
+            (plain, not_plain, types, clones, ran_drops, held)
         });
         let mut cloners: BTreeMap<FunDeclId, Vec<FunDeclId>> = BTreeMap::new();
         for (clone, us) in &clones {
@@ -505,6 +507,7 @@ impl<'a> Program<'a, '_> {
             held,
             noted,
             plain,
+            not_plain,
             types,
             clones,
             cloners,
@@ -2750,45 +2753,87 @@ fn plain_types(
     bound_types: &BTreeMap<TypeInst, Vec<Blocker>>,
     pointed_to: &BTreeSet<TypeDeclId>,
     open: &dyn Fn(TypeDeclId) -> bool,
-) -> BTreeSet<TypeDeclId> {
+) -> (BTreeSet<TypeDeclId>, BTreeMap<TypeDeclId, NotPlain>) {
     let k = cx.k;
     let bound: BTreeSet<TypeDeclId> = bound_types.keys().map(|t| t.id).collect();
-    let mut set: BTreeSet<TypeDeclId> = k
-        .type_decls
-        .iter()
-        .filter(|d| {
-            d.item_meta.is_local
-                && !matches!(d.src, TypeSource::Closure { .. })
-                && !cx.scalars.contains(&d.def_id)
-                && matches!(d.kind, TypeDeclKind::Struct(_) | TypeDeclKind::Enum(_))
-                && d.generics.types.is_empty()
-                && d.generics.const_generics.is_empty()
-                && d.generics.trait_clauses.is_empty()
-                && !cx.written_drops().contains_key(&d.def_id)
-                && !bound.contains(&d.def_id)
-                && !pointed_to.contains(&d.def_id)
-                && open(d.def_id)
-                && type_blockers(cx, d.def_id).is_empty()
-        })
-        .map(|d| d.def_id)
-        .collect();
+    let mut refused = BTreeMap::new();
+    let mut set = BTreeSet::new();
+    let candidates = k.type_decls.iter().filter(|d| {
+        d.item_meta.is_local
+            && !matches!(d.src, TypeSource::Closure { .. })
+            && !cx.scalars.contains(&d.def_id)
+            && matches!(d.kind, TypeDeclKind::Struct(_) | TypeDeclKind::Enum(_))
+    });
+    for d in candidates {
+        let g = &d.generics;
+        let why = if !(g.types.is_empty() && g.const_generics.is_empty()) {
+            Some(NotPlain::Parameters)
+        } else if !g.trait_clauses.is_empty() {
+            Some(NotPlain::Bounds)
+        } else if cx.written_drops().contains_key(&d.def_id) {
+            Some(NotPlain::Drops)
+        } else if pointed_to.contains(&d.def_id) {
+            Some(NotPlain::PointedTo)
+        } else if !open(d.def_id) {
+            Some(NotPlain::Closed)
+        } else if bound.contains(&d.def_id) || !type_blockers(cx, d.def_id).is_empty() {
+            Some(NotPlain::Bound)
+        } else {
+            None
+        };
+        match why {
+            Some(why) => {
+                refused.insert(d.def_id, why);
+            }
+            None => {
+                set.insert(d.def_id);
+            }
+        }
+    }
     // The greatest set whose fields stay inside it.
     loop {
-        let keep: BTreeSet<TypeDeclId> = set
-            .iter()
-            .copied()
-            .filter(|&id| {
-                let lent = cx.holds_arguments(id);
-                let text = |t: &Ty| matches!(t.kind(), TyKind::Adt(r) if cx.is_arguments(r));
-                let plain = |t: &Ty| plain_field(cx, t, &set) || (lent && text(t));
-                field_types(cx, id).iter().all(plain)
-            })
-            .collect();
+        let mut keep = BTreeSet::new();
+        for &id in &set {
+            let lent = cx.holds_arguments(id);
+            let text = |t: &Ty| matches!(t.kind(), TyKind::Adt(r) if cx.is_arguments(r));
+            let plain = |t: &Ty| plain_field(cx, t, &set) || (lent && text(t));
+            match field_types(cx, id).into_iter().find(|t| !plain(t)) {
+                Some(field) => {
+                    refused.insert(id, NotPlain::Field(field));
+                }
+                None => {
+                    keep.insert(id);
+                }
+            }
+        }
         if keep.len() == set.len() {
-            return keep;
+            break;
         }
         set = keep;
     }
+    // A handle says what it holds that made it one.
+    for t in bound_types.keys() {
+        let field = |f: &Ty| !plain_field(cx, f, &set);
+        if let Some(NotPlain::Bound) = refused.get(&t.id)
+            && let Some(f) = field_types(cx, t.id).into_iter().find(field)
+        {
+            refused.insert(t.id, NotPlain::Field(f));
+        }
+    }
+    (set, refused)
+}
+
+/// Why a local type does not cross by value (see [`plain_types`]).
+pub(crate) enum NotPlain {
+    Parameters,
+    Bounds,
+    Drops,
+    PointedTo,
+    Closed,
+    /// It is a handle already, or holds what only Rust can.
+    Bound,
+    /// It has a field of this type, which does not.
+    Field(Ty),
 }
 
 pub(crate) fn field_types(cx: &Cx, id: TypeDeclId) -> Vec<Ty> {
@@ -2897,6 +2942,45 @@ pub(crate) fn first_bound(cx: &Cx, b: &Boundary) -> Vec<String> {
     lines.collect()
 }
 
+/// Why each handle does not cross by value, and each type that a field
+/// in the way is of.
+fn not_by_value(cx: &Cx, b: &Boundary) -> Vec<String> {
+    let Some(stage) = &b.stage else {
+        return vec![];
+    };
+    let mut lines = vec![];
+    let mut seen: BTreeSet<TypeDeclId> = BTreeSet::new();
+    let mut next: Vec<(TypeDeclId, String)> = b.bound_types.keys().rev().map(named).collect();
+    fn named(t: &TypeInst) -> (TypeDeclId, String) {
+        (t.id, t.key().to_owned())
+    }
+    while let Some((id, key)) = next.pop() {
+        let Some(why) = stage.not_plain.get(&id) else {
+            continue;
+        };
+        if !seen.insert(id) {
+            continue;
+        }
+        let why = match why {
+            NotPlain::Parameters => "it has type parameters".to_owned(),
+            NotPlain::Bounds => "it has bounds".to_owned(),
+            NotPlain::Drops => "it has a `Drop`".to_owned(),
+            NotPlain::PointedTo => "a raw pointer is taken to one".to_owned(),
+            NotPlain::Closed => "the bindings can't build one".to_owned(),
+            NotPlain::Bound => match b.bound_types.get(&Inst::whole(id)) {
+                Some(bs) => fmt_blockers(cx, bs),
+                None => "a use of it is a handle".to_owned(),
+            },
+            NotPlain::Field(f) => {
+                f.visit_once(|t: &TypeDeclId| next.push((*t, String::new())));
+                format!("field of type {}", cx.ty_str(f))
+            }
+        };
+        lines.push(format!("{} := {why}", inst_key(cx.item_key(id), &key)));
+    }
+    lines
+}
+
 pub(crate) fn report(cx: &Cx, b: &Boundary) -> String {
     use std::fmt::Write;
     let mut out = String::new();
@@ -2931,6 +3015,10 @@ pub(crate) fn report(cx: &Cx, b: &Boundary) -> String {
     section(
         "types that cross by value",
         b.by_value.iter().map(|id| cx.item_key(*id)).collect(),
+    );
+    section(
+        "handles: why each does not cross by value",
+        not_by_value(cx, b),
     );
     section(
         "handle accessors",
