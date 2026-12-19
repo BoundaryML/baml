@@ -298,8 +298,22 @@ fn place_after(text: &str, by: u64) -> u64 {
     length * 10 + placed.0.position()
 }
 
+/// The statement that stays in Rust calls a function declared in the
+/// function, which names a constant declared there: its outline has both.
+fn sought(text: &str, by: u64) -> u64 {
+    const BASE: u64 = 10;
+    fn at(cursor: &mut Cursor<Vec<u8>>, by: u64) -> u64 {
+        cursor.seek(SeekFrom::Start(by)).unwrap() * BASE
+    }
+    let length = text.len() as u64;
+    let mut cursor = Cursor::new(text.as_bytes().to_vec());
+    let place = at(&mut cursor, by);
+    length + place
+}
+
 fn main() {
     println!("{}", place_after("three", 2));
+    println!("{}", sought("three", 2));
     println!("{}", bytes_after("one", 1));
     let names = ["four".to_string(), "seven".to_string()];
     println!("{}", longest_name(&mut Reader::new("a"), "six", &names));

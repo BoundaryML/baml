@@ -391,8 +391,12 @@ impl<'c, 'a> Outliner<'c, 'a> {
                 if local {
                     return Err("it takes a type declared in the function".into());
                 }
-                if let Some(i) = declared.0.iter().find(|i| mentions_word(&o.source, i)) {
-                    return Err(format!("it names `{i}`, declared in the function"));
+                let lost = |(name, text): &&(String, Option<String>)| {
+                    let carried = text.as_ref().is_some_and(|t| o.source.contains(t));
+                    !carried && mentions_word(&o.source, name)
+                };
+                if let Some((name, _)) = declared.0.iter().find(lost) {
+                    return Err(format!("it names `{name}`, declared in the function"));
                 }
                 if written.def_id != d.def_id
                     && let charon_lib::ast::Body::Structured(of) = &written.body
@@ -905,13 +909,23 @@ impl<'c, 'a> Outliner<'c, 'a> {
         // Before anything compares the source with the rejected outlines.
         let with_uses = |tokens: &TokenStream| {
             let source = tokens.to_string();
-            let named = |name: &String| mentions_word(&source, name);
-            let uses = own.uses.iter().filter(|u| {
+            let in_scope = |u: &&Use| {
                 u.block
                     .is_none_or(|(from, to)| from <= span.1 && span.2 <= to)
-                    && (u.names.is_empty() || u.names.iter().any(named))
-            });
-            uses.map(|u| u.text.as_str()).collect::<String>() + &source
+            };
+            let uses: Vec<&Use> = own.uses.iter().filter(in_scope).collect();
+            // A function that is carried can name another.
+            let mut texts = vec![source.as_str()];
+            let mut carried = vec![false; uses.len()];
+            while let Some(i) = uses.iter().zip(&carried).position(|(u, c)| {
+                let named = |n: &String| texts.iter().any(|t| mentions_word(t, n));
+                !c && (u.names.is_empty() || u.names.iter().any(named))
+            }) {
+                carried[i] = true;
+                texts.push(&uses[i].text);
+            }
+            let uses = uses.iter().zip(&carried).filter(|(_, c)| **c);
+            uses.map(|(u, _)| u.text.as_str()).collect::<String>() + &source
         };
         let source = with_uses(&tokens);
         // With a shadowed parameter, its name is not all its own.
@@ -981,7 +995,8 @@ struct Own<'f> {
     check: Accept<'f>,
     accept: Accept<'f>,
     self_ty: Option<Ty>,
-    /// The `use`s its statements can need, which go in front of them.
+    /// The `use`s its statements can need, and the functions and constants
+    /// declared in it, which go in front of them.
     uses: Vec<Use>,
     /// Its `let`s of one name with no value, by name.
     unset: Vec<(String, syn::Local)>,
@@ -1008,51 +1023,60 @@ impl Visit<'_> for Unset {
     fn visit_item(&mut self, _: &syn::Item) {}
 }
 
-/// The names of the items a block declares, and the blocks in it, but for
-/// what it imports: a function of the module can name none of them.
-struct Declared(Vec<String>);
+/// The items a block declares, and the blocks in it, but for what it
+/// imports, by name: a function of the module can name none of them. Each
+/// function and constant has its source, which an outline that names it
+/// carries.
+struct Declared(Vec<(String, Option<String>)>);
 
 impl Visit<'_> for Declared {
     fn visit_item(&mut self, item: &syn::Item) {
-        let name = match item {
-            syn::Item::Const(i) => &i.ident,
-            syn::Item::Enum(i) => &i.ident,
-            syn::Item::Fn(i) => &i.sig.ident,
-            syn::Item::Mod(i) => &i.ident,
-            syn::Item::Static(i) => &i.ident,
-            syn::Item::Struct(i) => &i.ident,
-            syn::Item::Trait(i) => &i.ident,
-            syn::Item::Type(i) => &i.ident,
-            syn::Item::Union(i) => &i.ident,
-            syn::Item::Macro(syn::ItemMacro { ident: Some(i), .. }) => i,
+        let (name, carried) = match item {
+            syn::Item::Const(i) => (&i.ident, true),
+            syn::Item::Fn(i) => (&i.sig.ident, true),
+            syn::Item::Enum(i) => (&i.ident, false),
+            syn::Item::Mod(i) => (&i.ident, false),
+            syn::Item::Static(i) => (&i.ident, false),
+            syn::Item::Struct(i) => (&i.ident, false),
+            syn::Item::Trait(i) => (&i.ident, false),
+            syn::Item::Type(i) => (&i.ident, false),
+            syn::Item::Union(i) => (&i.ident, false),
+            syn::Item::Macro(syn::ItemMacro { ident: Some(i), .. }) => (i, false),
             _ => return,
         };
-        self.0.push(name.to_string());
+        let source = carried.then(|| item.to_token_stream().to_string());
+        self.0.push((name.to_string(), source));
     }
 }
 
 struct Use {
     /// The names of one of only functions, which is left out when none is
-    /// used: the function can be one that only tests have.
+    /// used: the function can be one that only tests have. The name of a
+    /// function or a constant declared in the block, in place of a `use`.
     names: Vec<String>,
     text: String,
     /// The block of the function that it is for.
     block: Option<(Loc, Loc)>,
 }
 
-/// The `use`s in a block and those nested in it.
+/// The `use`s in a block and those nested in it, and the functions and
+/// constants declared there.
 struct Uses(Vec<Use>);
 
 impl Visit<'_> for Uses {
     fn visit_block(&mut self, b: &syn::Block) {
         for s in &b.stmts {
-            if let syn::Stmt::Item(syn::Item::Use(u)) = s {
-                self.0.push(Use {
-                    names: vec![],
-                    text: u.to_token_stream().to_string(),
-                    block: Some(syn_span(b.span())),
-                });
-            }
+            let names = match s {
+                syn::Stmt::Item(syn::Item::Use(_)) => vec![],
+                syn::Stmt::Item(syn::Item::Fn(f)) => vec![f.sig.ident.to_string()],
+                syn::Stmt::Item(syn::Item::Const(c)) => vec![c.ident.to_string()],
+                _ => continue,
+            };
+            self.0.push(Use {
+                names,
+                text: s.to_token_stream().to_string(),
+                block: Some(syn_span(b.span())),
+            });
         }
         syn::visit::visit_block(self, b);
     }
