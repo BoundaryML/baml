@@ -373,6 +373,9 @@ pub unsafe extern "C" fn baml_native_rt_type_prim(
             10 => crate::reflect::program_of(w)
                 .and_then(|program| program.well_known().json_alias_type)
                 .unwrap_or(s.unknown_type),
+            11 => crate::reflect::program_of(w)
+                .and_then(|program| program.well_known().toml_item_alias_type)
+                .unwrap_or(s.unknown_type),
             _ => s.unknown_type,
         };
         unsafe { Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>()) }
@@ -565,20 +568,6 @@ pub unsafe extern "C" fn baml_native_rt_alloc_typed_map(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_array_new(
-    worker: *mut OSWorker,
-    cap: usize,
-    out: *mut Value,
-) {
-    let w = unsafe { &mut *worker };
-    let unknown_ty = w.sentinels().unknown_type;
-    let arr_val = w.alloc_array_val(cap, unknown_ty);
-    if !out.is_null() {
-        unsafe { *out = arr_val };
-    }
-}
-
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_array_new_typed(
     worker: *mut OSWorker,
     elem_ty: *const Value,
@@ -730,20 +719,6 @@ pub unsafe extern "C" fn baml_native_rt_array_clear(worker: *mut OSWorker, arr_s
     let w = unsafe { &mut *worker };
     let arr = w.get_root(arr_slot);
     unsafe { crate::ops::array_clear(w, arr) };
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_map_new(
-    worker: *mut OSWorker,
-    cap: usize,
-    out: *mut Value,
-) {
-    let w = unsafe { &mut *worker };
-    let unknown_ty = w.sentinels().unknown_type;
-    let map_val = w.alloc_map_val(cap, unknown_ty, unknown_ty);
-    if !out.is_null() {
-        unsafe { *out = map_val };
-    }
 }
 
 #[unsafe(no_mangle)]
