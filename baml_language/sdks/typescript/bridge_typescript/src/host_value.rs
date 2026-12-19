@@ -55,7 +55,7 @@ use bridge_ctypes::{
     HostKey, Released,
     baml_bridge::cffi::{BamlHandleType, BamlToHostCall, HostCallCompletion},
 };
-use bridge_encode::{Completion, Encoded};
+use bridge_encode::{Completion, Encoded, Facts};
 use napi::{
     Env, Status,
     bindgen_prelude::{Buffer, External, FnArgs, Function, Unknown},
@@ -106,9 +106,10 @@ struct HostExecutionState {
 
 impl HostExecutionLease {
     fn finish(&self) {
-        let (args, frame, execution) = {
+        let (call_id, args, frame, execution) = {
             let mut state = self.0.lock().unwrap();
             (
+                state.call_id,
                 state.args.take(),
                 state.frame.take(),
                 state.execution.take(),
@@ -116,6 +117,9 @@ impl HostExecutionLease {
         };
         if let Some(args) = args {
             discard_host_call_args(&args);
+        }
+        if execution.is_some() {
+            drop(take_callback_types(call_id));
         }
         drop((frame, execution));
     }
@@ -125,6 +129,9 @@ impl Drop for HostExecutionState {
     fn drop(&mut self) {
         if let Some(args) = self.args.take() {
             discard_host_call_args(&args);
+        }
+        if self.execution.is_some() {
+            drop(take_callback_types(self.call_id));
         }
         // The execution guard drops after argument disposal.
     }
@@ -224,9 +231,14 @@ const DISPATCH_QUEUE_SIZE: usize = 1024;
 /// of the slot it was bound to.
 struct Registered {
     tsfn: Arc<DispatchTsfn>,
-    /// The result and thrown value are encoded against this. `None` for a
-    /// callable bound under an open slot.
-    signature: Option<bex_project::WireTy>,
+    types: CallbackTypes,
+}
+
+/// Retained with the callable, which can outlive the allocation that sent it.
+#[derive(Clone)]
+struct CallbackTypes {
+    signature: bex_project::WireTy,
+    facts: Arc<Facts>,
 }
 
 /// Process-wide table of JS dispatch wrappers handed to BAML.
@@ -238,17 +250,16 @@ struct Registered {
 static REGISTRY: LazyLock<bridge_ctypes::HostValueRegistry<Registered>> =
     LazyLock::new(bridge_ctypes::HostValueRegistry::default);
 
-/// The signature of each host call in flight, by callback id, from dispatch
+/// The types of each host call in flight, by callback id, from dispatch
 /// until its result or error is encoded.
-static CALLBACK_SIGNATURES: LazyLock<Mutex<HashMap<u32, Option<bex_project::WireTy>>>> =
+static CALLBACK_TYPES: LazyLock<Mutex<HashMap<u32, CallbackTypes>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn take_callback_signature(call_id: u32) -> Option<bex_project::WireTy> {
-    CALLBACK_SIGNATURES
+fn take_callback_types(call_id: u32) -> Option<CallbackTypes> {
+    CALLBACK_TYPES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&call_id)
-        .flatten()
 }
 
 /// Register a JS dispatch wrapper in the host-value table, bound to
@@ -262,6 +273,7 @@ pub(crate) fn register_callable(
     callable: Function<'_, DispatchArgs, ()>,
     marker: Option<std::sync::Arc<bex_project::HostMarker>>,
     signature: bex_project::WireTy,
+    facts: Arc<Facts>,
 ) -> napi::Result<HostKey> {
     let descriptor =
         bridge_cffi::host_instrumentation::registration_marker(marker.as_ref(), "typescript");
@@ -274,7 +286,7 @@ pub(crate) fn register_callable(
         .build()?;
     let key = REGISTRY.insert(Registered {
         tsfn: Arc::new(tsfn),
-        signature: Some(signature),
+        types: CallbackTypes { signature, facts },
     });
     bex_project::HostValueArc::register_annotation(key, descriptor);
     Ok(key)
@@ -294,14 +306,17 @@ pub fn complete_host_call_value(
     call_id: u32,
     value: Unknown<'_>,
 ) -> napi::Result<String> {
-    let ret = match take_callback_signature(call_id) {
-        Some(bex_project::WireTy::Function { ret, .. }) => *ret,
-        Some(_) | None => bex_project::WireTy::Unknown,
+    let (ret, facts) = match take_callback_types(call_id) {
+        Some(CallbackTypes { signature, facts }) => match signature {
+            bex_project::WireTy::Function { ret, .. } => (*ret, facts),
+            _ => (bex_project::WireTy::Unknown, facts),
+        },
+        None => (bex_project::WireTy::Unknown, Arc::default()),
     };
     // The outcome the engine sees, for the caller's instrumentation: a value
     // that completed the call as a panic is an error in the trace, whatever
     // the callable returned.
-    let completion = crate::encode::encode_result(&env, value, &ret);
+    let completion = crate::encode::encode_result(&env, value, &ret, &facts);
     let outcome = match &completion {
         Completion::Wire(_) => "ok",
         Completion::HostError(_)
@@ -331,13 +346,15 @@ pub fn complete_host_call_throw(
     value: Unknown<'_>,
     is_panic: bool,
 ) -> napi::Result<()> {
-    let signature = take_callback_signature(call_id);
-    let throws = match signature {
-        _ if is_panic => bex_project::WireTy::Unknown,
-        Some(bex_project::WireTy::Function { throws, .. }) => *throws,
-        Some(_) | None => bex_project::WireTy::Unknown,
+    let (throws, facts) = match take_callback_types(call_id) {
+        Some(CallbackTypes { signature, facts }) => match signature {
+            bex_project::WireTy::Function { throws, .. } if !is_panic => (*throws, facts),
+            _ => (bex_project::WireTy::Unknown, facts),
+        },
+        None => (bex_project::WireTy::Unknown, Arc::default()),
     };
-    let wire = crate::encode::encode_result(&env, value, &throws).into_wire(Encoded::Thrown)?;
+    let wire =
+        crate::encode::encode_result(&env, value, &throws, &facts).into_wire(Encoded::Thrown)?;
     complete(call_id, &wire);
     Ok(())
 }
@@ -355,7 +372,7 @@ pub fn complete_host_call_raised(
     stack: Option<String>,
     handle: HandleKey,
 ) -> napi::Result<()> {
-    drop(take_callback_signature(call_id));
+    drop(take_callback_types(call_id));
     let handle = HostKey::new(handle.to_u64()).ok_or_else(|| {
         napi::Error::new(
             Status::InvalidArg,
@@ -375,7 +392,7 @@ pub fn complete_host_call_raised(
 /// Exposed to JS as `completeHostCallBridgeFailure(callId, message)`.
 #[napi(js_name = "completeHostCallBridgeFailure")]
 pub fn complete_host_call_bridge_failure(call_id: u32, message: String) {
-    drop(take_callback_signature(call_id));
+    drop(take_callback_types(call_id));
     complete(call_id, &bridge_encode::bridge_failure(message));
 }
 
@@ -658,10 +675,10 @@ fn dispatch_host_callable(
         REGISTRY.with(key, |entry| {
             // The result is encoded against the slot's signature once the
             // callable returns; keep it by callback id until then.
-            CALLBACK_SIGNATURES
+            CALLBACK_TYPES
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(call_id, entry.signature.clone());
+                .insert(call_id, entry.types.clone());
             Arc::clone(&entry.tsfn)
         })
     });
@@ -704,7 +721,7 @@ fn dispatch_host_callable(
 /// engine's existing internal-error path rather than masquerading as a
 /// catchable `baml.errors.HostCallable`.
 fn send_dispatch_error_no_callable(call_id: u32, host_value_key: u64) {
-    drop(take_callback_signature(call_id));
+    drop(take_callback_types(call_id));
     sys_native::host_dispatch::complete_with_error(
         call_id,
         OpError::new(
@@ -721,7 +738,7 @@ fn send_dispatch_error_no_callable(call_id: u32, host_value_key: u64) {
 /// schedule the dispatch onto the libuv loop, so the user callable never
 /// ran. Same routing rationale as [`send_dispatch_error_no_callable`].
 fn send_dispatch_error_tsfn_status(call_id: u32, status: Status) {
-    drop(take_callback_signature(call_id));
+    drop(take_callback_types(call_id));
     sys_native::host_dispatch::complete_with_error(
         call_id,
         OpError::new(

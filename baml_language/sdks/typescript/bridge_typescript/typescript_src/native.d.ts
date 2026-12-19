@@ -136,8 +136,7 @@ export declare class BamlPdf {
 export declare class BamlRuntime {
   /**
    * Initialize the process-global runtime from in-memory BAML source
-   * files. `bridge_cffi::initialize_runtime` is a single-slot singleton, so
-   * a second call replaces the prior runtime; the result is also reachable
+   * files. A second call replaces the prior runtime; the result is reachable
    * via the module-level `getRuntime()`. Renamed from `fromFiles` for
    * parity with `bridge_python`'s sole `initialize_runtime` constructor and
    * the `initializeRuntime(...)` import the spec docs use.

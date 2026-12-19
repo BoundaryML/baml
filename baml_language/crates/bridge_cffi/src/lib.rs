@@ -448,6 +448,11 @@ pub fn allocate_function_call() -> Result<u64, BridgeError> {
     CALL_ALLOCATIONS.allocate(get_runtime()?)
 }
 
+/// Read the host metadata captured with this call's original runtime.
+pub fn invocation_metadata_by_id<T: std::any::Any + Send + Sync>(id: u64) -> Option<Arc<T>> {
+    CALL_ALLOCATIONS.metadata(id)?.downcast().ok()
+}
+
 pub fn invocation_clock_by_id(id: u64) -> Result<u64, BridgeError> {
     CALL_ALLOCATIONS.clock_ns(id)
 }
