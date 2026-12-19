@@ -7,6 +7,8 @@
 //! `Pinned<T>` compile to a zero-overhead single-threaded `RefCell` slab with
 //! non-blocking `enter_loop_async`.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Condvar, OnceLock};
 use std::{
     any::Any,
     cell::RefCell,
@@ -25,11 +27,9 @@ use std::{
     },
     task::{Context, Poll, Waker},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Condvar, OnceLock};
 
 use super::{BamlType, Cast, Decode, Depth, Expected, IntoBaml, ReadOwned, Roots};
-use crate::{BamlCtx, __glue::RawVal};
+use crate::{__glue::RawVal, BamlCtx};
 
 // ============================================================================
 // Public Error Types
@@ -340,7 +340,7 @@ impl<T> Drop for OneshotRx<T> {
 mod value_ffi {
     use std::ffi::c_void;
 
-    use crate::{BamlCtx, __glue::RawVal};
+    use crate::{__glue::RawVal, BamlCtx};
 
     unsafe extern "C" {
         #[cfg(not(target_arch = "wasm32"))]
@@ -534,7 +534,8 @@ impl OsThreadBuilder {
                 None => (ptr::null(), 0),
             };
             let stack = self.stack_size.unwrap_or(0);
-            let raw = unsafe { native_ffi::baml_native_rt_os_thread_spawn(name_ptr, name_len, stack) };
+            let raw =
+                unsafe { native_ffi::baml_native_rt_os_thread_spawn(name_ptr, name_len, stack) };
             assert!(!raw.is_null(), "failed to spawn OsThread");
             OsThread { raw }
         }
@@ -750,6 +751,10 @@ impl OsThread {
     /// instead of blocking a `BexScheduler` worker.
     ///
     /// Fast path: if `self.is_current()`, executes `f` inline with zero channel hop.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(clippy::unused_async, clippy::unused_async_trait_impl)
+    )]
     pub async fn run_async<R: Send + 'static>(
         &self,
         f: impl FnOnce() -> R + Send + 'static,
@@ -1142,6 +1147,10 @@ impl<T: 'static> Pinned<T> {
     /// Borrows `&mut T` exclusively on its owning [`OsThread`] (async, parks calling BAML task).
     ///
     /// Fast path: if `self.thread.is_current()`, borrows inline with zero thread hop.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(clippy::unused_async, clippy::unused_async_trait_impl)
+    )]
     pub async fn with_async<R: Send + 'static>(
         &self,
         f: impl FnOnce(&mut T) -> R + Send + 'static,
@@ -1181,13 +1190,17 @@ impl<T: 'static> Pinned<T> {
 impl<T: 'static> Drop for Pinned<T> {
     fn drop(&mut self) {
         let slot_id = self.slot_id;
-        if self.thread.is_current() && try_destroy_slab_inline(slot_id) {
-            return;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = try_destroy_slab_inline(slot_id);
         }
-        // Non-blocking: enqueues `Destroy(slot_id)` on `self.thread` and wakes it.
-        // Never calls `thread::join()` and never waits for a reply, so `Heap::user_drops` never stalls.
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if self.thread.is_current() && try_destroy_slab_inline(slot_id) {
+                return;
+            }
+            // Non-blocking: enqueues `Destroy(slot_id)` on `self.thread` and wakes it.
+            // Never calls `thread::join()` and never waits for a reply, so `Heap::user_drops` never stalls.
             let _ = self.thread.post_closure(move || {
                 let _ = try_destroy_slab_inline(slot_id);
             });

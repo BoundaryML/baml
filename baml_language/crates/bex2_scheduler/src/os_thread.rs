@@ -206,11 +206,7 @@ mod win32_pump {
                     ptr::null_mut(),
                 );
                 if hwnd != 0 {
-                    SetWindowLongPtrW(
-                        hwnd,
-                        GWLP_USERDATA,
-                        ptr::from_ref(inner) as isize,
-                    );
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr::from_ref(inner) as isize);
                     self.hwnd.store(hwnd as usize, Ordering::Release);
                 }
             }
@@ -447,7 +443,11 @@ impl OsThreadInner {
 
     /// Enqueues a pinned BAML task onto this thread's FIFO mailbox.
     #[cfg(not(stackless))]
-    pub fn enqueue_baml_task(self: &Arc<Self>, sched: Weak<BexScheduler>, task: *mut BexTask) -> bool {
+    pub fn enqueue_baml_task(
+        self: &Arc<Self>,
+        sched: Weak<BexScheduler>,
+        task: *mut BexTask,
+    ) -> bool {
         self.enqueue_item(MailboxItem::ResumeBamlTask { sched, task })
     }
 

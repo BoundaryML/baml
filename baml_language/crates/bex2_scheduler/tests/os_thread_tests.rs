@@ -61,7 +61,10 @@ fn os_thread_fifo_ordering_and_clean_drain_on_drop() {
     let mut g = lk.lock().unwrap();
     while !*g {
         let (ng, res) = cv.wait_timeout(g, Duration::from_secs(5)).unwrap();
-        assert!(!res.timed_out(), "OsThread did not drain queued items on drop");
+        assert!(
+            !res.timed_out(),
+            "OsThread did not drain queued items on drop"
+        );
         g = ng;
     }
 
@@ -194,7 +197,10 @@ fn stw_safepoint_never_stalls_on_idle_busy_or_loop_os_thread() {
     t.inner().finish_loop();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !ran_in_loop.load(Ordering::Acquire) {
-        assert!(std::time::Instant::now() < deadline, "callback did not drain after finish_loop");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "callback did not drain after finish_loop"
+        );
         std::thread::sleep(Duration::from_millis(2));
     }
 }

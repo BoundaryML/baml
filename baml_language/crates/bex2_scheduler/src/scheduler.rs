@@ -1637,6 +1637,23 @@ impl BexScheduler {
         }
     }
 
+    /// Re-enqueues a yielding [`RunItem`] fairly at the back of its queue:
+    /// pinned `OsThread` tasks go to the back of their FIFO mailbox, while normal
+    /// pool tasks go to the global queue (bypassing the local LIFO slot so other
+    /// tasks on the same worker get a turn).
+    #[inline]
+    fn yield_run_item(&self, item: RunItem) {
+        #[cfg(not(stackless))]
+        if let Some(task) = item.as_bex_task()
+            && let Some(os_thread) = unsafe { (*task).os_thread.as_ref() }
+            && let Some(weak) = self.backend.self_weak.get()
+        {
+            os_thread.enqueue_baml_task(weak.clone(), task);
+            return;
+        }
+        self.push_global(item);
+    }
+
     /// Fires an explicit [`CancelTokenInner`], cascading through every registered
     /// task's inline/sharded [`CancelNode`] subtree and waking all cancelled descendants.
     pub fn fire_cancel_token(&self, token: &Arc<CancelTokenInner>) -> bool {
@@ -2286,7 +2303,7 @@ impl BexScheduler {
                 StepNext::ContinueSameTask => {
                     if turn.should_yield_continuation(self, worker) {
                         t.set_state(TASK_RUNNABLE, Ordering::Release);
-                        self.wake_run_item(RunItem::from_bex_task(task));
+                        self.yield_run_item(RunItem::from_bex_task(task));
                         return;
                     }
                     continue;
@@ -2963,7 +2980,7 @@ impl BexScheduler {
                 // SAFETY: `task` has a valid `SwitchFrame`.
                 unsafe { t.set_switch_frame_result(Value::NULL) };
                 t.set_state(TASK_RUNNABLE, Ordering::Release);
-                self.wake_run_item(RunItem::from_bex_task(task));
+                self.yield_run_item(RunItem::from_bex_task(task));
                 StepNext::YieldToScheduler
             }
             PARK_OP_ATOMIC_WAIT => self.handle_atomic_wait(slot, worker, task),
@@ -3312,12 +3329,8 @@ impl BexScheduler {
         let task_gen = t.generation(Ordering::Acquire);
         t.set_state(TASK_PARKING, Ordering::SeqCst);
 
-        let node = self.acquire_waiter_fast(
-            slot,
-            WAITER_KIND_SINGLE,
-            task as usize,
-            u64::from(task_gen),
-        );
+        let node =
+            self.acquire_waiter_fast(slot, WAITER_KIND_SINGLE, task as usize, u64::from(task_gen));
         // SAFETY: Valid `FutureObject` and `WaiterNode`.
         if unsafe { future_try_push_waiter(fut, node) }.is_err() {
             // SAFETY: Unregistered waiter owns both refs.
@@ -3744,7 +3757,7 @@ impl BexScheduler {
                             // Ready again, but other work has waited long enough.
                             t.active_wait = ActiveWait::AsyncOp { op_ptr, shielded };
                             t.set_state(TASK_RUNNABLE, Ordering::Release);
-                            self.wake_run_item(RunItem::from_bex_task(task));
+                            self.yield_run_item(RunItem::from_bex_task(task));
                             return StepNext::YieldToScheduler;
                         }
                         // Ready immediately during poll: re-poll on `scheduler_sp`!
