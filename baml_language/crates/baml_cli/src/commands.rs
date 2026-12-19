@@ -218,6 +218,15 @@ pub(crate) enum Commands {
         hide = true
     )]
     FlushTelemetry(crate::telemetry_command::FlushTelemetryArgs),
+
+    // What builds one package for a cache (see `unit_command`). Run by
+    // build tooling; hidden from help but callable by name.
+    #[command(
+        name = "__compile-unit",
+        about = "(internal) compile one package from an encoded unit input",
+        hide = true
+    )]
+    CompileUnit(crate::unit_command::CompileUnitArgs),
 }
 
 /// Commands with a `baml cloud` twin. Nothing else belongs here.
@@ -363,6 +372,11 @@ impl RuntimeCli {
         if let Commands::FlushTelemetry(args) = &self.command {
             return args.run();
         }
+        // A unit's compile reads its input file and nothing else: no project,
+        // no configuration, and no telemetry of its own.
+        if let Commands::CompileUnit(args) = &self.command {
+            return args.run();
+        }
 
         // Resolve every output dial once, before any subcommand writes.
         crate::output::init(self.output)?;
@@ -428,6 +442,7 @@ impl RuntimeCli {
             Commands::Mir(args) => run_command(args, cx),
             // Handled by the early return above, before telemetry wiring.
             Commands::FlushTelemetry(args) => args.run(),
+            Commands::CompileUnit(args) => args.run(),
         }
     }
 }
