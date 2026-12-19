@@ -1558,3 +1558,84 @@ fn prune_inactive_function_bodies_and_optimize_with_active() {
         "pruned function remains empty after optimize_with_active"
     );
 }
+
+#[test]
+fn dead_store_bitset_liveness_across_word_boundaries_and_unwind() {
+    let meta = meta("pkg");
+    let mut m = module(&meta, &["main.baml"]);
+
+    // 132 locals: spans 3 64-bit bitset words (word 0: 0..63, word 1: 64..127, word 2: 128..131).
+    let mut locals = vec![tmp(RuntimeTy::Int), named("p", RuntimeTy::Int)];
+    for i in 2..132 {
+        locals.push(named(&format!("v{i}"), RuntimeTy::Int));
+    }
+
+    // bb0 (unwind -> bb2):
+    //   _63  = 111   // DEAD overwrite (overwritten by _63 = p + 1)
+    //   _63  = p + 1 // LIVE (read in bb1)
+    //   _64  = 222   // DEAD overwrite across word boundary 0 -> 1
+    //   _64  = p + 2 // LIVE (read in bb1)
+    //   _127 = 333   // DEAD (never read)
+    //   _128 = 444   // LIVE ONLY via unwind handler bb2! Must NOT be killed even though overwritten below.
+    //   _128 = p / 0 // potentially trapping, overwrites _128 on normal path
+    //   goto bb1
+    // bb1:
+    //   _0 = _63 + _64
+    //   return
+    // bb2 (unwind handler):
+    //   _0 = _128
+    //   return
+    let mut bb0 = block(
+        0,
+        vec![
+            assign(63, Rvalue::Use(int(111))),
+            assign(63, bin(BinOp::Add, copy(1), int(1))),
+            assign(64, Rvalue::Use(int(222))),
+            assign(64, bin(BinOp::Add, copy(1), int(2))),
+            assign(127, Rvalue::Use(int(333))),
+            assign(128, Rvalue::Use(int(444))),
+            assign(128, bin(BinOp::Div, copy(1), int(0))),
+        ],
+        goto(1),
+    );
+    bb0.unwind = Some(baml_bcu::mir::BlockId(2));
+
+    let bb1 = block(
+        1,
+        vec![assign(0, bin(BinOp::Add, copy(63), copy(64)))],
+        Terminator::Return,
+    );
+    let bb2 = block(
+        2,
+        vec![assign(0, Rvalue::Use(copy(128)))],
+        Terminator::Return,
+    );
+
+    let f = body(locals, vec![bb0, bb1, bb2]);
+    push_free_fns(&mut m, [("f", 1, f)]);
+    let m = m.finish().unwrap();
+    let program = link_and_optimize(&meta, &m, OptLevel::Two);
+    let b = func_body(&program, 0);
+
+    let has_const = |k: i64| {
+        b.blocks.iter().any(|blk| {
+            blk.statements.iter().any(|s| {
+                matches!(
+                    &s.kind,
+                    StatementKind::Assign {
+                        value: Rvalue::Use(Operand::Constant(Constant::Int(v))),
+                        ..
+                    } if *v == k
+                )
+            })
+        })
+    };
+
+    assert!(!has_const(111), "dead overwrite at bit 63 must be removed");
+    assert!(!has_const(222), "dead overwrite at bit 64 must be removed");
+    assert!(!has_const(333), "dead store at bit 127 must be removed");
+    assert!(
+        has_const(444),
+        "store at bit 128 live along unwind edge must be preserved"
+    );
+}

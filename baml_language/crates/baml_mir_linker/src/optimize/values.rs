@@ -344,20 +344,32 @@ fn simplify_boolean_diamonds(body: &mut MirFunctionBody) -> bool {
 
 /// Backwards liveness removes individual overwritten definitions, rather than
 /// requiring the entire local to be unused. Potentially failing RHSs stay put.
+///
+/// Uses a flat 64-bit packed bitset (`blocks × ceil(locals / 64)`) and two
+/// reusable scratch buffers so the fixpoint loop performs zero per-block heap
+/// allocations and unions 64 locals per bitwise OR.
 pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, opt: OptLevel) {
     let n = body.locals.len();
-    let mut live_in = vec![vec![false; n]; body.blocks.len()];
+    let words = n.div_ceil(64);
+    if words == 0 {
+        return;
+    }
+    let mut live_in = vec![0u64; body.blocks.len() * words];
+    let mut live = vec![0u64; words];
+    let mut exceptional = vec![0u64; words];
     let order = backward_order(body);
     loop {
         let mut changed = false;
         for &index in &order {
             let block = &body.blocks[index];
-            let (mut live, exceptional) = live_out(body, block, &live_in);
+            live_out(block, &live_in, words, &mut live, &mut exceptional);
             for statement in block.statements.iter().rev() {
                 transfer(statement, &mut live, &exceptional);
             }
-            if live != live_in[block.id.0] {
-                live_in[block.id.0] = live;
+            let start = block.id.0 * words;
+            let slot = &mut live_in[start..start + words];
+            if live.as_slice() != slot {
+                slot.copy_from_slice(&live);
                 changed = true;
             }
         }
@@ -371,7 +383,13 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, op
     let mut effects: Option<super::effects::Analysis> = None;
     let mut pending_nops: Vec<(usize, usize)> = Vec::new();
     for index in 0..body.blocks.len() {
-        let (mut live, exceptional) = live_out(body, &body.blocks[index], &live_in);
+        live_out(
+            &body.blocks[index],
+            &live_in,
+            words,
+            &mut live,
+            &mut exceptional,
+        );
         let statements = &body.blocks[index].statements;
         for (statement_index, statement) in statements.iter().enumerate().rev() {
             let kill = if let StatementKind::Assign {
@@ -380,7 +398,7 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, op
             } = &statement.kind
                 && local.0 > arity
                 && (opt != OptLevel::Zero || body.locals[local.0].name.is_none())
-                && !live[local.0]
+                && !bitset_get(&live, local.0)
             {
                 if value.can_discard_with(|_| false) {
                     true
@@ -424,40 +442,47 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, op
 }
 
 fn live_out(
-    body: &MirFunctionBody,
     block: &BasicBlock,
-    live_in: &[Vec<bool>],
-) -> (Vec<bool>, Vec<bool>) {
-    let mut live = vec![false; body.locals.len()];
-    let mut exceptional = vec![false; body.locals.len()];
+    live_in: &[u64],
+    words: usize,
+    live: &mut [u64],
+    exceptional: &mut [u64],
+) {
+    live.fill(0);
+    exceptional.fill(0);
     if let Some(handler) = block.unwind {
-        union(&mut exceptional, &live_in[handler.0]);
+        let start = handler.0 * words;
+        bitset_union(exceptional, &live_in[start..start + words]);
     }
     if let Some(term) = &block.terminator {
         for successor in term.successors() {
-            union(&mut live, &live_in[successor.0]);
+            let start = successor.0 * words;
+            bitset_union(live, &live_in[start..start + words]);
         }
         super::for_each_read_local_in_terminator(term, &mut |local| {
-            live[local.0] = true;
+            bitset_set(live, local.0);
         });
         if matches!(term, Terminator::Return) {
-            live[0] = true;
+            bitset_set(live, 0);
         }
     }
-    union(&mut live, &exceptional);
-    (live, exceptional)
+    bitset_union(live, exceptional);
 }
 
-fn transfer(statement: &Statement, live: &mut [bool], exceptional: &[bool]) {
+fn transfer(statement: &Statement, live: &mut [u64], exceptional: &[u64]) {
     if let StatementKind::Assign {
         destination: Place::Local(local),
         ..
     } = &statement.kind
     {
-        live[local.0] = exceptional[local.0];
+        if bitset_get(exceptional, local.0) {
+            bitset_set(live, local.0);
+        } else {
+            bitset_clear(live, local.0);
+        }
     }
     super::for_each_read_local_in_statement(statement, &mut |local| {
-        live[local.0] = true;
+        bitset_set(live, local.0);
     });
 }
 
@@ -490,7 +515,23 @@ fn backward_order(body: &MirFunctionBody) -> Vec<usize> {
     order
 }
 
-fn union(into: &mut [bool], from: &[bool]) {
+#[inline]
+fn bitset_get(bits: &[u64], idx: usize) -> bool {
+    (bits[idx >> 6] & (1u64 << (idx & 63))) != 0
+}
+
+#[inline]
+fn bitset_set(bits: &mut [u64], idx: usize) {
+    bits[idx >> 6] |= 1u64 << (idx & 63);
+}
+
+#[inline]
+fn bitset_clear(bits: &mut [u64], idx: usize) {
+    bits[idx >> 6] &= !(1u64 << (idx & 63));
+}
+
+#[inline]
+fn bitset_union(into: &mut [u64], from: &[u64]) {
     for (into, from) in into.iter_mut().zip(from) {
         *into |= *from;
     }

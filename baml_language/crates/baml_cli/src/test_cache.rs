@@ -126,13 +126,19 @@ fn hash_file_stamp(h: &mut Sha256, path: &Path) {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     hash_str(h, &canonical.to_string_lossy());
     if let Ok(meta) = std::fs::metadata(&canonical) {
+        h.update([1u8]);
         h.update(meta.len().to_le_bytes());
         if let Ok(modified) = meta.modified()
             && let Ok(dur) = modified.duration_since(UNIX_EPOCH)
         {
+            h.update([1u8]);
             h.update(dur.as_secs().to_le_bytes());
             h.update(dur.subsec_nanos().to_le_bytes());
+        } else {
+            h.update([0u8]);
         }
+    } else {
+        h.update([0u8]);
     }
 }
 
@@ -251,7 +257,10 @@ pub(crate) fn compute_cache_key(
     // 1. Compiler executable stamp (automatically invalidates on compiler rebuild).
     hash_str(&mut h, baml_bcu::COMPILER_VERSION);
     if let Ok(exe) = std::env::current_exe() {
+        h.update([1u8]);
         hash_file_stamp(&mut h, &exe);
+    } else {
+        h.update([0u8]);
     }
 
     // 2. Target & build config (resolving effective runtime/stdlib archives,
@@ -597,5 +606,36 @@ test "b" { assert.equal(2, 2); }
         assert_eq!(k_a_first, k_a_first_reordered);
         assert_ne!(k_none, k_a_first);
         assert_ne!(k_a_first, k_b_first);
+    }
+
+    #[test]
+    fn file_stamp_invalidates_on_presence_size_and_mtime_changes() {
+        let stamp_of = |path: &Path| {
+            let mut h = Sha256::new();
+            hash_file_stamp(&mut h, path);
+            hex::encode(h.finalize())
+        };
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let file = tmp.path().join("compiler_bin");
+        let missing = stamp_of(&file);
+
+        std::fs::write(&file, b"v1").expect("write v1");
+        let s1 = stamp_of(&file);
+        assert_ne!(missing, s1, "present file must differ from missing file");
+
+        std::fs::write(&file, b"v1-longer").expect("write v1-longer");
+        let s2 = stamp_of(&file);
+        assert_ne!(s1, s2, "file size change must invalidate stamp");
+
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        let handle = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .expect("open file");
+        handle.set_modified(future).expect("set mtime");
+        drop(handle);
+        let s3 = stamp_of(&file);
+        assert_ne!(s2, s3, "file mtime change must invalidate stamp");
     }
 }
