@@ -2382,6 +2382,102 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
     );
 }
 
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn e2e_stdlib_toml_yaml_typed_containers() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let src = r##"
+function test_toml_typed_containers() -> string throws never {
+    let tbl = baml.toml.Table.parse("nums = [1, 2]\nnested = [[3]]\n[sub]\nflag = true\n") catch (_) {
+        baml.toml.ParseError => baml.toml.Table.new(),
+    };
+    let arr_u: unknown = tbl.get("nums");
+    let arr_is = arr_u is baml.toml.Item[];
+    let arr_ty = reflect.Type.of_value(arr_u) == reflect.Type.of<baml.toml.Item[]>();
+
+    let items_u: unknown = tbl.items;
+    let map_is = items_u is map<string, baml.toml.Item>;
+    let map_ty = reflect.Type.of_value(items_u) == reflect.Type.of<map<string, baml.toml.Item>>();
+
+    let nested_len = match (tbl.get("nested")) {
+        let outer: baml.toml.Item[] => match (outer[0]) {
+            let inner: baml.toml.Item[] => inner.length(),
+            _ => -2,
+        },
+        _ => -1,
+    };
+
+    let sub_map_is = match (tbl.get("sub")) {
+        let sub: baml.toml.Table => {
+            let m: unknown = sub.items;
+            m is map<string, baml.toml.Item>
+        },
+        _ => false,
+    };
+
+    `${arr_is}|${arr_ty}|${map_is}|${map_ty}|${nested_len}|${sub_map_is}`
+}
+
+function test_yaml_typed_containers() -> string throws never {
+    let seq_val = baml.yaml.parse("[1, [2, 3]]") catch (_) {
+        baml.yaml.ParseError => null,
+    };
+    let seq_u: unknown = seq_val;
+    let seq_is = seq_u is baml.json.json[];
+    let seq_ty = reflect.Type.of_value(seq_u) == reflect.Type.of<baml.json.json[]>();
+    let nested_seq_is = match (seq_val) {
+        let outer: baml.json.json[] => {
+            let inner: unknown = outer[1];
+            inner is baml.json.json[]
+        },
+        _ => false,
+    };
+
+    let map_val = baml.yaml.parse("a: [1, 2]\nb:\n  c: 3\n") catch (_) {
+        baml.yaml.ParseError => null,
+    };
+    let map_u: unknown = map_val;
+    let map_is = map_u is map<string, baml.json.json>;
+    let map_ty = reflect.Type.of_value(map_u) == reflect.Type.of<map<string, baml.json.json>>();
+    let nested_ok = match (map_val) {
+        let m: map<string, baml.json.json> => {
+            let a_u: unknown = m["a"];
+            let b_u: unknown = m["b"];
+            (a_u is baml.json.json[]) && (b_u is map<string, baml.json.json>)
+        },
+        _ => false,
+    };
+
+    `${seq_is}|${seq_ty}|${nested_seq_is}|${map_is}|${map_ty}|${nested_ok}`
+}
+
+function main_test() -> string throws never {
+    `${test_toml_typed_containers()}\n${test_yaml_typed_containers()}`
+}
+"##;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let obj = compile_root(
+        &program,
+        Some(&single(&program, "main_test", "main_test")),
+        &O2_CHECKED,
+    );
+    let bin = link_executable(tmp.path(), "stdlib_toml_yaml_typed_containers", &obj);
+    let out = run_binary(&bin, &[], &[]);
+    assert!(
+        out.status.success(),
+        "stdlib_toml_yaml_typed_containers failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "expected 2 lines, got:\n{stdout}");
+    assert_eq!(lines[0], "true|true|true|true|1|true");
+    assert_eq!(lines[1], "true|true|true|true|true|true");
+}
+
 // ============================================================================
 // 19. Native stdlib parity: baml.ws (Tokio-backed std_ws WebSocket echo + close)
 // ============================================================================

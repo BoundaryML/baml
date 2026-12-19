@@ -1382,6 +1382,22 @@ impl<'s> Gc<'s> {
         }
     }
 
+    /// Allocates an [`ArrayBuilder`] tagged with the runtime `baml.toml.Item`
+    /// element type so `reflect.Type.of_value` and `is` checks observe `baml.toml.Item[]`.
+    #[inline]
+    pub fn toml_array_builder(&mut self, cap: usize) -> ArrayBuilder<'s, Any> {
+        let elem_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_TOML_ITEM) };
+        let mut out = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_array_new_typed(self.ctx, &raw const elem_ty, cap, &raw mut out);
+        }
+        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const out) };
+        ArrayBuilder {
+            slot,
+            _marker: PhantomData,
+        }
+    }
+
     #[inline]
     pub fn map_builder<K: ?Sized, V: ?Sized>(&mut self, cap: usize) -> MapBuilder<'s, K, V> {
         let mut out = __glue::RawVal::NULL;
@@ -1399,6 +1415,29 @@ impl<'s> Gc<'s> {
     pub fn json_map_builder(&mut self, cap: usize) -> MapBuilder<'s, Str, Any> {
         let key_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_STRING) };
         let val_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_JSON) };
+        let mut out = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_map_new_typed(
+                self.ctx,
+                &raw const key_ty,
+                &raw const val_ty,
+                cap,
+                &raw mut out,
+            );
+        }
+        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const out) };
+        MapBuilder {
+            slot,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Allocates a [`MapBuilder`] tagged with runtime types `(string, baml.toml.Item)`
+    /// so `reflect.Type.of_value`, `is`, and `_entry_at` observe `map<string, baml.toml.Item>`.
+    #[inline]
+    pub fn toml_map_builder(&mut self, cap: usize) -> MapBuilder<'s, Str, Any> {
+        let key_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_STRING) };
+        let val_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_TOML_ITEM) };
         let mut out = __glue::RawVal::NULL;
         unsafe {
             ffi::baml_native_rt_map_new_typed(
@@ -2386,6 +2425,7 @@ pub mod __glue {
     pub const PRIM_TYPE: u8 = 8;
     pub const PRIM_NEVER: u8 = 9;
     pub const PRIM_JSON: u8 = 10;
+    pub const PRIM_TOML_ITEM: u8 = 11;
 
     #[inline]
     pub unsafe fn type_prim(ctx: *mut BamlCtx, kind: u8) -> RawVal {

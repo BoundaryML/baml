@@ -373,6 +373,9 @@ pub unsafe extern "C" fn baml_native_rt_type_prim(
             10 => crate::reflect::program_of(w)
                 .and_then(|program| program.well_known().json_alias_type)
                 .unwrap_or(s.unknown_type),
+            11 => crate::reflect::program_of(w)
+                .and_then(|program| program.well_known().toml_item_alias_type)
+                .unwrap_or(s.unknown_type),
             _ => s.unknown_type,
         };
         unsafe { Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>()) }
