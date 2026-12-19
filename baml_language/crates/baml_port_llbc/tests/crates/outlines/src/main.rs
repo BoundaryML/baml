@@ -288,7 +288,18 @@ fn print_to<S: Sink>(sink: S, texts: &[&str]) -> (S, usize) {
     (printer.sink, read)
 }
 
+/// The statements that stay in Rust name a type declared in the function,
+/// which a function of the module can't: all of it stays in Rust.
+fn place_after(text: &str, by: u64) -> u64 {
+    struct Placed(Cursor<Vec<u8>>);
+    let length = text.len() as u64;
+    let mut placed = Placed(Cursor::new(text.as_bytes().to_vec()));
+    placed.0.seek(SeekFrom::Start(by)).unwrap();
+    length * 10 + placed.0.position()
+}
+
 fn main() {
+    println!("{}", place_after("three", 2));
     println!("{}", bytes_after("one", 1));
     let names = ["four".to_string(), "seven".to_string()];
     println!("{}", longest_name(&mut Reader::new("a"), "six", &names));

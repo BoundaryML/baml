@@ -355,6 +355,8 @@ impl<'c, 'a> Outliner<'c, 'a> {
         let uses = own_uses.0.into_iter().chain(test_uses).collect();
         let mut unset = Unset::default();
         unset.visit_block(block);
+        let mut declared = Declared(vec![]);
+        declared.visit_block(block);
         let inner = block.stmts.iter().filter_map(|s| match s {
             syn::Stmt::Item(item) => Some(item),
             _ => None,
@@ -376,6 +378,21 @@ impl<'c, 'a> Outliner<'c, 'a> {
                 }
                 if let Some(p) = parameters.iter().find(|p| mentions_word(&o.source, p)) {
                     return Err(format!("it names the type parameter `{p}`"));
+                }
+                let within = |id: &TypeDeclId| {
+                    let decl = self.cx.k.type_decls.get(*id);
+                    decl.map(|t| t.item_meta.span.data()).is_some_and(|at| {
+                        at.file_id == span.file_id && span.beg <= at.beg && at.end <= span.end
+                    })
+                };
+                let mut local = false;
+                o.types()
+                    .for_each(|t| t.visit_once(|id: &TypeDeclId| local |= within(id)));
+                if local {
+                    return Err("it takes a type declared in the function".into());
+                }
+                if let Some(i) = declared.0.iter().find(|i| mentions_word(&o.source, i)) {
+                    return Err(format!("it names `{i}`, declared in the function"));
                 }
                 if written.def_id != d.def_id
                     && let charon_lib::ast::Body::Structured(of) = &written.body
@@ -989,6 +1006,29 @@ impl Visit<'_> for Unset {
     fn visit_expr_closure(&mut self, _: &syn::ExprClosure) {}
     fn visit_expr_async(&mut self, _: &syn::ExprAsync) {}
     fn visit_item(&mut self, _: &syn::Item) {}
+}
+
+/// The names of the items a block declares, and the blocks in it, but for
+/// what it imports: a function of the module can name none of them.
+struct Declared(Vec<String>);
+
+impl Visit<'_> for Declared {
+    fn visit_item(&mut self, item: &syn::Item) {
+        let name = match item {
+            syn::Item::Const(i) => &i.ident,
+            syn::Item::Enum(i) => &i.ident,
+            syn::Item::Fn(i) => &i.sig.ident,
+            syn::Item::Mod(i) => &i.ident,
+            syn::Item::Static(i) => &i.ident,
+            syn::Item::Struct(i) => &i.ident,
+            syn::Item::Trait(i) => &i.ident,
+            syn::Item::Type(i) => &i.ident,
+            syn::Item::Union(i) => &i.ident,
+            syn::Item::Macro(syn::ItemMacro { ident: Some(i), .. }) => i,
+            _ => return,
+        };
+        self.0.push(name.to_string());
+    }
 }
 
 struct Use {
