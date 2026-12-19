@@ -437,19 +437,47 @@ pub struct TelemetryHooks {
 // ============================================================================
 
 thread_local! {
-    /// Active `(scheduler_ptr, worker_slot)` for the current OS thread while inside
-    /// `worker_loop`, allowing `wake_task` / `wake_run_item` / `baml_rt_spawn_*`
-    /// to push directly into this `OSWorker`'s `next_run_item`, local deque, and local caches.
-    static CURRENT_WORKER_SLOT: Cell<Option<(*const BexScheduler, usize)>> = const { Cell::new(None) };
+    /// Active `(scheduler_ptr, optional_worker_slot)` for the current OS thread while inside
+    /// `worker_loop` (`Some(slot)`) or `run_pinned_task_step` (`None`).
+    ///
+    /// `current_scheduler()` sees both pool workers and pinned `OsThread`s, while
+    /// `current_worker_slot()` returns `Some(slot)` only on pool `OSWorker`s.
+    static CURRENT_WORKER_SLOT: Cell<Option<(*const BexScheduler, Option<usize>)>> = const { Cell::new(None) };
+    /// Active `OSWorker` registered on the current OS thread by `run_pinned_task_step`.
+    /// Used by `os_thread::drain_pending()` to avoid registering a nested `OSWorker` while
+    /// an outer `OSWorker` on this same OS thread is in `SAFEPOINT_RUNNING` (STW self-deadlock).
+    static ACTIVE_PINNED_WORKER: Cell<*const OSWorker> = const { Cell::new(ptr::null()) };
+}
+
+/// Returns `true` if the calling OS thread currently has a `run_pinned_task_step`
+/// `OSWorker` registered in a non-native safepoint state (e.g. `SAFEPOINT_RUNNING`),
+/// in which case registering a second `OSWorker` on the same stack could self-deadlock STW GC.
+#[cfg(not(stackless))]
+#[inline]
+pub(crate) fn current_thread_has_running_pinned_mutator() -> bool {
+    ACTIVE_PINNED_WORKER.with(|c| {
+        let ptr = c.get();
+        if ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `ActivePinnedWorkerGuard` keeps `ptr` live for the entire scope it is installed.
+        !unsafe { (*ptr).is_in_native_or_idle() }
+    })
 }
 
 struct WorkerSlotGuard {
-    prev: Option<(*const BexScheduler, usize)>,
+    prev: Option<(*const BexScheduler, Option<usize>)>,
 }
 
 impl WorkerSlotGuard {
     fn enter(sched: *const BexScheduler, slot: usize) -> Self {
-        let prev = CURRENT_WORKER_SLOT.with(|c| c.replace(Some((sched, slot))));
+        let prev = CURRENT_WORKER_SLOT.with(|c| c.replace(Some((sched, Some(slot)))));
+        Self { prev }
+    }
+
+    #[cfg(not(stackless))]
+    fn enter_pinned(sched: *const BexScheduler) -> Self {
+        let prev = CURRENT_WORKER_SLOT.with(|c| c.replace(Some((sched, None))));
         Self { prev }
     }
 }
@@ -856,6 +884,11 @@ unsafe extern "C" fn io_poller_wake_callback(
         if !BexScheduler::try_claim_parked_task(task, expected_gen) {
             return;
         }
+        #[cfg(not(stackless))]
+        if unsafe { (*task).os_thread.is_some() } {
+            sched.wake_run_item(item);
+            return;
+        }
     }
 
     if !ctx.push_to_global && ctx.first_item.is_none() && !sched.migrate_stress {
@@ -971,7 +1004,7 @@ impl BexScheduler {
     pub fn current_worker_slot(&self) -> Option<usize> {
         let self_ptr = ptr::from_ref(self);
         CURRENT_WORKER_SLOT.with(|c| match c.get() {
-            Some((s, slot)) if s == self_ptr => Some(slot),
+            Some((s, Some(slot))) if s == self_ptr => Some(slot),
             _ => None,
         })
     }
@@ -1249,13 +1282,15 @@ impl BexScheduler {
         if worker.ext.rust_depth > max_rust_depth || worker.ext.current_task.is_null() {
             return false;
         }
+        if self.shutdown.load(Ordering::Acquire) {
+            return true;
+        }
         let Some(slot) = self.current_worker_slot() else {
             return false;
         };
-        let requested = self.workers[slot]
+        self.workers[slot]
             .preempt_requested
-            .swap(false, Ordering::AcqRel);
-        requested || self.shutdown.load(Ordering::Acquire)
+            .swap(false, Ordering::AcqRel)
     }
 
     // ========================================================================
@@ -1473,6 +1508,9 @@ impl BexScheduler {
     /// Detaches this [`BexScheduler`] from `Runtime` (unregistering its GC root visitor
     /// and finalizer wake hook).
     pub fn detach(&self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        #[cfg(not(stackless))]
+        self.wait_for_active_pinned_steps(None);
         let self_ptr = ptr::from_ref(self).cast::<c_void>();
         self.runtime
             .safepoint
@@ -1508,7 +1546,50 @@ impl BexScheduler {
     /// never waits on an idle, Rust-busy, or event-loop-blocked `OsThread`.
     #[cfg(not(stackless))]
     pub(crate) fn run_pinned_task_step(self: &Arc<Self>, task: *mut BexTask) {
+        struct PinnedStepGuard<'a>(&'a BexScheduler);
+        impl Drop for PinnedStepGuard<'_> {
+            fn drop(&mut self) {
+                if self
+                    .0
+                    .backend
+                    .active_pinned_steps
+                    .fetch_sub(1, Ordering::SeqCst)
+                    == 1
+                {
+                    let _g = self
+                        .0
+                        .backend
+                        .pinned_step_lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    self.0.backend.pinned_step_cv.notify_all();
+                }
+            }
+        }
+        struct ActivePinnedWorkerGuard(*const OSWorker);
+        impl Drop for ActivePinnedWorkerGuard {
+            fn drop(&mut self) {
+                ACTIVE_PINNED_WORKER.with(|c| c.set(self.0));
+            }
+        }
+
+        // Fence with `shutdown_background_workers` / `detach` so we never execute
+        // a BAML slice after GC root visitors or `runtime.scheduler` are torn down.
+        self.backend
+            .active_pinned_steps
+            .fetch_add(1, Ordering::SeqCst);
+        let _step_guard = PinnedStepGuard(self);
+        if self.shutdown.load(Ordering::SeqCst)
+            || self.runtime.scheduler.load(Ordering::Acquire).is_null()
+        {
+            return;
+        }
+
+        let _slot_guard = WorkerSlotGuard::enter_pinned(ptr::from_ref(&**self));
         let mut worker = OSWorker::new(Arc::clone(&self.runtime));
+        let prev_worker = ACTIVE_PINNED_WORKER.with(|c| c.replace(ptr::from_ref(&*worker)));
+        let _active_worker_guard = ActivePinnedWorkerGuard(prev_worker);
+
         self.run_task_step(None, &mut worker, task);
         if !self.runtime.heap.user_drops.is_empty() {
             worker.in_native(|| self.runtime.heap.user_drops.run());
@@ -1627,8 +1708,15 @@ impl BexScheduler {
             && let Some(os_thread) = unsafe { (*task).os_thread.as_ref() }
             && let Some(weak) = self.backend.self_weak.get()
         {
-            os_thread.enqueue_baml_task(weak.clone(), task);
-            return;
+            if os_thread.enqueue_baml_task(weak.clone(), task) {
+                return;
+            }
+            // The owning `OsThread` has already stopped; cancel the task so awaiters
+            // don't hang forever if the scheduler itself is still running.
+            self.cancel_task(unsafe { (*task).handle() });
+            if self.shutdown.load(Ordering::Acquire) {
+                return;
+            }
         }
         if let Some(slot) = self.current_worker_slot() {
             self.enqueue_run_item(slot, item);
@@ -1648,8 +1736,13 @@ impl BexScheduler {
             && let Some(os_thread) = unsafe { (*task).os_thread.as_ref() }
             && let Some(weak) = self.backend.self_weak.get()
         {
-            os_thread.enqueue_baml_task(weak.clone(), task);
-            return;
+            if os_thread.enqueue_baml_task(weak.clone(), task) {
+                return;
+            }
+            self.cancel_task(unsafe { (*task).handle() });
+            if self.shutdown.load(Ordering::Acquire) {
+                return;
+            }
         }
         self.push_global(item);
     }
@@ -3696,6 +3789,11 @@ impl BexScheduler {
         // SAFETY: Registered `'static` `NativeAsyncOps`.
         let ops = unsafe { &*ops_ptr };
 
+        // Cap consecutive self-waking polls when running on an `OsThread` (`slot.is_none()`)
+        // so a tight self-waking `NativeAsyncOp` yields fairly to other mailbox items & UI events.
+        let pinned_poll_budget: u32 = 64;
+        let mut pinned_polls: u32 = 0;
+
         loop {
             let t = unsafe { &mut *task };
             if self.is_root_abandoned(task) || (!shielded && t.is_cancelled()) {
@@ -3753,7 +3851,15 @@ impl BexScheduler {
                         return StepNext::ContinueSameTask;
                     }
                     if t.io_notified.load(Ordering::SeqCst) {
-                        if slot.is_some_and(|s| self.should_yield(s)) {
+                        let should_yield = match slot {
+                            Some(s) => self.should_yield(s),
+                            None => {
+                                pinned_polls = pinned_polls.saturating_add(1);
+                                pinned_polls >= pinned_poll_budget
+                                    || self.shutdown.load(Ordering::Acquire)
+                            }
+                        };
+                        if should_yield {
                             // Ready again, but other work has waited long enough.
                             t.active_wait = ActiveWait::AsyncOp { op_ptr, shielded };
                             t.set_state(TASK_RUNNABLE, Ordering::Release);

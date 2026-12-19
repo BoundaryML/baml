@@ -177,11 +177,13 @@ fn stw_safepoint_never_stalls_on_idle_busy_or_loop_os_thread() {
     unsafe extern "C" fn drop_wake(data: *mut c_void) {
         drop(unsafe { Arc::from_raw(data.cast::<AtomicBool>()) });
     }
-    t.inner().set_active_loop_wake(
-        Some(wake_fn),
-        Some(drop_wake),
-        Arc::into_raw(woken_bg).cast_mut().cast(),
-    );
+    unsafe {
+        t.inner().set_active_loop_wake(
+            Some(wake_fn),
+            Some(drop_wake),
+            Arc::into_raw(woken_bg).cast_mut().cast(),
+        );
+    }
 
     let ran_in_loop = Arc::new(AtomicBool::new(false));
     let ran_bg = Arc::clone(&ran_in_loop);
@@ -203,4 +205,79 @@ fn stw_safepoint_never_stalls_on_idle_busy_or_loop_os_thread() {
         );
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// 4. Audit regressions:
+///    - `drain_pending()` is bounded by initial queue length so self-re-enqueuing items
+///      do not starve the enclosing OS event loop (re-arms wake and returns).
+///    - `request_shutdown()` atomically returns `in_loop`, and `claim_loop()` rejects
+///      attempts after `request_shutdown()` (closing shutdown TOCTOU).
+#[test]
+fn drain_pending_is_bounded_and_claim_loop_rejects_after_shutdown() {
+    let t = spawn_os_thread(Some("sched-bounded-drain"), None).expect("spawn os thread");
+    assert_eq!(t.inner().claim_loop(), 0);
+    let wake_count = Arc::new(AtomicUsize::new(0));
+    let wake_bg = Arc::clone(&wake_count);
+    unsafe extern "C" fn wake_fn(data: *mut c_void) {
+        let counter = unsafe { &*data.cast::<AtomicUsize>() };
+        counter.fetch_add(1, Ordering::AcqRel);
+    }
+    unsafe extern "C" fn drop_wake(data: *mut c_void) {
+        drop(unsafe { Arc::from_raw(data.cast::<AtomicUsize>()) });
+    }
+
+    let executed = Arc::new(AtomicUsize::new(0));
+    let executed_bg = Arc::clone(&executed);
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let done_bg = Arc::clone(&done);
+    let t_inner = Arc::clone(t.inner());
+    let t_repost = Arc::clone(&t);
+
+    assert!(post_closure(&t, move || {
+        unsafe {
+            t_inner.set_active_loop_wake(
+                Some(wake_fn),
+                Some(drop_wake),
+                Arc::into_raw(wake_bg).cast_mut().cast(),
+            );
+        }
+        // Queue 1 callback that re-enqueues itself once.
+        let executed_inner = Arc::clone(&executed_bg);
+        let t_repost_inner = Arc::clone(&t_repost);
+        assert!(post_closure(&t_repost, move || {
+            let n = executed_inner.fetch_add(1, Ordering::AcqRel);
+            if n == 0 {
+                let executed_second = Arc::clone(&executed_inner);
+                assert!(post_closure(&t_repost_inner, move || {
+                    executed_second.fetch_add(1, Ordering::AcqRel);
+                }));
+            }
+        }));
+        // First bounded `drain_pending()` must run ONLY the 1 initially-queued item
+        // and return (leaving the re-enqueued item for the next tick).
+        t_inner.drain_pending();
+        assert_eq!(executed_bg.load(Ordering::Acquire), 1);
+        // Second `drain_pending()` runs the re-enqueued item.
+        t_inner.drain_pending();
+        assert_eq!(executed_bg.load(Ordering::Acquire), 2);
+
+        // Verify `request_shutdown()` atomically reports `in_loop == true` while in loop!
+        assert!(t_inner.request_shutdown());
+        t_inner.finish_loop();
+        // After `request_shutdown()`, a new `claim_loop()` MUST return `CLAIM_LOOP_SHUT_DOWN` (2).
+        assert_eq!(t_inner.claim_loop(), 2);
+
+        let (lk, cv) = &*done_bg;
+        *lk.lock().unwrap() = true;
+        cv.notify_one();
+    }));
+
+    let (lk, cv) = &*done;
+    let mut g = lk.lock().unwrap();
+    while !*g {
+        let (ng, res) = cv.wait_timeout(g, Duration::from_secs(5)).unwrap();
+        assert!(!res.timed_out(), "bounded drain / shutdown test timed out");
+        g = ng;
+    }
+    assert!(wake_count.load(Ordering::Acquire) >= 1);
 }

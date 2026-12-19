@@ -37,7 +37,8 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKin
             | PureHeapOp::ChannelLen
             | PureHeapOp::ChannelCapacity
             | PureHeapOp::TaskIdEq
-            | PureHeapOp::OsThreadIsCurrent => return None,
+            | PureHeapOp::OsThreadIsCurrent
+            | PureHeapOp::OsThreadEq => return None,
         },
         InlineHeapOp::Alloc(sub) => match sub {
             AllocHeapOp::StringChars => (BuiltinKind::Vm, "baml.String.chars"),
@@ -59,7 +60,8 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKin
             AllocHeapOp::ChannelNew
             | AllocHeapOp::TaskIdCurrent
             | AllocHeapOp::TaskIdHash
-            | AllocHeapOp::TaskIdToString => return None,
+            | AllocHeapOp::TaskIdToString
+            | AllocHeapOp::OsThreadHash => return None,
         },
         InlineHeapOp::InPlaceMut(sub) => match sub {
             InPlaceMutHeapOp::ArrayPop => (BuiltinKind::Vm, "baml.Array.pop"),

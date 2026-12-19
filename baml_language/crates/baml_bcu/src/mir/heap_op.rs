@@ -71,6 +71,7 @@ macro_rules! heap_op_table {
                 ChannelCapacity = channel_capacity(ch) => [channel_capacity(V(0))];
                 TaskIdEq = task_id_eq(lhs, rhs) => [task_id_eq(V(0), V(1))];
                 OsThreadIsCurrent = os_thread_is_current(thread) => [os_thread_is_current(V(0))];
+                OsThreadEq = os_thread_eq(lhs, rhs) => [os_thread_eq(V(0), V(1))];
             }
             /// Read-only on inputs, allocates on the GC heap, never throws on its own.
             ///
@@ -96,6 +97,7 @@ macro_rules! heap_op_table {
                 TaskIdHash = task_id_hash(id) => [task_id_hash(M, V(0))];
                 TaskIdToString = task_id_to_string(id) => [task_id_to_string(M, V(0))];
                 DeepCopy = deep_copy(val) => [deep_copy(M, V(0))];
+                OsThreadHash = os_thread_hash(thread) => [os_thread_hash(M, V(0))];
             }
             /// In-place mutation, zero GC allocation, infallible.
             ///
@@ -151,8 +153,6 @@ macro_rules! heap_op_table {
                 ToJsonDefault = to_json_default(val) => [json_from(M, V(0), K(0), K(0), K(1)) + JsonErrors];
                 FromJsonStructuralDefault = from_json_structural_default<T>(val) => [json_to(M, V(0), K(0), LateTypeArg, K(1)) + JsonErrors];
                 SemaphoreNew = semaphore_new(capacity) => [semaphore_new(M, Class(Semaphore), I(0))];
-                OsThreadSpawn = os_thread_spawn(name, stack_size) => [os_thread_spawn(M, Class(OsThread), V(0), V(1))];
-                OsThreadMain = os_thread_main() => [os_thread_main(M, Class(OsThread))];
                 ToStringDefault = to_string_default(val) => [value_to_string_default(M, V(0))];
                 ToStringPrimitive = to_string_primitive(val) => [value_to_string(M, V(0))];
                 EqualsStructuralDefault = equals_structural_default(lhs, rhs) => [value_eq(M, V(0), V(1))];
@@ -162,6 +162,8 @@ macro_rules! heap_op_table {
                 ErrorContextToString = error_context_to_string(ctx) => [error_context_to_string(M, V(0))];
                 EqualsEquals = equals_equals(lhs, rhs) => [value_eq(M, V(0), V(1))];
                 DispatchBinaryOp = dispatch_binary_op(op_tag, lhs, rhs) => [dispatch_binary_op(M, BinaryOps, I(0), V(1), V(2))];
+                OsThreadSpawn = os_thread_spawn(name, stack_size) => [os_thread_spawn(M, Class(OsThread), V(0), V(1))];
+                OsThreadMain = os_thread_main() => [os_thread_main(M, Class(OsThread))];
             }
             /// Suspending heap/scheduler operation that may yield the current task.
             ///

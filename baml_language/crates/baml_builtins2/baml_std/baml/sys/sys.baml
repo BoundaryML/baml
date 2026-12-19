@@ -532,6 +532,38 @@ rust "baml_runtime" class OsThread {
         };
         await fut
     }
+
+    implements root.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            _os_thread_eq(self, other)
+        }
+
+        function hash(self, state: root.hash.Hasher) -> void throws never {
+            state.write(_os_thread_hash(self))
+        }
+    }
+}
+
+/// (internal) Compares two `OsThread` handles by underlying OS thread identity.
+//baml:trust_me_bro
+function _os_thread_eq(lhs: OsThread, rhs: OsThread) -> bool throws never {
+    `
+        bb0: {
+            _0 = heap.os_thread_eq(copy _1, copy _2);
+            return;
+        }
+    `
+}
+
+/// (internal) Returns domain-tagged identity bytes for `OsThread.hash`.
+//baml:trust_me_bro
+function _os_thread_hash(thread: OsThread) -> uint8array throws never {
+    `
+        bb0: {
+            _0 = heap.os_thread_hash(copy _1);
+            return;
+        }
+    `
 }
 
 /// (internal)

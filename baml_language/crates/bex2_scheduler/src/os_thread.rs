@@ -42,6 +42,42 @@ pub const CLAIM_LOOP_SHUT_DOWN: u8 = 2;
 /// `OsThread::main()` returns `Unavailable`.
 static MAIN_THREAD: OnceLock<Arc<OsThreadHandle>> = OnceLock::new();
 
+#[cfg(all(unix, not(stackless)))]
+pub struct ThreadAltStackGuard {
+    _buf: Box<[u8]>,
+}
+
+#[cfg(all(unix, not(stackless)))]
+impl Drop for ThreadAltStackGuard {
+    fn drop(&mut self) {
+        let disable = libc::stack_t {
+            ss_sp: std::ptr::null_mut(),
+            ss_size: 0,
+            ss_flags: libc::SS_DISABLE,
+        };
+        unsafe {
+            let _ = libc::sigaltstack(&raw const disable, std::ptr::null_mut());
+        }
+    }
+}
+
+/// Installs a 256 KiB per-thread POSIX `sigaltstack` so `SA_ONSTACK` fiber
+/// guard-page crash handlers do not double-fault on worker 0 or spawned `OsThread`s.
+#[cfg(all(unix, not(stackless)))]
+pub fn install_thread_alt_stack() -> ThreadAltStackGuard {
+    const ALT_SIZE: usize = 256 * 1024;
+    let mut buf = vec![0u8; ALT_SIZE].into_boxed_slice();
+    let alt = libc::stack_t {
+        ss_sp: buf.as_mut_ptr().cast(),
+        ss_size: ALT_SIZE,
+        ss_flags: 0,
+    };
+    unsafe {
+        let _ = libc::sigaltstack(&raw const alt, std::ptr::null_mut());
+    }
+    ThreadAltStackGuard { _buf: buf }
+}
+
 // ============================================================================
 // OS-Native Main-Queue Pumping (macOS libdispatch / Windows HWND_MESSAGE)
 // ============================================================================
@@ -72,22 +108,29 @@ mod macos_dispatch {
 
 #[cfg(all(target_os = "macos", not(stackless)))]
 unsafe extern "C" fn macos_main_queue_drain_trampoline(ctx: *mut c_void) {
-    if ctx.is_null() {
-        return;
-    }
-    // SAFETY: Paired with `Arc::into_raw` in `schedule_loop_wake`.
-    let inner = unsafe { Arc::from_raw(ctx.cast::<OsThreadInner>()) };
-    if inner.is_current() {
-        inner.drain_pending();
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if ctx.is_null() {
+            return;
+        }
+        // SAFETY: Paired with `Arc::into_raw` in `schedule_loop_wake`.
+        let inner = unsafe { Arc::from_raw(ctx.cast::<OsThreadInner>()) };
+        inner.os_queue_scheduled.store(false, Ordering::SeqCst);
+        if inner.is_current() {
+            inner.drain_pending_with_arc(Some(&inner));
+        }
+    }));
 }
 
 #[cfg(all(target_os = "windows", not(stackless)))]
 mod win32_pump {
     use std::{
         ffi::c_void,
+        panic::{AssertUnwindSafe, catch_unwind},
         ptr,
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            OnceLock,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
 
     use super::OsThreadInner;
@@ -111,32 +154,91 @@ mod win32_pump {
         lpsz_class_name: *const u16,
     }
 
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn RegisterClassW(wc: *const WndClassW) -> u16;
-        fn CreateWindowExW(
-            dw_ex_style: u32,
-            lp_class_name: *const u16,
-            lp_window_name: *const u16,
-            dw_style: u32,
-            x: i32,
-            y: i32,
-            n_width: i32,
-            n_height: i32,
-            h_wnd_parent: isize,
-            h_menu: isize,
-            h_instance: isize,
-            lp_param: *mut c_void,
-        ) -> isize;
-        fn DefWindowProcW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
-        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
-        fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
-        fn GetWindowLongPtrW(hwnd: isize, n_index: i32) -> isize;
+    type RegisterClassWFn = unsafe extern "system" fn(*const WndClassW) -> u16;
+    type CreateWindowExWFn = unsafe extern "system" fn(
+        u32,
+        *const u16,
+        *const u16,
+        u32,
+        i32,
+        i32,
+        i32,
+        i32,
+        isize,
+        isize,
+        isize,
+        *mut c_void,
+    ) -> isize;
+    type DefWindowProcWFn = unsafe extern "system" fn(isize, u32, usize, isize) -> isize;
+    type PostMessageWFn = unsafe extern "system" fn(isize, u32, usize, isize) -> i32;
+    type SetWindowLongPtrWFn = unsafe extern "system" fn(isize, i32, isize) -> isize;
+    type GetWindowLongPtrWFn = unsafe extern "system" fn(isize, i32) -> isize;
+
+    struct User32Api {
+        register_class_w: RegisterClassWFn,
+        create_window_ex_w: CreateWindowExWFn,
+        def_window_proc_w: DefWindowProcWFn,
+        post_message_w: PostMessageWFn,
+        set_window_long_ptr_w: SetWindowLongPtrWFn,
+        get_window_long_ptr_w: GetWindowLongPtrWFn,
     }
 
+    static USER32: OnceLock<Option<User32Api>> = OnceLock::new();
+
+    // Only import from `kernel32` (always linked by every Windows executable & `lld-link`);
+    // load `user32.dll` lazily only when `enter_loop_async` is actually entered so headless
+    // Windows CLI binaries never pull in `user32.lib` or load `user32.dll`.
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+        fn LoadLibraryW(lp_lib_file_name: *const u16) -> isize;
+        fn GetProcAddress(h_module: isize, lp_proc_name: *const u8) -> *const c_void;
+    }
+
+    fn user32() -> Option<&'static User32Api> {
+        USER32
+            .get_or_init(|| {
+                let dll: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+                let h = unsafe { LoadLibraryW(dll.as_ptr()) };
+                if h == 0 {
+                    return None;
+                }
+                let load = |name: &'static [u8]| -> Option<*const c_void> {
+                    let p = unsafe { GetProcAddress(h, name.as_ptr()) };
+                    (!p.is_null()).then_some(p)
+                };
+                #[cfg(target_pointer_width = "64")]
+                let (set_name, get_name): (&'static [u8], &'static [u8]) =
+                    (b"SetWindowLongPtrW\0", b"GetWindowLongPtrW\0");
+                #[cfg(target_pointer_width = "32")]
+                let (set_name, get_name): (&'static [u8], &'static [u8]) =
+                    (b"SetWindowLongW\0", b"GetWindowLongW\0");
+                unsafe {
+                    Some(User32Api {
+                        register_class_w: std::mem::transmute::<*const c_void, RegisterClassWFn>(
+                            load(b"RegisterClassW\0")?,
+                        ),
+                        create_window_ex_w: std::mem::transmute::<*const c_void, CreateWindowExWFn>(
+                            load(b"CreateWindowExW\0")?,
+                        ),
+                        def_window_proc_w: std::mem::transmute::<*const c_void, DefWindowProcWFn>(
+                            load(b"DefWindowProcW\0")?,
+                        ),
+                        post_message_w: std::mem::transmute::<*const c_void, PostMessageWFn>(load(
+                            b"PostMessageW\0",
+                        )?),
+                        set_window_long_ptr_w: std::mem::transmute::<
+                            *const c_void,
+                            SetWindowLongPtrWFn,
+                        >(load(set_name)?),
+                        get_window_long_ptr_w: std::mem::transmute::<
+                            *const c_void,
+                            GetWindowLongPtrWFn,
+                        >(load(get_name)?),
+                    })
+                }
+            })
+            .as_ref()
     }
 
     unsafe extern "system" fn wnd_proc(
@@ -145,17 +247,26 @@ mod win32_pump {
         wparam: usize,
         lparam: isize,
     ) -> isize {
+        let Some(api) = user32() else {
+            return 0;
+        };
         if msg == WM_BAML_OS_THREAD_DRAIN {
-            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const OsThreadInner;
-            if !ptr.is_null() {
-                let inner = unsafe { &*ptr };
-                if inner.is_current() {
-                    inner.drain_pending();
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let ptr = unsafe { (api.get_window_long_ptr_w)(hwnd, GWLP_USERDATA) }
+                    as *const OsThreadInner;
+                if !ptr.is_null() {
+                    // SAFETY: `ensure_created` is called only for the `'static` `MAIN_THREAD`
+                    // `OnceLock` singleton, so `ptr` remains valid for the process lifetime.
+                    let inner = unsafe { &*ptr };
+                    inner.os_queue_scheduled.store(false, Ordering::SeqCst);
+                    if inner.is_current() {
+                        inner.drain_pending_with_arc(None);
+                    }
                 }
-            }
+            }));
             return 0;
         }
-        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        unsafe { (api.def_window_proc_w)(hwnd, msg, wparam, lparam) }
     }
 
     pub struct Win32MessageWindow {
@@ -175,6 +286,9 @@ mod win32_pump {
             if self.hwnd.load(Ordering::Acquire) != 0 {
                 return;
             }
+            let Some(api) = user32() else {
+                return;
+            };
             let class_name: Vec<u16> = "BamlOsThreadPump\0".encode_utf16().collect();
             let h_instance = unsafe { GetModuleHandleW(ptr::null()) };
             let wc = WndClassW {
@@ -190,8 +304,8 @@ mod win32_pump {
                 lpsz_class_name: class_name.as_ptr(),
             };
             unsafe {
-                let _ = RegisterClassW(&raw const wc);
-                let hwnd = CreateWindowExW(
+                let _ = (api.register_class_w)(&raw const wc);
+                let hwnd = (api.create_window_ex_w)(
                     0,
                     class_name.as_ptr(),
                     ptr::null(),
@@ -206,18 +320,21 @@ mod win32_pump {
                     ptr::null_mut(),
                 );
                 if hwnd != 0 {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr::from_ref(inner) as isize);
+                    // SAFETY: `inner` is the `'static` `MAIN_THREAD` singleton (`is_main == true`).
+                    (api.set_window_long_ptr_w)(hwnd, GWLP_USERDATA, ptr::from_ref(inner) as isize);
                     self.hwnd.store(hwnd as usize, Ordering::Release);
                 }
             }
         }
 
-        pub fn post_drain(&self) {
+        pub fn post_drain(&self) -> bool {
             let hwnd = self.hwnd.load(Ordering::Acquire) as isize;
-            if hwnd != 0 {
-                unsafe {
-                    let _ = PostMessageW(hwnd, WM_BAML_OS_THREAD_DRAIN, 0, 0);
-                }
+            if hwnd != 0
+                && let Some(api) = user32()
+            {
+                unsafe { (api.post_message_w)(hwnd, WM_BAML_OS_THREAD_DRAIN, 0, 0) != 0 }
+            } else {
+                false
             }
         }
     }
@@ -305,12 +422,26 @@ struct MailboxState {
     shutdown_requested: bool,
 }
 
+impl Drop for MailboxState {
+    fn drop(&mut self) {
+        for item in self.queue.drain(..) {
+            item.drop_without_running();
+        }
+    }
+}
+
 /// Core mailbox and lifecycle state for a dedicated OS thread (either OS Thread 0
 /// or a spawned `OsThread`).
 pub struct OsThreadInner {
     thread_id: OnceLock<ThreadId>,
     is_main: bool,
+    /// Coalesces `custom_wake` notifications; cleared in `drain_pending`.
     drain_scheduled: AtomicBool,
+    /// Coalesces OS main-queue notifications (`dispatch_async_f` / `PostMessageW`);
+    /// cleared ONLY inside the OS main-queue trampoline so loops draining via
+    /// `custom_wake` never accumulate unbounded OS queue entries.
+    #[cfg(all(any(target_os = "macos", target_os = "windows"), not(stackless)))]
+    os_queue_scheduled: AtomicBool,
     in_loop_flag: AtomicBool,
     state: Mutex<MailboxState>,
     cv: Condvar,
@@ -362,8 +493,8 @@ impl OsThreadHandle {
     }
 
     #[inline]
-    pub fn request_shutdown(&self) {
-        self.inner.request_shutdown();
+    pub fn request_shutdown(&self) -> bool {
+        self.inner.request_shutdown()
     }
 
     #[inline]
@@ -384,6 +515,8 @@ impl OsThreadInner {
             thread_id: OnceLock::new(),
             is_main,
             drain_scheduled: AtomicBool::new(false),
+            #[cfg(all(any(target_os = "macos", target_os = "windows"), not(stackless)))]
+            os_queue_scheduled: AtomicBool::new(false),
             in_loop_flag: AtomicBool::new(false),
             state: Mutex::new(MailboxState {
                 queue: VecDeque::new(),
@@ -400,11 +533,11 @@ impl OsThreadInner {
 
     #[inline]
     pub fn is_current(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(stackless)]
         {
             true
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(stackless))]
         {
             self.thread_id
                 .get()
@@ -418,10 +551,15 @@ impl OsThreadInner {
     }
 
     /// Signals this thread's idle loop to exit once all queued items have been drained.
-    pub fn request_shutdown(&self) {
+    ///
+    /// Atomically returns `true` if this thread currently has an active event loop
+    /// (`in_loop == true`) under the mailbox lock, closing any TOCTOU race with
+    /// concurrent `claim_loop()` calls.
+    pub fn request_shutdown(&self) -> bool {
         let mut state = self.state.lock().unwrap();
         state.shutdown_requested = true;
         self.cv.notify_all();
+        state.in_loop
     }
 
     /// Posts a type-erased C-ABI callback onto this thread's FIFO mailbox.
@@ -452,53 +590,92 @@ impl OsThreadInner {
     }
 
     fn enqueue_item(self: &Arc<Self>, item: MailboxItem) -> bool {
-        let active_wake = {
+        let wake_plan = {
             let mut state = self.state.lock().unwrap();
             if state.stopped {
                 return false;
             }
             state.queue.push_back(item);
-            match &state.wake_target {
-                WakeTarget::Idle => {
-                    self.cv.notify_one();
-                    None
-                }
-                WakeTarget::ActiveLoop {
-                    custom_wake,
-                    use_os_main_queue,
-                } => Some((custom_wake.clone(), *use_os_main_queue)),
-            }
+            self.reserve_wake_locked(&state)
         };
 
-        if let Some((custom_wake, use_os_main_queue)) = active_wake {
-            self.schedule_loop_wake(custom_wake, use_os_main_queue);
+        if let Some((custom_wake, dispatch_os_queue)) = wake_plan {
+            self.dispatch_reserved_wake(Some(self), custom_wake, dispatch_os_queue);
         }
         true
     }
 
-    fn schedule_loop_wake(
-        self: &Arc<Self>,
-        custom_wake: Option<Arc<CustomWake>>,
-        use_os_main_queue: bool,
-    ) {
-        // Coalesce bursts into a single wakeup; paired with `SeqCst` clear in `drain_pending`.
-        if self.drain_scheduled.swap(true, Ordering::SeqCst) {
-            return;
+    /// Reserves coalesced wakeups atomically under `self.state.lock()` so a delayed
+    /// wake from a previous loop can never suppress the current loop's wakeup.
+    fn reserve_wake_locked(&self, state: &MailboxState) -> Option<(Option<Arc<CustomWake>>, bool)> {
+        match &state.wake_target {
+            WakeTarget::Idle => {
+                self.cv.notify_one();
+                None
+            }
+            WakeTarget::ActiveLoop {
+                custom_wake,
+                use_os_main_queue,
+            } => {
+                #[cfg(all(any(target_os = "macos", target_os = "windows"), not(stackless)))]
+                let dispatch_os_queue =
+                    *use_os_main_queue && !self.os_queue_scheduled.swap(true, Ordering::SeqCst);
+                #[cfg(not(all(any(target_os = "macos", target_os = "windows"), not(stackless))))]
+                let dispatch_os_queue = {
+                    let _ = use_os_main_queue;
+                    false
+                };
+
+                let reserved_custom = if let Some(wake) = custom_wake
+                    && !self.drain_scheduled.swap(true, Ordering::SeqCst)
+                {
+                    Some(Arc::clone(wake))
+                } else {
+                    None
+                };
+
+                if reserved_custom.is_some() || dispatch_os_queue {
+                    Some((reserved_custom, dispatch_os_queue))
+                } else {
+                    None
+                }
+            }
         }
-        if use_os_main_queue {
+    }
+
+    #[cfg_attr(
+        not(all(any(target_os = "macos", target_os = "windows"), not(stackless))),
+        allow(clippy::unused_self)
+    )]
+    fn dispatch_reserved_wake(
+        &self,
+        arc_self: Option<&Arc<Self>>,
+        custom_wake: Option<Arc<CustomWake>>,
+        dispatch_os_queue: bool,
+    ) {
+        if dispatch_os_queue {
             #[cfg(all(target_os = "macos", not(stackless)))]
-            {
-                let raw = Arc::into_raw(Arc::clone(self));
+            if let Some(arc_self) = arc_self {
+                let raw = Arc::into_raw(Arc::clone(arc_self));
                 unsafe {
                     macos_dispatch::dispatch_main_async_f(
                         raw.cast_mut().cast::<c_void>(),
                         macos_main_queue_drain_trampoline,
                     );
                 }
+            } else {
+                self.os_queue_scheduled.store(false, Ordering::SeqCst);
             }
             #[cfg(all(target_os = "windows", not(stackless)))]
             {
-                self.win32_pump.post_drain();
+                let _ = arc_self;
+                if !self.win32_pump.post_drain() {
+                    self.os_queue_scheduled.store(false, Ordering::SeqCst);
+                }
+            }
+            #[cfg(not(all(any(target_os = "macos", target_os = "windows"), not(stackless))))]
+            {
+                let _ = arc_self;
             }
         }
         if let Some(wake) = custom_wake {
@@ -509,7 +686,7 @@ impl OsThreadInner {
     /// Atomically claims the `enter_loop_async` slot for this `OsThread`.
     pub fn claim_loop(&self) -> u8 {
         let mut state = self.state.lock().unwrap();
-        if state.stopped {
+        if state.stopped || state.shutdown_requested {
             return CLAIM_LOOP_SHUT_DOWN;
         }
         if state.in_loop {
@@ -523,7 +700,11 @@ impl OsThreadInner {
     /// Transitions this `OsThread` into `WakeTarget::ActiveLoop`, enabling OS main-queue
     /// pumping (on macOS/Windows main thread) and optional custom `wake`, and triggers
     /// an immediate wakeup if items were already queued while `setup` ran.
-    pub fn set_active_loop_wake(
+    ///
+    /// # Safety
+    /// `data` must be valid to pass to `wake_fn` (concurrently from any thread) and
+    /// consumed exactly once by `drop_fn`.
+    pub unsafe fn set_active_loop_wake(
         self: &Arc<Self>,
         wake_fn: Option<OsThreadCallbackFn>,
         drop_fn: Option<OsThreadDropFn>,
@@ -534,27 +715,45 @@ impl OsThreadInner {
             self.win32_pump.ensure_created(self);
         }
 
-        let custom_wake = wake_fn.map(|wf| {
-            Arc::new(CustomWake {
+        let custom_wake = if let Some(wf) = wake_fn {
+            Some(Arc::new(CustomWake {
                 wake_fn: wf,
                 drop_fn,
                 data,
-            })
-        });
+            }))
+        } else {
+            // If `wake_fn` is `None` but a `drop_fn` was supplied, free `data` immediately.
+            if let Some(df) = drop_fn {
+                let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+                    df(data);
+                }));
+            }
+            None
+        };
         let use_os_main_queue = self.is_main;
 
-        let has_pending = {
+        let (old_target, wake_plan) = {
             let mut state = self.state.lock().unwrap();
             self.drain_scheduled.store(false, Ordering::SeqCst);
-            state.wake_target = WakeTarget::ActiveLoop {
-                custom_wake: custom_wake.clone(),
-                use_os_main_queue,
+            let prev = std::mem::replace(
+                &mut state.wake_target,
+                WakeTarget::ActiveLoop {
+                    custom_wake,
+                    use_os_main_queue,
+                },
+            );
+            let wake_plan = if state.queue.is_empty() {
+                None
+            } else {
+                self.reserve_wake_locked(&state)
             };
-            !state.queue.is_empty()
+            (prev, wake_plan)
         };
+        // Drop any prior `CustomWake` outside the mailbox lock to avoid self-deadlock.
+        drop(old_target);
 
-        if has_pending {
-            self.schedule_loop_wake(custom_wake, use_os_main_queue);
+        if let Some((custom_wake, dispatch_os_queue)) = wake_plan {
+            self.dispatch_reserved_wake(Some(self), custom_wake, dispatch_os_queue);
         }
     }
 
@@ -575,17 +774,35 @@ impl OsThreadInner {
         drop(old_target);
     }
 
-    /// Drains all currently queued callbacks and ready BAML task slices on this `OsThread`.
+    /// Drains up to one queue-snapshot worth of callbacks and ready BAML task slices
+    /// on this `OsThread`.
     ///
+    /// Bounded per call so yielding pinned tasks cannot starve native OS event loops;
+    /// if items remain after the budget is exhausted, re-arms a loop wake and returns.
     /// Safe to invoke re-entrantly (e.g. from nested modal Cocoa run loops like `NSOpenPanel`).
-    pub fn drain_pending(&self) {
+    pub fn drain_pending(self: &Arc<Self>) {
+        self.drain_pending_with_arc(Some(self));
+    }
+
+    fn drain_pending_with_arc(&self, arc_self: Option<&Arc<Self>>) {
         if !self.is_current() {
             return;
         }
-        loop {
-            // Clear BEFORE checking the queue so any concurrent push re-arms a wake,
-            // and so nested modal loops triggered inside `execute_item` receive fresh wakes.
-            self.drain_scheduled.store(false, Ordering::SeqCst);
+        // Clear BEFORE checking the queue so any concurrent push re-arms a wake,
+        // and so nested modal loops triggered inside `execute_item` receive fresh wakes.
+        self.drain_scheduled.store(false, Ordering::SeqCst);
+        let budget = {
+            let state = self.state.lock().unwrap();
+            state.queue.len()
+        };
+        if budget == 0 {
+            return;
+        }
+
+        #[cfg(not(stackless))]
+        let mut deferred_baml: Vec<MailboxItem> = Vec::new();
+
+        for _ in 0..budget {
             let item = {
                 let mut state = self.state.lock().unwrap();
                 state.queue.pop_front()
@@ -593,7 +810,35 @@ impl OsThreadInner {
             let Some(item) = item else {
                 break;
             };
+            // Never register a nested `OSWorker` on top of an already-`SAFEPOINT_RUNNING`
+            // `OSWorker` on the same OS thread (which would self-deadlock STW GC).
+            // Defer `ResumeBamlTask` items until the outer step detaches while still
+            // executing pure-Rust `Callback` items.
+            #[cfg(not(stackless))]
+            if matches!(item, MailboxItem::ResumeBamlTask { .. })
+                && crate::scheduler::current_thread_has_running_pinned_mutator()
+            {
+                deferred_baml.push(item);
+                continue;
+            }
             Self::execute_item(item);
+        }
+
+        let rearm = {
+            #[cfg_attr(stackless, allow(unused_mut))]
+            let mut state = self.state.lock().unwrap();
+            #[cfg(not(stackless))]
+            for item in deferred_baml.into_iter().rev() {
+                state.queue.push_front(item);
+            }
+            if state.queue.is_empty() {
+                None
+            } else {
+                self.reserve_wake_locked(&state)
+            }
+        };
+        if let Some((custom_wake, dispatch_os_queue)) = rearm {
+            self.dispatch_reserved_wake(arc_self, custom_wake, dispatch_os_queue);
         }
     }
 
@@ -674,28 +919,36 @@ pub fn init_main_thread() -> Arc<OsThreadHandle> {
 /// On `wasm32`, always returns the browser main thread handle.
 #[inline]
 pub fn main_thread() -> Option<Arc<OsThreadHandle>> {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(stackless)]
     {
         Some(init_main_thread())
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(stackless))]
     {
         MAIN_THREAD.get().map(Arc::clone)
     }
 }
 
 /// Spawns a new dedicated OS thread with an optional name and stack size (in bytes).
-/// On `wasm32`, returns a handle backed by the single browser main thread.
+/// On `wasm32` / stackless targets, returns a handle backed by the single main thread.
 pub fn spawn_os_thread(
     name: Option<&str>,
     stack_size: Option<usize>,
 ) -> std::io::Result<Arc<OsThreadHandle>> {
-    #[cfg(target_arch = "wasm32")]
+    if let Some(n) = name
+        && n.contains('\0')
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "thread name may not contain interior NUL bytes",
+        ));
+    }
+    #[cfg(stackless)]
     {
         let _ = (name, stack_size);
         Ok(init_main_thread())
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(stackless))]
     {
         let inner = OsThreadInner::new(false);
         let inner_bg = Arc::clone(&inner);
@@ -716,6 +969,8 @@ pub fn spawn_os_thread(
         }
 
         builder.spawn(move || {
+            #[cfg(unix)]
+            let _alt_stack = install_thread_alt_stack();
             let _ = inner_bg.thread_id.set(thread::current().id());
             {
                 let (lock, cv) = &*ready_bg;

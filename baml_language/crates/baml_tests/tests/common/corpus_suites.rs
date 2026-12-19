@@ -695,6 +695,7 @@ macro_rules! for_each_corpus_suite {
                 cranelift_excludes = [],
                 wasm_excludes = [
                     "spawn with OsThread preserves thread affinity across sleep and does not inherit into child spawn",
+                    "OsThread equality and map keys reflect underlying thread identity",
                 ],
                 cranelift_envs = [];
 

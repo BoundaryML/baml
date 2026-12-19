@@ -1193,7 +1193,7 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_spawn(
         return;
     };
 
-    match os_thread::spawn_os_thread(name_opt.as_deref(), stack_opt) {
+    match w.in_native(|| os_thread::spawn_os_thread(name_opt.as_deref(), stack_opt)) {
         Ok(handle) => {
             let inst = w.alloc_rust_arc(raw_class_ptr(os_thread_cls), handle);
             if !out.is_null() {
@@ -1244,4 +1244,38 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_is_current(thread_hdr: u64, thre
         return 0;
     };
     u8::from(handle.is_current())
+}
+
+/// `baml.sys.OsThread.eq(self, other: OsThread) -> bool throws never` (identity via `Arc::ptr_eq`).
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_os_thread_baml_eq(
+    a_hdr: u64,
+    a_pay: u64,
+    b_hdr: u64,
+    b_pay: u64,
+) -> u8 {
+    let a = extract_rust_handle_arc::<os_thread::OsThreadHandle>(value_from_parts(a_hdr, a_pay));
+    let b = extract_rust_handle_arc::<os_thread::OsThreadHandle>(value_from_parts(b_hdr, b_pay));
+    u8::from(matches!((a, b), (Some(x), Some(y)) if Arc::ptr_eq(&x, &y)))
+}
+
+/// `baml.sys.OsThread._hash_bytes(self) -> uint8array` (domain-tagged LE bytes of `Arc::as_ptr`).
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_os_thread_baml_hash(
+    worker: *mut OSWorker,
+    thread_hdr: u64,
+    thread_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let val = value_from_parts(thread_hdr, thread_pay);
+    let addr = extract_rust_handle_arc::<os_thread::OsThreadHandle>(val)
+        .map_or(0u64, |h| Arc::as_ptr(&h) as usize as u64);
+    let mut buf = [0u8; 16];
+    buf[..8].copy_from_slice(b"OsThread");
+    buf[8..].copy_from_slice(&addr.to_le_bytes());
+    let bytes_val = w.alloc_bytes_val(&buf);
+    if !out.is_null() {
+        unsafe { *out = bytes_val };
+    }
 }

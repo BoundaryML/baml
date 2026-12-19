@@ -1,6 +1,5 @@
 ---
 source: crates/baml_tests/src/compiler2_tir/phase5.rs
-assertion_line: 348
 expression: output
 ---
 namespace baml:
@@ -377,6 +376,8 @@ namespace baml.sys:
   class WritePipe { methods: [close, _write_some, _flush] }
   class _ProcessOptions { methods: [] }
   class _SubprocessState { methods: [wait, kill, close] }
+  function _os_thread_eq
+  function _os_thread_hash
   function _os_thread_spawn
   function _run
   function _shell

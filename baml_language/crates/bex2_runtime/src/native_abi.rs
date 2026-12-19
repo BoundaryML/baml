@@ -2347,11 +2347,16 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_set_active_loop_wake(
     data: *mut c_void,
 ) {
     if handle.is_null() {
+        if let Some(df) = drop_fn {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                df(data);
+            }));
+        }
         return;
     }
-    // SAFETY: Caller holds a live ref.
+    // SAFETY: Caller holds a live ref and transfers valid `wake_fn`/`drop_fn`/`data` ownership.
     let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
-    h.inner().set_active_loop_wake(wake_fn, drop_fn, data);
+    unsafe { h.inner().set_active_loop_wake(wake_fn, drop_fn, data) };
 }
 
 /// Restores `handle` from active event-loop mode back to idle mode.
@@ -2413,7 +2418,10 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_to_raw(
     };
     let val = match arc {
         Some(arc) => {
-            let cls = w.runtime().well_known_class(WellKnownClass::OsThread);
+            let cls = Some(
+                w.runtime()
+                    .resolve_or_synth_well_known(WellKnownClass::OsThread),
+            );
             w.alloc_rust_arc(cls, arc)
         }
         None => Value::NULL,
@@ -2443,12 +2451,11 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_type_object(
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
-    let val = if let Some(cls) = w.runtime().well_known_class(WellKnownClass::OsThread) {
-        let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
-        crate::reflect::alloc_type_val(w, RealizedTy::Class(head, Box::new([])))
-    } else {
-        unsafe { Value::object(TAG_OBJ_TYPE, w.sentinels().unknown_type.cast::<Object>()) }
-    };
+    let cls = w
+        .runtime()
+        .resolve_or_synth_well_known(WellKnownClass::OsThread);
+    let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+    let val = crate::reflect::alloc_type_val(w, RealizedTy::Class(head, Box::new([])));
     if !out.is_null() {
         unsafe { *out = val };
     }

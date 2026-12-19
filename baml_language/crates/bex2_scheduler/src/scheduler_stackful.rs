@@ -198,6 +198,11 @@ pub(super) struct SchedulerBackend {
     /// GC-traced pinned values for stackful host operations (e.g., dynamic package `$init` futures).
     pub(super) pinned_values: Mutex<std::collections::HashMap<u64, Vec<Value>>>,
     pub(super) next_pin_id: AtomicU64,
+    /// Active `run_pinned_task_step` executions currently running on `OsThread`s.
+    /// Waited to zero before `shutdown_background_workers` / `detach` unregisters GC roots.
+    pub(super) active_pinned_steps: AtomicUsize,
+    pub(super) pinned_step_lock: Mutex<()>,
+    pub(super) pinned_step_cv: Condvar,
 }
 
 impl SchedulerBackend {
@@ -222,6 +227,9 @@ impl SchedulerBackend {
             root_done: AtomicBool::new(false),
             pinned_values: Mutex::new(std::collections::HashMap::new()),
             next_pin_id: AtomicU64::new(1),
+            active_pinned_steps: AtomicUsize::new(0),
+            pinned_step_lock: Mutex::new(()),
+            pinned_step_cv: Condvar::new(),
         }
     }
 
@@ -506,37 +514,7 @@ impl BexScheduler {
                         .name(format!("bex2-os-worker-{slot}"))
                         .spawn(move || {
                             #[cfg(unix)]
-                            let _alt_stack = {
-                                struct ThreadAltStackGuard {
-                                    _buf: Box<[u8]>,
-                                }
-                                impl Drop for ThreadAltStackGuard {
-                                    fn drop(&mut self) {
-                                        let disable = libc::stack_t {
-                                            ss_sp: std::ptr::null_mut(),
-                                            ss_size: 0,
-                                            ss_flags: libc::SS_DISABLE,
-                                        };
-                                        unsafe {
-                                            let _ = libc::sigaltstack(
-                                                &raw const disable,
-                                                std::ptr::null_mut(),
-                                            );
-                                        }
-                                    }
-                                }
-                                const ALT_SIZE: usize = 256 * 1024;
-                                let mut buf = vec![0u8; ALT_SIZE].into_boxed_slice();
-                                let alt = libc::stack_t {
-                                    ss_sp: buf.as_mut_ptr().cast(),
-                                    ss_size: ALT_SIZE,
-                                    ss_flags: 0,
-                                };
-                                unsafe {
-                                    let _ = libc::sigaltstack(&raw const alt, std::ptr::null_mut());
-                                }
-                                ThreadAltStackGuard { _buf: buf }
-                            };
+                            let _alt_stack = crate::os_thread::install_thread_alt_stack();
                             let mut worker = OSWorker::new(Arc::clone(&sched_clone.runtime));
                             sched_clone.background_worker_loop(slot, &mut worker);
                         })
@@ -980,6 +958,10 @@ impl BexScheduler {
             worker.exit_idle();
         }
 
+        // Wait for any in-flight `run_pinned_task_step` executions on `OsThread`s to
+        // detach before `preempt_mon` stops or `detach()` unregisters GC roots.
+        self.wait_for_active_pinned_steps(Some(worker));
+
         // Only stop and join `preempt_mon` AFTER all worker threads have exited!
         {
             let mut stop = self.backend.preempt_mon_lock.lock().unwrap();
@@ -1000,6 +982,46 @@ impl BexScheduler {
         self.backend
             .preempt_mon_started
             .store(false, Ordering::Release);
+    }
+
+    /// Blocks until every in-flight `run_pinned_task_step` on any `OsThread` has exited.
+    ///
+    /// Transitions `worker` (if provided) to `SAFEPOINT_IDLE` while waiting so an in-flight
+    /// pinned task can still complete a STW GC cycle before exiting.
+    pub(super) fn wait_for_active_pinned_steps(&self, worker: Option<&mut OSWorker>) {
+        if self.backend.active_pinned_steps.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        if let Some(w) = worker {
+            w.enter_idle();
+            let mut guard = self
+                .backend
+                .pinned_step_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while self.backend.active_pinned_steps.load(Ordering::SeqCst) != 0 {
+                guard = self
+                    .backend
+                    .pinned_step_cv
+                    .wait(guard)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            drop(guard);
+            w.exit_idle();
+        } else {
+            let mut guard = self
+                .backend
+                .pinned_step_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while self.backend.active_pinned_steps.load(Ordering::SeqCst) != 0 {
+                guard = self
+                    .backend
+                    .pinned_step_cv
+                    .wait(guard)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
     }
 
     /// Drains queued finalizers up to `target_epoch` on the live scheduler, bounded by `timeout`.

@@ -2073,13 +2073,16 @@ pub unsafe extern "C" fn baml_rt_main(
             impl Drop for ShutdownOnExit {
                 fn drop(&mut self) {
                     let code = self.exit_code.load(std::sync::atomic::Ordering::Acquire);
-                    if self.main_thread.is_in_loop() {
+                    // Atomically set `shutdown_requested` and inspect `in_loop` under
+                    // the mailbox lock so a concurrent `enter_loop_async` cannot slip in.
+                    if self.main_thread.request_shutdown() {
                         std::process::exit(code);
                     }
-                    self.main_thread.request_shutdown();
                 }
             }
 
+            #[cfg(unix)]
+            let _alt_stack = bex2_scheduler::os_thread::install_thread_alt_stack();
             let payload = payload;
             let _shutdown_guard = ShutdownOnExit {
                 main_thread: main_thread_bg,

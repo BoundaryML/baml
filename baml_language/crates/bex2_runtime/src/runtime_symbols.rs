@@ -208,6 +208,8 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::OsThreadSpawn => baml_rt_os_thread_baml_spawn as *const (),
         RuntimeFunctionId::OsThreadMain => baml_rt_os_thread_baml_main as *const (),
         RuntimeFunctionId::OsThreadIsCurrent => baml_rt_os_thread_baml_is_current as *const (),
+        RuntimeFunctionId::OsThreadEq => baml_rt_os_thread_baml_eq as *const (),
+        RuntimeFunctionId::OsThreadHash => baml_rt_os_thread_baml_hash as *const (),
 
         #[cfg(not(stackless))]
         RuntimeFunctionId::RtMain => crate::cli_entry::baml_rt_main as *const (),
