@@ -542,16 +542,28 @@ pub fn collect_panic_members(
     ty: &Ty,
 ) -> Vec<Ty> {
     let mut out = Vec::new();
-    let mut seen_aliases = rustc_hash::FxHashSet::default();
-    collect_panic_members_inner(db, bounds, ty, &mut seen_aliases, &mut out);
+    let facts = crate::facts::Facts::judging(db, bounds.clone());
+    let mut seen_aliases = Vec::new();
+    let mut generic_alias_steps = crate::interfaces::MAX_ALIAS_STEPS;
+    collect_panic_members_inner(
+        db,
+        bounds,
+        &facts,
+        ty,
+        &mut seen_aliases,
+        &mut generic_alias_steps,
+        &mut out,
+    );
     out
 }
 
 fn collect_panic_members_inner(
     db: &dyn baml_compiler2_hir::Db,
     bounds: &rustc_hash::FxHashMap<ParamTy, Vec<Interface>>,
+    facts: &crate::facts::Facts<'_>,
     ty: &Ty,
-    seen_aliases: &mut rustc_hash::FxHashSet<DeclName>,
+    seen_aliases: &mut Vec<Ty>,
+    generic_alias_steps: &mut usize,
     out: &mut Vec<Ty>,
 ) {
     match ty {
@@ -565,21 +577,64 @@ fn collect_panic_members_inner(
             out.push(ty.clone());
         }
         Ty::TypeAlias(qtn) => {
-            if !seen_aliases.insert(qtn.clone()) {
+            // Non-generic aliases are finite in number per program, so tracking
+            // active aliases along the current expansion path guarantees
+            // termination without cutting off long finite chains.
+            if seen_aliases.contains(ty) {
                 return;
             }
+            seen_aliases.push(ty.clone());
             if let Some(alias) = alias_ref_of(db, qtn) {
                 let resolved = match alias {
                     DeclRef::Source(loc) => crate::lower::type_alias_value(db, loc),
                     DeclRef::External(loc) => extern_alias_row(db, loc).clone(),
                 };
-                collect_panic_members_inner(db, bounds, &resolved, seen_aliases, out);
+                collect_panic_members_inner(
+                    db,
+                    bounds,
+                    facts,
+                    &resolved,
+                    seen_aliases,
+                    generic_alias_steps,
+                    out,
+                );
             }
-            seen_aliases.remove(qtn);
+            seen_aliases.pop();
+        }
+        Ty::GenericTypeAlias(_, _) => {
+            // Unfold one generic-alias step at a time: exact cycles stop via
+            // `seen_aliases` and growing cycles (already rejected by E0068) are
+            // bounded by `MAX_ALIAS_STEPS`.
+            if *generic_alias_steps == 0 || seen_aliases.contains(ty) {
+                return;
+            }
+            *generic_alias_steps -= 1;
+            seen_aliases.push(ty.clone());
+            let unfolded = facts.unfold_alias(ty.clone(), 1);
+            if &unfolded != ty {
+                collect_panic_members_inner(
+                    db,
+                    bounds,
+                    facts,
+                    &unfolded,
+                    seen_aliases,
+                    generic_alias_steps,
+                    out,
+                );
+            }
+            seen_aliases.pop();
         }
         Ty::Union(members) => {
             for member in members {
-                collect_panic_members_inner(db, bounds, member, seen_aliases, out);
+                collect_panic_members_inner(
+                    db,
+                    bounds,
+                    facts,
+                    member,
+                    seen_aliases,
+                    generic_alias_steps,
+                    out,
+                );
             }
         }
         _ => {}
