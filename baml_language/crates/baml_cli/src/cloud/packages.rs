@@ -44,6 +44,8 @@ use bcs_api::{
 use clap::{Args, Subcommand};
 use serde::Serialize;
 
+mod changes;
+
 use super::CloudScope;
 use crate::{
     ExitCode,
@@ -251,6 +253,20 @@ pub(crate) enum PackagesCommands {
         after_long_help = "Examples:\n  Add the newest version of a package:\n    baml cloud packages add boundary/http_client\n\n  Say which versions will do, and what to call it:\n    baml cloud packages add boundary/http_client@^2.1 --rename http"
     )]
     Add(crate::dependencies::AddArgs),
+
+    /// Yank a version: new projects stop choosing it, and projects locked to it keep working.
+    #[command(
+        long_about = "Yank a version of a package. A yanked version is not chosen for a project that does not already have it in its lockfile; projects locked to it keep working, and its source stays downloadable. `--undo` takes the yank back.\n\nNothing changes until you confirm it in your browser: the command opens the page and waits. Outside an interactive terminal it prints the page's address and exits with status 3 without waiting.",
+        after_long_help = "Examples:\n  Yank a version, and say why:\n    baml cloud packages yank acme/retry_utils@1.3.0 --reason \"retries forever on a 429\"\n\n  Take it back:\n    baml cloud packages yank acme/retry_utils@1.3.0 --undo"
+    )]
+    Yank(changes::YankArgs),
+
+    /// Tell people to stop using a package, optionally naming the one to use instead.
+    #[command(
+        long_about = "Deprecate a package: tools tell whoever uses it, and never move anyone to another package by themselves. `--successor` names the package to use instead. Every version stays usable. `--undo` takes the deprecation back.\n\nNothing changes until you confirm it in your browser: the command opens the page and waits. Outside an interactive terminal it prints the page's address and exits with status 3 without waiting.",
+        after_long_help = "Examples:\n  Deprecate this project's package in favour of another:\n    baml cloud packages deprecate --successor acme/retry\n\n  Deprecate a package by name:\n    baml cloud packages deprecate acme/retry_utils\n\n  Take it back:\n    baml cloud packages deprecate acme/retry_utils --undo"
+    )]
+    Deprecate(changes::DeprecateArgs),
 }
 
 impl PackagesCommands {
@@ -260,6 +276,8 @@ impl PackagesCommands {
             Self::Get(args) => run_command(&Scoped { args, scope }, cx),
             // A dependency may be any organization's package, so the scope says nothing of it.
             Self::Add(args) => run_command(args, cx),
+            Self::Yank(args) => run_command(&Scoped { args, scope }, cx),
+            Self::Deprecate(args) => run_command(&Scoped { args, scope }, cx),
         }
     }
 }
@@ -386,18 +404,7 @@ impl Report for PublishReport {
         );
         if self.status == PublishStatus::AwaitingConfirmation {
             writeln!(out, "{}\n", self.awaiting())?;
-            let confirm = match (&self.confirm_url, self.expires_at_unix_ms) {
-                (Some(url), Some(expires)) => format!(
-                    "{url} {}",
-                    style.dim(format!(
-                        "(expires {})",
-                        i64::try_from(expires)
-                            .map_or_else(|_| "-".to_owned(), crate::cloud::time_ms)
-                    ))
-                ),
-                (Some(url), None) => url.clone(),
-                (None, _) => "in Boundary Studio: this registry gave no address".to_owned(),
-            };
+            let confirm = confirm_at(self.confirm_url.as_ref(), self.expires_at_unix_ms, style);
             Fields::new(vec![
                 ("Registry".into(), self.registry_name()),
                 ("Source".into(), source),
@@ -523,7 +530,7 @@ impl Command for Scoped<'_, PublishArgs> {
                 package: package.to_string(),
                 version: version.to_string(),
                 registry: url.to_string(),
-                public: url.as_str() == bcs_api::DEFAULT_API_URL,
+                public: is_public(url),
                 status,
                 sha256: source.sha256.to_string(),
                 size: source.size,
@@ -559,21 +566,7 @@ impl Command for Scoped<'_, PublishArgs> {
                 ExitCode::AwaitingConfirmation,
             ));
         }
-        match &request.confirm_url {
-            Some(url) if !args.no_open && webbrowser::open(url).is_ok() => {
-                reporter.status("Confirm", format!("in the browser page that opened: {url}"));
-            }
-            Some(url) => reporter.status("Confirm", format!("at: {url}")),
-            None => reporter.status(
-                "Confirm",
-                "in Boundary Studio: this registry gave no address for the page",
-            ),
-        }
-        reporter.status(
-            "Waiting",
-            "for you to confirm (ctrl-c stops waiting, not the request)",
-        );
-        wait_until_ended(registry, &package.org, &request)?;
+        wait_for_person(registry, &package.org, &request, args.no_open)?;
         let published = match registry.reference(&package)? {
             Some(reference) => holds(&registry.history(&package, &reference)?, &version, &source),
             None => false,
@@ -592,6 +585,57 @@ fn holds(history: &PackageHistory, version: &PackageVersion, source: &Blob) -> b
         .state()
         .version(version)
         .is_some_and(|published| published.published().source == *source)
+}
+
+/// Shows the person at this command where to confirm `request`, in their browser unless
+/// `no_open`, and returns once the request has ended: confirmed, withdrawn or expired. The
+/// package's history says which.
+fn wait_for_person(
+    registry: &AuthorizedRegistry,
+    org: &OrgSlug,
+    request: &Request,
+    no_open: bool,
+) -> Result<()> {
+    let reporter = crate::reporter::Reporter::new();
+    match &request.confirm_url {
+        Some(url) if !no_open && webbrowser::open(url).is_ok() => {
+            reporter.status("Confirm", format!("in the browser page that opened: {url}"));
+        }
+        Some(url) => reporter.status("Confirm", format!("at: {url}")),
+        None => reporter.status(
+            "Confirm",
+            "in Boundary Studio: this registry gave no address for the page",
+        ),
+    }
+    reporter.status(
+        "Waiting",
+        "for you to confirm (ctrl-c stops waiting, not the request)",
+    );
+    wait_until_ended(registry, org, request)
+}
+
+/// Where a person confirms a request, and until when, for a report.
+fn confirm_at(
+    confirm_url: Option<&String>,
+    expires_at_unix_ms: Option<u64>,
+    style: &Style,
+) -> String {
+    match (confirm_url, expires_at_unix_ms) {
+        (Some(url), Some(expires)) => format!(
+            "{url} {}",
+            style.dim(format!(
+                "(expires {})",
+                i64::try_from(expires).map_or_else(|_| "-".to_owned(), crate::cloud::time_ms)
+            ))
+        ),
+        (Some(url), None) => url.clone(),
+        (None, _) => "in Boundary Studio: this registry gave no address".to_owned(),
+    }
+}
+
+/// Whether `url` is Boundary's public registry, where everything is everybody's to read.
+fn is_public(url: &RegistryUrl) -> bool {
+    url.as_str() == bcs_api::DEFAULT_API_URL
 }
 
 /// Returns once `request` is no longer among the person's pending requests, which is when it

@@ -220,6 +220,16 @@ baml cloud packages get
 baml cloud packages add
   --rename <NAME>
   <package>
+baml cloud packages yank
+  --no-open [default: false]
+  --reason <TEXT>
+  --undo [default: false]
+  <version>
+baml cloud packages deprecate
+  --no-open [default: false]
+  --successor <PACKAGE>
+  --undo [default: false]
+  <package>
 baml query
   --max-rows <N>
   --max-wall <DURATION>
