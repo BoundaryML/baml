@@ -419,6 +419,20 @@ fn shown_by(cx: &Cx, t: &Ty) -> Option<Ty> {
     }
 }
 
+/// Whether a type parameter formats a `t`: it is one, refers to one or is a
+/// box of one.
+fn shows_parameter(cx: &Cx, t: &Ty) -> bool {
+    let t = peeled(t);
+    match t.kind() {
+        TyKind::Adt(r) if matches!(cx.adt(r), Adt::Box | Adt::Shared) => {
+            let mut types = r.generics.types.iter();
+            types.next().is_some_and(|t| shows_parameter(cx, t))
+        }
+        TyKind::TypeVar(_) => true,
+        _ => false,
+    }
+}
+
 pub(crate) fn utf8_bytes(text: Expr) -> Expr {
     text.method("to_utf8", vec![]).method("to_array", vec![])
 }
@@ -442,11 +456,15 @@ fn is_float(t: &Ty) -> bool {
 }
 
 /// The accessor that formats a value of `t`, a handle or a reference to
-/// one, by `Debug` when `debug`, else by `Display`.
+/// one, by `Debug` when `debug`, else by `Display`; or the function that
+/// does so with the copy of a `Display` impl's `fmt` made for `t`.
 pub(crate) fn fmt_accessor(l: &Lower, t: &Ty, debug: bool) -> Option<String> {
     match t.kind() {
         TyKind::Ref(_, t, _) => fmt_accessor(l, t, debug),
-        TyKind::Adt(r) => l.cx.accessor(r, &Access::Fmt { debug }),
+        TyKind::Adt(r) => {
+            let copy = || crate::traits::copy_text(l.cx, r).filter(|_| !debug);
+            l.cx.accessor(r, &Access::Fmt { debug }).or_else(copy)
+        }
         _ => None,
     }
 }
@@ -704,6 +722,10 @@ pub(crate) fn call(
                 vec![take(&mut args, 0), Expr::Lit(Lit::Bool(false))],
             )
         }
+        "ToString for T::to_string" if let Some(f) = fmt_accessor(l, &tys[0], false) => Expr::Call(
+            vec![f],
+            vec![take(&mut args, 0), Expr::Lit(Lit::Bool(false))],
+        ),
         "ToString for T::to_string" => take(&mut args, 0).method("to_string", vec![]),
 
         // ---- Vec and slices ----
@@ -2034,6 +2056,20 @@ pub(crate) fn call(
             } else {
                 crate::any_error::message(l, x, &t)
             };
+            rstd(
+                l,
+                "formatter_write",
+                vec![e],
+                vec![take(&mut args, 1), text],
+            )
+        }
+        // A value of a type parameter formats as `{}` in a template has it.
+        "Display::fmt" | "Display for &T::fmt" | "Display for &mut T::fmt"
+            if shows_parameter(l.cx, &tys[0]) =>
+        {
+            let (_, e) = result_tys(l, dest);
+            let x = take(&mut args, 0);
+            let text = Expr::Template(vec![(String::new(), Some(x)), (String::new(), None)]);
             rstd(
                 l,
                 "formatter_write",

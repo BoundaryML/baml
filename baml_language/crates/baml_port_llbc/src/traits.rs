@@ -13,7 +13,7 @@ use charon_lib::ast::{
     Binder, Body, ClauseDbVar, ClauseReplacement, DeBruijnVar, FunDecl, FunDeclId, FunSig,
     FunSource, GenericParams, LocalId, TraitAssocTy, TraitClauseId, TraitDecl, TraitDeclId,
     TraitImpl, TraitImplId, TraitMethod, TraitRef, TraitRefKind, Ty, TyKind, TyVisitable,
-    TypeDbVar, TypeDeclId, TypeVarId, VarsVisitor,
+    TypeDbVar, TypeDeclId, TypeDeclRef, TypeVarId, VarsVisitor,
 };
 
 pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::Item)> {
@@ -199,6 +199,7 @@ pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
         }
     }
     out.extend(handle_displays(cx, boundary));
+    out.extend(copy_texts(cx, boundary));
     out.extend(stand_ins(cx, boundary, &calls));
     out
 }
@@ -256,7 +257,7 @@ fn display(
     seen: &mut std::collections::BTreeSet<String>,
 ) -> Option<(Vec<String>, Vec<b::Item>)> {
     let self_ty = imp.impl_trait.generics.types.get(TypeVarId::new(0))?;
-    if forwards(cx, self_ty) || !imp.generics.types.is_empty() {
+    if forwards(cx, self_ty) {
         return None;
     }
     let fmt = imp.methods.iter().next()?.skip_binder.id;
@@ -265,10 +266,23 @@ fn display(
     }
     let object = matches!(self_ty.kind(), TyKind::DynTrait(_));
     let interface = B::Named("baml.ToString".into());
+    let params = cx.fn_type_params(&imp.generics, 0);
     let mut targets = cx.quiet(|| targets(cx, self_ty, &imp.generics, boundary));
-    targets.retain(|t| {
-        matches!(t, B::Named(_)) && seen.insert(format!("{interface:?} for {}", head(t)))
-    });
+    // One `implements` is for every use of a class: an impl for a class with
+    // parameters must be for all of them.
+    let whole = |t: &B| match t {
+        B::Named(_) => params.is_empty(),
+        B::Apply(_, args) => {
+            let mut named = std::collections::BTreeSet::new();
+            args.len() == params.len()
+                && args.iter().all(|a| {
+                    matches!(a, B::Named(n)
+                        if params.iter().any(|p| &p.name == n) && named.insert(n))
+                })
+        }
+        _ => false,
+    };
+    targets.retain(|t| whole(t) && seen.insert(format!("{interface:?} for {}", head(t))));
     if targets.is_empty() {
         return None;
     }
@@ -278,34 +292,13 @@ fn display(
     } else {
         ("self", b::Expr::Bool(false))
     };
-    let f = b::Expr::Construct(
-        "root.rstd.Formatter".into(),
-        vec![],
-        vec![
-            ("out".into(), b::Expr::String(String::new())),
-            ("alternate".into(), alternate),
-        ],
-    );
-    let body = b::Body::Value(
-        vec![
-            b::Stmt::Let("f".into(), None, f),
-            b::Stmt::Eval(
-                b::Expr::var(cx.fn_ref(fmt)).call(vec![b::Expr::var(receiver), b::Expr::var("f")]),
-            ),
-        ],
-        b::Expr::var("f").field("out"),
-    );
+    let body = text_of(cx, fmt, receiver, alternate);
     let item = |target| {
         if object {
-            return b::Item::Function(b::Function {
-                name: format!("{}{OBJECT_TEXT}", cx.fn_name(fmt)),
-                params: vec![(receiver.into(), target), ("alternate".into(), B::Bool)],
-                result: B::String,
-                body: body.clone(),
-            });
+            return text_function(cx, fmt, target, body.clone());
         }
         b::Item::Implements {
-            params: vec![],
+            params: params.clone(),
             interface: interface.clone(),
             target,
             types: vec![],
@@ -320,9 +313,68 @@ fn display(
     Some((cx.ns_of(fmt), targets.into_iter().map(item).collect()))
 }
 
-/// What follows the name of the `fmt` of an `impl Display for dyn Trait` in
-/// that of the function that gives the text.
+/// What `fmt` writes of `receiver` to a formatter that is `alternate` or not.
+fn text_of(cx: &Cx, fmt: FunDeclId, receiver: &str, alternate: b::Expr) -> b::Body {
+    let f = b::Expr::Construct(
+        "root.rstd.Formatter".into(),
+        vec![],
+        vec![
+            ("out".into(), b::Expr::String(String::new())),
+            ("alternate".into(), alternate),
+        ],
+    );
+    b::Body::Value(
+        vec![
+            b::Stmt::Let("f".into(), None, f),
+            b::Stmt::Eval(
+                b::Expr::var(cx.fn_ref(fmt)).call(vec![b::Expr::var(receiver), b::Expr::var("f")]),
+            ),
+        ],
+        b::Expr::var("f").field("out"),
+    )
+}
+
+/// The function that gives the text `fmt` writes of a `target`, as an
+/// accessor that formats a handle does; `body` is [`text_of`] `this`.
+fn text_function(cx: &Cx, fmt: FunDeclId, target: B, body: b::Body) -> b::Item {
+    b::Item::Function(b::Function {
+        name: format!("{}{OBJECT_TEXT}", cx.fn_name(fmt)),
+        params: vec![("this".into(), target), ("alternate".into(), B::Bool)],
+        result: B::String,
+        body,
+    })
+}
+
+/// What follows the name of a `fmt` in that of the function that gives the
+/// text: of an `impl Display for dyn Trait`, or of a copy made of an impl's
+/// for a use of a type with parameters.
 const OBJECT_TEXT: &str = "_text";
+
+/// The function that gives the text of a value of `r` by the copy of its
+/// `Display` impl's `fmt` made for `r` (see [`Cx::shown_by_copy`]).
+pub(crate) fn copy_text(cx: &Cx, r: &TypeDeclRef) -> Option<String> {
+    let copy = cx.shown_by_copy(r)?;
+    Some(format!("{}{OBJECT_TEXT}", cx.fn_ref(copy)))
+}
+
+/// The functions [`copy_text`] names, each for a copy that is ported.
+fn copy_texts(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::Item)> {
+    let display = |copy: &FunDeclId| {
+        let (of, _) = cx.copy_origins.get(copy)?;
+        let d = &cx.k.fun_decls[*copy];
+        let FunSource::TraitImpl { trait_ref, .. } = &cx.k.fun_decls[*of].src else {
+            return None;
+        };
+        let ported = cx.item_key(trait_ref.id) == "core::fmt::Display"
+            && !boundary.in_rust(*copy)
+            && matches!(d.body, Body::Structured(_));
+        let target = crate::std_table::peeled(d.signature.inputs.first()?);
+        let target = cx.ty(target, &GenericParams::empty());
+        let body = text_of(cx, *copy, "this", b::Expr::var("alternate"));
+        ported.then(|| (cx.ns_of(*copy), text_function(cx, *copy, target, body)))
+    };
+    cx.copy_ids.values().filter_map(display).collect()
+}
 
 /// The function that gives the text of a `t`, a trait object with an
 /// `impl Display for dyn Trait`: it takes the object and whether the format

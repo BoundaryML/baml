@@ -133,4 +133,5 @@ fixtures!(
     blanket_objects,
     marker_seeds,
     narrowed_rest,
+    styled_displays,
 );

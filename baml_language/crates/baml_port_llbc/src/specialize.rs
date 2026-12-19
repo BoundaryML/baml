@@ -155,7 +155,7 @@ impl Specializer {
                 all.into()
             }));
             for f in made.iter() {
-                for m in called_for(cx, f) {
+                for m in called_for(cx, f).into_iter().chain(shown_with(cx, f)) {
                     if let Some(w) = wanted_use(cx, wanted, &m)
                         && known.insert(w.key.clone())
                     {
@@ -437,7 +437,51 @@ pub(crate) fn called_for(cx: &Cx, f: &FnPtr) -> Vec<FnPtr> {
     all
 }
 
+/// The `Display` impls `f` is given for types with parameters.
+const DISPLAY: &str = "core::fmt::Display";
+
+/// The `fmt` of each impl of `Display` for a type with parameters that `f`
+/// is given, as what formats a value is: a copy of it is for the types of
+/// that value alone, so it has their constants and their own `fmt`.
+fn shown_with(cx: &Cx, f: &FnPtr) -> Vec<FnPtr> {
+    let mut given: Vec<&TraitRef> = f
+        .generics
+        .trait_refs
+        .iter()
+        .map(|t| &t.0.skip_binder)
+        .collect();
+    if let FnPtrKind::Trait(of, _) = &*f.kind {
+        given.push(of);
+        if let TraitRefKind::TraitImpl(r) = &of.kind {
+            given.extend(r.generics.trait_refs.iter().map(|t| &t.0.skip_binder));
+        }
+    }
+    let fmt = |proof: &TraitRef| {
+        let TraitRefKind::TraitImpl(r) = &proof.kind else {
+            return None;
+        };
+        let imp = cx.k.trait_impls.get(r.id)?;
+        let generic = imp.item_meta.is_local && !imp.generics.types.is_empty();
+        (generic && cx.item_key(imp.impl_trait.id) == DISPLAY)
+            .then(|| own_method(cx, imp, &r.generics, "fmt"))?
+    };
+    given.into_iter().filter_map(fmt).collect()
+}
+
 impl Cx<'_> {
+    /// The copy of its `Display` impl's `fmt` that formats a value of `r`,
+    /// a use of a type with parameters.
+    pub(crate) fn shown_by_copy(&self, r: &TypeDeclRef) -> Option<FunDeclId> {
+        if r.generics.types.is_empty() || self.copy_ids.is_empty() {
+            return None;
+        }
+        let mut impls = self.impls_for(r.id);
+        let imp = impls.find(|imp| self.item_key(imp.impl_trait.id) == DISPLAY)?;
+        let args = inst::without_lifetimes(inst::impl_args(imp, r)?);
+        let fmt = imp.methods.iter().next()?.skip_binder.id;
+        self.copy_ids.get(&key_of(self, fmt, &args).0).copied()
+    }
+
     /// The call `f`, of the copy made for it if there is one.
     pub(crate) fn to_copy(&self, f: FnPtr) -> FnPtr {
         self.to_copy_or(f, &mut BTreeSet::new())

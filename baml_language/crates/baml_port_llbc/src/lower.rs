@@ -509,6 +509,9 @@ impl<'a, 'b> Lower<'a, 'b> {
                 copies::repeated(self, x, n, value.ty())
             }
             ConstantExprKind::Global(g) => self.global(g.id),
+            ConstantExprKind::TraitConst(of, c) if let Some(g) = self.cx.impl_const(of, *c) => {
+                self.global(g)
+            }
             ConstantExprKind::FnDef(f) | ConstantExprKind::FnPtr(f) => {
                 if let Some(name) = self.cx.rust_call_ref(f) {
                     return self.bound_ref(f, name);

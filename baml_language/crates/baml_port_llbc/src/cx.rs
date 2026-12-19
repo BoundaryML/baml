@@ -9,11 +9,12 @@ use crate::visit::VisitOnce;
 use baml_codegen::Ty as B;
 use baml_parser::names;
 use charon_lib::ast::{
-    AssocTypeId, BuiltinAdt, BuiltinPathElem, DeBruijnVar, DynPredicate, Field, FieldId, FnPtr,
-    FnPtrKind, FunDeclId, FunSig, FunSource, GenericArgs, GenericParams, GlobalDeclId, IntTy,
-    IntegerTy, ItemId, Name, PathElem, RefKind, ScalarTy, SpanData, TraitDeclId, TraitDeclRef,
-    TraitImpl, TraitImplId, TraitMethodId, TraitParam, TraitRef, TraitRefKind, TranslatedCrate, Ty,
-    TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId, UIntTy, VariantId,
+    AssocConstId, AssocTypeId, BuiltinAdt, BuiltinPathElem, DeBruijnVar, DynPredicate, Field,
+    FieldId, FnPtr, FnPtrKind, FunDeclId, FunSig, FunSource, GenericArgs, GenericParams,
+    GlobalDeclId, IntTy, IntegerTy, ItemId, Name, PathElem, RefKind, ScalarTy, SpanData,
+    TraitDeclId, TraitDeclRef, TraitImpl, TraitImplId, TraitMethodId, TraitParam, TraitRef,
+    TraitRefKind, TranslatedCrate, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef, TypeSource,
+    TypeVarId, UIntTy, VariantId,
 };
 use charon_lib::pretty::formatter::{FmtCtx, IntoFormatter};
 use charon_lib::pretty::print::Pretty;
@@ -1212,6 +1213,26 @@ impl<'a> Cx<'a> {
             "core::num::error::TryFromIntError" => StdError::TryFromInt,
             _ => return None,
         })
+    }
+
+    /// The constant `c` of the impl `of` names: its own, or the one its
+    /// trait gives when it has none.
+    pub(crate) fn impl_const(&self, of: &TraitRef, c: AssocConstId) -> Option<GlobalDeclId> {
+        let TraitRefKind::TraitImpl(r) = &of.kind else {
+            return None;
+        };
+        let imp = self.k.trait_impls.get(r.id)?;
+        let own = imp.consts.get(c).map(|g| g.id);
+        let given = || {
+            self.k
+                .trait_decls
+                .get(imp.impl_trait.id)?
+                .consts
+                .get(c)?
+                .default
+                .as_ref()
+        };
+        own.or_else(|| given().map(|g| g.id))
     }
 
     pub(crate) fn is_arguments(&self, r: &TypeDeclRef) -> bool {
