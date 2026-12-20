@@ -1811,6 +1811,36 @@ function str_split_once(s: string, by: string) -> (string, string)? {
   }
 }
 
+/// `str::replacen` of a text: the first `count` of them. An empty `from` is
+/// found before each character and at the end.
+function str_replacen(s: string, from: string, to: string, count: bigint) -> string {
+  let (let out, let rest, let left) = ("", s, count);
+  if (from == "") {
+    for (let c in s.chars()) {
+      if (left == 0n) {
+        break;
+      }
+      out = `${out}${to}${c}`;
+      rest = rest.slice(1, rest.length());
+      left -= 1n;
+    }
+    return if (left > 0n) { `${out}${to}` } else { `${out}${rest}` };
+  }
+  while (left > 0n) {
+    match (str_split_once(rest, from)) {
+      null => {
+        left = 0n;
+      },
+      let found: (string, string) => {
+        out = `${out}${found.0}${to}`;
+        rest = found.1;
+        left -= 1n;
+      },
+    }
+  }
+  `${out}${rest}`
+}
+
 function str_rsplit_once(s: string, by: string) -> (string, string)? {
   match (s.last_index_of(by)) {
     null => null,
@@ -1934,6 +1964,11 @@ function resized<T>(xs: T[], length: bigint, x: T, copies: bool) -> T[] {
   } else {
     xs.concat(baml.Array.filled(more, x))
   }
+}
+
+/// `[T]::repeat`.
+function list_repeat<T>(xs: T[], n: int) -> T[] {
+  baml.Array.generate(xs.length() * n, (i) -> { xs[i % xs.length()] })
 }
 
 function repeated<T>(x: T, n: int) -> T[] {

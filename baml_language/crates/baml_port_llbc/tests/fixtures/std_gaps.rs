@@ -1212,3 +1212,21 @@ fn shows_floats() {
     assert_eq!(f64::INFINITY.to_string(), "inf");
     assert_eq!(format!("{} {}", f64::NEG_INFINITY, f64::NAN), "-inf NaN");
 }
+
+#[test]
+fn replaces_the_first() {
+    assert_eq!("a-b-c-d".replacen("-", "+", 2), "a+b+c-d");
+    assert_eq!("a-b".replacen("-", "", 5), "ab");
+    assert_eq!("abc".replacen("x", "y", 1), "abc");
+    assert_eq!("ab".replacen("", "_", 2), "_a_b");
+    assert_eq!("ab".replacen("", "_", 9), "_a_b_");
+    assert_eq!("aaa".replacen("aa", "b", 0), "aaa");
+}
+
+#[test]
+fn repeats_lists() {
+    assert_eq!([1u8, 2].repeat(3), [1, 2, 1, 2, 1, 2]);
+    assert_eq!(7u16.to_le_bytes().repeat(2), [7, 0, 7, 0]);
+    let none: Vec<char> = ['a'].repeat(0);
+    assert!(none.is_empty());
+}

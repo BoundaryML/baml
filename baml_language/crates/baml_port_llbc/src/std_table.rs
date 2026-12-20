@@ -2135,6 +2135,18 @@ pub(crate) fn call(
         "str::trim" | "str::trim_start" | "str::trim_end" => {
             take(&mut args, 0).method(method, vec![])
         }
+        "str::replacen" if l.ty(&tys[1]) == B::String => rstd(l, "str_replacen", vec![], args),
+        // `T` is `Copy`, so the copies share nothing.
+        "[T]::repeat" => {
+            let t = crate::cx::element(l.ty(&tys[0]));
+            let xs = take(&mut args, 0);
+            rstd(
+                l,
+                "list_repeat",
+                vec![t],
+                vec![xs, small(take(&mut args, 1))],
+            )
+        }
         "str::replace" => {
             let s = take(&mut args, 0);
             let a = take(&mut args, 1);
