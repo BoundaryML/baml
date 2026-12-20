@@ -57,20 +57,15 @@ test "two spawn with OsThread tasks interleave cooperatively across channel awai
     assert.equal(log[2], "t1:end:go:true");
 }
 
-test "spawn with two OsThreads throws InvalidArgument before running body" {
-    let t1 = baml.sys.OsThread.new(name = "baml-e2e-dup-1");
-    let t2 = baml.sys.OsThread.new(name = "baml-e2e-dup-2");
-    let ran = false;
+test "spawn with two OsThreads overrides to the last OsThread" {
+    let t1 = baml.sys.OsThread.new(name = "baml-e2e-override-1");
+    let t2 = baml.sys.OsThread.new(name = "baml-e2e-override-2");
 
-    let err_kind = (spawn with t1, t2 {
-        ran = true;
-        "never"
-    } catch (e) {
-        baml.errors.InvalidArgument => "invalid_argument",
+    let res = await (spawn with t1, t2 {
+        `${t1.is_current()}/${t2.is_current()}`
     });
 
-    assert.equal(ran, false);
-    assert.equal(err_kind, "invalid_argument");
+    assert.equal(res, "false/true");
 }
 
 test "spawn with OsThread and CancelToken cancels cleanly at sleep" {

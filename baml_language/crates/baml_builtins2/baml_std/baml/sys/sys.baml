@@ -527,10 +527,7 @@ rust "baml_runtime" class OsThread {
         if (self.is_current()) {
             return body();
         }
-        let fut = (spawn with self { body() }) catch (_) {
-            _ => root.sys.panic("OsThread.run: unexpected spawn modifier error"),
-        };
-        await fut
+        await (spawn with self { body() })
     }
 
     implements root.ops.Equals {
@@ -582,16 +579,7 @@ function _os_thread_spawn(name: string?, stack_size: int?) -> OsThread
 }
 
 implement<T, E> root.spawn.Modifier<T, E> for OsThread {
-    type ApplyError = root.errors.InvalidArgument;
-
-    function apply(self, plan: root.spawn.Plan<T, E>) -> root.spawn.Plan<T, E>
-        throws root.errors.InvalidArgument
-    {
-        if (plan.os_thread != null) {
-            throw root.errors.InvalidArgument {
-                message: "spawn already pinned to an OsThread",
-            };
-        }
+    function apply(self, plan: root.spawn.Plan<T, E>) -> root.spawn.Plan<T, E> throws never {
         root.spawn.Plan {
             ...plan,
             os_thread: self,
