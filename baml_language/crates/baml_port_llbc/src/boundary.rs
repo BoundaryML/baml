@@ -234,15 +234,20 @@ impl Boundary {
     /// The callees that `f` passes `g` to, when that is its only mention
     /// of it.
     fn passed_to(&self, f: FunDeclId, g: FunDeclId) -> Option<&BTreeSet<FunDeclId>> {
-        let from = Use {
-            caller: f,
-            inst: None,
-            passed_to: None,
-        };
-        let uses = self.uses(g)?.range(from..);
-        let mut uses = uses.take_while(|u| u.caller == f);
-        uses.find_map(|u| u.passed_to.as_ref())
+        passed_to(self.uses(g)?, f)
     }
+}
+
+/// The callees that `f` passes a function with these `uses` to, when that
+/// is its only mention of it.
+fn passed_to(uses: &BTreeSet<Use>, f: FunDeclId) -> Option<&BTreeSet<FunDeclId>> {
+    let from = Use {
+        caller: f,
+        inst: None,
+        passed_to: None,
+    };
+    let mut uses = uses.range(from..).take_while(|u| u.caller == f);
+    uses.find_map(|u| u.passed_to.as_ref())
 }
 
 /// Whether `bound_types` has a use of `id`, with any arguments.
@@ -452,18 +457,12 @@ struct Insts {
 struct UsesOf {
     /// Which of [`Stage::insts`] the function is, when it is not generic.
     whole: Option<usize>,
-    /// Whether what `main` and the tests reach has it, or there is no
-    /// `main`.
-    matters: bool,
     by: Vec<UseOf>,
 }
 
 /// A [`Use`] of a function, with what a stage knows of it.
 struct UseOf {
     caller: FunDeclId,
-    /// Whether what `main` and the tests reach has the caller, or there is
-    /// no `main`.
-    matters: bool,
     /// Whether the function is a `Drop::drop` that a handle runs for the
     /// caller.
     by_handle: bool,
@@ -516,8 +515,8 @@ struct Program<'a, 'c> {
     roots: Vec<FunDeclId>,
     /// The local functions that name each changing static.
     statics: BTreeMap<GlobalDeclId, BTreeSet<FunDeclId>>,
-    /// What the binary's `main` and the tests reach.
-    reached: Option<FxHashSet<FunDeclId>>,
+    /// The binary's `main` and the tests, when the port is for them.
+    entries: Option<Vec<FunDeclId>>,
     /// The functions that a caller only passes to others, with those.
     passed: OnceCell<Vec<(FunDeclId, &'a BTreeSet<FunDeclId>)>>,
 }
@@ -630,18 +629,6 @@ pub(crate) fn compute<'k>(
     // The handles that no function is the reason for.
     let fixed_types = bound_types.clone();
     let traits = TraitImpls::new(cx);
-    let reached = crate::emit::roots(cx).map(|roots| {
-        let mut cloners: BTreeMap<FunDeclId, Vec<FunDeclId>> = BTreeMap::new();
-        for c in &*mentioned.copied {
-            for f in &c.by {
-                cloners.entry(*f).or_default().push(c.clone);
-            }
-        }
-        let callees = |f| [mentioned.callees.get(&f), cloners.get(&f)];
-        closure(roots, |f| {
-            callees(f).into_iter().flatten().flatten().copied()
-        })
-    });
     let roots = local_fns.iter().map(|d| d.def_id);
     let program = Program {
         cx,
@@ -656,7 +643,7 @@ pub(crate) fn compute<'k>(
         memo,
         roots: roots.filter(|f| is_root(*f)).collect(),
         statics: crate::statics::readers(cx, &local_fns, &mentioned.globals),
-        reached,
+        entries: crate::emit::roots(cx),
         passed: OnceCell::new(),
     };
     let mut freed = BTreeSet::new();
@@ -1119,12 +1106,10 @@ impl<'a> At<'a, '_, '_> {
             return Rc::clone(known);
         }
         let (program, stage) = (self.program, self.stage);
-        let matters = |f: FunDeclId| program.reached.as_ref().is_none_or(|r| r.contains(&f));
         let drop = program.mentioned.drops.contains(&id);
         let access = self.access();
         let by = self.uses(id).into_iter().flatten().map(|u| UseOf {
             caller: u.caller,
-            matters: matters(u.caller),
             by_handle: drop && !stage.ran_drops.contains(&(u.caller, id)),
             inst: u.inst.as_ref().map(|i| self.inst(i)),
             passed_to: u.passed_to.clone().map(Rc::new),
@@ -1132,7 +1117,6 @@ impl<'a> At<'a, '_, '_> {
         });
         let of = Rc::new(UsesOf {
             whole: (!is_generic(program.cx, id)).then(|| self.inst(&Inst::whole(id))),
-            matters: matters(id),
             by: by.collect(),
         });
         stage.uses.borrow_mut().insert(id, Rc::clone(&of));
@@ -1233,6 +1217,13 @@ impl<'a> At<'a, '_, '_> {
         Some(found)
     }
 
+    /// Whether `f` only passes `g` to callees that are `kept` in Rust, which
+    /// call it there: no BAML runs it for `f`.
+    fn only_passed(&self, f: FunDeclId, g: FunDeclId, kept: impl Fn(FunDeclId) -> bool) -> bool {
+        let to = self.uses(g).and_then(|uses| passed_to(uses, f));
+        to.is_some_and(|to| to.iter().all(|c| kept(*c)))
+    }
+
     fn access(&self) -> AccessCx<'a, '_> {
         AccessCx {
             cx: self.program.cx,
@@ -1255,7 +1246,8 @@ struct Own {
 /// freed: those the port has whatever mentions them, and what each mentions
 /// that may run as BAML. What a function kept in Rust for more than an
 /// outline could hold mentions runs in Rust with it, so it is not looked at,
-/// and nothing is found about it. Outlines change none of this.
+/// and nothing is found about it; nor is what a function only passes to
+/// such callees. Outlines change none of this.
 struct Ground {
     /// By the numbers of the functions.
     examined: FixedBitSet,
@@ -1265,6 +1257,9 @@ struct Ground {
     portable_leaves: FxHashSet<FunDeclId>,
     /// Which of [`Stage::insts`] the shim can't call, with why.
     opaque: FxHashMap<usize, Rc<Crossable>>,
+    /// Those that the binary's `main` and the tests reach in the same way,
+    /// when the port is for them.
+    reached: Option<FixedBitSet>,
 }
 
 impl Ground {
@@ -1275,8 +1270,13 @@ impl Ground {
             own: BTreeMap::new(),
             portable_leaves: FxHashSet::default(),
             opaque: FxHashMap::default(),
+            reached: None,
         };
         at.warm();
+        let may_port = |b: &Blocker| matches!(b, Blocker::Opaque(_) | Blocker::Holed);
+        // No outline ports a callee kept for more than this.
+        let kept = |c| !at.own(c, &outlines, freed).blockers.iter().all(may_port);
+        let runs = |f: FunDeclId, g: &FunDeclId| !at.only_passed(f, *g, kept);
         let mut next: Vec<FunDeclId> = at.program.roots.iter().rev().copied().collect();
         while let Some(f) = next.pop() {
             if ground.examined.put(f.index()) {
@@ -1286,16 +1286,28 @@ impl Ground {
             if own.portable_leaf {
                 ground.portable_leaves.insert(f);
             }
-            let may_port = |b: &Blocker| matches!(b, Blocker::Opaque(_) | Blocker::Holed);
             if own.blockers.iter().all(may_port) {
-                next.extend(
-                    at.callees(f)
-                        .filter(|g| !ground.examined.contains(g.index())),
-                );
+                let callees = at.callees(f);
+                next.extend(callees.filter(|g| !ground.examined.contains(g.index()) && runs(f, g)));
             }
             if !own.blockers.is_empty() {
                 ground.own.insert(f, own.blockers);
             }
+        }
+        if let Some(entries) = &at.program.entries {
+            let mut reached = FixedBitSet::with_capacity(ground.examined.len());
+            let mut next = entries.clone();
+            while let Some(f) = next.pop() {
+                if !ground.examined.contains(f.index()) || reached.put(f.index()) {
+                    continue;
+                }
+                let own = ground.own.get(&f);
+                if own.is_none_or(|own| own.iter().all(may_port)) {
+                    let callees = at.callees(f);
+                    next.extend(callees.filter(|g| !reached.contains(g.index()) && runs(f, g)));
+                }
+            }
+            ground.reached = Some(reached);
         }
         for (i, why) in &*at.program.memo.opaque.borrow() {
             let why = Rc::new(Crossable::No(why.clone()));
@@ -1360,7 +1372,13 @@ const CALLED: u8 = 2;
 /// callers of each one through a use whose signature can't cross.
 fn climb(at: &At, ground: &Ground, outlines: &Outlines, freed: &BTreeSet<FunDeclId>) -> Climb {
     let (program, stage) = (at.program, at.stage);
-    let reached = program.reached.as_ref();
+    // Whether `main` or a test runs `f` as BAML, when the port is for them.
+    let matters = |f: FunDeclId| {
+        ground
+            .reached
+            .as_ref()
+            .is_none_or(|r| r.contains(f.index()))
+    };
     let mut unportable = Kept::new(program.cx.k.fun_decls.slot_count());
     for (f, why) in &ground.own {
         unportable.why[f.index()].clone_from(why);
@@ -1426,7 +1444,7 @@ fn climb(at: &At, ground: &Ground, outlines: &Outlines, freed: &BTreeSet<FunDecl
     }) {
         let of = at.uses_of(id);
         if let Some(whole) = of.whole {
-            cross(whole, of.matters);
+            cross(whole, matters(id));
         }
         for u in of
             .by
@@ -1436,14 +1454,15 @@ fn climb(at: &At, ground: &Ground, outlines: &Outlines, freed: &BTreeSet<FunDecl
             if runs_in_rust(u, id) {
                 continue;
             }
-            if u.inst.is_some_and(|i| cross(i, u.matters)) {
+            let matters = matters(u.caller);
+            if u.inst.is_some_and(|i| cross(i, matters)) {
                 continue;
             }
             if let Some(a) = &u.fmt {
                 formats.entry(u.caller).or_default().insert((**a).clone());
                 continue;
             }
-            if !unportable.has(u.caller) && u.matters && ground.portable_leaves.contains(&id) {
+            if !unportable.has(u.caller) && matters && ground.portable_leaves.contains(&id) {
                 newly_freed.insert(id);
                 continue;
             }
@@ -1478,7 +1497,8 @@ fn climb(at: &At, ground: &Ground, outlines: &Outlines, freed: &BTreeSet<FunDecl
     let insts = stage.insts.borrow();
     for (i, flags) in flags.iter().enumerate().filter(|(_, f)| **f & ASKED != 0) {
         let (inst, c) = (&insts.all[i].0, crossed(i));
-        let entry = || at.uses(inst.id).is_none() && (reached.is_none() || *c == Crossable::Yes);
+        let entry =
+            || at.uses(inst.id).is_none() && (ground.reached.is_none() || *c == Crossable::Yes);
         let refused = matches!(*c, Crossable::No(_) | Crossable::Asks(..));
         if flags & CALLED != 0 || refused || entry() {
             crosses.insert(inst.clone(), c);
@@ -1566,9 +1586,11 @@ fn finish(climb: Climb, at: &At) -> Boundary {
     // What only functions kept in Rust mention runs there with them.
     let mut used: FxHashSet<FunDeclId> = FxHashSet::default();
     let mut next = at.program.roots.clone();
+    let kept = |c| climb.unportable.contains_key(&c);
     while let Some(f) = next.pop() {
-        if used.insert(f) && !climb.unportable.contains_key(&f) {
-            next.extend(at.callees(f).filter(|g| !used.contains(g)));
+        if used.insert(f) && !kept(f) {
+            let callees = at.callees(f);
+            next.extend(callees.filter(|g| !used.contains(g) && !at.only_passed(f, *g, kept)));
         }
     }
     for f in used.iter().filter(|f| !climb.unportable.contains_key(f)) {

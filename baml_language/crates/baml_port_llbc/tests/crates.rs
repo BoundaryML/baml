@@ -828,3 +828,23 @@ fn wires() {
         ],
     );
 }
+
+/// What a crate kept in Rust is only given, as the methods of an impl, runs
+/// there and makes no type a handle.
+#[test]
+fn passed() {
+    let boundary = port_with(
+        "passed",
+        &["--package", "passed", "--leaf", "source"],
+        &["passed::main"],
+        &[],
+        &["passed::Mode"],
+    );
+    let said = [
+        "\nsource::Level := Leaf\n",
+        "\nrust passed::impl_Fill_for_Options::refill\n",
+    ];
+    for said in said {
+        assert!(boundary.contains(said), "no {said:?} in:\n{boundary}");
+    }
+}
