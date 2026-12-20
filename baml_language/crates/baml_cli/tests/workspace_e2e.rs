@@ -1299,3 +1299,194 @@ fn generate_add_chooses_a_free_folder() {
     let (code, _, stderr) = run(dir, "", &["bridge", "build"]);
     assert_eq!(code, 0, "{stderr}");
 }
+
+#[test]
+fn since_scopes_workspace_manifest_changes_to_affected_packages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write(
+        dir,
+        "baml.workspace.toml",
+        "[dependencies]\n\
+         auth = { path = \"packages/auth\" }\n\
+         extra = { path = \"packages/extra\" }\n",
+    );
+    write(
+        dir,
+        "packages/auth/baml.toml",
+        "[package]\nname = \"auth\"\n",
+    );
+    write(
+        dir,
+        "packages/auth/baml_src/auth.baml",
+        "function token() -> string { \"ok\" }\n\
+         test \"auth_ok\" { assert.equal(token(), \"ok\") }\n",
+    );
+    write(
+        dir,
+        "packages/extra/baml.toml",
+        "[package]\nname = \"extra\"\n",
+    );
+    write(
+        dir,
+        "packages/extra/baml_src/extra.baml",
+        "function tag() -> string { \"v1\" }\n\
+         test \"extra_ok\" { assert.equal(tag(), \"v1\") }\n",
+    );
+    write(
+        dir,
+        "packages/extra_v2/baml.toml",
+        "[package]\nname = \"extra_v2\"\n",
+    );
+    write(
+        dir,
+        "packages/extra_v2/baml_src/extra.baml",
+        "function tag() -> string { \"v2\" }\n",
+    );
+    // `app_extra` depends on `extra` via `{ workspace = true }`.
+    write(
+        dir,
+        "apps/app_extra/baml.toml",
+        "[package]\nname = \"app_extra\"\n[dependencies]\nextra = { workspace = true }\n",
+    );
+    write(
+        dir,
+        "apps/app_extra/baml_src/main.baml",
+        "test \"uses_extra\" { assert.equal(extra.tag(), \"v1\") }\n",
+    );
+    // `app_alone` has no workspace dependencies.
+    write(
+        dir,
+        "apps/app_alone/baml.toml",
+        "[package]\nname = \"app_alone\"\n",
+    );
+    write(
+        dir,
+        "apps/app_alone/baml_src/main.baml",
+        "test \"alone_ok\" { assert.equal(1, 1) }\n",
+    );
+
+    git(dir, &["init", "--quiet", "--initial-branch=main"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "--quiet", "-m", "base"]);
+
+    let since = ["--since", "HEAD", "--incremental"];
+    // Clean tree: `app_alone`, `auth`, and `extra` have no changes -> skipped;
+    // `app_extra` uses another package so it runs.
+    assert_eq!(listed(dir, "apps/app_alone", &since), Vec::<String>::new());
+    assert_eq!(listed(dir, "packages/auth", &since), Vec::<String>::new());
+
+    // 1. Editing an unrelated `[dependencies]` entry or comments in `baml.workspace.toml`
+    //    must NOT invalidate `app_alone` or `auth`, while `app_extra` IS invalidated with
+    //    the workspace dependency reason.
+    write(
+        dir,
+        "baml.workspace.toml",
+        "# comment\n\
+         [dependencies]\n\
+         auth = { path = \"./packages/auth\" }\n\
+         extra = { path = \"packages/extra_v2\" }\n",
+    );
+    assert_eq!(listed(dir, "apps/app_alone", &since), Vec::<String>::new());
+    assert_eq!(listed(dir, "packages/auth", &since), Vec::<String>::new());
+    let (_, stdout, stderr) = run(
+        dir,
+        "apps/app_extra",
+        &["test", "--list", "--since", "HEAD", "--incremental"],
+    );
+    assert!(stdout.contains("root::uses_extra"), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("workspace dependency `extra` changed in `baml.workspace.toml`"),
+        "{stderr}"
+    );
+
+    // 2. Changing `[toolchain]` in `baml.workspace.toml` invalidates EVERY package,
+    //    including `app_alone`.
+    write(
+        dir,
+        "baml.workspace.toml",
+        "[toolchain]\nchannel = \"canary\"\n\
+         [dependencies]\n\
+         auth = { path = \"packages/auth\" }\n\
+         extra = { path = \"packages/extra\" }\n",
+    );
+    assert_eq!(
+        listed(dir, "apps/app_alone", &since),
+        ["app_alone root::alone_ok"]
+    );
+    let (_, _, stderr) = run(
+        dir,
+        "apps/app_alone",
+        &["test", "--list", "--since", "HEAD", "--incremental"],
+    );
+    assert!(
+        stderr.contains("`[toolchain]` changed in `baml.workspace.toml`"),
+        "{stderr}"
+    );
+
+    // 3. Changing `[rust]` in `baml.workspace.toml` invalidates EVERY package.
+    write(
+        dir,
+        "baml.workspace.toml",
+        "[rust]\nprofile = \"dev\"\n\
+         [dependencies]\n\
+         auth = { path = \"packages/auth\" }\n\
+         extra = { path = \"packages/extra\" }\n",
+    );
+    assert_eq!(
+        listed(dir, "apps/app_alone", &since),
+        ["app_alone root::alone_ok"]
+    );
+    let (_, _, stderr) = run(
+        dir,
+        "apps/app_alone",
+        &["test", "--list", "--since", "HEAD", "--incremental"],
+    );
+    assert!(
+        stderr.contains("`[rust]` changed in `baml.workspace.toml`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn workspace_member_cannot_set_rust_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write(dir, "baml.workspace.toml", "");
+    write(
+        dir,
+        "apps/desk/baml.toml",
+        "[package]\nname = \"desk\"\n[rust]\nprofile = \"dev\"\n",
+    );
+    write(
+        dir,
+        "apps/desk/baml_src/main.baml",
+        "function main() -> int { 1 }\n",
+    );
+    let (code, _, stderr) = run(dir, "", &["check"]);
+    assert_ne!(code, 0, "expected error for member [rust].profile");
+    assert!(
+        stderr.contains("`[rust].profile` cannot be set in a workspace member"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn rust_info_command_outputs_json_for_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write(dir, "baml.workspace.toml", "[rust]\nprofile = \"dev\"\n");
+    write(dir, "apps/desk/baml.toml", "[package]\nname = \"desk\"\n");
+    write(
+        dir,
+        "apps/desk/baml_src/main.baml",
+        "rust function ping() -> string\n",
+    );
+    let (code, stdout, stderr) = run(dir, "", &["__rust-info"]);
+    assert_eq!(code, 0, "{stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["needs_rust"], true);
+    assert_eq!(parsed["rust_profile"], "dev");
+    assert!(parsed["rust_version"].as_str().is_some());
+    assert!(parsed["target_dir"].as_str().is_some());
+}

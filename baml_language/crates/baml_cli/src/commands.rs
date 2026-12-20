@@ -224,6 +224,15 @@ pub(crate) enum Commands {
         hide = true
     )]
     FlushTelemetry(crate::telemetry_command::FlushTelemetryArgs),
+
+    // Machine-readable Rust detection and Cargo profile metadata for
+    // `setup-baml` and tooling; hidden from help.
+    #[command(
+        name = "__rust-info",
+        about = "(internal) print JSON Rust toolchain and cache metadata for this project",
+        hide = true
+    )]
+    RustInfo(crate::rust::RustInfoArgs),
 }
 
 /// Commands with a `baml cloud` twin. Nothing else belongs here.
@@ -435,6 +444,7 @@ impl RuntimeCli {
             Commands::Mir(args) => run_command(args, cx),
             // Handled by the early return above, before telemetry wiring.
             Commands::FlushTelemetry(args) => args.run(),
+            Commands::RustInfo(args) => run_command(args, cx),
         }
     }
 }

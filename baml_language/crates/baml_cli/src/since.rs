@@ -62,7 +62,7 @@ pub(crate) fn spawn(
             let failed = |err: anyhow::Error| format!("could not compare with `{rev}`: {err:#}");
             let changed = changed_dependency(&resolved, &root, &top, &commit);
             let (uses_others, selection) = match changed.map_err(&failed) {
-                Ok(Some(reason)) => (true, all(reason)),
+                Ok(Some((uses_others, reason))) => (uses_others, all(reason)),
                 Ok(None) => {
                     let selection = analyze(&resolved, &rev, &assumptions, &root, &top, &commit)
                         .unwrap_or_else(|err| all(failed(err)));
@@ -430,36 +430,35 @@ fn is_cli_output(root: &Path, file: &Path) -> bool {
         })
 }
 
-/// The first change since `commit` in a package `resolved` depends on, or in
-/// the workspace's manifest. The graph compares two revisions of one package,
-/// so any such change runs every test.
+/// The first change since `commit` in a package `resolved` depends on, or an
+/// affecting change in the workspace's manifest. The graph compares two
+/// revisions of one package, so any such change runs every test.
+///
+/// Returns `(uses_others, reason)`.
 fn changed_dependency(
     resolved: &ResolvedProject,
     root: &Path,
     top: &Path,
     commit: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<(bool, String)>> {
+    if let Some(workspace) = &resolved.workspace
+        && let Some(hit) = changed_workspace_manifest(resolved, workspace, top, commit)?
+    {
+        return Ok(Some(hit));
+    }
     let mut paths = Vec::new();
     for dependency in &resolved.dependencies {
         let folder = dunce_canonical(&dependency.root)?;
         if !folder.starts_with(top) {
-            return Ok(Some(format!(
-                "the dependency `{}` is outside the repository",
-                dependency.name
+            return Ok(Some((
+                true,
+                format!(
+                    "the dependency `{}` is outside the repository",
+                    dependency.name
+                ),
             )));
         }
         paths.push(folder);
-    }
-    if let Some(workspace) = &resolved.workspace {
-        let manifest = dunce_canonical(workspace)?.join(baml_db::BAML_WORKSPACE_TOML);
-        // A package's repository may be a submodule of the workspace's.
-        if !manifest.starts_with(top) {
-            return Ok(Some(format!(
-                "`{}` is outside the repository",
-                baml_db::BAML_WORKSPACE_TOML
-            )));
-        }
-        paths.push(manifest);
     }
     if paths.is_empty() {
         return Ok(None);
@@ -505,8 +504,9 @@ fn changed_dependency(
         }),
     );
     if let Some(path) = changed.first() {
-        return Ok(Some(format!(
-            "`{path}` changed, in a package this one uses"
+        return Ok(Some((
+            true,
+            format!("`{path}` changed, in a package this one uses"),
         )));
     }
     // What the compiler read can differ from what git reports: ignored files,
@@ -520,7 +520,176 @@ fn changed_dependency(
     let before = files_at(root, commit, loaded().map(|(path, _)| path.clone()))?;
     Ok(loaded()
         .find(|(path, text)| before.get(path).and_then(Option::as_ref) != Some(text))
-        .map(|(path, _)| format!("`{}` changed, in a package this one uses", path.display())))
+        .map(|(path, _)| {
+            (
+                true,
+                format!("`{}` changed, in a package this one uses", path.display()),
+            )
+        }))
+}
+
+/// Checks whether changes in `baml.workspace.toml` since `commit` can affect
+/// `resolved`:
+/// - Any addition, deletion, parse failure, or change outside `[dependencies]`
+///   (such as `[toolchain]`, `[rust]`, or unrecognized top-level keys) affects
+///   every workspace package.
+/// - A change inside `[dependencies]` only affects `resolved` when one of the
+///   changed keys is referenced with `{ workspace = true }` by `resolved` or
+///   transitively by one of its dependencies in the same workspace.
+fn changed_workspace_manifest(
+    resolved: &ResolvedProject,
+    workspace: &Path,
+    top: &Path,
+    commit: &str,
+) -> Result<Option<(bool, String)>> {
+    let workspace_root = dunce_canonical(workspace)?;
+    let manifest = workspace_root.join(baml_db::BAML_WORKSPACE_TOML);
+    // A package's repository may be a submodule of the workspace's.
+    let Ok(rel) = manifest.strip_prefix(top) else {
+        return Ok(Some((
+            false,
+            format!(
+                "`{}` is outside the repository",
+                baml_db::BAML_WORKSPACE_TOML
+            ),
+        )));
+    };
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    if rel.contains('\n') {
+        return Ok(Some((
+            false,
+            format!("`{}` has a newline in its name", rel.escape_debug()),
+        )));
+    }
+    let head_bytes = match std::fs::symlink_metadata(&manifest) {
+        Ok(meta) if meta.is_file() => std::fs::read(&manifest)?,
+        _ => {
+            return Ok(Some((false, format!("`{rel}` is not a regular file"))));
+        }
+    };
+    let base_bytes = git_blobs(top, commit, std::iter::once(rel.as_str()))?
+        .into_iter()
+        .next()
+        .flatten();
+    let Some(base_bytes) = base_bytes else {
+        return Ok(Some((
+            false,
+            format!("`{rel}` did not exist at the base commit"),
+        )));
+    };
+    if head_bytes == base_bytes {
+        return Ok(None);
+    }
+    let (Ok(base_text), Ok(head_text)) = (
+        std::str::from_utf8(&base_bytes),
+        std::str::from_utf8(&head_bytes),
+    ) else {
+        return Ok(Some((false, format!("`{rel}` is not valid UTF-8"))));
+    };
+    let (Ok(base), Ok(head)) = (
+        baml_db::manifest::parse_workspace(base_text),
+        baml_db::manifest::parse_workspace(head_text),
+    ) else {
+        return Ok(Some((
+            false,
+            format!("`{rel}` changed and could not be parsed at both revisions"),
+        )));
+    };
+    if base.toolchain != head.toolchain {
+        return Ok(Some((false, format!("`[toolchain]` changed in `{rel}`"))));
+    }
+    if base.rust != head.rust {
+        return Ok(Some((false, format!("`[rust]` changed in `{rel}`"))));
+    }
+    if base.unknown != head.unknown {
+        return Ok(Some((
+            false,
+            format!("`{rel}` changed outside `[dependencies]`"),
+        )));
+    }
+
+    let changed_keys: std::collections::BTreeSet<&str> = base
+        .dependencies
+        .keys()
+        .chain(head.dependencies.keys())
+        .map(String::as_str)
+        .filter(
+            |key| match (base.dependencies.get(*key), head.dependencies.get(*key)) {
+                (Some(a), Some(b)) => !dependency_spec_equal(a, b),
+                _ => true,
+            },
+        )
+        .collect();
+    if changed_keys.is_empty() {
+        return Ok(None);
+    }
+
+    for package in std::iter::once(&resolved.package).chain(resolved.dependencies.iter()) {
+        let in_this_workspace =
+            baml_db::workspace::locate(&baml_db::workspace::NativeFiles, &package.root)
+                .workspace
+                .and_then(|dir| dunce_canonical(&dir).ok())
+                .is_some_and(|dir| dir == workspace_root);
+        if !in_this_workspace {
+            continue;
+        }
+        let manifest_path = package.root.join(baml_db::BAML_TOML);
+        let Ok(text) = std::fs::read_to_string(&manifest_path) else {
+            return Ok(Some((
+                true,
+                format!(
+                    "`{rel}` changed and `{}` could not be read",
+                    manifest_path.display()
+                ),
+            )));
+        };
+        let Ok(parsed) = baml_db::manifest::parse(&text) else {
+            return Ok(Some((
+                true,
+                format!(
+                    "`{rel}` changed and `{}` could not be parsed",
+                    manifest_path.display()
+                ),
+            )));
+        };
+        for (key, spec) in &parsed.dependencies {
+            if spec.workspace == Some(true) && changed_keys.contains(key.as_str()) {
+                return Ok(Some((
+                    true,
+                    format!("workspace dependency `{key}` changed in `{rel}`"),
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn dependency_spec_equal(
+    a: &baml_db::manifest::DependencySpec,
+    b: &baml_db::manifest::DependencySpec,
+) -> bool {
+    a.workspace == b.workspace
+        && a.unknown == b.unknown
+        && a.path.as_deref().map(normalize_rel_path) == b.path.as_deref().map(normalize_rel_path)
+}
+
+fn normalize_rel_path(path: &str) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in Path::new(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else {
+                    out.push(component.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// A nested project inherits attributes from its ancestors, which are outside

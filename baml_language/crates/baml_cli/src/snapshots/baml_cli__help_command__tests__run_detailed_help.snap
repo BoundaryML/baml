@@ -126,6 +126,11 @@ Rust options:
       --offline
           Compile without the network, with the Rust libraries that are already here
 
+      --rust-profile <PROFILE>
+          Cargo profile for compiling Rust code (`release` by default, or `dev`)
+
+          [possible values: release, dev]
+
 Global options:
       --project-dir <PATH>
           Discover the BAML project from this path

@@ -677,6 +677,15 @@ pub(crate) fn resolve_package(package: &Selected) -> Result<ResolvedProject> {
         crate::reporter::print_warning_once(warning);
     }
     let resolved = read_package(package, false)?;
+    if package.manifest.rust.profile.is_some()
+        && let Some(workspace) = &resolved.workspace
+    {
+        anyhow::bail!(
+            "{}: `[rust].profile` cannot be set in a workspace member; set it in `{}` instead",
+            resolved.package.root.join(BAML_TOML).display(),
+            workspace.join(baml_db::BAML_WORKSPACE_TOML).display(),
+        );
+    }
     for used in resolved.dependencies.iter().chain([&resolved.package]) {
         if let Some(warning) = workspace::ignored_sources(&NativeFiles, &used.root) {
             crate::reporter::print_warning_once(warning);
