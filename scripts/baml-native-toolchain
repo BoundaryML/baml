@@ -523,11 +523,64 @@ def rustup_objcopy() -> Optional[Tuple[Path, Path]]:
     return None
 
 
+def rust_objcopy_env(lib_dir: Path, platform: Optional[str] = None) -> Dict[str, str]:
+    """Build an environment so rustup's `rust-objcopy` locates its `libLLVM`."""
+    host = sys.platform if platform is None else platform
+    env = dict(os.environ)
+    if host == "darwin":
+        var = "DYLD_FALLBACK_LIBRARY_PATH"
+        entry = str(lib_dir)
+    elif host == "win32":
+        var = "PATH"
+        entry = str(lib_dir.parent / "bin")
+    else:
+        var = "LD_LIBRARY_PATH"
+        entry = str(lib_dir)
+    existing = env.get(var, "")
+    env[var] = f"{entry}{os.pathsep}{existing}" if existing else entry
+    return env
+
+
+def darwin_strip_command(
+    archive: Path,
+    which=shutil.which,
+    find_rust_objcopy=rustup_objcopy,
+    platform: Optional[str] = None,
+) -> Optional[Tuple[List[str], Optional[Dict[str, str]]]]:
+    """Select an LLVM Mach-O debug/bitcode stripper for `*-apple-darwin` archives.
+
+    Apple's `/usr/bin/strip -S` drops `__TEXT,__eh_frame` relocations from
+    hand-written arm64 assembly members (such as `aws-lc-sys`'s
+    `p256_montjscalarmul_alt.o`), causing `ld` to reject the archive with
+    `address=0xFFFF... not in any section`. LLVM's objcopy/strip removes
+    `__DWARF` and embedded `__LLVM` bitcode sections while preserving Mach-O
+    relocations and `__.SYMDEF`. Never falls back to Apple `/usr/bin/strip`.
+    """
+    flags = [
+        "--strip-debug",
+        "-R",
+        "__LLVM,__bitcode",
+        "-R",
+        "__LLVM,__cmdline",
+        str(archive),
+    ]
+    objcopy = find_rust_objcopy()
+    if objcopy is not None:
+        tool_path, lib_dir = objcopy
+        return [str(tool_path), *flags], rust_objcopy_env(lib_dir, platform=platform)
+    for tool in ("llvm-objcopy", "llvm-strip"):
+        resolved = which(tool)
+        if resolved:
+            return [resolved, *flags], None
+    return None
+
+
 def elf_strip_command(
     archive: Path,
     target: str,
     which=shutil.which,
     find_rust_objcopy=rustup_objcopy,
+    platform: Optional[str] = None,
 ) -> Tuple[List[str], Optional[Dict[str, str]]]:
     """Select an architecture-compatible ELF debug/bitcode stripper."""
     flags = ["--strip-debug", "-R", ".llvmbc", "-R", ".llvmcmd", str(archive)]
@@ -538,10 +591,7 @@ def elf_strip_command(
     objcopy = find_rust_objcopy()
     if objcopy is not None:
         tool_path, lib_dir = objcopy
-        env = dict(os.environ)
-        existing = env.get("LD_LIBRARY_PATH", "")
-        env["LD_LIBRARY_PATH"] = f"{lib_dir}{os.pathsep}{existing}" if existing else str(lib_dir)
-        return [str(tool_path), *flags], env
+        return [str(tool_path), *flags], rust_objcopy_env(lib_dir, platform=platform)
     return ["strip", *flags], None
 
 
@@ -549,17 +599,24 @@ def strip_debug_info(archive: Path, target: str) -> None:
     """Drop DWARF and embedded LLVM bitcode from a static archive; symbols stay.
 
     Every staticlib embeds its own copy of `std` and its dependencies with
-    debug info, and on ELF targets the `.llvmbc` bitcode of the LTO'd
-    object, which together make `lib/<target>/` several hundred MB. Native
-    links never use either. MSVC `.lib` archives keep debug info in PDBs and
-    are left alone.
+    debug info and embedded LLVM bitcode (`.llvmbc` on ELF, `__LLVM,__bitcode`
+    on Mach-O), which together make `lib/<target>/` over 1 GB. Native links
+    never use either. MSVC `.lib` archives keep debug info in PDBs and are
+    left alone.
     """
     if is_windows_msvc(target):
         return
     if target.endswith("-apple-darwin"):
-        if sys.platform != "darwin":
+        selected = darwin_strip_command(archive)
+        if selected is None:
+            print(
+                f"warning: skipping Mach-O debug strip for {archive.name}: "
+                "no rust-objcopy, llvm-objcopy, or llvm-strip found",
+                file=sys.stderr,
+            )
             return
-        subprocess.run(["strip", "-S", str(archive)], check=True)
+        command, env = selected
+        subprocess.run(command, check=True, env=env)
         return
     command, env = elf_strip_command(archive, target)
     subprocess.run(command, check=True, env=env)
