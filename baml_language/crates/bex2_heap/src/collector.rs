@@ -28,8 +28,8 @@ use bex2_heap_types::ValueHeaderFlags;
 use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CellObject,
     ClassObject, ClosureObject, EnumVariantObject, FutureObject, HostClosureObject,
-    ImplRuleTableObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, Object,
-    ObjectHeader, ObjectHeaderFlags, ObjectLayout, PackageArena, RealizedFunctionObject,
+    ImplRuleTableObject, InstanceObject, MapEntriesObject, MapEntry, MapIndexObject, MapObject,
+    Object, ObjectHeader, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject,
     RustInstanceData, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject,
     ThinArc, ThinPtr, TombstoneObject, TupleObject, TypeObject, Value, write_header,
 };
@@ -68,8 +68,14 @@ pub enum GcMode {
 pub use bex2_heap_types::RootVisitor;
 
 /// Optional callback invoked during Stop-The-World GC to trace additional roots
-/// outside registered [`crate::Mutator`]s (e.g., suspended scheduler tasks).
+/// outside registered [`crate::Mutator`]s (e.g., runtime globals).
 pub type ExtraRootVisitorFn = unsafe fn(context: *const c_void, visitor: &mut dyn RootVisitor);
+
+/// Like [`ExtraRootVisitorFn`], additionally receiving the coordinator's live
+/// [`StackMaps`] table (including dynamically grafted native scion stack maps)
+/// so suspended task stacks can be traced with the exact same table as running workers.
+pub type ExtraStackMapRootVisitorFn =
+    unsafe fn(context: *const c_void, stack_maps: &StackMaps, visitor: &mut dyn RootVisitor);
 
 /// Per-[`crate::Mutator`] root slice collected while all mutators are stopped.
 pub struct MutatorRootSet {
@@ -88,6 +94,7 @@ pub struct StopTheWorldRoots<'a> {
     pub stack_maps: &'a StackMaps,
     pub mutators: &'a [MutatorRootSet],
     pub extra_visitors: &'a [(ExtraRootVisitorFn, *const c_void)],
+    pub extra_stack_map_visitors: &'a [(ExtraStackMapRootVisitorFn, *const c_void)],
 }
 
 /// Compile-time verification that every non-droppable GC-managed layout has
@@ -569,13 +576,14 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
         let arenas_guard = heap.arenas.lock().unwrap();
         for entry in arenas_guard.iter() {
             let arena_ref = unsafe { entry.arena.as_ref().get() };
-            let data_base = unsafe { PackageArena::data_ptr(entry.arena) };
+            // The contents are cells, so a pointer into them may be written through.
+            let contents = arena_ref.contents.as_ptr().cast::<u8>().cast_mut();
             for &pkg_ptr in &entry.packages {
                 let pkg_ref = unsafe { pkg_ptr.as_ref() };
                 if let Some(consts) = pkg_ref.global_consts.entries(arena_ref) {
-                    for (_, val_ref) in consts {
+                    for MapEntry { value: val_ref, .. } in consts {
                         let val_addr = (&raw const *val_ref) as usize;
-                        let val_ptr = data_base.with_addr(val_addr).cast::<Value>();
+                        let val_ptr = contents.with_addr(val_addr).cast::<Value>();
                         unsafe { visitor.visit_value(val_ptr, false) };
                     }
                 }
@@ -627,6 +635,9 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
     set_gc_root_origin("extra_visitor");
     for &(visitor_fn, ctx) in roots.extra_visitors {
         unsafe { visitor_fn(ctx, visitor) };
+    }
+    for &(visitor_fn, ctx) in roots.extra_stack_map_visitors {
+        unsafe { visitor_fn(ctx, roots.stack_maps, visitor) };
     }
 
     // 4. Queued pending finalizers awaiting execution on `run_finalizer_queue`
@@ -1526,7 +1537,7 @@ fn collect_minor_stw(
                 {
                     let class = unsafe { *old_ptr.as_ref().class() };
                     let real_class = unsafe { resolve_class_ptr(class, from_start, from_end) };
-                    if let Some(idx) = unsafe { *real_class.as_ref().cleanup() } {
+                    if let Some(idx) = unsafe { real_class.as_ref().cleanup().get() } {
                         dead_cleanups.push((idx, addr));
                     }
                 }
@@ -2029,7 +2040,7 @@ fn collect_major_stw(
             {
                 let class = unsafe { *old_ptr.as_ref().class() };
                 let real_class = unsafe { resolve_class_ptr(class, from_start, from_end) };
-                if let Some(idx) = unsafe { *real_class.as_ref().cleanup() } {
+                if let Some(idx) = unsafe { real_class.as_ref().cleanup().get() } {
                     dead_cleanups.push((idx, addr));
                 }
             }

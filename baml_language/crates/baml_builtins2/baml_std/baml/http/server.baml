@@ -22,6 +22,8 @@ class Server {
     /// address is available as `addr()`. The socket starts queuing incoming
     /// connections immediately, so a client may connect before `serve` is called.
     ///
+    /// Native builds for Windows cannot serve yet: there, `bind` throws `Io`.
+    ///
     /// # Parameters
     /// - `addr`: The address to bind. E.g. `"127.0.0.1:8080"` or `"127.0.0.1:0"`.
     //baml:effects Net
@@ -58,10 +60,12 @@ class Server {
     ///   (default 1024). At the cap the accept loop applies backpressure (new
     ///   connections wait in the kernel backlog) rather than spawning unbounded tasks.
     ///   An accepted WebSocket holds its slot for as long as the socket lives, not
-    ///   just for the handshake.
+    ///   just for the handshake. Must be at least 1.
     /// - `header_read_timeout`: How long a client has to send the complete request
     ///   headers before the connection is closed (default 30s) — a Slowloris defense.
-    ///   A non-positive duration disables it. (HTTP/1 only; HTTP/2 frames its headers.)
+    ///   A non-positive duration disables it. It applies to HTTP/1 headers, and, when
+    ///   both versions are allowed, to a new connection's wait for its first request
+    ///   of either version. It does not bound reading a request body.
     ///
     /// # WebSockets
     /// A request is dispatched to `websocket` instead of `handler` only when it is a
@@ -96,6 +100,7 @@ class Server {
             self._state,
             handler,
             websocket,
+            _run_websocket,
             tls_config?._keys,
             tls_config?.allow_tls1_2 ?? true,
             tls_config?._handshake_timeout_nanos ?? 0n,
@@ -108,13 +113,16 @@ class Server {
     }
 
     /// (internal) `tls_keys` is null for a plaintext server; `allow_tls1_2`
-    /// and `tls_handshake_timeout_nanos` apply only with it.
+    /// and `tls_handshake_timeout_nanos` apply only with it. `run_websocket`
+    /// runs each `WsAccept` a `websocket` handler returns, on the connection
+    /// the server upgraded for it.
     //baml:effects Net
     //rust:async
     rust "std_http" function _serve(
         state: _ServerState,
         handler: (req: ServerRequest) -> Response throws never,
         websocket: (req: ServerRequest) -> Response | WsAccept throws never,
+        run_websocket: (conn: _Upgraded, accept: WsAccept) -> void throws never,
         tls_keys: _TlsKeys?,
         allow_tls1_2: bool,
         tls_handshake_timeout_nanos: bigint,
@@ -157,6 +165,15 @@ class Server {
 /// };
 /// ```
 type WsAccept = (socket: root.ws.WebSocket) -> void throws never;
+
+/// (internal) Runs `accept` with the `baml.ws.WebSocket` of `conn`.
+///
+/// `serve` calls it for each upgrade a `websocket` handler accepts. The
+/// socket is made by `baml.ws`, which owns its type, from the connection the
+/// server upgraded.
+function _run_websocket(conn: _Upgraded, accept: WsAccept) -> void throws never {
+    accept(root.ws._accept_upgraded(conn))
+}
 
 /// The `websocket` handler `serve` uses when none is supplied: refuse every
 /// upgrade, leaving the server HTTP-only.
@@ -228,3 +245,7 @@ rust "std_http" class _ServerState {}
 
 /// (internal) A `TlsConfig`'s parsed certificate chain and private key.
 rust "std_http" class _TlsKeys {}
+
+/// (internal) A connection `serve` upgraded to WebSocket, on its way to
+/// `baml.ws`, which makes it a `baml.ws.WebSocket`.
+rust "std_http" class _Upgraded {}

@@ -234,7 +234,12 @@ function nextMacrotask(fn) {
     browserMacrotask(fn);
     return;
   }
-  setTimeout(fn, 0);
+  // On Cloudflare Workers (`workerd`), a chained 0 ms timer is immediately
+  // expired and can be re-dispatched back-to-back by the KJ event loop before
+  // polling inbound HTTP requests. Use a 1 ms delay when yielding after a full
+  // CPU tick slice so concurrent requests and I/O completions can interleave
+  // (normal sub-budget requests never hit `nextMacrotask`).
+  setTimeout(fn, isCloudflareWorkers ? 1 : 0);
 }
 
 function makeDefaultSink(stream) {
@@ -739,6 +744,52 @@ function isBufferSource(value) {
   );
 }
 
+async function instantiateCompilerModule(module) {
+  try {
+    const instance = await WebAssembly.instantiate(module, {});
+    return { compiler: instance, compilerModule: module };
+  } catch {
+    // Isolate compiler instantiation failure from host startup so non-reflective
+    // exports stay usable; `reflect.Package.compile` will report the failure if called.
+    return { compiler: null, compilerModule: module };
+  }
+}
+
+async function resolveCompilerOption(raw) {
+  let value = raw;
+  if (value && typeof value.then === "function") {
+    value = await value;
+  }
+  if (value === undefined || value === null) {
+    return { compiler: null, compilerModule: null };
+  }
+  if (typeof value === "function") {
+    return { compiler: value, compilerModule: null };
+  }
+  if (isWasmModule(value)) {
+    return instantiateCompilerModule(value);
+  }
+  if (typeof Response !== "undefined" && value instanceof Response) {
+    let module;
+    if (typeof WebAssembly.compileStreaming === "function") {
+      try {
+        module = await WebAssembly.compileStreaming(value.clone());
+      } catch {
+        // Fallback when the server does not send `application/wasm` MIME type.
+        module = await WebAssembly.compile(await value.arrayBuffer());
+      }
+    } else {
+      module = await WebAssembly.compile(await value.arrayBuffer());
+    }
+    return instantiateCompilerModule(module);
+  }
+  if (isBufferSource(value)) {
+    const module = await WebAssembly.compile(value);
+    return instantiateCompilerModule(module);
+  }
+  return { compiler: value, compilerModule: null };
+}
+
 export class BamlRuntime {
   /**
    * Instantiates `source` (ArrayBuffer/Uint8Array, `WebAssembly.Module`,
@@ -746,17 +797,25 @@ export class BamlRuntime {
    * registers the statically linked program (unless `options.register === false`).
    */
   static async instantiate(source, options = {}) {
+    const compilerPromise =
+      options.compiler !== undefined && options.compiler !== null
+        ? resolveCompilerOption(options.compiler)
+        : Promise.resolve(null);
+    const [resolved, resolvedCompiler] = await Promise.all([
+      Promise.resolve(source),
+      compilerPromise,
+    ]);
     let normalizedOptions = options;
-    if (isBufferSource(options.compiler)) {
+    if (resolvedCompiler !== null) {
       normalizedOptions = {
         ...options,
-        compiler: await WebAssembly.compile(options.compiler),
+        compiler: resolvedCompiler.compiler,
+        _compilerModule: resolvedCompiler.compilerModule,
       };
     }
     const rt = new BamlRuntime(normalizedOptions);
     const imports = rt.#imports();
     let instance;
-    const resolved = await source;
     if (resolved instanceof WebAssembly.Module) {
       instance = await WebAssembly.instantiate(resolved, imports);
     } else if (typeof Response !== "undefined" && resolved instanceof Response) {
@@ -869,7 +928,7 @@ export class BamlRuntime {
       this.#compilerModule = options.compiler;
       this.#compiler = null;
     } else {
-      this.#compilerModule = null;
+      this.#compilerModule = isWasmModule(options._compilerModule) ? options._compilerModule : null;
       this.#compiler = options.compiler ?? null;
     }
     this.#budgetNs = BigInt(Math.round((options.tickBudgetMs ?? 50) * 1e6));
@@ -1162,8 +1221,15 @@ export class BamlRuntime {
           ).slice();
           let respBytes;
           if (typeof compiler === "function") {
-            const resp = compiler(decoder.decode(reqBytes));
-            respBytes = typeof resp === "string" ? encoder.encode(resp) : new Uint8Array(resp);
+            const resp = compiler(reqBytes);
+            if (!(resp instanceof Uint8Array || resp instanceof ArrayBuffer || ArrayBuffer.isView(resp))) {
+              return -2;
+            }
+            respBytes = new Uint8Array(
+              resp instanceof ArrayBuffer ? resp : resp.buffer,
+              resp instanceof ArrayBuffer ? 0 : resp.byteOffset,
+              resp instanceof ArrayBuffer ? resp.byteLength : resp.byteLength,
+            ).slice();
           } else if (
             compiler?.exports &&
             typeof compiler.exports.baml_compiler_compile === "function"
@@ -1217,6 +1283,18 @@ export class BamlRuntime {
               }
               if (!cleanedUp) {
                 self.#compiler = null;
+                if (self.#compilerModule) {
+                  // Re-instantiate asynchronously so browser main threads do not
+                  // hit V8's 8 MiB synchronous `new WebAssembly.Instance()` cap
+                  // on subsequent compiles after a sidecar trap.
+                  WebAssembly.instantiate(self.#compilerModule, {})
+                    .then((inst) => {
+                      if (!self.#closed && self.#compiler === null) {
+                        self.#compiler = inst;
+                      }
+                    })
+                    .catch(() => {});
+                }
               }
             }
           } else {
@@ -1233,8 +1311,12 @@ export class BamlRuntime {
           return -2;
         }
       },
-      instantiate(op, ptr, len) {
+      instantiate(op, ptr, len, roBase, dataBase, tableBase, siteBase) {
         const id = op >>> 0;
+        const roBaseU32 = roBase >>> 0;
+        const dataBaseU32 = dataBase >>> 0;
+        const tableBaseU32 = tableBase >>> 0;
+        const siteBaseU32 = siteBase >>> 0;
         if (self.#closed) {
           // Runtime was closed during the same tick (e.g. from a compiler
           // callback). Defer zero-alloc cancellation so Rust retires the
@@ -1247,19 +1329,30 @@ export class BamlRuntime {
         const bytes = new Uint8Array(self.#exports.memory.buffer, ptr >>> 0, len >>> 0).slice();
         (async () => {
           const module = await WebAssembly.compile(bytes);
+          const scionGlobals = {
+            __baml_ro_base: roBaseU32,
+            __baml_data_base: dataBaseU32,
+            __baml_table_base: tableBaseU32,
+            __baml_site_base: siteBaseU32,
+          };
           const imports = {};
           for (const imp of WebAssembly.Module.imports(module)) {
             let value = self.#exports[imp.name];
-            if (
-              value === undefined &&
-              imp.kind === "global" &&
-              imp.name === "BAML_WASM_WORKER" &&
-              typeof self.#exports.baml_wasm_worker_addr === "function"
-            ) {
-              value = new WebAssembly.Global(
-                { value: "i32", mutable: false },
-                self.#exports.baml_wasm_worker_addr() >>> 0,
-              );
+            if (value === undefined && imp.kind === "global") {
+              if (
+                imp.name === "BAML_WASM_WORKER" &&
+                typeof self.#exports.baml_wasm_worker_addr === "function"
+              ) {
+                value = new WebAssembly.Global(
+                  { value: "i32", mutable: false },
+                  self.#exports.baml_wasm_worker_addr() >>> 0,
+                );
+              } else if (Object.prototype.hasOwnProperty.call(scionGlobals, imp.name)) {
+                value = new WebAssembly.Global(
+                  { value: "i32", mutable: false },
+                  scionGlobals[imp.name],
+                );
+              }
             }
             if (value === undefined) {
               throw new Error(`runtime module does not export \`${imp.name}\``);
@@ -1267,12 +1360,8 @@ export class BamlRuntime {
             (imports[imp.module] ??= {})[imp.name] = value;
           }
           if (self.#closed || self.#ops.get(id) !== entry) return null;
-          const instance = await WebAssembly.instantiate(module, imports);
-          const descriptor = instance.exports.BAML_PROGRAM?.value;
-          if (typeof descriptor !== "number") {
-            throw new Error("module does not export BAML_PROGRAM");
-          }
-          return fsCodec.encodeU32(descriptor);
+          await WebAssembly.instantiate(module, imports);
+          return new Uint8Array([1]);
         })().then(
           (out) => {
             if (out === null || self.#closed || self.#ops.get(id) !== entry) {
@@ -1316,6 +1405,8 @@ export class BamlRuntime {
     if (o.taskStackSize !== undefined) cfg.task_stack_size = o.taskStackSize;
     if (o.timeSliceMs !== undefined) cfg.time_slice_ns = Math.round(o.timeSliceMs * 1e6);
     if (o.fuel !== undefined) cfg.fuel = o.fuel;
+    if (o.maxTurnPolls !== undefined) cfg.max_turn_polls = o.maxTurnPolls;
+    if (o.maxTickPolls !== undefined) cfg.max_tick_polls = o.maxTickPolls;
     if (o.gcStress) cfg.gc_stress = true;
     if (o.args !== undefined) cfg.args = o.args.map(String);
     try {

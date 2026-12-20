@@ -40,7 +40,7 @@ pub struct StdCrateSources {
 /// Generates the code for package `baml`, which depends on `reflect` only.
 pub fn generate(baml: &BcuModule, reflect: &BcuMeta) -> StdCrates {
     assert_eq!(
-        baml.dependencies,
+        baml.dependencies.entries,
         [Locator::Prelude(LangPackage::Reflect)],
         "the dependencies of package `baml` changed"
     );

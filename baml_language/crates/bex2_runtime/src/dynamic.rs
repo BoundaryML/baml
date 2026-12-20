@@ -37,9 +37,9 @@ use baml_type::{TyTemplate, TyTemplateInterface};
 use bex2_abi::{OSWorker, StaticLinkKeys, StaticProgramMetadata, StaticRuntimeTables};
 use bex2_heap::impl_rule_table_alloc_size;
 use bex2_heap_types::{
-    ClassObject, EnumObject, ImplRuleObject, ImplRuleTableObject, InterfaceObject, ObjectLayout,
-    PackageObject, PackageSurface, RawFunctionObject, ThinPtr, TombstoneObject, TypeAliasObject,
-    TypeHead, TypeObject, TypeTag, write_header,
+    ClassObject, EnumObject, ImplRuleObject, ImplRuleTableObject, InterfaceObject, MapEntry,
+    ObjectLayout, PackageArena, PackageObject, PackageSurface, RawFunctionObject, ThinPtr,
+    TombstoneObject, TypeAliasObject, TypeHead, TypeObject, TypeTag, write_header,
 };
 
 use crate::static_materialize::{
@@ -67,6 +67,8 @@ pub enum LoadError {
     ClassLayoutMismatch(String),
     #[error("class type tag {0} is retained by a rolled-back package and cannot be reused")]
     RetainedClassTagReuse(u64),
+    #[error("global slot {0} is already owned by a registered scion")]
+    GlobalSlotOverlap(u32),
 }
 
 /// One dynamically loaded program module, as its descriptor describes it.
@@ -107,6 +109,39 @@ struct RolledBackProgram {
     /// thrown initializer exception (or escaped before cancellation) can still
     /// read static module data and hit safepoints until [`Registry::release`].
     resources: Option<Box<dyn Any + Send + Sync>>,
+}
+
+struct ScionArenaEntry {
+    package_id: u32,
+    arena: ThinPtr<PackageArena>,
+    tag_base: u64,
+    tag_end: u64,
+    type_base: u32,
+    type_end: u32,
+    global_base: u32,
+    global_end: u32,
+    type_templates: Box<[Option<TyTemplate<TypeHead>>]>,
+    interface_assoc_names: HashMap<usize, Box<[baml_type::Name]>>,
+    interface_requires: HashMap<usize, Box<[TyTemplateInterface<TypeHead>]>>,
+    resources: Option<Box<dyn Any + Send + Sync>>,
+}
+
+/// Parameters for registering a newly grafted [`bex2_abi::Scion`] in [`Registry`].
+pub(crate) struct RegisterScionParams {
+    pub package_id: u32,
+    pub arena: ThinPtr<PackageArena>,
+    pub packages: Vec<ThinPtr<PackageObject>>,
+    pub tag_base: u64,
+    pub own_tags: u32,
+    pub type_base: u32,
+    pub type_end: u32,
+    pub global_base: u32,
+    pub own_globals: u32,
+    pub type_templates: Box<[Option<TyTemplate<TypeHead>>]>,
+    pub interface_assoc_names: HashMap<usize, Box<[baml_type::Name]>>,
+    pub interface_requires: HashMap<usize, Box<[TyTemplateInterface<TypeHead>]>>,
+    pub resources: Option<Box<dyn Any + Send + Sync>>,
+    pub staged: bool,
 }
 
 #[derive(Default)]
@@ -157,6 +192,34 @@ struct Inner {
     surfaces: HashMap<u32, Box<[u8]>>,
     /// Dynamic packages in load order.
     loaded: Vec<(u32, ThinPtr<PackageObject>)>,
+    /// Next unallocated nominal type tag for grafted scions.
+    next_type_tag: u64,
+    /// Nominal type-tag ranges `[base..end)` reserved by pending uncommitted
+    /// scions, preventing collisions with legacy or concurrent scion loads.
+    reserved_tag_ranges: Vec<(u64, u64)>,
+    /// Next unallocated runtime package id for grafted scions.
+    next_package_id: u32,
+    /// Package IDs reserved by pending/live/rolled-back scions or legacy modules,
+    /// preventing either loader from reusing or overwriting an ID.
+    reserved_package_ids: HashSet<u32>,
+    /// Next unallocated type template index for grafted scions.
+    next_type_index: u32,
+    /// Type index ranges `[base..end)` reserved by pending uncommitted scions,
+    /// removed on drop/abort or replaced by `scions` on commit.
+    reserved_type_ranges: Vec<(u32, u32)>,
+    /// High-water mark of reserved global slot indices for grafted scions.
+    next_global_slot: u32,
+    /// Global slot ranges `[base..end)` reserved by pending uncommitted scions,
+    /// removed on drop/abort or promoted into `scions` on commit.
+    reserved_global_ranges: Vec<(u32, u32)>,
+    /// Reclaimed `(base, count)` global slot ranges from failed/cancelled
+    /// uncommitted scion grafts, kept sorted by `base` and merged.
+    free_global_ranges: Vec<(u32, u32)>,
+    /// Live grafted scion arenas.
+    scions: Vec<ScionArenaEntry>,
+    /// Rolled-back scion arenas retained until [`Registry::release`] so escaped
+    /// instances/callables never dangle.
+    rolled_back_scions: Vec<ScionArenaEntry>,
 }
 
 /// The dynamic-package registry of a host program.
@@ -241,8 +304,23 @@ impl Registry {
     }
 
     pub(crate) fn type_template(&self, ty_idx: usize) -> Option<&TyTemplate<TypeHead>> {
-        let (program, local) = self.type_program(ty_idx)?;
-        program.type_template(local)
+        if !self.has_dynamic_programs.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some((program, local)) = self.type_program(ty_idx) {
+            return program.type_template(local);
+        }
+        let inner = self.read();
+        let idx = u32::try_from(ty_idx).ok()?;
+        for entry in inner.scions.iter().chain(inner.rolled_back_scions.iter()) {
+            if entry.type_base <= idx && idx < entry.type_end {
+                let local = (idx - entry.type_base) as usize;
+                let slice: *const [Option<TyTemplate<TypeHead>>] = &raw const *entry.type_templates;
+                // SAFETY: `type_templates` is boxed and never moved or dropped before `release`.
+                return unsafe { (&*slice).get(local)?.as_ref() };
+            }
+        }
+        None
     }
 
     pub(crate) fn type_object(&self, ty_idx: usize) -> Option<ThinPtr<TypeObject>> {
@@ -274,6 +352,14 @@ impl Registry {
                 return Some(names);
             }
         }
+        let key = iface.addr().as_ptr() as usize;
+        for entry in inner.scions.iter().chain(inner.rolled_back_scions.iter()) {
+            if let Some(names) = entry.interface_assoc_names.get(&key) {
+                let slice: *const [baml_type::Name] = &raw const **names;
+                // SAFETY: boxed slice inside `ScionArenaEntry` is never moved or dropped before `release`.
+                return Some(unsafe { &*slice });
+            }
+        }
         None
     }
 
@@ -299,6 +385,14 @@ impl Registry {
             let reqs = unsafe { &*program }.interface_requires_local(iface);
             if !reqs.is_empty() {
                 return Some(reqs);
+            }
+        }
+        let key = iface.addr().as_ptr() as usize;
+        for entry in inner.scions.iter().chain(inner.rolled_back_scions.iter()) {
+            if let Some(reqs) = entry.interface_requires.get(&key) {
+                let slice: *const [TyTemplateInterface<TypeHead>] = &raw const **reqs;
+                // SAFETY: boxed slice inside `ScionArenaEntry` is never moved or dropped before `release`.
+                return Some(unsafe { &*slice });
             }
         }
         None
@@ -340,15 +434,18 @@ impl Registry {
             }
             for tag in &rb.enums {
                 inner.enums.remove(tag);
+                inner.retained_class_tags.insert(*tag);
             }
             for tag in rb.interfaces {
                 inner.interfaces.remove(&tag);
+                inner.retained_class_tags.insert(tag);
             }
             for key in rb.rules {
                 inner.rules.remove(&key);
             }
             for tag in rb.aliases {
                 inner.aliases.remove(&tag);
+                inner.retained_class_tags.insert(tag);
             }
             for key in rb.functions {
                 inner.functions.remove(&key);
@@ -389,11 +486,7 @@ impl Registry {
                     continue;
                 }
                 let iface_ref = unsafe { iface.as_ref() };
-                let mut guard = iface_ref
-                    .dynamic_rules()
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let prev_table = *guard;
+                let prev_table = iface_ref.dynamic_rules().load();
                 if let Some(old_table) = prev_table {
                     let remaining: Vec<ThinPtr<ImplRuleObject>> = unsafe { old_table.as_ref() }
                         .rules()
@@ -401,20 +494,30 @@ impl Registry {
                         .copied()
                         .filter(|r| !remove_addrs.contains(&(r.addr().as_ptr() as usize)))
                         .collect();
-                    if remaining.is_empty() {
-                        *guard = None;
+                    let next_table = if remaining.is_empty() {
+                        None
                     } else {
                         let (table, raw, size) = alloc_rule_table(&remaining);
                         inner.rule_tables.insert(raw.as_ptr() as usize, size);
-                        *guard = Some(table);
-                    }
-                    drop(guard);
-                    let old_addr = old_table.addr().as_ptr() as usize;
-                    if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
-                        let layout = std::alloc::Layout::from_size_align(old_size, 16)
-                            .expect("rule table layout");
-                        // SAFETY: single-worker exclusive ownership; write guard already released.
-                        unsafe { std::alloc::dealloc(old_addr as *mut u8, layout) };
+                        Some(table)
+                    };
+                    iface_ref
+                        .dynamic_rules()
+                        .replace_option(prev_table, next_table)
+                        .expect("single writer under DynamicPackages lock");
+                    // On single-threaded stackless WASM no concurrent reader can hold `old_table`,
+                    // so free it immediately. On multi-worker native builds, retain superseded
+                    // tables in `inner.rule_tables` until `Registry::release` so lock-free readers
+                    // in `read_dynamic_rules` never dereference a freed table.
+                    #[cfg(stackless)]
+                    {
+                        let old_addr = old_table.addr().as_ptr() as usize;
+                        if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
+                            let layout = std::alloc::Layout::from_size_align(old_size, 16)
+                                .expect("rule table layout");
+                            // SAFETY: single-threaded stackless build; `dynamic_rules` no longer points here.
+                            unsafe { std::alloc::dealloc(old_addr as *mut u8, layout) };
+                        }
                     }
                 }
             }
@@ -435,13 +538,444 @@ impl Registry {
             }
         }
 
+        let mut si = 0;
+        while si < inner.scions.len() {
+            if inner.scions[si].package_id == package_id {
+                let entry = inner.scions.swap_remove(si);
+                inner.rolled_back_scions.push(entry);
+            } else {
+                si += 1;
+            }
+        }
+
         let has_hooks = !inner.class_hooks.is_empty();
-        let has_programs = !inner.programs.is_empty() || !inner.rolled_back_programs.is_empty();
-        drop(inner);
+        let has_programs = !inner.programs.is_empty()
+            || !inner.rolled_back_programs.is_empty()
+            || !inner.scions.is_empty()
+            || !inner.rolled_back_scions.is_empty();
+        // Store fast-path flags while holding the registry write lock so an
+        // older snapshot can never overwrite a newer concurrent registration.
         self.has_dynamic_hooks.store(has_hooks, Ordering::Release);
         self.has_dynamic_programs
             .store(has_programs, Ordering::Release);
         self.virtual_cache_epoch.fetch_add(1, Ordering::AcqRel);
+        drop(inner);
+    }
+
+    /// Reserves fresh, non-colliding `(package_id, type_tag_base, type_index_base, global_base)`
+    /// ranges for a scion being grafted into `host`.
+    ///
+    /// Returns `None` if any ID/tag/type/global space is exhausted. Pending
+    /// reservations are released via [`Self::release_uncommitted_scion_reservations`]
+    /// if preparation or instantiation fails before commit, or promoted into
+    /// registered entries under the same lock in [`Self::register_scion`].
+    pub(crate) fn alloc_scion_ids(
+        &self,
+        host: &MaterializedProgram,
+        own_tags: u32,
+        type_count: u32,
+        current_globals_len: u32,
+        own_globals: u32,
+    ) -> Option<(u32, u64, u32, u32)> {
+        let mut inner = self.write();
+        inner.index_host(host);
+        if inner.next_global_slot < current_globals_len {
+            inner.next_global_slot = current_globals_len;
+        }
+
+        // 1. Reserve a free `package_id` without letting high legacy IDs exhaust the cursor.
+        let mut pkg_candidate = inner.next_package_id;
+        while inner.packages.contains_key(&pkg_candidate)
+            || inner.rolled_back_packages.contains_key(&pkg_candidate)
+            || inner.reserved_package_ids.contains(&pkg_candidate)
+        {
+            pkg_candidate = pkg_candidate.checked_add(1)?;
+        }
+        let package_id = pkg_candidate;
+
+        // 2. Reserve a contiguous `[tag_base..tag_end)` nominal tag range across both loaders
+        //    in a single sorted-interval sweep (avoiding O(N^2) rescanning on contiguous runs).
+        let mut tag_base = inner.next_type_tag;
+        let tag_end = if own_tags > 0 {
+            let mut occupied: Vec<(u64, u64)> = inner
+                .classes
+                .keys()
+                .chain(inner.enums.keys())
+                .chain(inner.interfaces.keys())
+                .chain(inner.aliases.keys())
+                .chain(inner.retained_class_tags.iter())
+                .copied()
+                .filter(|&t| t >= tag_base && t < u64::MAX)
+                .map(|t| (t, t + 1))
+                .chain(
+                    inner
+                        .reserved_tag_ranges
+                        .iter()
+                        .copied()
+                        .chain(
+                            inner
+                                .scions
+                                .iter()
+                                .chain(inner.rolled_back_scions.iter())
+                                .map(|e| (e.tag_base, e.tag_end)),
+                        )
+                        .filter(|&(b, e)| b < e && e > tag_base),
+                )
+                .collect();
+            occupied.sort_unstable_by_key(|&(b, _)| b);
+            for (b, e) in occupied {
+                let end = tag_base.checked_add(u64::from(own_tags))?;
+                if b >= end {
+                    break;
+                }
+                if e > tag_base {
+                    tag_base = e;
+                }
+            }
+            tag_base.checked_add(u64::from(own_tags))?
+        } else {
+            tag_base
+        };
+
+        // 3. Reserve a contiguous `[type_base..type_end)` type-index range across both loaders.
+        let mut type_base = inner.next_type_index;
+        let type_end = if type_count > 0 {
+            loop {
+                let end = type_base.checked_add(type_count)?;
+                let conflict_end = inner
+                    .programs
+                    .iter()
+                    .map(|e| (e.type_base, e.type_end))
+                    .chain(
+                        inner
+                            .rolled_back_programs
+                            .iter()
+                            .map(|e| (e.type_base, e.type_end)),
+                    )
+                    .chain(inner.scions.iter().map(|e| (e.type_base, e.type_end)))
+                    .chain(
+                        inner
+                            .rolled_back_scions
+                            .iter()
+                            .map(|e| (e.type_base, e.type_end)),
+                    )
+                    .chain(inner.reserved_type_ranges.iter().copied())
+                    .filter(|&(b, e)| b < e && type_base < e && b < end)
+                    .map(|(_, e)| e)
+                    .max();
+                if let Some(next_start) = conflict_end {
+                    type_base = next_start;
+                } else {
+                    break end;
+                }
+            }
+        } else {
+            type_base
+        };
+
+        // 4. Reserve `[global_base..global_base + own_globals)` without growing `Runtime::globals`.
+        let (global_base, new_next_global, free_pos) = if own_globals == 0 {
+            (inner.next_global_slot, inner.next_global_slot, None)
+        } else if let Some(pos) = inner
+            .free_global_ranges
+            .iter()
+            .position(|&(_, len)| len >= own_globals)
+        {
+            (
+                inner.free_global_ranges[pos].0,
+                inner.next_global_slot,
+                Some(pos),
+            )
+        } else {
+            let base = inner.next_global_slot;
+            let next = base.checked_add(own_globals)?;
+            (base, next, None)
+        };
+
+        // Commit all four reservations atomically (infallible past this point).
+        inner.reserved_package_ids.insert(package_id);
+        inner.next_package_id = package_id.saturating_add(1);
+        if own_tags > 0 {
+            inner.reserved_tag_ranges.push((tag_base, tag_end));
+            inner.next_type_tag = tag_end;
+        }
+        if type_count > 0 {
+            inner.reserved_type_ranges.push((type_base, type_end));
+            inner.next_type_index = type_end;
+        }
+        if let Some(pos) = free_pos {
+            let (base, len) = inner.free_global_ranges[pos];
+            if len == own_globals {
+                inner.free_global_ranges.remove(pos);
+            } else {
+                inner.free_global_ranges[pos] = (base + own_globals, len - own_globals);
+            }
+        } else {
+            inner.next_global_slot = new_next_global;
+        }
+        if own_globals > 0
+            && let Some(global_end) = global_base.checked_add(own_globals)
+        {
+            inner.reserved_global_ranges.push((global_base, global_end));
+        }
+
+        Some((package_id, tag_base, type_base, global_base))
+    }
+
+    /// Releases all pending reservations held by an uncommitted scion graft
+    /// (package ID, nominal tag range, type-index range, and global slot range)
+    /// while leaving monotonic allocation cursors intact.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn release_uncommitted_scion_reservations(
+        &self,
+        package_id: u32,
+        tag_base: u64,
+        own_tags: u32,
+        type_base: u32,
+        type_end: u32,
+        global_base: u32,
+        own_globals: u32,
+    ) {
+        let mut inner = self.write();
+        if !inner.packages.contains_key(&package_id)
+            && !inner.rolled_back_packages.contains_key(&package_id)
+        {
+            inner.reserved_package_ids.remove(&package_id);
+        }
+        if own_tags > 0
+            && let Some(tag_end) = tag_base.checked_add(u64::from(own_tags))
+            && let Some(pos) = inner
+                .reserved_tag_ranges
+                .iter()
+                .position(|&r| r == (tag_base, tag_end))
+        {
+            inner.reserved_tag_ranges.swap_remove(pos);
+        }
+        if type_base < type_end
+            && let Some(pos) = inner
+                .reserved_type_ranges
+                .iter()
+                .position(|&r| r == (type_base, type_end))
+        {
+            inner.reserved_type_ranges.swap_remove(pos);
+        }
+        if own_globals > 0 {
+            if let Some(global_end) = global_base.checked_add(own_globals)
+                && let Some(pos) = inner
+                    .reserved_global_ranges
+                    .iter()
+                    .position(|&r| r == (global_base, global_end))
+            {
+                inner.reserved_global_ranges.swap_remove(pos);
+            }
+            inner.free_global_ranges.push((global_base, own_globals));
+            inner.free_global_ranges.sort_unstable_by_key(|&(b, _)| b);
+            let mut merged: Vec<(u32, u32)> = Vec::with_capacity(inner.free_global_ranges.len());
+            for (b, len) in inner.free_global_ranges.drain(..) {
+                if let Some(last) = merged.last_mut()
+                    && last.0.checked_add(last.1) == Some(b)
+                {
+                    last.1 = last.1.checked_add(len).expect("global range overflow");
+                } else {
+                    merged.push((b, len));
+                }
+            }
+            while let Some(&(b, len)) = merged.last() {
+                if b.checked_add(len) == Some(inner.next_global_slot) {
+                    inner.next_global_slot = b;
+                    merged.pop();
+                } else {
+                    break;
+                }
+            }
+            inner.free_global_ranges = merged;
+        }
+    }
+
+    /// Registers a grafted scion's arena, packages, class hooks, type templates,
+    /// and foreign-interface `impl_rules` (CAS-appended onto `dynamic_rules`).
+    pub(crate) fn register_scion(&self, host: &MaterializedProgram, params: RegisterScionParams) {
+        let mut inner = self.write();
+        inner.index_host(host);
+
+        let mut rollback = params.staged.then(PackageRollback::default);
+        let mut had_appended_rules = false;
+
+        let arena_ref = unsafe { params.arena.as_ref() };
+        let data_range = arena_ref.sections().data.range_in(params.arena);
+
+        for &pkg_ptr in &params.packages {
+            let pkg = unsafe { pkg_ptr.as_ref() };
+            let classes = unsafe { pkg.classes.as_slice_unchecked() };
+            for MapEntry { value: cls_ptr, .. } in classes {
+                let cls_ref = unsafe { cls_ptr.as_ref() };
+                let tag = cls_ref.type_tag().raw();
+                inner.classes.insert(tag, *cls_ptr);
+                let hooks = ClassHooks::from_class(cls_ref);
+                if !hooks.is_empty() {
+                    inner.class_hooks.insert(tag, hooks);
+                }
+                if let Some(rb) = rollback.as_mut() {
+                    rb.classes.push(tag);
+                }
+            }
+            for MapEntry { value: en_ptr, .. } in unsafe { pkg.enums.as_slice_unchecked() } {
+                let tag = unsafe { en_ptr.as_ref() }.type_tag().raw();
+                inner.enums.insert(tag, *en_ptr);
+                if let Some(rb) = rollback.as_mut() {
+                    rb.enums.push(tag);
+                }
+            }
+            for MapEntry { value: if_ptr, .. } in unsafe { pkg.interfaces.as_slice_unchecked() } {
+                let tag = unsafe { if_ptr.as_ref() }.type_tag().raw();
+                inner.interfaces.insert(tag, *if_ptr);
+                if let Some(rb) = rollback.as_mut() {
+                    rb.interfaces.push(tag);
+                }
+            }
+            for MapEntry {
+                value: alias_ptr, ..
+            } in unsafe { pkg.type_aliases.as_slice_unchecked() }
+            {
+                let tag = unsafe { alias_ptr.as_ref() }.type_tag.raw();
+                inner.aliases.insert(tag, *alias_ptr);
+                if let Some(rb) = rollback.as_mut() {
+                    rb.aliases.push(tag);
+                }
+            }
+
+            // Any `impl_rules` entry whose target `InterfaceObject` lives
+            // outside this scion's arena is a foreign interface: CAS-append the
+            // new rules onto `iface.dynamic_rules()`.
+            for MapEntry {
+                key: iface_ptr,
+                value: rules_list,
+            } in unsafe { pkg.impl_rules.as_slice_unchecked() }
+            {
+                let iface_addr = iface_ptr.addr().as_ptr().addr();
+                if data_range.contains(&iface_addr) {
+                    continue;
+                }
+                let slice = unsafe { rules_list.as_slice_unchecked() };
+                if slice.is_empty() {
+                    continue;
+                }
+                let new_rule_ptrs: Vec<ThinPtr<ImplRuleObject>> = slice
+                    .iter()
+                    .map(|rule| unsafe {
+                        ThinPtr::<ImplRuleObject>::from_addr(NonNull::from(rule).cast())
+                    })
+                    .collect();
+                if let Some(rb) = rollback.as_mut() {
+                    rb.appended_rules.push((*iface_ptr, new_rule_ptrs.clone()));
+                }
+                let iface_ref = unsafe { iface_ptr.as_ref() };
+                let prev_table = iface_ref.dynamic_rules().load();
+                let mut all: Vec<ThinPtr<ImplRuleObject>> = match prev_table {
+                    Some(table) => unsafe { table.as_ref() }.rules().to_vec(),
+                    None => Vec::new(),
+                };
+                all.extend(new_rule_ptrs);
+                let (table, raw, size) = alloc_rule_table(&all);
+                inner.rule_tables.insert(raw.as_ptr() as usize, size);
+                iface_ref
+                    .dynamic_rules()
+                    .replace(prev_table, table)
+                    .expect("single writer under DynamicPackages lock");
+                // On single-threaded stackless WASM free superseded rule tables immediately;
+                // on multi-worker native builds retain them in `inner.rule_tables` until
+                // `Registry::release` so lock-free readers in `read_dynamic_rules` cannot race.
+                #[cfg(stackless)]
+                if let Some(old) = prev_table {
+                    let old_addr = old.addr().as_ptr() as usize;
+                    if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
+                        let layout = std::alloc::Layout::from_size_align(old_size, 16)
+                            .expect("rule table layout");
+                        // SAFETY: single-threaded stackless build; atomic swap already published.
+                        unsafe { std::alloc::dealloc(old_addr as *mut u8, layout) };
+                    }
+                }
+                had_appended_rules = true;
+            }
+        }
+
+        if let Some(&root_pkg) = params.packages.first() {
+            debug_assert!(
+                !inner.packages.contains_key(&params.package_id),
+                "scion package id {} collides with an existing package",
+                params.package_id
+            );
+            inner.reserved_package_ids.insert(params.package_id);
+            inner.packages.insert(params.package_id, root_pkg);
+            if !params.staged {
+                inner.loaded.push((params.package_id, root_pkg));
+            } else if let Some(rb) = rollback.as_mut() {
+                rb.packages.push(params.package_id);
+            }
+        }
+        if let Some(rb) = rollback {
+            inner.pending_rollbacks.insert(params.package_id, rb);
+        }
+
+        // Promote pending type/tag/global reservations into the registered tables
+        // under this same write lock so no window exists where neither protects them.
+        let tag_end = params
+            .tag_base
+            .checked_add(u64::from(params.own_tags))
+            .unwrap_or(params.tag_base);
+        if params.own_tags > 0
+            && let Some(pos) = inner
+                .reserved_tag_ranges
+                .iter()
+                .position(|&r| r == (params.tag_base, tag_end))
+        {
+            inner.reserved_tag_ranges.swap_remove(pos);
+        }
+        if params.type_base < params.type_end
+            && let Some(pos) = inner
+                .reserved_type_ranges
+                .iter()
+                .position(|&r| r == (params.type_base, params.type_end))
+        {
+            inner.reserved_type_ranges.swap_remove(pos);
+        }
+        let global_end = params
+            .global_base
+            .checked_add(params.own_globals)
+            .unwrap_or(params.global_base);
+        if params.own_globals > 0
+            && let Some(pos) = inner
+                .reserved_global_ranges
+                .iter()
+                .position(|&r| r == (params.global_base, global_end))
+        {
+            inner.reserved_global_ranges.swap_remove(pos);
+        }
+
+        inner.scions.push(ScionArenaEntry {
+            package_id: params.package_id,
+            arena: params.arena,
+            tag_base: params.tag_base,
+            tag_end,
+            type_base: params.type_base,
+            type_end: params.type_end,
+            global_base: params.global_base,
+            global_end,
+            type_templates: params.type_templates,
+            interface_assoc_names: params.interface_assoc_names,
+            interface_requires: params.interface_requires,
+            resources: params.resources,
+        });
+
+        let has_hooks = !inner.class_hooks.is_empty();
+        // Store fast-path flags while holding the registry write lock so an
+        // older hookless snapshot can never overwrite a newer concurrent hook.
+        self.has_dynamic_hooks.store(has_hooks, Ordering::Release);
+        self.has_dynamic_programs.store(true, Ordering::Release);
+        if had_appended_rules {
+            self.virtual_cache_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        drop(inner);
     }
 
     /// A dynamically loaded (published) package by runtime id.
@@ -498,39 +1032,6 @@ impl Registry {
         }
     }
 
-    /// Attaches opaque module resources (such as safepoint registrations and
-    /// host-reserved linear memory) to a registered dynamic package so they
-    /// remain alive across both publication and rollback until
-    /// [`Registry::release`].
-    pub(crate) fn attach_package_resources(
-        &self,
-        package_id: u32,
-        resources: Box<dyn Any + Send + Sync>,
-    ) {
-        let mut inner = self.write();
-        if let Some(entry) = inner
-            .programs
-            .iter_mut()
-            .find(|entry| entry.package_id == package_id)
-        {
-            entry.resources = Some(resources);
-        }
-    }
-
-    /// Detaches opaque module resources from a staged package that never ran
-    /// initialization so the caller can retire them immediately on rollback.
-    pub(crate) fn detach_package_resources(
-        &self,
-        package_id: u32,
-    ) -> Option<Box<dyn Any + Send + Sync>> {
-        let mut inner = self.write();
-        inner
-            .programs
-            .iter_mut()
-            .find(|entry| entry.package_id == package_id)
-            .and_then(|entry| entry.resources.take())
-    }
-
     pub(crate) unsafe fn release(&self) {
         let mut inner = self.write();
         for entry in inner.programs.drain(..) {
@@ -539,6 +1040,14 @@ impl Registry {
         }
         for entry in inner.rolled_back_programs.drain(..) {
             unsafe { entry.program.release_boxed() };
+            drop(entry.resources);
+        }
+        for entry in inner.scions.drain(..) {
+            unsafe { PackageArena::release(entry.arena) };
+            drop(entry.resources);
+        }
+        for entry in inner.rolled_back_scions.drain(..) {
+            unsafe { PackageArena::release(entry.arena) };
             drop(entry.resources);
         }
         inner.pending_rollbacks.clear();
@@ -582,6 +1091,20 @@ impl Inner {
             self.aliases
                 .insert(unsafe { alias.as_ref() }.type_tag.raw(), alias);
         }
+        let max_tag = self
+            .classes
+            .keys()
+            .chain(self.enums.keys())
+            .chain(self.interfaces.keys())
+            .chain(self.aliases.keys())
+            .copied()
+            .max()
+            .unwrap_or(100);
+        self.next_type_tag = self.next_type_tag.max(max_tag.saturating_add(1));
+        let max_pkg_id = self.packages.keys().copied().max().unwrap_or(0);
+        self.next_package_id = self.next_package_id.max(max_pkg_id.saturating_add(1));
+        let host_types = u32::try_from(host.types().len()).expect("host type count fits u32");
+        self.next_type_index = self.next_type_index.max(host_types);
         if let Some(keys) = keys {
             for (fi, key) in keys.functions.iter().enumerate() {
                 if let (Some(key), Some(&f)) = (key, host.functions().get(fi)) {
@@ -609,7 +1132,10 @@ impl Inner {
         binding.well_known = false;
         for (pi, &id) in keys.packages.iter().enumerate() {
             if keys.defines.contains(&id) {
-                if self.packages.contains_key(&id) {
+                if self.packages.contains_key(&id)
+                    || self.rolled_back_packages.contains_key(&id)
+                    || self.reserved_package_ids.contains(&id)
+                {
                     return Err(LoadError::DuplicatePackage(id));
                 }
             } else {
@@ -621,6 +1147,15 @@ impl Inner {
                 binding.packages[pi] = Some(pkg);
             }
         }
+        let tag_reserved_by_scion = |tag: u64| -> bool {
+            self.reserved_tag_ranges
+                .iter()
+                .any(|&(b, e)| tag >= b && tag < e)
+                || self
+                    .rolled_back_scions
+                    .iter()
+                    .any(|e| e.tag_base < e.tag_end && tag >= e.tag_base && tag < e.tag_end)
+        };
         for (ci, cls) in meta.classes.iter().enumerate() {
             if self.retained_class_tags.contains(&cls.type_tag) {
                 return Err(LoadError::RetainedClassTagReuse(cls.type_tag));
@@ -640,13 +1175,37 @@ impl Inner {
                     return Err(LoadError::ClassLayoutMismatch(cls.name.clone()));
                 }
                 binding.classes[ci] = Some(existing);
+            } else if tag_reserved_by_scion(cls.type_tag)
+                || self.enums.contains_key(&cls.type_tag)
+                || self.interfaces.contains_key(&cls.type_tag)
+                || self.aliases.contains_key(&cls.type_tag)
+            {
+                return Err(LoadError::RetainedClassTagReuse(cls.type_tag));
             }
         }
         for (ei, en) in meta.enums.iter().enumerate() {
-            binding.enums[ei] = self.enums.get(&en.type_tag).copied();
+            if let Some(existing) = self.enums.get(&en.type_tag).copied() {
+                binding.enums[ei] = Some(existing);
+            } else if self.retained_class_tags.contains(&en.type_tag)
+                || tag_reserved_by_scion(en.type_tag)
+                || self.classes.contains_key(&en.type_tag)
+                || self.interfaces.contains_key(&en.type_tag)
+                || self.aliases.contains_key(&en.type_tag)
+            {
+                return Err(LoadError::RetainedClassTagReuse(en.type_tag));
+            }
         }
         for (ii, iface) in meta.interfaces.iter().enumerate() {
-            binding.interfaces[ii] = self.interfaces.get(&iface.type_tag).copied();
+            if let Some(existing) = self.interfaces.get(&iface.type_tag).copied() {
+                binding.interfaces[ii] = Some(existing);
+            } else if self.retained_class_tags.contains(&iface.type_tag)
+                || tag_reserved_by_scion(iface.type_tag)
+                || self.classes.contains_key(&iface.type_tag)
+                || self.enums.contains_key(&iface.type_tag)
+                || self.aliases.contains_key(&iface.type_tag)
+            {
+                return Err(LoadError::RetainedClassTagReuse(iface.type_tag));
+            }
             let rule_keys = keys.impl_rules.get(ii);
             for (ri, new) in binding.new_rules[ii].iter_mut().enumerate() {
                 if let Some(key) = rule_keys.and_then(|r| r.get(ri)) {
@@ -655,7 +1214,16 @@ impl Inner {
             }
         }
         for (ai, alias) in meta.type_aliases.iter().enumerate() {
-            binding.aliases[ai] = self.aliases.get(&alias.type_tag).copied();
+            if let Some(existing) = self.aliases.get(&alias.type_tag).copied() {
+                binding.aliases[ai] = Some(existing);
+            } else if self.retained_class_tags.contains(&alias.type_tag)
+                || tag_reserved_by_scion(alias.type_tag)
+                || self.classes.contains_key(&alias.type_tag)
+                || self.enums.contains_key(&alias.type_tag)
+                || self.interfaces.contains_key(&alias.type_tag)
+            {
+                return Err(LoadError::RetainedClassTagReuse(alias.type_tag));
+            }
         }
         for (fi, key) in keys.functions.iter().enumerate() {
             if let Some(key) = key {
@@ -709,6 +1277,30 @@ pub unsafe fn register_dynamic_program_with_publish(
     inner.index_host(host);
     let binding = inner.binding(&meta, module.keys)?;
 
+    let scion_owns_global = |slot: u32| -> bool {
+        inner
+            .reserved_global_ranges
+            .iter()
+            .any(|&(b, e)| slot >= b && slot < e)
+            || inner
+                .scions
+                .iter()
+                .chain(inner.rolled_back_scions.iter())
+                .any(|e| {
+                    e.global_base < e.global_end && slot >= e.global_base && slot < e.global_end
+                })
+    };
+    for g in &meta.globals {
+        if binding
+            .packages
+            .get(g.pkg_idx as usize)
+            .is_some_and(Option::is_none)
+            && scion_owns_global(g.slot)
+        {
+            return Err(LoadError::GlobalSlotOverlap(g.slot));
+        }
+    }
+
     let type_base = module.keys.type_index_base;
     let type_end = type_base
         .checked_add(u32::try_from(meta.types.len()).expect("type count fits in u32"))
@@ -716,14 +1308,22 @@ pub unsafe fn register_dynamic_program_with_publish(
     if !meta.types.is_empty() {
         let host_types = u32::try_from(host.types().len()).expect("type count fits in u32");
         let overlaps = type_base < host_types
+            || inner.programs.iter().any(|e| {
+                e.type_base < e.type_end && type_base < e.type_end && e.type_base < type_end
+            })
+            || inner.rolled_back_programs.iter().any(|e| {
+                e.type_base < e.type_end && type_base < e.type_end && e.type_base < type_end
+            })
+            || inner.scions.iter().any(|e| {
+                e.type_base < e.type_end && type_base < e.type_end && e.type_base < type_end
+            })
+            || inner.rolled_back_scions.iter().any(|e| {
+                e.type_base < e.type_end && type_base < e.type_end && e.type_base < type_end
+            })
             || inner
-                .programs
+                .reserved_type_ranges
                 .iter()
-                .any(|e| type_base < e.type_end && e.type_base < type_end)
-            || inner
-                .rolled_back_programs
-                .iter()
-                .any(|e| type_base < e.type_end && e.type_base < type_end);
+                .any(|&(b, e)| b < e && type_base < e && b < type_end);
         if overlaps {
             return Err(LoadError::TypeIndexOverlap {
                 base: type_base,
@@ -804,6 +1404,10 @@ pub unsafe fn register_dynamic_program_with_publish(
     for (pi, &id) in module.keys.packages.iter().enumerate() {
         if binding.packages[pi].is_none() {
             let pkg = program.packages()[pi];
+            // Record the legacy ID in `reserved_package_ids` without advancing
+            // `next_package_id`, so arbitrary high legacy IDs (e.g. `u32::MAX`)
+            // cannot exhaust the Scion allocation cursor.
+            inner.reserved_package_ids.insert(id);
             inner.packages.insert(id, pkg);
             if publish_immediately {
                 inner.loaded.push((id, pkg));
@@ -820,11 +1424,7 @@ pub unsafe fn register_dynamic_program_with_publish(
             rb.appended_rules.push((iface, rules.clone()));
         }
         let iface_ref = unsafe { iface.as_ref() };
-        let mut guard = iface_ref
-            .dynamic_rules()
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        let prev_table = *guard;
+        let prev_table = iface_ref.dynamic_rules().load();
         let mut all: Vec<ThinPtr<ImplRuleObject>> = match prev_table {
             Some(table) => unsafe { table.as_ref() }.rules().to_vec(),
             None => Vec::new(),
@@ -832,18 +1432,22 @@ pub unsafe fn register_dynamic_program_with_publish(
         all.extend(rules);
         let (table, raw, size) = alloc_rule_table(&all);
         inner.rule_tables.insert(raw.as_ptr() as usize, size);
-        *guard = Some(table);
-        drop(guard);
+        iface_ref
+            .dynamic_rules()
+            .replace(prev_table, table)
+            .expect("single writer under DynamicPackages lock");
 
-        // Free superseded dynamic rule tables immediately when running under
-        // single-worker exclusive ownership (no concurrent reader can hold a
-        // reference after the write guard is released).
+        // Free superseded dynamic rule tables immediately on single-threaded
+        // stackless WASM; on multi-worker native builds retain them in
+        // `inner.rule_tables` until `Registry::release` so lock-free readers in
+        // `read_dynamic_rules` cannot race with deallocation.
+        #[cfg(stackless)]
         if let Some(old) = prev_table {
             let old_addr = old.addr().as_ptr() as usize;
             if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
                 let layout =
                     std::alloc::Layout::from_size_align(old_size, 16).expect("rule table layout");
-                // SAFETY: caller guarantees no other thread runs compiled code during registration.
+                // SAFETY: single-threaded stackless build; atomic swap already published.
                 unsafe { std::alloc::dealloc(old_addr as *mut u8, layout) };
             }
         }
@@ -861,12 +1465,41 @@ pub unsafe fn register_dynamic_program_with_publish(
         inner.surfaces.insert(module.package_id, bytes);
         // SAFETY: the package was created by this load and nothing else
         // refers to it yet.
-        unsafe { (*package.addr().cast::<PackageObject>().as_ptr()).surface = Some(surface) };
+        unsafe {
+            (*package.addr().cast::<PackageObject>().as_ptr()).surface =
+                bex2_heap_types::ArenaOption::Some(surface);
+        };
     }
 
     if let Some(rb) = rollback {
         inner.pending_rollbacks.insert(module.package_id, rb);
     }
+
+    // Claim any newly defined legacy global slots so subsequent Scion grafts
+    // cannot allocate them from `free_global_ranges` or `next_global_slot`.
+    for g in &meta.globals {
+        if binding
+            .packages
+            .get(g.pkg_idx as usize)
+            .is_some_and(Option::is_none)
+        {
+            remove_range_from_free_globals(
+                &mut inner.free_global_ranges,
+                g.slot,
+                g.slot.saturating_add(1),
+            );
+            inner.next_global_slot = inner.next_global_slot.max(g.slot.saturating_add(1));
+        }
+    }
+    let cur_globals_len = u32::try_from(worker.runtime().globals_len()).unwrap_or(u32::MAX);
+    if module.globals_end > cur_globals_len {
+        remove_range_from_free_globals(
+            &mut inner.free_global_ranges,
+            cur_globals_len,
+            module.globals_end,
+        );
+    }
+    inner.next_global_slot = inner.next_global_slot.max(module.globals_end);
 
     program.set_root_package(package);
     let has_hooks = !inner.class_hooks.is_empty();
@@ -877,7 +1510,8 @@ pub unsafe fn register_dynamic_program_with_publish(
         type_end,
         resources: None,
     });
-    drop(inner);
+    // Store fast-path flags while holding the registry write lock so an older
+    // snapshot can never overwrite a newer concurrent registration.
     if has_hooks {
         host.dynamic_packages()
             .has_dynamic_hooks
@@ -886,6 +1520,7 @@ pub unsafe fn register_dynamic_program_with_publish(
     host.dynamic_packages()
         .has_dynamic_programs
         .store(true, Ordering::Release);
+    drop(inner);
 
     if had_appended_rules {
         // Invalidate per-worker virtual-call caches so newly loaded impl rules
@@ -904,6 +1539,30 @@ pub unsafe fn register_dynamic_program_with_publish(
     }
 
     Ok(LoadedPackage { package })
+}
+
+fn remove_range_from_free_globals(free: &mut Vec<(u32, u32)>, start: u32, end: u32) {
+    if start >= end || free.is_empty() {
+        return;
+    }
+    let mut updated = Vec::with_capacity(free.len());
+    for (b, len) in free.drain(..) {
+        let Some(e) = b.checked_add(len) else {
+            updated.push((b, len));
+            continue;
+        };
+        if e <= start || b >= end {
+            updated.push((b, len));
+            continue;
+        }
+        if b < start {
+            updated.push((b, start - b));
+        }
+        if e > end {
+            updated.push((end, e - end));
+        }
+    }
+    *free = updated;
 }
 
 fn alloc_rule_table(

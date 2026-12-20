@@ -30,9 +30,9 @@ use crate::{
         store_class_type_args, ty_accepts_null,
     },
     ops::{
-        HookKind, MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num,
-        lookup_class_hook, map_set, read_str, snapshot_array_len_and_storage,
-        snapshot_map_entries_rooted, substitute_template_ty, unwrap_cells,
+        MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num, map_set, read_str,
+        resolve_custom_from_json_hook, snapshot_array_len_and_storage, snapshot_map_entries_rooted,
+        substitute_template_ty, unwrap_cells,
     },
 };
 
@@ -1578,7 +1578,8 @@ impl<'de> DeserializeSeed<'de> for StreamTypedSeed<'_, '_> {
             DirectTarget::Class(class, child_type_args) => {
                 let cls_ref = unsafe { class.as_ref() };
                 if (!self.opts.skip_top_custom_hook
-                    && lookup_class_hook(self.w, cls_ref, HookKind::FromJson).is_some())
+                    && unsafe { resolve_custom_from_json_hook(self.w, class, &child_type_args) }
+                        .is_some())
                     || cls_ref.kind().contains(ClassKind::RUST)
                 {
                     *self.side_err = Some(StreamSideErr::Fallback);
@@ -2516,7 +2517,7 @@ unsafe fn decode_baml_val_depth(
             }
             let cls_ref = unsafe { class.as_ref() };
             if (!opts.skip_top_custom_hook
-                && lookup_class_hook(w, cls_ref, HookKind::FromJson).is_some())
+                && unsafe { resolve_custom_from_json_hook(w, class, &child_type_args) }.is_some())
                 || cls_ref.kind().contains(ClassKind::RUST)
             {
                 return None;

@@ -502,32 +502,58 @@ impl Facts {
     }
 
     fn merge(&mut self, other: &Self, widen: bool) -> bool {
-        let before = self.clone();
+        let mut changed = false;
+        let old_aliases = self.aliases.len();
         self.aliases
             .retain(|local, value| other.aliases.get(local) == Some(value));
+        changed |= self.aliases.len() != old_aliases;
+
+        let old_reads = self.reads.len();
         self.reads
             .retain(|key, value| other.reads.get(key) == Some(value));
+        changed |= self.reads.len() != old_reads;
+
+        let old_integers = self.integers.len();
         self.integers.retain(|local, range| {
             if let Some(other) = other.integers.get(local) {
-                *range = range.join(*other, widen, Range::INT);
+                let joined = range.join(*other, widen, Range::INT);
+                if joined != *range {
+                    *range = joined;
+                    changed = true;
+                }
                 true
             } else {
                 false
             }
         });
+        changed |= self.integers.len() != old_integers;
+
+        let old_lengths = self.lengths.len();
         self.lengths.retain(|local, range| {
             if let Some(other) = other.lengths.get(local) {
-                *range = range.join(*other, widen, Range::LENGTH);
+                let joined = range.join(*other, widen, Range::LENGTH);
+                if joined != *range {
+                    *range = joined;
+                    changed = true;
+                }
                 true
             } else {
                 false
             }
         });
+        changed |= self.lengths.len() != old_lengths;
+
+        let old_length_values = self.length_values.len();
         self.length_values
             .retain(|local, value| other.length_values.get(local) == Some(value));
+        changed |= self.length_values.len() != old_length_values;
+
+        let old_conditions = self.conditions.len();
         self.conditions
             .retain(|local, value| other.conditions.get(local) == Some(value));
-        *self != before
+        changed |= self.conditions.len() != old_conditions;
+
+        changed
     }
 }
 
@@ -543,6 +569,32 @@ fn invert(op: BinOp) -> BinOp {
     }
 }
 
+/// Returns `true` iff `Analysis` could possibly prove `value` discardable
+/// beyond context-free `value.can_discard_with(|_| false)`.
+///
+/// Soundness: `Facts::can_discard` only extends context-free discardability via
+/// `in_bounds` (which only accepts `Place::Index { kind: IndexKind::Array, .. }`)
+/// and `integer_value` (which only accepts `Rvalue::BinaryOp` and
+/// `Rvalue::UnaryOp { op: UnaryOp::Neg(_), .. }`).
+pub(super) fn might_prove_discardable(value: &Rvalue) -> bool {
+    matches!(
+        value,
+        Rvalue::BinaryOp { .. }
+            | Rvalue::UnaryOp {
+                op: UnaryOp::Neg(_),
+                ..
+            }
+    ) || value.can_discard_with(|place| {
+        matches!(
+            place,
+            Place::Index {
+                kind: IndexKind::Array,
+                ..
+            }
+        )
+    })
+}
+
 pub(super) struct Analysis {
     pub discardable: Vec<Vec<bool>>,
 }
@@ -553,15 +605,18 @@ impl Analysis {
         let handlers: FxHashSet<_> = handler_list.iter().copied().collect();
         let clobber_model = super::clobber_model(body);
         let mut entries = vec![None; body.blocks.len()];
+        let mut in_work = vec![false; body.blocks.len()];
         let mut work = VecDeque::new();
         // Seed in deterministic order: entry first, then handlers in block order.
         for entry in std::iter::once(body.entry).chain(handler_list.iter().copied()) {
             if entries[entry.0].is_none() {
                 entries[entry.0] = Some(Facts::default());
+                in_work[entry.0] = true;
                 work.push_back(entry);
             }
         }
         while let Some(id) = work.pop_front() {
+            in_work[id.0] = false;
             let mut facts = entries[id.0].clone().expect("seeded entry");
             let block = &body.blocks[id.0];
             for statement in &block.statements {
@@ -577,28 +632,37 @@ impl Analysis {
                 Terminator::NarrowBind { destination, .. } => facts.forget(*destination),
                 _ => {}
             }
+            let branch_cond = match term {
+                Terminator::Branch {
+                    condition,
+                    then_block,
+                    else_block,
+                } if then_block != else_block => {
+                    facts.condition(condition).map(|cond| (cond, *then_block))
+                }
+                _ => None,
+            };
             for target in term.successors() {
                 if target == body.entry || handlers.contains(&target) {
                     continue;
                 }
-                let mut outgoing = facts.clone();
-                if let Terminator::Branch {
-                    condition,
-                    then_block,
-                    else_block,
-                } = term
-                    && then_block != else_block
-                    && let Some(condition) = facts.condition(condition)
-                {
-                    outgoing.branch(condition, target == *then_block);
-                }
-                let changed = if let Some(previous) = &mut entries[target.0] {
-                    previous.merge(&outgoing, target.0 <= id.0)
+                let changed = if let Some((cond, then_block)) = branch_cond {
+                    let mut outgoing = facts.clone();
+                    outgoing.branch(cond, target == then_block);
+                    if let Some(previous) = &mut entries[target.0] {
+                        previous.merge(&outgoing, target.0 <= id.0)
+                    } else {
+                        entries[target.0] = Some(outgoing);
+                        true
+                    }
+                } else if let Some(previous) = &mut entries[target.0] {
+                    previous.merge(&facts, target.0 <= id.0)
                 } else {
-                    entries[target.0] = Some(outgoing);
+                    entries[target.0] = Some(facts.clone());
                     true
                 };
-                if changed {
+                if changed && !in_work[target.0] {
+                    in_work[target.0] = true;
                     work.push_back(target);
                 }
             }
@@ -650,5 +714,85 @@ pub(super) fn remove_trivial_drops(body: &mut MirFunctionBody) {
             index += 1;
             !remove
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use baml_bcu::mir::{BasicBlock, BlockId, LocalDecl, Statement};
+
+    use super::*;
+
+    fn int_local() -> LocalDecl {
+        LocalDecl {
+            name: None,
+            ty: RuntimeTy::Int,
+            span: None,
+            scope_span: None,
+            is_captured: false,
+            maybe_omitted: false,
+            checked_unknown: false,
+        }
+    }
+
+    #[test]
+    fn diamond_chain_worklist_dedup_converges_in_linear_time() {
+        // Without worklist deduplication (`in_work`), N chained diamonds whose
+        // two arms assign different constants to distinct locals enqueue the
+        // join block twice per diamond, producing O(2^N) pops. With N = 26,
+        // 2^26 = 67M pops would hang; with deduplication this runs in <10ms.
+        const DIAMONDS: usize = 26;
+        let mut locals = vec![int_local(), int_local()]; // _0 ret, _1 cond/int
+        let mut blocks = Vec::new();
+        for d in 0..DIAMONDS {
+            let head = BlockId(d * 3);
+            let left = BlockId(d * 3 + 1);
+            let right = BlockId(d * 3 + 2);
+            let join = BlockId((d + 1) * 3);
+            let local = Local(locals.len());
+            locals.push(int_local());
+
+            let mut head_bb = BasicBlock::new(head);
+            head_bb.terminator = Some(Terminator::Branch {
+                condition: Operand::copy_local(Local(1)),
+                then_block: left,
+                else_block: right,
+            });
+            let mut left_bb = BasicBlock::new(left);
+            left_bb.statements.push(Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(local),
+                    value: Rvalue::Use(Operand::Constant(Constant::Int(1))),
+                },
+                span: None,
+            });
+            left_bb.terminator = Some(Terminator::Goto { target: join });
+
+            let mut right_bb = BasicBlock::new(right);
+            right_bb.statements.push(Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(local),
+                    value: Rvalue::Use(Operand::Constant(Constant::Int(2))),
+                },
+                span: None,
+            });
+            right_bb.terminator = Some(Terminator::Goto { target: join });
+
+            blocks.push(head_bb);
+            blocks.push(left_bb);
+            blocks.push(right_bb);
+        }
+        let mut exit = BasicBlock::new(BlockId(DIAMONDS * 3));
+        exit.terminator = Some(Terminator::Return);
+        blocks.push(exit);
+
+        let body = MirFunctionBody {
+            blocks,
+            entry: BlockId(0),
+            locals,
+            captures: Vec::new(),
+        };
+        let analysis = Analysis::new(&body);
+        assert_eq!(analysis.discardable.len(), DIAMONDS * 3 + 1);
     }
 }

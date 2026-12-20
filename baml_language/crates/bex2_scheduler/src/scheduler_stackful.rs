@@ -28,7 +28,7 @@ use super::{
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 use crate::pkg_init::baml_rt_program_init_once;
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-use crate::pkg_init::{RootBootPayload, program_init_trampoline, root_init_and_run_entry};
+use crate::pkg_init::{RootBootPayload, root_init_and_run_entry};
 pub(super) use crate::stack::{
     BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes,
 };
@@ -38,7 +38,7 @@ use crate::{
         OSWorkerParker, PushIdleOutcome, SchedulerParkState, SetPollerParkedOutcome,
         VyukovMpscQueue,
     },
-    pkg_init::RustTaskTrampolineFn,
+    pkg_init::{RustTaskTrampolineFn, program_init_trampoline},
     switch::{baml_rt_finalizer_loop_trampoline, baml_rt_task_boot_trampoline, enter_task},
     sync_primitives::Ordering as LoomOrdering,
     task::{BexTask, RunItem},
@@ -185,10 +185,19 @@ pub(super) struct SchedulerBackend {
     pub(super) global_queue: VyukovMpscQueue,
     /// Sole pure-compute timer sleeper parker (used when `IoPollerOps` is unregistered).
     pub(super) timer_parker: OSWorkerParker,
+    /// `true` while an `OSWorker` is parked inside `timer_parker.park_timeout(...)`
+    /// holding `poller_claimed`. Checked by `on_io_poller_registered`,
+    /// `wake_poller_or_timer_sleeper`, and `try_poll_io_from_preempt_monitor` so
+    /// lazy `BexNetPoller::global()` initialization wakes the timer sleeper and
+    /// hands `poller_claimed` over to the real OS I/O poller (`SEED-02`).
+    pub(super) timer_sleeper_parked: AtomicBool,
     /// Preemption monitor sleep/wake signal for instant shutdown.
     pub(super) preempt_mon_lock: Mutex<bool>,
     pub(super) preempt_mon_cv: Condvar,
     pub(super) root_done: AtomicBool,
+    /// GC-traced pinned values for stackful host operations (e.g., dynamic package `$init` futures).
+    pub(super) pinned_values: Mutex<std::collections::HashMap<u64, Vec<Value>>>,
+    pub(super) next_pin_id: AtomicU64,
 }
 
 impl SchedulerBackend {
@@ -207,9 +216,12 @@ impl SchedulerBackend {
             park_state: SchedulerParkState::new(),
             global_queue: VyukovMpscQueue::new(),
             timer_parker: OSWorkerParker::new(),
+            timer_sleeper_parked: AtomicBool::new(false),
             preempt_mon_lock: Mutex::new(false),
             preempt_mon_cv: Condvar::new(),
             root_done: AtomicBool::new(false),
+            pinned_values: Mutex::new(std::collections::HashMap::new()),
+            next_pin_id: AtomicU64::new(1),
         }
     }
 
@@ -223,7 +235,7 @@ pub(super) struct TaskTurn;
 
 impl TaskTurn {
     #[inline]
-    pub(super) fn begin(_worker: &mut OSWorker) -> Self {
+    pub(super) fn begin(_worker: &mut OSWorker, _ws: &WorkerSlot) -> Self {
         Self
     }
 
@@ -247,10 +259,139 @@ impl TaskTurn {
     }
 }
 
+/// Outcome of a dynamically spawned stackful package `$init` task.
+pub enum StackfulInitOutcome {
+    Pending,
+    Ok,
+    Cancelled,
+    Threw { value: Value, context: Value },
+    Failed,
+}
+
 impl BexScheduler {
     #[inline]
-    #[allow(clippy::unused_self)]
-    pub(super) unsafe fn visit_backend_gc_roots(&self, _visitor: &mut dyn RootVisitor) {}
+    pub(super) unsafe fn visit_backend_gc_roots(&self, visitor: &mut dyn RootVisitor) {
+        let mut pins = self
+            .backend
+            .pinned_values
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for vals in pins.values_mut() {
+            for v in vals.iter_mut() {
+                unsafe { visitor.visit_value(&raw mut *v, false) };
+            }
+        }
+    }
+
+    /// Spawns a child `BexTask` executing a dynamically grafted package's `$init`
+    /// (`ProgramInitFn`) with zero Rust frames on its task stack.
+    ///
+    /// Returns `Some((pin_id, task_handle))` where `pin_id` identifies the GC-pinned
+    /// `FutureObject` and `task_handle` can be passed to [`Self::cancel_task`], or
+    /// `None` if spawning failed (e.g. task slab exhaustion, with `AllocFailure`
+    /// already raised on `worker`). A pre-cancelled parent returns `Some((pin_id, 0))`
+    /// with a settled cancellation `FutureObject`.
+    ///
+    /// # Safety
+    /// `init` must be a valid `ProgramInitFn` for the current target, and
+    /// `worker` must be in `SAFEPOINT_RUNNING`.
+    pub unsafe fn spawn_package_init_stackful(
+        &self,
+        worker: &mut OSWorker,
+        init: ProgramInitFn,
+        on_done: Box<dyn FnOnce() + Send>,
+    ) -> Option<(u64, u64)> {
+        let mut on_done = Some(on_done);
+        let mut task_handle = 0u64;
+        // SAFETY: forwarded from caller.
+        let fut = unsafe {
+            self.spawn_child(worker, Value::NULL, |_, child| {
+                child.boot_fn = program_init_trampoline as *const () as usize;
+                child.boot_args_ptr = init as usize;
+                child.boot_arg_count = 0;
+                task_handle = child.handle();
+                child.on_done = on_done.take();
+            })
+        };
+        // `spawn_child` returns `Value::NULL` only when allocation failed (raising
+        // `AllocFailure` on `worker`); a pre-cancelled parent returns a settled
+        // cancellation `FutureObject`.
+        crate::future::value_as_future(fut)?;
+        let pin_id = self.backend.next_pin_id.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut pins = self
+                .backend
+                .pinned_values
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pins.insert(pin_id, vec![fut]);
+        }
+        if let Some(cb) = on_done {
+            // `spawn_child` short-circuited (parent already cancelled); notify immediately.
+            cb();
+        }
+        Some((pin_id, task_handle))
+    }
+
+    /// Reads the settled outcome of a stackful package `$init` spawned by
+    /// [`Self::spawn_package_init_stackful`], releasing its GC pin once settled.
+    ///
+    /// # Safety
+    /// `worker` must be a live mutator registered on this scheduler's runtime
+    /// currently in `SAFEPOINT_RUNNING` (excluding moving GC while reading the
+    /// pinned `FutureObject` and until the caller roots or consumes any returned
+    /// `Value`s).
+    pub unsafe fn take_package_init_outcome_stackful(
+        &self,
+        _worker: &OSWorker,
+        pin_id: u64,
+    ) -> StackfulInitOutcome {
+        let fut_val = {
+            let pins = self
+                .backend
+                .pinned_values
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(vals) = pins.get(&pin_id) else {
+                return StackfulInitOutcome::Failed;
+            };
+            vals[0]
+        };
+        let Some(fut_ptr) = crate::future::value_as_future(fut_val) else {
+            self.release_package_init_pin(pin_id);
+            return StackfulInitOutcome::Failed;
+        };
+        // SAFETY: `worker` is in `SAFEPOINT_RUNNING` (no moving GC can relocate
+        // `fut_ptr` or its settled fields), and `fut_ptr` is GC-pinned in
+        // `pinned_values` until `release_package_init_pin` below.
+        let status = unsafe { crate::future::future_status(fut_ptr) };
+        if status == bex2_abi::FUTURE_PENDING {
+            return StackfulInitOutcome::Pending;
+        }
+        let outcome = if status == bex2_heap_types::FUTURE_READY {
+            StackfulInitOutcome::Ok
+        } else {
+            let (settled_status, value, context) =
+                unsafe { crate::future::future_read_settled(fut_ptr) };
+            if settled_status == bex2_heap_types::FUTURE_CANCELLED && value.is_null() {
+                StackfulInitOutcome::Cancelled
+            } else {
+                StackfulInitOutcome::Threw { value, context }
+            }
+        };
+        self.release_package_init_pin(pin_id);
+        outcome
+    }
+
+    /// Releases the GC pin for a cancelled or finished stackful package `$init`.
+    pub fn release_package_init_pin(&self, pin_id: u64) {
+        let mut pins = self
+            .backend
+            .pinned_values
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pins.remove(&pin_id);
+    }
 
     #[inline]
     pub(super) fn on_earlier_timer_armed(&self) {
@@ -364,6 +505,38 @@ impl BexScheduler {
                     let handle = thread::Builder::new()
                         .name(format!("bex2-os-worker-{slot}"))
                         .spawn(move || {
+                            #[cfg(unix)]
+                            let _alt_stack = {
+                                struct ThreadAltStackGuard {
+                                    _buf: Box<[u8]>,
+                                }
+                                impl Drop for ThreadAltStackGuard {
+                                    fn drop(&mut self) {
+                                        let disable = libc::stack_t {
+                                            ss_sp: std::ptr::null_mut(),
+                                            ss_size: 0,
+                                            ss_flags: libc::SS_DISABLE,
+                                        };
+                                        unsafe {
+                                            let _ = libc::sigaltstack(
+                                                &raw const disable,
+                                                std::ptr::null_mut(),
+                                            );
+                                        }
+                                    }
+                                }
+                                const ALT_SIZE: usize = 256 * 1024;
+                                let mut buf = vec![0u8; ALT_SIZE].into_boxed_slice();
+                                let alt = libc::stack_t {
+                                    ss_sp: buf.as_mut_ptr().cast(),
+                                    ss_size: ALT_SIZE,
+                                    ss_flags: 0,
+                                };
+                                unsafe {
+                                    let _ = libc::sigaltstack(&raw const alt, std::ptr::null_mut());
+                                }
+                                ThreadAltStackGuard { _buf: buf }
+                            };
                             let mut worker = OSWorker::new(Arc::clone(&sched_clone.runtime));
                             sched_clone.background_worker_loop(slot, &mut worker);
                         })
@@ -1020,7 +1193,24 @@ impl BexScheduler {
         if let Some((ops, state)) = self.active_io_poller() {
             // SAFETY: Registered `IoPollerOps::wake` is thread-safe and lock-free coalesced.
             unsafe { (ops.wake)(state) };
+            // If an `OSWorker` parked in `timer_parker` before `IoPollerOps` was
+            // lazily registered, wake it too so it releases `poller_claimed` and
+            // hands polling over to `ops.poll_blocking`.
+            if self.backend.timer_sleeper_parked.load(Ordering::SeqCst) {
+                self.backend.timer_parker.unpark_plain();
+            }
         } else {
+            self.backend.timer_parker.unpark_plain();
+        }
+    }
+
+    /// Wakes a worker parked in pure-compute `timer_parker.park_timeout(...)`
+    /// when `IoPollerOps` is lazily registered so it drops `poller_claimed`
+    /// and transitions to `ops.poll_blocking`.
+    #[inline]
+    pub(super) fn on_io_poller_registered(&self) {
+        fence(Ordering::SeqCst);
+        if self.backend.timer_sleeper_parked.load(Ordering::SeqCst) {
             self.backend.timer_parker.unpark_plain();
         }
     }
@@ -1126,6 +1316,12 @@ impl BexScheduler {
             return;
         }
         let Some(poller_guard) = PollerClaimGuard::try_claim(&self.poller_claimed) else {
+            // Belt-and-suspenders for off-worker `BexNetPoller::global()` init:
+            // if a worker is still holding `poller_claimed` inside `timer_parker`,
+            // wake it so it hands polling over to `ops.poll_blocking`.
+            if self.backend.timer_sleeper_parked.load(Ordering::SeqCst) {
+                self.backend.timer_parker.unpark_plain();
+            }
             return;
         };
         let mut did_poll = false;
@@ -1484,12 +1680,18 @@ impl BexScheduler {
                         return None;
                     }
                     SetPollerParkedOutcome::Set => {
-                        // Re-read `min_global_timer_deadline()` AFTER `set_poller_parked()`'s
-                        // `SeqCst` fence to close the Dekker race against `arm_timer_entry`
-                        // arming an earlier deadline concurrently.
+                        // Publish `timer_sleeper_parked` with a `SeqCst` fence BEFORE
+                        // checking `active_io_poller().is_none()` and `min_global_timer_deadline()`
+                        // to close the Dekker race against both lazy `IoPollerOps`
+                        // registration (`on_io_poller_registered`) and `arm_timer_entry`.
+                        self.backend
+                            .timer_sleeper_parked
+                            .store(true, Ordering::SeqCst);
+                        fence(Ordering::SeqCst);
                         let earliest_now = self.min_global_timer_deadline();
                         let now = monotonic_now_ns();
-                        if !self.is_stopping(is_main)
+                        if self.active_io_poller().is_none()
+                            && !self.is_stopping(is_main)
                             && !self.any_queued_work()
                             && earliest_now != u64::MAX
                             && earliest_now > now
@@ -1498,6 +1700,9 @@ impl BexScheduler {
                                 .timer_parker
                                 .park_timeout(Duration::from_nanos(earliest_now - now));
                         }
+                        self.backend
+                            .timer_sleeper_parked
+                            .store(false, Ordering::SeqCst);
                         self.backend.park_state.clear_poller_parked();
                         drop(poller_guard);
                         worker.exit_idle();

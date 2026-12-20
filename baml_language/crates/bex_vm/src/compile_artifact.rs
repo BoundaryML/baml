@@ -1,9 +1,9 @@
 //! What a runtime compile produces and what a `reflect.CompileArtifact`
 //! holds between `_compile` and `_finish`.
 
-use baml_linker_types::{Digest, EmittedPackage};
+use baml_linker_types::EmittedPackage;
 use bex_heap::Handle;
-use bex_vm_types::{RuntimeCompileDiagnostic, RuntimePackageIdentity};
+use bex_vm_types::RuntimeCompileDiagnostic;
 use indexmap::IndexMap;
 
 /// Successful compiler output retained by the runtime: one package's
@@ -17,12 +17,6 @@ pub struct RuntimeCompileArtifact {
     /// Versioned artifact containing the enriched check surface for mounting
     /// this package in a later compile.
     pub interface_blob: Vec<u8>,
-    /// Mapping from each mounted package or anonymous declaration's `.bmeta`
-    /// digest to its [`RuntimePackageIdentity`], so the VM graft can bind
-    /// content-addressed `Locator::Transitive { digest }` entries even against
-    /// projected `with_types` views and anonymous runtime classes/enums that
-    /// carry no compiled `.bmeta` blob on the heap.
-    pub mount_digests: Vec<(Digest, RuntimePackageIdentity)>,
     /// Non-error diagnostics produced by the successful compilation.
     pub diagnostics: Vec<RuntimeCompileDiagnostic>,
     /// The compile as a build, when the request asked for one
@@ -40,10 +34,6 @@ pub struct RuntimeCompileArtifact {
 pub struct PinnedArtifact {
     pub artifact: RuntimeCompileArtifact,
     pub pins: IndexMap<String, Handle>,
-    /// GC-rooted handles for mounted packages and anonymous declarations paired
-    /// with their `.bmeta` digests, so `_finish` resolves transitive slots
-    /// safely even when GC moves heap objects between `_compile` and `_finish`.
-    pub mount_pins: Vec<(Digest, Handle)>,
 }
 
 /// One-shot storage used by the BAML `CompileArtifact` wrapper: holds the
@@ -72,7 +62,6 @@ impl bex_vm_types::BexRustData for RuntimeCompileArtifactSlot {
         {
             let artifact = &mut pinned.artifact;
             meter.bytes(artifact.interface_blob.capacity());
-            measure_vec(meter, &artifact.mount_digests);
             measure_vec(meter, &artifact.diagnostics);
             for diagnostic in &artifact.diagnostics {
                 measure_diagnostic(meter, diagnostic);
@@ -81,7 +70,6 @@ impl bex_vm_types::BexRustData for RuntimeCompileArtifactSlot {
             for key in pinned.pins.keys() {
                 meter.bytes(key.capacity());
             }
-            measure_vec(meter, &pinned.mount_pins);
             if let Some(build) = &artifact.build {
                 measure_build(meter, build);
             }
@@ -102,7 +90,7 @@ impl bex_vm_types::BexRustData for RuntimeCompileArtifactSlot {
             }
             // Declaration metadata is shallow, as in Object::measure; code
             // and literal payloads above are measured through the same meter.
-            measure_vec(meter, &unit.dependencies);
+            measure_dependencies(meter, &unit.dependencies);
             measure_vec(meter, &unit.object_imports);
             measure_vec(meter, &unit.global_imports);
             measure_vec(meter, &unit.exports.objects);
@@ -126,7 +114,7 @@ impl bex_vm_types::BexRustData for RuntimeCompileArtifactSlot {
                 for object in &mut tail.objects {
                     object.measure(meter);
                 }
-                measure_vec(meter, &tail.dependencies);
+                measure_dependencies(meter, &tail.dependencies);
                 measure_vec(meter, &tail.object_imports);
                 measure_vec(meter, &tail.global_imports);
                 measure_vec(meter, &tail.slot_objects);
@@ -154,6 +142,17 @@ fn measure_build(meter: &mut bex_vm_types::Meter, build: &btel_types::BuildRegis
     }
     for (path, text) in build.source.iter().flatten() {
         meter.bytes(size_of::<(String, String)>() + path.capacity() + text.capacity());
+    }
+}
+
+fn measure_dependencies(meter: &mut bex_vm_types::Meter, table: &baml_linker_types::Dependencies) {
+    measure_vec(meter, &table.own);
+    measure_vec(meter, &table.entries);
+    for locator in &table.entries {
+        match locator {
+            baml_linker_types::Locator::Prelude(_) => {}
+            baml_linker_types::Locator::Package { edges, .. } => measure_vec(meter, edges),
+        }
     }
 }
 
@@ -208,7 +207,6 @@ mod memory_tests {
                 },
                 build: None,
                 interface_blob: Vec::new(),
-                mount_digests: Vec::new(),
                 diagnostics: vec![RuntimeCompileDiagnostic {
                     code: "warning".into(),
                     message: "y".repeat(50_000),
@@ -218,7 +216,6 @@ mod memory_tests {
                 }],
             },
             pins: IndexMap::new(),
-            mount_pins: Vec::new(),
         });
         let mut meter = Meter::census();
         slot.measure(&mut meter);
@@ -264,11 +261,9 @@ mod memory_tests {
                     )])),
                 })),
                 interface_blob: Vec::new(),
-                mount_digests: Vec::new(),
                 diagnostics: Vec::new(),
             },
             pins: IndexMap::new(),
-            mount_pins: Vec::new(),
         });
         let mut meter = Meter::census();
         slot.measure(&mut meter);

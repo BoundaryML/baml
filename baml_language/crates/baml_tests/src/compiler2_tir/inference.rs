@@ -534,7 +534,8 @@ implements ToJson for Dog {
     // Membership goes through the canonical L1 seam (GlobalTypeContext's
     // `TypeContext::implements_interface`); no type aliases are involved here.
     use baml_type::normalize::TypeContext;
-    let ctx = baml_compiler2_hir_ty::facts::Facts::new(&db);
+    let ctx =
+        baml_compiler2_hir_ty::facts::Facts::judging(&db, std::collections::HashMap::default());
     let user_root = db.workspace_root().expect("workspace root");
     let dog = Ty::Class(
         baml_type::DeclName::in_root(user_root, vec![], Name::new("Dog")),
@@ -587,7 +588,8 @@ fn builtin_equals_compare_visible_from_user_package() {
     // The membership query walks the interface's package (`baml`) via the orphan
     // rule, so the builtin primitive impls are visible from the user package.
     let _ = user_pkg;
-    let ctx = baml_compiler2_hir_ty::facts::Facts::new(&db);
+    let ctx =
+        baml_compiler2_hir_ty::facts::Facts::judging(&db, std::collections::HashMap::default());
 
     // int implements both Equals and Compare (impls in `baml`).
     assert!(ctx.implements_interface(&int_ty, &equals));

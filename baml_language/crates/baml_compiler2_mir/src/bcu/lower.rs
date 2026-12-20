@@ -6,14 +6,14 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use baml_base::{LangItem, LangPackage, SourceFile, SourceRoot, lang_item};
+use baml_base::{LangItem, LangPackage, SourceRoot, lang_item};
 use baml_bcu::{
     BcuModule, BcuSpan, COMPILER_VERSION, FuncId, FuncKey, GlobalId, LocalFunc, LocalGlobal,
     LocalTypeDecl, LocalTypeDef, SymbolTable, TypeDefId, WellKnownType, mir as bcu_mir,
 };
 use baml_compiler2_hir::{
     contributions::Definition,
-    item_data::{file_impls, function_data, function_llm_meta, let_source_map},
+    item_data::{function_data, function_llm_meta, let_source_map},
     loc::{FunctionLoc, LetLoc},
     package::{is_served_from_interface, lang_roots, package_functions, visible_packages},
 };
@@ -23,7 +23,6 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 use super::{
     BcuResolver, ModuleInterner, bcu_function_origin,
     intern::{ImportDelta, InternerCheckpoint, LocalFuncSpec, LocalTypeSpec},
-    is_builtin_file,
     remap::{remap_local_func_in_place, remap_mir_function_in_place},
 };
 use crate::{
@@ -200,7 +199,7 @@ fn lower_package_local_tracked(
         module.validate(false).unwrap_or_else(|e| {
             panic!(
                 "lower_package_local({:?}, {:?}) produced invalid BcuModule: {e}",
-                root.path(db),
+                baml_compiler2_hir::package::package_label(db, root),
                 opt
             )
         });
@@ -223,7 +222,7 @@ fn lower_package_o2_tracked(
         module.validate(false).unwrap_or_else(|e| {
             panic!(
                 "lower_package({:?}, {:?}) produced invalid BcuModule: {e}",
-                root.path(db),
+                baml_compiler2_hir::package::package_label(db, root),
                 opt
             )
         });
@@ -284,7 +283,6 @@ fn build_package_local_inner(
     let mut interner = ModuleInterner::new(db, root);
     let worker_base = interner.checkpoint();
     let lowering = RuntimeLowering::of(db, root);
-    let root_files: Vec<SourceFile> = root.files(db).clone();
 
     // 1. Populate local nominal type definitions in reserved order.
     let local_type_count = interner.local_type_specs.len();
@@ -359,18 +357,19 @@ fn build_package_local_inner(
         lower_local_funcs_serial(db, root, &mut interner, is_stdlib_root, opt)?
     };
 
-    // 4. Package-local `implements` rules.
+    // 4. Package-local `implements` rules, in the exact canonical order used by
+    //    `PackageInterface::impls` (`BcuMeta::rows.impls`) so dynamic scion
+    //    `DependencyItemKind::ImplMethod(impl_idx)` indices match 1-for-1.
     let mut impl_rules = Vec::new();
-    for &file in &root_files {
-        for &block in file_impls(db, file) {
-            if let Some(rule) = crate::impl_rules::build_impl_rule(db, block, &mut interner) {
-                impl_rules.push(rule);
-            }
+    for block in baml_compiler2_hir_ty::package_interface::sorted_package_impl_locs(db, root) {
+        if let Some(rule) = crate::impl_rules::build_impl_rule(db, block, &mut interner) {
+            impl_rules.push(rule);
         }
     }
 
     let meta_digest = interface_digest(db, root);
-    let dependencies = interner.deps.locators(db, |r| interface_digest(db, r));
+    let dependencies =
+        baml_compiler2_hir_ty::package_interface::dependencies_of(db, &interner.deps);
     let well_known_types = if lang_roots(db).package_of(root) == Some(LangPackage::Baml)
         && !is_served_from_interface(db, root)
     {
@@ -379,9 +378,10 @@ fn build_package_local_inner(
         Vec::new()
     };
 
-    Ok(BcuModule {
+    baml_bcu::BcuModuleTables {
         meta_digest,
         compiler_version: COMPILER_VERSION.to_owned(),
+        claimed_version: root.claim(db).version,
         dependencies,
         files: interner.files,
         file_line_starts: interner.file_line_starts,
@@ -394,7 +394,25 @@ fn build_package_local_inner(
         init_func: interner.init_func,
         test_init: None,
         well_known_types,
-    })
+    }
+    .finish()
+    .map_err(|fault| not_deterministic(db, root, fault))
+}
+
+/// The tables of `root` have no deterministic form: the compiler built a
+/// dependency table that no stored module may hold.
+fn not_deterministic(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    fault: baml_bcu::NotDeterministic,
+) -> MirInternalError {
+    MirInternalError {
+        message: format!(
+            "cannot store the unit of package `{}`: {fault}",
+            baml_compiler2_hir::package::package_label(db, root)
+        ),
+        span: None,
+    }
 }
 
 /// Whether `count` functions are worked on across rayon workers: as
@@ -455,8 +473,7 @@ fn lower_one_local_func<'db>(
             mir.signature = Some(crate::signature::build_runtime_signature(
                 db, func_loc, interner,
             ));
-            mir.origin =
-                bcu_function_origin(is_builtin_file(db, src_file), func_data.metadata.origin);
+            mir.origin = bcu_function_origin(is_stdlib_root, func_data.metadata.origin);
             mir.body_meta = if function_llm_meta(db, func_loc).is_some() {
                 Some(bcu_mir::FunctionMeta::Llm)
             } else if is_model_invoke(db, func_loc) {
@@ -568,10 +585,10 @@ fn lower_local_funcs_parallel<'db>(
         }
     }
     if let Some(seeded) = db.seeded_throw_facts() {
-        let _ = seeded.by_path(db);
+        let _ = seeded.by_file(db);
     }
     if let Some(seeded) = db.seeded_callable_throws() {
-        let _ = seeded.by_path(db);
+        let _ = seeded.by_file(db);
     }
     if let Some(seeded) = db.seeded_stdlib_interface() {
         let _ = seeded.by_package(db);
@@ -781,12 +798,7 @@ fn inline_package_serial<'db>(
         return Ok(Arc::clone(local_module));
     }
 
-    Ok(finalize_inlined_module(
-        db,
-        local_module,
-        interner,
-        local_funcs,
-    ))
+    finalize_inlined_module(db, root, local_module, interner, local_funcs, opt)
 }
 
 fn inline_package_parallel(
@@ -931,24 +943,35 @@ fn inline_package_parallel(
     }
     local_funcs.extend(orig_locals[declared_count..].iter().cloned());
 
-    Ok(finalize_inlined_module(
-        db,
-        local_module,
-        interner,
-        local_funcs,
-    ))
+    finalize_inlined_module(db, root, local_module, interner, local_funcs, opt)
 }
 
 fn finalize_inlined_module(
     db: &dyn crate::Db,
+    root: SourceRoot,
     local_module: &BcuModule,
     interner: ModuleInterner<'_>,
     local_funcs: Vec<LocalFunc>,
-) -> Arc<BcuModule> {
-    let dependencies = interner.deps.locators(db, |r| interface_digest(db, r));
-    Arc::new(BcuModule {
+    opt: OptLevel,
+) -> Result<Arc<BcuModule>, MirInternalError> {
+    // An inlined body brings what its own package references, so a route
+    // can also come from the unit of the package the body was taken from.
+    let dependencies = interner.deps.locators(
+        db,
+        |r| interface_digest(db, r),
+        |r| {
+            use baml_compiler2_hir_ty::package_interface::{edges_of_table, passed_on};
+            let mut passed = passed_on(db, r).clone();
+            if let Ok(unit) = lower_package_local(db, r, opt).as_ref() {
+                passed.extend(edges_of_table(db, r, &unit.dependencies));
+            }
+            passed
+        },
+    );
+    baml_bcu::BcuModuleTables {
         meta_digest: local_module.meta_digest,
         compiler_version: local_module.compiler_version.clone(),
+        claimed_version: local_module.claimed_version.clone(),
         dependencies,
         files: interner.files,
         file_line_starts: interner.file_line_starts,
@@ -967,5 +990,8 @@ fn finalize_inlined_module(
         init_func: local_module.init_func,
         test_init: local_module.test_init,
         well_known_types: local_module.well_known_types.clone(),
-    })
+    }
+    .finish()
+    .map(Arc::new)
+    .map_err(|fault| not_deterministic(db, root, fault))
 }

@@ -204,6 +204,7 @@ impl GlobalState {
             .filter(|(mutation, _)| matches!(mutation, SourceMutation::UpsertRoot { .. }))
             .map(|(_, error)| error.to_string())
             .chain(applied.unlinked)
+            .chain(applied.skipped)
             .collect();
 
         let before = self.set_found(
@@ -249,7 +250,7 @@ impl GlobalState {
         // A reload can legitimately outlive its root (closed document in a
         // removed provisional root, a file created outside every project).
         for (mutation, error) in &applied.rejected {
-            tracing::debug!(?mutation, %error, "reload not applied");
+            tracing::debug!(%mutation, %error, "reload not applied");
         }
     }
 }

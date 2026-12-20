@@ -76,7 +76,7 @@ fn convert_toml_value<'s>(gc: &mut Gc<'s>, value: ::toml::Value) -> Result<Root<
         ::toml::Value::Boolean(b) => Ok(gc.alloc_bool(b)),
         ::toml::Value::Datetime(datetime) => convert_toml_datetime(gc, datetime),
         ::toml::Value::Array(values) => {
-            let mut builder = gc.array_builder::<Any>(values.len());
+            let mut builder = gc.toml_array_builder(values.len());
             for item in values {
                 gc.try_scoped_unit::<String>(|sub| {
                     let elem = convert_toml_value(sub, item)?;
@@ -95,7 +95,7 @@ fn convert_toml_table<'s>(
     map: ::toml::Table,
     source: Option<&str>,
 ) -> Result<Root<'s, Table::Instance>, String> {
-    let mut builder = gc.map_builder::<Str, Any>(map.len());
+    let mut builder = gc.toml_map_builder(map.len());
     for (k, v) in map {
         gc.try_scoped_unit::<String>(|sub| {
             let k_root = sub.alloc_str(&k);

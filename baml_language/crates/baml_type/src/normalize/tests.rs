@@ -29,6 +29,17 @@ struct Ctx {
     /// How many times the algebra asked for an alias definition: a refutation
     /// that skips canonicalization never asks.
     alias_lookups: Cell<usize>,
+    /// Write heads in the reverse of their own order ([`HeadOrder`]).
+    writes_heads_reversed: bool,
+}
+
+/// The reverse of the heads' own order, and none of it known.
+impl HeadOrder<DeclName> for Ctx {
+    type Arbitrary = ();
+
+    fn relation(&self, a: &DeclName, b: &DeclName) -> Relation<()> {
+        Relation::Arbitrary(b.cmp(a), ())
+    }
 }
 
 fn nominal_head(ty: &Ty) -> Option<DeclName> {
@@ -52,6 +63,11 @@ fn primitive_name(ty: &Ty) -> Option<&'static str> {
 }
 
 impl TypeContext for Ctx {
+    fn head_order(&self) -> Option<&dyn WrittenOrder<DeclName>> {
+        self.writes_heads_reversed
+            .then_some(self as &dyn WrittenOrder<DeclName>)
+    }
+
     /// A name-based context represents a declaration by its own name, so this
     /// is the identity — no resolution step, and never `None`.
     fn well_known(&self, head: WellKnownHead) -> Option<DeclName> {
@@ -2341,4 +2357,643 @@ fn opaque_generic_alias_carrying_rec_var_normalizes_and_renders_without_panickin
             )),
         ])
     );
+}
+
+// ── the order a context writes heads in ─────────────────────────────────────
+
+#[test]
+fn a_context_s_head_order_is_the_order_normalize_writes_unions_in() {
+    let own = Ctx::default();
+    let reversed = Ctx {
+        writes_heads_reversed: true,
+        ..Ctx::default()
+    };
+    let written = union(vec![class("B"), Ty::String, class("A"), list(class("C"))]);
+
+    // A member without a head keeps its place among the shapes; heads follow
+    // the context.
+    assert_eq!(
+        own.normalize(&written),
+        union(vec![Ty::String, class("A"), class("B"), list(class("C"))])
+    );
+    assert_eq!(
+        reversed.normalize(&written),
+        union(vec![Ty::String, class("B"), class("A"), list(class("C"))])
+    );
+
+    // Inside another type too, and a head's arguments are compared in it.
+    let nested = list(union(vec![
+        class1("Box", class("A")),
+        class1("Box", class("B")),
+    ]));
+    assert_eq!(
+        reversed.normalize(&nested),
+        list(union(vec![
+            class1("Box", class("B")),
+            class1("Box", class("A")),
+        ]))
+    );
+
+    // The order changes what is written and no judgment.
+    assert!(reversed.equivalent(&written, &own.normalize(&written)));
+    assert!(reversed.is_subtype(&class("A"), &written));
+}
+
+#[test]
+fn an_unresolved_generic_alias_is_written_in_the_context_s_head_order() {
+    let reversed = Ctx {
+        writes_heads_reversed: true,
+        ..Ctx::default()
+    };
+    let unknown = |name: &str, arg: Ty| Ty::GenericTypeAlias(qtn(name), Box::new([arg]));
+    // By its head, then its arguments, and inside its arguments too.
+    let a_or_b = || union(vec![class("A"), class("B")]);
+    let b_or_a = || union(vec![class("B"), class("A")]);
+    assert_eq!(
+        reversed.normalize(&union(vec![
+            unknown("F", class("A")),
+            unknown("F", class("B")),
+            unknown("G", a_or_b()),
+        ])),
+        union(vec![
+            unknown("G", b_or_a()),
+            unknown("F", class("B")),
+            unknown("F", class("A")),
+        ])
+    );
+}
+
+#[test]
+fn a_recursive_alias_is_rendered_in_the_context_s_head_order() {
+    let aliases = || {
+        let mut ctx = Ctx::default();
+        ctx.aliases.insert(
+            qtn("Tree"),
+            union(vec![class("B"), class("A"), list(alias("Tree"))]),
+        );
+        ctx
+    };
+    let own = aliases();
+    let reversed = Ctx {
+        writes_heads_reversed: true,
+        ..aliases()
+    };
+    assert_eq!(
+        own.normalize(&alias("Tree")),
+        union(vec![class("A"), class("B"), list(alias("Tree"))])
+    );
+    assert_eq!(
+        reversed.normalize(&alias("Tree")),
+        union(vec![class("B"), class("A"), list(alias("Tree"))])
+    );
+    assert!(reversed.equivalent(&alias("Tree"), &own.normalize(&alias("Tree"))));
+}
+
+/// Packages by the reverse of their roots' own order, every answer known:
+/// the shape of an order that cannot say [`Relation::Arbitrary`].
+struct PackagesReversed;
+
+impl PackageOrder<baml_base::SourceRoot> for PackagesReversed {
+    type Arbitrary = std::convert::Infallible;
+
+    fn relation(
+        &self,
+        a: &baml_base::SourceRoot,
+        b: &baml_base::SourceRoot,
+    ) -> Relation<std::convert::Infallible> {
+        Relation::Known(b.cmp(a))
+    }
+}
+
+#[test]
+fn a_package_order_orders_packages_and_names_order_one_package_s_heads() {
+    let head = |package: &str, namespace: &[&str], name: &str| {
+        crate::test_roots::new(
+            Name::new(package),
+            namespace.iter().copied().map(Name::new).collect(),
+            Name::new(name),
+        )
+    };
+    let order = ByPackage(PackagesReversed);
+    let known = |a: &DeclName, b: &DeclName| match order.relation(a, b) {
+        Relation::Known(ordering) => ordering,
+        // `Infallible`: an order that never gives an arbitrary answer has
+        // none to match.
+        Relation::Arbitrary(_, never) => match never {},
+    };
+
+    // One package: namespace, then name, whatever the package order says.
+    let (a, b) = (head("p", &[], "Apple"), head("p", &[], "Berry"));
+    assert_eq!(known(&a, &b), std::cmp::Ordering::Less);
+    let (outer, inner) = (head("p", &[], "Zed"), head("p", &["inner"], "Apple"));
+    assert_eq!(known(&outer, &inner), std::cmp::Ordering::Less);
+    assert_eq!(known(&a, &a), std::cmp::Ordering::Equal);
+
+    // Two packages: the package order alone, names notwithstanding.
+    let (p, q) = (head("p", &[], "Apple"), head("q", &[], "Apple"));
+    assert_eq!(
+        known(&p, &q),
+        crate::test_roots::root("q").cmp(&crate::test_roots::root("p"))
+    );
+    assert_eq!(known(&p, &q), known(&q, &p).reverse());
+}
+
+// ── written order is independent of the heads' own order ───────────────────
+
+/// A context that writes heads by an explicit rank, whatever the heads' own
+/// order is: two of these with the same rank over differently spelled heads
+/// have the same written order and different algebra orders.
+struct Ranked {
+    inner: Ctx,
+    /// Heads in written order. Every head a test normalizes must be here.
+    rank: Vec<DeclName>,
+}
+
+impl HeadOrder<DeclName> for Ranked {
+    type Arbitrary = ();
+
+    fn relation(&self, a: &DeclName, b: &DeclName) -> Relation<()> {
+        let pos = |h: &DeclName| {
+            self.rank
+                .iter()
+                .position(|r| r == h)
+                .unwrap_or_else(|| panic!("unranked head {h:?}"))
+        };
+        Relation::Arbitrary(pos(a).cmp(&pos(b)), ())
+    }
+}
+
+impl TypeContext for Ranked {
+    fn head_order(&self) -> Option<&dyn WrittenOrder<DeclName>> {
+        Some(self)
+    }
+    fn well_known(&self, head: WellKnownHead) -> Option<DeclName> {
+        self.inner.well_known(head)
+    }
+    fn alias_def(&self, name: &DeclName) -> Option<Ty> {
+        self.inner.alias_def(name)
+    }
+    fn implements_interface(&self, concrete: &Ty, interface: &Interface) -> bool {
+        self.inner.implements_interface(concrete, interface)
+    }
+    fn type_var_bound(&self, param: &ParamTy) -> Vec<Interface> {
+        self.inner.type_var_bound(param)
+    }
+    fn interface_requires(&self, sub: &Interface, sup: &Interface) -> bool {
+        self.inner.interface_requires(sub, sup)
+    }
+    fn enum_variants(&self, name: &DeclName) -> Option<Vec<Name>> {
+        self.inner.enum_variants(name)
+    }
+    fn associated_type_bound(&self, interface: &Interface, assoc: Name) -> Vec<Interface> {
+        self.inner.associated_type_bound(interface, assoc)
+    }
+    fn project(
+        &self,
+        base: &Ty,
+        interface: &Interface,
+        member: &Name,
+        fuel: u32,
+    ) -> ProjectionStep {
+        self.inner.project(base, interface, member, fuel)
+    }
+}
+
+/// One spelling of a set of logical head names. The plain world spells each
+/// as itself; the flipped world spells them so the heads' own order is the
+/// reverse of the plain world's.
+struct World {
+    spelled: Vec<(&'static str, DeclName)>,
+}
+
+impl World {
+    fn new(logical: &[&'static str], flipped: bool) -> Self {
+        let mut sorted = logical.to_vec();
+        sorted.sort_unstable();
+        let spelled = sorted
+            .iter()
+            .enumerate()
+            .map(|(i, &l)| {
+                let name = if flipped {
+                    qtn(&format!("w{:03}", 999 - i))
+                } else {
+                    qtn(l)
+                };
+                (l, name)
+            })
+            .collect();
+        Self { spelled }
+    }
+
+    fn n(&self, logical: &str) -> DeclName {
+        self.spelled
+            .iter()
+            .find(|(l, _)| *l == logical)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_else(|| panic!("unknown logical head {logical}"))
+    }
+
+    /// `ty` spelled with logical names.
+    fn back(&self, ty: &Ty) -> Ty {
+        ty.map_heads(&mut |h: &DeclName| {
+            self.spelled
+                .iter()
+                .find(|(_, n)| n == h)
+                .map_or_else(|| h.clone(), |(l, _)| qtn(l))
+        })
+    }
+}
+
+/// The normal form of `build`'s type, under a context that writes heads in
+/// `written` (logical names), spelled back with logical names, in the plain
+/// and the flipped world. `build` gets the world's speller and returns the
+/// aliases and the type.
+fn in_both_worlds(
+    logical: &[&'static str],
+    written: &[&'static str],
+    build: impl Fn(&dyn Fn(&str) -> DeclName) -> (Vec<(DeclName, Ty)>, Ty),
+) -> (Ty, Ty) {
+    let run = |flipped: bool| {
+        let world = World::new(logical, flipped);
+        let n = |l: &str| world.n(l);
+        let (aliases, ty) = build(&n);
+        let mut inner = Ctx::default();
+        inner.aliases.extend(aliases);
+        let ctx = Ranked {
+            inner,
+            rank: written.iter().map(|l| world.n(l)).collect(),
+        };
+        world.back(&ctx.normalize(&ty))
+    };
+    (run(false), run(true))
+}
+
+fn c(n: &dyn Fn(&str) -> DeclName, s: &str) -> Ty {
+    Ty::Class(n(s), Box::new([]))
+}
+fn c1(n: &dyn Fn(&str) -> DeclName, s: &str, arg: Ty) -> Ty {
+    Ty::Class(n(s), Box::new([arg]))
+}
+
+#[test]
+fn written_order_control_non_recursive_nested_unions_ignore_the_heads_own_order() {
+    // Control: the non-recursive path (`order_unions`) is independent of the
+    // heads' own order.
+    let logical = ["A", "B", "Y", "Z", "Pair"];
+    let written = ["Z", "Y", "B", "A", "Pair"];
+    let (plain, flipped) = in_both_worlds(&logical, &written, |n| {
+        (
+            vec![],
+            union(vec![
+                c1(n, "Pair", union(vec![c(n, "A"), c(n, "Z")])),
+                c1(n, "Pair", union(vec![c(n, "B"), c(n, "Y")])),
+            ]),
+        )
+    });
+    assert_eq!(plain, flipped);
+}
+
+#[test]
+fn recursive_alias_with_nested_unions_ignores_the_heads_own_order() {
+    // `type T = Pair<A | Z> | Pair<B | Y> | T[]`. The renderer sorts the
+    // members of `T` by `cmp_written` over terms whose inner unions are still
+    // in the heads' own order (mu.rs `convert`, the `rendered.sort_by`), and
+    // `cmp_written` reads each union in written order whatever order it is
+    // kept in.
+    let logical = ["A", "B", "Y", "Z", "Pair", "T"];
+    let written = ["Z", "Y", "B", "A", "Pair", "T"];
+    let (plain, flipped) = in_both_worlds(&logical, &written, |n| {
+        let body = union(vec![
+            c1(n, "Pair", union(vec![c(n, "A"), c(n, "Z")])),
+            c1(n, "Pair", union(vec![c(n, "B"), c(n, "Y")])),
+            list(Ty::TypeAlias(n("T"))),
+        ]);
+        (vec![(n("T"), body)], Ty::TypeAlias(n("T")))
+    });
+    assert_eq!(plain, flipped);
+}
+
+#[test]
+fn recursive_alias_agrees_with_the_non_recursive_order() {
+    // The same two members, written by the non-recursive path and by the
+    // μ renderer, come out in one order under one context.
+    let mut ctx = Ctx {
+        writes_heads_reversed: true,
+        ..Ctx::default()
+    };
+    let pair_az = class1("Pair", union(vec![class("A"), class("Z")]));
+    let pair_by = class1("Pair", union(vec![class("B"), class("Y")]));
+    ctx.aliases.insert(
+        qtn("T"),
+        union(vec![pair_az.clone(), pair_by.clone(), list(alias("T"))]),
+    );
+    let pairs_of = |ty: Ty| -> Vec<Ty> {
+        let Ty::Union(members) = ty else {
+            panic!("expected a union, got {ty:?}")
+        };
+        members
+            .iter()
+            .filter(|m| matches!(m, Ty::Class(..)))
+            .cloned()
+            .collect()
+    };
+    let non_recursive = pairs_of(ctx.normalize(&union(vec![
+        pair_az.clone(),
+        pair_by.clone(),
+        list(class("Other")),
+    ])));
+    let recursive = pairs_of(ctx.normalize(&alias("T")));
+    assert_eq!(recursive, non_recursive);
+}
+
+#[test]
+fn two_recursive_aliases_in_one_union_ignore_the_heads_own_order() {
+    // `cmp_written` on two `Mu` members compares their bodies, which are
+    // kept in the heads' own order and read in written order.
+    let logical = ["A", "B", "Y", "Z", "T1", "T2"];
+    let written = ["Z", "Y", "B", "A", "T1", "T2"];
+    let (plain, flipped) = in_both_worlds(&logical, &written, |n| {
+        let t1 = union(vec![c(n, "A"), c(n, "Z"), list(Ty::TypeAlias(n("T1")))]);
+        let t2 = union(vec![c(n, "B"), c(n, "Y"), list(Ty::TypeAlias(n("T2")))]);
+        (
+            vec![(n("T1"), t1), (n("T2"), t2)],
+            union(vec![Ty::TypeAlias(n("T1")), Ty::TypeAlias(n("T2"))]),
+        )
+    });
+    assert_eq!(plain, flipped);
+}
+
+#[test]
+fn two_recursive_aliases_under_a_list_ignore_the_heads_own_order() {
+    // The same, one level down and without the root unfold.
+    let logical = ["A", "B", "Y", "Z", "T1", "T2"];
+    let written = ["Z", "Y", "B", "A", "T1", "T2"];
+    let (plain, flipped) = in_both_worlds(&logical, &written, |n| {
+        let t1 = union(vec![c(n, "A"), c(n, "Z"), list(Ty::TypeAlias(n("T1")))]);
+        let t2 = union(vec![c(n, "B"), c(n, "Y"), list(Ty::TypeAlias(n("T2")))]);
+        (
+            vec![(n("T1"), t1), (n("T2"), t2)],
+            list(union(vec![Ty::TypeAlias(n("T1")), Ty::TypeAlias(n("T2"))])),
+        )
+    });
+    assert_eq!(plain, flipped);
+}
+
+/// `type A = <first> | <second> | true | (A | <inner>)[]` under a context
+/// that writes `Z` before `Q`.
+fn bail_probe(first: &str, second: &str, inner: Ty) -> Ty {
+    let mut inner_ctx = Ctx::default();
+    inner_ctx.aliases.insert(
+        qtn("A"),
+        union(vec![
+            class(first),
+            class(second),
+            lit_bool(true),
+            list(union(vec![alias("A"), inner])),
+        ]),
+    );
+    let ctx = Ranked {
+        inner: inner_ctx,
+        rank: vec![qtn("Z"), qtn("Q"), qtn("A")],
+    };
+    ctx.normalize(&alias("A"))
+}
+
+fn first_class_member(ty: &Ty) -> Ty {
+    let Ty::Union(members) = ty else {
+        panic!("expected a union, got {ty:?}")
+    };
+    members
+        .iter()
+        .find(|m| matches!(m, Ty::Class(..)))
+        .cloned()
+        .unwrap_or_else(|| panic!("no class member in {ty:?}"))
+}
+
+#[test]
+fn control_recursive_alias_without_a_bool_collapse_is_in_written_order() {
+    // Control for the bail test below: with `null` in place of `false` the
+    // inner union collapses nothing, the renderer does not bail, and the
+    // output is in written order whatever the spelling.
+    let spelled_qz = bail_probe("Q", "Z", Ty::Null);
+    let spelled_zq = bail_probe("Z", "Q", Ty::Null);
+    assert_eq!(spelled_qz, spelled_zq);
+    assert_eq!(first_class_member(&spelled_qz), class("Z"));
+}
+
+#[test]
+fn mu_bail_fallback_is_in_written_order() {
+    // `type A = Q | Z | true | (A | false)[]`: the bool collapse turns the
+    // unnamed inner union into `bool | A[]`, which `A`'s union no longer
+    // covers, so the renderer bails (mu.rs `canonicalize_mu_with_render`)
+    // and renders the pre-automaton term, normalized with its aliases left
+    // as names.
+    let spelled_qz = bail_probe("Q", "Z", lit_bool(false));
+    let spelled_zq = bail_probe("Z", "Q", lit_bool(false));
+    // The output does not follow the source spelling...
+    assert_eq!(spelled_qz, spelled_zq);
+    // ...and is in written order.
+    assert_eq!(
+        first_class_member(&spelled_qz),
+        class("Z"),
+        "{spelled_qz:?}"
+    );
+}
+
+#[test]
+fn in_written_order_ignores_the_heads_own_order_in_nested_unions() {
+    // `in_written_order` sorts by `canonical_bottom_up` forms, whose nested
+    // unions are kept in the heads' own order and read in written order.
+    let logical = ["A", "B", "Y", "Z"];
+    let written = ["Z", "Y", "B", "A"];
+    let run = |flipped: bool| {
+        let world = World::new(&logical, flipped);
+        let n = |l: &str| world.n(l);
+        let ctx = Ranked {
+            inner: Ctx::default(),
+            rank: written.iter().map(|l| world.n(l)).collect(),
+        };
+        let members = vec![
+            list(union(vec![c(&n, "A"), c(&n, "Z")])),
+            list(union(vec![c(&n, "B"), c(&n, "Y")])),
+        ];
+        in_written_order(members, &ctx)
+            .iter()
+            .map(|m| world.back(m))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(run(false), run(true));
+}
+
+#[test]
+fn in_written_order_ignores_input_order_for_equal_canonical_forms() {
+    // An alias and its target have one canonical form, so their spellings
+    // decide, not which came first.
+    let mut ctx = Ctx {
+        writes_heads_reversed: true,
+        ..Ctx::default()
+    };
+    ctx.aliases.insert(qtn("AliasOfA"), class("A"));
+    let forward = in_written_order(vec![alias("AliasOfA"), class("A")], &ctx);
+    let backward = in_written_order(vec![class("A"), alias("AliasOfA")], &ctx);
+    assert_eq!(forward, backward);
+}
+
+#[test]
+fn cmp_written_is_a_total_order_over_a_varied_sample() {
+    let mut ctx = Ctx {
+        writes_heads_reversed: true,
+        ..Ctx::default()
+    };
+    int_list_alias(&mut ctx, "IntList");
+    ctx.aliases.insert(
+        qtn("TreeA"),
+        union(vec![class("A"), class("Z"), list(alias("TreeA"))]),
+    );
+    ctx.aliases.insert(
+        qtn("TreeB"),
+        union(vec![class("B"), class("Y"), list(alias("TreeB"))]),
+    );
+    ctx.aliases.insert(
+        qtn("Json"),
+        union(vec![
+            Ty::Null,
+            Ty::int(),
+            Ty::string(),
+            list(alias("Json")),
+            map_ty(Ty::string(), alias("Json")),
+        ]),
+    );
+    let pkg = |p: &str, s: &str| {
+        Ty::Class(
+            crate::test_roots::new(Name::new(p), vec![], Name::new(s)),
+            Box::new([]),
+        )
+    };
+    let tuple = |elements: Vec<Ty>| Ty::Tuple(elements.into());
+    let sample: Vec<Ty> = vec![
+        Ty::int(),
+        Ty::string(),
+        Ty::bool(),
+        Ty::Null,
+        Ty::float(),
+        lit_int(1),
+        lit_int(2),
+        lit_str("x"),
+        lit_bool(true),
+        class("A"),
+        class("B"),
+        class("Y"),
+        class("Z"),
+        pkg("p", "A"),
+        pkg("q", "A"),
+        pkg("q", "B"),
+        enum_ty("E"),
+        variant("E", "X"),
+        iface("I"),
+        class1("Box", class("A")),
+        class1("Box", class("Z")),
+        class1("Box", union(vec![class("A"), class("Z")])),
+        class1("Box", union(vec![class("B"), class("Y")])),
+        list(class("A")),
+        list(class("B")),
+        list(union(vec![class("A"), Ty::int()])),
+        list(union(vec![class("A"), class("Z")])),
+        list(union(vec![class("B"), class("Y")])),
+        map_ty(Ty::string(), class("A")),
+        map_ty(Ty::string(), class("B")),
+        tuple(vec![class("A"), class("B")]),
+        tuple(vec![class("B"), class("A")]),
+        tuple(vec![class("A")]),
+        union(vec![class("A"), class("B")]),
+        union(vec![class("A"), class("Y")]),
+        union(vec![class("Z"), Ty::int()]),
+        simple_fn(class("A"), Ty::Never),
+        simple_fn(class("B"), class("A")),
+        alias("IntList"),
+        alias("TreeA"),
+        alias("TreeB"),
+        alias("Json"),
+        list(alias("TreeA")),
+        list(alias("TreeB")),
+        typevar(0, "T"),
+        typevar(1, "U"),
+    ];
+    let order = ctx.head_order().expect("reversed context has an order");
+    let forms: Vec<NormalTy> = sample
+        .iter()
+        .map(|ty| NormalTy::canonical(ty, &ctx))
+        .collect();
+    use std::cmp::Ordering;
+    for (i, a) in forms.iter().enumerate() {
+        for (j, b) in forms.iter().enumerate() {
+            let ab = a.cmp_written(b, order);
+            let ba = b.cmp_written(a, order);
+            assert_eq!(ab, ba.reverse(), "antisymmetry: {i} vs {j}");
+            assert_eq!(ab == Ordering::Equal, a == b, "equal iff equal: {i} vs {j}");
+            for (k, c) in forms.iter().enumerate() {
+                let bc = b.cmp_written(c, order);
+                if ab != Ordering::Greater && bc != Ordering::Greater {
+                    assert_ne!(
+                        a.cmp_written(c, order),
+                        Ordering::Greater,
+                        "transitivity: {i} <= {j} <= {k}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn wide_nominal_union_normalization_preserves_distinct_classes_and_absorbs_literals() {
+    let ctx = Ctx::default();
+    let mut members: Vec<Ty> = (0..80).map(|i| class(&format!("Node{i}"))).collect();
+    // Duplicate some classes and add literals subsumed by `int` / `string`.
+    members.push(class("Node0"));
+    members.push(class("Node79"));
+    members.push(lit_int(42));
+    members.push(Ty::int());
+    members.push(Ty::string());
+    let u = union(members);
+    let norm = ctx.normalize(&u);
+    let Ty::Union(out) = &norm else {
+        panic!("expected normalized union, got {norm:?}");
+    };
+    assert_eq!(out.len(), 82, "expected 80 distinct classes + int + string");
+    assert!(ctx.is_subtype(&class("Node42"), &norm));
+    assert!(ctx.is_subtype(&lit_int(99), &norm));
+    assert!(!ctx.is_subtype(&Ty::bool(), &norm));
+}
+
+#[test]
+fn fast_subtype_preserves_unknown_precedence_for_error_target() {
+    let mut ctx = Ctx::default();
+    ctx.aliases.insert(qtn("MyUnknown"), Ty::unknown());
+    let err = Ty::error();
+    let unknown_union = union(vec![Ty::unknown(), Ty::int()]);
+    let unknown_alias = alias("MyUnknown");
+
+    let check_all = |sub: &Ty, expected: bool, label: &str| {
+        assert_eq!(ctx.is_subtype(sub, &err), expected, "plain: {label}");
+        let sub_i = interned::ClosedTy::from_plain(sub);
+        let err_i = interned::ClosedTy::from_plain(&err);
+        assert_eq!(
+            is_subtype_interned(&sub_i, &err_i, &ctx),
+            expected,
+            "interned: {label}"
+        );
+        let session = InternedCanonicalCache::default();
+        assert_eq!(
+            session.is_subtype(&sub_i, &err_i, &ctx),
+            expected,
+            "session: {label}"
+        );
+    };
+
+    check_all(&Ty::unknown(), false, "unknown <: error");
+    check_all(&unknown_union, false, "(unknown | int) <: error");
+    check_all(&unknown_alias, false, "MyUnknown <: error");
+    check_all(&Ty::int(), true, "int <: error");
+    check_all(&Ty::error(), true, "error <: error");
 }

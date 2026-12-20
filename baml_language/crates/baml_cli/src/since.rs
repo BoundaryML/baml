@@ -380,7 +380,7 @@ fn analyze(
             .unwrap_or(true)
     });
 
-    let (mut db, package) = build_db_from_sources(resolved);
+    let (mut db, package) = build_db_from_sources(resolved)?;
     // The graph walks every body on this thread; infer them in parallel first.
     // (The base revision's are inferred by the compile check below.)
     baml_db::prime_inference_parallel(&db);
@@ -394,11 +394,13 @@ fn analyze(
             assumptions,
         ));
     }
-    db.set_root_files(
+    if let Err(invalid) = db.set_root_files(
         package,
         base.iter()
             .map(|(path, text)| (path.as_path(), text.as_str())),
-    );
+    ) {
+        return Ok(all(format!("{invalid} at `{rev}`")));
+    }
     if baml_db::CheckedWorld::collect(&db, package).is_err() {
         return Ok(all(format!("the project does not compile at `{rev}`")));
     }
@@ -513,7 +515,7 @@ fn changed_dependency(
         resolved
             .dependencies
             .iter()
-            .flat_map(|dependency| &dependency.files)
+            .flat_map(|dependency| dependency.files.iter())
     };
     let before = files_at(root, commit, loaded().map(|(path, _)| path.clone()))?;
     Ok(loaded()

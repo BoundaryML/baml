@@ -82,7 +82,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use super::{Head, MuDisplay, NormalParam, NormalTy, TypeContext};
+use super::{Head, MuDisplay, NormalParam, NormalTy, TypeContext, WrittenOrder};
 use crate::{FunctionParamMode, Name, Ty};
 
 /// Canonicalize a term containing at least one μ-binder.
@@ -99,7 +99,7 @@ pub(super) fn canonicalize_mu<H: Head, C: TypeContext<H>>(
 ) -> NormalTy<H> {
     let specials = Specials::new();
     let out = Builder::default()
-        .build(&term, &specials)
+        .build(&term, &specials, ctx.head_order())
         .epsilon_close()
         .minimize_and_absorb(ctx)
         .read_back();
@@ -109,21 +109,25 @@ pub(super) fn canonicalize_mu<H: Head, C: TypeContext<H>>(
 /// [`canonicalize_mu`] plus the root rendering for `normalize`: root-unfold-once
 /// (a recursive alias exposes its head constructor; nested recursion folds to
 /// alias names). The bail fallback renders the input term via its interim
-/// (legacy) displays — a correct, merely less-canonical spelling.
+/// (legacy) displays — a correct, merely less-canonical spelling, in the
+/// order `ctx` writes unions in.
 pub(super) fn canonicalize_mu_with_render<H: Head, C: TypeContext<H>>(
     term: NormalTy<H>,
     ctx: &C,
 ) -> (NormalTy<H>, Ty<H>) {
     let specials = Specials::new();
     let minimal = Builder::default()
-        .build(&term, &specials)
+        .build(&term, &specials, ctx.head_order())
         .epsilon_close()
         .minimize_and_absorb(ctx);
     if let (Some(t), Some(r)) = (minimal.read_back(), minimal.render_root()) {
         return (t, r);
     }
     drop(minimal);
-    let rendered = term.clone().into_ty();
+    // The displays spell the recursion as its source did, aliases by name.
+    // Normalized with those names left alone, the spelling keeps its
+    // meaning and its unions come out in the order `ctx` writes.
+    let rendered = NormalTy::render_unaliased(&term.clone().into_ty(), ctx);
     (term, rendered)
 }
 
@@ -261,10 +265,12 @@ struct Automaton<'a, H: Head> {
     bool_leaf: LeafId,
     lit_true: LeafId,
     lit_false: LeafId,
+    /// The order the context writes heads in; see [`Self::cmp_heads`].
+    head_order: Option<&'a dyn WrittenOrder<H>>,
 }
 
 impl<'a, H: Head> Automaton<'a, H> {
-    fn new(specials: &'a Specials<H>) -> Self {
+    fn new(specials: &'a Specials<H>, head_order: Option<&'a dyn WrittenOrder<H>>) -> Self {
         let mut leaves = Interner::default();
         let never = LeafId(leaves.intern(&specials.never));
         let unknown_top = LeafId(leaves.intern(&specials.unknown_top));
@@ -282,6 +288,17 @@ impl<'a, H: Head> Automaton<'a, H> {
             bool_leaf,
             lit_true,
             lit_false,
+            head_order,
+        }
+    }
+
+    /// Two heads in the order a rendering shows them in: the context's, or
+    /// the heads' own when the context has none. Only what is rendered asks;
+    /// the automaton's own tables stay in the heads' own order.
+    fn cmp_heads(&self, a: &H, b: &H) -> std::cmp::Ordering {
+        match self.head_order {
+            Some(order) => order.ordering(a, b),
+            None => a.cmp(b),
         }
     }
 
@@ -323,15 +340,15 @@ impl<'a, H: Head> Automaton<'a, H> {
         matches!(self.node(s), Node::Leaf(l) if *l == self.unknown_top)
     }
 
-    /// The lexicographically least alias name of `s`, if any — the
-    /// deterministic representative for rendering. (State name sets are keyed
-    /// by id; representative selection orders by the *names*.)
+    /// The least alias name of `s` in [rendering order](Self::cmp_heads), if
+    /// any — the deterministic representative for rendering. (State name sets
+    /// are keyed by id; representative selection orders by the *names*.)
     fn representative_name(&self, s: StateId) -> Option<&'a H> {
         self.states[self.resolve(s)]
             .names
             .iter()
             .map(|&id| self.names.get(id.0))
-            .min()
+            .min_by(|a, b| self.cmp_heads(a, b))
     }
 
     /// All states reachable from `root` (resolved ids, ascending — the
@@ -395,8 +412,9 @@ impl Builder {
         mut self,
         term: &'a NormalTy<H>,
         specials: &'a Specials<H>,
+        head_order: Option<&'a dyn WrittenOrder<H>>,
     ) -> Built<'a, H> {
-        let mut auto = Automaton::new(specials);
+        let mut auto = Automaton::new(specials, head_order);
         let root = self.intern_term(&mut auto, term);
         debug_assert!(self.binders.is_empty());
         Built { auto, root }
@@ -1388,9 +1406,16 @@ fn convert<H: Head>(
                         .collect();
                     converted.sort();
                     converted.dedup_by(|a, b| a.0 == b.0);
-                    rec.union_orders
-                        .entry(*state)
-                        .or_insert_with(|| converted.iter().map(|(_, s)| *s).collect());
+                    // The term keeps the algebra's order, which is what makes
+                    // equal terms equal. What is rendered follows the
+                    // context's.
+                    rec.union_orders.entry(*state).or_insert_with(|| {
+                        let mut rendered: Vec<&(NormalTy<H>, StateId)> = converted.iter().collect();
+                        if let Some(order) = auto.head_order {
+                            rendered.sort_by(|a, b| a.0.cmp_written(&b.0, order));
+                        }
+                        rendered.into_iter().map(|(_, s)| *s).collect()
+                    });
                     let mut members: Vec<NormalTy<H>> =
                         converted.into_iter().map(|(t, _)| t).collect();
                     match members.len() {
@@ -1578,8 +1603,10 @@ impl<'x, 'a, H: Head> Renderer<'x, 'a, H> {
             })
             .collect();
         candidates.sort_by(|(a, _), (b, _)| {
-            auto.representative_name(*a)
-                .cmp(&auto.representative_name(*b))
+            match (auto.representative_name(*a), auto.representative_name(*b)) {
+                (Some(a), Some(b)) => auto.cmp_heads(a, b),
+                (a, b) => a.is_some().cmp(&b.is_some()),
+            }
         });
         Self {
             auto,

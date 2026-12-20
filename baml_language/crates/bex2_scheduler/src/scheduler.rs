@@ -17,12 +17,14 @@ use std::{
     task::{Context, Poll},
 };
 
+#[cfg(not(stackless))]
+pub use backend::StackfulInitOutcome;
 use backend::{BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes};
 use bex2_abi::{
     FUTURE_PENDING, OSWorker, RtPanic, Runtime, WellKnownClass, array_storage_data_ptr,
     instance_slots_ptr, lookup_class_cleanup, value_as_raw_ptr, value_layout,
 };
-use bex2_heap::{OnGcCompleteHook, RootVisitor, instance_to_value};
+use bex2_heap::{OnGcCompleteHook, RootVisitor, StackMaps, instance_to_value};
 use bex2_heap_types::{
     ArrayObject, BigIntObject, BoundMethodObject, ClosureObject, FUTURE_CANCELLED, FUTURE_ERROR,
     FUTURE_READY, FutureObject, InstanceObject, Object, ObjectHeaderFlags, ObjectLayout,
@@ -330,10 +332,15 @@ pub fn register_io_poller(ops: &'static IoPollerOps, state: *mut c_void) -> bool
     if !GLOBAL_IO_POLLER_OPS.load(Ordering::Acquire).is_null() {
         return false;
     }
-    // Store `state` BEFORE publishing `ops` with `Release` so readers loading `ops` (Acquire)
-    // always observe the initialized `state`.
+    // Store `state` BEFORE publishing `ops` with `SeqCst` so readers loading `ops`
+    // always observe the initialized `state`, and close the Dekker race with any
+    // worker parking in pure-compute `timer_parker`.
     GLOBAL_IO_POLLER_STATE.store(state, Ordering::Release);
-    GLOBAL_IO_POLLER_OPS.store(ptr::from_ref(ops).cast_mut(), Ordering::Release);
+    GLOBAL_IO_POLLER_OPS.store(ptr::from_ref(ops).cast_mut(), Ordering::SeqCst);
+    if let Some(sched) = current_scheduler() {
+        // SAFETY: `current_scheduler()` returns a live `BexScheduler` on this worker thread.
+        unsafe { (*sched).on_io_poller_registered() };
+    }
     true
 }
 
@@ -350,7 +357,11 @@ pub unsafe fn register_io_poller_raw(ops: *const IoPollerOps, state: *mut c_void
         return false;
     }
     GLOBAL_IO_POLLER_STATE.store(state, Ordering::Release);
-    GLOBAL_IO_POLLER_OPS.store(ops.cast_mut(), Ordering::Release);
+    GLOBAL_IO_POLLER_OPS.store(ops.cast_mut(), Ordering::SeqCst);
+    if let Some(sched) = current_scheduler() {
+        // SAFETY: `current_scheduler()` returns a live `BexScheduler` on this worker thread.
+        unsafe { (*sched).on_io_poller_registered() };
+    }
     true
 }
 
@@ -382,7 +393,11 @@ pub unsafe fn get_or_init_io_poller(
     let state = unsafe { init_fn() };
     GLOBAL_IO_POLLER_STATE.store(state, Ordering::Release);
     if !ops.is_null() {
-        GLOBAL_IO_POLLER_OPS.store(ops.cast_mut(), Ordering::Release);
+        GLOBAL_IO_POLLER_OPS.store(ops.cast_mut(), Ordering::SeqCst);
+        if let Some(sched) = current_scheduler() {
+            // SAFETY: `current_scheduler()` returns a live `BexScheduler` on this worker thread.
+            unsafe { (*sched).on_io_poller_registered() };
+        }
     }
     state
 }
@@ -778,18 +793,22 @@ fn on_finalizers_enqueued_cb(context: *const c_void) {
     scheduler.wake_finalizer_task();
 }
 
-/// Stop-The-World GC `ExtraRootVisitorFn` registered on `Runtime.safepoint`.
-unsafe fn visit_scheduler_roots(context: *const c_void, visitor: &mut dyn RootVisitor) {
+/// Stop-The-World GC `ExtraStackMapRootVisitorFn` registered on `Runtime.safepoint`.
+unsafe fn visit_scheduler_roots(
+    context: *const c_void,
+    stack_maps: &StackMaps,
+    visitor: &mut dyn RootVisitor,
+) {
     if context.is_null() {
         return;
     }
     // SAFETY: Registered by `BexScheduler::with_worker_count` and removed before drop.
     let scheduler = unsafe { &*context.cast::<BexScheduler>() };
     // SAFETY: Called exclusively during Stop-The-World GC while all `OSWorker`s are paused.
+    // Uses the coordinator's live `stack_maps` so suspended tasks inside dynamically grafted
+    // Native Scions are traced with the exact same table as running workers.
     unsafe {
-        scheduler
-            .tasks
-            .visit_gc_roots(&scheduler.runtime.stack_maps, visitor);
+        scheduler.tasks.visit_gc_roots(stack_maps, visitor);
         scheduler.pkg_init.visit_gc_roots(visitor);
         scheduler.visit_backend_gc_roots(visitor);
     }
@@ -895,7 +914,7 @@ impl BexScheduler {
             sched
                 .runtime
                 .safepoint
-                .add_extra_root_visitor(visit_scheduler_roots, raw_ptr.cast_const());
+                .add_extra_stack_map_root_visitor(visit_scheduler_roots, raw_ptr.cast_const());
             sched.runtime.safepoint.set_on_finalizers_enqueued(Some((
                 on_finalizers_enqueued_cb,
                 raw_ptr.cast_const(),
@@ -970,7 +989,8 @@ impl BexScheduler {
     pub unsafe fn set_local_io_poller(&self, ops: *const IoPollerOps, state: *mut c_void) {
         self.local_io_poller_state.store(state, Ordering::Release);
         self.local_io_poller_ops
-            .store(ops.cast_mut(), Ordering::Release);
+            .store(ops.cast_mut(), Ordering::SeqCst);
+        self.on_io_poller_registered();
     }
 
     /// Installs a per-scheduler [`NetWaitOps`] override (primarily for isolated tests).
@@ -1459,7 +1479,7 @@ impl BexScheduler {
             .clear_on_finalizers_enqueued(self_ptr);
         self.runtime
             .safepoint
-            .remove_extra_root_visitor(visit_scheduler_roots, self_ptr);
+            .remove_extra_stack_map_root_visitor(visit_scheduler_roots, self_ptr);
         self.runtime
             .scheduler
             .store(ptr::null_mut(), Ordering::Release);
@@ -2096,7 +2116,7 @@ impl BexScheduler {
     /// deferred wakeup completion, `enter_task`, and any resulting `ParkOp`.
     fn run_task_step(self: &Arc<Self>, slot: usize, worker: &mut OSWorker, task: *mut BexTask) {
         let ws = &self.workers[slot];
-        let turn = backend::TaskTurn::begin(worker);
+        let turn = backend::TaskTurn::begin(worker, ws);
         loop {
             // SAFETY: Exclusive runnable ownership of `task`.
             let t = unsafe { &mut *task };
@@ -2417,6 +2437,7 @@ impl BexScheduler {
     }
 
     fn finish_and_free_spawned_task(&self, slot: Option<usize>, task: *mut BexTask) {
+        let on_done = unsafe { (*task).on_done.take() };
         let (sem_wakes, atomic_wakes) = self.release_task_resources(slot, task);
         // SAFETY: `task` is `TASK_DEAD`, stack released, cancel node finished.
         unsafe { self.free_task_fast(slot, task) };
@@ -2426,6 +2447,9 @@ impl BexScheduler {
         }
         for (w, g) in atomic_wakes {
             self.wake_task(w, g);
+        }
+        if let Some(cb) = on_done {
+            cb();
         }
     }
 
@@ -4190,7 +4214,7 @@ impl Drop for BexScheduler {
         {
             self.runtime
                 .safepoint
-                .remove_extra_root_visitor(visit_scheduler_roots, self_ptr.cast_const());
+                .remove_extra_stack_map_root_visitor(visit_scheduler_roots, self_ptr.cast_const());
         }
 
         // Tear down any BEP-092 `active_async_op` chains still parked on live slab

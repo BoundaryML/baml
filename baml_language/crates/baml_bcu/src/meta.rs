@@ -11,7 +11,7 @@ use std::{
 use baml_base::{ClaimedIdentity, Name, RustPayloadKind};
 use baml_type::{
     BuiltinKind, DefaultCompilerHead, FunctionParamTy, Head, Interface, ParamTy, Ty, WireName,
-    wire::Locator,
+    wire::Dependencies,
 };
 use indexmap::IndexMap;
 
@@ -22,31 +22,60 @@ pub const COMPILER_VERSION: &str = baml_version::CANONICAL_VERSION;
 /// every head addressed by a slot of the blob's own dependency table.
 ///
 /// The table is the blob's whole view of the world outside the exporting
-/// package — a [`Locator::Direct`] entry for EVERY direct non-prelude edge,
+/// package: a [`Locator::Package`] entry for EVERY direct non-prelude edge,
 /// carrying the digest of the interface the export read, so this blob's
 /// digest is Merkle over its dependencies' (a change anywhere in the closure
 /// that reaches this package's surface changes it); a [`Locator::Prelude`]
-/// entry for each language package a row names; a [`Locator::Transitive`]
-/// entry for each further root a row names, identified purely by that
-/// transitive dependency's interface digest. A reader binds direct slots by
-/// edge + digest and transitive slots directly by digest; no row is ever
-/// resolved by a spelling or discovery route, so the same bytes mean the same
-/// declarations in every database and across diamond graphs.
-#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+/// entry for each language package a row names; and a [`Locator::Package`]
+/// entry for each further package a row names or an edge to one starts at.
+/// Every slot, this package's own included, holds the edges it was followed
+/// out by to reach another ([`baml_type::wire`]). A reader binds a slot by
+/// following an edge to it and checks it by digest
+/// ([`baml_type::wire::bind`]); no row is ever resolved by a
+/// spelling, so the same bytes mean the same declarations in every database.
+///
+/// [`Locator::Package`]: baml_type::wire::Locator::Package
+/// [`Locator::Prelude`]: baml_type::wire::Locator::Prelude
+///
+/// # Determinism
+///
+/// Bytes are refused on decode unless the dependency table is in the order
+/// [`Self::in_deterministic_form`] gives it, so a stored interface has one
+/// table for what its rows name. An exporter arranges before it encodes.
+#[derive(Debug, Clone, PartialEq, borsh::BorshSerialize)]
 pub struct BcuMeta {
-    /// What the exporting package's manifest claims it is (BEP-085). Part of
+    /// Which package the exporting manifest claims to be (BEP-085). Part of
     /// the payload, so the interface digest covers it: the same rows under
-    /// another name or version are another interface.
+    /// another name are another interface. Under another version they are not,
+    /// so the version is in the `.bcu` alone.
     pub claimed: ClaimedIdentity,
     /// The compiler that exported the interface ([`COMPILER_VERSION`]), in
     /// the payload for the same reason.
     pub compiler_version: String,
     /// Package dependency table:
-    /// - `DepSlot(0)` = SELF (implicit, not stored)
+    /// - `DepSlot(0)` = SELF, of which the table stores only its edges
     /// - `DepSlot(k)` = `dependencies[k - 1]`
-    pub dependencies: Vec<Locator>,
+    pub dependencies: Dependencies,
     /// All exported declarations, with every head addressed as [`WireName`].
     pub rows: PackageInterface<WireName>,
+}
+
+impl borsh::BorshDeserialize for BcuMeta {
+    fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let meta = Self {
+            claimed: borsh::BorshDeserialize::deserialize_reader(reader)?,
+            compiler_version: borsh::BorshDeserialize::deserialize_reader(reader)?,
+            dependencies: borsh::BorshDeserialize::deserialize_reader(reader)?,
+            rows: borsh::BorshDeserialize::deserialize_reader(reader)?,
+        };
+        match meta.dependencies.arrangement_fault() {
+            None => Ok(meta),
+            Some(fault) => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("the interface is not in deterministic form: {fault}"),
+            )),
+        }
+    }
 }
 
 artifact_methods!(BcuMeta, PackageInterface, ".bmeta");
@@ -229,7 +258,7 @@ map_heads_by_fields!(ExportedImpl {
 map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
     params, return_type, callable_throws, generic_param_bounds, target;
-    name, generic_params, builtin_kind, linkability
+    name, generic_params, builtin_kind, linkability, effects
 });
 map_heads_by_fields!(FunctionThrowSets { direct, transitive; });
 
@@ -539,6 +568,41 @@ pub struct ExportedValue<N: Head = DefaultCompilerHead> {
     pub ty: Ty<N>,
 }
 
+/// Wire-serializable summary of a BEP-91 effect set: bitmask of
+/// `EffectTags`, `opaque` (`Hole::Top`), `indirect` (`Hole::Indirect`),
+/// parameter-variable holes (`Hole::Param`), and dispatched interface method
+/// names (`Hole::Dispatch` and method names of `Hole::InterfaceMethod`).
+///
+/// Vectors are kept sorted and deduplicated for deterministic Borsh bytes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct ExportedEffectSet {
+    pub tags_bits: u16,
+    pub opaque: bool,
+    pub indirect: bool,
+    pub params: Vec<Name>,
+    pub dispatched_methods: Vec<Name>,
+}
+
+/// Summary of a function's BEP-91 effects carried across a package boundary
+/// in `.bmeta` ([`ExportedFunction::effects`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct ExportedEffects {
+    /// Effects incurred by calling the function.
+    pub call: ExportedEffectSet,
+    /// Value effect of what the function returns.
+    pub returns: ExportedEffectSet,
+    /// For each parameter the function may mutate/store into, the value effect
+    /// of what it stores, sorted by parameter name.
+    pub mutates: Vec<(Name, ExportedEffectSet)>,
+    /// Value effect of any parameter default that can hold a callable, sorted
+    /// by parameter name.
+    pub defaults: Vec<(Name, ExportedEffectSet)>,
+    /// Parameters unconditionally called on every path (for `$init` checks), sorted.
+    pub called_params: Vec<Name>,
+    /// Parameters unconditionally captured in the returned callable, sorted.
+    pub returned_params: Vec<Name>,
+}
+
 /// A function exported from a package (free function or method).
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
@@ -553,6 +617,9 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub builtin_kind: Option<BuiltinKind>,
     pub target: ExternalCallTarget<N>,
     pub linkability: ExternalLinkability,
+    /// BEP-91 effect summary carried across package boundaries so callers into
+    /// a served/cached package retain precise effect inference.
+    pub effects: ExportedEffects,
 }
 
 /// The stable, source-location-free identity of a callable exported across a

@@ -17,10 +17,14 @@ use baml_compiler2_emit::{
     project_source_content_hash,
 };
 use baml_compiler2_hir::package::{edge_table, world_files, world_roots};
-use baml_compiler2_hir_ty::{package_interface::export_interface_ref, render::Viewpoint};
+use baml_compiler2_hir_ty::{
+    package_interface::{export_interface_ref, rust_interface_digest},
+    render::Viewpoint,
+};
 use baml_linker::{LinkError, LinkPackage, LinkPackageId, LinkSet, link};
 pub use baml_linker_types::EmittedPackage;
 use baml_mir_linker::{MirLinkError, MirPackageInput, PackageEdge, PackageIdx};
+use baml_type::wire::Digest;
 use bex_vm_types::Program;
 
 use crate::{
@@ -406,6 +410,8 @@ pub struct ProgramPackage<A> {
     pub edges: Vec<PackageEdge>,
     /// From [`outside_suffix`].
     pub symbol_suffix: Option<String>,
+    /// From [`rust_interface_digest`].
+    pub rust_digest: Digest,
     pub artifacts: A,
 }
 
@@ -444,6 +450,7 @@ impl<A> ProgramPackages<A> {
                 kind: package.kind,
                 edges: package.edges.clone(),
                 symbol_suffix: package.symbol_suffix.clone(),
+                rust_digest: package.rust_digest,
                 meta,
                 module,
             })
@@ -488,7 +495,7 @@ impl SerializedProgram {
 /// Compile `root`'s world through the pure per-package O0 `.bmeta` + `.bcu` →
 /// `baml_mir_linker::link` + `baml_mir_linker::optimize` pipeline.
 fn compile_program_linked_mir(
-    db: &dyn baml_compiler2_emit::Db,
+    db: &ProjectDatabase,
     root: SourceRoot,
     opt: OptLevel,
 ) -> Result<baml_mir_linker::LinkedMirProgram, CompileProgramError> {
@@ -512,7 +519,7 @@ fn compile_program_linked_mir(
 /// interface (`.bmeta` shape) and O0 module (`.bcu` shape) into its
 /// artifacts.
 fn program_packages<'db, A>(
-    db: &'db dyn baml_compiler2_emit::Db,
+    db: &'db ProjectDatabase,
     root: SourceRoot,
     mut artifacts: impl FnMut(
         SourceRoot,
@@ -574,6 +581,11 @@ fn program_packages<'db, A>(
                     })
                     .collect(),
                 symbol_suffix: outside_suffix(db, &home, package),
+                // The symbols of a language package have its fixed name.
+                rust_digest: match lang.package_of(package) {
+                    Some(_) => Digest::default(),
+                    None => rust_interface_digest(db, package),
+                },
             })
         })
         .collect::<Result<_, CompileProgramError>>()?;
@@ -746,7 +758,8 @@ mod tests {
             root,
             std::path::Path::new("main.baml"),
             "function f() -> int { 0 }",
-        );
+        )
+        .unwrap();
         (db, root)
     }
 
@@ -761,7 +774,8 @@ mod tests {
         let mut add = |path: &str, kind, code: &str| {
             let dir = files.path().join(path);
             let root = db.add_source_root(SourceRootSpec::new(&dir, kind)).unwrap();
-            db.add_or_update_file_in(root, &dir.join("main.baml"), code);
+            db.add_or_update_file_in(root, &dir.join("main.baml"), code)
+                .unwrap();
             root
         };
         let app = add(
@@ -792,6 +806,132 @@ mod tests {
     }
 
     #[test]
+    fn rust_symbols_change_with_the_interface_but_not_with_tests() {
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        let mut add = |path: &str, kind| {
+            let dir = std::path::Path::new(path);
+            db.add_source_root(SourceRootSpec::new(dir, kind)).unwrap()
+        };
+        let dep = add("/dep", SourceRootKind::Workspace);
+        let app = add("/app", SourceRootKind::Workspace);
+        db.add_dependency(
+            app,
+            baml_base::Dependency {
+                name: Name::new("dep"),
+                root: dep,
+            },
+        )
+        .unwrap();
+        let write = |db: &mut ProjectDatabase, path: &str, code: &str| {
+            let root = if path.starts_with("/dep") { dep } else { app };
+            db.add_or_update_file_in(root, std::path::Path::new(path), code)
+                .unwrap();
+        };
+        let dep_code = "class Key { id int }";
+        let app_code = "class Box { size int }\n\
+                        rust function open(box: Box, key: dep.Key) -> string";
+        write(&mut db, "/dep/main.baml", dep_code);
+        write(&mut db, "/app/main.baml", app_code);
+        // `one/two/` comes before the file of `one/`.
+        write(&mut db, "/app/one/z.baml", "function one() -> int { 1 }");
+        write(
+            &mut db,
+            "/app/one/two/q.baml",
+            "function two() -> int { 2 }",
+        );
+        let digests = |db: &ProjectDatabase| [dep, app].map(|root| rust_interface_digest(db, root));
+        let before = digests(&db);
+        let interface = baml_compiler2_hir_ty::package_interface::interface_digest(&db, app);
+
+        // Tests of both packages: in a file of their own, and nested ones next
+        // to other code.
+        write(
+            &mut db,
+            "/dep/some.baml",
+            "test \"a\" { assert.equal(1, 1) }",
+        );
+        let nested = "testset \"outer\" {
+            testset \"inner\" {
+                testset \"innermost\" {
+                    for (let i in [1, 2]) {
+                        test \"t\" + i.to_string() {
+                            let same = (n: int) -> int { n };
+                            assert.equal(same(i), i)
+                        }
+                    }
+                }
+                test \"next to it\" { assert.equal(1, 1) }
+            }
+        }";
+        let with_test = format!("{app_code}\n{nested}");
+        write(&mut db, "/app/main.baml", &with_test);
+        let diagnostics = crate::ProjectDiagnostics::collect(&db);
+        assert!(crate::CheckedWorld::check(&diagnostics, app).is_ok());
+        assert_eq!(digests(&db), before);
+        let driver = std::path::Path::new("/app/driver.baml");
+        db.add_test_driver(app, driver, "function drive() -> int { 1 }")
+            .unwrap();
+        assert_eq!(digests(&db), before);
+        // With these tests, `one/` is the first folder.
+        write(
+            &mut db,
+            "/app/one/a.baml",
+            "test \"e\" { assert.equal(1, 1) }",
+        );
+        assert_eq!(digests(&db), before);
+
+        // A folder with only tests, and a driver in a folder of its own.
+        write(
+            &mut db,
+            "/app/checks/some.baml",
+            "test \"d\" { assert.equal(1, 1) }",
+        );
+        assert_eq!(digests(&db), before);
+        let folder = std::path::Path::new("/app/runner/driver.baml");
+        db.add_test_driver(app, folder, "function drive() -> int { 1 }")
+            .unwrap();
+        db.remove_file(driver);
+        assert_eq!(digests(&db), before);
+        // Code of the user at the path of a driver, after it or in its place.
+        let code = "function drive() -> int { 1 }";
+        write(&mut db, "/app/runner/driver.baml", code);
+        assert_ne!(digests(&db), before);
+        db.add_test_driver(app, folder, code).unwrap();
+        assert_eq!(digests(&db), before);
+        db.remove_file(folder);
+        write(&mut db, "/app/runner/driver.baml", code);
+        assert_ne!(digests(&db), before);
+        db.add_test_driver(app, folder, code).unwrap();
+        assert_eq!(digests(&db), before);
+        // The digest of the whole interface still has them.
+        assert_ne!(
+            baml_compiler2_hir_ty::package_interface::interface_digest(&db, app),
+            interface
+        );
+
+        // Everything else that Rust is compiled against.
+        for (from, to) in [
+            ("size int", "size string"),
+            ("size int", "size int\n color int"),
+            ("box: Box", "box: Box?"),
+            ("-> string", "-> int"),
+            ("function open", "function shut"),
+        ] {
+            write(&mut db, "/app/main.baml", &with_test.replace(from, to));
+            let [same, changed] = digests(&db);
+            assert_eq!(same, before[0]);
+            assert_ne!(changed, before[1], "{from} -> {to}");
+        }
+        write(&mut db, "/app/main.baml", &with_test);
+        assert_eq!(digests(&db), before);
+        write(&mut db, "/dep/main.baml", "class Key { id string }");
+        let [dep_digest, app_digest] = digests(&db);
+        assert_ne!(dep_digest, before[0]);
+        assert_ne!(app_digest, before[1], "a type of a dependency");
+    }
+
+    #[test]
     fn root_application_version_survives_artifacts_and_metadata_only_updates() {
         let mut db = ProjectDatabase::new();
         db.ensure_stdlib_sources();
@@ -805,11 +945,12 @@ mod tests {
             root,
             std::path::Path::new("/version-test/main.baml"),
             "function f() -> int { 0 }",
-        );
+        )
+        .unwrap();
         for version in [None, Some("1.2.3+build.4"), Some("2.0.0-beta.1"), None] {
-            db.set_claimed_identity(
+            db.set_package_claim(
                 root,
-                baml_base::ClaimedIdentity {
+                baml_base::PackageClaim {
                     version: version.map(str::to_owned),
                     ..Default::default()
                 },

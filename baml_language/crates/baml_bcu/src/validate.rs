@@ -1,5 +1,5 @@
 //! Structural validation of MIR and its declarations, over any id space: a
-//! [`BcuModule`]'s local-or-import tables or a linked program's global ones.
+//! [`crate::BcuModule`]'s local-or-import tables or a linked program's global ones.
 
 use std::{fmt::Write as _, ops::ControlFlow};
 
@@ -12,10 +12,10 @@ use crate::{
         BlockId, BlockUse, FuncUse, GlobalUse, InlineScopeId, Local, LocalUse, MirFunction,
         MirFunctionBody, MirVisitor, Rvalue, Terminator,
     },
-    module::{BcuModule, FuncKey},
+    module::FuncKey,
 };
 
-/// Structural invariant violation detected by [`BcuModule::validate`] or a
+/// Structural invariant violation detected by [`crate::BcuModuleTables::validate`] or a
 /// linked program's validation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BcuValidationError {
@@ -164,7 +164,7 @@ pub trait IdSpace {
     fn func_key(&self, id: FuncId) -> &FuncKey;
 }
 
-impl IdSpace for BcuModule {
+impl IdSpace for crate::BcuModuleTables {
     fn type_defs(&self) -> Bounds {
         Bounds {
             local: self.type_defs.local_len(),
@@ -580,7 +580,7 @@ impl<'m, S: IdSpace + ?Sized> MirVisitor<'m, BcuValidationError> for Validator<'
     }
 }
 
-impl BcuModule {
+impl crate::BcuModuleTables {
     /// Verify all internal table bounds, span ranges, CFG references, and
     /// local/import invariants.
     ///

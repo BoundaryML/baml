@@ -409,17 +409,17 @@ fn function_source_position(
     let (line, character) = baml_base::line_index::LineIndex::new(source_file.text(db))
         .offset_to_position(offset)
         .unwrap_or_default();
-    let path = source_file.path(db);
-    let root = source_file.source_root(db);
-    let relative_path = match root.kind(db) {
-        baml_base::SourceRootKind::Workspace => path.strip_prefix(root.path(db)).unwrap_or(&path),
+    let file = match source_file.source_root(db).kind(db) {
+        baml_base::SourceRootKind::Workspace => source_file.path(db).to_string(),
         baml_base::SourceRootKind::Stdlib
         | baml_base::SourceRootKind::Dependency
-        | baml_base::SourceRootKind::Dynamic => &path,
+        | baml_base::SourceRootKind::Dynamic => {
+            db.file_location(source_file).to_string_lossy().into_owned()
+        }
     };
 
     FunctionSourcePosition {
-        file: relative_path.to_string_lossy().into_owned(),
+        file,
         line: line.saturating_add(1),
         column: character.saturating_add(1),
     }

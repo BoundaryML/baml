@@ -39,6 +39,7 @@ macro_rules! artifact_methods {
     };
 }
 
+pub mod deterministic;
 pub mod ids;
 pub mod mangle;
 pub mod meta;
@@ -58,16 +59,17 @@ pub use mangle::{
     mangle_rust_method,
 };
 pub use meta::{
-    BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs,
-    ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType, ExportedValue,
-    ExternalCallTarget, ExternalLinkability, FunctionThrowSets, PackageInterface, ReExport,
-    ThrowFact, throw_set_key,
+    BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEffectSet,
+    ExportedEffects, ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedImplOrigin,
+    ExportedType, ExportedValue, ExternalCallTarget, ExternalLinkability, FunctionThrowSets,
+    PackageInterface, ReExport, ThrowFact, throw_set_key,
 };
 pub use mir::RustFnMeta;
 pub use module::{
-    BcuModule, FuncKey, LocalClassDecl, LocalClassField, LocalEnumDecl, LocalEnumVariant,
-    LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod,
-    LocalTypeDecl, LocalTypeDef, RustClassMeta, WellKnownType,
+    BcuModule, BcuModuleTables, FuncKey, LocalClassDecl, LocalClassField, LocalEnumDecl,
+    LocalEnumVariant, LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField,
+    LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef, NotDeterministic, RustClassMeta,
+    WellKnownType,
 };
 pub use rust_abi::{RustCallAbi, ScalarAbi};
 pub use validate::{BcuValidationError, Bounds, IdSpace, validate_local_tables};

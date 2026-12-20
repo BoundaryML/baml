@@ -9,15 +9,13 @@ use baml_bcu::{
 };
 use baml_compiler2_hir::{
     contributions::Definition,
+    file_package::artifact_source_path,
     item_data::{
         class_data, file_functions, file_impls, file_lets, function_data, impl_block_data,
         interface_data, let_data, method_owner,
     },
     loc::{DeclRef, ImplLoc},
-    package::{
-        edge_table, is_served_from_interface, lang_roots, package_functions, package_items,
-        visible_packages,
-    },
+    package::{is_served_from_interface, package_functions, package_items, visible_packages},
 };
 use baml_compiler2_hir_ty::{
     extern_loc::{
@@ -27,52 +25,16 @@ use baml_compiler2_hir_ty::{
     lower::qualify_def,
     package_interface::{interface_digest, package_interface},
 };
-use baml_type::{
-    DeclName, WireName,
-    wire::{DepSlot, Digest, Locator},
-};
+use baml_type::{DeclName, WireName, wire::DepSlot};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use super::{
     BcuLookup, DeclBound, DeclImplKey, ResolvedFunc, decl_impl_key_for_source_block,
-    decl_impl_key_from_identity, relative_source_path,
+    decl_impl_key_from_identity,
 };
 
-/// Error returned when binding a [`BcuModule`]'s dependency table against a
-/// database fails.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BcuResolveError {
-    MissingPrelude(baml_base::LangPackage),
-    MissingEdge { from: String, edge: Name },
-    MissingTransitiveDependency { slot: u32, digest: Digest },
-    AmbiguousTransitiveDependency { slot: u32, digest: Digest },
-}
-
-impl std::fmt::Display for BcuResolveError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::MissingPrelude(pkg) => {
-                write!(
-                    f,
-                    "prelude package `{pkg:?}` is not installed in this database"
-                )
-            }
-            Self::MissingEdge { from, edge } => {
-                write!(f, "dependency edge `{edge}` not found on package `{from}`")
-            }
-            Self::MissingTransitiveDependency { slot, digest } => write!(
-                f,
-                "transitive dependency slot {slot} with digest {digest:02x?} not found in dependency closure"
-            ),
-            Self::AmbiguousTransitiveDependency { slot, digest } => write!(
-                f,
-                "transitive dependency slot {slot} with digest {digest:02x?} is ambiguous across multiple reachable packages"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for BcuResolveError {}
+/// Why a [`BcuModule`]'s dependency table does not bind against a database.
+pub type BcuResolveError = baml_type::wire::BindError;
 
 #[salsa::tracked(returns(ref))]
 fn source_impl_index(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<DeclImplKey, ImplLoc<'_>> {
@@ -308,49 +270,11 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         root: SourceRoot,
         module: &'a BcuModule,
     ) -> Result<Self, BcuResolveError> {
-        let lang = lang_roots(db);
-        let mut slot_roots = Vec::with_capacity(module.dependencies.len() + 1);
-        slot_roots.push(root); // DepSlot::SELF
-        let mut transitive_by_digest: Option<FxHashMap<Digest, Option<SourceRoot>>> = None;
-
-        for (index, locator) in module.dependencies.iter().enumerate() {
-            let bound = match locator {
-                Locator::Prelude(lang_pkg) => lang
-                    .get(*lang_pkg)
-                    .ok_or(BcuResolveError::MissingPrelude(*lang_pkg))?,
-                Locator::Direct { edge, .. } => edge_table(db, root)
-                    .iter()
-                    .find_map(|(name, target)| (name == edge).then_some(*target))
-                    .ok_or_else(|| BcuResolveError::MissingEdge {
-                        from: root.path(db).display().to_string(),
-                        edge: edge.clone(),
-                    })?,
-                Locator::Transitive { digest } => {
-                    let index_map = transitive_by_digest.get_or_insert_with(|| {
-                        baml_compiler2_hir_ty::package_interface::reachable_ordinary_by_digest(
-                            db, root,
-                        )
-                    });
-                    let slot = DepSlot::of_dependency_index(index).0;
-                    match index_map.get(digest) {
-                        Some(Some(target)) => *target,
-                        Some(None) => {
-                            return Err(BcuResolveError::AmbiguousTransitiveDependency {
-                                slot,
-                                digest: *digest,
-                            });
-                        }
-                        None => {
-                            return Err(BcuResolveError::MissingTransitiveDependency {
-                                slot,
-                                digest: *digest,
-                            });
-                        }
-                    }
-                }
-            };
-            slot_roots.push(bound);
-        }
+        let slot_roots = baml_type::wire::bind(
+            &baml_compiler2_hir_ty::package_interface::Roots(db),
+            root,
+            &module.dependencies,
+        )?;
 
         Ok(Self {
             db,
@@ -370,7 +294,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
             let mut own_path_to_file: FxHashMap<String, SourceFile> =
                 FxHashMap::with_capacity_and_hasher(root_files.len(), FxBuildHasher);
             for &file in root_files {
-                own_path_to_file.insert(relative_source_path(db, file), file);
+                own_path_to_file.insert(artifact_source_path(db, file), file);
             }
 
             let mut foreign_owner_by_file: FxHashMap<usize, SourceRoot> = FxHashMap::default();
@@ -394,7 +318,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                         owner
                             .files(db)
                             .iter()
-                            .map(|&f| (relative_source_path(db, f), f))
+                            .map(|&f| (artifact_source_path(db, f), f))
                             .collect()
                     });
                     resolved.push(owner_map.get(rel).copied());
@@ -415,7 +339,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                     }
                     for &file in dep_root.files(db) {
                         foreign_path_to_file
-                            .entry(relative_source_path(db, file))
+                            .entry(artifact_source_path(db, file))
                             .or_insert(file);
                     }
                 }
@@ -425,7 +349,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                     }
                     for &file in pkg_root.files(db) {
                         foreign_path_to_file
-                            .entry(relative_source_path(db, file))
+                            .entry(artifact_source_path(db, file))
                             .or_insert(file);
                     }
                 }
@@ -437,7 +361,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                             .iter()
                             .filter(|&&r| r != self.root)
                             .flat_map(|&r| r.files(db).iter().copied())
-                            .find(|&f| relative_source_path(db, f) == rel)
+                            .find(|&f| artifact_source_path(db, f) == rel)
                     })
                 };
 

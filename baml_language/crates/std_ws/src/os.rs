@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use baml_native_rt::{Any, AsyncCx, AsyncRoot, BigInt, ValueKind};
+use baml_native_rt::{Any, AsyncCx, AsyncRoot, BigInt, Shared, ValueKind};
 use bex2_async_io::{
     AsyncTcpStream, ConnectDeadline, MaybeTlsStream, NativeTaskHandle, TlsStream,
     proxy::{
@@ -19,22 +19,27 @@ use bex2_async_io::{
     },
     server_name_from_host, spawn_native,
 };
-use hyper::rt::{Read as HyperRead, ReadBuf, Write as HyperWrite};
+use hyper::{
+    rt::{Read as HyperRead, ReadBuf, Write as HyperWrite},
+    upgrade::Upgraded,
+};
 use rustls::{ClientConfig, RootCertStore};
 use tungstenite::{
     Error as WsError, HandshakeError, Message as WsMessage, WebSocket as TungsteniteWs,
     client::IntoClientRequest as _,
-    protocol::{CloseFrame, frame::coding::CloseCode},
+    protocol::{CloseFrame, Role, frame::coding::CloseCode},
 };
 
 use crate::{
     bindings::{
-        AsyncGcThrow, OwnedThrow,
+        AsyncGcThrow, AsyncPanic, OwnedThrow,
         errors::{InvalidArgument, Io, Timeout},
-        ws::{CloseEvent, ConnectError},
+        http::_Upgraded,
+        panics::Unreachable,
+        ws::{CloseEvent, ConnectError, WebSocket as WebSocketBindings},
     },
     check_close_args, close_event, duration_to_owned, optional_timeout_from_le_bytes,
-    validate_ws_headers, validate_ws_url,
+    redact_ws_url, validate_ws_headers, validate_ws_url,
 };
 
 const MAX_INCOMING_QUEUE: usize = 64;
@@ -69,7 +74,18 @@ fn tls_client_config() -> Arc<ClientConfig> {
 // Sans-IO Bridge: `hyper::rt::{Read, Write}` <-> `std::io::{Read, Write}`
 // ============================================================================
 
-type WsTransport = MaybeTlsStream<MaybeTlsStream<AsyncTcpStream>>;
+/// A connection a WebSocket runs over: one `baml.ws.connect` opened, or one
+/// `baml.http.Server` upgraded.
+trait WsIo: HyperRead + HyperWrite + Send + Unpin {}
+
+impl<S: HyperRead + HyperWrite + Send + Unpin> WsIo for S {}
+
+type WsTransport = Box<dyn WsIo>;
+
+/// What `baml.http.Server` makes a `baml.http._Upgraded` of: the connection
+/// it upgraded, until `_accept_upgraded` takes it. `std_http` spells the same
+/// type; see [`Shared`] for why it is not a type of its own.
+type UpgradedConn = Shared<Mutex<Option<Upgraded>>, _Upgraded::Instance>;
 
 /// Bridges a non-blocking `hyper::rt::{Read, Write}` transport to `tungstenite`'s
 /// `std::io::{Read, Write}` interface, mapping `Poll::Pending` to `WouldBlock`.
@@ -325,12 +341,52 @@ fn is_would_block(err: &WsError) -> bool {
     matches!(err, WsError::Io(e) if e.kind() == io::ErrorKind::WouldBlock)
 }
 
+/// Writes everything queued up to the reply to the peer's close. As a server,
+/// tungstenite reports `ConnectionClosed` once it has handed the reply to the
+/// transport, without flushing that, and TLS may still hold it. Called again
+/// after that, it reports `AlreadyClosed`.
+fn flush_close<S: HyperRead + HyperWrite + Unpin>(
+    ws: &mut TungsteniteWs<AsyncIoBridge<S>>,
+) -> Result<(), WsError> {
+    match ws.flush() {
+        Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => {
+            io::Write::flush(ws.get_mut()).map_err(WsError::Io)
+        }
+        result => result,
+    }
+}
+
+/// How long the reply to the peer's close may take to write. A peer that closes
+/// and then stops reading would otherwise keep the caller from the close event.
+const CLOSE_REPLY_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+
+/// Ends the driver after the peer's `close`. `flushed`: everything sent before
+/// it was written.
+fn finish_close(
+    state: &WebSocketShared,
+    close: CloseEvent::Owned,
+    in_flight_ack: Option<Arc<SendResultSlot>>,
+    flushed: bool,
+) {
+    if let Some(ack) = in_flight_ack {
+        ack.complete(if flushed {
+            Ok(())
+        } else {
+            Err("WebSocket send failed: the connection is closed".to_string())
+        });
+    }
+    state.finish_driver(close, None);
+}
+
 async fn run_ws_driver(
     mut ws: TungsteniteWs<AsyncIoBridge<WsTransport>>,
     state: Arc<WebSocketShared>,
 ) {
     let mut pending_flush = false;
     let mut in_flight_ack: Option<Arc<SendResultSlot>> = None;
+    // The peer's close and the time left to reply, while the reply to it is
+    // still being written.
+    let mut closing: Option<(CloseEvent::Owned, Pin<Box<bex2_async_io::BexSleep>>)> = None;
 
     poll_fn(|cx| {
         if state
@@ -349,6 +405,27 @@ async fn run_ws_driver(
         }
 
         ws.get_mut().set_cx(cx);
+
+        if let Some((close, mut expired)) = closing.take() {
+            let flush_res = flush_close(&mut ws);
+            ws.get_mut().clear_cx();
+            if flush_res.as_ref().is_err_and(is_would_block)
+                && expired.as_mut().poll(cx).is_pending()
+            {
+                closing = Some((close, expired));
+                // `WebSocketHandle::drop` sets this before it takes the waker.
+                let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
+                if g.handle_dropped {
+                    cx.waker().wake_by_ref();
+                } else {
+                    g.driver_waker = Some(cx.waker().clone());
+                }
+                return Poll::Pending;
+            }
+            finish_close(&state, close, in_flight_ack.take(), flush_res.is_ok());
+            return Poll::Ready(());
+        }
+
         let mut made_progress = true;
         let mut read_skipped = false;
         while made_progress {
@@ -443,6 +520,19 @@ async fn run_ws_driver(
             };
             if !can_read {
                 read_skipped = true;
+                // Still touch the connection: it is how a closed one is
+                // noticed, and what registers this task to be woken by it.
+                if !pending_flush {
+                    match ws.flush() {
+                        Ok(()) => {}
+                        Err(e) if is_would_block(&e) => pending_flush = true,
+                        Err(_) => {
+                            ws.get_mut().clear_cx();
+                            state.finish_driver(close_event(1006, String::new()), None);
+                            return Poll::Ready(());
+                        }
+                    }
+                }
             } else {
                 match ws.read() {
                     Ok(WsMessage::Text(text)) => {
@@ -473,18 +563,17 @@ async fn run_ws_driver(
                             || close_event(1005, String::new()),
                             |f| close_event(u16::from(f.code), f.reason.as_str().to_string()),
                         );
-                        // Best-effort flush any queued close-echo frame.
-                        let flush_res = ws.flush();
+                        // tungstenite queued the reply; the connection is
+                        // done once it is written.
+                        let flush_res = flush_close(&mut ws);
                         ws.get_mut().clear_cx();
-                        if let Some(ack) = in_flight_ack.take() {
-                            match flush_res {
-                                Ok(()) => ack.complete(Ok(())),
-                                Err(_) => ack.complete(Err(
-                                    "WebSocket send failed: the connection is closed".to_string(),
-                                )),
-                            }
+                        if flush_res.as_ref().is_err_and(is_would_block) {
+                            let expired = Box::pin(bex2_async_io::sleep(CLOSE_REPLY_TIMEOUT));
+                            closing = Some((close, expired));
+                            cx.waker().wake_by_ref();
+                            return Poll::Pending;
                         }
-                        state.finish_driver(close, None);
+                        finish_close(&state, close, in_flight_ack.take(), flush_res.is_ok());
                         return Poll::Ready(());
                     }
                     Ok(WsMessage::Ping(_)) => {
@@ -627,7 +716,7 @@ async fn connect_ws_inner_with_options(
     let mut request = clean_url
         .as_str()
         .into_client_request()
-        .map_err(|error| format!("invalid WebSocket URL '{url_str}': {error}"))?;
+        .map_err(|error| format!("invalid WebSocket URL '{clean_url}': {error}"))?;
 
     let validated = validate_ws_headers(&headers, &parsed)?;
     let caller_proxy_auth = validated.proxy_auth;
@@ -691,7 +780,7 @@ async fn connect_ws_inner_with_options(
         MaybeTlsStream::Plain(proxy_io)
     };
 
-    let ws = perform_client_handshake(request, transport)
+    let ws = perform_client_handshake(request, Box::new(transport))
         .await
         .map_err(|e| format!("WebSocket connect failed: {e}"))?;
     Ok(crate::ws::WebSocket::new(WebSocketHandle::new_with_ws(ws)))
@@ -708,8 +797,10 @@ async fn connect_ws_async_with_options(
         Some(duration) => match ConnectDeadline::start(duration).run(fut).await {
             Ok(result) => result,
             Err(_) => {
+                let shown = validate_ws_url(&url)
+                    .map_or_else(|_| String::new(), |(parsed, ..)| redact_ws_url(&parsed));
                 return Err(WsConnectError::Timeout {
-                    message: format!("Connecting WebSocket to '{url}' timed out"),
+                    message: format!("Connecting WebSocket to '{shown}' timed out"),
                     duration,
                 });
             }
@@ -849,6 +940,39 @@ async fn send_ws_frame(inner: Arc<WebSocketShared>, frame: WsMessage) -> Result<
 }
 
 impl crate::bindings::ws::Rust for Natives {
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn _accept_upgraded<'s>(
+        cx: &mut AsyncCx<'s>,
+        conn: AsyncRoot<'s, _Upgraded::Instance>,
+    ) -> Result<AsyncRoot<'s, WebSocketBindings::Instance>, AsyncPanic<'s>> {
+        let io = cx.with_gc(|gc| {
+            gc.rust_arc::<UpgradedConn>(&conn)
+                .get()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+        });
+        let Some(io) = io else {
+            return Err(AsyncPanic::Unreachable(cx.with_gc(|gc| {
+                gc.alloc_async(Unreachable::Owned {
+                    message: "baml.ws._accept_upgraded: the connection was already taken"
+                        .to_string(),
+                })
+            })));
+        };
+        // The server already answered the handshake, so the socket starts open.
+        let ws = TungsteniteWs::from_raw_socket(
+            AsyncIoBridge::new(Box::new(io) as WsTransport),
+            Role::Server,
+            None,
+        );
+        let socket = crate::ws::WebSocket::new(WebSocketHandle::new_with_ws(ws));
+        Ok(cx.with_gc(|gc| {
+            let local = WebSocketBindings::instance(gc, socket);
+            gc.promote(local)
+        }))
+    }
+
     async fn _connect(
         url: String,
         headers: Vec<(String, String)>,
@@ -1025,9 +1149,9 @@ mod tests {
     async fn accept_ws_server(
         stream: AsyncTcpStream,
     ) -> Result<TungsteniteWs<AsyncIoBridge<WsTransport>>, WsError> {
-        let mut pending_start = Some(AsyncIoBridge::new(MaybeTlsStream::Plain(
-            MaybeTlsStream::Plain(stream),
-        )));
+        let mut pending_start = Some(AsyncIoBridge::new(
+            Box::new(MaybeTlsStream::Plain(stream)) as WsTransport
+        ));
         let mut mid_opt: Option<
             tungstenite::handshake::MidHandshake<
                 tungstenite::ServerHandshake<
@@ -1060,6 +1184,217 @@ mod tests {
             }
         })
         .await
+    }
+
+    /// A server-side transport: reads give out `input`, then wait; `gate`
+    /// decides what writes and flushes do.
+    struct ScriptedIo {
+        gate: Arc<Mutex<Gate>>,
+    }
+
+    #[allow(clippy::struct_excessive_bools)]
+    #[derive(Default)]
+    struct Gate {
+        /// What is left to read.
+        input: Vec<u8>,
+        blocked: bool,
+        /// Holds back flushes only, as TLS does with ciphertext it has buffered.
+        flush_blocked: bool,
+        closed: bool,
+        written: Vec<u8>,
+        waker: Option<Waker>,
+        dropped: bool,
+    }
+
+    impl Gate {
+        fn poll(&mut self, cx: &Context<'_>) -> Poll<io::Result<()>> {
+            self.waker = Some(cx.waker().clone());
+            if self.closed {
+                Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+            } else if self.blocked {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+    }
+
+    impl Drop for ScriptedIo {
+        fn drop(&mut self) {
+            self.gate.lock().unwrap().dropped = true;
+        }
+    }
+
+    impl HyperRead for ScriptedIo {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            mut buf: hyper::rt::ReadBufCursor<'_>,
+        ) -> Poll<io::Result<()>> {
+            let mut gate = self.gate.lock().unwrap();
+            let n = buf.remaining().min(gate.input.len());
+            if n == 0 {
+                gate.waker = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
+            buf.put_slice(&gate.input[..n]);
+            gate.input.drain(..n);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl HyperWrite for ScriptedIo {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let mut gate = self.gate.lock().unwrap();
+            std::task::ready!(gate.poll(cx))?;
+            gate.written.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            let mut gate = self.gate.lock().unwrap();
+            if gate.flush_blocked {
+                gate.waker = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
+            gate.poll(cx)
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A client frame with an all-zero mask, so its payload is as written.
+    fn client_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+        let len = u8::try_from(payload.len()).unwrap();
+        assert!(len < 126);
+        let mut frame = vec![0x80 | opcode, 0x80 | len, 0, 0, 0, 0];
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    fn scripted_socket(input: Vec<u8>, blocked: bool) -> (WebSocketHandle, Arc<Mutex<Gate>>) {
+        let gate = Arc::new(Mutex::new(Gate {
+            input,
+            blocked,
+            ..Gate::default()
+        }));
+        let io = ScriptedIo {
+            gate: Arc::clone(&gate),
+        };
+        let ws = TungsteniteWs::from_raw_socket(
+            AsyncIoBridge::new(Box::new(io) as WsTransport),
+            Role::Server,
+            None,
+        );
+        (WebSocketHandle::new_with_ws(ws), gate)
+    }
+
+    /// Changes the gate, and wakes whoever waits on it.
+    fn set_gate(gate: &Mutex<Gate>, change: impl FnOnce(&mut Gate)) {
+        let waker = {
+            let mut gate = gate.lock().unwrap();
+            change(&mut gate);
+            gate.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// Waits up to 5 seconds for the driver to let go of its connection.
+    async fn connection_dropped(gate: &Mutex<Gate>) -> bool {
+        for _ in 0..500 {
+            if gate.lock().unwrap().dropped {
+                return true;
+            }
+            bex2_async_io::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    /// `baml.http.Server` closes a socket by closing its connection. The
+    /// driver must notice even while a full receive queue stops its reads.
+    #[test]
+    fn ws_closed_connection_ends_a_driver_with_a_full_queue() {
+        run_on_bex_scheduler(2, async {
+            let frames = client_frame(1, b"hi").repeat(MAX_INCOMING_QUEUE + 8);
+            let (socket, gate) = scripted_socket(frames, false);
+            bex2_async_io::sleep(Duration::from_millis(100)).await;
+            let queued = socket.shared.chan.lock().unwrap().incoming.len();
+            assert_eq!(queued, MAX_INCOMING_QUEUE);
+            assert!(!gate.lock().unwrap().dropped);
+
+            set_gate(&gate, |gate| gate.closed = true);
+            assert!(connection_dropped(&gate).await, "the driver kept running");
+        });
+    }
+
+    #[test]
+    fn ws_close_reply_is_sent_once_the_connection_is_writable() {
+        run_on_bex_scheduler(2, async {
+            let code = 1000u16.to_be_bytes();
+            let (socket, gate) = scripted_socket(client_frame(8, &code), true);
+            bex2_async_io::sleep(Duration::from_millis(100)).await;
+            assert!(!gate.lock().unwrap().dropped, "the reply is still unsent");
+
+            set_gate(&gate, |gate| gate.blocked = false);
+            assert!(connection_dropped(&gate).await, "the driver kept running");
+            assert_eq!(gate.lock().unwrap().written, [0x88, 2, code[0], code[1]]);
+            let close = socket.shared.close.get().expect("the close is recorded");
+            assert_eq!(close.code, 1000);
+        });
+    }
+
+    /// A peer that closes but never reads the reply does not hold up the close.
+    #[test]
+    fn ws_close_is_reported_when_the_reply_cannot_be_sent() {
+        run_on_bex_scheduler(2, async {
+            let code = 1000u16.to_be_bytes();
+            let (socket, gate) = scripted_socket(client_frame(8, &code), true);
+            bex2_async_io::sleep(Duration::from_millis(100)).await;
+            assert!(!gate.lock().unwrap().dropped, "the reply got no time");
+            assert!(connection_dropped(&gate).await, "the driver kept running");
+            let close = socket.shared.close.get().expect("the close is recorded");
+            assert_eq!(close.code, 1000);
+        });
+    }
+
+    /// A send the peer's close overtakes succeeds if it was written, and the
+    /// connection stays until the transport has let go of every byte.
+    #[test]
+    fn ws_close_waits_for_the_transport_and_acknowledges_the_send() {
+        run_on_bex_scheduler(2, async {
+            let code = 1000u16.to_be_bytes();
+            let (socket, gate) = scripted_socket(Vec::new(), false);
+            set_gate(&gate, |gate| gate.flush_blocked = true);
+            let sent = Arc::new(Mutex::new(None));
+            let sent_bg = Arc::clone(&sent);
+            let shared = Arc::clone(&socket.shared);
+            let _send = spawn_native(async move {
+                let result = send_ws_frame(shared, WsMessage::Text("hi".into())).await;
+                *sent_bg.lock().unwrap() = Some(result);
+            });
+            bex2_async_io::sleep(Duration::from_millis(100)).await;
+            set_gate(&gate, |gate| gate.input = client_frame(8, &code));
+            bex2_async_io::sleep(Duration::from_millis(100)).await;
+            {
+                let gate = gate.lock().unwrap();
+                let frames = [0x81, 2, b'h', b'i', 0x88, 2, code[0], code[1]];
+                assert_eq!(gate.written, frames);
+                assert!(!gate.dropped, "the reply is still buffered");
+            }
+
+            set_gate(&gate, |gate| gate.flush_blocked = false);
+            assert!(connection_dropped(&gate).await, "the driver kept running");
+            bex2_async_io::sleep(Duration::from_millis(50)).await;
+            assert_eq!(*sent.lock().unwrap(), Some(Ok(())));
+        });
     }
 
     #[test]

@@ -31,9 +31,13 @@ pub const REGION_ALIGN: usize = 8 * 1024 * 1024;
 /// Byte size of a wasm linear-memory page.
 pub const WASM_PAGE_SIZE: usize = 64 * 1024;
 
-/// Default maximum heap budget on wasm32 (256 MiB). Memory is grown on demand
-/// starting from a small ~4 MiB Nursery rather than reserved eagerly.
-pub const DEFAULT_WASM_MAX_HEAP_BYTES: usize = 256 * 1024 * 1024;
+/// Default maximum heap budget on wasm32 (64 MiB). Sized to fit comfortably
+/// inside the smallest Cloudflare Workers isolate (128 MiB total, shared with
+/// V8, compiled Wasm code, Rust stack/dlmalloc, and request buffers). Memory
+/// starts with a 1 MiB Nursery and grows Old-Gen Immix chunks (512 KiB–1 MiB)
+/// and LOS extents on demand up to [`max_heap_bytes`], reusing released regions
+/// through [`GrowOnlyRegions`]. Callers needing more can pass `maxHeapBytes`.
+pub const DEFAULT_WASM_MAX_HEAP_BYTES: usize = 64 * 1024 * 1024;
 
 /// Smallest accepted heap budget for native region-aligned splits (32 MiB).
 pub const MIN_MAX_HEAP_BYTES: usize = 4 * REGION_ALIGN;
@@ -842,6 +846,43 @@ mod platform {
     }
 }
 
+/// Computes the initial wasm32 Nursery VA reservation (2 equal semi-space
+/// slots), honoring an explicit `initial_size` (per semi-space) when provided
+/// and otherwise defaulting to 1 MiB (2 × 512 KiB) — or 512 KiB (2 × 256 KiB)
+/// when `max_total <= 8 MiB` — so fresh isolates stay lightweight even on a
+/// 128 MiB Cloudflare Workers isolate.
+#[cfg(any(test, target_family = "wasm"))]
+pub(crate) const fn wasm_initial_nursery_bytes(initial_size: usize, max_total: usize) -> usize {
+    const MIN_NURSERY: usize = 256 * 1024; // 2 × 128 KiB
+    const MAX_NURSERY: usize = 4 * 1024 * 1024; // 2 × 2 MiB
+    const PAIR_PAGE: usize = 2 * WASM_PAGE_SIZE; // 128 KiB so each semi-space is 64 KiB page-aligned
+    let cap = {
+        let half = (max_total / 2) & !(PAIR_PAGE - 1);
+        if half < MAX_NURSERY {
+            half
+        } else {
+            MAX_NURSERY
+        }
+    };
+    let cap = if cap < MIN_NURSERY { MIN_NURSERY } else { cap };
+    let desired = if initial_size == 0 || initial_size == crate::heap::INITIAL_SPACE_SIZE {
+        if max_total <= 8 * 1024 * 1024 {
+            512 * 1024
+        } else {
+            1024 * 1024
+        }
+    } else {
+        let doubled = initial_size.saturating_mul(2);
+        let rounded = doubled.saturating_add(PAIR_PAGE - 1) & !(PAIR_PAGE - 1);
+        if rounded < MIN_NURSERY {
+            MIN_NURSERY
+        } else {
+            rounded
+        }
+    };
+    if desired > cap { cap } else { desired }
+}
+
 #[cfg(target_family = "wasm")]
 mod platform {
     use std::{
@@ -854,23 +895,13 @@ mod platform {
 
     use super::{
         HEAP_BASE_ALIGN, HeapVaLayout, VaReservation, WASM_MIN_MAX_HEAP_BYTES, WASM_PAGE_SIZE,
-        heap_exhausted_with_limit, max_heap_bytes,
+        heap_exhausted_with_limit, max_heap_bytes, wasm_initial_nursery_bytes,
     };
     use crate::{
         addr::{AddrRange, HeapAddr},
         card_table::{CARD_CLEAN, CardTable},
         immix::{IMMIX_BLOCK_SHIFT, IMMIX_BLOCK_SIZE},
     };
-
-    /// Initial wasm Nursery size (2 equal semi-space slots): 4 MiB normally,
-    /// or 2 MiB when `max_total < 16 MiB`.
-    const fn wasm_initial_nursery_bytes(max_total: usize) -> usize {
-        if max_total < 16 * 1024 * 1024 {
-            2 * 1024 * 1024
-        } else {
-            4 * 1024 * 1024
-        }
-    }
 
     #[derive(Clone, Copy)]
     enum ChunkSpace {
@@ -913,9 +944,9 @@ mod platform {
     }
 
     impl HeapBacking {
-        pub(super) fn reserve(_initial_size: usize) -> (VaReservation, AddrRange, Self) {
+        pub(super) fn reserve(initial_size: usize) -> (VaReservation, AddrRange, Self) {
             let max_bytes = max_heap_bytes().max(WASM_MIN_MAX_HEAP_BYTES);
-            let nursery_va = wasm_initial_nursery_bytes(max_bytes);
+            let nursery_va = wasm_initial_nursery_bytes(initial_size, max_bytes);
             let va = VaReservation::try_reserve(nursery_va, HEAP_BASE_ALIGN).unwrap_or_else(|| {
                 heap_exhausted_with_limit(
                     "heap",
@@ -1073,9 +1104,13 @@ mod platform {
             }
         }
 
+        /// Kept below Cloudflare Workers' 6-simultaneous-outbound-connection
+        /// cap so a loop (or concurrent requests) that drops unread HTTP
+        /// `Response` objects triggers minor GC and aborts dead host streams
+        /// before exhausting the isolate's connection pool.
         #[inline]
         pub(super) const fn owned_gc_threshold() -> usize {
-            16
+            4
         }
 
         #[inline]
@@ -1407,8 +1442,34 @@ mod tests {
     fn default_budget_split() {
         assert_eq!(
             split_heap_budget(DEFAULT_WASM_MAX_HEAP_BYTES),
-            (32 * MIB, 160 * MIB, 64 * MIB)
+            (16 * MIB, 32 * MIB, 16 * MIB)
         );
+    }
+
+    #[test]
+    fn wasm_initial_nursery_sizing_fits_small_isolates() {
+        // Default (native 16 MiB sentinel or 0) starts at 1 MiB for 64 MiB max heap
+        // and 512 KiB for tiny <= 8 MiB budgets.
+        assert_eq!(
+            wasm_initial_nursery_bytes(crate::heap::INITIAL_SPACE_SIZE, 64 * MIB),
+            MIB
+        );
+        assert_eq!(wasm_initial_nursery_bytes(0, 64 * MIB), MIB);
+        assert_eq!(wasm_initial_nursery_bytes(0, 8 * MIB), 512 * 1024);
+        assert_eq!(wasm_initial_nursery_bytes(0, 4 * MIB), 512 * 1024);
+        // Explicit `initialHeapBytes` (per semi-space) is honored, page-aligned, and clamped.
+        assert_eq!(wasm_initial_nursery_bytes(128 * 1024, 64 * MIB), 256 * 1024);
+        assert_eq!(wasm_initial_nursery_bytes(256 * 1024, 64 * MIB), 512 * 1024);
+        assert_eq!(wasm_initial_nursery_bytes(512 * 1024, 64 * MIB), MIB);
+        assert_eq!(wasm_initial_nursery_bytes(2 * MIB, 64 * MIB), 4 * MIB);
+        assert_eq!(wasm_initial_nursery_bytes(16 * MIB, 64 * MIB), MIB);
+        assert_eq!(wasm_initial_nursery_bytes(3 * MIB, 4 * MIB), 2 * MIB);
+        // Non-page-aligned max budgets must still produce a `2 * WASM_PAGE_SIZE`-aligned
+        // nursery reservation so both semi-space slots stay 64 KiB / 16-byte aligned.
+        let unaligned_cap = wasm_initial_nursery_bytes(2 * MIB, 5_000_010);
+        assert_eq!(unaligned_cap % (2 * WASM_PAGE_SIZE), 0);
+        assert!(unaligned_cap <= 5_000_010 / 2);
+        assert_eq!(unaligned_cap, 19 * 2 * WASM_PAGE_SIZE);
     }
 
     #[test]

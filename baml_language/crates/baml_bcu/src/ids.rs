@@ -137,13 +137,13 @@ impl<K> fmt::Debug for WireRef<K> {
     }
 }
 
-/// Typed index into [`crate::BcuModule::type_defs`].
+/// Typed index into [`crate::BcuModuleTables::type_defs`].
 pub type TypeDefId = Id<TypeDef>;
 
-/// Typed index into [`crate::BcuModule::globals`].
+/// Typed index into [`crate::BcuModuleTables::globals`].
 pub type GlobalId = Id<Global>;
 
-/// Typed index into [`crate::BcuModule::funcs`].
+/// Typed index into [`crate::BcuModuleTables::funcs`].
 pub type FuncId = Id<Func>;
 
 /// Imported nominal type definition reference.
@@ -152,7 +152,7 @@ pub type TypeDefRef = WireRef<TypeDef>;
 /// Imported top-level global value reference.
 pub type GlobalRef = WireRef<Global>;
 
-/// Index into [`crate::BcuModule::files`] (package-relative source file paths).
+/// Index into [`crate::BcuModuleTables::files`] (package-relative source file paths).
 #[derive(
     Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize,
 )]
@@ -180,7 +180,7 @@ impl BcuFileId {
     Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize,
 )]
 pub struct BcuSpan {
-    /// Source file index into [`crate::BcuModule::files`].
+    /// Source file index into [`crate::BcuModuleTables::files`].
     pub file: BcuFileId,
     /// Inclusive UTF-8 byte offset within `file`.
     pub start: u32,
@@ -259,6 +259,12 @@ impl<K, Local, Import> SymbolTable<K, Local, Import> {
     /// Borrow all imported entries in index order (`local_len()..len()`).
     pub fn imports(&self) -> &[Import] {
         &self.imports
+    }
+
+    /// The imported entries, to reorder or rewrite. A caller that moves one
+    /// owes every id of the table its new value.
+    pub(crate) fn imports_mut(&mut self) -> &mut Vec<Import> {
+        &mut self.imports
     }
 
     /// Number of local definitions in this table.

@@ -2654,6 +2654,7 @@ impl io::IoClassHttpServer for NativeSysOps {
         state: owned::http::ServerState,
         handler: bex_external_types::Handle,
         websocket: bex_external_types::Handle,
+        _run_websocket: bex_external_types::Handle,
         tls_keys: Option<owned::http::TlsKeys>,
         allow_tls1_2: bool,
         tls_handshake_timeout_nanos: Arc<num_bigint::BigInt>,
@@ -2704,6 +2705,7 @@ impl io::IoClassHttpServer for NativeSysOps {
         _state: owned::http::ServerState,
         _handler: bex_external_types::Handle,
         _websocket: bex_external_types::Handle,
+        _run_websocket: bex_external_types::Handle,
         _tls_keys: Option<owned::http::TlsKeys>,
         _allow_tls1_2: bool,
         _tls_handshake_timeout_nanos: Arc<num_bigint::BigInt>,
@@ -3163,6 +3165,21 @@ impl io::IoNamespaceWs for NativeSysOps {
         SysOpOutput::err(VmPanic::HostUnavailable {
             resource: "websocket".to_string(),
             message: "Operation not supported on this platform".to_string(),
+        })
+    }
+
+    /// This engine's `baml.http.Server` builds the socket of an accepted
+    /// upgrade itself, so it never makes the `_Upgraded` this takes.
+    fn _accept_upgraded(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _conn: BexExternalValue,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<owned::ws::WebSocket> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "websocket".to_string(),
+            message: "baml.ws._accept_upgraded is internal to the native HTTP server".to_string(),
         })
     }
 }

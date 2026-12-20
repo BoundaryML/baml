@@ -680,7 +680,6 @@ impl BexVm {
         applied: &DeclFingerprints,
         fingerprints: &DeclFingerprints,
         dependencies: &IndexMap<String, HeapPtr>,
-        mount_digests: &[(baml_linker_types::Digest, HeapPtr)],
     ) -> Result<usize, Vec<String>> {
         let vm = self;
         let classification = classify(baseline, fingerprints);
@@ -734,7 +733,6 @@ impl BexVm {
             patched,
             LoadTarget::Patch(&plan),
             &artifact.emitted,
-            mount_digests,
             &commits,
         )
         .map_err(|error| {

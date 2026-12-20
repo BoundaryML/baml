@@ -22,7 +22,7 @@ use baml_native_rt::{
     host::{self, HostOp, Message, Status},
 };
 
-pub(crate) use crate::sse::{SseEvent, SseParser};
+pub(crate) use crate::sse::{SseEvent, SseParser, encode_sse_batch, write_json_str};
 use crate::{
     bindings::{
         AsyncGcThrow, AsyncPanic, OwnedThrow,
@@ -62,12 +62,14 @@ const fn is_http_tchar(b: u8) -> bool {
 }
 
 /// Validates an HTTP method token without pulling the `::http` crate into wasm32.
-fn parse_fetch_method<'a>(method: &'a str, op: &str) -> Result<&'a str, String> {
+fn parse_fetch_method(method: &str) -> Result<&str, String> {
     if method.is_empty() {
-        return Err(format!("baml.http.{op}: Request.method cannot be empty"));
+        return Err(crate::messages::NO_METHOD.to_string());
     }
     if !method.bytes().all(is_http_tchar) {
-        return Err(format!("baml.http.{op}: invalid HTTP method `{method}`"));
+        return Err(format!(
+            "Invalid HTTP method '{method}': invalid HTTP method"
+        ));
     }
     Ok(method)
 }
@@ -90,26 +92,6 @@ fn validate_fetch_headers(headers: &[(String, String)]) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn write_json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 /// Lightweight zero-dependency HTTP URL validator for the host `fetch()` backend.
@@ -237,6 +219,8 @@ pub mod http {
     pub struct _ServerState;
     /// Never constructed: `TlsConfig` raises `HostUnavailable`.
     pub struct _TlsKeys;
+    /// Never constructed: `Server.serve` raises `HostUnavailable`.
+    pub struct _Upgraded;
 }
 
 pub(crate) enum BodyState {
@@ -758,7 +742,7 @@ pub(crate) async fn consume_response_bytes(
     match state {
         BodyState::Buffered(bytes) => Ok((bytes, true)),
         BodyState::Consumed => Err(HttpRequestError::Io(
-            "HTTP response body has already been consumed".to_string(),
+            crate::messages::BODY_CONSUMED.to_string(),
         )),
         BodyState::Live {
             mut op,
@@ -797,7 +781,7 @@ async fn consume_response_preview(
             Ok((bytes, truncated))
         }
         BodyState::Consumed => Err(HttpRequestError::Io(
-            "HTTP response body has already been consumed".to_string(),
+            crate::messages::BODY_CONSUMED.to_string(),
         )),
         BodyState::Live {
             mut op,
@@ -973,29 +957,6 @@ impl SseInner {
     }
 }
 
-/// Encodes a batch of events as the JSON array `SseStream.next()` returns:
-/// `[{"event": ..., "data": ..., "id": ...}, ...]`, keys in that order.
-pub(crate) fn encode_sse_batch(events: &[SseEvent]) -> String {
-    let mut out = String::from("[");
-    for (i, e) in events.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push_str(r#"{"event":"#);
-        write_json_str(&mut out, &e.event);
-        out.push_str(r#","data":"#);
-        write_json_str(&mut out, &e.data);
-        out.push_str(r#","id":"#);
-        match e.id.as_deref() {
-            Some(id) => write_json_str(&mut out, id),
-            None => out.push_str("null"),
-        }
-        out.push('}');
-    }
-    out.push(']');
-    out
-}
-
 /// Waits for the next batch of events. `Ok(None)` once the stream is done
 /// or closed; events received before an error are returned before it.
 pub(crate) async fn next_sse_batch(
@@ -1161,7 +1122,7 @@ impl crate::bindings::http::Rust for Natives {
     ) -> Result<AsyncRoot<'s, Response::Instance>, SendError<'s>> {
         let (req, total_timeout, connect_timeout) =
             decode_request(cx, &request, &timeout_nanos, &connect_timeout_nanos);
-        let method = match parse_fetch_method(&req.method, "send") {
+        let method = match parse_fetch_method(&req.method) {
             Ok(m) => m,
             Err(message) => {
                 return Err(SendError::InvalidArgument(
@@ -1203,7 +1164,7 @@ impl crate::bindings::http::Rust for Natives {
     ) -> Result<AsyncRoot<'s, SseStream::Instance>, SendSseError<'s>> {
         let (req, total_timeout, connect_timeout) =
             decode_request(cx, &request, &timeout_nanos, &connect_timeout_nanos);
-        let method = match parse_fetch_method(&req.method, "send_sse") {
+        let method = match parse_fetch_method(&req.method) {
             Ok(m) => m,
             Err(message) => {
                 return Err(SendSseError::InvalidArgument(
@@ -1240,8 +1201,6 @@ impl crate::bindings::http::Rust for Natives {
 
 /// Sends the request for an event stream. A non-2xx response is an `Io`
 /// error carrying the response body, as in the VM.
-const SSE_ERROR_BODY_LIMIT: usize = 8 * 1024;
-
 pub(crate) async fn open_sse(
     method: impl AsRef<str>,
     url: String,
@@ -1263,19 +1222,20 @@ pub(crate) async fn open_sse(
         return Ok(resp);
     }
     let status = resp.status_code;
-    let body = match consume_response_preview(resp.body, SSE_ERROR_BODY_LIMIT).await {
-        Ok((bytes, truncated)) => {
-            let mut text = String::from_utf8_lossy(&bytes).into_owned();
-            if truncated {
-                text.push_str("... (truncated)");
+    let body =
+        match consume_response_preview(resp.body, crate::messages::SSE_ERROR_BODY_LIMIT).await {
+            Ok((bytes, truncated)) => {
+                let mut text = String::from_utf8_lossy(&bytes).into_owned();
+                if truncated {
+                    text.push_str("... (truncated)");
+                }
+                text
             }
-            text
-        }
-        Err(err @ HttpRequestError::Timeout { .. }) => return Err(err),
-        Err(HttpRequestError::Io(_)) => "<could not read body>".to_string(),
-    };
-    Err(HttpRequestError::Io(format!(
-        "SSE request failed with status {status}: {body}"
+            Err(err @ HttpRequestError::Timeout { .. }) => return Err(err),
+            Err(HttpRequestError::Io(_)) => "<could not read body>".to_string(),
+        };
+    Err(HttpRequestError::Io(crate::messages::sse_status_error(
+        status, &body,
     )))
 }
 
@@ -1329,6 +1289,16 @@ impl crate::bindings::http::Server::Rust for Natives {
         _state: AsyncRoot<'s, _ServerState::Instance>,
         _handler: AsyncRoot<'s, Func<(ServerRequest::Instance,), Response::Instance>>,
         _websocket: AsyncRoot<'s, Func<(ServerRequest::Instance,), Any>>,
+        _run_websocket: AsyncRoot<
+            's,
+            Func<
+                (
+                    crate::bindings::http::_Upgraded::Instance,
+                    Func<(crate::bindings::ws::WebSocket::Instance,), ()>,
+                ),
+                (),
+            >,
+        >,
         _tls_keys: Option<AsyncRoot<'s, _TlsKeys::Instance>>,
         _allow_tls1_2: bool,
         _tls_handshake_timeout_nanos: AsyncRoot<'s, Bigint>,

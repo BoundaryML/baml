@@ -375,7 +375,7 @@ impl<'de, 's> Visitor<'de> for BamlJsonSeed<'_, 's> {
     where
         A: SeqAccess<'de>,
     {
-        let mut builder = self.gc.array_builder::<Any>(seq.size_hint().unwrap_or(0));
+        let mut builder = self.gc.json_array_builder(seq.size_hint().unwrap_or(0));
         loop {
             let mut has_elem = false;
             let step: Result<(), A::Error> = self.gc.try_scoped_unit(|sub| {
@@ -402,7 +402,7 @@ impl<'de, 's> Visitor<'de> for BamlJsonSeed<'_, 's> {
         A: MapAccess<'de>,
     {
         let Some(first_key) = map.next_key_seed(KeyClassSeed)? else {
-            return Ok(self.gc.map_builder::<Str, Any>(0).finish().into_any());
+            return Ok(self.gc.json_map_builder(0).finish().into_any());
         };
         let mut builder = match first_key {
             KeyClass::MaybeNumberToken => {
@@ -426,7 +426,7 @@ impl<'de, 's> Visitor<'de> for BamlJsonSeed<'_, 's> {
                     FirstTokenOrValue::ObjectValue(v_root) => {
                         let mut b = self
                             .gc
-                            .map_builder::<Str, Any>(map.size_hint().unwrap_or(0).max(4));
+                            .json_map_builder(map.size_hint().unwrap_or(0).max(4));
                         let k_root = self.gc.alloc_str(SERDE_JSON_NUMBER_TOKEN);
                         b.insert(self.gc, k_root, v_root);
                         b
@@ -436,7 +436,7 @@ impl<'de, 's> Visitor<'de> for BamlJsonSeed<'_, 's> {
             KeyClass::Key(first_key) => {
                 let mut b = self
                     .gc
-                    .map_builder::<Str, Any>(map.size_hint().unwrap_or(0).max(4));
+                    .json_map_builder(map.size_hint().unwrap_or(0).max(4));
                 self.gc.try_scoped_unit(|sub| {
                     let k_root = sub.alloc_str(&first_key);
                     let v_root = map.next_value_seed(BamlJsonSeed {
@@ -702,7 +702,7 @@ fn materialize_deferred<'s>(
         DeferredJson::String(s) => Ok(gc.alloc_str(&s).into_any()),
         DeferredJson::NumberError(err) => Err(err),
         DeferredJson::Array(items) => {
-            let mut builder = gc.array_builder::<Any>(items.len());
+            let mut builder = gc.json_array_builder(items.len());
             for item in items {
                 gc.try_scoped_unit(|sub| {
                     let elem = materialize_deferred(sub, item)?;
@@ -713,7 +713,7 @@ fn materialize_deferred<'s>(
             Ok(builder.finish().into_any())
         }
         DeferredJson::Object(entries) => {
-            let mut builder = gc.map_builder::<Str, Any>(entries.len());
+            let mut builder = gc.json_map_builder(entries.len());
             for (k, v) in entries {
                 gc.try_scoped_unit(|sub| {
                     let k_root = sub.alloc_str(&k);

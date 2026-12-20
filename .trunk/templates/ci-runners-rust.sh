@@ -17,7 +17,7 @@ export CARGO_INCREMENTAL=0
 BAML_GIT_SHA=$(git -C "${SRC}" rev-parse HEAD)
 export BAML_GIT_SHA
 echo "${BAML_GIT_SHA}" >/cache/trunk-template-basis-sha
-echo "trunk-warm-template-v15" >/cache/trunk-template-variant
+echo "trunk-warm-template-v16" >/cache/trunk-template-variant
 
 # The packages with wasm_support, as the wasm32 and pre-commit jobs select them.
 metadata=$(cargo metadata --no-deps --format-version 1)
@@ -27,37 +27,30 @@ while IFS= read -r name; do
 	wasm_packages+=(-p "${name}")
 done <<<"${wasm_names}"
 
-# The jobs with CARGO_PROFILE_{DEV,TEST}_OPT_LEVEL=1.
+# cargo test (x86_64-unknown-linux-gnu)
+cargo test --no-run --all-features --workspace \
+	--exclude baml_tests --exclude baml_cli --exclude baml_pack_host --exclude "sdk_test_*" --exclude baml_bridge
+# Compiler and documentation tests
+cargo build --tests --bins -p baml_tests -p baml_cli -p baml_pack_host --all-features
+# cargo doc
+RUSTDOCFLAGS="-D warnings" cargo doc --all --no-deps
+# The cargo commands of the sdk setup scripts, one package for each command.
+cargo build -p sdk_test_codegen
+cargo build -p bridge_cffi
+cargo build -p bridge_java
+cargo build -p bridge_cffi --no-default-features --features ring-crypto,bundle-http
+
+# cargo test (x86_64-unknown-linux-musl)
 (
-	export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_TEST_OPT_LEVEL=1
-
-	# cargo test (x86_64-unknown-linux-gnu)
-	cargo test --no-run --all-features --workspace \
-		--exclude baml_tests --exclude baml_cli --exclude baml_pack_host --exclude "sdk_test_*" --exclude baml_bridge
-	# Compiler and documentation tests
-	cargo build --tests --bins -p baml_tests -p baml_cli -p baml_pack_host --all-features
-	# cargo doc
-	RUSTDOCFLAGS="-D warnings" cargo doc --all --no-deps
-	# The cargo commands of the sdk setup scripts, one package for each command.
-	cargo build -p sdk_test_codegen
-	cargo build -p bridge_cffi
-	cargo build -p bridge_java
-	cargo build -p bridge_cffi --no-default-features --features ring-crypto,bundle-http
-
-	# cargo test (x86_64-unknown-linux-musl)
-	(
-		export CARGO_BUILD_TARGET=x86_64-unknown-linux-musl
-		export CC_x86_64_unknown_linux_musl=musl-gcc CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
-		cargo build --tests --bin baml-cli --bin baml-pack-host --workspace \
-			--exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge
-		cargo test --no-run --workspace --exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge
-	)
-
-	# cargo test (wasm32-unknown-unknown)
-	cargo build "${wasm_packages[@]}" --target wasm32-unknown-unknown --no-default-features --release
+	export CARGO_BUILD_TARGET=x86_64-unknown-linux-musl
+	export CC_x86_64_unknown_linux_musl=musl-gcc CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+	cargo build --tests --bin baml-cli --bin baml-pack-host --workspace \
+		--exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge
+	cargo test --no-run --workspace --exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge
 )
 
-# The jobs with no opt-level env.
+# cargo test (wasm32-unknown-unknown)
+cargo build "${wasm_packages[@]}" --target wasm32-unknown-unknown --no-default-features --release
 
 # Pre-commit Checks: keep the clippy arguments equal to baml_language/mise.toml.
 cargo build -p baml_cli

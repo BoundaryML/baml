@@ -48,7 +48,7 @@ macro_rules! static_lang_package {
 
 static_lang_package!(
     Baml, Reflect, Ai, Log, Trace, Testing, Assert, Openai, Anthropic, Typesafeai, Google, Aws,
-    Vercel, ClaudeCode,
+    Vercel, ClaudeCode, Codex,
 );
 
 impl From<PackageKind> for StaticPackageKind {
@@ -225,11 +225,17 @@ pub struct StaticLinkKeys {
 }
 
 /// Static descriptor for a [`bex2_heap_types::PackageObject`].
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticPackageDesc {
     pub kind: StaticPackageKind,
     pub name: String,
     pub version: String,
+    /// Declared dependency edges `(edge_name, target_pkg_idx)` into
+    /// [`StaticProgramMetadata::packages`].
+    pub edges: Vec<(String, u32)>,
+    /// Optional serialized `baml_artifact::ArtifactKind::PackageInterface`
+    /// compile surface, embedded when `reflect.Package.compile` is reachable.
+    pub surface: Option<Vec<u8>>,
 }
 
 /// Static descriptor for a recursive [`bex2_heap_types::TypeAliasObject`].

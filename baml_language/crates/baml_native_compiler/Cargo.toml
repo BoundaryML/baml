@@ -1,0 +1,30 @@
+[package]
+name = "baml_native_compiler"
+version = { workspace = true }
+publish = false
+authors = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+documentation = { workspace = true }
+repository = { workspace = true }
+license = { workspace = true }
+description = "Prebuilt static archive for native in-process reflect.Package.compile (emits Scion via PackageInterface mounting)"
+
+[lints]
+workspace = true
+
+[lib]
+name = "baml_native_compiler"
+crate-type = [ "rlib", "staticlib" ]
+
+[dependencies]
+baml_bcu = { workspace = true }
+baml_cranelift = { workspace = true }
+baml_db = { workspace = true }
+baml_mir_linker = { workspace = true }
+baml_native_plan = { workspace = true }
+bex2_abi = { workspace = true }
+borsh = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

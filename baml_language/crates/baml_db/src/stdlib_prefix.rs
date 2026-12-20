@@ -392,7 +392,9 @@ implements<E> Show for Box<(int) -> int throws E> {
         let user = source
             .add_source_root(SourceRootSpec::new("/fixture", SourceRootKind::Workspace))
             .expect("a fresh path");
-        source.add_or_update_file_in(user, std::path::Path::new("fixture.baml"), FIXTURE);
+        source
+            .add_or_update_file_in(user, std::path::Path::new("fixture.baml"), FIXTURE)
+            .unwrap();
         crate::testing::assert_no_diagnostic_errors(&source);
         let mut source_roots: Vec<_> = stdlib_roots(&source).collect();
         source_roots.push(("fixture".to_string(), user));

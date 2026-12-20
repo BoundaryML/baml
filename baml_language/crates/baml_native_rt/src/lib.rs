@@ -410,6 +410,39 @@ pub trait RustClassBacking: Send + Sync + 'static {
     type Marker: ?Sized;
 }
 
+/// The Rust value of a `rust class` instance that one native crate makes and
+/// another reads.
+///
+/// Each standard library crate is linked as a static library of its own, so
+/// a type that one of them defines is not a type another can name, and a
+/// crate cannot depend on another without linking its `extern "C"` glue
+/// twice. A value that crosses between two of them is a `Shared<T, M>`
+/// instead: `T` is a type of a crate both depend on, and `M` the class's
+/// marker. Reading it checks its type like that of any `rust class` value.
+pub struct Shared<T, M: ?Sized> {
+    value: T,
+    _class: PhantomData<MarkerFn<M>>,
+}
+
+impl<T, M: ?Sized> Shared<T, M> {
+    #[inline]
+    pub const fn new(value: T) -> Self {
+        Self {
+            value,
+            _class: PhantomData,
+        }
+    }
+
+    #[inline]
+    pub const fn get(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T: Send + Sync + 'static, M: ?Sized + 'static> RustClassBacking for Shared<T, M> {
+    type Marker = M;
+}
+
 type MarkerFn<M> = fn() -> *const M;
 type MapMarkerFn<K, V> = fn() -> (*const K, *const V);
 type InvariantLifetime<'s> = fn(&'s ()) -> &'s ();
@@ -851,6 +884,13 @@ impl<'a, M: ?Sized> Ref<'a, M> {
     #[inline]
     pub fn instance_field(self, idx: usize) -> Ref<'a, Any> {
         Ref::from_raw(unsafe { __glue::instance_get_field(self.raw, idx) })
+    }
+
+    /// Shares the Rust value behind an instance of a `rust class`.
+    #[inline]
+    pub fn rust_arc<T: RustClassBacking<Marker = M>>(self) -> Arc<T> {
+        // SAFETY: A `Ref` to `T::Marker` is an instance of the class `T` backs.
+        unsafe { __glue::share_rust_class::<T>(self.raw) }
     }
 }
 
@@ -1315,10 +1355,18 @@ impl<'s> Gc<'s> {
         self.push_raw(out)
     }
 
+    /// Allocates an [`ArrayBuilder`] tagged with the runtime BAML element type for `M`
+    /// (or `unknown` when `M` is [`Any`]).
     #[inline]
-    pub fn array_builder<M: ?Sized>(&mut self, cap: usize) -> ArrayBuilder<'s, M> {
+    pub fn array_builder<M: __glue::__BamlMarkerType + ?Sized>(
+        &mut self,
+        cap: usize,
+    ) -> ArrayBuilder<'s, M> {
+        let elem_ty = unsafe { M::marker_baml_type(self.ctx) };
         let mut out = __glue::RawVal::NULL;
-        unsafe { ffi::baml_native_rt_array_new(self.ctx, cap, &raw mut out) };
+        unsafe {
+            ffi::baml_native_rt_array_new_typed(self.ctx, &raw const elem_ty, cap, &raw mut out);
+        }
         let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const out) };
         ArrayBuilder {
             slot,
@@ -1326,10 +1374,111 @@ impl<'s> Gc<'s> {
         }
     }
 
+    /// Allocates an [`ArrayBuilder`] tagged with the runtime `baml.json.json`
+    /// element type so `reflect.Type.of_value` and `is` checks observe `baml.json.json[]`.
     #[inline]
-    pub fn map_builder<K: ?Sized, V: ?Sized>(&mut self, cap: usize) -> MapBuilder<'s, K, V> {
+    pub fn json_array_builder(&mut self, cap: usize) -> ArrayBuilder<'s, Any> {
+        let elem_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_JSON) };
         let mut out = __glue::RawVal::NULL;
-        unsafe { ffi::baml_native_rt_map_new(self.ctx, cap, &raw mut out) };
+        unsafe {
+            ffi::baml_native_rt_array_new_typed(self.ctx, &raw const elem_ty, cap, &raw mut out);
+        }
+        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const out) };
+        ArrayBuilder {
+            slot,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Allocates an [`ArrayBuilder`] tagged with the runtime `baml.toml.Item`
+    /// element type so `reflect.Type.of_value` and `is` checks observe `baml.toml.Item[]`.
+    #[inline]
+    pub fn toml_array_builder(&mut self, cap: usize) -> ArrayBuilder<'s, Any> {
+        let elem_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_TOML_ITEM) };
+        let mut out = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_array_new_typed(self.ctx, &raw const elem_ty, cap, &raw mut out);
+        }
+        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const out) };
+        ArrayBuilder {
+            slot,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Allocates a [`MapBuilder`] tagged with the runtime BAML key/value types for `(K, V)`
+    /// (or `unknown` for [`Any`]).
+    #[inline]
+    pub fn map_builder<
+        K: __glue::__BamlMarkerType + ?Sized,
+        V: __glue::__BamlMarkerType + ?Sized,
+    >(
+        &mut self,
+        cap: usize,
+    ) -> MapBuilder<'s, K, V> {
+        let mut out = __glue::RawVal::NULL;
+        {
+            let _root_guard = unsafe { __glue::RootMarkGuard::enter(self.ctx) };
+            let sk = unsafe { __glue::push_root_raw(self.ctx, K::marker_baml_type(self.ctx)) };
+            let sv = unsafe { __glue::push_root_raw(self.ctx, V::marker_baml_type(self.ctx)) };
+            let key_ty = unsafe { __glue::get_root_raw(self.ctx, sk) };
+            let val_ty = unsafe { __glue::get_root_raw(self.ctx, sv) };
+            unsafe {
+                ffi::baml_native_rt_map_new_typed(
+                    self.ctx,
+                    &raw const key_ty,
+                    &raw const val_ty,
+                    cap,
+                    &raw mut out,
+                );
+            }
+        }
+        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const out) };
+        MapBuilder {
+            slot,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Allocates a [`MapBuilder`] tagged with runtime types `(string, baml.json.json)`
+    /// so `reflect.Type.of_value`, `is`, and `_entry_at` observe `map<string, baml.json.json>`.
+    #[inline]
+    pub fn json_map_builder(&mut self, cap: usize) -> MapBuilder<'s, Str, Any> {
+        let key_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_STRING) };
+        let val_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_JSON) };
+        let mut out = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_map_new_typed(
+                self.ctx,
+                &raw const key_ty,
+                &raw const val_ty,
+                cap,
+                &raw mut out,
+            );
+        }
+        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const out) };
+        MapBuilder {
+            slot,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Allocates a [`MapBuilder`] tagged with runtime types `(string, baml.toml.Item)`
+    /// so `reflect.Type.of_value`, `is`, and `_entry_at` observe `map<string, baml.toml.Item>`.
+    #[inline]
+    pub fn toml_map_builder(&mut self, cap: usize) -> MapBuilder<'s, Str, Any> {
+        let key_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_STRING) };
+        let val_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_TOML_ITEM) };
+        let mut out = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_map_new_typed(
+                self.ctx,
+                &raw const key_ty,
+                &raw const val_ty,
+                cap,
+                &raw mut out,
+            );
+        }
         let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const out) };
         MapBuilder {
             slot,
@@ -1458,6 +1607,57 @@ impl<M: ?Sized> std::fmt::Debug for AsyncRoot<'_, M> {
     }
 }
 
+/// A call of a BAML function from an async Rust function; see [`AsyncCx::call`].
+#[must_use = "a BAML call does nothing unless polled"]
+pub struct AsyncCall<'s> {
+    op_ptr: usize,
+    func_slot: u32,
+    arg_slots: Vec<u32>,
+    task: Option<call::CallTask>,
+    _scope: PhantomData<fn(&'s ()) -> &'s ()>,
+}
+
+impl<'s> Future for AsyncCall<'s> {
+    type Output = Result<AsyncRoot<'s, Any>, AsyncRoot<'s, Any>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = &mut *self;
+        let task = match &mut this.task {
+            Some(task) => task,
+            None => {
+                let op_ptr = this.op_ptr;
+                let arg_slots = &this.arg_slots;
+                // SAFETY: `func_slot` and `arg_slots` are roots of the operation
+                // being polled, as `AsyncCx::call` requires of its caller, and
+                // the runtime checks the arguments against the function.
+                let task = unsafe {
+                    call::CallTask::start(op_ptr, this.func_slot, |_ctx| {
+                        arg_slots
+                            .iter()
+                            .map(|&slot| {
+                                let mut out = __glue::RawVal::NULL;
+                                ffi::baml_native_rt_async_root_get(
+                                    op_ptr as *mut c_void,
+                                    slot,
+                                    &raw mut out,
+                                );
+                                out
+                            })
+                            .collect()
+                    })
+                };
+                this.task.insert(task)
+            }
+        };
+        task.poll(cx).map(|outcome| match outcome {
+            call::CallOutcome::Returned(slot) => Ok(AsyncRoot::from_slot(slot)),
+            call::CallOutcome::Thrown(slot) | call::CallOutcome::Cancelled(slot) => {
+                Err(AsyncRoot::from_slot(slot))
+            }
+        })
+    }
+}
+
 /// Synchronous GC handle yielded inside [`AsyncCx::with_gc`].
 ///
 /// `!Send + !Sync`, `DerefMut<Target = Gc<'gc>>`.
@@ -1521,6 +1721,33 @@ impl<'s> AsyncCx<'s> {
     #[inline]
     pub fn is_cancelled(&self) -> bool {
         is_cancelled()
+    }
+
+    /// Calls the BAML function in `function` with `args`, on a BAML thread of
+    /// its own. The call starts when the returned future is first polled, and
+    /// dropping the future cancels it.
+    ///
+    /// The future does not borrow `self`, so a Rust function can wait on many
+    /// calls at once and still use [`with_gc`](Self::with_gc) between polls.
+    /// `function` and `args` must stay rooted until the call has started, that
+    /// is until the future is first polled.
+    ///
+    /// Resolves to `Ok` with what the function returned, or `Err` with what it
+    /// threw: an error, or a panic, including `Cancelled` if its thread was
+    /// cancelled. Either root belongs to this operation: release it with
+    /// [`AsyncGc::release`] once read, if the function makes many calls.
+    pub fn call<A: ?Sized, R: ?Sized>(
+        &self,
+        function: &AsyncRoot<'s, Func<A, R>>,
+        args: &[&AsyncRoot<'s, Any>],
+    ) -> AsyncCall<'s> {
+        AsyncCall {
+            op_ptr: self.op_ptr,
+            func_slot: function.slot,
+            arg_slots: args.iter().map(|arg| arg.slot).collect(),
+            task: None,
+            _scope: PhantomData,
+        }
     }
 
     /// Spawns a Tokio-coupled async future onto the opt-in [`TokioBridge`] runtime,
@@ -1617,6 +1844,18 @@ impl<'s, 'gc> AsyncGc<'s, 'gc> {
     pub fn alloc_async<T: ToBaml>(&mut self, val: T) -> AsyncRoot<'s, T::Marker> {
         let local = self.gc.alloc_owned(val);
         self.promote(local)
+    }
+
+    /// Releases `root`, so its slot can be reused. A long-running async
+    /// function that roots a value per item of work releases each when done,
+    /// or its table of roots grows until it returns.
+    #[inline]
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn release<M: ?Sized>(&mut self, root: AsyncRoot<'s, M>) {
+        // SAFETY: `root` is a slot of this operation, consumed here so it is
+        // not read again. The worker is RUNNING, so no collection traces the
+        // table meanwhile.
+        unsafe { ffi::baml_native_rt_async_root_free(self.op_ptr, root.slot) };
     }
 }
 
@@ -1879,7 +2118,12 @@ mod ffi {
             len: usize,
             out: *mut RawVal,
         );
-        pub(crate) fn baml_native_rt_array_new(ctx: *mut BamlCtx, cap: usize, out: *mut RawVal);
+        pub(crate) fn baml_native_rt_array_new_typed(
+            ctx: *mut BamlCtx,
+            elem_ty: *const RawVal,
+            cap: usize,
+            out: *mut RawVal,
+        );
         pub(crate) fn baml_native_rt_array_push(
             ctx: *mut BamlCtx,
             arr_slot: usize,
@@ -1918,7 +2162,13 @@ mod ffi {
             len: usize,
             out: *mut RawVal,
         );
-        pub(crate) fn baml_native_rt_map_new(ctx: *mut BamlCtx, cap: usize, out: *mut RawVal);
+        pub(crate) fn baml_native_rt_map_new_typed(
+            ctx: *mut BamlCtx,
+            key_ty: *const RawVal,
+            val_ty: *const RawVal,
+            cap: usize,
+            out: *mut RawVal,
+        );
         pub(crate) fn baml_native_rt_map_set(
             ctx: *mut BamlCtx,
             map_slot: usize,
@@ -2204,6 +2454,7 @@ pub mod __glue {
     pub const PRIM_TYPE: u8 = 8;
     pub const PRIM_NEVER: u8 = 9;
     pub const PRIM_JSON: u8 = 10;
+    pub const PRIM_TOML_ITEM: u8 = 11;
 
     #[inline]
     pub unsafe fn type_prim(ctx: *mut BamlCtx, kind: u8) -> RawVal {
@@ -2280,6 +2531,146 @@ pub mod __glue {
         #[inline]
         unsafe fn baml_type(_ctx: *mut BamlCtx) -> RawVal {
             RawVal::NULL
+        }
+    }
+
+    /// Maps a BEP-092 marker type (`Str`, `i64`, `Array<M>`, `Class::Instance`, `Any`, …)
+    /// to its runtime `TypeObject` `RawVal` (or `RawVal::NULL` for untyped `Any`/`unknown`).
+    ///
+    /// Used by [`crate::Gc::array_builder`] and [`crate::Gc::map_builder`] so streaming container
+    /// builders preserve the exact runtime element/key/value type tags.
+    pub unsafe trait __BamlMarkerType {
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal;
+    }
+
+    unsafe impl __BamlMarkerType for Any {
+        #[inline]
+        unsafe fn marker_baml_type(_ctx: *mut BamlCtx) -> RawVal {
+            RawVal::NULL
+        }
+    }
+
+    unsafe impl __BamlMarkerType for Str {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            unsafe { type_prim(ctx, PRIM_STRING) }
+        }
+    }
+
+    unsafe impl __BamlMarkerType for Bytes {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            unsafe { type_prim(ctx, PRIM_BYTES) }
+        }
+    }
+
+    unsafe impl __BamlMarkerType for Bigint {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            unsafe { type_prim(ctx, PRIM_BIGINT) }
+        }
+    }
+
+    unsafe impl __BamlMarkerType for i64 {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            unsafe { type_prim(ctx, PRIM_INT) }
+        }
+    }
+
+    unsafe impl __BamlMarkerType for f64 {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            unsafe { type_prim(ctx, PRIM_FLOAT) }
+        }
+    }
+
+    unsafe impl __BamlMarkerType for bool {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            unsafe { type_prim(ctx, PRIM_BOOL) }
+        }
+    }
+
+    unsafe impl __BamlMarkerType for () {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            unsafe { type_prim(ctx, PRIM_NULL) }
+        }
+    }
+
+    unsafe impl __BamlMarkerType for Type<'_> {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            unsafe { type_prim(ctx, PRIM_TYPE) }
+        }
+    }
+
+    unsafe impl<M: __BamlMarkerType + ?Sized> __BamlMarkerType for Array<M> {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            let inner = unsafe { M::marker_baml_type(ctx) };
+            unsafe { type_list(ctx, inner) }
+        }
+    }
+
+    unsafe impl<K: __BamlMarkerType + ?Sized, V: __BamlMarkerType + ?Sized> __BamlMarkerType
+        for crate::Map<K, V>
+    {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
+            let sk = unsafe { push_root_raw(ctx, K::marker_baml_type(ctx)) };
+            let sv = unsafe { push_root_raw(ctx, V::marker_baml_type(ctx)) };
+            unsafe { type_map(ctx, get_root_raw(ctx, sk), get_root_raw(ctx, sv)) }
+        }
+    }
+
+    unsafe impl<M: __BamlMarkerType> __BamlMarkerType for Option<M> {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            let inner = unsafe { M::marker_baml_type(ctx) };
+            unsafe { type_optional(ctx, inner) }
+        }
+    }
+
+    unsafe impl<A: __BamlMarkerType> __BamlMarkerType for (A,) {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            let a = unsafe { A::marker_baml_type(ctx) };
+            unsafe { type_tuple(ctx, &[a]) }
+        }
+    }
+
+    unsafe impl<A: __BamlMarkerType, B: __BamlMarkerType> __BamlMarkerType for (A, B) {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
+            let s0 = unsafe { push_root_raw(ctx, A::marker_baml_type(ctx)) };
+            let s1 = unsafe { push_root_raw(ctx, B::marker_baml_type(ctx)) };
+            unsafe { type_tuple(ctx, &[get_root_raw(ctx, s0), get_root_raw(ctx, s1)]) }
+        }
+    }
+
+    unsafe impl<A: __BamlMarkerType, B: __BamlMarkerType, C: __BamlMarkerType> __BamlMarkerType
+        for (A, B, C)
+    {
+        #[inline]
+        unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal {
+            let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
+            let s0 = unsafe { push_root_raw(ctx, A::marker_baml_type(ctx)) };
+            let s1 = unsafe { push_root_raw(ctx, B::marker_baml_type(ctx)) };
+            let s2 = unsafe { push_root_raw(ctx, C::marker_baml_type(ctx)) };
+            unsafe {
+                type_tuple(
+                    ctx,
+                    &[
+                        get_root_raw(ctx, s0),
+                        get_root_raw(ctx, s1),
+                        get_root_raw(ctx, s2),
+                    ],
+                )
+            }
         }
     }
 
@@ -5001,6 +5392,71 @@ mod tests {
         unsafe { (*ctx.cast::<OSWorker>()).collect_minor(0) };
         assert_eq!(k_ty.kind(&gc), TypeKind::String);
         assert_eq!(v_ty.kind(&gc), TypeKind::Bool);
+
+        // 4. Typed `array_builder` / `map_builder` tag containers with their marker types
+        let str_arr = gc.array_builder::<Str>(1).finish();
+        let any_arr = gc.array_builder::<Any>(1).finish();
+        let nested_arr = gc.array_builder::<Array<Str>>(1).finish();
+        let str_bool_map = gc.map_builder::<Str, bool>(2).finish();
+        let nested_map = gc.map_builder::<Str, Array<i64>>(2).finish();
+        let opt_map = gc.map_builder::<Str, Option<Str>>(2).finish();
+
+        // Force minor GC to verify `RootMarkGuard` kept nested/compound TypeObjects intact.
+        unsafe { (*ctx.cast::<OSWorker>()).collect_minor(0) };
+
+        assert!(
+            list_ty.admits(&gc, &arr),
+            "array_builder::<i64> must be int[]"
+        );
+        assert!(
+            !list_ty.admits(&gc, &str_arr),
+            "array_builder::<Str> must not match int[]"
+        );
+        assert!(
+            !list_ty.admits(&gc, &any_arr),
+            "array_builder::<Any> must remain unknown[]"
+        );
+        assert!(
+            map_ty.admits(&gc, &str_bool_map),
+            "map_builder::<Str, bool> must be map<string, bool>"
+        );
+        assert!(
+            !map_ty.admits(&gc, &map),
+            "map_builder::<Str, i64> must not match map<string, bool>"
+        );
+
+        let alloc_ty = |ty| -> Type<'_> {
+            let val = unsafe {
+                let w = &mut *ctx.cast::<OSWorker>();
+                let ty_ptr = w.alloc_type(None, ty);
+                Value::object(TEST_OBJ_TAG, ty_ptr.cast())
+            };
+            unsafe { __glue::root_type(&gc, val) }
+        };
+        let str_arr_ty = alloc_ty(RealizedTy::List(Box::new(RealizedTy::String)));
+        let any_arr_ty = alloc_ty(RealizedTy::List(Box::new(RealizedTy::Unknown)));
+        let nested_arr_ty = alloc_ty(RealizedTy::List(Box::new(RealizedTy::List(Box::new(
+            RealizedTy::String,
+        )))));
+        let str_int_map_ty = alloc_ty(RealizedTy::Map {
+            key: Box::new(RealizedTy::String),
+            value: Box::new(RealizedTy::Int),
+        });
+        let nested_map_ty = alloc_ty(RealizedTy::Map {
+            key: Box::new(RealizedTy::String),
+            value: Box::new(RealizedTy::List(Box::new(RealizedTy::Int))),
+        });
+        let opt_map_ty = alloc_ty(RealizedTy::Map {
+            key: Box::new(RealizedTy::String),
+            value: Box::new(RealizedTy::optional(RealizedTy::String)),
+        });
+
+        assert!(str_arr_ty.admits(&gc, &str_arr));
+        assert!(any_arr_ty.admits(&gc, &any_arr));
+        assert!(nested_arr_ty.admits(&gc, &nested_arr));
+        assert!(str_int_map_ty.admits(&gc, &map));
+        assert!(nested_map_ty.admits(&gc, &nested_map));
+        assert!(opt_map_ty.admits(&gc, &opt_map));
 
         drop(gc);
     }

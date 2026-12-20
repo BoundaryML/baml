@@ -4,6 +4,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 /// implementation applies. The declaring interface's identity grants this
 /// capability; a method's spelling alone never does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+#[repr(u8)]
 pub enum StructuralInterface {
     ToString,
     ToJson,

@@ -37,15 +37,15 @@ use baml_type::wire::Digest;
 ///   keyed by their manifest name (`"baml"`, `"ai"`, …).
 /// - Ordinary packages have no globally unique display name (two packages in
 ///   one link graph may share `"utils"` or `"app"`), so they are keyed by a
-///   deterministic 16-hex-char prefix of their `.bmeta` content digest
-///   (`h<16-hex>`), permanently eliminating duplicate-`display_name` collisions
+///   deterministic 16-hex-char prefix of the digest of what their Rust code is
+///   compiled against (`rust_interface_digest`, `h<16-hex>`), permanently eliminating duplicate-`display_name` collisions
 ///   and remaining invariant across dependency aliases.
 /// - The digest is of what a package declares, not of its Rust code. Two
 ///   packages that differ only in that get their own names from `suffix`, which
 ///   packages from outside the project have.
 pub fn mangle_package_id(
     lang: Option<LangPackage>,
-    meta_digest: &Digest,
+    rust_digest: &Digest,
     suffix: Option<&str>,
 ) -> String {
     if let Some(lp) = lang {
@@ -53,7 +53,7 @@ pub fn mangle_package_id(
     }
     let mut out = String::with_capacity(1 + 16);
     out.push('h');
-    for byte in &meta_digest[..8] {
+    for byte in &rust_digest[..8] {
         let _ = write!(out, "{byte:02x}");
     }
     out.push_str(suffix.unwrap_or_default());

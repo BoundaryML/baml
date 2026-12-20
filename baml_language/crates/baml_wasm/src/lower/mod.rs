@@ -16,16 +16,22 @@ mod stubs;
 mod suspend;
 mod values;
 
-use std::collections::BTreeSet;
+use std::{cell::RefCell, collections::BTreeSet, convert::Infallible};
 
-use baml_bcu::{LocalTypeDecl, mir::OptLevel};
+use baml_bcu::{FuncId as MirFuncId, FuncKey, GlobalId, LocalTypeDecl, TypeDefId, mir::OptLevel};
 use baml_mir_linker::{LinkedMirProgram, PackageIdx};
 use baml_native_plan::{
     CompileRoots,
-    reach::{CompiledFuncId, HookKind, ReachOptions, ReachableSet},
+    reach::{CompiledFuncId, HookKind, ReachOptions, ReachableSet, seed_language_roots},
     reloc::IdRelocation,
     runtime_imports::RtImport,
+    scion_plan::{BakedScionArena, DynamicPackagePlan, bake_dynamic_package_arena},
 };
+use bex2_abi::{
+    ArenaDefinition, ArenaImage, HostSymbol, ImageAddress, ImageLayout, RuntimeAbi, Scion,
+    ScionCode,
+};
+use bex2_heap_types::{ImageSection, Symbol};
 pub use rt::import_signature as runtime_import_signature;
 use rustc_hash::FxHashMap;
 use wasm_encoder::ValType;
@@ -164,6 +170,13 @@ pub(crate) fn i32_of(v: usize) -> i32 {
     i32::try_from(v).expect("value fits i32")
 }
 
+/// Scion lowering state held in `ModCx` when compiling a dynamic `Scion`.
+pub(crate) struct ScionLowerState<'a> {
+    pub(crate) plan: &'a DynamicPackagePlan<'a>,
+    pub(crate) arena: ArenaDefinition<Infallible, HostSymbol>,
+    pub(crate) baked: BakedScionArena,
+}
+
 /// Module-wide lowering state.
 pub(crate) struct ModCx<'a> {
     pub(crate) program: &'a LinkedMirProgram,
@@ -181,6 +194,19 @@ pub(crate) struct ModCx<'a> {
     pub(crate) tramp_ty: TypeId,
     pub(crate) reloc: IdRelocation,
     pub(crate) target: &'a Target,
+    pub(crate) scion: Option<RefCell<ScionLowerState<'a>>>,
+}
+
+impl ModCx<'_> {
+    pub(crate) fn is_scion(&self) -> bool {
+        self.scion.is_some()
+    }
+
+    pub(crate) fn is_foreign_func(&self, fid: MirFuncId) -> bool {
+        self.scion
+            .as_ref()
+            .is_some_and(|sc| !sc.borrow().plan.is_local_func(fid))
+    }
 }
 
 /// A package compiled at run time, to load into a running program.
@@ -292,48 +318,183 @@ pub fn compile_with_image(
     )
 }
 
-const COMPILE_NATIVE_SYMBOL: &str = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile";
-
 /// Whether code reachable from `roots` calls `reflect.Package.compile`.
 pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots) -> bool {
-    let reach = baml_native_plan::reach::analyze_with(
-        program,
-        roots,
-        ReachOptions {
-            runtime_compile_natives: true,
-            open_world: false,
-        },
-    );
-    reach
-        .rust_fns()
-        .any(|f| f.symbol_name == COMPILE_NATIVE_SYMBOL)
+    baml_native_plan::reach::reaches_runtime_compile(program, roots)
 }
 
-fn seed_language_roots(program: &LinkedMirProgram, roots: &CompileRoots) -> CompileRoots {
-    let mut r = roots.clone();
-    for pkg in &program.packages {
-        if matches!(pkg.kind, baml_mir_linker::PackageKind::Language(_)) {
-            for raw in pkg.func_range.clone() {
-                let fid = baml_bcu::FuncId::new(raw);
-                if !r.funcs.contains(&fid) {
-                    r.funcs.push(fid);
-                }
-            }
-            for raw in pkg.type_def_range.clone() {
-                let tid = baml_bcu::TypeDefId::new(raw);
-                if !r.types.contains(&tid) {
-                    r.types.push(tid);
-                }
-            }
-            for raw in pkg.global_range.clone() {
-                let gid = baml_bcu::GlobalId::new(raw);
-                if !r.globals.contains(&gid) {
-                    r.globals.push(gid);
-                }
-            }
+/// Compiles a single dynamically loaded package into a relocatable [`Scion`]
+/// (`ArenaImage` + `ScionCode::Wasm`) ready for `bex2_runtime::graft::graft_scion`.
+///
+/// Only functions declared in `plan.root_package()` are lowered; all references
+/// to mounted packages (user packages, dynamic packages, and built-in stdlib
+/// packages) are emitted as `HostSymbol::DependencyItem` fixups in the scion's
+/// `ArenaImage` and uniform `TrampolineFn` calls through live `RawFunctionObject`s.
+#[allow(clippy::too_many_lines)]
+pub fn compile_dynamic_scion(
+    plan: &DynamicPackagePlan<'_>,
+    surface_bytes: Vec<u8>,
+    options: &CompileOptions,
+) -> Result<Scion, CompileError> {
+    let program = plan.program;
+    let root_pkg_idx = plan.root_package();
+    let root_pkg = program.package(root_pkg_idx);
+
+    let mut roots = CompileRoots::root_package(program);
+    for raw_fid in root_pkg.func_range.clone() {
+        let fid = MirFuncId::new(raw_fid);
+        let lf = &program.func(fid).1;
+        let is_callable = matches!(lf.body.kind, baml_bcu::mir::MirFunctionKind::Bytecode(_));
+        if !is_callable {
+            continue;
+        }
+        let expose = match &lf.key {
+            FuncKey::Free(_) => lf.body.origin != baml_bcu::mir::FunctionOrigin::Internal,
+            FuncKey::Method { .. }
+            | FuncKey::InterfaceDefault { .. }
+            | FuncKey::ImplMethod { .. } => true,
+            _ => false,
+        };
+        if expose && !roots.funcs.contains(&fid) {
+            roots.funcs.push(fid);
         }
     }
-    r
+    for raw_gid in root_pkg.global_range.clone() {
+        let gid = GlobalId::new(raw_gid);
+        if !roots.globals.contains(&gid) {
+            roots.globals.push(gid);
+        }
+    }
+
+    let reach = baml_native_plan::reach::analyze_with(
+        program,
+        &roots,
+        ReachOptions {
+            open_world: true,
+            runtime_compile_natives: true,
+        },
+    );
+
+    let mut config = RuntimeConfig::new(worker_layout());
+    config.emit_names = options.emit_names;
+    let mut mb = ModuleBuilder::new_scion(config);
+    let tramp_ty = mb.func_type(&stubs::TRAMPOLINE_PARAMS, &[]);
+
+    let mut internal = Vec::with_capacity(reach.funcs.len());
+    for spec in &reach.funcs {
+        let (params, results) = func::internal_signature(spec);
+        internal.push(mb.declare_baml_function(&spec.symbol_name, &params, &results));
+    }
+
+    let analysis = suspend::analyze_may_suspend(program, &reach, options.preemption_polls);
+    let target = Target::Static;
+    let mut cx = ModCx {
+        program,
+        reach: &reach,
+        options,
+        mb,
+        internal,
+        trampolines: FxHashMap::default(),
+        rt_imports: FxHashMap::default(),
+        named_imports: FxHashMap::default(),
+        imports: Vec::new(),
+        statics: statics::StaticLayout::default(),
+        may_suspend: analysis.may_suspend,
+        recursive_scc: analysis.recursive_scc,
+        tramp_ty,
+        reloc: IdRelocation::default(),
+        target: &target,
+        scion: None,
+    };
+
+    let stubs = stubs::declare_stubs_scion(&mut cx);
+    cx.trampolines.clone_from(&stubs.trampolines);
+
+    // Reserve 0-based local table slots for every trampoline, class hook, and `$init`.
+    let mut tramp_slots: FxHashMap<CompiledFuncId, u32> = FxHashMap::default();
+    for (&cfid, &wasm_fn) in &stubs.trampolines {
+        let slot = cx.mb.reserve_table_slot(wasm_fn)?;
+        tramp_slots.insert(cfid, slot);
+    }
+    let mut class_hooks_map: FxHashMap<TypeDefId, Vec<(String, Symbol<HostSymbol>)>> =
+        FxHashMap::default();
+    for h in &stubs.class_hooks {
+        let slot = cx.mb.reserve_table_slot(h.func)?;
+        class_hooks_map.entry(h.class).or_default().push((
+            h.kind.method().to_owned(),
+            Symbol::External(HostSymbol::WasmTableEntry(slot)),
+        ));
+    }
+    let init_slot = match stubs.init_trampoline {
+        Some(tf) => Some(cx.mb.reserve_table_slot(tf)?),
+        None => None,
+    };
+
+    // Bake all own declarations, types, strings, and raw bytes into `ArenaDefinition`.
+    let mut arena: ArenaDefinition<Infallible, HostSymbol> = ArenaDefinition::default();
+    let baked = bake_dynamic_package_arena(
+        plan,
+        &reach,
+        surface_bytes,
+        &mut arena,
+        |cfid| {
+            tramp_slots
+                .get(&cfid)
+                .map(|&slot| Symbol::External(HostSymbol::WasmTableEntry(slot)))
+        },
+        &class_hooks_map,
+    );
+    cx.scion = Some(RefCell::new(ScionLowerState { plan, arena, baked }));
+
+    // Lower every local BAML function and stub against the baked scion arena.
+    for (i, spec) in reach.funcs.iter().enumerate() {
+        let f = func::lower_function(&mut cx, spec)?;
+        cx.mb.define_function(cx.internal[i], &f)?;
+    }
+    stubs::define_stubs(&mut cx, &stubs)?;
+
+    let scion_state = cx.scion.take().expect("scion state present").into_inner();
+    let own_globals = scion_state.baked.own_globals;
+    let (contents, layout) = ImageLayout::lay_out(scion_state.arena).map_err(|e| {
+        CompileError::Emit(EmitError::Module(format!("scion layout failed: {e:?}")))
+    })?;
+    let interface_meta = scion_state
+        .baked
+        .interface_meta
+        .into_iter()
+        .map(|(ptr, assoc_names, requires)| {
+            let interface = layout.address(ptr.allocation()).map_err(|e| {
+                CompileError::Emit(EmitError::Module(format!(
+                    "scion interface_meta address lookup failed: {e:?}"
+                )))
+            })?;
+            Ok(bex2_abi::ScionInterfaceMeta {
+                interface,
+                assoc_names,
+                requires,
+            })
+        })
+        .collect::<Result<Vec<_>, CompileError>>()?;
+    let out = cx.mb.finish_scion(&layout)?;
+
+    Ok(Scion {
+        image: ArenaImage {
+            contents,
+            dependencies: plan.dependencies.clone(),
+        },
+        runtime_abi: RuntimeAbi::CURRENT,
+        own_globals,
+        init_fn: init_slot.map(|slot| ImageAddress {
+            section: ImageSection::Text,
+            offset: u64::from(slot),
+        }),
+        interface_meta,
+        code: ScionCode::Wasm {
+            wasm_bytes: out.wasm_bytes,
+            table_len: out.table_len,
+            site_table: out.site_table,
+        },
+    })
 }
 
 /// Computes the non-stdlib user Rust crates reachable for a Wasm compilation,
@@ -356,7 +517,7 @@ pub fn reachable_user_rust_crates(
         effective_roots,
         ReachOptions {
             runtime_compile_natives: true,
-            open_world: false,
+            open_world: with_image,
         },
     )
     .needed_rust_crate_targets
@@ -422,7 +583,8 @@ fn compile_impl(
         effective_roots,
         ReachOptions {
             runtime_compile_natives: true,
-            open_world: matches!(mode, OutputMode::Dynamic(_)),
+            open_world: matches!(mode, OutputMode::Dynamic(_))
+                || matches!(target, Target::StaticWithImage(_)),
         },
     );
 
@@ -460,6 +622,7 @@ fn compile_impl(
         tramp_ty,
         reloc: target.reloc().cloned().unwrap_or_default(),
         target,
+        scion: None,
     };
 
     let stubs = stubs::declare_stubs(&mut cx);
@@ -557,6 +720,50 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
                 }
             }
             HookKind::Eq | HookKind::Hash | HookKind::Cleanup => {}
+        }
+    }
+    // Generic-class `FromJson` hooks and specialized/conditional `ToJson` /
+    // `ToString` hooks are registered only as `InterfaceObject` rules rather
+    // than unconditional `ClassObject` `$hook.*` entries, so check retained
+    // structural interface rules as well before selecting the lean codec.
+    for (&iface_id, rule_indices) in &cx.reach.interface_rules {
+        let Some(kind) = baml_native_plan::reach::structural_interface_kind(cx.program, iface_id)
+        else {
+            continue;
+        };
+        for &rule_idx in rule_indices {
+            let (_, rule) = &cx.program.impl_rules[rule_idx];
+            let has_custom_method = kind.native_methods().iter().any(|&(method_name, _)| {
+                rule.methods.iter().any(|(n, fid)| {
+                    n.as_str() == method_name
+                        && !cx.program.func(*fid).1.body.origin.is_auto_derived()
+                })
+            });
+            if !has_custom_method {
+                continue;
+            }
+            match kind {
+                baml_type::StructuralInterface::FromJson
+                | baml_type::StructuralInterface::ToJson => return true,
+                baml_type::StructuralInterface::ToString => {
+                    let is_builtin_error = match &rule.for_ty_pattern {
+                        baml_bcu::mir::TyTemplate::Class(tid, _)
+                        | baml_bcu::mir::TyTemplate::Enum(tid) => {
+                            let (pkg, def) = cx.program.type_def(*tid);
+                            matches!(
+                                cx.program.packages[pkg.as_usize()].kind,
+                                baml_mir_linker::PackageKind::Language(_)
+                            ) && def.namespace.first().is_some_and(|n| n == "errors")
+                        }
+                        _ => false,
+                    };
+                    if !is_builtin_error {
+                        return true;
+                    }
+                }
+                baml_type::StructuralInterface::Equals
+                | baml_type::StructuralInterface::Compare => {}
+            }
         }
     }
     for &tid in &cx.reach.types {

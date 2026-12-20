@@ -767,6 +767,62 @@ pub struct ReachOptions {
     pub runtime_compile_natives: bool,
 }
 
+/// Linker symbol name of `reflect.Package._compile`.
+pub const COMPILE_NATIVE_SYMBOL: &str = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile";
+
+/// Whether code reachable from `roots` calls `reflect.Package.compile`.
+pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots) -> bool {
+    let reach = analyze_with(
+        program,
+        roots,
+        ReachOptions {
+            runtime_compile_natives: true,
+            open_world: false,
+        },
+    );
+    reach.has_runtime_compile()
+}
+
+impl ReachableSet {
+    /// Whether this reachable set includes `reflect.Package._compile`.
+    pub fn has_runtime_compile(&self) -> bool {
+        self.rust_fns()
+            .any(|f| f.symbol_name == COMPILE_NATIVE_SYMBOL)
+    }
+}
+
+/// Extends `roots` with all functions, nominal types, and globals declared in
+/// every built-in language package (`PackageKind::Language(_)`) so a static
+/// binary that reaches `reflect.Package.compile` exposes live stdlib objects
+/// (`PackageObject`, `ClassObject`, `RawFunctionObject`, etc.) to grafted
+/// scions without re-compiling stdlib at runtime.
+pub fn seed_language_roots(program: &LinkedMirProgram, roots: &CompileRoots) -> CompileRoots {
+    let mut r = roots.clone();
+    for pkg in &program.packages {
+        if matches!(pkg.kind, PackageKind::Language(_)) {
+            for raw in pkg.func_range.clone() {
+                let fid = FuncId::new(raw);
+                if !r.funcs.contains(&fid) {
+                    r.funcs.push(fid);
+                }
+            }
+            for raw in pkg.type_def_range.clone() {
+                let tid = TypeDefId::new(raw);
+                if !r.types.contains(&tid) {
+                    r.types.push(tid);
+                }
+            }
+            for raw in pkg.global_range.clone() {
+                let gid = GlobalId::new(raw);
+                if !r.globals.contains(&gid) {
+                    r.globals.push(gid);
+                }
+            }
+        }
+    }
+    r
+}
+
 /// Computes the deterministic reachable closure of `program` from `roots`.
 pub fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
     analyze_with(program, roots, ReachOptions::default())
@@ -1180,7 +1236,7 @@ fn normalize_union_keys(members: Vec<TypeKey>) -> TypeKey {
 
 /// Identifies whether `iface_id` is one of the structural hook interfaces
 /// (`FromJson`, `ToJson`, `Equals`, `ToString`).
-fn structural_interface_kind(
+pub fn structural_interface_kind(
     program: &LinkedMirProgram,
     iface_id: TypeDefId,
 ) -> Option<StructuralInterface> {
@@ -1421,17 +1477,49 @@ impl<'a> ReachState<'a> {
         self.seed_reflect_types();
         let program = self.program;
         let pkg = program.package(pkg_idx);
+        let ordinary_deps: Vec<PackageIdx> = pkg
+            .edges
+            .iter()
+            .map(|e| e.target)
+            .filter(|&target| program.package(target).kind == PackageKind::Ordinary)
+            .collect();
         self.enqueue_types(pkg.type_def_range.clone().map(TypeDefId::new));
         for fid in pkg.func_range.clone().map(FuncId::new) {
             let lf = &program.func(fid).1;
-            if matches!(lf.key, FuncKey::Free(_))
-                && !matches!(lf.body.origin, baml_bcu::mir::FunctionOrigin::Internal)
-            {
-                self.func_value(fid);
+            let is_callable = matches!(lf.body.kind, MirFunctionKind::Bytecode(_))
+                || matches!(lf.body.kind, MirFunctionKind::Builtin { rust: Some(_), .. });
+            if !is_callable {
+                continue;
+            }
+            match &lf.key {
+                FuncKey::Free(_)
+                    if !matches!(lf.body.origin, baml_bcu::mir::FunctionOrigin::Internal) =>
+                {
+                    self.func_value(fid);
+                }
+                FuncKey::Method { .. }
+                | FuncKey::InterfaceDefault { .. }
+                | FuncKey::ImplMethod { .. }
+                    if self.options.open_world =>
+                {
+                    self.func_value(fid);
+                }
+                _ => {}
+            }
+        }
+        if self.options.open_world {
+            for (rule_idx, (owner, rule)) in program.impl_rules.iter().enumerate() {
+                if *owner == pkg_idx {
+                    self.types.push(rule.interface);
+                    self.visit_impl_rule(rule.interface, rule_idx);
+                }
             }
         }
         for gid in pkg.global_range.clone().map(GlobalId::new) {
             self.globals.push(gid);
+        }
+        for dep in ordinary_deps {
+            self.seed_package_exports(dep);
         }
     }
 
@@ -1767,16 +1855,42 @@ impl<'a> ReachState<'a> {
         }
         // Structural hooks are the methods of the impl rules for `tid` of `FromJson`,
         // `ToJson`, `Equals` and `ToString`.
-        for (_, rule) in &program.impl_rules {
-            if !matches!(
-                &rule.for_ty_pattern,
-                TyTemplate::Class(c, _) | TyTemplate::Enum(c) if *c == tid
-            ) {
+        //
+        // A `ClassObject` `$hook.*` entry is invoked unconditionally for *every*
+        // instance of `tid` without checking type-argument patterns or generic
+        // bounds (`lookup_class_hook`). Only attach rules that hold for ALL
+        // instantiations of `tid` (unconstrained `TypeArgRef(0..N)` and no
+        // `generic_param_bounds`); specialized impls (e.g. `Boxed<PkgA>`, `Wrap<int>`)
+        // and conditional impls (e.g. `implements<H extends HeadDisplay> ToString for Outer<H>`)
+        // must NOT be attached unconditionally (`SEED-06`), otherwise calling
+        // `.to_string()` / `==` / `.hash()` / `to_json()` on a non-matching instantiation
+        // invokes the specialized body with the wrong field layout.
+        //
+        // Instead, specialized/conditional structural rules are registered on their
+        // `InterfaceObject` (with compiled method trampolines) so `bex2_runtime`
+        // performs type-aware dispatch for matching instances even when nested inside
+        // containers or class fields, while non-matching instances fall back to
+        // structural behavior.
+        for (rule_idx, (_, rule)) in program.impl_rules.iter().enumerate() {
+            let matches_tid = match &rule.for_ty_pattern {
+                TyTemplate::Enum(c) | TyTemplate::Class(c, _) => *c == tid,
+                _ => false,
+            };
+            if !matches_tid {
                 continue;
             }
             let Some(kind) = structural_interface_kind(program, rule.interface) else {
                 continue;
             };
+            let applies_unconditionally = rule.interface_args.is_empty()
+                && rule.generic_param_bounds.iter().all(Vec::is_empty)
+                && match &rule.for_ty_pattern {
+                    TyTemplate::Enum(_) => true,
+                    TyTemplate::Class(_, args) => args.iter().enumerate().all(
+                        |(i, a)| matches!(a, TyTemplate::TypeArgRef(slot) if *slot as usize == i),
+                    ),
+                    _ => false,
+                };
             for &(method_name, _) in kind.native_methods() {
                 let Some(&(_, fid)) = rule.methods.iter().find(|(n, _)| n.as_str() == method_name)
                 else {
@@ -1802,8 +1916,21 @@ impl<'a> ReachState<'a> {
                     (StructuralInterface::ToString, _) => HookKind::ToString,
                     _ => continue,
                 };
-                hooks[hook as usize] = Some(fid);
-                self.enqueue_func(fid);
+                // `FromJson` is static (there is no `self` instance carrying
+                // realized type arguments), so for any generic class we must
+                // route it through the `InterfaceObject` trampoline path where
+                // `resolve_custom_from_json_hook` realizes the type-arg frame.
+                let is_generic_class =
+                    matches!(&rule.for_ty_pattern, TyTemplate::Class(_, args) if !args.is_empty());
+                if applies_unconditionally && !(hook == HookKind::FromJson && is_generic_class) {
+                    hooks[hook as usize] = Some(fid);
+                    self.enqueue_func(fid);
+                } else {
+                    self.types.push(rule.interface);
+                    self.visit_impl_rule(rule.interface, rule_idx);
+                    self.enqueue_func(fid);
+                    self.mark_needs_trampoline_top(fid);
+                }
             }
         }
         if hooks.iter().any(Option::is_some) {
@@ -2001,26 +2128,48 @@ impl<'a> ReachState<'a> {
             .enumerate()
             .map(
                 |(idx, (((key, (func, body)), (param_abis, ret_abi)), can_throw))| {
-                    let display = |fid: FuncId| {
+                    let display_and_pkg = |fid: FuncId| {
                         let (pkg_idx, lf) = program.func(fid);
-                        format_func_display_name(program, *pkg_idx, &lf.key)
+                        let pkg = program.package(*pkg_idx).display_name.as_str();
+                        (
+                            pkg,
+                            format_func_display_name(program, *pkg_idx, &lf.key),
+                            func_display_name_includes_pkg(&lf.key),
+                        )
                     };
                     let (symbol_name, display_name) = match &key {
                         CompiledFuncKey::TopLevel(fid) => {
-                            (format!("__baml_fn_{}", fid.raw()), display(*fid))
+                            let (pkg, disp, already_qualified) = display_and_pkg(*fid);
+                            let sym =
+                                format_baml_fn_symbol(fid.raw(), "", pkg, &disp, already_qualified);
+                            (sym, disp)
                         }
                         CompiledFuncKey::RustValue(fid) => {
-                            (format!("__baml_fn_{}_value", fid.raw()), display(*fid))
+                            let (pkg, disp, already_qualified) = display_and_pkg(*fid);
+                            let sym = format_baml_fn_symbol(
+                                fid.raw(),
+                                "_value",
+                                pkg,
+                                &disp,
+                                already_qualified,
+                            );
+                            (sym, disp)
                         }
                         CompiledFuncKey::Lambda { root, path } => {
+                            let (pkg, disp, already_qualified) = display_and_pkg(*root);
                             let suffix = path.iter().fold(String::new(), |mut s, p| {
                                 let _ = write!(s, "_{p}");
                                 s
                             });
-                            (
-                                format!("__baml_fn_{}_lam{suffix}", root.raw()),
-                                format!("{}#lambda{suffix}", display(*root)),
-                            )
+                            let tag = format!("_lam{suffix}");
+                            let sym = format_baml_fn_symbol(
+                                root.raw(),
+                                &tag,
+                                pkg,
+                                &disp,
+                                already_qualified,
+                            );
+                            (sym, format!("{disp}#lambda{suffix}"))
                         }
                     };
                     let (type_arity, required_incoming_type_args, body_required_type_args) =
@@ -2514,6 +2663,86 @@ pub fn format_func_display_name(
     }
 }
 
+/// Returns `true` iff [`format_func_display_name`] already prefixes the
+/// returned display name with `{pkg_name}.` (synthetic package/global/test
+/// initializer keys). User functions in a namespace whose leading segment
+/// happens to equal `pkg_name` (e.g. `namespace app { function foo() }` inside
+/// package `app`) return `false` so their package prefix is preserved.
+#[inline]
+pub const fn func_display_name_includes_pkg(key: &FuncKey) -> bool {
+    matches!(
+        key,
+        FuncKey::GlobalInit(_) | FuncKey::PackageInit | FuncKey::TestInit
+    )
+}
+
+/// Formats the human-readable package-qualified BAML function name
+/// (e.g. `app::apple`, `app::$init`, `app::app::foo`, `baml_mir_linker::MirLinker::link`).
+pub fn format_baml_fn_qualified_name(
+    pkg_name: &str,
+    display_name: &str,
+    already_qualified: bool,
+) -> String {
+    let qualified = if !pkg_name.is_empty() && !already_qualified {
+        format!("{pkg_name}.{display_name}")
+    } else {
+        display_name.to_string()
+    };
+    qualified.replace('.', "::")
+}
+
+/// Formats a readable, linker-safe Cranelift symbol name for a compiled BAML
+/// function (`__baml_fn_<id>[tag]__<sanitized_pkg_and_name>`), keeping the
+/// unique `<id>` prefix for collision-free linkage while enabling `dladdr`,
+/// `sample`, Instruments, and `lldb` to display real BAML function names.
+pub fn format_baml_fn_symbol(
+    fid_raw: u32,
+    tag: &str,
+    pkg_name: &str,
+    display_name: &str,
+    already_qualified: bool,
+) -> String {
+    const MAX_SUFFIX_LEN: usize = 80;
+    let qualified: String = if !pkg_name.is_empty() && !already_qualified {
+        format!("{pkg_name}.{display_name}")
+    } else {
+        display_name.to_string()
+    };
+
+    let bytes = qualified.as_bytes();
+    let mut suffix = String::with_capacity(bytes.len().min(MAX_SUFFIX_LEN));
+    let mut trailing_underscores = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() && suffix.len() < MAX_SUFFIX_LEN {
+        let b = bytes[i];
+        if b.is_ascii_alphanumeric() {
+            suffix.push(b as char);
+            trailing_underscores = 0;
+            i += 1;
+        } else if b == b'.' || (b == b':' && i + 1 < bytes.len() && bytes[i + 1] == b':') {
+            if !suffix.is_empty() {
+                while trailing_underscores < 2 && suffix.len() < MAX_SUFFIX_LEN {
+                    suffix.push('_');
+                    trailing_underscores += 1;
+                }
+            }
+            i += if b == b':' { 2 } else { 1 };
+        } else {
+            if !suffix.is_empty() && trailing_underscores < 1 {
+                suffix.push('_');
+                trailing_underscores += 1;
+            }
+            i += 1;
+        }
+    }
+    let trimmed = suffix.trim_end_matches('_');
+    if trimmed.is_empty() {
+        format!("__baml_fn_{fid_raw}{tag}")
+    } else {
+        format!("__baml_fn_{fid_raw}{tag}__{trimmed}")
+    }
+}
+
 /// Resolves the BEP-092 C symbol name and calling convention of a `rust
 /// function` with a C symbol; `None` when its key has no C symbol.
 fn resolve_bep092_rust_fn_spec(
@@ -2724,12 +2953,14 @@ mod tests {
             kind,
             edges: Vec::new(),
             symbol_suffix: None,
+            rust_digest: Default::default(),
+            claimed_version: None,
             meta_digest: Digest::default(),
             module_digest: Digest::default(),
             meta: BcuMeta {
                 claimed: ClaimedIdentity::default(),
                 compiler_version: String::new(),
-                dependencies: Vec::new(),
+                dependencies: baml_type::wire::Dependencies::default(),
                 rows: PackageInterface::default(),
             },
             file_range: 0..0,
@@ -2989,6 +3220,43 @@ mod tests {
                 catch_unwind: true,
             },
             "user sync scalar rust fn must use unwind-safe BareScalar"
+        );
+    }
+
+    #[test]
+    fn format_baml_fn_symbol_respects_package_boundary() {
+        assert_eq!(
+            format_baml_fn_symbol(1, "", "app", "apple", false),
+            "__baml_fn_1__app__apple"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(2, "", "app", "app.$init", true),
+            "__baml_fn_2__app__init"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(3, "_value", "app", "apple", false),
+            "__baml_fn_3_value__app__apple"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(4, "_lam_0", "app", "apple", false),
+            "__baml_fn_4_lam_0__app__apple"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(5, "", "app", "app", false),
+            "__baml_fn_5__app__app"
+        );
+        // Relative namespace matching package name must keep package prefix.
+        assert_eq!(
+            format_baml_fn_symbol(6, "", "app", "app.foo", false),
+            "__baml_fn_6__app__app__foo"
+        );
+        assert_eq!(
+            format_baml_fn_qualified_name("app", "app.foo", false),
+            "app::app::foo"
+        );
+        assert_eq!(
+            format_baml_fn_qualified_name("app", "app.$init", true),
+            "app::$init"
         );
     }
 }

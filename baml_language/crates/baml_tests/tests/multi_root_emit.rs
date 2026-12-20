@@ -35,7 +35,8 @@ fn two_workspaces(first: &str, second: &str) -> (ProjectDatabase, SourceRoot, So
             root,
             std::path::Path::new(&format!("{path}/main.baml")),
             source,
-        );
+        )
+        .unwrap();
         root
     };
     let a = add("/multi-root/a", first);

@@ -9,7 +9,7 @@ homepage = { workspace = true }
 documentation = { workspace = true }
 repository = { workspace = true }
 license = { workspace = true }
-description = "Standalone lazy-loaded sidecar compiler.wasm for reflect.Package.compile (linked with 16 MiB shadow stack)"
+description = "Standalone lazy-loaded sidecar compiler.wasm for reflect.Package.compile (emits Scion via PackageInterface mounting)"
 
 [lints]
 workspace = true
@@ -24,9 +24,8 @@ baml_db = { workspace = true }
 baml_mir_linker = { workspace = true }
 baml_native_plan = { workspace = true }
 baml_wasm = { workspace = true }
-base64 = { workspace = true }
-serde = { workspace = true, features = [ "derive" ] }
-serde_json = { workspace = true }
+bex2_abi = { workspace = true }
+borsh = { workspace = true }
 
 [package.metadata.ci]
 wasm_support = true

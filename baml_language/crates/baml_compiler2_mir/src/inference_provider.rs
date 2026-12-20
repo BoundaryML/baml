@@ -39,7 +39,7 @@ impl<'db> InferenceTables<'db> {
             format!(
                 "`{}` in {}",
                 baml_compiler2_hir::item_data::function_data(db, function).name,
-                function.file(db).path(db).display()
+                function.file(db).path(db)
             )
         };
         #[cfg(debug_assertions)]
@@ -63,7 +63,7 @@ impl<'db> InferenceTables<'db> {
             format!(
                 "`let {}` in {}",
                 baml_compiler2_hir::item_data::let_data(db, let_binding).name,
-                let_binding.file(db).path(db).display()
+                let_binding.file(db).path(db)
             )
         };
         Ok(InferenceTables {

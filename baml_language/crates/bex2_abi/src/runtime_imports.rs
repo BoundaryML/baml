@@ -192,6 +192,7 @@ macro_rules! with_runtime_imports {
             AsyncAwait / async_await : Naked "baml_rt_async_await" (Ptr, Usize) -> (Value) [Pair], SUSPEND_THROW, NativeAsync;
 
             InitStaticMetadata / init_static_metadata : Leaf "baml_rt_init_static_metadata" (Ptr, Ptr, Usize, Ptr, Usize, Ptr) -> () [Void], NONE, Always;
+            RegisterFnSymbols / register_fn_symbols : Leaf "baml_rt_register_fn_symbols" (Ptr, Usize) -> () [Void], NONE, Always;
             Alloc / alloc : Anchored "baml_rt_alloc" (Ptr, Usize) -> (Ptr) [Int], GC, Always;
             AllocInstance / alloc_instance : Anchored "baml_rt_alloc_instance" (Ptr, Ptr, Ptr) -> () [Out], GC, Always;
             AllocString / alloc_string : Anchored "baml_rt_alloc_string" (Ptr, Ptr, Usize, Ptr) -> () [Out], GC, Always;

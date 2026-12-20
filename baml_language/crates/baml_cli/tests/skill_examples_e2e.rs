@@ -172,7 +172,7 @@ fn examples_compile_without_diagnostics() {
             let path = if example_files.contains_key(&file_id) {
                 skill.path.clone()
             } else {
-                file.path(&db)
+                db.file_location(file).to_path_buf()
             };
             paths.insert(file_id, path);
         }

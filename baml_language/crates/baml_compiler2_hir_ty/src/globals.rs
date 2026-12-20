@@ -294,9 +294,13 @@ pub fn package_global_init_plan<'db>(
     plan_global_init(db, &lets)
 }
 
-/// Source order: file path, then position. Independent of the order files
-/// were added to the database, which is not stable across processes.
-fn source_key(db: &dyn baml_compiler2_hir::Db, binding: LetLoc<'_>) -> (std::path::PathBuf, u32) {
+/// Source order within one package: file path, then position. Independent of
+/// the order files were added to the database, which is not stable across
+/// processes.
+fn source_key<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    binding: LetLoc<'db>,
+) -> (&'db baml_base::SourcePath, u32) {
     let span = baml_compiler2_hir::item_data::let_source_map(db, binding).span;
     (binding.file(db).path(db), u32::from(span.start()))
 }

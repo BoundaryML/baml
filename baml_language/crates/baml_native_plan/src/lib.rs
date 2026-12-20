@@ -10,8 +10,9 @@ pub mod heap_ops;
 pub mod patterns;
 pub mod reach;
 pub mod reloc;
-pub mod runtime_imports;
+pub use bex2_abi::{runtime_imports, with_runtime_imports};
 pub mod safepoint;
+pub mod scion_plan;
 pub mod static_meta;
 pub mod symbol_names;
 

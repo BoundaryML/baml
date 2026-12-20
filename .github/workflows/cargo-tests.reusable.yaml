@@ -53,17 +53,6 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   CARGO_TERM_COLOR: always
-  # CI executes the compiler thousands of times per job — in-process in
-  # `baml_tests`, and as a spawned debug `baml-cli` in the CLI e2e suites — so
-  # test runtime dwarfs compile time here (opt-level 0 test execution was
-  # ~55min of CPU per run across the linux jobs alone). opt-level 1 keeps
-  # debug-assertions on and costs one sccache-cold rebuild after this change
-  # lands; per-package overrides in Cargo.toml (e.g. salsa) still apply on
-  # top. Pinned on both `dev` (dependencies) and `test` (the `--test`
-  # binaries) so the setting is unambiguous, mirroring the DEBUG pins in the
-  # windows job.
-  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
-  CARGO_PROFILE_TEST_OPT_LEVEL: "1"
   RUSTUP_MAX_RETRIES: 10
 
 jobs:
@@ -135,21 +124,78 @@ jobs:
         run: cargo fetch
         working-directory: baml_language
 
-      # `baml_tests`, `baml_cli`, and `baml_pack_host` already run on linux
-      # with `--all-features` in the dedicated `snapshot-tests` job, so this
-      # job neither builds nor runs them — their test binaries are also the
-      # heaviest links in the workspace. (A nextest `-E` filter would only
-      # skip *running* them; the cargo-level `--exclude` skips building them
-      # too.) The `sdk_test_*` crates each need their own language toolchain,
-      # and their suites only pass behind the setup script that generates the
-      # SDK under test — both of which the dedicated `sdk-tests` matrix below
-      # provides.
+      # `baml_tests` and `baml_cli` already run on linux with `--all-features`
+      # in the dedicated `snapshot-tests` job, so this job neither builds nor
+      # runs them. Also skip legacy VM runtime/bytecode emitter crates and
+      # legacy bridge/SDK crates (not used by the Cranelift/bex2 runtime).
       - name: "Build tests with --timings"
-        run: cargo nextest run --no-run --all-features --timings --workspace --exclude baml_tests --exclude baml_cli --exclude baml_pack_host --exclude "sdk_test_*" --exclude baml_bridge
+        run: >-
+          cargo nextest run --no-run --all-features --timings --workspace
+          --exclude baml_tests
+          --exclude baml_cli
+          --exclude baml_pack_host
+          --exclude baml_compiler2_emit
+          --exclude baml_exec
+          --exclude bex_engine
+          --exclude bex_vm
+          --exclude bex_vm_types
+          --exclude bex_heap
+          --exclude bex_project
+          --exclude bex_sap
+          --exclude bex_external_types
+          --exclude bex_resource_types
+          --exclude sys_native
+          --exclude sys_ops
+          --exclude sys_types
+          --exclude sys_wasm
+          --exclude bridge_cffi
+          --exclude bridge_ctypes
+          --exclude bridge_encode
+          --exclude bridge_java
+          --exclude bridge_python
+          --exclude bridge_swift
+          --exclude bridge_typescript
+          --exclude bridge_typescript_web
+          --exclude bridge_wasm
+          --exclude baml_bridge
+          --exclude baml_sdkgen_types
+          --exclude "sdkgen_*"
+          --exclude "sdk_test_*"
         working-directory: baml_language
 
       - name: "Run tests with nextest"
-        run: cargo nextest run --all-features --workspace --exclude baml_tests --exclude baml_cli --exclude baml_pack_host --exclude "sdk_test_*" --exclude baml_bridge
+        run: >-
+          cargo nextest run --all-features --workspace
+          --exclude baml_tests
+          --exclude baml_cli
+          --exclude baml_pack_host
+          --exclude baml_compiler2_emit
+          --exclude baml_exec
+          --exclude bex_engine
+          --exclude bex_vm
+          --exclude bex_vm_types
+          --exclude bex_heap
+          --exclude bex_project
+          --exclude bex_sap
+          --exclude bex_external_types
+          --exclude bex_resource_types
+          --exclude sys_native
+          --exclude sys_ops
+          --exclude sys_types
+          --exclude sys_wasm
+          --exclude bridge_cffi
+          --exclude bridge_ctypes
+          --exclude bridge_encode
+          --exclude bridge_java
+          --exclude bridge_python
+          --exclude bridge_swift
+          --exclude bridge_typescript
+          --exclude bridge_typescript_web
+          --exclude bridge_wasm
+          --exclude baml_bridge
+          --exclude baml_sdkgen_types
+          --exclude "sdkgen_*"
+          --exclude "sdk_test_*"
         working-directory: baml_language
 
       # These five tests still run in the regular workspace suite. Keep the
@@ -276,18 +322,78 @@ jobs:
 
       # Enabling every feature turns on the optional native-tls backend, which
       # needs a separate target-specific OpenSSL build. Default features match
-      # the rustls-based musl artifacts we ship.
+      # the rustls-based musl artifacts we ship. Exclude `baml_tests`, `baml_cli`
+      # (covered on Linux by `snapshot-tests`; musl previously kept `baml_cli`
+      # only for legacy VM `pack_e2e`), and legacy VM/bridge crates.
       - name: "Build tests with --timings"
-        run: cargo build --tests --bin baml-cli --bin baml-pack-host --timings --workspace --exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge
+        run: >-
+          cargo nextest run --no-run --timings --workspace
+          --exclude baml_tests
+          --exclude baml_cli
+          --exclude baml_pack_host
+          --exclude baml_compiler2_emit
+          --exclude baml_exec
+          --exclude bex_engine
+          --exclude bex_vm
+          --exclude bex_vm_types
+          --exclude bex_heap
+          --exclude bex_project
+          --exclude bex_sap
+          --exclude bex_external_types
+          --exclude bex_resource_types
+          --exclude sys_native
+          --exclude sys_ops
+          --exclude sys_types
+          --exclude sys_wasm
+          --exclude bridge_cffi
+          --exclude bridge_ctypes
+          --exclude bridge_encode
+          --exclude bridge_java
+          --exclude bridge_python
+          --exclude bridge_swift
+          --exclude bridge_typescript
+          --exclude bridge_typescript_web
+          --exclude bridge_wasm
+          --exclude baml_bridge
+          --exclude baml_sdkgen_types
+          --exclude "sdkgen_*"
+          --exclude "sdk_test_*"
         working-directory: baml_language
 
       - name: "Run tests with nextest"
-        # The runtime corpus and type quiz moved from the excluded baml_tests
-        # package into baml_cli; keep their ownership in the snapshot job.
-        run: cargo nextest run --workspace --exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge -E 'not binary(=baml_corpus) and not binary(=type_quiz)'
+        run: >-
+          cargo nextest run --workspace
+          --exclude baml_tests
+          --exclude baml_cli
+          --exclude baml_pack_host
+          --exclude baml_compiler2_emit
+          --exclude baml_exec
+          --exclude bex_engine
+          --exclude bex_vm
+          --exclude bex_vm_types
+          --exclude bex_heap
+          --exclude bex_project
+          --exclude bex_sap
+          --exclude bex_external_types
+          --exclude bex_resource_types
+          --exclude sys_native
+          --exclude sys_ops
+          --exclude sys_types
+          --exclude sys_wasm
+          --exclude bridge_cffi
+          --exclude bridge_ctypes
+          --exclude bridge_encode
+          --exclude bridge_java
+          --exclude bridge_python
+          --exclude bridge_swift
+          --exclude bridge_typescript
+          --exclude bridge_typescript_web
+          --exclude bridge_wasm
+          --exclude baml_bridge
+          --exclude baml_sdkgen_types
+          --exclude "sdkgen_*"
+          --exclude "sdk_test_*"
         working-directory: baml_language
-        env:
-          BAML_PACK_HOST_PREBUILT: "1"
 
       - name: "Upload test results on failure"
         if: failure()
@@ -433,9 +539,6 @@ jobs:
       # Drop to "0" if this is still too tight.
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
-      WINDOWS_CLI_E2E_FILTER: >-
-        binary(=pack_e2e) or binary(=exit_code_e2e) or
-        (binary(=telemetry_recording_e2e) and test(=packed_modes_write_to_user_home_even_when_launched_in_another_project))
     # TODO: Reduce this once our changes to aws-sdk-rust are upstreamed
     # Right now it needs to download our repo every time which is very slow
     timeout-minutes: 50
@@ -491,35 +594,95 @@ jobs:
           echo "RUSTC_WRAPPER=$(pwd -W)/target/debug/baml-sccache.exe" >> "$GITHUB_ENV"
         working-directory: baml_language
 
-      # Snapshot tests live in `baml_tests` and are covered by the dedicated
-      # `snapshot-tests` job. The `sdk_test_*` crates need uv and run in the
-      # dedicated `sdk-tests` matrix below. Skip both here — at the cargo
-      # level (`--exclude`), not a nextest `-E` filter, so their test binaries
-      # (the heaviest links, and on Windows the largest PDBs) aren't built.
+      # Snapshot tests live in `baml_tests` and are covered by `snapshot-tests`.
+      # Skip legacy VM and bridge crates at the cargo level (`--exclude`) so
+      # their heavy test binaries and PDBs aren't built on Windows. Run non-VM
+      # Windows CLI smoke suites (`--lib`, `exit_code_e2e`, `pack_native_e2e`,
+      # `workspace_e2e`) in a single step below (`rust_packages_e2e` runs on
+      # Linux in `snapshot-tests` and Windows `wasm-backend-e2e` already tests
+      # `baml-cli.exe` on `rust_packages`).
       - name: "Build tests with --timings"
-        run: cargo test --no-run --all-features --timings --workspace --exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge
+        run: >-
+          cargo nextest run --no-run --all-features --timings --workspace
+          --exclude baml_tests
+          --exclude baml_cli
+          --exclude baml_pack_host
+          --exclude baml_compiler2_emit
+          --exclude baml_exec
+          --exclude bex_engine
+          --exclude bex_vm
+          --exclude bex_vm_types
+          --exclude bex_heap
+          --exclude bex_project
+          --exclude bex_sap
+          --exclude bex_external_types
+          --exclude bex_resource_types
+          --exclude sys_native
+          --exclude sys_ops
+          --exclude sys_types
+          --exclude sys_wasm
+          --exclude bridge_cffi
+          --exclude bridge_ctypes
+          --exclude bridge_encode
+          --exclude bridge_java
+          --exclude bridge_python
+          --exclude bridge_swift
+          --exclude bridge_typescript
+          --exclude bridge_typescript_web
+          --exclude bridge_wasm
+          --exclude baml_bridge
+          --exclude baml_sdkgen_types
+          --exclude "sdkgen_*"
+          --exclude "sdk_test_*"
         working-directory: baml_language
 
       - name: "Preserve workspace Cargo timings"
         run: mv target/cargo-timings/cargo-timing.html cargo-timing-test-windows.html
         working-directory: baml_language
 
-      - name: "Build CLI binary e2e tests and pack host (windows)"
-        # Both nextest runs reuse this host instead of building it in test processes.
-        run: cargo build -p baml_cli -p baml_pack_host --bins --test pack_e2e --test exit_code_e2e --test telemetry_recording_e2e --all-features
-        working-directory: baml_language
-
       - name: "Run tests"
-        run: cargo nextest run --all-features --workspace --exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge -E "not ($WINDOWS_CLI_E2E_FILTER) and not binary(=baml_corpus) and not binary(=type_quiz)"
+        run: >-
+          cargo nextest run --all-features --workspace
+          --exclude baml_tests
+          --exclude baml_cli
+          --exclude baml_pack_host
+          --exclude baml_compiler2_emit
+          --exclude baml_exec
+          --exclude bex_engine
+          --exclude bex_vm
+          --exclude bex_vm_types
+          --exclude bex_heap
+          --exclude bex_project
+          --exclude bex_sap
+          --exclude bex_external_types
+          --exclude bex_resource_types
+          --exclude sys_native
+          --exclude sys_ops
+          --exclude sys_types
+          --exclude sys_wasm
+          --exclude bridge_cffi
+          --exclude bridge_ctypes
+          --exclude bridge_encode
+          --exclude bridge_java
+          --exclude bridge_python
+          --exclude bridge_swift
+          --exclude bridge_typescript
+          --exclude bridge_typescript_web
+          --exclude bridge_wasm
+          --exclude baml_bridge
+          --exclude baml_sdkgen_types
+          --exclude "sdkgen_*"
+          --exclude "sdk_test_*"
         working-directory: baml_language
-        env:
-          BAML_PACK_HOST_PREBUILT: "1"
 
-      - name: "Run CLI binary e2e tests (windows)"
-        run: cargo nextest run -p baml_cli -p baml_pack_host --test pack_e2e --test exit_code_e2e --test telemetry_recording_e2e --all-features -E "$WINDOWS_CLI_E2E_FILTER"
+      - name: "Run non-VM CLI tests (windows)"
+        run: >-
+          cargo nextest run --all-features
+          -p baml_cli --lib
+          --test exit_code_e2e
+          --test pack_native_e2e
+          --test workspace_e2e
         working-directory: baml_language
-        env:
-          BAML_PACK_HOST_PREBUILT: "1"
 
       - name: "Show sccache stats"
         if: always()
@@ -547,6 +710,8 @@ jobs:
 
   sdk-test-matrix:
     name: "sdk test matrix"
+    # Disabled: legacy VM/CFFI SDK bridges are not used by the Cranelift/bex2 runtime.
+    if: false
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
@@ -901,6 +1066,8 @@ jobs:
 
   sdk-test-coverage:
     name: "sdk test coverage"
+    # Disabled alongside sdk-test-matrix / sdk-tests (legacy VM/CFFI bridges).
+    if: false
     runs-on: ubuntu-latest
     needs: sdk-test-matrix
     steps:
@@ -962,6 +1129,8 @@ jobs:
   # and failures are attributed to the specific SDK generator.
   sdk-tests:
     name: "sdk tests (${{ matrix.sdk-label }}, ${{ matrix.os-label }})"
+    # Disabled: legacy VM/CFFI SDK bridges are not used by the Cranelift/bex2 runtime.
+    if: false
     needs: sdk-test-matrix
     strategy:
       fail-fast: false
@@ -1474,6 +1643,8 @@ jobs:
     name: "wasm backend build libs (wasm32-unknown-unknown)"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=xlarge..memory=high
     timeout-minutes: 25
+    outputs:
+      baml-git-sha: ${{ steps.git-sha.outputs.baml-git-sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1481,6 +1652,7 @@ jobs:
           persist-credentials: false
 
       - name: "Backdate the git refs baml_artifact tracks"
+        id: git-sha
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
           basis="$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-basis-sha" 2>/dev/null || true)"
@@ -1497,9 +1669,12 @@ jobs:
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
             echo "BAML_GIT_SHA=${basis}" >> "$GITHUB_ENV"
+            echo "baml-git-sha=${basis}" >> "$GITHUB_OUTPUT"
             echo "stamping BAML_GIT_SHA=${basis}"
           else
-            echo "no warm template; build.rs reads HEAD, which matches a cold tree"
+            head_sha="$(git rev-parse HEAD)"
+            echo "baml-git-sha=${head_sha}" >> "$GITHUB_OUTPUT"
+            echo "no warm template; build.rs reads HEAD (${head_sha}), which matches a cold tree"
           fi
 
       - name: "Install Rust toolchain"
@@ -1617,6 +1792,12 @@ jobs:
             echo "no warm template; build.rs reads HEAD, which matches a cold tree"
           fi
 
+      - name: "Align BAML_GIT_SHA with wasm-backend-libs"
+        if: ${{ !startsWith(matrix.runs-on, 'trunk=') && needs.wasm-backend-libs.outputs.baml-git-sha != '' }}
+        run: |
+          echo "BAML_GIT_SHA=${{ needs.wasm-backend-libs.outputs.baml-git-sha }}" >> "$GITHUB_ENV"
+          echo "stamping BAML_GIT_SHA=${{ needs.wasm-backend-libs.outputs.baml-git-sha }}"
+
       - name: "Install Rust toolchain"
         run: |
           set -euo pipefail
@@ -1717,7 +1898,7 @@ jobs:
           RUSTFLAGS="--cfg baml_stackless" cargo nextest run -p bex2_scheduler --test stackless_tests --test stackless_adversarial_tests
         working-directory: baml_language
 
-      - name: "Run Wasm unit, CLI E2E, lazy toolchain download, and differential tests"
+      - name: "Run Wasm unit, CLI E2E, corpus E2E, lazy toolchain download, and differential tests"
         env:
           BAML_WASM_E2E_REQUIRED: "1"
         run: |
@@ -1734,13 +1915,15 @@ jobs:
               -p baml_wasm_compiler \
               -p baml_release \
               -p baml_cli \
+              -p baml_tests \
               --lib \
               --test core_tests \
               --test dynamic_load_tests \
               --test wasm_abi_drift \
               --test wasm_differential_e2e \
               --test pack_wasm_e2e \
-              -E 'package(baml_wasm) | (package(bex2_runtime) & (binary(=dynamic_load_tests) | binary(=wasm_abi_drift))) | (package(baml_wasm_compiler) & kind(lib)) | package(baml_release) | (package(baml_cli) & (binary(=wasm_differential_e2e) | binary(=pack_wasm_e2e)))'
+              --test wasm_e2e \
+              -E 'package(baml_wasm) | (package(bex2_runtime) & (binary(=dynamic_load_tests) | binary(=wasm_abi_drift))) | (package(baml_wasm_compiler) & kind(lib)) | package(baml_release) | (package(baml_cli) & (binary(=wasm_differential_e2e) | binary(=pack_wasm_e2e))) | (package(baml_tests) & binary(=wasm_e2e))'
           else
             cargo nextest run \
               -p baml_release \
@@ -1753,6 +1936,20 @@ jobs:
           "./target/debug/baml-cli${exe}" test --recipe node-wasm --project-dir ../examples/rust_ext/packages/pkg_callbacks --all
           "./target/debug/baml-cli${exe}" test --recipe node-wasm --project-dir crates/baml_cli/tests/rust_packages/packages/client --all
         working-directory: baml_language
+
+      - name: "Run Wasm browser E2E test in Playwright Chromium"
+        if: matrix.os-label == 'linux'
+        run: |
+          set -euo pipefail
+          ./baml_language/target/debug/baml-cli build --wasm \
+            --project-dir examples/wasm-reflect-demo \
+            -f eval_baml \
+            -o examples/wasm-reflect-demo/dist/playground
+          pw_dir="$RUNNER_TEMP/pw-wasm-e2e"
+          mkdir -p "$pw_dir"
+          npm --prefix "$pw_dir" install --no-save playwright@1.64.1
+          "$pw_dir/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$pw_dir/node_modules" node examples/wasm-reflect-demo/e2e_browser.mjs
 
       - name: "Show sccache stats"
         if: always()
@@ -1886,7 +2083,7 @@ jobs:
       - cargo-test-linux
       - cargo-test-linux-musl
       - cargo-test-windows
-      - sdk-tests
+      # - sdk-tests  # Disabled: legacy VM/CFFI SDK bridges
       - cargo-test-wasm
       - wasm-backend-e2e
       - cargo-doc
@@ -1907,7 +2104,7 @@ jobs:
       - cargo-test-linux
       - cargo-test-linux-musl
       - cargo-test-windows
-      - sdk-tests
+      # - sdk-tests  # Disabled: legacy VM/CFFI SDK bridges
       - cargo-test-wasm
       - wasm-backend-libs
       - wasm-backend-e2e

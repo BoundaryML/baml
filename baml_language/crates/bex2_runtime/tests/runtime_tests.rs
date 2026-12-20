@@ -49,10 +49,10 @@ use bex2_runtime::{
     native_abi::{
         NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_abi_v7_91d3f05e,
         baml_native_rt_alloc_instance_by_class, baml_native_rt_alloc_rust_class_by_class,
-        baml_native_rt_array_new, baml_native_rt_array_push, baml_native_rt_async_drop,
+        baml_native_rt_array_new_typed, baml_native_rt_array_push, baml_native_rt_async_drop,
         baml_native_rt_async_poll, baml_native_rt_async_root_get, baml_native_rt_async_root_push,
         baml_native_rt_async_start, baml_native_rt_enter_native, baml_native_rt_exit_native,
-        baml_native_rt_get_root, baml_native_rt_map_new, baml_native_rt_map_set,
+        baml_native_rt_get_root, baml_native_rt_map_new_typed, baml_native_rt_map_set,
         baml_native_rt_pop_roots_to, baml_native_rt_push_root, baml_native_rt_root_mark,
         baml_native_rt_throw_panic, baml_rt_init_static_metadata,
     },
@@ -237,11 +237,13 @@ fn meta() -> &'static TestMeta {
                     kind: StaticPackageKind::Ordinary,
                     name: "test".to_owned(),
                     version: "0.0.0".to_owned(),
+                    ..Default::default()
                 },
                 StaticPackageDesc {
                     kind: StaticPackageKind::Language(StaticLangPackage::Baml),
                     name: "baml".to_owned(),
                     version: "0.0.0".to_owned(),
+                    ..Default::default()
                 },
             ],
             classes: vec![
@@ -3494,11 +3496,13 @@ fn wave5_nb92_builders_with_scoped_marks_keep_root_stack_o_1() {
 
     // Build a 400-element array and a 400-entry map with scoped root reclamation + mid-loop GC.
     let mut arr_val = Value::NULL;
-    unsafe { baml_native_rt_array_new(w.as_mut(), 400, &raw mut arr_val) };
+    unsafe { baml_native_rt_array_new_typed(w.as_mut(), ptr::null(), 400, &raw mut arr_val) };
     let arr_slot = unsafe { baml_native_rt_push_root(w.as_mut(), &raw const arr_val) };
 
     let mut map_val = Value::NULL;
-    unsafe { baml_native_rt_map_new(w.as_mut(), 400, &raw mut map_val) };
+    unsafe {
+        baml_native_rt_map_new_typed(w.as_mut(), ptr::null(), ptr::null(), 400, &raw mut map_val);
+    }
     let map_slot = unsafe { baml_native_rt_push_root(w.as_mut(), &raw const map_val) };
 
     let mut peak_roots = 0usize;
@@ -4034,6 +4038,7 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
             kind: StaticPackageKind::Ordinary,
             name: "map_hook_test".to_owned(),
             version: "0.0.0".to_owned(),
+            ..Default::default()
         }],
         root_package_idx: 0,
         types: vec![StaticTypeDesc::Int],
@@ -4366,6 +4371,7 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
             kind: StaticPackageKind::Ordinary,
             name: "nb52_test".to_owned(),
             version: "0.0.0".to_owned(),
+            ..Default::default()
         }],
         root_package_idx: 0,
         types: vec![StaticTypeDesc::Class(0, vec![])],
@@ -4831,6 +4837,7 @@ fn make_hooked_class(
             kind: StaticPackageKind::Ordinary,
             name: pkg.to_owned(),
             version: "0.0.0".to_owned(),
+            ..Default::default()
         }],
         root_package_idx: 0,
         types: vec![StaticTypeDesc::Class(0, vec![])],

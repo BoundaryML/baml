@@ -22,6 +22,7 @@
 mod build;
 mod cargo;
 mod files;
+mod libraries;
 mod output;
 mod outside;
 mod package;

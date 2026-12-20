@@ -700,6 +700,17 @@ impl EffectTags {
         self.0 == 0
     }
 
+    /// Raw bitmask representation for compact wire serialization (`.bmeta`).
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// Reconstruct from a raw wire bitmask, masking out any unknown bits.
+    pub const fn from_bits_truncate(bits: u16) -> Self {
+        const ALL_MASK: u16 = (1 << EffectTag::ALL.len()) - 1;
+        Self(bits & ALL_MASK)
+    }
+
     pub fn iter(self) -> impl Iterator<Item = EffectTag> {
         EffectTag::ALL.into_iter().filter(move |t| self.has(*t))
     }

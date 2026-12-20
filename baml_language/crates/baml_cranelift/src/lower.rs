@@ -8,9 +8,10 @@
 //! alias-resolution pass guarantees no resolved `I128` value escapes tracking
 //! across any call safepoint.
 //!
-//! For closures, the incoming `closure_ptr` (`I64`) is stored in a
-//! `declare_var_needs_stack_map` `I64` variable so Cheney GC relocates the
-//! `ClosureObject*` via `forward_word` (`STACK_MAP_VALUE == 0`) across calls.
+//! For closures, the incoming `closure_ptr` (`I64`) is packed into a
+//! `declare_var_needs_stack_map` `I128` `Value` (`TAG_OBJ_FUNCTION`,
+//! `closure_ptr`) so it goes through the uniform `I128` GC-rooting and
+//! `gc_verify` path across all calls and safepoints.
 
 use baml_bcu::{
     FuncId, LocalTypeDecl, TypeDefId, WellKnownType,
@@ -49,10 +50,12 @@ use bex2_abi::{
     VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_class_tag,
     truncate_enum_tag,
 };
-use bex2_heap_types::{FUTURE_READY, ObjectLayout, TruncatedTypeTag, TypeTag};
+use bex2_heap_types::{
+    FUTURE_READY, ObjectLayout, TAG_TRUNC_CLASS, TAG_TRUNC_ENUM, TruncatedTypeTag, TypeTag,
+};
 use cranelift_codegen::{
     ir::{
-        self, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind,
+        self, BlockCall, InstBuilder, JumpTableData, MemFlagsData, StackSlotData, StackSlotKind,
         condcodes::{FloatCC, IntCC},
         types,
     },
@@ -60,7 +63,7 @@ use cranelift_codegen::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataId, FuncId as CraneliftFuncId};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     RuntimeProfile, UnsupportedMir,
@@ -71,7 +74,7 @@ use crate::{
     },
     rodata::{RuntimeTable, instance_value_header, nominal_type_tag},
     symbols::{
-        CallValAbiClifExt, CompiledSymbols, Rt, RtRet, RuntimeCallSpec, RuntimeFuncs,
+        CallValAbiClifExt, CompiledSymbols, PtrSource, Rt, RtRet, RuntimeCallSpec, RuntimeFuncs,
         ScalarAbiClifExt, internal_baml_sig, ret, trampoline_sig,
     },
 };
@@ -1030,10 +1033,6 @@ mod gc_guard {
         pub(super) fn block_params(&self, block: ir::Block) -> &[ir::Value] {
             self.builder.block_params(block)
         }
-
-        pub(super) fn use_var(&mut self, var: Variable) -> ir::Value {
-            self.builder.use_var(var)
-        }
     }
 }
 
@@ -1219,6 +1218,63 @@ impl<'a> FuncLowerer<'a, '_> {
         )
     }
 
+    /// Resolves a scion [`PtrSource`] to a runtime thin pointer (`i64`).
+    fn resolve_ptr_source(&mut self, src: PtrSource) -> ir::Value {
+        match src {
+            PtrSource::DirectAddr(did) => self.data_addr(did),
+            PtrSource::IndirectSlot(did) => {
+                let addr = self.data_addr(did);
+                self.builder
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), addr, 0)
+            }
+        }
+    }
+
+    /// Loads a 4-byte unsigned `u32` from a graft-patched scion `data` slot and
+    /// zero-extends it to `i64`.
+    fn load_scion_u32_slot(&mut self, did: DataId) -> ir::Value {
+        let addr = self.data_addr(did);
+        let v32 = self
+            .builder
+            .ins()
+            .load(types::I32, MemFlagsData::trusted(), addr, 0);
+        self.builder.ins().uextend(types::I64, v32)
+    }
+
+    /// Loads an 8-byte `i64` from a graft-patched scion `data` slot.
+    fn load_scion_u64_slot(&mut self, did: DataId) -> ir::Value {
+        let addr = self.data_addr(did);
+        self.builder
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), addr, 0)
+    }
+
+    /// Truncates a dynamic 64-bit nominal `TypeTag` to a 32-bit `Value` header
+    /// tag (`if tag <= u32::MAX { tag } else { fallback }`, plus `| PANIC_BIT` if `is_panic`).
+    fn emit_truncate_nominal_tag(
+        &mut self,
+        raw_tag: ir::Value,
+        fallback: TypeTag,
+        is_panic: bool,
+    ) -> ir::Value {
+        let fits = self.builder.ins().icmp_imm_s(
+            IntCC::UnsignedLessThanOrEqual,
+            raw_tag,
+            i64::from(u32::MAX),
+        );
+        let fb = self
+            .builder
+            .ins()
+            .iconst(types::I64, fallback.raw().cast_signed());
+        let trunc = self.builder.ins().select(fits, raw_tag, fb);
+        if is_panic {
+            self.builder.ins().bor_imm_s(trunc, PANIC_BIT.cast_signed())
+        } else {
+            trunc
+        }
+    }
+
     /// Loads slot `idx` of table `t`, which must be declared.
     fn load_slot(&mut self, t: RuntimeTable, idx: usize) -> ir::Value {
         let did = self
@@ -1235,7 +1291,7 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     fn meta_table(&self, t: MetaTable) -> (&'a FxHashMap<TypeDefId, u32>, RuntimeTable) {
-        let plan = &self.symbols.static_meta_plan;
+        let plan = self.symbols.static_meta_plan();
         match t {
             MetaTable::Class => (&plan.class_idx, RuntimeTable::Classes),
             MetaTable::Enum => (&plan.enum_idx, RuntimeTable::Enums),
@@ -1245,12 +1301,31 @@ impl<'a> FuncLowerer<'a, '_> {
 
     /// Loads the `t` metadata pointer of `tid`, which must be in the table.
     fn load_meta_ptr(&mut self, t: MetaTable, tid: TypeDefId) -> ir::Value {
+        if let Some(scion) = &self.symbols.scion {
+            let src = match t {
+                MetaTable::Class => scion.class_ptrs[&tid],
+                MetaTable::Enum => scion.enum_ptrs[&tid],
+                MetaTable::Interface => scion.interface_ptrs[&tid],
+            };
+            return self.resolve_ptr_source(src);
+        }
         let (idx, table) = self.meta_table(t);
         self.load_slot(table, idx[&tid] as usize)
     }
 
     /// Loads the `t` metadata pointer of `tid`, or null when it has none.
     fn load_optional_meta_ptr(&mut self, t: MetaTable, tid: Option<TypeDefId>) -> ir::Value {
+        if let Some(scion) = &self.symbols.scion {
+            let src = tid.and_then(|id| match t {
+                MetaTable::Class => scion.class_ptrs.get(&id).copied(),
+                MetaTable::Enum => scion.enum_ptrs.get(&id).copied(),
+                MetaTable::Interface => scion.interface_ptrs.get(&id).copied(),
+            });
+            return match src {
+                Some(s) => self.resolve_ptr_source(s),
+                None => self.builder.ins().iconst(types::I64, 0),
+            };
+        }
         let (idx, table) = self.meta_table(t);
         tid.and_then(|t| idx.get(&t))
             .and_then(|&idx| self.try_load_slot(table, idx as usize))
@@ -1258,17 +1333,28 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     fn load_variant_ptr(&mut self, enum_ref: TypeDefId, index: u32) -> ir::Value {
-        let idx = self.symbols.static_meta_plan.variant_idx[&(enum_ref, index)] as usize;
+        if let Some(scion) = &self.symbols.scion {
+            let src = scion.variant_ptrs[&(enum_ref, index)];
+            return self.resolve_ptr_source(src);
+        }
+        let idx = self.symbols.static_meta_plan().variant_idx[&(enum_ref, index)] as usize;
         self.load_slot(RuntimeTable::Variants, idx)
     }
 
     fn load_type_ptr(&mut self, key: &TypeKey) -> ir::Value {
         let idx = self.reach.static_types.index(key);
+        if let Some(scion) = &self.symbols.scion {
+            return self.data_addr(scion.type_ptrs[idx]);
+        }
         self.load_slot(RuntimeTable::Types, idx)
     }
 
     fn load_raw_func_ptr(&mut self, fid: FuncId) -> Option<ir::Value> {
-        let idx = *self.symbols.static_meta_plan.raw_func_idx.get(&fid)? as usize;
+        if let Some(scion) = &self.symbols.scion {
+            let src = *scion.raw_func_ptrs.get(&fid)?;
+            return Some(self.resolve_ptr_source(src));
+        }
+        let idx = *self.symbols.static_meta_plan().raw_func_idx.get(&fid)? as usize;
         self.try_load_slot(RuntimeTable::Funcs, idx)
     }
 
@@ -1299,7 +1385,11 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     fn load_lambda_func_ptr(&mut self, cfid: crate::reach::CompiledFuncId) -> Option<ir::Value> {
-        let idx = *self.symbols.static_meta_plan.lambda_func_idx.get(&cfid)? as usize;
+        if let Some(scion) = &self.symbols.scion {
+            let did = *scion.lambda_func_ptrs.get(&cfid)?;
+            return Some(self.data_addr(did));
+        }
+        let idx = *self.symbols.static_meta_plan().lambda_func_idx.get(&cfid)? as usize;
         self.try_load_slot(RuntimeTable::Funcs, idx)
     }
 
@@ -1308,8 +1398,11 @@ impl<'a> FuncLowerer<'a, '_> {
         if let Some(&smol_did) = self.symbols.small_string_data.get(&idx) {
             let ptr = self.data_addr(smol_did);
             self.ptr_val(TAG_OBJ_STRING.raw(), ptr)
+        } else if let Some(scion) = &self.symbols.scion {
+            let ptr = self.data_addr(scion.long_string_ptrs[&idx]);
+            self.ptr_val(TAG_OBJ_STRING.raw(), ptr)
         } else {
-            let long_idx = self.symbols.static_meta_plan.long_string_idx[&idx] as usize;
+            let long_idx = self.symbols.static_meta_plan().long_string_idx[&idx] as usize;
             let ptr = self.load_slot(RuntimeTable::Strings, long_idx);
             self.ptr_val(TAG_OBJ_STRING.raw(), ptr)
         }
@@ -1578,8 +1671,9 @@ impl<'a> FuncLowerer<'a, '_> {
 
         if self.spec.is_closure() {
             let closure_ptr_param = param();
-            let cvar = self.declare_mapped_var(types::I64);
-            self.builder.def_var(cvar, closure_ptr_param);
+            let closure_val = self.ptr_val(TAG_OBJ_FUNCTION.raw(), closure_ptr_param);
+            let cvar = self.declare_mapped_var(types::I128);
+            self.def_gc_var(cvar, closure_val);
             self.closure_var = Some(cvar);
         }
 
@@ -1780,27 +1874,37 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(cont_bb);
     }
 
+    /// Resolves `edge` from MIR block `cur_bb` into a Cranelift destination block,
+    /// returning an optional backedge safepoint trampoline `(tramp_bb, dest_bb)`
+    /// that the caller must populate after emitting the branch/table.
+    fn resolve_edge_target(
+        &mut self,
+        cur_bb: usize,
+        edge: Edge,
+    ) -> (ir::Block, Option<(ir::Block, ir::Block)>) {
+        let target = match edge {
+            Edge::Block(bb) => return (bb, None),
+            Edge::Mir(target) => target.0,
+        };
+        let dest = self.blocks[target];
+        if self
+            .safepoints
+            .backedge_poll_edges
+            .contains(&(cur_bb, target))
+        {
+            let tramp_bb = self.builder.create_block();
+            (tramp_bb, Some((tramp_bb, dest)))
+        } else {
+            (dest, None)
+        }
+    }
+
     /// Branches on `cond` from MIR block `cur_bb`. A loop backedge to a MIR
     /// block goes through a fresh trampoline block that polls for a safepoint
     /// first; trampolines are filled after the branch, `then` first.
     fn brif_edges(&mut self, cur_bb: usize, cond: ir::Value, then: Edge, otherwise: Edge) {
-        let [(then_bb, then_tramp), (else_bb, else_tramp)] = [then, otherwise].map(|edge| {
-            let target = match edge {
-                Edge::Block(bb) => return (bb, None),
-                Edge::Mir(target) => target.0,
-            };
-            let dest = self.blocks[target];
-            if self
-                .safepoints
-                .backedge_poll_edges
-                .contains(&(cur_bb, target))
-            {
-                let tramp_bb = self.builder.create_block();
-                (tramp_bb, Some((tramp_bb, dest)))
-            } else {
-                (dest, None)
-            }
-        });
+        let [(then_bb, then_tramp), (else_bb, else_tramp)] =
+            [then, otherwise].map(|edge| self.resolve_edge_target(cur_bb, edge));
         self.builder.ins().brif(cond, then_bb, &[], else_bb, &[]);
         for (tramp_bb, dest) in [then_tramp, else_tramp].into_iter().flatten() {
             self.builder.switch_to_block(tramp_bb);
@@ -1974,11 +2078,21 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             StatementKind::StoreGlobal { global, value } => {
                 let val = self.lower_operand(value, unwind)?;
-                let slot_off = off(global.as_usize() * VALUE_SIZE);
-                self.no_safepoint(|ns| {
-                    let globals_ptr = ns.globals_ptr();
-                    ns.store_value_atomic_global(globals_ptr, slot_off, val);
-                });
+                if let Some(scion) = &self.symbols.scion {
+                    let slot_idx = self.load_scion_u32_slot(scion.global_slot_slots[global]);
+                    self.no_safepoint(|ns| {
+                        let byte_off = ns.ins().imul_imm_s(slot_idx, imm(VALUE_SIZE));
+                        let globals_ptr = ns.globals_ptr();
+                        let addr = ns.ins().iadd(globals_ptr, byte_off);
+                        ns.store_value_atomic_global(addr, 0, val);
+                    });
+                } else {
+                    let slot_off = off(global.as_usize() * VALUE_SIZE);
+                    self.no_safepoint(|ns| {
+                        let globals_ptr = ns.globals_ptr();
+                        ns.store_value_atomic_global(globals_ptr, slot_off, val);
+                    });
+                }
             }
             StatementKind::VirtualFieldStore {
                 iface,
@@ -2181,8 +2295,14 @@ impl<'a> FuncLowerer<'a, '_> {
             Constant::String(s) => Ok(self.load_string_val(s)),
             Constant::EnumVariant { enum_ref, index } => {
                 let ptr = self.load_variant_ptr(*enum_ref, *index);
-                let tag = truncate_enum_tag(TypeTag::from_raw(nominal_type_tag(*enum_ref)));
-                Ok(self.ptr_val(tag.raw(), ptr))
+                if let Some(scion) = &self.symbols.scion {
+                    let raw_tag = self.load_scion_u64_slot(scion.type_tag_slots[enum_ref]);
+                    let hdr = self.emit_truncate_nominal_tag(raw_tag, TAG_TRUNC_ENUM, false);
+                    Ok(self.pack_val(hdr, ptr))
+                } else {
+                    let tag = truncate_enum_tag(TypeTag::from_raw(nominal_type_tag(*enum_ref)));
+                    Ok(self.ptr_val(tag.raw(), ptr))
+                }
             }
             Constant::Function(fid) => {
                 let ptr = self.raw_func_ptr(*fid, "Constant::Function")?;
@@ -2203,11 +2323,21 @@ impl<'a> FuncLowerer<'a, '_> {
                 Ok(self.func_val(ptr, &ta_vals))
             }
             Constant::GlobalItem(gid) => {
-                let slot_off = off(gid.as_usize() * VALUE_SIZE);
-                Ok(self.no_safepoint(|ns| {
-                    let globals_ptr = ns.globals_ptr();
-                    ns.load_value_atomic(globals_ptr, slot_off)
-                }))
+                if let Some(scion) = &self.symbols.scion {
+                    let slot_idx = self.load_scion_u32_slot(scion.global_slot_slots[gid]);
+                    Ok(self.no_safepoint(|ns| {
+                        let byte_off = ns.ins().imul_imm_s(slot_idx, imm(VALUE_SIZE));
+                        let globals_ptr = ns.globals_ptr();
+                        let addr = ns.ins().iadd(globals_ptr, byte_off);
+                        ns.load_value_atomic(addr, 0)
+                    }))
+                } else {
+                    let slot_off = off(gid.as_usize() * VALUE_SIZE);
+                    Ok(self.no_safepoint(|ns| {
+                        let globals_ptr = ns.globals_ptr();
+                        ns.load_value_atomic(globals_ptr, slot_off)
+                    }))
+                }
             }
             Constant::GlobalInitializer(_) => Err(self.unsupported(
                 "Constant::GlobalInitializer",
@@ -2326,7 +2456,7 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<R, UnsupportedMir> {
         enum Src {
             Boxed(GcVal),
-            Capture(Variable, i32),
+            Capture(GcVal, i32),
         }
         let src = match cell {
             CellId::Local(l) => Src::Boxed(self.read_local_boxed(l)),
@@ -2337,15 +2467,16 @@ impl<'a> FuncLowerer<'a, '_> {
                         format!("capture cell {access} in non-closure function"),
                     )
                 })?;
+                let clo_val = self.use_gc_var(cvar);
                 let slot = CLOSURE_CAPTURES_OFFSET + (self.spec.type_arity + idx) * WORD_SIZE;
-                Src::Capture(cvar, off(slot))
+                Src::Capture(clo_val, off(slot))
             }
         };
         Ok(self.no_safepoint(|ns| {
             let ptr = match src {
                 Src::Boxed(cell_val) => ns.unpack_val(cell_val).1,
-                Src::Capture(cvar, cap_off) => {
-                    let clo_ptr = ns.use_var(cvar);
+                Src::Capture(clo_val, cap_off) => {
+                    let clo_ptr = ns.unpack_val(clo_val).1;
                     ns.ins()
                         .load(types::I64, MemFlagsData::trusted(), clo_ptr, cap_off)
                 }
@@ -2979,11 +3110,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 )
             }
             Rvalue::CurrentPackage => {
-                let (pkg_idx, _) = self.program.func(self.spec.key.root());
-                let idx_val = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::from(pkg_idx.raw()));
+                let idx_val = if let Some(scion) = &self.symbols.scion {
+                    self.load_scion_u32_slot(scion.own_package_id_slot)
+                } else {
+                    let (pkg_idx, _) = self.program.func(self.spec.key.root());
+                    self.builder
+                        .ins()
+                        .iconst(types::I64, i64::from(pkg_idx.raw()))
+                };
                 self.call_rt_checked(
                     |r| &r.current_package,
                     &[RtArg::Mutator, RtArg::Raw(idx_val)],
@@ -3267,11 +3401,24 @@ impl<'a> FuncLowerer<'a, '_> {
                     #[allow(clippy::cast_possible_wrap)]
                     let word0_val = self.builder.ins().iconst(types::I64, word0 as i64);
                     self.builder.ins().store(mem, word0_val, raw_ptr, 0);
-                    #[allow(clippy::cast_possible_wrap)]
-                    let type_tag_val = self
-                        .builder
-                        .ins()
-                        .iconst(types::I64, nominal_type_tag(*class) as i64);
+                    let (type_tag_val, h) = if let Some(scion) = &self.symbols.scion {
+                        let raw_tag = self.load_scion_u64_slot(scion.type_tag_slots[class]);
+                        let hdr =
+                            self.emit_truncate_nominal_tag(raw_tag, TAG_TRUNC_CLASS, is_panic);
+                        (raw_tag, hdr)
+                    } else {
+                        #[allow(clippy::cast_possible_wrap)]
+                        let t = self
+                            .builder
+                            .ins()
+                            .iconst(types::I64, nominal_type_tag(*class) as i64);
+                        #[allow(clippy::cast_possible_wrap)]
+                        let vh = self
+                            .builder
+                            .ins()
+                            .iconst(types::I64, instance_value_header(*class, is_panic) as i64);
+                        (t, vh)
+                    };
                     self.builder.ins().store(
                         mem,
                         type_tag_val,
@@ -3289,9 +3436,6 @@ impl<'a> FuncLowerer<'a, '_> {
                         off(INSTANCE_IDENTITY_ID_OFFSET),
                     );
 
-                    #[allow(clippy::cast_possible_wrap)]
-                    let val_hdr = instance_value_header(*class, is_panic) as i64;
-                    let h = self.builder.ins().iconst(types::I64, val_hdr);
                     (self.pack_val(h, raw_ptr), Some(FreshNurseryPtr(raw_ptr)))
                 };
 
@@ -3880,10 +4024,13 @@ impl<'a> FuncLowerer<'a, '_> {
         let key = template_to_type_key(tmpl);
         if !tmpl.is_fully_concrete() {
             let ty_idx = self.reach.static_types.index(&key);
-            let idx_v = self
-                .builder
-                .ins()
-                .iconst(types::I64, i64::try_from(ty_idx).expect("ty_idx fits i64"));
+            let idx_v = if let Some(scion) = &self.symbols.scion {
+                self.load_scion_u32_slot(scion.type_index_slots[ty_idx])
+            } else {
+                self.builder
+                    .ins()
+                    .iconst(types::I64, i64::try_from(ty_idx).expect("ty_idx fits i64"))
+            };
             return self.call_rt(
                 |r| &r.eval_type_template,
                 &[
@@ -3935,6 +4082,14 @@ impl<'a> FuncLowerer<'a, '_> {
         }
         let ty_arg = match test {
             TypeTest::Class { class, args } => {
+                if self.symbols.scion.is_some() {
+                    let tmpl = TyTemplate::Class(*class, args.clone().into_boxed_slice());
+                    let ty_val = self.eval_ty_template_val(&tmpl, "TypeTest::Class")?;
+                    return Ok(self.call_rt(
+                        |r| &r.is_type,
+                        &[RtArg::Mutator, RtArg::Val(val), RtArg::Payload(ty_val)],
+                    ));
+                }
                 let head = self.emit_nominal_tag_bool(
                     val,
                     truncate_class_tag(TypeTag::from_raw(nominal_type_tag(*class))),
@@ -3964,6 +4119,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 return Ok(self.builder.block_params(merge_bb)[0]);
             }
             TypeTest::Enum(id) => {
+                if self.symbols.scion.is_some() {
+                    let tmpl = TyTemplate::Enum(*id);
+                    let ty_val = self.eval_ty_template_val(&tmpl, "TypeTest::Enum")?;
+                    return Ok(self.call_rt(
+                        |r| &r.is_type,
+                        &[RtArg::Mutator, RtArg::Val(val), RtArg::Payload(ty_val)],
+                    ));
+                }
                 return Ok(self.emit_nominal_tag_bool(
                     val,
                     truncate_enum_tag(TypeTag::from_raw(nominal_type_tag(*id))),
@@ -4051,6 +4214,189 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.block_params(merge_bb)[0]
     }
 
+    /// Lowers `Terminator::Switch` using:
+    /// - Runtime tag comparison chain for dynamic scions with `SwitchKey::Class` arms
+    ///   (whose type tags are patched at load time),
+    /// - Fast linear `icmp_imm_s` chain for `< 6` unique static arms,
+    /// - Cranelift `br_table` jump table for dense static ranges (`span` in `6..=256`,
+    ///   density `>= 50%`),
+    /// - O(log N) balanced binary search tree for sparse static switches (`>= 6` arms).
+    fn lower_switch_terminator(
+        &mut self,
+        cur_bb: usize,
+        discriminant: &Operand,
+        arms: &[(SwitchKey, BlockId)],
+        otherwise: BlockId,
+        block_unwind: Option<ValidUnwindTarget>,
+    ) -> Result<(), UnsupportedMir> {
+        let disc_i64 = self.eval_operand_i64(discriminant, block_unwind)?;
+
+        // Dynamic scions load class type tags from runtime patch slots, so class
+        // switches cannot use compile-time constant tables.
+        if self.symbols.scion.is_some()
+            && arms.iter().any(|(k, _)| matches!(k, SwitchKey::Class(_)))
+        {
+            for &(key, target_bb) in arms {
+                let eq = match key {
+                    SwitchKey::Int(n) => self.builder.ins().icmp_imm_s(IntCC::Equal, disc_i64, n),
+                    SwitchKey::Class(tid) => {
+                        let scion = self.symbols.scion.as_ref().expect("checked is_some");
+                        let tag = self.load_scion_u64_slot(scion.type_tag_slots[&tid]);
+                        self.builder.ins().icmp(IntCC::Equal, disc_i64, tag)
+                    }
+                };
+                let next_bb = self.builder.create_block();
+                self.brif_edges(cur_bb, eq, Edge::Mir(target_bb), Edge::Block(next_bb));
+                self.builder.switch_to_block(next_bb);
+            }
+            self.jump_edge(cur_bb, otherwise);
+            return Ok(());
+        }
+
+        let mut seen: FxHashSet<i64> = FxHashSet::default();
+        let mut entries: Vec<(i64, BlockId)> = Vec::with_capacity(arms.len());
+        for &(key, target_bb) in arms {
+            let key_i64 = match key {
+                SwitchKey::Int(n) => n,
+                SwitchKey::Class(tid) => typetag::CLASS_BASE + i64::from(tid.raw()),
+            };
+            if seen.insert(key_i64) {
+                entries.push((key_i64, target_bb));
+            }
+        }
+
+        // Small switches (< 6 arms): fast linear icmp chain.
+        if entries.len() < 6 {
+            for &(key_i64, target_bb) in &entries {
+                let eq = self
+                    .builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, disc_i64, key_i64);
+                let next_bb = self.builder.create_block();
+                self.brif_edges(cur_bb, eq, Edge::Mir(target_bb), Edge::Block(next_bb));
+                self.builder.switch_to_block(next_bb);
+            }
+            self.jump_edge(cur_bb, otherwise);
+            return Ok(());
+        }
+
+        entries.sort_unstable_by_key(|&(k, _)| k);
+        let min_val = entries[0].0;
+        let max_val = entries[entries.len() - 1].0;
+        let span_i128 = i128::from(max_val) - i128::from(min_val) + 1;
+
+        // Dense range (>= 50% density, span in [6, 256]): Cranelift `br_table` jump table.
+        if (6..=256).contains(&span_i128) && (entries.len() * 2) as i128 >= span_i128 {
+            let span = usize::try_from(span_i128).expect("span in 6..=256");
+            let mut resolved: FxHashMap<BlockId, ir::Block> = FxHashMap::default();
+            let mut trampolines: Vec<(ir::Block, ir::Block)> = Vec::new();
+            let mut resolve_mir = |this: &mut Self, target: BlockId| -> ir::Block {
+                if let Some(&bb) = resolved.get(&target) {
+                    return bb;
+                }
+                let (clif_bb, tramp) = this.resolve_edge_target(cur_bb, Edge::Mir(target));
+                resolved.insert(target, clif_bb);
+                if let Some(t) = tramp {
+                    trampolines.push(t);
+                }
+                clif_bb
+            };
+
+            let default_clif_bb = resolve_mir(self, otherwise);
+            let diff_i64 = if min_val == 0 {
+                disc_i64
+            } else {
+                let min_c = self.builder.ins().iconst(types::I64, min_val);
+                self.builder.ins().isub(disc_i64, min_c)
+            };
+            let in_range = self.builder.ins().icmp_imm_s(
+                IntCC::UnsignedLessThan,
+                diff_i64,
+                i64::try_from(span).expect("span <= 256"),
+            );
+            let jt_bb = self.builder.create_block();
+            self.builder
+                .ins()
+                .brif(in_range, jt_bb, &[], default_clif_bb, &[]);
+
+            self.builder.switch_to_block(jt_bb);
+            let idx_i32 = self.builder.ins().ireduce(types::I32, diff_i64);
+            let mut target_blocks = vec![default_clif_bb; span];
+            for &(key_i64, target_bb) in &entries {
+                let slot = usize::try_from(i128::from(key_i64) - i128::from(min_val))
+                    .expect("slot within span");
+                target_blocks[slot] = resolve_mir(self, target_bb);
+            }
+            let def_call =
+                BlockCall::new(default_clif_bb, [], &mut self.builder.func.dfg.value_lists);
+            let tgt_calls: Vec<BlockCall> = target_blocks
+                .into_iter()
+                .map(|bb| BlockCall::new(bb, [], &mut self.builder.func.dfg.value_lists))
+                .collect();
+            let jt = self
+                .builder
+                .create_jump_table(JumpTableData::new(def_call, &tgt_calls));
+            self.builder.ins().br_table(idx_i32, jt);
+
+            for (tramp_bb, dest_bb) in trampolines {
+                self.builder.switch_to_block(tramp_bb);
+                self.emit_safepoint(SafepointSite::Backedge);
+                self.builder.ins().jump(dest_bb, &[]);
+            }
+            return Ok(());
+        }
+
+        // Sparse range (>= 6 arms): O(log N) balanced binary search tree.
+        self.emit_switch_bsearch(cur_bb, disc_i64, &entries, otherwise);
+        Ok(())
+    }
+
+    fn emit_switch_bsearch(
+        &mut self,
+        cur_bb: usize,
+        disc_i64: ir::Value,
+        sorted: &[(i64, BlockId)],
+        otherwise: BlockId,
+    ) {
+        if sorted.len() <= 3 {
+            for &(key_i64, target_bb) in sorted {
+                let eq = self
+                    .builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, disc_i64, key_i64);
+                let next_bb = self.builder.create_block();
+                self.brif_edges(cur_bb, eq, Edge::Mir(target_bb), Edge::Block(next_bb));
+                self.builder.switch_to_block(next_bb);
+            }
+            self.jump_edge(cur_bb, otherwise);
+            return;
+        }
+
+        let mid = sorted.len() / 2;
+        let (mid_key, mid_target) = sorted[mid];
+        let is_eq = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, disc_i64, mid_key);
+        let not_eq_bb = self.builder.create_block();
+        self.brif_edges(cur_bb, is_eq, Edge::Mir(mid_target), Edge::Block(not_eq_bb));
+
+        self.builder.switch_to_block(not_eq_bb);
+        let is_lt = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::SignedLessThan, disc_i64, mid_key);
+        let left_bb = self.builder.create_block();
+        let right_bb = self.builder.create_block();
+        self.builder.ins().brif(is_lt, left_bb, &[], right_bb, &[]);
+
+        self.builder.switch_to_block(left_bb);
+        self.emit_switch_bsearch(cur_bb, disc_i64, &sorted[..mid], otherwise);
+
+        self.builder.switch_to_block(right_bb);
+        self.emit_switch_bsearch(cur_bb, disc_i64, &sorted[mid + 1..], otherwise);
+    }
+
     fn lower_terminator(
         &mut self,
         cur_bb: usize,
@@ -4097,22 +4443,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 otherwise,
                 ..
             } => {
-                let disc_i64 = self.eval_operand_i64(discriminant, block_unwind)?;
-
-                for &(key, target_bb) in arms {
-                    let key_i64 = match key {
-                        SwitchKey::Int(n) => n,
-                        SwitchKey::Class(tid) => typetag::CLASS_BASE + i64::from(tid.raw()),
-                    };
-                    let eq = self
-                        .builder
-                        .ins()
-                        .icmp_imm_s(IntCC::Equal, disc_i64, key_i64);
-                    let next_bb = self.builder.create_block();
-                    self.brif_edges(cur_bb, eq, Edge::Mir(target_bb), Edge::Block(next_bb));
-                    self.builder.switch_to_block(next_bb);
-                }
-                self.jump_edge(cur_bb, *otherwise);
+                self.lower_switch_terminator(cur_bb, discriminant, arms, *otherwise, block_unwind)?;
             }
             Terminator::Return => {
                 self.emit_frame_exit();
@@ -4284,86 +4615,23 @@ impl<'a> FuncLowerer<'a, '_> {
                 // implementors (essential for `baml.io.Read`/`baml.io.Write`
                 // on `File`/`TcpStream` so async I/O parks with zero Rust frames
                 // on `task.stack` and builtin impl methods dispatch directly).
-                let mut nominal_cases: Vec<(TypeDefId, FuncId)> = Vec::new();
-                if *self_arg == 0
+                // Precomputed and capped in `CompiledSymbols::nominal_cases_cache`.
+                let nominal_cases: &[(TypeDefId, FuncId)] = if *self_arg == 0
                     && eval_type_args.is_empty()
-                    && let Some(rule_indices) = self.reach.interface_rules.get(&iface.name)
+                    && self.symbols.scion.is_none()
                 {
-                    let default_fid = match &self.program.type_def(iface.name).1.decl {
-                        LocalTypeDecl::Interface(idecl) => idecl
-                            .methods
-                            .iter()
-                            .find(|m| m.name.as_str() == method.as_str())
-                            .and_then(|m| idecl.method_default(m)),
-                        _ => None,
-                    };
-                    for &rule_idx in rule_indices {
-                        let rule = &self.program.impl_rules[rule_idx].1;
-                        if rule.generic_arity != 0
-                            || rule.interface_args.as_slice() != &*iface.generics
-                        {
-                            continue;
-                        }
-                        if let TyTemplate::Class(cid, _) = &rule.for_ty_pattern
-                            && self.symbols.static_meta_plan.class_idx.contains_key(cid)
-                        {
-                            // Inline class-pointer dispatch is ONLY sound when:
-                            // 1. The class is non-generic (`generic_param_count == 0`),
-                            // 2. There is at most one matching impl rule for
-                            //    `(iface, iface.generics, cid)` in `rule_indices`, and
-                            // 3. The target method requires zero runtime type arguments
-                            //    (`type_arity == 0`).
-                            // Generic/specialized impls fall back to `baml_rt_virtual_call`.
-                            let is_nongeneric_class = matches!(
-                                &self.program.type_def(*cid).1.decl,
-                                LocalTypeDecl::Class(cls) if cls.generic_param_count == 0
-                            );
-                            let has_unique_class_rule = rule_indices
-                                .iter()
-                                .filter(|&&ri| {
-                                    let r = &self.program.impl_rules[ri].1;
-                                    matches!(
-                                        &r.for_ty_pattern,
-                                        TyTemplate::Class(c, _) if c == cid
-                                    ) && (r.generic_arity != 0
-                                        || r.interface_args.as_slice() == &*iface.generics)
-                                })
-                                .count()
-                                == 1;
-                            if !is_nongeneric_class || !has_unique_class_rule {
-                                continue;
-                            }
-                            let target_fid = rule
-                                .methods
-                                .iter()
-                                .find(|(n, _)| n.as_str() == method.as_str())
-                                .map(|&(_, fid)| fid)
-                                .or(default_fid);
-                            if let Some(tfid) = target_fid
-                                && !nominal_cases.iter().any(|(c, _)| c == cid)
-                            {
-                                let target_has_zero_type_arity = {
-                                    let (_, lf) = self.program.func(tfid);
-                                    match &lf.body.kind {
-                                        MirFunctionKind::Bytecode(_) => {
-                                            self.reach.compiled_func_id(tfid).is_some_and(|cfid| {
-                                                self.reach.funcs[cfid.as_usize()].type_arity == 0
-                                            })
-                                        }
-                                        MirFunctionKind::Builtin { .. } => lf
-                                            .body
-                                            .signature
-                                            .as_ref()
-                                            .is_none_or(|s| s.type_param_names.is_empty()),
-                                    }
-                                };
-                                if target_has_zero_type_arity {
-                                    nominal_cases.push((*cid, tfid));
-                                }
-                            }
-                        }
-                    }
-                }
+                    let key = (
+                        iface.name,
+                        iface.generics.to_vec().into_boxed_slice(),
+                        method.clone(),
+                    );
+                    self.symbols
+                        .nominal_cases_cache
+                        .get(&key)
+                        .map_or(&[], Vec::as_slice)
+                } else {
+                    &[]
+                };
 
                 let res = if !nominal_cases.is_empty() {
                     let merge_bb = self.builder.create_block();
@@ -4386,7 +4654,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         )
                     });
 
-                    for &(cid, tfid) in &nominal_cases {
+                    for &(cid, tfid) in nominal_cases {
                         let target_cls = self.load_meta_ptr(MetaTable::Class, cid);
                         let matched = self.builder.ins().icmp(IntCC::Equal, inst_cls, target_cls);
                         let hit_bb = self.builder.create_block();
@@ -4771,6 +5039,20 @@ impl<'a> FuncLowerer<'a, '_> {
         unwind: Option<ValidUnwindTarget>,
         tail_ctx: Option<(&Place, BlockId)>,
     ) -> Result<Option<LoweredVal>, UnsupportedMir> {
+        if let Some(entry_slot) = self.symbols.scion_foreign_func_entry(fid) {
+            let eval_args = match args {
+                DirectArgs::Operands(ops) => self.lower_operands(ops, unwind)?,
+                DirectArgs::Boxed(vals) => vals.to_vec(),
+            };
+            let tramp_ptr = self.load_scion_u64_slot(entry_slot);
+            let ret_val = self.call_trampoline(
+                tramp_ptr,
+                Argv::Vals(&eval_args),
+                TypeArgv::BoundOr(None, type_arg_vals),
+            );
+            self.emit_exception_check(unwind);
+            return Ok(Some(LoweredVal::Boxed(ret_val)));
+        }
         if let MirFunctionKind::Builtin { .. } = self.program.func(fid).1.body.kind {
             let eval_args = match args {
                 DirectArgs::Operands(ops) => self.lower_operands(ops, unwind)?,
@@ -5152,6 +5434,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 let rule = &self.program.impl_rules[ri].1;
                 max_frame_type_args = max_frame_type_args.max(rule.generic_arity);
             }
+        }
+        if self.symbols.scion.is_some() || self.reach.has_runtime_compile() {
+            max_frame_type_args = max_frame_type_args.max(16);
         }
 
         let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface_id);

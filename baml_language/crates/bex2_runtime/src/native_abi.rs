@@ -13,9 +13,10 @@ use std::{
 
 use baml_type::{CallLayout, Freshness, Literal, RealizedTy};
 use bex2_abi::{
-    FUTURE_PENDING, OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables, TAG_OBJ_TYPE,
-    WellKnownClass, array_storage_data_ptr, instance_slots_ptr, register_async_op_root_visitor,
-    rust_instance_to_value, value_as_raw_ptr,
+    CompiledFnSymbol, FUTURE_PENDING, OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables,
+    TAG_OBJ_TYPE, WellKnownClass, array_storage_data_ptr, instance_slots_ptr,
+    register_async_op_root_visitor, register_compiled_fn_symbols, rust_instance_to_value,
+    value_as_raw_ptr,
 };
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
@@ -128,6 +129,23 @@ pub unsafe extern "C" fn baml_rt_init_static_metadata(
     if let Ok(mut programs) = MATERIALIZED_PROGRAMS.lock() {
         programs.push(AnchoredProgram(program));
     }
+}
+
+/// Registers the static `.rodata` [`CompiledFnSymbol`] table emitted by
+/// `baml_cranelift` for lock-free, async-signal-safe crash backtrace
+/// symbolication and cross-platform `baml.errors.StackTrace` capture.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_register_fn_symbols(
+    entries: *const CompiledFnSymbol,
+    count: usize,
+) {
+    if entries.is_null() || count == 0 {
+        return;
+    }
+    // SAFETY: `entries` points to `count` static `.rodata` `CompiledFnSymbol`
+    // records whose `name_ptr` slices live in static `.rodata` for `'static`.
+    let slice = unsafe { std::slice::from_raw_parts(entries, count) };
+    unsafe { register_compiled_fn_symbols(slice) };
 }
 
 // ============================================================================
@@ -355,6 +373,9 @@ pub unsafe extern "C" fn baml_native_rt_type_prim(
             10 => crate::reflect::program_of(w)
                 .and_then(|program| program.well_known().json_alias_type)
                 .unwrap_or(s.unknown_type),
+            11 => crate::reflect::program_of(w)
+                .and_then(|program| program.well_known().toml_item_alias_type)
+                .unwrap_or(s.unknown_type),
             _ => s.unknown_type,
         };
         unsafe { Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>()) }
@@ -547,14 +568,20 @@ pub unsafe extern "C" fn baml_native_rt_alloc_typed_map(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_array_new(
+pub unsafe extern "C" fn baml_native_rt_array_new_typed(
     worker: *mut OSWorker,
+    elem_ty: *const Value,
     cap: usize,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
-    let unknown_ty = w.sentinels().unknown_type;
-    let arr_val = w.alloc_array_val(cap, unknown_ty);
+    let mark = w.root_mark();
+    let r_ty = (!elem_ty.is_null()).then(|| w.push_root(unsafe { *elem_ty }));
+    let elem_ty_ptr = r_ty
+        .and_then(|r| crate::reflect::type_val_to_ptr(w.get_root(r)))
+        .unwrap_or_else(|| w.sentinels().unknown_type);
+    let arr_val = w.alloc_array_val(cap, elem_ty_ptr);
+    w.pop_roots_to(mark);
     if !out.is_null() {
         unsafe { *out = arr_val };
     }
@@ -695,14 +722,26 @@ pub unsafe extern "C" fn baml_native_rt_array_clear(worker: *mut OSWorker, arr_s
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_map_new(
+pub unsafe extern "C" fn baml_native_rt_map_new_typed(
     worker: *mut OSWorker,
+    key_ty: *const Value,
+    val_ty: *const Value,
     cap: usize,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
+    let mark = w.root_mark();
+    let r_kty = (!key_ty.is_null()).then(|| w.push_root(unsafe { *key_ty }));
+    let r_vty = (!val_ty.is_null()).then(|| w.push_root(unsafe { *val_ty }));
     let unknown_ty = w.sentinels().unknown_type;
-    let map_val = w.alloc_map_val(cap, unknown_ty, unknown_ty);
+    let k_ty_ptr = r_kty
+        .and_then(|r| crate::reflect::type_val_to_ptr(w.get_root(r)))
+        .unwrap_or(unknown_ty);
+    let v_ty_ptr = r_vty
+        .and_then(|r| crate::reflect::type_val_to_ptr(w.get_root(r)))
+        .unwrap_or(unknown_ty);
+    let map_val = w.alloc_map_val(cap, k_ty_ptr, v_ty_ptr);
+    w.pop_roots_to(mark);
     if !out.is_null() {
         unsafe { *out = map_val };
     }

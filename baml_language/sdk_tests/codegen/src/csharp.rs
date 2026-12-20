@@ -92,7 +92,7 @@ fn generate_fixture(crate_dir: &Path, fixture_name: &str) {
     for path in &baml_files {
         let source = fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
-        db.add_or_update_file_in(root, path, &source);
+        db.add_or_update_file_in(root, path, &source).unwrap();
     }
 
     let diagnostics = baml_db::collect_diagnostics(&db);

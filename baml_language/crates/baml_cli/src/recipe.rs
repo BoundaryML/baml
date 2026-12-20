@@ -197,6 +197,7 @@ pub(crate) fn build_cloudflare_workers_recipe(
     project_name: &str,
     default_fn: Option<&str>,
     profile: NativeBuildProfile,
+    opt_level: Option<baml_bcu::mir::OptLevel>,
     run_wasm_opt: bool,
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
@@ -217,7 +218,10 @@ pub(crate) fn build_cloudflare_workers_recipe(
         create_umask_temp_file(dest_dir, ".baml-cf-wasm-", ".wasm", false)?;
     drop(staged_wasm_file);
 
-    let config = native_flags.build_config(WASM_TARGET_TRIPLE, profile, reporter);
+    let mut config = native_flags.build_config(WASM_TARGET_TRIPLE, profile, reporter);
+    if let Some(opt_level) = opt_level {
+        config.opt_level = opt_level;
+    }
     crate::native_build::build_wasm_linked_module(
         db,
         package,
@@ -248,8 +252,13 @@ pub(crate) fn build_cloudflare_workers_recipe(
         }
     });
 
-    let index_mjs_src =
-        render_workers_index_mjs(&wasm_filename, &exported_names, resolved_default.as_deref());
+    let query_schemas = collect_query_param_schemas(linked, roots);
+    let index_mjs_src = render_workers_index_mjs(
+        &wasm_filename,
+        &exported_names,
+        resolved_default.as_deref(),
+        &query_schemas,
+    );
     let index_dts_src = render_workers_index_dts(linked, roots);
 
     let staged_index = stage_temp_file(dest_dir, index_mjs_src.as_bytes(), false)?;
@@ -292,12 +301,96 @@ pub(crate) fn build_cloudflare_workers_recipe(
     })
 }
 
+/// Classifies a BAML parameter type into a compact query-string coercion kind
+/// for `index.mjs`. Returns `None` when the parameter should remain a verbatim
+/// string (e.g. `string`, enums, or unions containing `string`).
+fn query_param_kind(ty: &TyTemplate) -> Option<String> {
+    match ty {
+        TyTemplate::String
+        | TyTemplate::Enum(_)
+        | TyTemplate::EnumVariant(_, _)
+        | TyTemplate::Literal(baml_db::Literal::String(_), _) => None,
+        TyTemplate::Int
+        | TyTemplate::Bigint
+        | TyTemplate::Literal(baml_db::Literal::Int(_) | baml_db::Literal::Bigint(_), _) => {
+            Some("int".to_string())
+        }
+        TyTemplate::Float | TyTemplate::Literal(baml_db::Literal::Float(_), _) => {
+            Some("float".to_string())
+        }
+        TyTemplate::Bool | TyTemplate::Literal(baml_db::Literal::Bool(_), _) => {
+            Some("bool".to_string())
+        }
+        TyTemplate::Null => Some("null".to_string()),
+        TyTemplate::List(inner) => Some(format!(
+            "list:{}",
+            query_param_kind(inner).unwrap_or_else(|| "string".to_string())
+        )),
+        TyTemplate::Union(members) => {
+            let nullable = members.iter().any(|m| matches!(m, TyTemplate::Null));
+            let non_null: Vec<&TyTemplate> = members
+                .iter()
+                .filter(|m| !matches!(m, TyTemplate::Null))
+                .collect();
+            if non_null.is_empty() {
+                return Some("null".to_string());
+            }
+            if non_null.len() == 1 {
+                let inner = query_param_kind(non_null[0])?;
+                return Some(if nullable {
+                    if let Some(elem) = inner.strip_prefix("list:") {
+                        format!("list?:{elem}")
+                    } else {
+                        format!("{inner}?")
+                    }
+                } else {
+                    inner
+                });
+            }
+            if non_null.iter().any(|m| query_param_kind(m).is_none()) {
+                return None;
+            }
+            Some(if nullable {
+                "json?".to_string()
+            } else {
+                "json".to_string()
+            })
+        }
+        _ => Some("json".to_string()),
+    }
+}
+
+fn collect_query_param_schemas(
+    linked: &LinkedMirProgram,
+    roots: &CompileRoots,
+) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> {
+    let mut schemas = std::collections::BTreeMap::new();
+    for &fid in &roots.funcs {
+        let (pkg, lf) = linked.func(fid);
+        let Some(sig) = &lf.body.signature else {
+            continue;
+        };
+        let mut params = std::collections::BTreeMap::new();
+        for (i, pname) in sig.param_names.iter().enumerate() {
+            if let Some(kind) = sig.param_types.get(i).and_then(query_param_kind) {
+                params.insert(pname.clone(), kind);
+            }
+        }
+        if !params.is_empty() {
+            let fn_name = baml_wasm::format_func_display_name(linked, *pkg, &lf.key);
+            schemas.insert(fn_name, params);
+        }
+    }
+    schemas
+}
+
 /// Renders the pure Cloudflare Workers ESM module (`index.mjs`) with zero
 /// `node:*` imports and static `import wasmModule from "./<stem>.wasm"`.
 fn render_workers_index_mjs(
     wasm_filename: &str,
     exported_names: &[String],
     default_fn: Option<&str>,
+    query_schemas: &std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
 ) -> String {
     let wasm_spec = format!("./{wasm_filename}");
     let wasm_spec_json = serde_json::to_string(&wasm_spec).expect("json");
@@ -306,6 +399,11 @@ fn render_workers_index_mjs(
         Some(name) => serde_json::to_string(name).expect("json"),
         None => "null".to_string(),
     };
+    let query_schemas_json = serde_json::to_string(query_schemas).expect("json");
+    // Quote the JSON text and parse it at runtime so keys like `__proto__`
+    // remain own data properties rather than invoking JS object-literal
+    // prototype mutation.
+    let query_schemas_json_literal = serde_json::to_string(&query_schemas_json).expect("json");
 
     let mut out = String::with_capacity(LOADER_MJS.len() + 4096);
     out.push_str("// Generated by BAML (`cloudflare-workers` recipe).\n");
@@ -318,9 +416,11 @@ fn render_workers_index_mjs(
     out.push_str(&functions_json);
     out.push_str(");\nexport const defaultFunction = ");
     out.push_str(&default_fn_json);
+    out.push_str(";\nconst functionQueryParams = Object.freeze(JSON.parse(");
+    out.push_str(&query_schemas_json_literal);
+    out.push_str("));\n");
     out.push_str(
-        r#";
-
+        r#"
 function extractStringEnv(env) {
   const out = {};
   if (env && typeof env === "object") {
@@ -333,15 +433,25 @@ function extractStringEnv(env) {
   return out;
 }
 
+// Sized for the smallest Cloudflare Workers isolate (128 MiB total, shared with
+// V8, compiled Wasm code, Rust stack/dlmalloc, and request buffers). Override via
+// `options.maxHeapBytes` / `options.initialHeapBytes` when needed.
+export const DEFAULT_MAX_HEAP_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_INITIAL_HEAP_BYTES = 512 * 1024;
+
 /**
  * Instantiate the compiled BAML WebAssembly runtime inside a Cloudflare Worker.
  *
  * String bindings from `env` (secrets and vars) are forwarded to `baml.env.*`;
  * non-string bindings (KV, D1, R2, Durable Objects) are ignored automatically.
+ * Defaults to a 1 MiB initial Nursery (512 KiB semi-space) and 64 MiB max heap
+ * so instances fit comfortably within a 128 MiB Workers isolate.
  */
 export async function instantiate(env = {}, options = {}) {
   const mergedEnv = { ...extractStringEnv(env), ...(options.env ?? {}) };
   return BamlRuntime.instantiate(options.module ?? wasmModule, {
+    maxHeapBytes: DEFAULT_MAX_HEAP_BYTES,
+    initialHeapBytes: DEFAULT_INITIAL_HEAP_BYTES,
     ...options,
     env: mergedEnv,
   });
@@ -362,22 +472,92 @@ function resolveFunctionName(pathname) {
   return byLeaf.length === 1 ? byLeaf[0] : null;
 }
 
-function parseQueryArgs(url) {
-  const args = {};
-  for (const [key, value] of url.searchParams.entries()) {
-    args[key] = value;
+const JSON_INT_RE = /^-?(?:0|[1-9][0-9]*)$/;
+const JSON_FLOAT_RE = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/;
+
+function coerceQueryScalarToJson(raw, kind) {
+  if (!kind || kind === "string") return JSON.stringify(raw);
+  if (kind.startsWith("list:") || kind.startsWith("list?:")) {
+    const listNullable = kind.startsWith("list?:");
+    if (listNullable && raw === "null") return "null";
+    try {
+      if (Array.isArray(JSON.parse(raw))) return raw;
+    } catch {
+      // Fall through to string fallback below.
+    }
+    return JSON.stringify(raw);
   }
-  return args;
+  const nullable = kind.endsWith("?");
+  const base = nullable ? kind.slice(0, -1) : kind;
+  if (nullable && raw === "null") return "null";
+  if (base === "null") return raw === "null" || raw === "" ? "null" : JSON.stringify(raw);
+  if (base === "int") return JSON_INT_RE.test(raw) ? raw : JSON.stringify(raw);
+  if (base === "float") {
+    return JSON_FLOAT_RE.test(raw) && Number.isFinite(Number(raw)) ? raw : JSON.stringify(raw);
+  }
+  if (base === "bool") {
+    if (raw === "true" || raw === "false") return raw;
+    return JSON.stringify(raw);
+  }
+  if (base === "json") {
+    try {
+      JSON.parse(raw);
+      return raw;
+    } catch {
+      return JSON.stringify(raw);
+    }
+  }
+  return JSON.stringify(raw);
 }
 
-async function parseRequestArgs(request, url) {
+function parseQueryArgs(url, fnName) {
+  const schema = Object.hasOwn(functionQueryParams, fnName) ? functionQueryParams[fnName] : null;
+  const grouped = new Map();
+  for (const [key, value] of url.searchParams) {
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.push(value);
+    } else {
+      grouped.set(key, [value]);
+    }
+  }
+  const parts = [];
+  for (const [key, values] of grouped) {
+    const kind = schema && Object.hasOwn(schema, key) ? schema[key] : undefined;
+    let jsonVal;
+    if (kind && (kind.startsWith("list:") || kind.startsWith("list?:"))) {
+      const nullable = kind.startsWith("list?:");
+      const elemKind = kind.slice(nullable ? "list?:".length : "list:".length);
+      if (values.length === 1 && nullable && values[0] === "null") {
+        jsonVal = "null";
+      } else if (values.length === 1 && values[0].trimStart().startsWith("[")) {
+        try {
+          if (Array.isArray(JSON.parse(values[0]))) {
+            jsonVal = values[0];
+          }
+        } catch {
+          // Fall through to single-element list coercion below.
+        }
+      }
+      if (jsonVal === undefined) {
+        jsonVal = `[${values.map((v) => coerceQueryScalarToJson(v, elemKind)).join(",")}]`;
+      }
+    } else {
+      jsonVal = coerceQueryScalarToJson(values[values.length - 1], kind);
+    }
+    parts.push(`${JSON.stringify(key)}:${jsonVal}`);
+  }
+  return `{${parts.join(",")}}`;
+}
+
+async function parseRequestArgs(request, url, fnName) {
   const method = request.method.toUpperCase();
   if (method === "GET" || method === "HEAD") {
-    return parseQueryArgs(url);
+    return parseQueryArgs(url, fnName);
   }
   const text = await request.text();
   if (text.trim() === "") {
-    return parseQueryArgs(url);
+    return parseQueryArgs(url, fnName);
   }
   try {
     // Validate JSON syntax up front, but return the raw JSON text so large
@@ -414,7 +594,7 @@ export function createFetchHandler(handlerOptions = {}) {
 
     let args;
     try {
-      args = await parseRequestArgs(request, url);
+      args = await parseRequestArgs(request, url, fnName);
     } catch (err) {
       return Response.json(
         { error: err?.message ?? String(err), kind: err?.kind ?? "arguments" },
@@ -465,6 +645,8 @@ fn render_workers_index_dts(linked: &LinkedMirProgram, roots: &CompileRoots) -> 
         r#"
 export declare const functions: readonly string[];
 export declare const defaultFunction: string | null;
+export declare const DEFAULT_MAX_HEAP_BYTES: number;
+export declare const DEFAULT_INITIAL_HEAP_BYTES: number;
 
 export declare function instantiate(
   env?: Record<string, unknown>,
@@ -554,6 +736,7 @@ pub(crate) fn compile_temp_cloudflare_workers_runner(
     request_body: &serde_json::Value,
     guest_argv: Option<&[String]>,
     output_format_json: bool,
+    opt_level: Option<baml_bcu::mir::OptLevel>,
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
 ) -> Result<TempWorkersRun> {
@@ -571,6 +754,7 @@ pub(crate) fn compile_temp_cloudflare_workers_runner(
         "baml-worker",
         Some(target_display_name),
         NativeBuildProfile::Dev,
+        opt_level,
         false,
         native_flags,
         reporter,
@@ -861,6 +1045,7 @@ pub(crate) fn run_cloudflare_workers_recipe(
         &request_body,
         Some(guest_argv),
         output_format_json,
+        None,
         native_flags,
         reporter,
     )?;
@@ -1010,5 +1195,69 @@ mod tests {
         assert_eq!(sanitize_worker_stem("My App!"), "my-app");
         assert_eq!(sanitize_worker_stem("hello_worker"), "hello_worker");
         assert_eq!(sanitize_worker_stem("///"), "baml-worker");
+    }
+
+    #[test]
+    fn query_param_kind_classifies_baml_types() {
+        assert_eq!(query_param_kind(&TyTemplate::String), None);
+        assert_eq!(query_param_kind(&TyTemplate::Int).as_deref(), Some("int"));
+        assert_eq!(
+            query_param_kind(&TyTemplate::Bigint).as_deref(),
+            Some("int")
+        );
+        assert_eq!(
+            query_param_kind(&TyTemplate::Float).as_deref(),
+            Some("float")
+        );
+        assert_eq!(query_param_kind(&TyTemplate::Bool).as_deref(), Some("bool"));
+        assert_eq!(query_param_kind(&TyTemplate::Null).as_deref(), Some("null"));
+        assert_eq!(
+            query_param_kind(&TyTemplate::List(Box::new(TyTemplate::Int))).as_deref(),
+            Some("list:int")
+        );
+        // Container nullability (`int[]?`) is encoded separately from element nullability (`int?[]`).
+        assert_eq!(
+            query_param_kind(&TyTemplate::List(Box::new(TyTemplate::Union(Box::new([
+                TyTemplate::Int,
+                TyTemplate::Null
+            ])))))
+            .as_deref(),
+            Some("list:int?")
+        );
+        assert_eq!(
+            query_param_kind(&TyTemplate::Union(Box::new([
+                TyTemplate::List(Box::new(TyTemplate::Int)),
+                TyTemplate::Null
+            ])))
+            .as_deref(),
+            Some("list?:int")
+        );
+        assert_eq!(
+            query_param_kind(&TyTemplate::Union(Box::new([
+                TyTemplate::List(Box::new(TyTemplate::Union(Box::new([
+                    TyTemplate::Int,
+                    TyTemplate::Null
+                ])))),
+                TyTemplate::Null
+            ])))
+            .as_deref(),
+            Some("list?:int?")
+        );
+        assert_eq!(
+            query_param_kind(&TyTemplate::Union(Box::new([
+                TyTemplate::Bool,
+                TyTemplate::Null
+            ])))
+            .as_deref(),
+            Some("bool?")
+        );
+        // Optional strings stay strings so `"123"` / `"null"` are never mangled.
+        assert_eq!(
+            query_param_kind(&TyTemplate::Union(Box::new([
+                TyTemplate::String,
+                TyTemplate::Null
+            ]))),
+            None
+        );
     }
 }

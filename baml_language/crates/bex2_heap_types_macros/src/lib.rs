@@ -151,6 +151,418 @@ fn expand(input: &DeriveInput) -> Result<TokenStream2> {
     })
 }
 
+/// Makes the recipe a `repr(C)` struct is baked from, and what bakes it.
+///
+/// For a struct `S` this makes `SRecipe`, with a field for each field of
+/// `S` that holds what `Bake::Recipe` of the field's type says, and
+/// `impl Bake for S` that writes each at the offset of its field. A struct
+/// that ends in a slice has a `Vec` of its elements' recipes for it, and is
+/// `BakeTailed`.
+///
+/// - `#[bake(object_layout = Variant)]` on the struct: it is a heap object, whose
+///   first field is its `header`. The recipe has no field for it; what is
+///   written is the header of an object of that `ObjectLayout`.
+/// - `#[bake(as = Type)]` on a field: it is baked as `Type` is, for a field
+///   whose own type does not say enough about what it holds.
+///
+/// A `repr(C, u8)` enum can be baked too: its recipe is an enum of the same
+/// variants, and what is written is the variant's number and then its
+/// fields, laid out as the language says such an enum is.
+///
+/// What this makes names `crate::Bake`, so it is for the crate that defines
+/// it.
+#[proc_macro_derive(Bake, attributes(bake))]
+pub fn bake(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    expand_bake(&input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+fn expand_bake(input: &DeriveInput) -> Result<TokenStream2> {
+    let name = &input.ident;
+    let data = match &input.data {
+        Data::Struct(data) => data,
+        Data::Enum(data) => return expand_bake_enum(input, data),
+        Data::Union(_) => {
+            return Err(Error::new_spanned(
+                name,
+                "`Bake` is for a struct with named fields or a `repr(C, u8)` enum",
+            ));
+        }
+    };
+    let Fields::Named(fields) = &data.fields else {
+        return Err(Error::new_spanned(
+            name,
+            "`Bake` is for a struct with named fields",
+        ));
+    };
+    if !has_repr(input, "C") {
+        return Err(Error::new_spanned(
+            name,
+            "`Bake` is for a `repr(C)` struct: no other has a layout to write bytes for",
+        ));
+    }
+    refuse_packed(input)?;
+
+    let mut layout = None;
+    for attribute in input.attrs.iter().filter(|a| a.path().is_ident("bake")) {
+        attribute.parse_nested_meta(|meta| {
+            if meta.path.is_ident("object_layout") {
+                if layout.is_some() {
+                    return Err(meta.error("a heap object has one `object_layout`"));
+                }
+                layout = Some(meta.value()?.parse::<syn::Ident>()?);
+                Ok(())
+            } else {
+                Err(meta.error("expected `object_layout = Variant`"))
+            }
+        })?;
+    }
+
+    let mut fields: Vec<&Field> = fields.named.iter().collect();
+    if layout.is_some() {
+        let first = fields.first().and_then(|field| field.ident.as_ref());
+        if first.is_none_or(|ident| ident != "header") {
+            return Err(Error::new_spanned(
+                name,
+                "a heap object's first field is its `header`",
+            ));
+        }
+        refuse_bake_attribute(&fields.remove(0).attrs)?;
+    }
+    let tail = match fields.last().map(|field| &field.ty) {
+        Some(Type::Slice(slice)) => {
+            let field = fields.pop().expect("there is a last field");
+            refuse_bake_attribute(&field.attrs)?;
+            Some((field, &*slice.elem))
+        }
+        _ => None,
+    };
+    if tail.is_some() && layout.is_none() {
+        return Err(Error::new_spanned(
+            name,
+            "a struct that ends in a slice is baked as a heap object: say its `object_layout`",
+        ));
+    }
+
+    // What each field is baked as: its own type unless it says otherwise.
+    let baked_as = fields
+        .iter()
+        .map(|field| {
+            let mut baked_as = None;
+            for attribute in field.attrs.iter().filter(|a| a.path().is_ident("bake")) {
+                attribute.parse_nested_meta(|meta| {
+                    if meta.path.is_ident("as") {
+                        baked_as = Some(meta.value()?.parse::<Type>()?);
+                        Ok(())
+                    } else {
+                        Err(meta.error("expected `as = Type`"))
+                    }
+                })?;
+            }
+            Ok(baked_as.unwrap_or_else(|| field.ty.clone()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let idents: Vec<_> = fields.iter().map(|field| &field.ident).collect();
+
+    let recipe = format_ident!("{name}Recipe");
+    let type_params: Vec<_> = input.generics.type_params().map(|p| &p.ident).collect();
+    let (_, type_generics, _) = input.generics.split_for_impl();
+    let docs = format!("What a [`{name}`] is baked from: what each of its fields holds.");
+
+    let tail_field = tail.map(|(field, element)| {
+        let ident = &field.ident;
+        quote! { pub #ident: ::std::vec::Vec<<#element as crate::Bake>::Recipe<Outside>>, }
+    });
+    let tail_ident = tail.map(|(field, _)| &field.ident);
+    let header = layout.as_ref().map(|layout| {
+        quote! {
+            <crate::ObjectHeader as crate::Bake>::bake(crate::ObjectLayout::#layout, __at, __into);
+        }
+    });
+
+    // Where the tail starts: after the field before it, at the alignment of
+    // its elements, as `repr(C)` places it.
+    let tail_items = tail.map(|(field, element)| {
+        let ident = &field.ident;
+        let before = match (idents.last(), fields.last()) {
+            (Some(ident), Some(field)) => {
+                let ty = &field.ty;
+                quote! { ::core::mem::offset_of!(#name, #ident) + ::core::mem::size_of::<#ty>() }
+            }
+            _ => quote! { ::core::mem::size_of::<crate::ObjectHeader>() },
+        };
+        quote! {
+            impl #name {
+                const BAKED_TAIL_OFFSET: usize =
+                    (#before).next_multiple_of(::core::mem::align_of::<#element>());
+            }
+
+            const _: () = assert!(
+                ::core::mem::align_of::<#element>() <= 16,
+                "tailed arena object elements cannot exceed 16-byte arena alignment"
+            );
+
+            impl crate::BakeTailed for #name {
+                const ALIGN: usize = 16;
+
+                fn size_with_tail(len: usize) -> usize {
+                    (Self::BAKED_TAIL_OFFSET + len * ::core::mem::size_of::<#element>())
+                        .next_multiple_of(Self::ALIGN)
+                }
+
+                fn tail_len<Outside>(recipe: &Self::Recipe<Outside>) -> usize {
+                    recipe.#ident.len()
+                }
+            }
+        }
+    });
+    let bake_tail = tail.map(|(field, element)| {
+        let ident = &field.ident;
+        quote! {
+            for (__index, __element) in #ident.into_iter().enumerate() {
+                let __offset =
+                    #name::BAKED_TAIL_OFFSET + __index * ::core::mem::size_of::<#element>();
+                <#element as crate::Bake>::bake(__element, __at + __offset, __into);
+            }
+        }
+    });
+
+    Ok(quote! {
+        #[doc = #docs]
+        pub struct #recipe<#(#type_params: crate::Bake,)* Outside> {
+            #(pub #idents: <#baked_as as crate::Bake>::Recipe<Outside>,)*
+            #tail_field
+        }
+
+        impl<#(#type_params: crate::Bake),*> crate::Bake for #name #type_generics {
+            type Recipe<Outside> = #recipe<#(#type_params,)* Outside>;
+
+            fn bake<__Sink: crate::DefinitionSink>(
+                __recipe: Self::Recipe<__Sink::Outside>,
+                __at: usize,
+                __into: &mut crate::DefinitionWriter<'_, __Sink>,
+            ) {
+                let #recipe { #(#idents,)* #tail_ident } = __recipe;
+                #header
+                #(<#baked_as as crate::Bake>::bake(
+                    #idents,
+                    __at + ::core::mem::offset_of!(#name #type_generics, #idents),
+                    __into,
+                );)*
+                #bake_tail
+            }
+        }
+
+        #tail_items
+    })
+}
+
+/// What bakes a `repr(C, u8)` enum: a byte that says which variant, then the
+/// variant's fields as a `repr(C)` struct of them would lie, starting where
+/// the most aligned variant's fields can.
+fn expand_bake_enum(input: &DeriveInput, data: &syn::DataEnum) -> Result<TokenStream2> {
+    let name = &input.ident;
+    if !(has_repr(input, "C") && has_repr(input, "u8")) {
+        return Err(Error::new_spanned(
+            name,
+            "`Bake` is for a `repr(C, u8)` enum: no other has a layout to write bytes for",
+        ));
+    }
+    refuse_packed(input)?;
+    refuse_bake_attribute(&input.attrs)?;
+    for variant in &data.variants {
+        refuse_bake_attribute(&variant.attrs)?;
+        for field in &variant.fields {
+            refuse_bake_attribute(&field.attrs)?;
+        }
+    }
+    if !input.generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            &input.generics,
+            "`Bake` is for an enum with no parameters",
+        ));
+    }
+    let recipe = format_ident!("{name}Recipe");
+    let docs = format!("What a [`{name}`] is baked from: which variant, and what its fields hold.");
+
+    let mut recipe_variants = Vec::new();
+    let mut mirrors = Vec::new();
+    let mut mirror_names = Vec::new();
+    let mut arms = Vec::new();
+    for (number, variant) in data.variants.iter().enumerate() {
+        if let Some((_, discriminant)) = &variant.discriminant {
+            return Err(Error::new_spanned(
+                discriminant,
+                "a baked enum's variants are numbered in order",
+            ));
+        }
+        let number = u8::try_from(number)
+            .map_err(|_| Error::new_spanned(variant, "a `u8` numbers at most 256 variants"))?;
+        let ident = &variant.ident;
+        let mirror = format_ident!("__{ident}");
+        mirror_names.push(mirror.clone());
+        // The fields, as a struct of them: named if the variant's are, and
+        // numbered if not.
+        let (members, types): (Vec<syn::Member>, Vec<&Type>) = variant
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                let member = field
+                    .ident
+                    .clone()
+                    .map_or_else(|| syn::Member::from(index), syn::Member::from);
+                (member, &field.ty)
+            })
+            .unzip();
+        let bindings: Vec<_> = (0..members.len())
+            .map(|index| format_ident!("field_{index}"))
+            .collect();
+        match &variant.fields {
+            Fields::Named(_) => {
+                recipe_variants.push(quote! {
+                    #ident { #(#members: <#types as crate::Bake>::Recipe<Outside>),* }
+                });
+                mirrors.push(quote! {
+                    #[repr(C)]
+                    #[allow(dead_code, non_camel_case_types)]
+                    struct #mirror { #(#members: #types),* }
+                });
+            }
+            Fields::Unnamed(_) => {
+                recipe_variants.push(quote! {
+                    #ident(#(<#types as crate::Bake>::Recipe<Outside>),*)
+                });
+                mirrors.push(quote! {
+                    #[repr(C)]
+                    #[allow(dead_code, non_camel_case_types)]
+                    struct #mirror(#(#types),*);
+                });
+            }
+            Fields::Unit => {
+                recipe_variants.push(quote! { #ident });
+                mirrors.push(quote! {
+                    #[repr(C)]
+                    #[allow(dead_code, non_camel_case_types)]
+                    struct #mirror;
+                });
+            }
+        }
+        arms.push(quote! {
+            #recipe::#ident { #(#members: #bindings),* } => {
+                __into.bytes(__at, &[#number]);
+                #(<#types as crate::Bake>::bake(
+                    #bindings,
+                    __at + FIELDS + ::core::mem::offset_of!(#mirror, #members),
+                    __into,
+                );)*
+            }
+        });
+    }
+
+    let has_fields = data.variants.iter().any(|v| !v.fields.is_empty());
+    let recipe_decl = if has_fields {
+        quote! {
+            #[doc = #docs]
+            pub enum #recipe<Outside> {
+                #(#recipe_variants,)*
+            }
+        }
+    } else {
+        quote! {
+            #[doc = #docs]
+            pub enum #recipe {
+                #(#recipe_variants,)*
+            }
+        }
+    };
+    let recipe_type = if has_fields {
+        quote! { #recipe<Outside> }
+    } else {
+        quote! { #recipe }
+    };
+
+    Ok(quote! {
+        #recipe_decl
+
+        const _: () = {
+            #(#mirrors)*
+
+            /// Where a variant's fields start: after the byte that says
+            /// which it is, at the alignment of the most aligned variant.
+            const FIELDS: usize = {
+                let mut align = 1;
+                #(if ::core::mem::align_of::<#mirror_names>() > align {
+                    align = ::core::mem::align_of::<#mirror_names>();
+                })*
+                1usize.next_multiple_of(align)
+            };
+
+            impl crate::Bake for #name {
+                type Recipe<Outside> = #recipe_type;
+
+                fn bake<__Sink: crate::DefinitionSink>(
+                    __recipe: Self::Recipe<__Sink::Outside>,
+                    __at: usize,
+                    __into: &mut crate::DefinitionWriter<'_, __Sink>,
+                ) {
+                    match __recipe {
+                        #(#arms)*
+                    }
+                }
+            }
+        };
+    })
+}
+
+/// A `bake` attribute where the derive reads none is an error, and not
+/// something that silently does nothing.
+fn refuse_bake_attribute(attributes: &[syn::Attribute]) -> Result<()> {
+    match attributes.iter().find(|a| a.path().is_ident("bake")) {
+        Some(attribute) => Err(Error::new_spanned(
+            attribute,
+            "`bake` says nothing here: it is `object_layout` on a struct, or `as` on a field \
+             of one that is neither its header nor its tail",
+        )),
+        None => Ok(()),
+    }
+}
+
+/// A packed type's fields are not where the bytes are written for.
+fn refuse_packed(input: &DeriveInput) -> Result<()> {
+    if has_repr(input, "packed") {
+        return Err(Error::new_spanned(
+            &input.ident,
+            "`Bake` is not for a `repr(packed)` type",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a type's `repr` says `what`, among whatever else it says.
+fn has_repr(input: &DeriveInput, what: &str) -> bool {
+    input
+        .attrs
+        .iter()
+        .filter(|attribute| attribute.path().is_ident("repr"))
+        .any(|attribute| {
+            let mut found = false;
+            // Whatever else the `repr` says is not looked at.
+            let _ = attribute.parse_nested_meta(|meta| {
+                found |= meta.path.is_ident(what);
+                if meta.input.peek(syn::token::Paren) {
+                    let inner;
+                    syn::parenthesized!(inner in meta.input);
+                    let _: TokenStream2 = inner.parse()?;
+                }
+                Ok(())
+            });
+            found
+        })
+}
+
 /// The documentation of a field, for the methods made from it.
 fn docs(field: &Field) -> impl Iterator<Item = &syn::Attribute> {
     field

@@ -864,6 +864,10 @@ impl Embedding {
             if worker.heap().old_owned_since_major() > 0 {
                 worker.collect_major(0);
             }
+            if !worker.heap().user_drops.is_empty() {
+                let heap = std::sync::Arc::clone(worker.heap());
+                worker.in_native(|| heap.user_drops.run());
+            }
         }
         outcome
     }

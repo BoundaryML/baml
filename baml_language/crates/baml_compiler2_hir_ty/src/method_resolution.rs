@@ -853,7 +853,7 @@ fn extend_from_impls<'db>(
     out: &mut Vec<MemberCandidate<'db>>,
     self_ty: &baml_type::Ty,
 ) {
-    let facts = Facts::new(db);
+    let facts = Facts::new(db, viewer);
     let mut explicit: Vec<_> = impls_of_type(db, viewer, self_ty)
         .into_iter()
         .map(|resolved| resolved.implemented())
@@ -904,7 +904,7 @@ pub fn impls_of_type<'db>(
     viewer: baml_base::SourceRoot,
     self_ty: &baml_type::Ty,
 ) -> Vec<crate::impls::ResolvedImpl<'db>> {
-    let facts = Facts::new(db);
+    let facts = Facts::new(db, viewer);
     crate::impls::impls_for_type(db, viewer, self_ty)
         .into_iter()
         .filter(|resolved| env_discharges_rigid_bounds(db, &facts, resolved))

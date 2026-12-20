@@ -93,40 +93,84 @@ pub fn package_coherence_diagnostics(
     });
     let deps = baml_compiler2_hir::package::package_dependency_closure(db, pkg_id);
 
+    // Partition own and dependency impls by implemented interface: impls of
+    // distinct interfaces can never overlap, so bucketing avoids O(O^2 + O*D)
+    // cross-interface scans and skips `normalized_alias_map` completely when
+    // every own impl has a unique interface with no dependency partner.
+    let mut own_by_iface: rustc_hash::FxHashMap<DeclName, Vec<&PreparedImpl<'_>>> =
+        rustc_hash::FxHashMap::default();
+    let mut iface_order: Vec<DeclName> = Vec::new();
+    for own_impl in &own {
+        let Some(ref qtn) = own_impl.interface else {
+            continue;
+        };
+        own_by_iface
+            .entry(qtn.clone())
+            .or_insert_with(|| {
+                iface_order.push(qtn.clone());
+                Vec::new()
+            })
+            .push(own_impl);
+    }
+
+    let dep_impls: Vec<PreparedImpl<'_>> = deps
+        .iter()
+        .flat_map(|dep| package_impls_with_spans(db, *dep))
+        .filter(|dep| {
+            dep.interface
+                .as_ref()
+                .is_some_and(|q| own_by_iface.contains_key(q))
+        })
+        .collect();
+
+    let mut dep_by_iface: rustc_hash::FxHashMap<&DeclName, Vec<&PreparedImpl<'_>>> =
+        rustc_hash::FxHashMap::default();
+    for dep in &dep_impls {
+        if let Some(ref qtn) = dep.interface {
+            dep_by_iface.entry(qtn).or_default().push(dep);
+        }
+    }
+
+    let has_any_pair = iface_order.iter().any(|qtn| {
+        own_by_iface[qtn].len() >= 2 || dep_by_iface.get(qtn).is_some_and(|d| !d.is_empty())
+    });
+    if !has_any_pair {
+        return Vec::new();
+    }
+
     // Type aliases (own package plus dependency exports), pre-normalized so
     // alias-referencing for-types and interface args are compared by the same
     // union laws as their spelled-out forms.
     let aliases = normalized_alias_map(db, pkg_id);
 
-    let dep_impls: Vec<PreparedImpl> = deps
-        .iter()
-        .flat_map(|dep| package_impls_with_spans(db, *dep))
-        .collect();
-
     let mut violations = Vec::new();
-    for (i, own_impl) in own.iter().enumerate() {
-        // own × own — each unordered pair once; the later impl carries the error.
-        for other in &own[i + 1..] {
-            if let Some(indeterminate) =
-                overlap_violation(impls_conflict(db, pkg_id, own_impl, other, aliases))
-            {
-                violations.push(CoherenceViolation {
-                    primary: other.span,
-                    secondary: own_impl.span,
-                    indeterminate,
-                });
+    for qtn in &iface_order {
+        let own_group = &own_by_iface[qtn];
+        let dep_group = dep_by_iface.get(qtn).map_or(&[][..], Vec::as_slice);
+        for (i, own_impl) in own_group.iter().enumerate() {
+            // own × own — each unordered pair once; the later impl carries the error.
+            for other in &own_group[i + 1..] {
+                if let Some(indeterminate) =
+                    overlap_violation(impls_conflict(db, pkg_id, own_impl, other, aliases))
+                {
+                    violations.push(CoherenceViolation {
+                        primary: other.span,
+                        secondary: own_impl.span,
+                        indeterminate,
+                    });
+                }
             }
-        }
-        // own × dependency — the owning package's impl carries the error.
-        for dep in &dep_impls {
-            if let Some(indeterminate) =
-                overlap_violation(impls_conflict(db, pkg_id, own_impl, dep, aliases))
-            {
-                violations.push(CoherenceViolation {
-                    primary: own_impl.span,
-                    secondary: dep.span,
-                    indeterminate,
-                });
+            // own × dependency — the owning package's impl carries the error.
+            for dep in dep_group {
+                if let Some(indeterminate) =
+                    overlap_violation(impls_conflict(db, pkg_id, own_impl, dep, aliases))
+                {
+                    violations.push(CoherenceViolation {
+                        primary: own_impl.span,
+                        secondary: dep.span,
+                        indeterminate,
+                    });
+                }
             }
         }
     }
@@ -298,7 +342,7 @@ pub fn source_mounted_impl_conflict(
         mounted.for_ty_pattern.to_plain(),
         mounted.interface.to_plain(),
     );
-    let facts = crate::facts::Facts::new(db);
+    let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
     impls_overlap(
         &ImplSubject {
             generic_params: &source.generic_params,

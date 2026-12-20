@@ -18,7 +18,7 @@ use baml_db::{CheckedWorld, Dependency, ProjectDatabase, ProjectDiagnostics, Sou
 use baml_parser::names::{Position, why_refused};
 use baml_type::{
     WireName,
-    wire::{DepSlot, Digest, Locator},
+    wire::{DepSlot, Dependencies, Digest},
 };
 use bex_engine::RuntimeCompiler;
 use bex_vm::RuntimeCompileArtifact;
@@ -156,7 +156,7 @@ fn projected_interface(
     /// prelude slot by its package, each in its own table, so neither lookup
     /// can answer with the other's entry.
     struct Slots {
-        edges: Vec<(Name, Locator)>,
+        edges: Vec<(Name, Digest)>,
         /// Each language package's slot index, by its position in
         /// [`LangPackage::ALL`]; `None` until the surface names it.
         prelude: [Option<usize>; LangPackage::ALL.len()],
@@ -189,21 +189,20 @@ fn projected_interface(
 
         /// The table in slot order: the edges, then the prelude slots in
         /// the order they were handed out.
-        fn locators(self) -> Vec<Locator> {
+        fn locators(self) -> Dependencies {
             let mut prelude: Vec<(usize, LangPackage)> = LangPackage::ALL
                 .into_iter()
                 .filter_map(|package| Some((self.prelude[package as usize]?, package)))
                 .collect();
             prelude.sort_unstable_by_key(|(index, _)| *index);
-            self.edges
-                .into_iter()
-                .map(|(_, locator)| locator)
-                .chain(
-                    prelude
-                        .into_iter()
-                        .map(|(_, package)| Locator::Prelude(package)),
-                )
-                .collect()
+            let mut table = Dependencies::default();
+            for (edge, digest) in self.edges {
+                table.add_direct(edge, digest);
+            }
+            for (_, package) in prelude {
+                table.add_language(package);
+            }
+            table
         }
 
         fn wire(&mut self, head: &MountHead) -> Result<WireName, RuntimeCompileDiagnostic> {
@@ -239,14 +238,11 @@ fn projected_interface(
             .map(|(edge, mount_edge)| {
                 // A mount edge never reaches a language package (the prelude
                 // never crosses the seam), so every edge is a digested entry.
-                let locator = match mount_edge.kind {
+                let digest = match mount_edge.kind {
                     bex_vm_types::types::EdgeKind::Dependency
-                    | bex_vm_types::types::EdgeKind::ReExported => Locator::Direct {
-                        edge: edge.clone(),
-                        digest: digest_of(mount_edge.target),
-                    },
+                    | bex_vm_types::types::EdgeKind::ReExported => digest_of(mount_edge.target),
                 };
-                (edge.clone(), locator)
+                (edge.clone(), digest)
             })
             .collect(),
     };
@@ -476,7 +472,8 @@ fn projected_interface(
         compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION.to_owned(),
         dependencies: slots.locators(),
         rows: interface,
-    })
+    }
+    .in_deterministic_form())
 }
 
 /// The names the roots of a request take, made distinct: an aliased package
@@ -802,7 +799,11 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
             // exactly like an ordinary project without exposing the synthetic
             // prefix in diagnostics.
             let virtual_path = runtime_source_virtual_path(&path);
-            db.add_or_update_file_in(workspace, &virtual_path, &source);
+            db.add_or_update_file_in(workspace, &virtual_path, &source)
+                .map_err(|_| {
+                    let name = format!("`{path}` does not name a file within the package");
+                    vec![mount_diagnostic("E_RUNTIME_SOURCE_PATH", name)]
+                })?;
         }
 
         let collected = ProjectDiagnostics::collect(&db);
@@ -862,14 +863,9 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
             }),
             _ => None,
         };
-        let mount_digests = mount_roots
-            .iter()
-            .map(|(&identity, &root)| (interface_digest(&db, root), identity))
-            .collect();
         Ok(RuntimeCompileArtifact {
             emitted,
             interface_blob,
-            mount_digests,
             diagnostics,
             build,
         })
@@ -892,16 +888,20 @@ mod tests {
                 baml_base::SourceRootKind::Workspace,
             ))
             .unwrap();
-        let primary_file = db.add_or_update_file_in(
-            workspace,
-            &runtime_source_virtual_path("primary.baml"),
-            "0123456789",
-        );
-        let related_file = db.add_or_update_file_in(
-            workspace,
-            &runtime_source_virtual_path("related.baml"),
-            "abcdefghij",
-        );
+        let primary_file = db
+            .add_or_update_file_in(
+                workspace,
+                &runtime_source_virtual_path("primary.baml"),
+                "0123456789",
+            )
+            .unwrap();
+        let related_file = db
+            .add_or_update_file_in(
+                workspace,
+                &runtime_source_virtual_path("related.baml"),
+                "abcdefghij",
+            )
+            .unwrap();
         let primary = baml_base::Span::new(
             primary_file.file_id(&db),
             text_size::TextRange::new(1.into(), 4.into()),
@@ -1025,11 +1025,13 @@ mod tests {
             ))
             .unwrap();
 
-        let source = db.add_or_update_file_in(
-            workspace,
-            &runtime_source_virtual_path(r"tools\nested\main.baml"),
-            "",
-        );
+        let source = db
+            .add_or_update_file_in(
+                workspace,
+                &runtime_source_virtual_path(r"tools\nested\main.baml"),
+                "",
+            )
+            .unwrap();
         let source_package = file_package(&db, source);
         assert_eq!(source_package.root, workspace);
         assert_eq!(

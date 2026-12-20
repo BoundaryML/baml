@@ -69,7 +69,7 @@ use text_size::TextRange;
 /// before reading anything else.
 pub const FORMAT_VERSION: u32 = 1;
 
-type Db = dyn baml_compiler2_hir::Db;
+type Db = dyn baml_db::LocatedDb;
 
 // ── Type heads (rustdoc-style lossy impl attachment) ─────────────────────────
 //
@@ -974,7 +974,7 @@ impl<'db> ImplIndex<'db> {
 
 fn source_export(db: &Db, file: SourceFile, span: TextRange) -> SourceExport {
     SourceExport {
-        file: file.path(db).to_string_lossy().into_owned(),
+        file: db.file_location(file).to_string_lossy().into_owned(),
         start: span.start().into(),
         end: span.end().into(),
     }

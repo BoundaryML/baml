@@ -23,10 +23,10 @@ mod resolve;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use baml_base::{Name, SourceFile, SourceRoot, SourceRootKind};
+use baml_base::{Name, SourceRoot};
 use baml_bcu::mir as bcu_mir;
 use baml_compiler2_hir::{
-    file_package::{file_package, root_relative_path},
+    file_package::file_package,
     item_data::{ClassData, FieldData},
 };
 use baml_compiler2_hir_ty::{
@@ -42,22 +42,6 @@ pub use resolve::{BcuResolveError, BcuResolver};
 use rustc_hash::FxHashSet;
 
 use crate::{RuntimeLowering, bound_sort_key_decl, tir2_to_template};
-
-/// Root-relative display path for `file`, matching `baml_compiler2_emit`'s
-/// `relative_source_path` convention.
-pub fn relative_source_path(db: &dyn crate::Db, file: SourceFile) -> String {
-    let root = file.source_root(db);
-    match root.kind(db) {
-        SourceRootKind::Workspace | SourceRootKind::Dependency | SourceRootKind::Dynamic => {
-            root_relative_path(db, file).display().to_string()
-        }
-        SourceRootKind::Stdlib => file.path(db).display().to_string(),
-    }
-}
-
-pub(super) fn is_builtin_file(db: &dyn crate::Db, file: SourceFile) -> bool {
-    file.path(db).to_string_lossy().starts_with("<builtin>/")
-}
 
 pub(super) fn bcu_function_origin(
     is_builtin: bool,

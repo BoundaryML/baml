@@ -891,16 +891,6 @@ impl Known {
     }
 }
 
-/// What a switch's keys are of.
-enum Keys {
-    /// The switched value's kind tag.
-    Kind,
-    /// The variant index of an enum value.
-    Variant,
-    /// The value itself.
-    Value,
-}
-
 struct Walk<'a, 'db, L: ?Sized> {
     body: &'a MirFunctionBody,
     types: Types<'a, 'db, L>,
@@ -1348,11 +1338,43 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             return vec![(target, known.clone())];
         }
         let says = read_local(discriminant).and_then(|local| known.says.get(&local));
-        let (holders, keys) = match says {
-            Some(Says::KindOf(holders)) => (holders.clone(), Keys::Kind),
-            Some(Says::VariantOf(holders)) => (holders.clone(), Keys::Variant),
-            // A switch on a value no test computed is on the value itself.
-            _ => (self.operand_value(known, discriminant).0, Keys::Value),
+        let (holders, on_kind) = match says {
+            Some(Says::KindOf(holders)) => (holders.clone(), true),
+            Some(Says::VariantOf(holders)) => (holders.clone(), false),
+            _ => {
+                // Direct integer value switch (`switch copy _1 { 92 => bb1, 34 => bb1, ... }`):
+                // each arm proves the switched operand equals its singleton integer literal,
+                // and `otherwise` excludes all matched integer literals.
+                let (holders, possible) = self.operand_value(known, discriminant);
+                if holders.is_empty()
+                    || !arms.iter().all(|(key, _)| matches!(key, SwitchKey::Int(_)))
+                {
+                    return to_every_target();
+                }
+                let mut edges = Vec::new();
+                let mut rest = possible.clone();
+                for (key, target) in arms {
+                    let SwitchKey::Int(val) = *key else {
+                        return to_every_target();
+                    };
+                    let lit = DeclRuntimeTy::Literal(Literal::Int(val), Freshness::Regular);
+                    let passed = self.types.all_both(&possible, &self.types.members(&lit));
+                    edges.push((*target, passed));
+                    rest = rest
+                        .iter()
+                        .copied()
+                        .filter(|member| !self.types.is_subtype(*member, &lit))
+                        .collect();
+                }
+                edges.push((otherwise, rest));
+                return edges
+                    .into_iter()
+                    .filter(|(_, possible)| !possible.is_empty())
+                    .map(|(target, possible)| {
+                        (target, Self::knowing(known.clone(), &holders, &possible))
+                    })
+                    .collect();
+            }
         };
         // Nothing says what the switched value is.
         let Some(holder) = holders.first() else {
@@ -1360,22 +1382,21 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         };
         let (_, possible) = self.value_of(known, self.numbered.places[*holder]);
         let side = |possible: &Possible, key: SwitchKey, passed: bool| {
-            let is: &dyn Fn(&Member) -> Option<bool> = match keys {
+            if on_kind {
                 // No value's own tag is the one a panic test asks for.
-                Keys::Kind => {
-                    return match (key, passed) {
-                        (SwitchKey::Int(typetag::PANIC), true) => Possible::new(),
-                        (SwitchKey::Int(typetag::PANIC), false) => possible.clone(),
-                        _ => self.types.of_kind(possible, key, passed),
-                    };
-                }
-                Keys::Variant => &|member| self.is_variant(member, key),
-                Keys::Value => &|member| self.is_value(member, key),
-            };
+                return match (key, passed) {
+                    (SwitchKey::Int(typetag::PANIC), true) => Possible::new(),
+                    (SwitchKey::Int(typetag::PANIC), false) => possible.clone(),
+                    _ => self.types.of_kind(possible, key, passed),
+                };
+            }
             possible
                 .iter()
                 .copied()
-                .filter(|member| is(&self.types.get(*member)).is_none_or(|is| is == passed))
+                .filter(|member| {
+                    self.is_variant(&self.types.get(*member), key)
+                        .is_none_or(|is| is == passed)
+                })
                 .collect()
         };
         let mut edges = Vec::new();
@@ -1390,19 +1411,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             .filter(|(_, possible)| !possible.is_empty())
             .map(|(target, possible)| (target, Self::knowing(known.clone(), &holders, &possible)))
             .collect()
-    }
-
-    /// Whether `member` is the integer a switch on the value keys `key`.
-    fn is_value(&self, member: &Member, key: SwitchKey) -> Option<bool> {
-        match (member, key) {
-            (Member::Is(DeclRuntimeTy::Literal(Literal::Int(value), _)), SwitchKey::Int(key)) => {
-                Some(*value == key)
-            }
-            (Member::All(parts), _) => parts
-                .iter()
-                .find_map(|part| self.is_value(&self.types.get(*part), key)),
-            _ => None,
-        }
     }
 
     /// Whether `member` is the variant a switch on the variant index keys `key`.
@@ -1710,12 +1718,15 @@ pub(super) fn unproven<'db>(
         if !reaching.contains(place) {
             continue;
         }
-        // Another task can write any other place.
+        // Another task or a capturing closure can write any other place
+        // (including a captured local's cell).
         let is_own = match place {
-            Place::Local(_) => true,
+            Place::Local(local) => !body.local(*local).is_captured,
             Place::Field { base, .. } => matches!(
                 &**base,
-                Place::Local(base) if matches!(body.local(*base).ty, crate::RuntimeTy::Tuple(..))
+                Place::Local(base)
+                    if !body.local(*base).is_captured
+                        && matches!(body.local(*base).ty, crate::RuntimeTy::Tuple(..))
             ),
             _ => false,
         };
@@ -2167,5 +2178,152 @@ mod tests {
         let mut function = as_function(&body);
         function.arity = 3;
         assert_eq!(judge_function(&function, Rule::UntestedNarrow), (0, false));
+    }
+
+    #[test]
+    fn int_literal_switch_proves_or_pattern_narrow_and_rejects_unmatched_narrow() {
+        // SEED-01: `match (b) { 92 | 34 | 10 => b, _ => 0 }` lowers to a direct
+        // integer `switch` whose arms all target `bb1`, where `b` is narrowed
+        // to `92 | 34 | 10`.
+        let valid_source = "fn classify(b: int) -> int {
+            let _0: int
+            let _1: int
+            let _2: 92 | 34 | 10
+            bb0: {
+                switch copy _1 [92: bb1, 34: bb1, 10: bb1, otherwise: bb2];
+            }
+            bb1: {
+                _2 = narrow copy _1;
+                _0 = widen copy _2;
+                return;
+            }
+            bb2: {
+                _0 = const 0_i64;
+                return;
+            }
+        }";
+        let valid_body =
+            crate::parse::parse_pretty_function(valid_source).expect("a well-formed body");
+        let mut valid_fn = as_function(&valid_body);
+        valid_fn.arity = 1;
+        assert_eq!(judge_function(&valid_fn, Rule::UntestedNarrow), (0, false));
+
+        // Soundness check: narrowing to only `92 | 34` when `10` also targets `bb1`
+        // must still be rejected as an untested narrow.
+        let invalid_source = "fn classify_bad(b: int) -> int {
+            let _0: int
+            let _1: int
+            let _2: 92 | 34
+            bb0: {
+                switch copy _1 [92: bb1, 34: bb1, 10: bb1, otherwise: bb2];
+            }
+            bb1: {
+                _2 = narrow copy _1;
+                _0 = widen copy _2;
+                return;
+            }
+            bb2: {
+                _0 = const 0_i64;
+                return;
+            }
+        }";
+        let invalid_body =
+            crate::parse::parse_pretty_function(invalid_source).expect("a well-formed body");
+        let mut invalid_fn = as_function(&invalid_body);
+        invalid_fn.arity = 1;
+        assert_eq!(judge_function(&invalid_fn, Rule::UntestedNarrow), (1, true));
+    }
+
+    #[test]
+    fn captured_local_in_int_literal_switch_is_never_narrowed_without_rebind() {
+        // Soundness check: if `b` is captured by a closure (`let updater = (x: int) -> { b = x }`),
+        // MIR accesses `b` through its cell (`*_1`). Switching on `*_1` directly or
+        // on a snapshot `_3 = copy *_1` and then narrowing `*_1` MUST be rejected as
+        // `UntestedNarrow` because a closure call could mutate the cell between the
+        // switch and the arm body. Narrowing the rebound snapshot `_3` IS sound.
+        let cell_direct_bad = "fn classify_cell_direct_bad(b: int) -> int {
+            let _0: int
+            let _1: int
+            let _2: 92 | 34 | 10
+            bb0: {
+                switch copy *_1 [92: bb1, 34: bb1, 10: bb1, otherwise: bb2];
+            }
+            bb1: {
+                _2 = narrow copy *_1;
+                _0 = widen copy _2;
+                return;
+            }
+            bb2: {
+                _0 = const 0_i64;
+                return;
+            }
+        }";
+        let mut cell_direct_body =
+            crate::parse::parse_pretty_function(cell_direct_bad).expect("a well-formed body");
+        cell_direct_body.locals[1].is_captured = true;
+        let mut cell_direct_fn = as_function(&cell_direct_body);
+        cell_direct_fn.arity = 1;
+        assert_eq!(
+            judge_function(&cell_direct_fn, Rule::UntestedNarrow),
+            (1, true)
+        );
+
+        let cell_narrow_bad = "fn classify_cell_bad(b: int) -> int {
+            let _0: int
+            let _1: int
+            let _2: 92 | 34 | 10
+            let _3: int
+            bb0: {
+                _3 = copy *_1;
+                switch copy _3 [92: bb1, 34: bb1, 10: bb1, otherwise: bb2];
+            }
+            bb1: {
+                _2 = narrow copy *_1;
+                _0 = widen copy _2;
+                return;
+            }
+            bb2: {
+                _0 = const 0_i64;
+                return;
+            }
+        }";
+        let mut cell_bad_body =
+            crate::parse::parse_pretty_function(cell_narrow_bad).expect("a well-formed body");
+        cell_bad_body.locals[1].is_captured = true;
+        let mut cell_bad_fn = as_function(&cell_bad_body);
+        cell_bad_fn.arity = 1;
+        assert_eq!(
+            judge_function(&cell_bad_fn, Rule::UntestedNarrow),
+            (1, true)
+        );
+
+        let cell_rebind_ok = "fn classify_cell_rebind(b: int) -> int {
+            let _0: int
+            let _1: int
+            let _2: 92 | 34 | 10
+            let _3: int
+            bb0: {
+                _3 = copy *_1;
+                switch copy _3 [92: bb1, 34: bb1, 10: bb1, otherwise: bb2];
+            }
+            bb1: {
+                _2 = narrow copy _3;
+                _0 = widen copy _2;
+                return;
+            }
+            bb2: {
+                _0 = const 0_i64;
+                return;
+            }
+        }";
+        let mut cell_ok_body =
+            crate::parse::parse_pretty_function(cell_rebind_ok).expect("a well-formed body");
+        cell_ok_body.locals[1].is_captured = true;
+        let mut cell_ok_fn = as_function(&cell_ok_body);
+        cell_ok_fn.arity = 1;
+        assert_eq!(
+            judge_function(&cell_ok_fn, Rule::UntestedNarrow),
+            (0, false)
+        );
     }
 }

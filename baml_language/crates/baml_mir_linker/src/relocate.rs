@@ -773,6 +773,8 @@ fn relocate_package(
         kind: input.kind,
         edges: input.edges.clone(),
         symbol_suffix: input.symbol_suffix.clone(),
+        rust_digest: input.rust_digest,
+        claimed_version: input.module.claimed_version.clone(),
         meta_digest,
         module_digest: input.module.semantic_digest(),
         meta: input.meta.clone(),

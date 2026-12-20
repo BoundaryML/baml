@@ -121,9 +121,7 @@ impl<F> StaticMetadataPlan<F> {
 /// Converts a `baml_mir_linker::PackageKind` into `bex2_abi::StaticPackageKind`.
 const fn convert_package_kind(kind: PackageKind) -> StaticPackageKind {
     match kind {
-        PackageKind::Ordinary | PackageKind::Language(baml_base::LangPackage::Codex) => {
-            StaticPackageKind::Ordinary
-        }
+        PackageKind::Ordinary => StaticPackageKind::Ordinary,
         PackageKind::Language(lp) => StaticPackageKind::Language(match lp {
             baml_base::LangPackage::Baml => StaticLangPackage::Baml,
             baml_base::LangPackage::Reflect => StaticLangPackage::Reflect,
@@ -139,7 +137,7 @@ const fn convert_package_kind(kind: PackageKind) -> StaticPackageKind {
             baml_base::LangPackage::Aws => StaticLangPackage::Aws,
             baml_base::LangPackage::Vercel => StaticLangPackage::Vercel,
             baml_base::LangPackage::ClaudeCode => StaticLangPackage::ClaudeCode,
-            baml_base::LangPackage::Codex => unreachable!(),
+            baml_base::LangPackage::Codex => StaticLangPackage::Codex,
         }),
     }
 }
@@ -170,7 +168,7 @@ pub fn package_symbol_id(pkg: &LinkedPackage) -> String {
         PackageKind::Language(lp) => Some(lp),
         PackageKind::Ordinary => None,
     };
-    mangle_package_id(lang, &pkg.meta_digest, pkg.symbol_suffix.as_deref())
+    mangle_package_id(lang, &pkg.rust_digest, pkg.symbol_suffix.as_deref())
 }
 
 fn format_namespace_path(namespace: &[baml_base::Name]) -> Option<String> {
@@ -198,7 +196,7 @@ fn type_idx_or(reach: &ReachableSet, key: &TypeKey, unknown: u32) -> u32 {
 }
 
 /// Builds and Borsh-serializes [`StaticProgramMetadata`] for a static program
-/// (identity relocation).
+/// (identity relocation, without embedded `PackageInterface` surfaces).
 pub fn prepare_static_metadata<F: Copy + Eq + Hash>(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -206,13 +204,35 @@ pub fn prepare_static_metadata<F: Copy + Eq + Hash>(
     class_hook_funcs: &FxHashMap<TypeDefId, ClassHookFuncs<F>>,
     bep092_rust_fn_handles: &FxHashMap<FuncId, F>,
 ) -> StaticMetadataPlan<F> {
-    prepare_static_metadata_relocated(
+    prepare_static_metadata_with_options(
         program,
         reach,
         trampolines,
         class_hook_funcs,
         bep092_rust_fn_handles,
         &IdRelocation::identity(),
+        false,
+    )
+}
+
+/// Builds and Borsh-serializes [`StaticProgramMetadata`] for a host program
+/// that enables runtime `reflect.Package.compile`, embedding every package's
+/// `PackageInterface` compile surface directly on its [`bex2_heap_types::PackageObject`].
+pub fn prepare_static_metadata_with_surfaces<F: Copy + Eq + Hash>(
+    program: &LinkedMirProgram,
+    reach: &ReachableSet,
+    trampolines: &FxHashMap<CompiledFuncId, F>,
+    class_hook_funcs: &FxHashMap<TypeDefId, ClassHookFuncs<F>>,
+    bep092_rust_fn_handles: &FxHashMap<FuncId, F>,
+) -> StaticMetadataPlan<F> {
+    prepare_static_metadata_with_options(
+        program,
+        reach,
+        trampolines,
+        class_hook_funcs,
+        bep092_rust_fn_handles,
+        &IdRelocation::identity(),
+        true,
     )
 }
 
@@ -225,6 +245,26 @@ pub fn prepare_static_metadata_relocated<F: Copy + Eq + Hash>(
     class_hook_funcs: &FxHashMap<TypeDefId, ClassHookFuncs<F>>,
     bep092_rust_fn_handles: &FxHashMap<FuncId, F>,
     reloc: &IdRelocation,
+) -> StaticMetadataPlan<F> {
+    prepare_static_metadata_with_options(
+        program,
+        reach,
+        trampolines,
+        class_hook_funcs,
+        bep092_rust_fn_handles,
+        reloc,
+        false,
+    )
+}
+
+fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
+    program: &LinkedMirProgram,
+    reach: &ReachableSet,
+    trampolines: &FxHashMap<CompiledFuncId, F>,
+    class_hook_funcs: &FxHashMap<TypeDefId, ClassHookFuncs<F>>,
+    bep092_rust_fn_handles: &FxHashMap<FuncId, F>,
+    reloc: &IdRelocation,
+    include_surfaces: bool,
 ) -> StaticMetadataPlan<F> {
     let mut fn_ptrs: Vec<F> = Vec::new();
     let mut fn_ptr_map: FxHashMap<F, u32> = FxHashMap::default();
@@ -242,10 +282,28 @@ pub fn prepare_static_metadata_relocated<F: Copy + Eq + Hash>(
     let packages: Vec<StaticPackageDesc> = program
         .packages
         .iter()
-        .map(|pkg| StaticPackageDesc {
-            kind: convert_package_kind(pkg.kind),
-            name: pkg.display_name.as_str().to_owned(),
-            version: String::new(),
+        .map(|pkg| {
+            let edges = pkg
+                .edges
+                .iter()
+                .map(|edge| (edge.name.as_str().to_owned(), edge.target.raw()))
+                .collect();
+            let surface = if include_surfaces {
+                Some(
+                    pkg.meta
+                        .encode_artifact()
+                        .expect("linked package BcuMeta encodes as PackageInterface artifact"),
+                )
+            } else {
+                None
+            };
+            StaticPackageDesc {
+                kind: convert_package_kind(pkg.kind),
+                name: pkg.display_name.as_str().to_owned(),
+                version: String::new(),
+                edges,
+                surface,
+            }
         })
         .collect();
 
@@ -523,6 +581,24 @@ pub fn prepare_static_metadata_relocated<F: Copy + Eq + Hash>(
         let _ = intern_static_func(fid);
     }
 
+    // 3b. Attach reachable inherent class methods to their `StaticClassDesc::methods`
+    //     so `ClassObject::methods` exposes them for reflection and grafted scion
+    //     `DependencyItemKind::ClassMethod` / `ClassMethodEntry` resolution.
+    for (&tid, &ci) in &class_idx {
+        let LocalTypeDecl::Class(cls) = &program.type_def(tid).1.decl else {
+            continue;
+        };
+        let cls_desc = &mut classes[ci as usize];
+        for (mname, mfid) in &cls.methods {
+            if cls_desc.methods.iter().any(|(n, _)| n == mname.as_str()) {
+                continue;
+            }
+            if let Some(func_idx) = intern_static_func(*mfid) {
+                cls_desc.methods.push((mname.as_str().to_owned(), func_idx));
+            }
+        }
+    }
+
     // 4. Interfaces and ImplRules.
     let mut interface_idx: FxHashMap<TypeDefId, u32> = FxHashMap::default();
     let mut iface_tids: Vec<TypeDefId> = Vec::new();
@@ -564,10 +640,17 @@ pub fn prepare_static_metadata_relocated<F: Copy + Eq + Hash>(
             .map(|m| iface.method_default(m).and_then(&mut intern_static_func))
             .collect();
 
-        let rule_indices = reach.interface_rules.get(&tid).into_iter().flatten();
+        let mut rule_indices: Vec<usize> = reach
+            .interface_rules
+            .get(&tid)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        rule_indices.sort_unstable();
         let mut impl_rules: Vec<StaticImplRuleDesc> = Vec::new();
 
-        for &rule_idx in rule_indices {
+        for rule_idx in rule_indices {
             let (owner_pkg_idx, rule) = &program.impl_rules[rule_idx];
             let generic_count = if let TyTemplate::Class(cid, _) = &rule.for_ty_pattern
                 && let LocalTypeDecl::Class(cls) = &program.type_def(*cid).1.decl

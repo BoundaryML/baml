@@ -767,7 +767,8 @@ mod tests {
                 SourceRootKind::Workspace,
             ))
             .unwrap_or_else(|e| unreachable!("fresh database accepts one workspace root: {e}"));
-        db.add_or_update_file_in(root, Path::new("/shadow-test/main.baml"), new);
+        db.add_or_update_file_in(root, Path::new("/shadow-test/main.baml"), new)
+            .unwrap();
         let files = root.files(&db).clone();
         let old = old.to_owned();
         test_priorities(&db, &files, &|_| Some(old.clone()))

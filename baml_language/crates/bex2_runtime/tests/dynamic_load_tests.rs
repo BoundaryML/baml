@@ -84,6 +84,7 @@ fn pkg(name: &str) -> StaticPackageDesc {
         kind: StaticPackageKind::Ordinary,
         name: name.to_owned(),
         version: "0.0.0".to_owned(),
+        ..Default::default()
     }
 }
 
@@ -92,6 +93,7 @@ fn baml_pkg() -> StaticPackageDesc {
         kind: StaticPackageKind::Language(StaticLangPackage::Baml),
         name: "baml".to_owned(),
         version: "0.0.0".to_owned(),
+        ..Default::default()
     }
 }
 
@@ -356,7 +358,7 @@ fn class_names(pkg: ThinPtr<PackageObject>) -> Vec<String> {
     let pkg = unsafe { pkg.as_ref() };
     unsafe { pkg.classes.as_slice_unchecked() }
         .iter()
-        .map(|(n, _)| n.name.to_string())
+        .map(|entry| entry.key.name.to_string())
         .collect()
 }
 
@@ -384,7 +386,7 @@ fn merge_registration_binds_shared_declarations_and_creates_new_ones() {
     let pkg_ref = unsafe { pkg_a.as_ref() };
     assert_eq!(&*pkg_ref.claimed_name, "dyn_a");
     assert_eq!(
-        pkg_ref.surface.map(|s| s.bytes().to_vec()),
+        pkg_ref.surface.get().map(|s| s.bytes().to_vec()),
         Some(b"surface of 2".to_vec())
     );
     // The host package is unchanged.

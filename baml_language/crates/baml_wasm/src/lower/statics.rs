@@ -16,6 +16,7 @@ use baml_native_plan::{
     reloc::link_keys,
     static_meta::{
         ClassHookFuncs, RuntimeTable, StaticMetadataPlan, prepare_static_metadata_relocated,
+        prepare_static_metadata_with_surfaces,
     },
 };
 use bex2_abi::{
@@ -212,14 +213,24 @@ pub(crate) fn prepare_plan(cx: &mut ModCx<'_>, stubs: &Stubs) -> StaticMetadataP
     }
     let bep092: FxHashMap<MirFuncId, FuncId> =
         stubs.bep092.iter().map(|b| (b.fid, b.import)).collect();
-    prepare_static_metadata_relocated(
-        cx.program,
-        cx.reach,
-        &stubs.trampolines,
-        &hooks,
-        &bep092,
-        &cx.reloc,
-    )
+    if matches!(cx.target, Target::StaticWithImage(_)) {
+        prepare_static_metadata_with_surfaces(
+            cx.program,
+            cx.reach,
+            &stubs.trampolines,
+            &hooks,
+            &bep092,
+        )
+    } else {
+        prepare_static_metadata_relocated(
+            cx.program,
+            cx.reach,
+            &stubs.trampolines,
+            &hooks,
+            &bep092,
+            &cx.reloc,
+        )
+    }
 }
 
 /// Emits all static data segments and the `BAML_PROGRAM` descriptor; returns the

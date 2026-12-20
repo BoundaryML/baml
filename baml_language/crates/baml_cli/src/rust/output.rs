@@ -12,13 +12,19 @@ use std::{
 use anyhow::{Result, bail};
 use indicatif::{ProgressBar, ProgressStyle};
 
-use crate::native_link::{self, ExtraLinkInputs};
+use crate::{
+    native_link::{self, ExtraLinkInputs},
+    reporter::Reporter,
+};
 
 // ── Progress ─────────────────────────────────────────────────────────────────
 
 /// Runs Cargo and shows which crates it compiles. It has to be a command with
 /// `--message-format=json-render-diagnostics`.
-pub(super) fn run_with_progress(mut command: Command) -> std::io::Result<Output> {
+pub(super) fn run_with_progress(
+    mut command: Command,
+    reporter: &Reporter,
+) -> std::io::Result<Output> {
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -41,7 +47,12 @@ pub(super) fn run_with_progress(mut command: Command) -> std::io::Result<Output>
                 }
             })
         });
-        let stderr = read_lines(stderr, |line| show(&|progress| progress.started(line)));
+        let stderr = read_lines(stderr, |line| {
+            if is_waiting(line) {
+                spinner.suspend(|| reporter.spin("Waiting", "for another baml build to finish"));
+            }
+            show(&|progress| progress.started(line));
+        });
         let stdout = stdout
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -54,6 +65,19 @@ pub(super) fn run_with_progress(mut command: Command) -> std::io::Result<Output>
         stdout,
         stderr,
     })
+}
+
+/// Whether Cargo stopped because of a `build.rs`, from what it printed.
+pub(super) fn build_script_failed(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr).contains("failed to run custom build command")
+}
+
+/// Whether Cargo says in `line` that another one uses the same target folder.
+/// For `.baml/rust/target/`, that is one of baml.
+fn is_waiting(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix("Blocking waiting for file lock on ")
+        .is_some_and(|what| what.contains("directory"))
 }
 
 fn spinner() -> ProgressBar {
@@ -256,6 +280,17 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_another_build_is_waited_for() {
+        assert!(is_waiting(
+            "    Blocking waiting for file lock on build directory\n"
+        ));
+        assert!(!is_waiting(
+            "    Blocking waiting for file lock on package cache\n"
+        ));
+        assert!(!is_waiting("   Compiling serde v1.0.228\n"));
+    }
 
     #[test]
     fn the_output_of_cargo_says_what_to_link() {

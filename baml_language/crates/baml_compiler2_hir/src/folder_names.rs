@@ -9,7 +9,7 @@ use baml_parser::names::{Position, why_refused};
 use indexmap::{IndexMap, map::Entry};
 use text_size::TextRange;
 
-use crate::{file_package::root_relative_path, package::visible_packages};
+use crate::package::visible_packages;
 
 /// A folder holding BAML files that has to be renamed before the names in its
 /// package mean anything.
@@ -47,9 +47,9 @@ pub fn misnamed_folders(db: &dyn crate::Db, package: SourceRoot) -> Vec<Misnamed
     let mut files: Vec<_> = package
         .files(db)
         .iter()
-        .map(|file| (root_relative_path(db, *file), *file))
+        .map(|file| (file.path(db).as_path(), *file))
         .collect();
-    files.sort_by(|(left, _), (right, _)| left.cmp(right));
+    files.sort_by_key(|(path, _)| *path);
     // An editor can have files open that are next to `baml_src/`. They are not
     // the project's, so their folders don't matter.
     if files.iter().any(|(path, _)| path.starts_with(BAML_SRC_DIR)) {
@@ -60,7 +60,7 @@ pub fn misnamed_folders(db: &dyn crate::Db, package: SourceRoot) -> Vec<Misnamed
     for (relative, file) in files {
         let mut path = String::new();
         let mut directly_in_package = true;
-        for (depth, name) in folder_names(&relative).into_iter().enumerate() {
+        for (depth, name) in folder_names(relative).into_iter().enumerate() {
             if depth == 0 && name == BAML_SRC_DIR {
                 path = name;
                 continue;

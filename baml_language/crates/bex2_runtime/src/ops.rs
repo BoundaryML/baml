@@ -26,12 +26,13 @@ use bex2_abi::{
 };
 use bex2_heap::ImmediateValue;
 use bex2_heap_types::{
-    ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CellObject,
-    ClassObject, ClosureObject, EnumObject, EnumVariantObject, FutureObject, HostClosureObject,
-    ImplRuleObject, InstanceObject, InterfaceObject, MapEntriesObject, MapIndexObject, MapObject,
-    Object, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject, Ref, RustInstanceObject,
-    SmallStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr, TupleObject, TypeHead,
-    TypeObject, Value, atomic_load_u128_relaxed, try_lock_object, unlock_object,
+    ArenaOption, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject,
+    CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject, FutureObject,
+    HostClosureObject, ImplRuleObject, InstanceObject, InterfaceObject, MapEntriesObject, MapEntry,
+    MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject,
+    Ref, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr,
+    TupleObject, TypeHead, TypeObject, Value, atomic_load_u128_relaxed, try_lock_object,
+    unlock_object,
 };
 use num_bigint::{BigInt, Sign};
 
@@ -60,6 +61,86 @@ pub(crate) fn lookup_class_hook(
         HookKind::FromJson => CLASS_HOOK_FROM_JSON,
     };
     unsafe { lookup_class_hook_ptr(cls, name) }
+}
+
+/// O(1) lookup of the well-known `baml` structural `(InterfaceObject, method_idx)`
+/// backing `kind` (`Eq`, `Hash`, `ToString`, `ToJson`, `FromJson`).
+#[inline]
+pub(crate) fn lookup_structural_iface(
+    w: &OSWorker,
+    kind: HookKind,
+) -> Option<(ThinPtr<InterfaceObject>, usize)> {
+    crate::reflect::program_of(w)?.structural_iface(kind)
+}
+
+/// True if `val` (an instance of `cls`) has either an unconditional `$hook.*`
+/// adapter on `cls` OR a matching specialized/conditional `impl_rule` for the
+/// corresponding `baml` structural interface.
+///
+/// Non-generic classes (`*cls.type_args() == 0`) never have specialized or
+/// conditional structural impls, so they pay zero runtime rule lookup cost.
+#[inline]
+pub(crate) unsafe fn has_custom_structural_hook(
+    w: &OSWorker,
+    cls: Ref<'_, ClassObject>,
+    val: Value,
+    kind: HookKind,
+) -> bool {
+    if lookup_class_hook(w, cls, kind).is_some() {
+        return true;
+    }
+    if *cls.type_args() == 0 {
+        return false;
+    }
+    let Some((iface, method_idx)) = lookup_structural_iface(w, kind) else {
+        return false;
+    };
+    unsafe { resolve_custom_interface_method(w, val, Some(iface), method_idx).is_some() }
+}
+
+/// Resolves a custom `baml.FromJson.from_json` hook for `(class, child_type_args)`:
+/// uses the unconditional `$hook.from_json` adapter for non-generic classes, and
+/// type-aware `impl_rule` matching (with a realized type-arg frame) for generic
+/// classes (`*cls.type_args() > 0`).
+pub(crate) unsafe fn resolve_custom_from_json_hook(
+    w: &OSWorker,
+    class: ThinPtr<ClassObject>,
+    child_type_args: &[RealizedTy<TypeHead>],
+) -> Option<(*const c_void, Vec<RealizedTy<TypeHead>>)> {
+    let cls_ref = unsafe { class.as_ref() };
+    if *cls_ref.type_args() == 0 {
+        return lookup_class_hook(w, cls_ref, HookKind::FromJson)
+            .map(|fn_ptr| (fn_ptr.cast::<c_void>(), Vec::new()));
+    }
+    let (iface_ptr, method_idx) = lookup_structural_iface(w, HookKind::FromJson)?;
+    let self_ty = RealizedTy::Class(
+        unsafe { TypeHead::new(*cls_ref.type_tag(), class.cast::<Object>()) },
+        child_type_args.to_vec().into(),
+    );
+    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+    let iface_ref = unsafe { iface_ptr.as_ref() };
+    let iface_head = unsafe { TypeHead::new(*iface_ref.type_tag(), iface_ptr.cast::<Object>()) };
+    let (rule, bindings) = ctx.resolve_implements_rule(&self_ty, iface_head, &[])?;
+    let rule_methods = unsafe { rule.methods.as_slice_unchecked() };
+    let m = rule_methods
+        .get(method_idx)
+        .and_then(ArenaOption::as_option)?;
+    let rule_fn = unsafe { m.function.as_ref().entry.as_ptr().as_ptr().cast_const() };
+    let default_fn = iface_ref
+        .methods()
+        .get(method_idx)
+        .and_then(|im| im.default_fn)
+        .map(|f| unsafe { f.as_ref().entry.as_ptr().as_ptr().cast_const() });
+    if default_fn == Some(rule_fn) {
+        return None;
+    }
+    let frame_tmpls = unsafe { m.frame.as_slice_unchecked() };
+    let mut realized_frame = Vec::with_capacity(frame_tmpls.len());
+    for tmpl in frame_tmpls {
+        let realized = tmpl.substitute(&bindings, &ctx).ok()?;
+        realized_frame.push(realized);
+    }
+    Some((rule_fn.cast::<c_void>(), realized_frame))
 }
 
 /// Returns the class descriptor for either a BAML `Instance` or a native
@@ -827,7 +908,7 @@ pub(crate) unsafe fn hash_value_depth_fast(
             let cls = unsafe { *inst.as_ref().class() };
             let cls_ref = unsafe { cls.as_ref() };
 
-            if lookup_class_hook(w, cls_ref, HookKind::Hash).is_some() {
+            if unsafe { has_custom_structural_hook(w, cls_ref, val, HookKind::Hash) } {
                 return Err(FastHashErr::NeedsResumable);
             }
 
@@ -982,7 +1063,7 @@ pub(crate) unsafe fn hash_value_depth_fast(
             let cls = *ri_ref.class();
             let cls_ref = unsafe { cls.as_ref() };
 
-            if lookup_class_hook(w, cls_ref, HookKind::Hash).is_some() {
+            if unsafe { has_custom_structural_hook(w, cls_ref, val, HookKind::Hash) } {
                 return Err(FastHashErr::NeedsResumable);
             }
 
@@ -1504,7 +1585,9 @@ pub(crate) unsafe fn format_value_depth(
         }
         ObjectLayout::RustInstance => {
             let cls_ref = unsafe { instance_class_ref(val).unwrap_unchecked() };
-            if !skip_top_hook && lookup_class_hook(worker, cls_ref, HookKind::ToString).is_some() {
+            if !skip_top_hook
+                && unsafe { has_custom_structural_hook(worker, cls_ref, val, HookKind::ToString) }
+            {
                 return Err(NeedsResumable);
             }
             Ok(take_format_leaf(depth, budget, cls_ref.name().to_string()))
@@ -1527,7 +1610,9 @@ pub(crate) unsafe fn format_value_depth(
             let class_ptr = unsafe { *inst.as_ref().class() };
             let cls_ref = unsafe { class_ptr.as_ref() };
 
-            if !skip_top_hook && lookup_class_hook(worker, cls_ref, HookKind::ToString).is_some() {
+            if !skip_top_hook
+                && unsafe { has_custom_structural_hook(worker, cls_ref, val, HookKind::ToString) }
+            {
                 return Err(NeedsResumable);
             }
 
@@ -4212,7 +4297,7 @@ unsafe fn value_eq_core(
                 return Ok(false);
             }
             let ca_ref = unsafe { ca.as_ref() };
-            if lookup_class_hook(mode.worker(), ca_ref, HookKind::Eq).is_some() {
+            if unsafe { has_custom_structural_hook(mode.worker(), ca_ref, lhs, HookKind::Eq) } {
                 return Err(NeedsResumable);
             }
             Ok(false)
@@ -4235,7 +4320,7 @@ unsafe fn value_eq_core(
             if !unsafe { instance_type_args_eq(mode.worker(), la_raw, rb_raw, type_args) } {
                 return Ok(false);
             }
-            if lookup_class_hook(mode.worker(), ca_ref, HookKind::Eq).is_some() {
+            if unsafe { has_custom_structural_hook(mode.worker(), ca_ref, lhs, HookKind::Eq) } {
                 return Err(NeedsResumable);
             }
             if mode.is_active(lp, rp) {
@@ -4808,7 +4893,7 @@ pub(crate) unsafe fn is_type_realized(
 /// Finds the first [`ImplRuleObject`] in `iface` matching `val` (0 interface type args)
 /// through the single canonical `crate::reflect::type_context::RuntimeTypeContext`.
 pub unsafe fn resolve_interface_rule(
-    w: &mut OSWorker,
+    w: &OSWorker,
     val: Value,
     iface: ThinPtr<InterfaceObject>,
 ) -> Option<*const ImplRuleObject> {
@@ -5475,7 +5560,7 @@ unsafe fn resolve_virtual_uncached(
 
     if let Some((rule, bindings)) = ctx.resolve_implements_rule(&self_ty, iface_head, &iface_args) {
         let rule_methods = unsafe { rule.methods.as_slice_unchecked() };
-        if let Some(Some(m)) = rule_methods.get(idx) {
+        if let Some(ArenaOption::Some(m)) = rule_methods.get(idx) {
             let fn_ptr = unsafe { m.function.as_ref().entry.as_ptr().as_ptr().cast_const() };
             let frame_tmpls = unsafe { m.frame.as_slice_unchecked() };
             if !unsafe {
@@ -6177,7 +6262,11 @@ pub(crate) unsafe fn format_stack_trace_value(trace_val: Value) -> String {
         if out.is_empty() {
             let _ = writeln!(out, "Traceback (most recent call last):");
         }
-        let _ = writeln!(out, "  File \"{file}\", line {line}, in {func}");
+        if file.is_empty() && line == 0 {
+            let _ = writeln!(out, "  in {func}");
+        } else {
+            let _ = writeln!(out, "  File \"{file}\", line {line}, in {func}");
+        }
     }
     out.trim_end().to_string()
 }
@@ -7793,7 +7882,9 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
             let dst = unsafe { bex2_heap::rust_instance_to_value(dst_ri) };
             let r_dst = w.push_root(dst);
             state.visited.insert(w, r_src, r_dst);
-            if lookup_class_hook(w, unsafe { cls.as_ref() }, HookKind::Hash).is_none() {
+            if !unsafe {
+                has_custom_structural_hook(w, cls.as_ref(), w.get_root(r_dst), HookKind::Hash)
+            } {
                 state.cloned_identity_roots.push(r_dst);
             }
             w.get_root(r_dst)
@@ -7971,7 +8062,7 @@ fn key_reaches_cloned_identity(
                     ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
                 };
                 let cls_ref = unsafe { (*inst.as_ref().class()).as_ref() };
-                if lookup_class_hook(w, cls_ref, HookKind::Hash).is_some() {
+                if unsafe { has_custom_structural_hook(w, cls_ref, v, HookKind::Hash) } {
                     continue;
                 }
                 let type_args = usize::from(*cls_ref.type_args());
@@ -9186,7 +9277,7 @@ pub(crate) fn unwrap_cells(mut v: Value) -> Option<Value> {
 /// for `val`, returning `None` if no rule matches or the matched rule only points to
 /// the interface's default / structural-default implementation.
 pub(crate) unsafe fn resolve_custom_interface_method(
-    w: &mut OSWorker,
+    w: &OSWorker,
     val: Value,
     iface: Option<ThinPtr<InterfaceObject>>,
     method_idx: usize,
@@ -9197,7 +9288,7 @@ pub(crate) unsafe fn resolve_custom_interface_method(
     let rule_methods = unsafe { rule.methods.as_slice_unchecked() };
     let rule_fn = rule_methods
         .get(method_idx)
-        .and_then(Option::as_ref)
+        .and_then(ArenaOption::as_option)
         .map(|m| unsafe { m.function.as_ref().entry.as_ptr().as_ptr().cast_const() })?;
 
     let iface_ref = unsafe { iface_ptr.as_ref() };
@@ -9550,7 +9641,11 @@ pub(crate) unsafe fn new_default_hasher_via_class(w: &mut OSWorker) -> Value {
     };
     let cls_ref = unsafe { cls.as_ref() };
     let methods = unsafe { cls_ref.methods().as_slice_unchecked() };
-    for (mname, func) in methods {
+    for MapEntry {
+        key: mname,
+        value: func,
+    } in methods
+    {
         if &**mname == "new" {
             let fn_ptr = unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() };
             let new_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
@@ -9573,7 +9668,11 @@ pub(crate) unsafe fn write_default_hasher_via_class(
     };
     let cls_ref = unsafe { cls.as_ref() };
     let methods = unsafe { cls_ref.methods().as_slice_unchecked() };
-    for (mname, func) in methods {
+    for MapEntry {
+        key: mname,
+        value: func,
+    } in methods
+    {
         if &**mname == "_write" {
             let fn_ptr = unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() };
             let write_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
@@ -9592,7 +9691,11 @@ pub(crate) unsafe fn finish_default_hasher_via_class(w: &mut OSWorker, hasher: V
     };
     let cls_ref = unsafe { cls.as_ref() };
     let methods = unsafe { cls_ref.methods().as_slice_unchecked() };
-    for (mname, func) in methods {
+    for MapEntry {
+        key: mname,
+        value: func,
+    } in methods
+    {
         if &**mname == "_finish" {
             let fn_ptr = unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() };
             let finish_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
@@ -10187,7 +10290,7 @@ pub(crate) unsafe fn dispatch_binary_op_fast(
             let iface_ref = unsafe { iface_ptr.as_ref() };
             let fn_ptr = rule_methods
                 .first()
-                .and_then(Option::as_ref)
+                .and_then(ArenaOption::as_option)
                 .map(|m| unsafe { m.function.as_ref().entry.as_ptr().as_ptr().cast_const() })
                 .or_else(|| {
                     iface_ref

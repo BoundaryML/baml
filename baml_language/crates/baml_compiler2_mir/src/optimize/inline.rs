@@ -145,6 +145,7 @@ fn inline_body<'db>(
     let frame = crate::dispatch::Frame::of(db, Some(root), root.file(db));
     let facts = baml_compiler2_hir_ty::facts::Facts::with_bounds(
         db,
+        BcuLookup::root(interner),
         baml_compiler2_hir_ty::lower::function_generic_bounds(db, root),
     );
     let mut growth = 0;

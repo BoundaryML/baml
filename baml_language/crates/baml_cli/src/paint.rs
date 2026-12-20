@@ -149,11 +149,13 @@ fn classify_fragment(text: &str) -> Result<Vec<SemanticToken>, Vec<baml_parser::
     }
     SCRATCH_DB.with(|db| {
         let (db, root) = &mut *db.borrow_mut();
-        let file = db.add_or_update_file_in(
-            *root,
-            Path::new("/baml-fragment-scratch/fragment.baml"),
-            text,
-        );
+        let file = db
+            .add_or_update_file_in(
+                *root,
+                Path::new("/baml-fragment-scratch/fragment.baml"),
+                text,
+            )
+            .unwrap_or_else(|e| unreachable!("the fragment is in its root: {e}"));
         let errors = baml_parser::typed_parse_errors(db, file);
         if !errors.is_empty() {
             return Err(errors.to_vec());
@@ -653,8 +655,9 @@ mod tests {
                 baml_db::SourceRootKind::Workspace,
             ))
             .unwrap_or_else(|e| unreachable!("workspace root must be addable: {e}"));
-        let file =
-            db.add_or_update_file_in(workspace, Path::new("/test/main.baml"), "class Foo {}\n");
+        let file = db
+            .add_or_update_file_in(workspace, Path::new("/test/main.baml"), "class Foo {}\n")
+            .unwrap();
         let highlighter = Highlighter::new(&db);
         let span = highlighter
             .spans(file)
@@ -692,7 +695,9 @@ function make(v: int) -> Point {
   return p
 }
 "#;
-        let file = db.add_or_update_file_in(workspace, Path::new("/test/main.baml"), src);
+        let file = db
+            .add_or_update_file_in(workspace, Path::new("/test/main.baml"), src)
+            .unwrap();
         let hl = Highlighter::new(&db);
         let out = hl.range(
             file,

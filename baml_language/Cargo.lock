@@ -926,6 +926,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "baml_native_compiler"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_bcu",
+ "baml_cranelift",
+ "baml_db",
+ "baml_mir_linker",
+ "baml_native_plan",
+ "bex2_abi",
+ "borsh",
+]
+
+[[package]]
 name = "baml_native_plan"
 version = "0.0.0-beta"
 dependencies = [
@@ -1160,6 +1173,7 @@ dependencies = [
  "baml_syntax",
  "baml_test_support",
  "baml_type",
+ "baml_wasm",
  "bex2_abi",
  "bex2_heap_types",
  "bex2_runtime",
@@ -1263,9 +1277,8 @@ dependencies = [
  "baml_mir_linker",
  "baml_native_plan",
  "baml_wasm",
- "base64 0.22.1",
- "serde",
- "serde_json",
+ "bex2_abi",
+ "borsh",
 ]
 
 [[package]]
@@ -1344,6 +1357,7 @@ dependencies = [
  "bex2_heap_types",
  "borsh",
  "rustc-hash 2.1.2",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1359,6 +1373,7 @@ dependencies = [
  "bex2_runtime",
  "bex2_scheduler",
  "bytes",
+ "futures",
  "http",
  "http-body-util",
  "hyper",
@@ -1368,6 +1383,7 @@ dependencies = [
  "rustls",
  "rustls-pemfile",
  "rustls-pki-types",
+ "socket2",
  "url",
 ]
 
@@ -1393,6 +1409,7 @@ dependencies = [
  "baml_type",
  "bex2_heap_types_macros",
  "bitflags 2.11.1",
+ "borsh",
  "paste",
  "ptr_meta",
 ]
@@ -1473,6 +1490,7 @@ dependencies = [
  "bex2_runtime",
  "bex2_scheduler",
  "bex2_tokio_compat",
+ "borsh",
 ]
 
 [[package]]
@@ -8131,6 +8149,7 @@ name = "std_http"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "base64 0.22.1",
  "bex2_abi",
  "bex2_async_io",
  "bex2_heap",
@@ -8139,15 +8158,22 @@ dependencies = [
  "bex2_runtime",
  "bex2_scheduler",
  "bytes",
+ "futures",
+ "h2",
  "http",
  "http-body-util",
  "hyper",
+ "hyper-util",
  "rustls",
  "rustls-native-certs",
  "rustls-pemfile",
  "rustls-pki-types",
  "serde_json",
  "std_common_bindings",
+ "tokio",
+ "tokio-util",
+ "tower-service",
+ "tungstenite",
  "url",
  "webpki-roots",
 ]
@@ -8453,6 +8479,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_env",
  "baml_type",
+ "base64 0.22.1",
  "bex_external_types",
  "bex_heap",
  "bex_resource_types",

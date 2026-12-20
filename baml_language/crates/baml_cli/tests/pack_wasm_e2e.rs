@@ -1057,6 +1057,19 @@ function fetch_status_only(url: string) -> int {
   return resp.status_code;
 }
 
+function fetch_status_only_loop(url: string, count: int) -> int {
+  let ok = 0;
+  let i = 0;
+  while (i < count) {
+    let resp = baml.http.fetch(`${url}?i=${i}`);
+    if (resp.status_code == 200) {
+      ok += 1;
+    }
+    i += 1;
+  }
+  return ok;
+}
+
 function alloc_churn(n: int) -> int {
   let xs: string[] = [];
   let i = 0;
@@ -1123,6 +1136,8 @@ function ping(x: int) -> int {
             "-f",
             "fetch_status_only",
             "-f",
+            "fetch_status_only_loop",
+            "-f",
             "alloc_churn",
             "-f",
             "oom_bomb",
@@ -1163,10 +1178,12 @@ const samplePayload = JSON.stringify([
 
 let cancelledBodies = 0;
 let activeStreams = 0;
+let maxActiveStreams = 0;
 const mockFetch = async (url) => {{
   if (url.includes("/fail")) throw new Error("simulated network reset");
   if (url.includes("/slow-stream")) {{
     activeStreams++;
+    if (activeStreams > maxActiveStreams) maxActiveStreams = activeStreams;
     let chunks = 0;
     const stream = new ReadableStream({{
       pull(controller) {{
@@ -1218,19 +1235,35 @@ const mockFetch = async (url) => {{
   }}
 }}
 
-// 2. Unconsumed HTTP response bodies must abort and cancel streams immediately (CF 6-conn limit).
+// 2. Unconsumed HTTP response bodies must abort and cancel streams promptly
+//    both across calls and inside a single loop (CF 6-conn limit).
 {{
   cancelledBodies = 0;
   activeStreams = 0;
+  maxActiveStreams = 0;
   const rt = await mod.instantiate({{ fetch: mockFetch }});
   try {{
     for (let i = 0; i < 12; i++) {{
       assert.equal(await rt.call("fetch_status_only", {{ url: `https://api.example.com/slow-stream?i=${{i}}` }}), 200);
     }}
-    await new Promise((r) => setTimeout(r, 30));
     assert.equal(activeStreams, 0, `leaked ${{activeStreams}} active HTTP streams`);
     assert.equal(cancelledBodies, 12);
     assert.equal(rt.stats.http_abort, 12);
+
+    cancelledBodies = 0;
+    activeStreams = 0;
+    maxActiveStreams = 0;
+    assert.equal(
+      await rt.call("fetch_status_only_loop", {{ url: "https://api.example.com/slow-stream", count: 10 }}),
+      10,
+    );
+    assert.ok(
+      maxActiveStreams <= 5,
+      `in-loop dropped responses peaked at ${{maxActiveStreams}} concurrent streams (CF limit is 6)`,
+    );
+    assert.equal(activeStreams, 0, `leaked ${{activeStreams}} active HTTP streams after loop`);
+    assert.equal(cancelledBodies, 10);
+    assert.equal(rt.stats.http_abort, 22);
   }} finally {{
     rt.close();
   }}
@@ -1927,6 +1960,51 @@ function greet(name: string, count: int) -> string {
   return `hello ${name} x${count}`;
 }
 
+function proto_names(constructor: string, toString: string) -> string {
+  return `${constructor}:${toString}`;
+}
+
+function proto_int(__proto__: int) -> int {
+  return __proto__ + 1;
+}
+
+function nested_lists(xs: (int[] | null)[]) -> int {
+  let sum = 0;
+  let i = 0;
+  while (i < xs.length()) {
+    let row = xs[i];
+    if (row != null) {
+      let j = 0;
+      while (j < row.length()) {
+        sum += row[j];
+        j += 1;
+      }
+    }
+    i += 1;
+  }
+  return sum;
+}
+
+function nullable_elems(xs: (int | null)[]) -> int {
+  let sum = 0;
+  let i = 0;
+  while (i < xs.length()) {
+    let v = xs[i];
+    if (v != null) {
+      sum += v;
+    }
+    i += 1;
+  }
+  return sum;
+}
+
+function nullable_list(xs: int[]?) -> int {
+  if (xs == null) {
+    return -1;
+  }
+  return xs.length();
+}
+
 function fetch_edge(url: string) -> string {
   let resp = baml.http.fetch(url);
   return resp.text();
@@ -2159,6 +2237,87 @@ const rFs = await worker.fetch(
 assert.equal(rFs.status, 500);
 const fsErr = await rFs.json();
 assert.match(fsErr.error, /filesystem|not available/i);
+
+// GET /greet?name=02138&count=4 -> type-directed query coercion (int coerced, string preserved)
+const rGreetQuery = await worker.fetch(
+  new Request("https://worker.example/greet?name=02138&count=4"),
+  {{}},
+  {{}},
+);
+assert.equal(rGreetQuery.status, 200);
+assert.equal(await rGreetQuery.json(), "hello 02138 x4");
+
+// GET /greet?name=Ada&count=nope -> invalid int query param returns 400
+const rGreetBadQuery = await worker.fetch(
+  new Request("https://worker.example/greet?name=Ada&count=nope"),
+  {{}},
+  {{}},
+);
+assert.equal(rGreetBadQuery.status, 400);
+
+// Inherited Object.prototype names (`constructor`, `toString`, `__proto__`) must work as own keys
+const rProto = await worker.fetch(
+  new Request("https://worker.example/proto_names?constructor=abc&toString=123"),
+  {{}},
+  {{}},
+);
+assert.equal(rProto.status, 200);
+assert.equal(await rProto.json(), "abc:123");
+
+const rProtoInt = await worker.fetch(
+  new Request("https://worker.example/proto_int?__proto__=41"),
+  {{}},
+  {{}},
+);
+assert.equal(rProtoInt.status, 200);
+assert.equal(await rProtoInt.json(), 42);
+
+// Nested list elements (including nullable inner lists) decode from repeated JSON array params
+const rNestedLists = await worker.fetch(
+  new Request("https://worker.example/nested_lists?xs=[1,2]&xs=null&xs=[3,4]"),
+  {{}},
+  {{}},
+);
+assert.equal(rNestedLists.status, 200);
+assert.equal(await rNestedLists.json(), 10);
+
+// List element nullability (`(int | null)[]`) stays separate from list nullability (`int[]?`)
+const rNullElems = await worker.fetch(
+  new Request("https://worker.example/nullable_elems?xs=null&xs=1&xs=4"),
+  {{}},
+  {{}},
+);
+assert.equal(rNullElems.status, 200);
+assert.equal(await rNullElems.json(), 5);
+
+const rNullList = await worker.fetch(
+  new Request("https://worker.example/nullable_list?xs=null"),
+  {{}},
+  {{}},
+);
+assert.equal(rNullList.status, 200);
+assert.equal(await rNullList.json(), -1);
+
+const rNonNullList = await worker.fetch(
+  new Request("https://worker.example/nullable_list?xs=10&xs=20"),
+  {{}},
+  {{}},
+);
+assert.equal(rNonNullList.status, 200);
+assert.equal(await rNonNullList.json(), 2);
+
+// Default heap sizing fits comfortably inside Cloudflare Workers' 128 MiB isolate limit
+assert.equal(indexMod.namespace.DEFAULT_MAX_HEAP_BYTES, 64 * 1024 * 1024);
+assert.equal(indexMod.namespace.DEFAULT_INITIAL_HEAP_BYTES, 512 * 1024);
+const sizedRt = await indexMod.namespace.instantiate();
+try {{
+  assert.ok(
+    sizedRt.exports.memory.buffer.byteLength <= 8 * 1024 * 1024,
+    `default startup memory too large for 128 MiB isolate: ${{sizedRt.exports.memory.buffer.byteLength}}`,
+  );
+}} finally {{
+  sizedRt.close();
+}}
 
 // Unknown route -> 404
 const r404 = await worker.fetch(new Request("https://worker.example/nope"), {{}}, {{}});
@@ -3436,13 +3595,32 @@ function check_all() -> string {
     let err: baml.json.DecodeError => "decode_err",
   };
 
-  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}|${nested_marker_dup.x}|${nested_marker_single.x}|${chain42_ok}|${chain43_res}`;
+  // 9. `baml.json.parse` tags runtime containers as `map<string, baml.json.json>` and
+  //    `baml.json.json[]` (matching the VM) so `_entry_at` produces `(string, baml.json.json)`.
+  let typed_json = baml.json.parse("{\"k\":[1,2]}") catch (_) { _ => null };
+  let json_ty_info = match (typed_json) {
+    let m: map<string, baml.json.json> => {
+      let m_ty = reflect.Type.of_value(m).to_string();
+      let e0_ok = match (m._entry_at(0)) {
+        let p: (string, baml.json.json) => p.0 == "k",
+        null => false,
+      };
+      let a_ty = match (m["k"]) {
+        let a: baml.json.json[] => reflect.Type.of_value(a).to_string(),
+        _ => "bad_arr",
+      };
+      `${m_ty}/${e0_ok}/${a_ty}`
+    },
+    _ => "bad_map",
+  };
+
+  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}|${nested_marker_dup.x}|${nested_marker_single.x}|${chain42_ok}|${chain43_res}|${json_ty_info}`;
 }
 "#,
     )
     .expect("write json_edge_cases.baml");
 
-    let expected = "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|-555|2|-666|ok|decode_err";
+    let expected = "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|-555|2|-666|ok|decode_err|map<string, baml.json.json>/true/baml.json.json[]";
 
     let wasm_out = baml_cli_cmd()
         .args([
@@ -3631,13 +3809,24 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as mod from "./host_compile.mjs";
 
-// 1. Default instantiation auto-loads the sibling `host_compile.compiler.wasm`.
-const rt = await mod.instantiate();
+// 1. Default instantiation auto-loads the sibling `host_compile.compiler.wasm`
+//    and must NEVER call synchronous `new WebAssembly.Instance(...)` for the
+//    sidecar (Chromium/V8 rejects sync `WebAssembly.Instance` > 8 MiB on the
+//    browser main thread).
+const OrigInstance = WebAssembly.Instance;
+WebAssembly.Instance = function blockedMainThreadSyncInstance(...args) {{
+  throw new RangeError(
+    "WebAssembly.Instance(): Disallowed on the main thread, if the module size is > 8 MB",
+  );
+}};
+let rt = null;
 try {{
+  rt = await mod.instantiate();
   const res = await rt.call("run_sidecar_suite", {{}});
   assert.equal(res, "42|50|root.x|9|type|bad.baml|true|true");
 }} finally {{
-  rt.close();
+  WebAssembly.Instance = OrigInstance;
+  rt?.close();
 }}
 
 // 2. OOM failure isolation: an allocation failure delivering one reflected
@@ -3666,7 +3855,9 @@ WebAssembly.instantiate = async function patchedInstantiate(source, imports) {{
     }});
     return {{ module: res.module, instance: {{ exports: wrappedExports }} }};
   }}
-  if (!injectedOnce) {{
+  // Only fault-inject on the dynamic package instantiation (which imports
+  // `env` / host memory & table), not the zero-import sidecar compiler.
+  if (!injectedOnce && imports && Object.keys(imports).length > 0) {{
     injectedOnce = true;
     failNextHostAlloc = true;
   }}

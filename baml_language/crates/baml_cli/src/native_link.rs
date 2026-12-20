@@ -16,6 +16,7 @@ use anyhow::{Context, Result, anyhow};
 use baml_cranelift::NativeObject;
 
 const RUNTIME_LIB_ENV: &str = "BAML_RUNTIME_LIB";
+const NATIVE_COMPILER_LIB_ENV: &str = "BAML_NATIVE_COMPILER_LIB";
 const STD_LIB_DIR_ENV: &str = "BAML_NATIVE_STD_LIB_DIR";
 const WASM_RUNTIME_LIB_ENV: &str = "BAML_WASM_RUNTIME_LIB";
 const WASM_STD_LIB_DIR_ENV: &str = "BAML_WASM_STD_LIB_DIR";
@@ -523,7 +524,10 @@ pub fn link_wasm_artifact(
         OsString::from("--growable-table"),
         OsString::from("--stack-first"),
         OsString::from("-z"),
-        OsString::from("stack-size=4194304"),
+        // 1 MiB Rust/C call stack (wasm32 default): compiled BAML frames run on
+        // heap-allocated `BexTaskStack`s rather than the linear-memory C stack,
+        // keeping per-instance memory low for 128 MiB Cloudflare Workers isolates.
+        OsString::from("stack-size=1048576"),
     ];
     if strip {
         args.push(OsString::from("-O2"));
@@ -896,6 +900,84 @@ fn resolve_runtime_lib_in(
             )
         }
     }
+}
+
+/// Discover the prebuilt native dynamic-compiler static archive
+/// (`libbaml_native_compiler.a` / `baml_native_compiler.lib`).
+///
+/// Only called when `NativeObject::reaches_runtime_compile` is `true`, so
+/// ordinary native binaries link zero bytes of compiler code.
+pub(crate) fn resolve_native_compiler_lib(
+    runtime_lib: &Path,
+    target_triple: &str,
+) -> Result<PathBuf> {
+    let env_val = non_empty_os_var(NATIVE_COMPILER_LIB_ENV);
+    let env = ToolchainEnv::from_process();
+    if let Some(raw) = env_val {
+        let path = PathBuf::from(raw);
+        return validate_static_lib_file(
+            &path,
+            "native compiler library",
+            NATIVE_COMPILER_LIB_ENV,
+            "cargo build -p baml_native_compiler",
+        );
+    }
+    let filename = std_lib_filename("baml_native_compiler", target_triple);
+    let fallback_dirs = env.toolchain_lib_dirs(target_triple, env.include_dev_fallback);
+    match env.find_target_lib(
+        &filename,
+        target_triple,
+        NATIVE_COMPILER_LIB_ENV,
+        runtime_lib.parent(),
+        &fallback_dirs,
+    ) {
+        Ok(path) => Ok(path),
+        Err(searched) => {
+            let searched_list = format_searched(&searched);
+            anyhow::bail!(
+                "program uses `reflect.Package.compile`, but could not locate `{filename}` for target `{target_triple}`.\n\
+                 Searched:\n\
+                 {searched_list}\n\
+                 Build the static archive with `cargo build -p baml_native_compiler`, \
+                 or set `{NATIVE_COMPILER_LIB_ENV}=<PATH>`."
+            )
+        }
+    }
+}
+
+/// Directories that [`resolve_std_libs`] searches for native stdlib archives
+/// in precedence order.
+pub(crate) fn std_lib_search_dirs(
+    explicit_dir: Option<&Path>,
+    runtime_lib_dir: Option<&Path>,
+    target_triple: &str,
+) -> Vec<PathBuf> {
+    let env_dir = non_empty_os_var(STD_LIB_DIR_ENV);
+    if let Some(dir) = explicit_dir
+        .map(Path::to_path_buf)
+        .or_else(|| env_dir.map(PathBuf::from))
+    {
+        return vec![dir];
+    }
+    let env = ToolchainEnv::from_process();
+    let mut dirs = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
+    if let Some(dir) = runtime_lib_dir {
+        push_unique(dir.to_path_buf());
+    }
+    if target_triple == env.host_triple
+        && let Some(dir) = &env.exe_dir
+    {
+        push_unique(dir.clone());
+    }
+    for (_, dir) in env.toolchain_lib_dirs(target_triple, env.include_dev_fallback) {
+        push_unique(dir);
+    }
+    dirs
 }
 
 /// Discover the prebuilt static archives for every required native Rust stdlib
@@ -1616,6 +1698,75 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
     } else {
         fs::remove_file(path)
     }
+}
+
+fn is_runnable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Returns `true` when no linker override (`BAML_CC` / `CC`) is configured, or
+/// when the configured linker executable exists (and is executable on Unix)
+/// on disk or on `PATH`.
+pub(crate) fn linker_override_is_valid(target_triple: &str) -> bool {
+    let Some(raw) = resolve_linker_override(target_triple) else {
+        return true;
+    };
+    let (program, _) = parse_linker_command(&raw);
+    let prog_path = Path::new(&program);
+    if prog_path.components().count() > 1 || prog_path.is_absolute() {
+        return is_runnable_file(prog_path);
+    }
+    let Some(path_var) = baml_env::os_var("PATH") else {
+        return false;
+    };
+    let path_exts: Vec<OsString> = if cfg!(windows) {
+        baml_env::os_var("PATHEXT")
+            .and_then(|s| s.into_string().ok())
+            .map(|s| {
+                s.split(';')
+                    .filter(|e| !e.is_empty())
+                    .map(OsString::from)
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                vec![
+                    OsString::from(".EXE"),
+                    OsString::from(".CMD"),
+                    OsString::from(".BAT"),
+                ]
+            })
+    } else {
+        Vec::new()
+    };
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(&program);
+        if is_runnable_file(&candidate) {
+            return true;
+        }
+        if cfg!(windows) && candidate.extension().is_none() {
+            for ext in &path_exts {
+                let mut with_ext = candidate.as_os_str().to_os_string();
+                with_ext.push(ext);
+                if is_runnable_file(Path::new(&with_ext)) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn resolve_linker_override(target_triple: &str) -> Option<OsString> {
@@ -2725,6 +2876,21 @@ mod tests {
             resolve_linker_override_from("x86_64-unknown-linux-gnu", None, cc.clone()),
             cc
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runnable_file_requires_executable_bit_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("fake-ld");
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_runnable_file(&file));
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_runnable_file(&file));
     }
 
     #[test]

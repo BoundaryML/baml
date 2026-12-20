@@ -157,7 +157,7 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
     let tree = baml_parser::typed_tree(db, file);
     // Root-relative: the path names the file's `$init_test_…` function, which
     // is part of the package's unit and must not carry the checkout's location.
-    let path = file_package::root_relative_path(db, file);
+    let path = file.path(db);
     let package = file_package::file_package(db, file);
     let test_owner = if package.namespace_path.is_empty() {
         "root".to_string()
@@ -207,9 +207,7 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
                 let segments = std::iter::once(baml_base::Name::new("root"))
                     .chain(file_package::file_package(db, listed).namespace_path)
                     .chain(std::iter::once(baml_base::Name::new(
-                        baml_compiler2_ast::test_file_global_name(
-                            &file_package::root_relative_path(db, listed),
-                        ),
+                        baml_compiler2_ast::test_file_global_name(listed.path(db).as_path()),
                     )))
                     .collect();
                 baml_base::Path::new(segments)
@@ -231,7 +229,7 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
 /// the order their tests are discovered in.
 #[salsa::tracked(returns(ref))]
 pub fn package_test_files(db: &dyn Db, root: baml_base::SourceRoot) -> Vec<SourceFile> {
-    let mut files: Vec<(std::path::PathBuf, SourceFile)> = root
+    let mut files: Vec<SourceFile> = root
         .files(db)
         .iter()
         .copied()
@@ -240,10 +238,9 @@ pub fn package_test_files(db: &dyn Db, root: baml_base::SourceRoot) -> Vec<Sourc
                 db, file,
             ))
         })
-        .map(|file| (file_package::root_relative_path(db, file), file))
         .collect();
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    files.into_iter().map(|(_, file)| file).collect()
+    files.sort_by_key(|file| file.path(db));
+    files
 }
 
 // ── file_semantic_index ───────────────────────────────────────────────────────
