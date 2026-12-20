@@ -768,6 +768,15 @@ macro_rules! for_each_corpus_suite {
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
+
+            e2e_baml_suite_reflect_package_diagnostics:
+                root = "native_baml_src",
+                suite = "reflect_package_diagnostics",
+                files = ["reflect_package_diagnostics/reflect_package_diagnostics.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
         }
     };
 }
