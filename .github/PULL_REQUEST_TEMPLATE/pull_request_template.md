@@ -1,39 +1,31 @@
-# Pull Request Template
+<!--
+Read .github/PR_DESCRIPTION_GUIDE.md before writing this PR.
+Rule #1: Show what a user of BAML sees BEFORE this change and what they see AFTER it,
+copied from real runs on the base commit and on this branch.
+No "Files changed" lists, no "Verification" / "Tests run" lists (CI already runs
+everything), no diff walkthroughs, no crate/function-first summaries.
+-->
 
-Thanks for taking the time to fill out this pull request!
+<!-- Stacked on #1234. (Delete this line if not stacked.) -->
 
-## Issue Reference
-Please link to any related issues
-- [ ] This PR fixes/closes #[issue number]
+## Why
 
-## Changes
-Please describe the changes proposed in this pull request
+<!-- 1-3 plain sentences: what a user couldn't do, or what went wrong for them. -->
 
-[Describe your changes here...]
+1. <!-- Outcome 1, as a full sentence about what a user can now do or no longer hits. -->
 
-## Testing
-Please describe how you tested these changes
+Every program and result below is copied from a real run: before is `<base-sha>`, the
+tip of `canary` (or the stacked base branch), and after is this branch.
 
-- [ ] Unit tests added/updated
-- [ ] Manual testing performed
-- [ ] Tested in [environment]
+## 1. <!-- Outcome 1 short title -->
 
-## Screenshots
-If applicable, add screenshots to help explain your changes
+```baml
+```
 
-[Add screenshots here...]
+- Before: <!-- exact output/error copied from running on the base commit -->
+- After: <!-- exact output copied from running on this branch -->
 
-## PR Checklist
-Please ensure you've completed these items
+## Notes
 
-- [ ] I have read and followed the contributing guidelines
-- [ ] My code follows the style guidelines of this project
-- [ ] I have performed a self-review of my own code
-- [ ] I have commented my code, particularly in hard-to-understand areas
-- [ ] I have made corresponding changes to the documentation
-- [ ] My changes generate no new warnings
-
-## Additional Notes
-Add any other context about the PR here
-
-[Add any additional notes here...]
+- <!-- Who is NOT affected. What breaks for existing code, with the new error text. -->
+- <!-- What you left out on purpose, and why. -->

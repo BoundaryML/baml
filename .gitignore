@@ -187,6 +187,8 @@ baml-graph/_site/
 # slash in it otherwise matches only at the repository root.
 **/.claude/*
 !/.claude/settings.json
+!/.claude/skills/
+!/.claude/skills/**
 rpi/
 
 # Riptide artifacts (cloud-synced)
