@@ -223,6 +223,18 @@ pub(crate) fn outline(k: &TranslatedCrate, roots: &BTreeSet<String>) -> Outline 
     }
 }
 
+/// The items that the items of the crate `k` is the translation of mention.
+pub(crate) fn mentioned_by_own(k: &TranslatedCrate) -> FxHashSet<ItemId> {
+    let mut uses = Uses {
+        found: vec![],
+        seen: FxHashSet::default(),
+    };
+    for item in k.all_items().filter(|item| item.item_meta().is_local) {
+        let ControlFlow::Continue(()) = item.drive(&mut uses);
+    }
+    uses.found.into_iter().collect()
+}
+
 /// For each crate, the items the roots may reach: all those [`to_roots`] will
 /// keep of the merged crate, when the items the merge finds to be one have one
 /// key, and then some. An impl is reached with its trait and the types its

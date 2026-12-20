@@ -5,4 +5,4 @@ edition = "2021"
 publish = false
 
 [dependencies]
-num-integer = { version = "=0.1.46", default-features = false }
+num = { version = "=0.4.3", default-features = false }

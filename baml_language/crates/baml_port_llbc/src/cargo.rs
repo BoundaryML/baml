@@ -4,9 +4,17 @@
 //! all of their bodies; the versions are the ones `Cargo.lock` pins. The
 //! members the port is of are translated with their unit tests, the rest
 //! without, and a crate that stays in Rust whole is not translated: the
-//! translations of the crates that use it declare what they use of it. One
-//! build of the workspace does it all, with Charon's driver as the compiler,
-//! and `cargo` keeps what is still current from one port to the next.
+//! translations of the crates that use it declare what they use of it.
+//!
+//! One build of the workspace, with Charon's driver as the compiler, compiles
+//! every crate for its metadata and records how; `cargo` keeps what is still
+//! current from one port to the next. The driver is then run again, as
+//! recorded, for each crate to translate that has no translation yet, so a
+//! crate is translated once, whichever crates are translated beside it.
+//!
+//! Which crates those are can depend on the translations: `--max-depth` goes
+//! by what ported code names (see `Unit::depth`). So they are made level by
+//! level: the members, then the crates that those name, and so on.
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{
@@ -31,8 +39,9 @@ use std::cell::RefCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::{Hash, Hasher};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use crate::Stages;
 use crate::merge::{self, Counts, LeftOut};
@@ -189,9 +198,10 @@ impl Workspace {
     }
 
     /// Whether all of `unit` stays in Rust, so that the port has no use for
-    /// the bodies of its functions.
+    /// the bodies of its functions. With `--max-depth`, a unit whose depth is
+    /// not known yet stays until a translation names it.
     fn keeps_in_rust(&self, unit: &Unit) -> bool {
-        let deep = self.max_depth.is_some_and(|max| unit.depth > max);
+        let deep = (self.max_depth).is_some_and(|max| unit.depth.is_none_or(|d| d > max));
         let mapped = unit.name == crate::tokio_table::CRATE;
         !unit.selected && (deep || mapped || self.leaves.contains(&unit.name))
     }
@@ -202,9 +212,6 @@ impl Workspace {
 pub(crate) struct Graph {
     /// The members the port is of: those asked for, or every one.
     pub selected: Vec<PackageId>,
-    /// How many dependencies away each package is from the closest member:
-    /// 0 for the members themselves.
-    pub depths: BTreeMap<PackageId, usize>,
     pub members: Vec<PackageId>,
     pub deps: Vec<PackageId>,
 }
@@ -248,10 +255,9 @@ fn graph(meta: &Metadata, roots: &[&PackageId], selection: &[String]) -> Result<
     };
     let built = built(meta, selection)?;
     let in_workspace: BTreeSet<&PackageId> = meta.workspace_members.iter().collect();
-    let mut depths: BTreeMap<&PackageId, usize> = roots.iter().map(|id| (*id, 0)).collect();
-    let mut queue: VecDeque<&PackageId> = roots.iter().copied().collect();
-    while let Some(id) = queue.pop_front() {
-        let depth = depths[id];
+    let mut reached: BTreeSet<&PackageId> = roots.iter().copied().collect();
+    let mut work: Vec<&PackageId> = roots.to_vec();
+    while let Some(id) = work.pop() {
         for dep in &nodes[id].deps {
             // A crate reached only through dev- or build-dependencies is not
             // part of the program; proc macros run in the compiler.
@@ -260,26 +266,17 @@ fn graph(meta: &Metadata, roots: &[&PackageId], selection: &[String]) -> Result<
                 .iter()
                 .any(|k| k.kind == DependencyKind::Normal);
             let name = format!("{} v{}", pkg[&dep.pkg].name, pkg[&dep.pkg].version);
-            if normal && !is_proc_macro(&dep.pkg) && built.contains(&name) {
-                // A member is as close as what needs it, so it goes first.
-                let member = in_workspace.contains(&dep.pkg);
-                let (to, known) = (depth + usize::from(!member), depths.get(&dep.pkg));
-                if known.is_none_or(|d| *d > to) {
-                    depths.insert(&dep.pkg, to);
-                    if member {
-                        queue.push_front(&dep.pkg);
-                    } else {
-                        queue.push_back(&dep.pkg);
-                    }
-                }
+            let runs = normal && !is_proc_macro(&dep.pkg) && built.contains(&name);
+            if runs && reached.insert(&dep.pkg) {
+                work.push(&dep.pkg);
             }
         }
     }
-    let (members, deps): (Vec<&PackageId>, Vec<&PackageId>) =
-        depths.keys().partition(|id| in_workspace.contains(*id));
+    let (members, deps): (Vec<&PackageId>, Vec<&PackageId>) = reached
+        .into_iter()
+        .partition(|id| in_workspace.contains(*id));
     Ok(Graph {
         selected: roots.iter().map(|id| (*id).clone()).collect(),
-        depths: depths.iter().map(|(id, n)| ((*id).clone(), *n)).collect(),
         members: members.into_iter().cloned().collect(),
         deps: deps.into_iter().cloned().collect(),
     })
@@ -336,6 +333,33 @@ impl Driver {
         let built = built.with_context(|| format!("finding {}", self.path.display()))?;
         Ok(format!("{built:?} {}", self.sysroot))
     }
+
+    /// The driver run as `record` says `cargo` ran it, but to translate the
+    /// unit, with `options`, and make nothing else of it.
+    fn translation(&self, record: &Path, options: &str) -> Result<Command> {
+        let file =
+            std::fs::File::open(record).with_context(|| format!("opening {}", record.display()))?;
+        let Record { dir, args, env } = serde_json::from_reader(std::io::BufReader::new(file))
+            .with_context(|| format!("reading {}", record.display()))?;
+        // `cargo` asks for diagnostics in a form only it reads, and it has
+        // shown those of this crate once.
+        let for_cargo =
+            |arg: &String| arg.starts_with("--error-format") || arg.starts_with("--json");
+        let capped = args.iter().any(|arg| arg.starts_with("--cap-lints"));
+        let mut cmd = Command::new(&self.path);
+        cmd.args(args.iter().filter(|arg| !for_cargo(arg)))
+            .args((!capped).then_some("--cap-lints=allow"))
+            .current_dir(dir)
+            .env_clear()
+            .envs(env)
+            .env("CHARON_TRANSLATE_UNIT", "1")
+            .env("CHARON_ARGS", options);
+        // The build's job server is gone with the build.
+        for var in ["CARGO_MAKEFLAGS", "MAKEFLAGS", "MFLAGS"] {
+            cmd.env_remove(var);
+        }
+        Ok(cmd)
+    }
 }
 
 /// The file `charon` names: itself, or the one of that name on `PATH`.
@@ -350,9 +374,22 @@ fn which_charon(charon: &Path) -> Result<PathBuf> {
     found.with_context(|| format!("`{}` is not on `PATH`", charon.display()))
 }
 
+/// How `cargo` ran the compiler for a unit, as Charon's driver records it
+/// (patch 0008 of the fork, `UnitRecord`).
+#[derive(Deserialize)]
+struct Record {
+    dir: PathBuf,
+    /// The arguments, the compiler first.
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+}
+
+const RECORD_EXTENSION: &str = ".unit.json";
+const TRANSLATION_EXTENSION: &str = ".llbc.postcard";
+
 /// What tells one compilation of a build from the others. Charon's driver
 /// (patch 0006 of the fork, `CargoUnit`) makes the same key of what `cargo`
-/// passes it, and reads the variable named by it to know whether to translate.
+/// passes it, and names the record and the translation of a unit by it.
 fn unit_key(u: &Unit) -> String {
     let kind = match (u.bin.is_some(), u.tested) {
         (false, false) => "lib",
@@ -363,51 +400,55 @@ fn unit_key(u: &Unit) -> String {
     format!("{}-{}-{}-{kind}", u.package_name, u.version, u.rustc_name)
 }
 
-fn unit_var(u: &Unit) -> String {
-    let key = unit_key(u);
-    let name = key.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-    format!("CHARON_UNIT_{name}")
-}
-
-/// Builds the workspace with Charon's driver as the compiler, which writes
-/// a translation of each of `translated` to `dest`. `cargo` decides what to
-/// compile. To it, the translation of a crate is a file the crate was made
-/// from, and the variable that selects a crate one the crate reads, so it
-/// compiles a crate again when either is no longer what it was, as it does
-/// when a source file is not. A crate it finds unchanged keeps the
-/// translation it has.
-fn run_cargo(
-    driver: &Driver,
-    ws: &Workspace,
-    translated: &[&Unit],
-    dest: &Path,
-) -> Result<ScriptCfgs> {
+/// Charon's options for a translation written to `dest`, as its driver reads
+/// them.
+fn charon_args(dest: &Path) -> Result<String> {
     let flags = CHARON_FLAGS.iter().chain(PER_CRATE_FLAGS).copied();
     let mut options = charon_options(flags);
     options.apply_preset();
     options.validate()?;
     options.dest_dir = Some(dest.to_owned());
-    let options = serde_json::to_string(&options)?;
-    let mut state = std::hash::DefaultHasher::new();
-    (driver.id()?, &options).hash(&mut state);
-    let state = format!("{:016x}", state.finish());
+    Ok(serde_json::to_string(&options)?)
+}
 
+/// Leaves in `dest` only translations that `driver` makes with `options`:
+/// those of another driver or of other options are of no use anymore.
+fn keep_current(dest: &Path, driver: &Driver, options: &str) -> Result<()> {
+    let mut state = std::hash::DefaultHasher::new();
+    (driver.id()?, options).hash(&mut state);
+    let state = format!("{:016x}", state.finish());
+    let stamp = dest.join("state");
+    if std::fs::read_to_string(&stamp).is_ok_and(|kept| kept == state) {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dest)? {
+        let entry = entry?;
+        if (entry.file_name().to_string_lossy()).contains(TRANSLATION_EXTENSION) {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(std::fs::write(stamp, state)?)
+}
+
+/// Builds the workspace with Charon's driver as the compiler, which compiles
+/// each crate for its metadata alone and records in `dest` how `cargo` had it
+/// compiled. `cargo` decides what to compile. To it, the record of a crate is
+/// a file the crate was made from, so it compiles a crate again when the
+/// record is gone, as it does when a source file is not what it was. The
+/// driver takes the translation of a crate it compiles out of `dest`: that is
+/// of what the crate was before.
+fn run_cargo(driver: &Driver, ws: &Workspace, units: &[Unit], dest: &Path) -> Result<ScriptCfgs> {
     let mut cmd = driver.cargo();
     cmd.current_dir(&ws.meta.workspace_root)
         .env("RUSTC_WRAPPER", &driver.path)
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
         .env("CHARON_USING_CARGO", "1")
-        .env("CHARON_SELECT_UNITS", "1")
+        .env("CHARON_SELECT_UNITS", dest)
         .env("CHARON_RESOLVED_MIRI_SYSROOT", &driver.sysroot)
-        .env("CHARON_ARGS", options)
-        // Nothing of this build runs but build scripts and macros, and the
-        // driver translates a crate whole each time it compiles it.
+        // Nothing of this build runs but build scripts and macros.
         .env("CARGO_INCREMENTAL", "0")
         .env("CARGO_PROFILE_DEV_DEBUG", "0")
         .env("CARGO_PROFILE_TEST_DEBUG", "0");
-    for u in translated {
-        cmd.env(unit_var(u), &state);
-    }
     // The driver takes a compiler that has what `cargo` sets for build
     // scripts to be one that a build script runs, and leaves it alone.
     for (var, _) in std::env::vars_os() {
@@ -422,7 +463,7 @@ fn run_cargo(
     }
     cmd.args(&ws.selection);
     // Cargo rejects `--lib` when no package it is given has a library.
-    if translated.iter().any(|u| u.selected && u.bin.is_none()) {
+    if units.iter().any(|u| u.selected && u.bin.is_none()) {
         cmd.arg("--lib");
     }
     cmd.args(["--bins", "--locked", "--target"])
@@ -451,62 +492,120 @@ fn run_cargo(
     Ok(cfgs)
 }
 
-/// The translation in `dest` of each of `translated`. The driver names the
-/// file of a unit by its key and, after a `-`, by the hash `cargo` has for the
-/// way it compiles the unit, if it has one; it leaves none of another way.
-fn translations(dest: &Path, translated: &[&Unit]) -> Result<Vec<PathBuf>> {
-    let mut stems: Vec<(String, PathBuf)> = vec![];
+/// The records the build left in `dest`, each by its name before the
+/// extension. The driver names the record of a unit by its key and, after a
+/// `-`, by the hash `cargo` has for the way it compiles the unit, if it has
+/// one; it leaves none of another way.
+fn records(dest: &Path) -> Result<Vec<String>> {
+    let mut stems = vec![];
     for entry in std::fs::read_dir(dest)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".llbc.postcard")) {
-            stems.push((stem.to_owned(), entry.path()));
+        let name = entry?.file_name();
+        if let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(RECORD_EXTENSION)) {
+            stems.push(stem.to_owned());
         }
     }
-    let file = |u: &&Unit| {
-        let key = unit_key(u);
-        let is_of_unit = |stem: &str| {
-            let way = stem.strip_prefix(&key);
-            let hash = way.map(|w| w.strip_prefix('-').unwrap_or(w));
-            hash.is_some_and(|h| h.bytes().all(|c| c.is_ascii_alphanumeric()))
-        };
-        let mut found = stems.iter().filter(|(stem, _)| is_of_unit(stem));
-        match (found.next(), found.next()) {
-            (Some((_, file)), None) => Ok(file.clone()),
-            (Some(_), Some(_)) => bail!("charon left several translations of `{}`", u.name),
-            (None, _) => bail!(
-                "charon wrote no translation of `{}`; its driver must be built with the \
-                 patches this crate has for it",
-                u.name
-            ),
-        }
+    stems.sort_unstable();
+    Ok(stems)
+}
+
+/// The one of `records` that is of `u`.
+fn record_of<'r>(records: &'r [String], u: &Unit) -> Result<&'r str> {
+    let key = unit_key(u);
+    let is_of_unit = |stem: &&String| {
+        let way = stem.strip_prefix(&key);
+        let hash = way.map(|w| w.strip_prefix('-').unwrap_or(w));
+        hash.is_some_and(|h| h.bytes().all(|c| c.is_ascii_alphanumeric()))
     };
-    translated.iter().map(file).collect()
+    let mut found = records.iter().filter(is_of_unit);
+    match (found.next(), found.next()) {
+        (Some(stem), None) => Ok(stem),
+        (Some(_), Some(_)) => bail!("the build left several records of `{}`", u.name),
+        (None, _) => bail!(
+            "the build left no record of how `{}` is compiled; Charon's driver must be built \
+             with the patches this crate has for it, and a target directory that another \
+             driver built in must be removed",
+            u.name
+        ),
+    }
 }
 
-/// Has Charon translate `translated`; gives the file of each, and what the
-/// build scripts of the build told the compiler.
-fn charon_files(
-    charon: &Path,
-    ws: &Workspace,
-    translated: &[&Unit],
+/// Has the driver translate each of `units` as the record in `dest` named by
+/// its stem says, as many at a time as there are cores: the translations
+/// share the cores through a job server, as the compilations of a build do.
+fn translate_units(
+    driver: &Driver,
+    options: &str,
     dest: &Path,
-) -> Result<(Vec<PathBuf>, ScriptCfgs)> {
-    let driver = Driver::of(charon)?;
-    std::fs::create_dir_all(dest)?;
-    // The driver names its files from where `cargo` runs it.
-    let dest = &dest.canonicalize()?;
-    let cfgs = run_cargo(&driver, ws, translated, dest)?;
-    Ok((translations(dest, translated)?, cfgs))
+    units: &[(&Unit, &str)],
+) -> Result<()> {
+    let cores = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let jobs = &jobserver::Client::new(cores).context("making a job server")?;
+    let translate = |stem: &str, token: std::io::Result<jobserver::Acquired>| -> Result<Output> {
+        let _held = token?;
+        let record = dest.join(format!("{stem}{RECORD_EXTENSION}"));
+        let mut cmd = driver.translation(&record, options)?;
+        jobs.configure(&mut cmd);
+        cmd.output()
+            .with_context(|| format!("running {}", driver.path.display()))
+    };
+    let outputs: Vec<Result<Output>> = std::thread::scope(|s| {
+        let running: Vec<_> = units
+            .iter()
+            .map(|(_, stem)| {
+                // A translation is one of the jobs the server counts.
+                let token = jobs.acquire();
+                s.spawn(move || translate(stem, token))
+            })
+            .collect();
+        let join = |t: std::thread::ScopedJoinHandle<_>| match t.join() {
+            Ok(output) => output,
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
+        running.into_iter().map(join).collect()
+    });
+    for ((unit, _), output) in units.iter().zip(outputs) {
+        let output = output?;
+        std::io::stderr().lock().write_all(&output.stderr)?;
+        if !output.status.success() {
+            bail!("charon failed to translate `{}`", unit.name);
+        }
+    }
+    Ok(())
 }
 
-/// What the build under Charon wrote.
+/// Gives each of `units` its depth, going by what the translations so far
+/// name: `named` has the crates each translated unit names, by its number.
+fn set_depths(units: &mut [Unit], named: &BTreeMap<usize, &BTreeSet<String>>) {
+    let numbers: BTreeMap<String, usize> = (units.iter().enumerate())
+        .map(|(i, u)| (u.name.clone(), i))
+        .collect();
+    let mut queue: VecDeque<usize> = (0..units.len()).filter(|&i| units[i].member).collect();
+    for u in units.iter_mut() {
+        u.depth = u.member.then_some(0);
+    }
+    while let Some(i) = queue.pop_front() {
+        let below = units[i].depth.map(|d| d + 1);
+        let names = named.get(&i).into_iter().flat_map(|names| names.iter());
+        for &j in names.filter_map(|name| numbers.get(name)) {
+            if units[j].depth.is_none() {
+                units[j].depth = below;
+                queue.push_back(j);
+            }
+        }
+    }
+}
+
+/// The translations of a build's crates.
 pub(crate) struct Translations {
     units: Vec<Unit>,
     /// The numbers, among `units`, of the units that were translated.
     translated: Vec<usize>,
     /// The translation of each of `translated`.
     files: Vec<PathBuf>,
+    /// What each of `translated` tells, read alone.
+    listings: Vec<Listing>,
+    /// Where the files that every translation is read with are.
+    scratch: tempfile::TempDir,
 }
 
 /// Translates the crates of `ws`, each on its own. Charon's translations are
@@ -518,39 +617,110 @@ pub(crate) fn translate(
     kept: Option<&Path>,
     stages: &mut Stages,
 ) -> Result<(Translations, ScriptCfgs)> {
-    let units = units(ws)?;
+    let started = std::time::Instant::now();
+    let mut units = units(ws)?;
     let in_target = ws
         .meta
         .target_directory
         .as_std_path()
         .join("baml-port-llbc");
     let dest = kept.unwrap_or(&in_target);
+    std::fs::create_dir_all(dest)?;
+    // The driver names its files from where `cargo` runs it.
+    let dest = &dest.canonicalize()?;
+    let driver = Driver::of(charon)?;
+    let options = charon_args(dest)?;
+    keep_current(dest, &driver, &options)?;
+    let cfgs = run_cargo(&driver, ws, &units, dest)?;
+    stages.part("cargo");
+    let records = records(dest)?;
+    let scratch = tempfile::tempdir().context("creating a scratch directory")?;
+    let units_path = scratch.path().join("units.json");
+    let to = std::io::BufWriter::new(std::fs::File::create(&units_path)?);
+    // Read for what the units are and how they are named, which is settled.
+    serde_json::to_writer(to, &units)?;
+    let mut files: BTreeMap<usize, PathBuf> = BTreeMap::new();
+    let mut listings: BTreeMap<usize, Listing> = BTreeMap::new();
     // A crate kept in Rust is not translated: what the others use of it is
-    // in their translations, without the bodies.
-    let translated: Vec<usize> = (0..units.len())
-        .filter(|&i| !ws.keeps_in_rust(&units[i]))
-        .collect();
-    let of_translated: Vec<&Unit> = translated.iter().map(|&i| &units[i]).collect();
-    let (files, cfgs) = charon_files(charon, ws, &of_translated, dest)?;
-    stages.part(&format!(
-        "charon ({} of {} crates)",
-        translated.len(),
-        units.len()
-    ));
+    // in their translations, without the bodies. Each round translates the
+    // crates that the translations so far show are not kept, a level of
+    // depth at a time when depth is what keeps a crate.
+    loop {
+        let level: Vec<usize> = (0..units.len())
+            .filter(|i| !files.contains_key(i) && !ws.keeps_in_rust(&units[*i]))
+            .collect();
+        if level.is_empty() {
+            break;
+        }
+        let mut missing: Vec<(&Unit, &str)> = vec![];
+        for &i in &level {
+            let stem = record_of(&records, &units[i])?;
+            let file = dest.join(format!("{stem}{TRANSLATION_EXTENSION}"));
+            if !file.exists() {
+                missing.push((&units[i], stem));
+            }
+            files.insert(i, file);
+        }
+        translate_units(&driver, &options, dest, &missing)?;
+        let (of_level, made) = (level.len(), missing.len());
+        stages.part(&format!("charon ({of_level} crates, {made} of them now)"));
+        let read = level.iter().map(|i| (*i, &files[i]));
+        listings.extend(list(read, &units_path, scratch.path())?);
+        let named = listings.iter().map(|(i, l)| (*i, &l.named)).collect();
+        set_depths(&mut units, &named);
+        stages.part("list files");
+    }
+    let all = format!("charon ({} of {} crates)", files.len(), units.len());
+    stages.beside(&all, started.elapsed());
     let translations = Translations {
         units,
-        translated,
-        files,
+        translated: files.keys().copied().collect(),
+        files: files.into_values().collect(),
+        listings: listings.into_values().collect(),
+        scratch,
     };
     Ok((translations, cfgs))
 }
 
+/// Reads each of `translations`, the file of a unit by the unit's number, in
+/// a process of its own.
+fn list<'f>(
+    translations: impl Iterator<Item = (usize, &'f PathBuf)>,
+    units: &Path,
+    scratch: &Path,
+) -> Result<Vec<(usize, Listing)>> {
+    let exe = std::env::current_exe().context("locating this executable")?;
+    let (jobs, lists): (Vec<Vec<std::ffi::OsString>>, Vec<(usize, PathBuf)>) = translations
+        .map(|(own, f)| {
+            let list = scratch.join(format!("files_{own}.json"));
+            let job = vec![
+                "list-files".into(),
+                f.into(),
+                own.to_string().into(),
+                units.into(),
+                list.clone().into(),
+            ];
+            (job, (own, list))
+        })
+        .unzip();
+    run_parallel(&exe, &jobs)?;
+    let read = |(own, l): &(usize, PathBuf)| -> Result<(usize, Listing)> {
+        let file = std::fs::File::open(l).with_context(|| format!("opening {}", l.display()))?;
+        Ok((
+            *own,
+            serde_json::from_reader(std::io::BufReader::new(file))?,
+        ))
+    };
+    lists.par_iter().map(read).collect()
+}
+
 impl Translations {
     /// One crate of what the crates the port is of reach in all of them.
-    pub(crate) fn merge(&self, ws: &Workspace, stages: &mut Stages) -> Result<CrateData> {
-        let tmp = tempfile::tempdir().context("creating a scratch directory")?;
-        let listed = self.list(tmp.path())?;
-        stages.part("list files");
+    pub(crate) fn merge(mut self, ws: &Workspace, stages: &mut Stages) -> Result<CrateData> {
+        let listings = std::mem::take(&mut self.listings);
+        let tmp = self.scratch.path();
+        let listed = self.file_table(listings, tmp)?;
+        stages.part("file table");
         let roots: BTreeSet<String> = (self.units.iter().filter(|u| u.selected))
             .map(|u| u.name.clone())
             .collect();
@@ -563,7 +733,7 @@ impl Translations {
         // read whole.
         let mut reached = Some(prune::may_reach(&listed.outlines));
         loop {
-            let (files, left_out) = self.renumber(&listed, reached.as_deref(), tmp.path())?;
+            let (files, left_out) = self.renumber(&listed, reached.as_deref(), tmp)?;
             stages.part("renumber");
             let krates = files
                 .iter()
@@ -707,35 +877,15 @@ impl Translations {
         self.translated.iter().copied().zip(&self.files)
     }
 
-    /// Reads each translation in a process of its own, and makes one file
-    /// table of theirs.
-    fn list(&self, scratch: &Path) -> Result<Listed> {
+    /// The units of the build, each with its depth.
+    pub(crate) fn units(&self) -> &[Unit] {
+        &self.units
+    }
+
+    /// Makes one file table of those of the translations, whose `listings`
+    /// are in their order.
+    fn file_table(&self, listings: Vec<Listing>, scratch: &Path) -> Result<Listed> {
         let units = &self.units;
-        let exe = std::env::current_exe().context("locating this executable")?;
-        let units_path = scratch.join("units.json");
-        let to = std::io::BufWriter::new(std::fs::File::create(&units_path)?);
-        serde_json::to_writer(to, units)?;
-        let lists: Vec<PathBuf> = (self.translated.iter())
-            .map(|own| scratch.join(format!("files_{own}.json")))
-            .collect();
-        let jobs: Vec<Vec<std::ffi::OsString>> = (self.numbered().zip(&lists))
-            .map(|((own, f), l)| {
-                vec![
-                    "list-files".into(),
-                    f.into(),
-                    own.to_string().into(),
-                    units_path.clone().into(),
-                    l.into(),
-                ]
-            })
-            .collect();
-        run_parallel(&exe, &jobs)?;
-        let read = |l: &PathBuf| -> Result<Listing> {
-            let file =
-                std::fs::File::open(l).with_context(|| format!("opening {}", l.display()))?;
-            Ok(serde_json::from_reader(std::io::BufReader::new(file))?)
-        };
-        let listings: Vec<Listing> = lists.par_iter().map(read).collect::<Result<_>>()?;
         let mut before = BTreeMap::new();
         let mut so_far = Counts::default();
         let mut lists = vec![];
@@ -869,11 +1019,13 @@ struct Listing {
     files: Vec<File>,
     counts: Counts,
     outline: Outline,
+    /// See `units::named`.
+    named: BTreeSet<String>,
 }
 
 /// Writes to `out`, as JSON, the file table of the per-crate translation
-/// `file` of the unit numbered `own` of `units`, how many items it has, and
-/// what they mention.
+/// `file` of the unit numbered `own` of `units`, how many items it has, what
+/// they mention, and the crates its own name.
 pub(crate) fn list_files(file: &Path, own: usize, units: &Path, out: &Path) -> Result<()> {
     let k = CrateData::deserialize_from_file(file, SerializationFormat::Postcard)
         .with_context(|| format!("reading {}", file.display()))?;
@@ -889,6 +1041,7 @@ pub(crate) fn list_files(file: &Path, own: usize, units: &Path, out: &Path) -> R
         counts: Counts::of(&k.translated),
         files,
         outline: prune::outline(&k.translated, &roots.map(|u| u.name.clone()).collect()),
+        named: units::named(&k.translated, &units[own], &units),
     };
     let to = std::io::BufWriter::new(std::fs::File::create(out)?);
     serde_json::to_writer(to, &listing)?;

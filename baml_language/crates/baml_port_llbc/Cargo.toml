@@ -20,6 +20,7 @@ charon.workspace = true
 clap.workspace = true
 derive_generic_visitor = "2.0"
 fixedbitset.workspace = true
+jobserver = "0.1"
 mimalloc.workspace = true
 petgraph = "0.8"
 prettyplease.workspace = true

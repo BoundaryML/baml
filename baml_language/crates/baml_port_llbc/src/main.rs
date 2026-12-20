@@ -179,8 +179,9 @@ enum Cmd {
         #[arg(long = "leaf")]
         leaves: Vec<String>,
         /// Keep crates in Rust, as `--leaf` does, that are more than this many
-        /// dependencies away from the workspace: 0 ports only its members, 1
-        /// also the crates they name in their `Cargo.toml`s.
+        /// uses away from the workspace: 0 ports only its members, 1 also the
+        /// crates that define what their code names, whichever crate
+        /// re-exports it, 2 also the crates that define what those name.
         #[arg(long)]
         max_depth: Option<usize>,
         /// The workspace member to port, with the members it depends on;
@@ -281,9 +282,10 @@ fn main() -> Result<()> {
                 cargo::translate(charon, &ws, charon_out.as_deref(), &mut stages)?;
             // The copies of the sources need nothing of the merged crate.
             let (data, sources, copying) = std::thread::scope(|s| {
+                let units = translations.units().to_vec();
                 let merging = s.spawn(|| translations.merge(&ws, &mut stages));
                 let started = std::time::Instant::now();
-                let sources = patch::from_cargo(dir, &cli.out, &ws, cfgs);
+                let sources = patch::from_cargo(dir, &cli.out, &ws, &units, cfgs);
                 let copying = started.elapsed();
                 let data = merging
                     .join()
@@ -328,7 +330,9 @@ fn main() -> Result<()> {
             Cmd::Cargo {
                 leaves, max_depth, ..
             } => {
-                let deeper = |c: &&patch::Krate| max_depth.is_some_and(|max| c.depth > max);
+                let deeper = |c: &&patch::Krate| {
+                    max_depth.is_some_and(|max| c.depth.is_none_or(|d| d > max))
+                };
                 let deep = sources.crates.values().filter(deeper);
                 let named = leaves.iter().map(|l| l.replace('-', "_"));
                 let mapped = std::iter::once(tokio_table::CRATE.to_owned());

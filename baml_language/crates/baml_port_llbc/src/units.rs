@@ -33,8 +33,10 @@ pub(crate) struct Unit {
     pub selected: bool,
     /// Whether it is translated as its test harness, which has its unit tests.
     pub tested: bool,
-    /// See `Graph::depths`.
-    pub depth: usize,
+    /// How many uses away it is from the members of the workspace, which are
+    /// at 0: one more than the closest ported crate whose code names an item
+    /// of it (see [`named`]). `None` when no ported crate was found to.
+    pub depth: Option<usize>,
     /// The name rustc gives it.
     pub rustc_name: String,
     /// The name it has in the port, which no other unit has.
@@ -80,7 +82,7 @@ pub(crate) fn units(ws: &Workspace) -> Result<Vec<Unit>> {
             member,
             selected: graph.selected.contains(&p.id),
             tested: ws.tests && graph.selected.contains(&p.id) && t.test,
-            depth: graph.depths[&p.id],
+            depth: member.then_some(0),
             name: rustc_name.clone(),
             rustc_name,
         })
@@ -147,6 +149,26 @@ pub(crate) fn externs(meta: &Metadata, units: &[Unit], unit: &Unit) -> BTreeMap<
         .filter_map(|d| Some((library(&d.pkg)?.name.clone(), d.name.clone())))
         .chain(own.map(|u| (u.name.clone(), u.rustc_name.clone())))
         .collect()
+}
+
+/// The crates among `units` that the code of `k`, the translation of `own`
+/// under the names of the port, names an item of: each crate that defines a
+/// function, method, type, trait, impl, constant or static that an item of
+/// `own` mentions in its declaration, its signature or its body, be it called,
+/// a type of a parameter, a field or a value, a bound, or the impl a bound is
+/// met by. An item that another crate re-exports is of the crate that defines
+/// it, and what only the declarations of other crates' items mention is not
+/// named by `own`. The crates of the standard library are no units.
+pub(crate) fn named(k: &TranslatedCrate, own: &Unit, units: &[Unit]) -> BTreeSet<String> {
+    let others: BTreeSet<&str> = (units.iter().map(|u| u.name.as_str()))
+        .filter(|name| *name != own.name)
+        .collect();
+    let krate = |id: &ItemId| match k.item_names.get(id)?.first()? {
+        PathElem::Ident(name, d) if d.index() == 0 => others.get(name.as_str()).copied(),
+        _ => None,
+    };
+    let named = crate::prune::mentioned_by_own(k);
+    named.iter().filter_map(krate).map(str::to_owned).collect()
 }
 
 /// `path`, which is relative to the workspace root for its members, is in the

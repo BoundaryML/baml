@@ -448,6 +448,8 @@ fn depths() {
     let boundary = port_with(
         "depths",
         &["--max-depth", "1"],
+        // `num-integer` is two dependencies away, behind `num`, but `inner`
+        // names what it defines.
         &["depths::main", "inner::ways", "num_integer::binomial"],
         &[],
         &[],

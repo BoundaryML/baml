@@ -1,0 +1,394 @@
+Subject: [PATCH 8/8] Compile every unit of a selecting build for its metadata, and
+ translate a unit when asked again
+
+Which units to translate can depend on the translations of others, so whoever runs cargo
+with CHARON_SELECT_UNITS no longer says which before the build. The variable names a
+directory instead: the build compiles every unit for its metadata alone and leaves there a
+record of how cargo ran the compiler for each, the directory, the arguments and the
+environment. Run again as a record says with CHARON_TRANSLATE_UNIT set, the driver
+translates that unit and makes nothing else of it, so a unit is translated once,
+whichever units are translated beside it.
+
+cargo is told that a unit depends on its record, so it compiles a unit again when the
+record is gone. Recording a unit removes what the directory had of it, its translation
+too, which was of the unit as it was before. A translation is written under another name
+and renamed when whole, so a file with the name of a translation is one.
+---
+ charon/src/bin/charon-driver/driver.rs | 188 ++++++++++++++-----------
+ charon/src/bin/charon-driver/main.rs   |  15 +-
+ charon/src/options.rs                  |  34 +++--
+ 3 files changed, 141 insertions(+), 96 deletions(-)
+
+diff --git a/charon/src/bin/charon-driver/driver.rs b/charon/src/bin/charon-driver/driver.rs
+index 2a8c70bdb..c41197573 100644
+--- a/charon/src/bin/charon-driver/driver.rs
++++ b/charon/src/bin/charon-driver/driver.rs
+@@ -3,7 +3,9 @@ use crate::CharonFailure;
+ use crate::toolchain::CHARON_SYSROOT_VAR;
+ use crate::translate::translate_crate;
+ use charon_lib::errors::ErrorCtx;
+-use charon_lib::options::{self, CargoUnit, CliOpts, MirLevel, selected_crate_var};
++use charon_lib::options::{
++    self, CargoUnit, CliOpts, MirLevel, UNIT_RECORD_EXTENSION, UnitRecord, selected_crate_var,
++};
+ use charon_lib::transform::TransformCtx;
+ use charon_lib::utils::arg_value;
+ use itertools::Itertools;
+@@ -17,7 +19,7 @@ use rustc_session::output::{OutputType, OutputTypes};
+ use rustc_span::{ErrorGuaranteed, Symbol};
+ use rustc_structures::CrateType;
+ use std::num::NonZero;
+-use std::path::PathBuf;
++use std::path::{Path, PathBuf};
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::{env, fmt};
+ 
+@@ -73,47 +75,68 @@ fn skip_borrowck_if_set(providers: &mut Providers) {
+     }
+ }
+ 
+-/// The files of the translation of a unit that was selected by itself.
++/// Whether the file named `name` is of the unit of `key`: its record or its translation, of
++/// whichever way `cargo` compiled the unit.
++fn is_of_unit(name: &str, key: &str) -> bool {
++    let way = name
++        .strip_prefix(key)
++        .and_then(|rest| rest.split_once('.'))
++        .map(|(way, _)| way);
++    way.is_some_and(|way| {
++        let hash = way.strip_prefix('-').unwrap_or(way);
++        hash.bytes().all(|c| c.is_ascii_alphanumeric())
++    })
++}
++
++/// Records in `dir` that `cargo` runs the compiler for `unit` with `compiler_args`, and gives
++/// the file of the record. What `dir` had of the unit is of an earlier compilation, of other
++/// sources or made in another way, so it goes: whoever translates the units finds none of this
++/// one, and `cargo` compiles the unit again should a build go back to the other way.
++fn record_unit(dir: &Path, unit: &CargoUnit, compiler_args: &[String]) -> std::io::Result<PathBuf> {
++    std::fs::create_dir_all(dir)?;
++    let key = unit.key();
++    for entry in std::fs::read_dir(dir)? {
++        let entry = entry?;
++        if is_of_unit(&entry.file_name().to_string_lossy(), &key) {
++            std::fs::remove_file(entry.path())?;
++        }
++    }
++    let record = UnitRecord {
++        dir: env::current_dir()?,
++        args: compiler_args.to_vec(),
++        env: env::vars_os()
++            .filter_map(|(var, value)| Some((var.into_string().ok()?, value.into_string().ok()?)))
++            .collect(),
++    };
++    let extra = extra_filename(compiler_args).unwrap_or_default();
++    let path = dir.join(format!("{}.{UNIT_RECORD_EXTENSION}", unit.record(extra)));
++    let file = std::fs::File::create(&path)?;
++    serde_json::to_writer(std::io::BufWriter::new(&file), &record)?;
++    // To `cargo`, a file the compiler read that is newer than the start of the compilation was
++    // changed while it ran, and the crate has to be compiled again.
++    file.set_modified(std::time::SystemTime::UNIX_EPOCH)?;
++    Ok(path)
++}
++
++/// The files of the translation of a unit that was asked for by itself.
+ pub struct UnitFiles {
+-    /// See [`CargoUnit::key`].
+-    key: String,
+-    /// What the files are named, before their extensions: the key, and what `cargo` adds for
+-    /// the way it compiles the unit this time.
++    /// What the files are named, before their extensions.
+     pub name: String,
+ }
+ 
+ impl UnitFiles {
+-    /// Makes `written`, the files the translation was just written to, the unit's only ones,
+-    /// and ones that `cargo` takes to be unchanged since the compilation.
+-    pub fn settle(&self, written: &[PathBuf]) -> std::io::Result<()> {
+-        for file in written {
+-            let (Some(dir), Some(file_name)) = (file.parent(), file.file_name()) else {
+-                continue;
+-            };
+-            let file_name = file_name.to_string_lossy();
+-            let extension = file_name.strip_prefix(&self.name).unwrap_or_default();
+-            // The unit is compiled in one way now. A translation of it compiled in another is
+-            // of no build anymore; without it, `cargo` compiles the unit again should a build
+-            // go back to that way.
+-            for entry in std::fs::read_dir(dir)? {
+-                let entry = entry?;
+-                let other = entry.file_name();
+-                let other = other.to_string_lossy();
+-                let way = other
+-                    .strip_prefix(&self.key)
+-                    .and_then(|rest| rest.strip_suffix(extension));
+-                let is_of_unit = way.is_some_and(|way| {
+-                    let hash = way.strip_prefix('-').unwrap_or(way);
+-                    hash.bytes().all(|c| c.is_ascii_alphanumeric())
+-                });
+-                if is_of_unit && other != file_name {
+-                    std::fs::remove_file(entry.path())?;
+-                }
+-            }
+-            // To `cargo`, a file the compiler read that is newer than the start of the
+-            // compilation was changed while it ran, and the crate has to be compiled again.
+-            let file = std::fs::File::options().write(true).open(file)?;
+-            file.set_modified(std::time::SystemTime::UNIX_EPOCH)?;
++    /// The file a translation is written to before it is whole.
++    pub fn unfinished(file: &Path) -> PathBuf {
++        let mut name = file.as_os_str().to_owned();
++        name.push(".part");
++        name.into()
++    }
++
++    /// Gives the translations, each written to the `unfinished` file of one of `files`, their
++    /// names: a file that has its name is a whole translation.
++    pub fn settle(files: &[PathBuf]) -> std::io::Result<()> {
++        for file in files {
++            std::fs::rename(Self::unfinished(file), file)?;
+         }
+         Ok(())
+     }
+@@ -122,11 +145,10 @@ impl UnitFiles {
+ /// What `cargo` should know the result of a compilation depends on.
+ #[derive(Default)]
+ pub struct Tracked {
+-    /// The variable that selects the unit, when units are selected one by one.
+-    unit_var: Option<String>,
+-    /// The files the translation is written to. `cargo` compiles a crate again when a file its
+-    /// last compilation read is missing, so a translation that was deleted is made again.
+-    outputs: Vec<PathBuf>,
++    /// The record of the compilation, when whoever runs `cargo` translates the units itself.
++    /// `cargo` compiles a crate again when a file its last compilation read is missing, so a
++    /// record that was deleted is made again.
++    record: Option<PathBuf>,
+ }
+ 
+ fn setup_compiler(
+@@ -141,18 +163,17 @@ fn setup_compiler(
+     if is_target_crate && let Some(crate_name) = &config.opts.crate_name {
+         // Rerun compilation if this variable changes. We don't do that for dependencies built for
+         // the host, like build scripts.
+-        let var = match &tracked.unit_var {
+-            Some(var) => var.clone(),
+-            None => selected_crate_var(crate_name),
+-        };
+-        let outputs = tracked.outputs.clone();
+-        config.track_state = Some(Box::new(move |sess| {
+-            let value = env::var(&var).ok().map(|value| Symbol::intern(&value));
+-            let var = Symbol::intern(&var);
+-            sess.env_depinfo.borrow_mut().insert((var, value));
+-            let mut files = sess.file_depinfo.borrow_mut();
+-            for output in &outputs {
+-                files.insert(Symbol::intern(&output.to_string_lossy()));
++        let var = selected_crate_var(crate_name);
++        let record = tracked.record.clone();
++        config.track_state = Some(Box::new(move |sess| match &record {
++            Some(record) => {
++                let record = Symbol::intern(&record.to_string_lossy());
++                sess.file_depinfo.borrow_mut().insert(record);
++            }
++            None => {
++                let value = env::var(&var).ok().map(|value| Symbol::intern(&value));
++                let var = Symbol::intern(&var);
++                sess.env_depinfo.borrow_mut().insert((var, value));
+             }
+         }));
+     }
+@@ -173,14 +194,14 @@ fn setup_compiler(
+             config.opts.output_types = OutputTypes::new(&[(OutputType::Object, None)]);
+         }
+         set_parallel_frontend(config);
+-    } else if is_target_crate && tracked.unit_var.is_some() {
+-        // Nothing links the crates of a build whose units are selected one by one, so the
++    } else if is_target_crate && tracked.record.is_some() {
++        // Nothing links the crates of a build whose units are translated afterwards, so the
+         // others only need the metadata of this one.
+         config.opts.unstable_opts.no_codegen = !codegen;
+     }
+-    // A unit that was not selected is only declarations to the translations of the others,
+-    // which do not read its MIR.
+-    let declarations_only = !do_translate && tracked.unit_var.is_some();
++    // Such a unit is only declarations to the translations of the others, which do not read
++    // its MIR.
++    let declarations_only = !do_translate && tracked.record.is_some();
+     let mut skipped = vec![];
+     if is_target_crate
+         && !codegen
+@@ -346,21 +367,30 @@ pub fn run_rustc_driver()
+         run_compiler_with_callbacks(compiler_args, &mut callback)?;
+         return Ok(None);
+     }
+-    // When units are selected one by one, the unit this is, for a target crate.
++    // The unit this is, for a target crate, when whoever runs `cargo` translates the units
++    // itself: `cargo` runs us to compile it, and they run us again to translate it.
+     let unit = (is_target_crate && env::var(options::CHARON_SELECT_UNITS).is_ok())
+         .then(|| cargo_unit(&compiler_args))
+         .flatten();
++    let translates_unit = unit.is_some() && env::var(options::CHARON_TRANSLATE_UNIT).is_ok();
++    // A translation of a unit alone leaves what `cargo` had the compiler make as it is.
++    let emit_artifacts = emit_artifacts && !translates_unit;
++    codegen &= emit_artifacts;
+     // Whether this is the crate we want to translate.
+     let is_selected_crate = if env::var(options::CHARON_SELECT_UNITS).is_ok() {
+-        unit.as_ref()
+-            .is_some_and(|unit| env::var(unit.var()).is_ok())
++        translates_unit
+     } else {
+         !is_workspace_dependency && is_target_crate
+     };
+-    let mut tracked = Tracked {
+-        unit_var: unit.as_ref().map(CargoUnit::var),
+-        outputs: vec![],
+-    };
++    let mut tracked = Tracked::default();
++    if let Some(unit) = unit.as_ref().filter(|_| !translates_unit) {
++        let dir = PathBuf::from(env::var_os(options::CHARON_SELECT_UNITS).unwrap_or_default());
++        let record = record_unit(&dir, unit, &compiler_args).map_err(|err| {
++            log::error!("could not record the compilation of {}: {err}", unit.key());
++            CharonFailure::Serialize
++        })?;
++        tracked.record = Some(record);
++    }
+ 
+     let mut error_ctx = ErrorCtx::new();
+ 
+@@ -415,20 +445,9 @@ pub fn run_rustc_driver()
+ 
+         // Units that share a crate name would write to the same files, so each gets files of
+         // its own, named by all that tells it from the others.
+-        let unit_files = unit.as_ref().map(|unit| {
+-            let extra = extra_filename(&compiler_args).unwrap_or_default();
+-            UnitFiles {
+-                key: unit.key(),
+-                name: format!("{}{extra}", unit.key()),
+-            }
++        let unit_files = unit.as_ref().map(|unit| UnitFiles {
++            name: unit.record(extra_filename(&compiler_args).unwrap_or_default()),
+         });
+-        if let Some(files) = &unit_files {
+-            tracked.outputs = options
+-                .targets(&files.name)
+-                .into_iter()
+-                .map(|(file, _)| file)
+-                .collect();
+-        }
+ 
+         for extra_flag in options.rustc_args.iter().cloned() {
+             compiler_args.push(extra_flag);
+@@ -441,6 +460,7 @@ pub fn run_rustc_driver()
+             codegen,
+             error_ctx: Some(error_ctx),
+             transform_ctx: None,
++            only_translate: translates_unit,
+             tracked,
+             skipped: vec![],
+         };
+@@ -467,6 +487,8 @@ pub struct CharonCallbacks<'a> {
+     /// This is to be filled during the extraction; it contains the translated crate. `None` at the
+     /// start or if we couldn't translate anything.
+     transform_ctx: Option<TransformCtx>,
++    /// Whether the compiler is run for the translation alone: the crate was compiled before.
++    only_translate: bool,
+     tracked: Tracked,
+     /// The kinds of library the compiler was told not to make of the crate.
+     skipped: Vec<CrateType>,
+@@ -518,7 +540,11 @@ impl<'a> Callbacks for CharonCallbacks<'a> {
+         .ok();
+         drop(snatching_guard);
+ 
+-        Compilation::Continue
++        if self.only_translate {
++            Compilation::Stop
++        } else {
++            Compilation::Continue
++        }
+     }
+     fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
+         if !self.emit_artifacts {
+diff --git a/charon/src/bin/charon-driver/main.rs b/charon/src/bin/charon-driver/main.rs
+index 1a8a5e4bc..4dd5f38f8 100644
+--- a/charon/src/bin/charon-driver/main.rs
++++ b/charon/src/bin/charon-driver/main.rs
+@@ -111,18 +111,21 @@ fn run_charon() -> Result<usize, CharonFailure> {
+     // # Final step: generate the files.
+     let crate_name = ctx.translated.crate_name.clone();
+     let output_name = unit_files.as_ref().map_or(&crate_name, |files| &files.name);
+-    let targets = options.targets(output_name);
++    let mut targets = options.targets(output_name);
+     trace!("Targets: {:?}", targets);
+-    let written: Vec<_> = targets.iter().map(|(file, _)| file.clone()).collect();
++    let files: Vec<_> = targets.iter().map(|(file, _)| file.clone()).collect();
++    if unit_files.is_some() {
++        for (file, _) in &mut targets {
++            *file = driver::UnitFiles::unfinished(file);
++        }
++    }
+     let crate_data = export::CrateData::new(ctx);
+     charon_lib::timing::time("serialize", || {
+         crate_data.serialize_to_files(targets, !options.no_dedup_serialized_ast)
+     })
+     .map_err(|()| CharonFailure::Serialize)?;
+-    if let Some(files) = &unit_files {
+-        files
+-            .settle(&written)
+-            .map_err(|_| CharonFailure::Serialize)?;
++    if unit_files.is_some() {
++        driver::UnitFiles::settle(&files).map_err(|_| CharonFailure::Serialize)?;
+     }
+     #[cfg(feature = "minirust")]
+     if options.run_with_minirust {
+diff --git a/charon/src/options.rs b/charon/src/options.rs
+index f1dee5032..a4f285d98 100644
+--- a/charon/src/options.rs
++++ b/charon/src/options.rs
+@@ -24,8 +24,10 @@ pub fn selected_crate_var(crate_name: &str) -> String {
+     format!("CHARON_SELECTED_CRATE_{crate_name}")
+ }
+ 
+-/// Set when whoever runs `cargo` with `charon-driver` selects what to translate one unit at a
+-/// time, with [`CargoUnit::var`], instead of by `CARGO_PRIMARY_PACKAGE`.
++/// Set, to a directory, when whoever runs `cargo` with `charon-driver` translates the units of
++/// the build itself, one at a time, once the build is done. The build then compiles every unit
++/// for its metadata alone, and leaves in the directory a record of how `cargo` ran the compiler
++/// for each: see [`CargoUnit::record`].
+ pub const CHARON_SELECT_UNITS: &str = "CHARON_SELECT_UNITS";
+ 
+ /// A target of a package as `cargo` compiles it: what tells one compiler invocation of a build
+@@ -55,16 +57,30 @@ impl CargoUnit {
+         )
+     }
+ 
+-    /// The environment variable that selects this unit under [`CHARON_SELECT_UNITS`]: the unit
+-    /// is translated when it is set. The driver declares it to `cargo`, so a unit is compiled
+-    /// again when the variable changes, and only then.
+-    pub fn var(&self) -> String {
+-        let key = self.key();
+-        let name = key.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+-        format!("CHARON_UNIT_{name}")
++    /// The name of the record of a compilation of this unit under [`CHARON_SELECT_UNITS`], and
++    /// of its translation before the extension of the format: the key, and `extra`, what
++    /// `cargo` adds for the way it compiles the unit this time.
++    pub fn record(&self, extra: &str) -> String {
++        format!("{}{extra}", self.key())
+     }
+ }
+ 
++/// The extension of the record of a compilation.
++pub const UNIT_RECORD_EXTENSION: &str = "unit.json";
++
++/// Set when the driver is run again as a record of [`CHARON_SELECT_UNITS`] says, to translate
++/// the unit of the record and make nothing else of it.
++pub const CHARON_TRANSLATE_UNIT: &str = "CHARON_TRANSLATE_UNIT";
++
++/// How `cargo` ran the compiler for a unit: enough to run it again the same way.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub struct UnitRecord {
++    pub dir: PathBuf,
++    /// The arguments, the compiler first.
++    pub args: Vec<String>,
++    pub env: std::collections::BTreeMap<String, String>,
++}
++
+ // This structure is used to store the command-line instructions.
+ // We automatically derive a command-line parser based on this structure.
+ // Note that the doc comments are used to generate the help message when using

@@ -42,8 +42,8 @@ pub(crate) struct Krate {
     /// Whether the port is of it, so that all of it is kept; only what those
     /// reach is of the rest.
     pub selected: bool,
-    /// See `Graph::depths`.
-    pub depth: usize,
+    /// See `Unit::depth`.
+    pub depth: Option<usize>,
     pub features: Vec<String>,
     /// What its own code calls the crates it depends on, by `name`.
     pub externs: BTreeMap<String, String>,
@@ -328,6 +328,7 @@ pub(crate) fn from_cargo(
     dir: &Path,
     out: &Path,
     ws: &Workspace,
+    units: &[Unit],
     script_cfgs: ScriptCfgs,
 ) -> Result<Sources> {
     let (meta, graph) = (&ws.meta, &ws.graph);
@@ -351,12 +352,11 @@ pub(crate) fn from_cargo(
         sources.lock = Some(lock);
     }
     let pkgs: BTreeMap<&PackageId, &Package> = meta.packages.iter().map(|p| (&p.id, p)).collect();
-    let units = crate::units::units(ws)?;
     let build = Build {
         cfg: Cfg::host()?,
         script_cfgs,
         meta,
-        units: &units,
+        units,
         out,
     };
     for id in &graph.members {
@@ -475,7 +475,7 @@ pub(crate) fn from_file(file: &Path, krate: &str, out: &Path) -> Result<Sources>
             path: copy,
             member: true,
             selected: true,
-            depth: 0,
+            depth: Some(0),
             features: vec![],
             externs: BTreeMap::new(),
             git: None,
