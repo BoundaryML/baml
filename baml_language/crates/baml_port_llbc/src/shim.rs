@@ -1014,7 +1014,10 @@ impl<'c, 'a> Gen<'c, 'a> {
             TyKind::Ref(_, inner, RefKind::Mut) => format!("&mut {}", self.ty(inner)?),
             TyKind::Slice(e, _) => format!("[{}]", self.ty(e)?),
             TyKind::Array(e, n, _) => format!("[{}; {}]", self.ty(e)?, array_len(n)?),
-            TyKind::Never => "!".into(),
+            // The compiler Charon is built for has `Infallible` be `!`,
+            // which as a type argument only it accepts; the one that builds
+            // the bindings has the enum, where the sources name it.
+            TyKind::Never => "::core::convert::Infallible".into(),
             TyKind::Adt(r) => self.adt_ty(r)?,
             _ => return Err(format!("type {}", self.cx.ty_str(t))),
         })
