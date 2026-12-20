@@ -459,7 +459,12 @@ pub(crate) fn from_cargo(
         };
         let mut given = build.given(p)?;
         if !stands_alone {
+            // What `stand_alone` reads besides the package.
             given.extend(serde_json::to_vec(&versions)?);
+            if let Some((dir, manifest)) = workspace_of(root.as_std_path())? {
+                given.extend(dir.as_os_str().as_encoded_bytes());
+                given.extend(manifest.to_string().into_bytes());
+            }
         }
         let key = kept.key(&hash_dir(root.as_std_path())?, &given);
         kept.copy(&out.join(&copy), &key, walk)
