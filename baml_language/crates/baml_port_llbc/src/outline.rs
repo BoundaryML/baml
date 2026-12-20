@@ -472,9 +472,10 @@ impl<'c, 'a> Outliner<'c, 'a> {
         sites: &[SpanData],
         covered: &mut usize,
     ) -> Result<Vec<Outline>, String> {
+        let spans: Vec<(Loc, Loc)> = stmts.iter().map(|s| syn_span(s.span())).collect();
         let mut by_stmt: BTreeMap<usize, Vec<SpanData>> = BTreeMap::new();
         for site in sites {
-            let at = stmts.iter().position(|s| contains(s.span(), site));
+            let at = spans.iter().position(|s| contains(*s, site));
             let at = at.ok_or("no statements hold every call")?;
             by_stmt.entry(at).or_default().push(*site);
         }
@@ -511,8 +512,9 @@ impl<'c, 'a> Outliner<'c, 'a> {
             around.sort_by_key(|(start, end)| end - start);
             let mut tries = after.chain(before).chain(around);
             let found = tries.find_map(|(start, end)| {
+                let key = (spans[start].0, spans[end].1);
                 let tried = self
-                    .tried(own, &stmts[start..=end], is_tail(end))
+                    .tried(own, &stmts[start..=end], key, is_tail(end))
                     .choose(own.accept);
                 match tried {
                     Ok(o) => Some((o, start, end)),
@@ -544,9 +546,11 @@ impl<'c, 'a> Outliner<'c, 'a> {
         let mut blocks = Blocks::default();
         blocks.visit_stmt(s);
         let mut by_block: BTreeMap<usize, Vec<SpanData>> = BTreeMap::new();
+        let spans = blocks.0.iter().map(|b| b.iter().map(|s| syn_span(s.span())));
+        let spans: Vec<Vec<(Loc, Loc)>> = spans.map(Iterator::collect).collect();
         for site in sites {
-            let holds = |b: &Vec<syn::Stmt>| b.iter().any(|s| contains(s.span(), site));
-            let at = blocks.0.iter().position(holds).ok_or(None)?;
+            let holds = |b: &Vec<(Loc, Loc)>| b.iter().any(|s| contains(*s, site));
+            let at = spans.iter().position(holds).ok_or(None)?;
             by_block.entry(at).or_default().push(*site);
         }
         let tail = tail
@@ -614,16 +618,13 @@ impl<'c, 'a> Outliner<'c, 'a> {
         only
     }
 
-    /// [`Self::try_stmts`], which gives the same for the same statements.
-    fn tried(&self, own: &Own, stmts: &[syn::Stmt], tail: bool) -> Rc<Attempt> {
+    /// [`Self::try_stmts`], which gives the same for the same statements:
+    /// `key` is where they start and end.
+    fn tried(&self, own: &Own, stmts: &[syn::Stmt], key: (Loc, Loc), tail: bool) -> Rc<Attempt> {
         let failed = |why: String| Attempt {
             by_field: None,
             whole: Err(why),
         };
-        let (Some(first), Some(last)) = (stmts.first(), stmts.last()) else {
-            return Rc::new(failed("no statements".into()));
-        };
-        let key = (start(first.span()), syn_span(last.span()).1);
         let of = own.d.def_id;
         let known = &self.memo.tried;
         if let Some(known) = known.borrow().get(&of).and_then(|t| t.get(&key)) {
@@ -928,7 +929,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
             let unset = own.unset.iter().find(|(name, u)| {
                 local.name.as_ref() == Some(name)
                     && at.file_id == span.0
-                    && contains(u.span(), &at)
+                    && contains(syn_span(u.span()), &at)
                     && !inside(&at, span)
             });
             unset.map(|(_, u)| u.to_token_stream())
@@ -1788,8 +1789,7 @@ fn inside(d: &SpanData, (file, lo, hi): InFile) -> bool {
     lo <= b && e <= hi
 }
 
-fn contains(s: proc_macro2::Span, d: &SpanData) -> bool {
-    let (lo, hi) = syn_span(s);
+fn contains((lo, hi): (Loc, Loc), d: &SpanData) -> bool {
     inside(d, (d.file_id, lo, hi))
 }
 

@@ -400,7 +400,7 @@ pub(crate) fn is_test(d: &FunDecl) -> bool {
         .attr_info
         .attributes
         .iter()
-        .any(|a| format!("{a:?}").contains("RustcTestEntrypointMarker"))
+        .any(|a| matches!(a, Attribute::Builtin(AttributeKind::RustcTestEntrypointMarker)))
 }
 
 /// Whether `d` is a test that passes when it panics.
