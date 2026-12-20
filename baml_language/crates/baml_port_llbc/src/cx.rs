@@ -1260,7 +1260,12 @@ impl<'a> Cx<'a> {
     /// Whether `r` is a std type that is plain data with a rule of its own
     /// for crossing by value.
     pub(crate) fn is_std_data(&self, r: &TypeDeclRef) -> bool {
-        self.std_number(r).is_some() || self.int_range(r).is_some()
+        self.std_number(r).is_some() || self.int_range(r).is_some() || self.is_ordering(r)
+    }
+
+    /// Whether `r` is `cmp::Ordering`, which is `baml.ops.Ordering` in BAML.
+    pub(crate) fn is_ordering(&self, r: &TypeDeclRef) -> bool {
+        matches!(self.adt(r), Adt::Foreign(k) if k == "core::cmp::Ordering")
     }
 
     /// The keys of the std map or set `r`, and the values of a map, when it

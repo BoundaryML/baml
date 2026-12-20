@@ -1076,6 +1076,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                 let name = if inclusive { "RangeInclusive" } else { "Range" };
                 format!("::core::ops::{name}<{}>", args[0])
             }
+            _ if self.cx.is_ordering(r) => ORDERING.0.into(),
             _ if let Some(n) = self.cx.std_number(r) => match n {
                 StdNumber::NonZero => format!("::core::num::NonZero<{}>", args[0]),
                 StdNumber::Ipv4 => "::core::net::Ipv4Addr".into(),
@@ -1397,6 +1398,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                             self.ty(bound)?
                         )
                     }
+                    _ if self.cx.is_ordering(r) => ordering(v, ORDERING.1, ORDERING.0),
                     _ if let Some(n) = self.cx.std_number(r) => {
                         let bits = self.nested(&std_number_ty(n, r), v)?;
                         match n {
@@ -1549,6 +1551,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                             "{{ let __r = {v}; {wide} let (__a, __b): (i128, i128) = {ends}; let __n = {narrow}; ::baml_bindings::rstd::{class}::Owned {{ start: __n(__a), end: __n(__b) }} }}"
                         )
                     }
+                    _ if self.cx.is_ordering(r) => ordering(v, ORDERING.0, ORDERING.1),
                     _ if let Some(n) = self.cx.std_number(r) => {
                         let bits = match n {
                             StdNumber::NonZero => format!("{v}.get()"),
@@ -2307,6 +2310,19 @@ pub(crate) fn source_path(cx: &Cx, id: impl Into<ItemId>) -> String {
 }
 
 const EXIT_CODE: &str = "std::process::ExitCode";
+
+/// `cmp::Ordering`, and the enum a binding has for `baml.ops.Ordering`.
+const ORDERING: (&str, &str) = (
+    "::core::cmp::Ordering",
+    "::baml_bindings::baml::ops::Ordering",
+);
+
+/// The ordering `v` of the enum `from`, as one of the enum `to`.
+fn ordering(v: &str, from: &str, to: &str) -> String {
+    let arm = |name: &str| format!("{from}::{name} => {to}::{name}");
+    let arms = ["Less", "Equal", "Greater"].map(arm).join(", ");
+    format!("match {v} {{ {arms} }}")
+}
 
 /// The prelude every filled binding crate gets.
 /// What runs the future of an `async fn` kept in Rust to its end, on the

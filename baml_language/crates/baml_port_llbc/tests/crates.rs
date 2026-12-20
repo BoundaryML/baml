@@ -851,15 +851,19 @@ fn passed() {
     }
 }
 
-/// A helper of the port's that only a pass over the finished code calls is
-/// in the port: here the one that gives the list of tuples a loop goes over
-/// its type.
+/// A `cmp::Ordering` crosses by value, to a function kept in Rust and from
+/// one.
 #[test]
 fn ordered() {
     port_with(
         "ordered",
         &["--package", "ordered", "--leaf", "ranks"],
-        &["ordered::main", "ordered::name"],
+        &[
+            "ordered::main",
+            "ordered::name",
+            "ordered::compare",
+            "ordered::allowed",
+        ],
         &[],
         &[],
     );
