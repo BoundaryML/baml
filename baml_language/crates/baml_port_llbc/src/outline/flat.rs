@@ -36,6 +36,8 @@ pub(super) struct Flat {
     stmts: Vec<Stmt>,
     /// The statements being read, innermost last.
     open: Vec<usize>,
+    /// See [`super::breaks_that_leave`].
+    pub(super) leaving: BTreeSet<llbc::StatementId>,
 }
 
 impl Visitor for Flat {
@@ -90,6 +92,7 @@ impl Flat {
     pub(super) fn of(body: &llbc::Block) -> Flat {
         let mut flat = Flat::default();
         let ControlFlow::Continue(()) = VisitBody::visit(&mut flat, body);
+        super::breaks_that_leave(body, false, &mut vec![], &mut flat.leaving);
         flat
     }
 

@@ -771,12 +771,13 @@ impl<'c, 'a> Outliner<'c, 'a> {
             && !self.cx.is_unit(output)
             && sets_result(&body.body, span);
         let returns = scan.returns || scan.tries || is_tail;
+        let flat = self.flat(own);
         let Within {
             held,
             first,
             after,
             epi,
-        } = region(&body.body, span)?;
+        } = region(&body.body, span, &flat.leaving)?;
         if !epi.is_empty() && !returns {
             return Err("it leaves the function without a `return`".into());
         }
@@ -823,7 +824,6 @@ impl<'c, 'a> Outliner<'c, 'a> {
                 mentioned.insert(l.index());
             });
         }
-        let flat = self.flat(own);
         let flat::Outside {
             locals: mut outside,
             drops,
@@ -1515,12 +1515,14 @@ struct Within<'b> {
     epi: BTreeSet<llbc::StatementId>,
 }
 
-fn region(b: &llbc::Block, span: InFile) -> Result<Within<'_>, String> {
+/// See [`Within`]. `leaving` is what [`breaks_that_leave`] finds in the body.
+fn region<'b>(
+    b: &'b llbc::Block,
+    span: InFile,
+    leaving: &BTreeSet<llbc::StatementId>,
+) -> Result<Within<'b>, String> {
     let mut found: Vec<(&llbc::Block, usize)> = vec![];
     let mut epi = BTreeSet::new();
-    let mut leaving = BTreeSet::new();
-    breaks_that_leave(b, false, &mut vec![], &mut leaving);
-    let leaving = &leaving;
     within(b, span, leaving, &mut found, &mut epi);
     // A switch is not part of the source when all it holds is one branch
     // of an `if` before: the rest of a block whose other branch left it.
