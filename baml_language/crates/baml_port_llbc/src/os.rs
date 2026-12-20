@@ -80,6 +80,11 @@ pub(crate) fn fill(spec: &mut Spec) {
             "match &*__p1 { \"file\" => ::std::fs::remove_file(&__p0), \"dir\" => ::std::fs::remove_dir(&__p0), _ => ::std::fs::remove_dir_all(&__p0) }",
         ),
         (
+            "os_link",
+            "match &*__p2 { \"rename\" => ::std::fs::rename(&__p0, &__p1), \"hard_link\" => ::std::fs::hard_link(&__p0, &__p1), _ => crate::port_os::symlink(&__p0, &__p1) }",
+        ),
+        ("os_set_mode", "crate::port_os::set_mode(&__p0, __p1)"),
+        (
             "os_stdin_read",
             "crate::port_os::read(&mut ::std::io::stdin().lock(), __p0)",
         ),
@@ -92,6 +97,10 @@ pub(crate) fn fill(spec: &mut Spec) {
         (
             "os_args",
             "::std::env::args_os().map(|a| crate::port_shim::os_text(&a)).collect()",
+        ),
+        (
+            "os_temp_dir",
+            "crate::port_shim::os_text(&::std::env::temp_dir())",
         ),
         (
             "os_error",
@@ -146,6 +155,24 @@ pub mod port_os {
             .create(is("create"))
             .create_new(is("create_new"))
             .open(path)
+    }
+
+    pub fn symlink(from: &str, to: &str) -> io::Result<()> {
+        #[cfg(unix)]
+        return ::std::os::unix::fs::symlink(from, to);
+        #[cfg(not(unix))]
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub fn set_mode(path: &str, mode: i64) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use ::std::os::unix::fs::PermissionsExt;
+            let mode = u32::try_from(mode).expect("a mode");
+            ::std::fs::set_permissions(path, ::std::fs::Permissions::from_mode(mode))
+        }
+        #[cfg(not(unix))]
+        Err(io::ErrorKind::Unsupported.into())
     }
 
     fn kind(t: ::std::fs::FileType) -> String {

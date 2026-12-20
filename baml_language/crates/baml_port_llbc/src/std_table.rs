@@ -1848,6 +1848,20 @@ pub(crate) fn call(
             l.cx.need(Support::Os);
             rstd(l, &format!("fs_{method}"), vec![], args)
         }
+        "std::fs::rename" | "std::fs::hard_link" | "std::os::unix::fs::symlink" => {
+            l.cx.need(Support::Os);
+            args.push(Expr::str(method));
+            rstd(l, "fs_link", vec![], args)
+        }
+        "std::fs::set_permissions" => {
+            l.cx.need(Support::Os);
+            rstd(l, "fs_set_permissions", vec![], args)
+        }
+        "PermissionsExt for Permissions::from_mode" => big(take(&mut args, 0)),
+        "std::env::temp_dir" => {
+            l.cx.need(Support::Os);
+            rstd(l, "os_temp_dir", vec![], vec![])
+        }
         "std::fs::create_dir" | "std::fs::create_dir_all" => {
             l.cx.need(Support::Os);
             args.push(Expr::Lit(Lit::Bool(method == "create_dir_all")));

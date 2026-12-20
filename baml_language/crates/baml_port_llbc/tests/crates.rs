@@ -183,6 +183,7 @@ fn files() {
             "files::tree",
             "files::about",
             "files::written",
+            "files::moved",
         ],
         &[],
         &[],

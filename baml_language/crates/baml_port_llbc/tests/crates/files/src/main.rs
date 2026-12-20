@@ -164,6 +164,31 @@ fn written(path: &Path) -> io::Result<String> {
     Ok(format!("{n} {text:?}"))
 }
 
+/// Links, moves and locks a file, and says what each step left.
+fn moved(path: &Path) -> io::Result<String> {
+    let (link, other, soft) = (
+        path.with_extension("link"),
+        path.with_extension("other"),
+        path.with_extension("soft"),
+    );
+    fs::write(path, "kept")?;
+    fs::hard_link(path, &link)?;
+    let again = fs::hard_link(path, &link).map_err(|e| e.kind());
+    fs::rename(path, &other)?;
+    let gone = fs::metadata(path).is_err();
+    std::os::unix::fs::symlink(&other, &soft)?;
+    let pointed = fs::symlink_metadata(&soft)?.file_type().is_symlink();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o640))?;
+    let mode = fs::metadata(&link)?.permissions().mode() & 0o777;
+    let text = fs::read_to_string(&soft)?;
+    for made in [&link, &other, &soft] {
+        fs::remove_file(made)?;
+    }
+    let lost = fs::rename(path, &other).map_err(|e| e.kind());
+    let temp = !std::env::temp_dir().as_os_str().is_empty();
+    Ok(format!("{again:?} {gone} {pointed} {mode} {text} {lost:?} {temp}"))
+}
+
 fn show<T>(name: &str, r: io::Result<T>, text: fn(T) -> String) {
     match r {
         Ok(v) => println!("{name}: {}", text(v)),
@@ -188,6 +213,7 @@ fn main() {
     show("a directory", all_bytes(&data), |b| b.len().to_string());
     let scratch = std::env::current_exe().unwrap().with_extension("written");
     show("written", written(&scratch), |t| t);
+    show("moved", moved(&scratch), |t| t);
     for name in ["points.txt", "dangles.txt", "patterns.txt", "nothing"] {
         println!("{name}: {:?}", pointed_at(&data, name));
     }

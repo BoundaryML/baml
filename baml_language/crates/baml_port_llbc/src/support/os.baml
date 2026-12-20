@@ -47,6 +47,12 @@ rust function os_read_file(path: string) -> uint8array throws IoError
 rust function os_create_dir(path: string, all: bool) -> null throws IoError
 /// Removes the `file`, the empty `dir` or the `dir_all` at `path`.
 rust function os_remove(path: string, what: string) -> null throws IoError
+/// Moves `from` to `to` when `how` is `rename`, else makes `to` a `hard_link`
+/// or a `symlink` to `from`.
+rust function os_link(from: string, to: string, how: string) -> null throws IoError
+/// `fs::set_permissions` with the permissions of a Unix `mode`.
+rust function os_set_mode(path: string, mode: int) -> null throws IoError
+rust function os_temp_dir() -> string
 rust function os_args() -> string[]
 /// The `io::Error` of an error code of the system.
 rust function os_error(code: int) -> IoError
@@ -114,6 +120,14 @@ function fs_read_to_string(path: string) -> root.Ok<string> | root.Err<IoError> 
 
 function fs_create_dir(path: string, all: bool) -> root.Ok<null> | root.Err<IoError> {
   os_result<null>(() -> { os_create_dir(path, all) })
+}
+
+function fs_link(from: string, to: string, how: string) -> root.Ok<null> | root.Err<IoError> {
+  os_result<null>(() -> { os_link(from, to, how) })
+}
+
+function fs_set_permissions(path: string, mode: bigint) -> root.Ok<null> | root.Err<IoError> {
+  os_result<null>(() -> { os_set_mode(path, root.to_int(mode)) })
 }
 
 function fs_remove_file(path: string) -> root.Ok<null> | root.Err<IoError> {
