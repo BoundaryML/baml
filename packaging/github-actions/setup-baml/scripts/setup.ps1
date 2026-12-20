@@ -91,6 +91,7 @@ try {
     $ErrorActionPreference = "Continue"
     $RustJson = (& $Wrapper @RustArgs 2>$null | Out-String)
     $RustExit = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
     $ErrorActionPreference = $PrevErrorAction
     if ($RustExit -eq 0 -and $RustJson.Trim()) {
       $RustOutputs = ($RustJson | & node $Helper "rust-info" | Out-String)
