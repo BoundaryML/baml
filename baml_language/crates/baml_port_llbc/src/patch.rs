@@ -2361,4 +2361,50 @@ mod tests {
         assert!(of_target.get("path").is_none());
         assert!(doc.get("lints").is_none());
     }
+
+    #[test]
+    fn a_copy_made_again_keeps_what_is_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        for d in ["sub", "target"] {
+            std::fs::create_dir_all(from.join(d)).unwrap();
+        }
+        for (file, text) in [
+            ("a.rs", "fn a() {}"),
+            ("gone.rs", ""),
+            ("sub/b.rs", "fn b() {}"),
+            ("target/built", ""),
+        ] {
+            std::fs::write(from.join(file), text).unwrap();
+        }
+        let files = hash_dir(&from).unwrap().hex();
+        copy_dir(&from, &to).unwrap();
+        assert!(!to.join("target").exists());
+
+        // What a patch and a build do to the copy.
+        std::fs::write(to.join("a.rs"), "pub fn a() {}").unwrap();
+        std::fs::create_dir(to.join("target")).unwrap();
+        let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+        for kept in ["sub", "sub/b.rs"] {
+            let kept = std::fs::File::open(to.join(kept)).unwrap();
+            kept.set_modified(then).unwrap();
+        }
+        std::fs::write(from.join("target/built"), "again").unwrap();
+        assert_eq!(hash_dir(&from).unwrap().hex(), files);
+        std::fs::remove_file(from.join("gone.rs")).unwrap();
+        assert_ne!(hash_dir(&from).unwrap().hex(), files);
+
+        copy_dir(&from, &to).unwrap();
+        let text = |file: &str| std::fs::read_to_string(to.join(file)).unwrap();
+        assert_eq!(text("a.rs"), "fn a() {}");
+        assert!(!to.join("gone.rs").exists());
+        assert!(to.join("target").exists());
+        for kept in ["sub", "sub/b.rs"] {
+            let time = std::fs::metadata(to.join(kept))
+                .unwrap()
+                .modified()
+                .unwrap();
+            assert_eq!(time, then, "{kept}");
+        }
+    }
 }

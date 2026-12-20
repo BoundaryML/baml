@@ -136,3 +136,60 @@ impl Kept {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::patch::{Krate, Sources};
+
+    #[test]
+    fn a_copy_is_made_once_for_a_key() {
+        let out = tempfile::tempdir().unwrap();
+        let out = out.path();
+        let kept = Kept::new(out, "rust", &()).unwrap();
+        let copy = out.join("rust/a");
+        let manifest = copy.join("Cargo.toml");
+        let made = std::cell::Cell::new(0);
+        let make = || {
+            made.set(made.get() + 1);
+            std::fs::create_dir_all(&copy)?;
+            std::fs::write(&manifest, "[package]\n")?;
+            let mut sources = Sources::default();
+            let krate = Krate {
+                name: "a".into(),
+                package: "a".into(),
+                version: "0.1.0".into(),
+                path: "rust/a".into(),
+                member: false,
+                selected: false,
+                depth: None,
+                features: vec![],
+                externs: BTreeMap::new(),
+                git: None,
+            };
+            sources.crates.insert("a".into(), krate);
+            Ok(Walked::from(sources))
+        };
+        kept.copy(&copy, "one", make).unwrap();
+
+        // The port gives the manifest the crates its outlines name.
+        std::fs::write(&manifest, "[package]\n[dependencies]\n").unwrap();
+        let walked = kept.copy(&copy, "one", make).unwrap();
+        assert_eq!(made.get(), 1);
+        assert_eq!(
+            walked.changed_later(out),
+            BTreeSet::from([manifest.clone()])
+        );
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "[package]\n");
+
+        kept.copy(&copy, "other", make).unwrap();
+        assert_eq!(made.get(), 2);
+
+        std::fs::remove_dir_all(&copy).unwrap();
+        kept.copy(&copy, "other", make).unwrap();
+        assert_eq!(made.get(), 3);
+
+        kept.only(&BTreeSet::new()).unwrap();
+        assert!(!copy.exists() && !kept.record(&copy).exists());
+    }
+}
