@@ -21,6 +21,10 @@ use crate::units::Unit;
 const RECORD_EXTENSION: &str = ".merged.json";
 const CRATE_EXTENSION: &str = ".merged.postcard";
 
+/// How many merged crates a directory keeps: those of the things the latest
+/// ports covered.
+const MOST: usize = 4;
+
 /// A translation a merged crate is of: the number of its unit, the stem of
 /// its file, and a hash of the file.
 pub(crate) type Part = (usize, String, String);
@@ -111,8 +115,13 @@ impl Kept {
             return Ok(None);
         };
         let merged = self.merged(&record.key);
-        let is_current = self.key(&parts, &record.depths)? == record.key && merged.is_file();
-        Ok(is_current.then_some((merged, record.depths)))
+        if self.key(&parts, &record.depths)? != record.key || !merged.is_file() {
+            return Ok(None);
+        }
+        // Its time tells how lately a port covered this.
+        let used = std::fs::File::options().write(true).open(&merged)?;
+        used.set_modified(std::time::SystemTime::now())?;
+        Ok(Some((merged, record.depths)))
     }
 
     /// Keeps `merged`, the merged crate of `parts`, which give the units
@@ -140,14 +149,27 @@ impl Kept {
         };
         std::fs::write(&unnamed, serde_json::to_vec(&record)?)?;
         std::fs::rename(&unnamed, self.record())?;
-        let of_other_parts = |name: &str| {
-            name.strip_prefix(&self.covered)
-                .is_some_and(|rest| rest.starts_with('-') && rest.ends_with(CRATE_EXTENSION))
-        };
+        let mut others = vec![];
         for entry in std::fs::read_dir(&self.dir)? {
             let entry = entry?;
-            if entry.path() != file && of_other_parts(&entry.file_name().to_string_lossy()) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some((covered, _)) = (name.strip_suffix(CRATE_EXTENSION))
+                .and_then(|covered_and_key| covered_and_key.split_once('-'))
+            else {
+                continue;
+            };
+            if covered != self.covered {
+                let record = self.dir.join(format!("{covered}{RECORD_EXTENSION}"));
+                others.push((entry.metadata()?.modified()?, entry.path(), record));
+            } else if entry.path() != file {
                 std::fs::remove_file(entry.path())?;
+            }
+        }
+        others.sort();
+        for (_, merged, record) in others.iter().rev().skip(MOST - 1) {
+            std::fs::remove_file(merged)?;
+            if record.exists() {
+                std::fs::remove_file(record)?;
             }
         }
         Ok(())
