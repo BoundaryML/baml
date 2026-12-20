@@ -60,22 +60,12 @@ if [[ -n "$rust_profile_input" ]]; then
   rust_profile_input="$(printf '%s' "$rust_profile_input" | node "$helper" validate-rust-profile)"
 fi
 
-if [[ "${INPUT_CACHE_RUST:-true}" != "false" ]]; then
-  rust_args=(--project-dir "$project" __rust-info)
-  if [[ -n "$rust_profile_input" ]]; then
-    rust_args+=(--rust-profile "$rust_profile_input")
-  fi
-  if rust_json="$("$wrapper" "${rust_args[@]}" 2>/dev/null)"; then
-    printf '%s' "$rust_json" | node "$helper" rust-info >> "$GITHUB_OUTPUT"
-  else
-    {
-      printf 'needs-rust=false\n'
-      printf 'rust-version=\n'
-      printf 'rust-profile=%s\n' "${rust_profile_input:-release}"
-      printf 'rust-target-dir=\n'
-      printf 'rust-lockfile-hash=unlocked\n'
-    } >> "$GITHUB_OUTPUT"
-  fi
+rust_args=(--project-dir "$project" __rust-info)
+if [[ -n "$rust_profile_input" ]]; then
+  rust_args+=(--rust-profile "$rust_profile_input")
+fi
+if rust_json="$("$wrapper" "${rust_args[@]}" 2>/dev/null)"; then
+  printf '%s' "$rust_json" | node "$helper" rust-info >> "$GITHUB_OUTPUT"
 else
   {
     printf 'needs-rust=false\n'

@@ -80,27 +80,24 @@ try {
       throw "setup-baml: invalid rust-profile input"
     }
   }
-  $CacheRust = if ($env:INPUT_CACHE_RUST) { $env:INPUT_CACHE_RUST } else { "true" }
   $RustDetected = $false
-  if ($CacheRust -ne "false") {
-    $RustArgs = @("--project-dir", $Project, "__rust-info")
-    if ($RustProfileInput) {
-      $RustArgs += @("--rust-profile", $RustProfileInput)
+  $RustArgs = @("--project-dir", $Project, "__rust-info")
+  if ($RustProfileInput) {
+    $RustArgs += @("--rust-profile", $RustProfileInput)
+  }
+  $PrevErrorAction = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  $RustJson = (& $Wrapper @RustArgs 2>$null | Out-String)
+  $RustExit = $LASTEXITCODE
+  $global:LASTEXITCODE = 0
+  $ErrorActionPreference = $PrevErrorAction
+  if ($RustExit -eq 0 -and $RustJson.Trim()) {
+    $RustOutputs = ($RustJson | & node $Helper "rust-info" | Out-String)
+    if ($LASTEXITCODE -ne 0) {
+      throw "setup-baml: could not parse baml __rust-info output"
     }
-    $PrevErrorAction = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    $RustJson = (& $Wrapper @RustArgs 2>$null | Out-String)
-    $RustExit = $LASTEXITCODE
-    $global:LASTEXITCODE = 0
-    $ErrorActionPreference = $PrevErrorAction
-    if ($RustExit -eq 0 -and $RustJson.Trim()) {
-      $RustOutputs = ($RustJson | & node $Helper "rust-info" | Out-String)
-      if ($LASTEXITCODE -ne 0) {
-        throw "setup-baml: could not parse baml __rust-info output"
-      }
-      $RustOutputs.TrimEnd() | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-      $RustDetected = $true
-    }
+    $RustOutputs.TrimEnd() | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+    $RustDetected = $true
   }
   if (-not $RustDetected) {
     $FallbackProfile = if ($RustProfileInput) { $RustProfileInput } else { "release" }

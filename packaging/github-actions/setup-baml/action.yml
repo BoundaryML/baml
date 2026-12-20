@@ -54,7 +54,6 @@ runs:
         INPUT_TOOLCHAIN: ${{ inputs.toolchain }}
         INPUT_PROJECT: ${{ inputs.project }}
         INPUT_RUST_PROFILE: ${{ inputs.rust-profile }}
-        INPUT_CACHE_RUST: ${{ inputs.cache-rust }}
       run: bash "$GITHUB_ACTION_PATH/scripts/setup.sh"
 
     - name: Install BAML
@@ -66,27 +65,26 @@ runs:
         INPUT_TOOLCHAIN: ${{ inputs.toolchain }}
         INPUT_PROJECT: ${{ inputs.project }}
         INPUT_RUST_PROFILE: ${{ inputs.rust-profile }}
-        INPUT_CACHE_RUST: ${{ inputs.cache-rust }}
       run: '& "$env:GITHUB_ACTION_PATH/scripts/setup.ps1"'
 
     - name: Install pinned Rust toolchain
-      if: runner.os != 'Windows' && steps.setup-unix.outputs.needs-rust == 'true'
+      if: runner.os != 'Windows' && inputs.cache-rust != 'false' && steps.setup-unix.outputs.needs-rust == 'true'
       shell: bash
       env:
         RUST_VERSION: ${{ steps.setup-unix.outputs.rust-version }}
-      run: rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+      run: rustup toolchain install "$RUST_VERSION" --profile minimal -c rustfmt --no-self-update
 
     - name: Install pinned Rust toolchain
-      if: runner.os == 'Windows' && steps.setup-windows.outputs.needs-rust == 'true'
+      if: runner.os == 'Windows' && inputs.cache-rust != 'false' && steps.setup-windows.outputs.needs-rust == 'true'
       shell: pwsh
       env:
         RUST_VERSION: ${{ steps.setup-windows.outputs.rust-version }}
       run: |
-        & rustup toolchain install $env:RUST_VERSION --profile minimal --no-self-update
+        & rustup toolchain install $env:RUST_VERSION --profile minimal -c rustfmt --no-self-update
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     - name: Cache Cargo and BAML Rust target
-      if: steps.setup-unix.outputs.needs-rust == 'true' || steps.setup-windows.outputs.needs-rust == 'true'
+      if: inputs.cache-rust != 'false' && (steps.setup-unix.outputs.needs-rust == 'true' || steps.setup-windows.outputs.needs-rust == 'true')
       uses: actions/cache@v6
       with:
         path: |
