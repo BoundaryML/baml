@@ -15,3 +15,12 @@ class DecryptionFailure {
     /// which input was wrong.
     reason: string,
 }
+
+/// Cryptographic key material could not be parsed or validated — for example,
+/// a malformed PEM block, an unsupported encoding, or an invalid RSA private
+/// key.
+class InvalidKey {
+    /// A short description of why the key was rejected, without quoting raw
+    /// key material.
+    message: string,
+}

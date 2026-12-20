@@ -479,6 +479,24 @@ macro_rules! for_each_corpus_suite {
                 cranelift_envs = [];
 
             // ================================================================
+            // `baml.crypto` (SHA-256, HMAC-SHA256, RSA-SHA256)
+            // ================================================================
+
+            e2e_baml_suite_crypto:
+                root = "baml_src",
+                suite = "crypto",
+                files = [
+                    "crypto/sha2.baml",
+                    "crypto/hmac.baml",
+                    "crypto/rsa.baml",
+                ],
+                // `std_crypto`'s `Sha256` handle has no `clone_fn` in `bex2_runtime` yet.
+                excludes = ["*sha256_deep_copy_is_independent*"],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            // ================================================================
             // Values, Dispatch, Reflection, and Core Language
             // ================================================================
 

@@ -758,6 +758,55 @@ impl<'s>
         Self::Error(err)
     }
 }
+impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::HmacSha256::Instance>>
+    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::HmacSha256::Instance>>
+{
+    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::HmacSha256::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::crypto::HmacSha256::Instance>>
+    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::crypto::HmacSha256::Instance>>
+{
+    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::HmacSha256::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl ::core::convert::From<crate::crypto::InvalidKey::Owned>
+    for OwnedThrow<crate::crypto::InvalidKey::Owned>
+{
+    fn from(err: crate::crypto::InvalidKey::Owned) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::InvalidKey::Instance>>
+    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::InvalidKey::Instance>>
+{
+    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::InvalidKey::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::crypto::InvalidKey::Instance>>
+    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::crypto::InvalidKey::Instance>>
+{
+    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::InvalidKey::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::RsaSha256::Instance>>
+    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::RsaSha256::Instance>>
+{
+    fn from(err: ::baml_native_rt::Root<'s, crate::crypto::RsaSha256::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::crypto::RsaSha256::Instance>>
+    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::crypto::RsaSha256::Instance>>
+{
+    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::crypto::RsaSha256::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
 impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::crypto::Sha256::Instance>>
     for GcThrow<'s, ::baml_native_rt::Root<'s, crate::crypto::Sha256::Instance>>
 {
@@ -5871,6 +5920,256 @@ pub mod crypto {
                 }
             };
             unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+        }
+    }
+    pub mod HmacSha256 {
+        pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_10_HmacSha256: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_10_HmacSha256,
+                    )
+                }
+            }
+        }
+        #[inline]
+        pub fn downcast<
+            'a,
+            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
+        >(
+            val: __R,
+        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_10_HmacSha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::downcast_instance::<Instance>(
+                    val.into(),
+                    __baml_class_4_baml_1_6_crypto_10_HmacSha256,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_10_HmacSha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_10_HmacSha256,
+                    value,
+                )
+            }
+        }
+    }
+    pub mod InvalidKey {
+        pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_10_InvalidKey,
+                    )
+                }
+            }
+        }
+        #[derive(Debug, Clone)]
+        pub struct Owned {
+            pub message: ::std::string::String,
+        }
+        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
+            type Marker = Instance;
+        }
+        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
+            type Marker = Instance;
+        }
+        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
+            unsafe fn from_raw(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+                raw: ::baml_native_rt::__glue::RawVal,
+            ) -> Self {
+                let _ = (ctx, raw);
+                Self {
+                    message: unsafe {
+                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
+                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
+                        })
+                    },
+                }
+            }
+        }
+        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
+            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
+        {
+            #[inline]
+            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
+                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
+                }
+                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
+                let __v =
+                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
+                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
+                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
+                unsafe {
+                    ::baml_native_rt::__glue::alloc_instance_by_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_10_InvalidKey,
+                        &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_10_InvalidKey,
+                    )
+                }
+            }
+        }
+        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
+            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
+        {
+            #[inline]
+            unsafe fn into_thrown_raw(
+                self,
+                ctx: *mut __C,
+            ) -> (::baml_native_rt::__glue::RawVal, bool) {
+                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
+                (
+                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
+                    false,
+                )
+            }
+        }
+        #[inline]
+        pub fn downcast<
+            'a,
+            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
+        >(
+            val: __R,
+        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::downcast_instance::<Instance>(
+                    val.into(),
+                    __baml_class_4_baml_1_6_crypto_10_InvalidKey,
+                )
+            }
+        }
+        #[inline]
+        pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
+            __gc: &mut __G,
+            message: crate::__rt::Root<'s, crate::__rt::Str>,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_10_InvalidKey: *const u8;
+            }
+            let __gc = __gc.as_mut();
+            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
+            let __out = {
+                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
+                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
+                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
+                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
+                unsafe {
+                    ::baml_native_rt::__glue::alloc_instance_by_class(
+                        __ctx,
+                        __baml_class_4_baml_1_6_crypto_10_InvalidKey,
+                        &__fields,
+                    )
+                }
+            };
+            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+        }
+    }
+    pub mod RsaSha256 {
+        pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_9_RsaSha256: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_9_RsaSha256,
+                    )
+                }
+            }
+        }
+        #[inline]
+        pub fn downcast<
+            'a,
+            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
+        >(
+            val: __R,
+        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_9_RsaSha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::downcast_instance::<Instance>(
+                    val.into(),
+                    __baml_class_4_baml_1_6_crypto_9_RsaSha256,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_crypto_9_RsaSha256: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_6_crypto_9_RsaSha256,
+                    value,
+                )
+            }
         }
     }
     pub mod Sha256 {
