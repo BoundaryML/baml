@@ -589,6 +589,7 @@ impl BexScheduler {
                         self.request_preempt_slot(slot);
                     }
                 }
+                self.poison_active_pinned_stack_limits();
                 if drain_timed_out {
                     self.wake_all_workers();
                 }

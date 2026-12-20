@@ -2388,6 +2388,12 @@ impl BexScheduler {
                 turn.mark_run_start(self, ws);
             }
             worker.set_task_stack_limit(t.stack_limit);
+            // Dekker `SeqCst` pair with `shutdown_background_workers()` / `detach()`
+            // (`shutdown.store(true, SeqCst)` -> `poison_active_pinned_stack_limits()`)
+            // so installing `t.stack_limit` never clears an in-flight shutdown poison.
+            if self.shutdown.load(Ordering::SeqCst) {
+                worker.stack_limit().store(usize::MAX, Ordering::SeqCst);
+            }
 
             // 5. Enter compiled BAML code via the active execution backend.
             // SAFETY: `task` is prepared and installed on `worker`.

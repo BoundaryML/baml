@@ -861,7 +861,7 @@ impl OsThreadInner {
                 deferred_baml.push(item);
                 continue;
             }
-            self.execute_item(arc_self, item);
+            Self::execute_item(item);
         }
 
         let rearm = {
@@ -884,7 +884,8 @@ impl OsThreadInner {
                 // If only deferred BAML tasks remain while a pinned mutator is actively
                 // running on this thread, skip synchronous re-arming (a custom wake that
                 // calls `drain()` inline would recurse until stack overflow). The outer
-                // `execute_item` re-arms once the pinned mutator detaches.
+                // `drain_pending_with_arc` boundary (or `pump_until_shutdown`) drives the
+                // remaining deferred items once the pinned mutator detaches.
                 #[cfg(not(stackless))]
                 let defer_wake = had_deferred
                     && !has_runnable_now
@@ -903,10 +904,8 @@ impl OsThreadInner {
         }
     }
 
-    #[cfg_attr(stackless, allow(clippy::needless_pass_by_value, clippy::unused_self))]
-    fn execute_item(&self, arc_self: Option<&Arc<Self>>, item: MailboxItem) {
-        #[cfg(stackless)]
-        let _ = arc_self;
+    #[cfg_attr(stackless, allow(clippy::needless_pass_by_value))]
+    fn execute_item(item: MailboxItem) {
         match item {
             MailboxItem::Callback { run, data, .. } => {
                 let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
@@ -919,19 +918,6 @@ impl OsThreadInner {
                     let _ = catch_unwind(AssertUnwindSafe(|| {
                         sched.run_pinned_task_step(task);
                     }));
-                }
-                // After the pinned mutator detaches, re-arm the loop wake if any
-                // deferred BAML tasks (or newly queued items) are waiting.
-                let rearm = {
-                    let state = self.state.lock().unwrap();
-                    if state.queue.is_empty() {
-                        None
-                    } else {
-                        self.reserve_wake_locked(&state)
-                    }
-                };
-                if let Some((custom_wake, dispatch_os_queue)) = rearm {
-                    self.dispatch_reserved_wake(arc_self, custom_wake, dispatch_os_queue);
                 }
             }
         }
@@ -961,7 +947,7 @@ impl OsThreadInner {
                 }
             };
             match next {
-                Some(item) => self.execute_item(None, item),
+                Some(item) => Self::execute_item(item),
                 None => break,
             }
         }
