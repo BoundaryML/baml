@@ -22,3 +22,5 @@ If infisical CLI _is_ available, then feel free to use it as some scripts use it
 
 When you are done coding, you should always run:
 `cargo fmt -- --config imports_granularity="Crate" --config group_imports="StdExternalCrate"` in `baml_language/` if you changed any Rust files there. It will solve linter issues.
+
+Before creating or editing a pull request (`gh pr create` / `gh pr edit`), read `.github/PR_DESCRIPTION_GUIDE.md`, capture real before/after output from the base commit and your branch, and run `python3 .github/scripts/pr_description_lint.py` to check the title and body.

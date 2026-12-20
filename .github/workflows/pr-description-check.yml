@@ -1,0 +1,192 @@
+# Checks PR titles and descriptions against `.github/PR_DESCRIPTION_GUIDE.md`.
+#
+# Week 1 rollout runs in advisory mode (`ENFORCE: "false"`): it posts/updates a
+# single sticky comment with deterministic + LLM feedback without blocking merge.
+# For Week 2 hard enforcement, flip `ENFORCE` to `"true"` and require the
+# `PR Description Check` status check in the branch ruleset.
+#
+# Security: uses `pull_request_target` so fork PRs still get checked, while ONLY
+# checking out `.github/PR_DESCRIPTION_GUIDE.md` and `.github/scripts/` from the
+# trusted base branch (`github.event.pull_request.base.ref`) — never PR head code.
+
+name: PR Description Check
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - edited
+      - reopened
+      - ready_for_review
+      - synchronize
+      - labeled
+      - unlabeled
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-description-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  # Flip to "true" in Week 2 after tuning advisory feedback.
+  ENFORCE: "false"
+
+jobs:
+  pr-description-check:
+    name: PR Description Check
+    if: >-
+      !github.event.pull_request.draft &&
+      !contains(fromJSON('["dependabot[bot]", "renovate[bot]", "github-actions[bot]"]'), github.event.pull_request.user.login) &&
+      !contains(github.event.pull_request.labels.*.name, 'pr-desc:waive')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: boundary-tools-prod
+    steps:
+      - name: Check out trusted PR guide and scripts from default branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .github/PR_DESCRIPTION_GUIDE.md
+            .github/scripts
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Fetch PR metadata and check sticky comment cache
+        id: prep
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const crypto = require('crypto');
+
+            const pr = context.payload.pull_request;
+            const title = pr.title || '';
+            const body = pr.body || '';
+            fs.writeFileSync('/tmp/pr-title.txt', title, 'utf8');
+            fs.writeFileSync('/tmp/pr-body.txt', body, 'utf8');
+
+            const contentHash = crypto
+              .createHash('sha256')
+              .update(`${title.trim()}\n---\n${body.trim()}`, 'utf8')
+              .digest('hex')
+              .slice(0, 16);
+            core.setOutput('content_hash', contentHash);
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr.number,
+              per_page: 100,
+            });
+            const marker = '<!-- baml-pr-description-check -->';
+            const existing = comments.find((c) => (c.body || '').includes(marker));
+            core.setOutput('existing_comment_id', existing ? String(existing.id) : '');
+
+            const hashTag = `<!-- pr-desc-hash:${contentHash} -->`;
+            const existingBody = existing ? existing.body || '' : '';
+            const sameHashOnSync =
+              context.payload.action === 'synchronize' &&
+              existing &&
+              existingBody.includes(hashTag);
+            const cachedFail =
+              sameHashOnSync && existingBody.includes('<!-- pr-desc-status:fail -->');
+
+            if (cachedFail && process.env.ENFORCE === 'true') {
+              core.setFailed('PR description check failed on this title/body. Edit the PR description to re-run.');
+              return;
+            }
+
+            // Skip redundant LLM calls on `synchronize` when title/body didn't change.
+            const skipRun =
+              sameHashOnSync ||
+              (context.payload.action === 'synchronize' && !existing && process.env.ENFORCE !== 'true');
+            core.setOutput('skip_run', skipRun ? 'true' : 'false');
+
+            if (skipRun) {
+              core.info('PR title/body unchanged on synchronize; skipping re-evaluation.');
+              return;
+            }
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+            fs.writeFileSync(
+              '/tmp/pr-changed-files.txt',
+              files.map((f) => f.filename).join('\n'),
+              'utf8',
+            );
+
+      - name: Run PR description linter and semantic judge
+        id: judge
+        if: steps.prep.outputs.skip_run != 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          flags=()
+          if [ "$ENFORCE" != "true" ]; then
+            flags+=(--advisory)
+          fi
+          set +e
+          python3 .github/scripts/pr_description_judge.py \
+            --title-file /tmp/pr-title.txt \
+            --body-file /tmp/pr-body.txt \
+            --guide-file .github/PR_DESCRIPTION_GUIDE.md \
+            --changed-files-file /tmp/pr-changed-files.txt \
+            --json-out /tmp/pr-judge-result.json \
+            --comment-out /tmp/pr-judge-comment.md \
+            "${flags[@]}"
+          rc=$?
+          set -e
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Upsert sticky PR comment
+        if: steps.prep.outputs.skip_run != 'true'
+        uses: actions/github-script@v7
+        env:
+          EXISTING_COMMENT_ID: ${{ steps.prep.outputs.existing_comment_id }}
+        with:
+          script: |
+            const fs = require('fs');
+            const prNumber = context.payload.pull_request.number;
+            const result = JSON.parse(fs.readFileSync('/tmp/pr-judge-result.json', 'utf8'));
+            const commentBody = fs.readFileSync('/tmp/pr-judge-comment.md', 'utf8');
+            const existingId = process.env.EXISTING_COMMENT_ID
+              ? Number(process.env.EXISTING_COMMENT_ID)
+              : null;
+
+            // Avoid comment noise on PRs that pass on the first try; only update if
+            // a previous comment exists (so authors see it flip to passed).
+            if (result.pass && !existingId) {
+              core.info('PR description passed; skipping new comment.');
+              return;
+            }
+
+            if (existingId) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existingId,
+                body: commentBody,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                body: commentBody,
+              });
+            }
+
+      - name: Enforce verdict
+        if: steps.prep.outputs.skip_run != 'true' && env.ENFORCE == 'true' && steps.judge.outputs.exit_code != '0'
+        run: |
+          echo "::error::PR description check failed. See the sticky PR comment for details."
+          exit 1
