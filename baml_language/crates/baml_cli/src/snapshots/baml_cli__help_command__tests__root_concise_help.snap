@@ -24,7 +24,7 @@ Commands:
   login        Shortcut for `baml cloud auth login`
   logout       Shortcut for `baml cloud auth logout`
   ide          Install or manage IDE integration assets
-  skill        Add or refresh the toolchain's BAML agent skill for this project
+  skill        Teach coding agents this version of BAML
   telemetry    Show or change BAML CLI telemetry preferences
   help         Display documentation for a command
   lsp          Start a language server

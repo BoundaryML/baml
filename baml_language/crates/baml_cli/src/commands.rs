@@ -21,6 +21,7 @@ use crate::{
     cloud::CloudScope,
     output::{run_command, run_raw},
     recordings::{Backend, Query, RecordingsCommands},
+    skill_command::SkillCommand,
 };
 
 pub(crate) const fn release_version() -> &'static str {
@@ -191,13 +192,10 @@ pub(crate) enum Commands {
 
     #[command(
         subcommand,
-        about = "Add or refresh the toolchain's BAML agent skill for this project",
-        after_long_help = "Examples:\n  Add the bundled skill:\n    baml skill add\n\n  Add in a specific project:\n    baml skill add --project-dir ./my-project"
+        about = "Teach coding agents this version of BAML",
+        after_long_help = "Examples:\n  Add the skill to this project:\n    baml skill add\n\n  Print the guide it points at:\n    baml skill show"
     )]
     Skill(crate::skill_command::SkillCommand),
-
-    #[command(subcommand, about = "Deprecated alias for `baml skill`", hide = true)]
-    Agent(crate::skill_command::AgentCommand),
 
     #[command(
         about = "Show or change BAML CLI telemetry preferences",
@@ -377,10 +375,6 @@ impl RuntimeCli {
         let cx =
             crate::output::context(self.output.format, self.global.project_dir.clone(), caller);
 
-        if self.command.requires_agent_skill() {
-            crate::skill_check::check(cx.project_dir.as_deref())?;
-        }
-
         // Fire anonymous, best-effort telemetry for this invocation. The
         // event is appended to an on-disk queue (one atomic write); on drop
         // of the guard (after the match below returns) the queue file is
@@ -428,10 +422,8 @@ impl RuntimeCli {
             Commands::Login(args) => crate::auth::AuthCommands::run_one(args, cx),
             Commands::Logout(args) => crate::auth::AuthCommands::run_one(args, cx),
             Commands::Ide(crate::ide_command::IdeCommand::Install(args)) => run_command(args, cx),
-            Commands::Skill(crate::skill_command::SkillCommand::Add(args)) => run_command(args, cx),
-            Commands::Agent(crate::skill_command::AgentCommand::Install(args)) => {
-                run_command(&crate::skill_command::DeprecatedAgentInstall(args), cx)
-            }
+            Commands::Skill(SkillCommand::Add(args)) => run_command(args, cx),
+            Commands::Skill(SkillCommand::Show(args)) => run_command(args, cx),
             Commands::Telemetry(args) => run_command(args, cx),
             Commands::Help(args) => run_command(args, cx),
             Commands::LanguageServer(args) => run_raw(args, cx),
@@ -439,28 +431,6 @@ impl RuntimeCli {
             // Handled by the early return above, before telemetry wiring.
             Commands::FlushTelemetry(args) => args.run(),
         }
-    }
-}
-
-impl Commands {
-    /// Commands an agent runs while writing BAML need the matching skill.
-    fn requires_agent_skill(&self) -> bool {
-        matches!(
-            self,
-            Self::New(_)
-                | Self::Init(_)
-                | Self::Check(_)
-                | Self::Format(_)
-                | Self::Test(_)
-                | Self::Run(_)
-                | Self::Build(_)
-                | Self::Bridge(_)
-                | Self::Describe(_)
-                | Self::CodeQuality(_)
-                | Self::Playground(_)
-                | Self::Query(_)
-                | Self::Local(_)
-        )
     }
 }
 
@@ -734,10 +704,8 @@ mod tests {
             &["baml", "build", "main", "--output-format", "debug"],
             &["baml", "run", "main", "--output-format", "debug"],
             &["baml", "codequality", "--output-format", "table"],
-            &["baml", "agent", "install", "--dir", "x"],
+            &["baml", "agent", "install"],
             &["baml", "skill", "add", "--dir", "x"],
-            &["baml", "check", "--agent-skill-check", "off"],
-            &["baml", "check", "--agent-skill-check=off"],
         ] {
             assert!(
                 RuntimeCli::command().try_get_matches_from(argv).is_err(),

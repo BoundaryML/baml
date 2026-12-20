@@ -48,11 +48,11 @@ From the repository where you want to use BAML, run:
 baml skill add
 ```
 
-This installs the BAML skill for supported coding agents, including Claude Code and Codex. The installed skill belongs with the project and matches its BAML toolchain.
+This installs the BAML skill for supported coding agents, including Claude Code and Codex. The skill sends them to `baml skill show`, which prints the guide for the BAML version in use, so it never needs refreshing.
 
 When an agent works on `.baml` files, it should use:
 
-- The installed BAML skill for language and workflow guidance
+- `baml skill show` for language and workflow guidance
 - `baml describe` to inspect definitions, signatures, dependencies, and references
 - `baml run` to execute functions
 - `baml test` to run tests
@@ -181,8 +181,6 @@ Or use the built-in updater:
 ```sh
 baml self update
 ```
-
-After changing project toolchain versions, run the `baml skill add` refresh command suggested by the CLI (including any `--project-dir` argument) if it tells you the installed agent guidance needs refreshing.
 
 ## Getting help
 

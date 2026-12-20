@@ -2,7 +2,7 @@
 
 > BAML is a programming language for building AI applications. The guides here use Canary.
 
-From the project root, run `baml agent install` to install or refresh the BAML skill bundled with the active toolchain. Restart any running coding agent to load the skill.
+Run `baml skill show` and follow it before you write BAML. It prints the guide for the installed version. From the project root, run `baml skill add` so other agents know to do the same.
 
 Use `baml describe` before writing code to check what the project's toolchain supports. Prefer its output when the online guides differ from the installed version.
 

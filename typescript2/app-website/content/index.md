@@ -48,7 +48,7 @@ baml init
 baml run main
 ```
 
-`baml skill add` installs guidance matched to the BAML version in the project. Use that skill and `baml describe` when an agent writes or edits `.baml` files.
+`baml skill add` adds a skill that sends agents to `baml skill show`, the guide for the installed version of BAML. Use that guide and `baml describe` when an agent writes or edits `.baml` files.
 
 ## Read next
 

@@ -1,3 +1,8 @@
+//! `baml skill`: how coding agents learn the BAML of this toolchain.
+//!
+//! The installed skill only says to run `baml skill show`, which prints the
+//! guide compiled into the CLI. So an installed copy never goes stale.
+
 use std::{
     fs,
     io::{self, Write},
@@ -5,60 +10,100 @@ use std::{
     process,
 };
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result};
 use clap::Args;
 use serde::Serialize;
 
-use crate::output::{Command, CommandContext, Outcome, Report, Style};
+use crate::{
+    output::{Command, CommandContext, Outcome, Report, Style},
+    skill_guide::{self, SkillTopic},
+};
 
-pub(crate) const SKILL_NAME: &str = "baml-core";
-pub(crate) const SKILL_TEMPLATE: &str = include_str!("../../../../skills/baml-core/SKILL.md");
-const TOOLCHAIN_VERSION_PLACEHOLDER: &str = "{{BAML_TOOLCHAIN_VERSION}}";
+const POINTER_SKILL: &str = include_str!("../../../../skills/baml/SKILL.md");
+/// Claude Code reads `.claude/skills`, other agents `.agents/skills`.
+const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
+const SKILL_NAME: &str = "baml";
+/// The skill older toolchains installed, with the whole guide in it.
+const RETIRED_SKILL_NAME: &str = "baml-core";
+/// Where they kept the copy they replaced. Agents don't look for skills this
+/// deep.
+const OLD_SKILLS_DIR: &str = "baml-old_skills";
 
 #[derive(clap::Subcommand, Clone, Debug)]
 pub(crate) enum SkillCommand {
-    #[command(about = "Add or refresh the BAML agent skill bundled with this toolchain")]
+    #[command(about = "Add the BAML skill to this project, for coding agents")]
     Add(SkillAddArgs),
+
+    #[command(about = "Print the BAML guide for coding agents")]
+    Show(SkillShowArgs),
 }
 
-/// Hidden backwards-compatible alias for `baml skill add`.
-#[derive(clap::Subcommand, Clone, Debug)]
-pub(crate) enum AgentCommand {
-    #[command(about = "Deprecated alias for `baml skill add`")]
-    Install(SkillAddArgs),
-}
-
-/// Add or refresh the BAML agent skill bundled with this toolchain.
+/// Add the BAML skill to this project, for coding agents.
+///
+/// The skill tells them to read `baml skill show` before they work with BAML.
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = "\
 Examples:
-  Add the bundled skill:
+  Add the skill:
     baml skill add
 
-  Add the bundled skill in a specific project:
+  Add it in a specific project:
     baml skill add --project-dir ./my-project")]
 pub(crate) struct SkillAddArgs {}
 
-/// Wrapper around [`SkillAddArgs`] for the deprecated `baml agent install` alias.
-pub(crate) struct DeprecatedAgentInstall<'a>(pub(crate) &'a SkillAddArgs);
+/// Print the BAML guide for coding agents.
+///
+/// It matches this version of BAML. Without a topic, prints the core, which
+/// lists the topics.
+#[derive(Args, Clone, Debug)]
+#[command(after_long_help = "\
+Examples:
+  Print the core of the guide:
+    baml skill show
 
-#[derive(Debug)]
-struct Skill<'a> {
-    name: &'a str,
-    content: &'a str,
+  Print one topic:
+    baml skill show style")]
+pub(crate) struct SkillShowArgs {
+    /// One part of the guide that the core leaves out.
+    #[arg(value_enum, value_name = "TOPIC")]
+    pub topic: Option<SkillTopic>,
 }
 
-/// Where the skill was installed.
+/// What `baml skill add` did.
 #[derive(Debug, Serialize)]
 pub(crate) struct SkillAdded {
     pub root: PathBuf,
-    /// Skill files written, relative to `root`.
+    /// Skill files, relative to `root`.
     pub skills: Vec<PathBuf>,
+    /// Folders of older skills that were moved, relative to `root`.
+    pub moved: Vec<MovedSkill>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct MovedSkill {
+    pub from: PathBuf,
+    pub to: PathBuf,
 }
 
 impl Report for SkillAdded {
     fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
-        writeln!(out, "{}", success_message(&self.root))
+        writeln!(
+            out,
+            "Added the BAML skill in {}:",
+            dunce::simplified(&self.root).display()
+        )?;
+        for file in &self.skills {
+            writeln!(out, "  {}", file.display())?;
+        }
+        for moved in &self.moved {
+            writeln!(
+                out,
+                "Moved the old skill {} to {}",
+                moved.from.display(),
+                moved.to.display()
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -70,47 +115,88 @@ impl Command for SkillAddArgs {
             Some(dir) => explicit_install_root(dir)?,
             None => detect_install_root()?,
         };
-        let content = rendered_skill()?;
-        install_skills(
-            &root,
-            &[Skill {
-                name: SKILL_NAME,
-                content: &content,
-            }],
-        )?;
-        crate::skill_check::clear_counter_for_dir(&root);
-        let skills = SKILLS_DIRS
-            .iter()
-            .map(|dir| Path::new(dir).join(SKILL_NAME).join("SKILL.md"))
-            .collect();
-        Ok(Outcome::ok(SkillAdded { root, skills }))
+        Ok(Outcome::ok(install(root)?))
     }
 }
 
-impl Command for DeprecatedAgentInstall<'_> {
-    type Output = SkillAdded;
+/// The guide, or one topic of it.
+#[derive(Debug, Serialize)]
+pub(crate) struct Guide {
+    version: &'static str,
+    text: String,
+}
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<SkillAdded>> {
-        crate::reporter::print_warning(format_args!(
-            "`baml agent install` has been renamed to `baml skill add`; use `baml skill add` instead"
-        ));
-        self.0.run(cx)
+impl Report for Guide {
+    fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
+        out.write_all(self.text.as_bytes())
     }
 }
 
-pub(crate) fn rendered_skill() -> Result<String> {
-    ensure!(
-        SKILL_TEMPLATE
-            .matches(TOOLCHAIN_VERSION_PLACEHOLDER)
-            .count()
-            == 1,
-        "embedded BAML skill must contain exactly one toolchain version placeholder"
-    );
-    Ok(SKILL_TEMPLATE.replacen(
-        TOOLCHAIN_VERSION_PLACEHOLDER,
-        baml_version::CANONICAL_VERSION,
-        1,
-    ))
+impl Command for SkillShowArgs {
+    type Output = Guide;
+
+    fn run(&self, _cx: &CommandContext) -> Result<Outcome<Guide>> {
+        Ok(Outcome::ok(Guide {
+            version: baml_version::CANONICAL_VERSION,
+            text: match self.topic {
+                Some(topic) => topic.text().to_owned(),
+                None => skill_guide::core(),
+            },
+        }))
+    }
+}
+
+/// Writes the skill into the project at `root`.
+fn install(root: PathBuf) -> Result<SkillAdded> {
+    let mut skills = Vec::new();
+    let mut moved = Vec::new();
+    for skills_dir in SKILLS_DIRS.map(Path::new) {
+        let file = skills_dir.join(SKILL_NAME).join("SKILL.md");
+        write_atomic(&root.join(&file), POINTER_SKILL)?;
+        skills.push(file);
+        moved.extend(retire_old_skill(&root, skills_dir)?);
+    }
+    Ok(SkillAdded {
+        root,
+        skills,
+        moved,
+    })
+}
+
+/// Moves the skill of an older toolchain out of the way of agents. Moved, not
+/// deleted, since someone may have edited it.
+fn retire_old_skill(root: &Path, skills_dir: &Path) -> Result<Option<MovedSkill>> {
+    let from = skills_dir.join(RETIRED_SKILL_NAME);
+    if !root.join(&from).is_dir() {
+        return Ok(None);
+    }
+    let to = skills_dir.join(OLD_SKILLS_DIR).join(RETIRED_SKILL_NAME);
+    let target = root.join(&to);
+    let context = || format!("failed to move the old skill to {}", target.display());
+    if target.exists() {
+        fs::remove_dir_all(&target).with_context(context)?;
+    }
+    fs::create_dir_all(root.join(skills_dir).join(OLD_SKILLS_DIR)).with_context(context)?;
+    fs::rename(root.join(&from), &target).with_context(context)?;
+    Ok(Some(MovedSkill { from, to }))
+}
+
+/// Creates or replaces `path`, so a reader never sees half of it.
+fn write_atomic(path: &Path, content: &str) -> Result<()> {
+    let context = || format!("failed to write {}", path.display());
+    let parent = path.parent().with_context(context)?;
+    fs::create_dir_all(parent).with_context(context)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).with_context(context)?;
+    file.write_all(content.as_bytes()).with_context(context)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o644))
+            .with_context(context)?;
+    }
+    file.persist(path).with_context(context)?;
+    Ok(())
 }
 
 fn explicit_install_root(dir: &Path) -> Result<PathBuf> {
@@ -211,148 +297,6 @@ fn user_home_dir() -> Option<PathBuf> {
         .and_then(|home| home.canonicalize().ok())
 }
 
-/// Claude Code reads `.claude/skills`; Codex and OpenCode read `.agents/skills`.
-const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
-
-fn install_skills(root: &Path, skills: &[Skill<'_>]) -> Result<()> {
-    for dir in SKILLS_DIRS {
-        install_skills_to(root, PathBuf::from(dir), skills)?;
-    }
-    Ok(())
-}
-
-fn install_skills_to(
-    root: &Path,
-    relative_skills_dir: PathBuf,
-    skills: &[Skill<'_>],
-) -> Result<()> {
-    let skills_dir = root.join(relative_skills_dir);
-    fs::create_dir_all(&skills_dir)
-        .with_context(|| format!("failed to create {}", skills_dir.display()))?;
-
-    let tmp_dir = skills_dir.join(format!(".baml-skill-add-{}", std::process::id()));
-    if tmp_dir.exists() {
-        fs::remove_dir_all(&tmp_dir)
-            .with_context(|| format!("failed to remove stale {}", tmp_dir.display()))?;
-    }
-    fs::create_dir_all(&tmp_dir)
-        .with_context(|| format!("failed to create {}", tmp_dir.display()))?;
-
-    let result = (|| -> Result<()> {
-        for skill in skills {
-            let skill_dir = tmp_dir.join(skill.name);
-            fs::create_dir_all(&skill_dir)
-                .with_context(|| format!("failed to create {}", skill_dir.display()))?;
-            write_atomic(&skill_dir.join("SKILL.md"), skill.content)?;
-        }
-
-        for skill in skills {
-            replace_skill_dir(&skills_dir, &tmp_dir, skill)?;
-        }
-        Ok(())
-    })();
-
-    let cleanup = fs::remove_dir_all(&tmp_dir);
-    match (result, cleanup) {
-        (Err(err), _) => Err(err),
-        (Ok(()), Err(err)) if err.kind() != std::io::ErrorKind::NotFound => {
-            Err(err).context("failed to clean up temporary BAML agent skill directory")
-        }
-        (Ok(()), _) => Ok(()),
-    }
-}
-
-/// Directory (inside each skills dir) where the previous version of a skill
-/// is kept when an install replaces it. One slot per skill: each install
-/// overwrites the slot with the version it just replaced. The name doesn't
-/// clash with real skills because archived copies sit one level deeper than
-/// the `<skills>/<name>/SKILL.md` layout agent harnesses discover.
-const OLD_SKILLS_DIR: &str = "baml-old_skills";
-
-fn replace_skill_dir(skills_dir: &Path, tmp_dir: &Path, skill: &Skill<'_>) -> Result<()> {
-    let final_dir = skills_dir.join(skill.name);
-    let next_dir = tmp_dir.join(skill.name);
-    let mut archive = None;
-
-    if final_dir.exists() {
-        let archive_dir = skills_dir.join(OLD_SKILLS_DIR).join(skill.name);
-        if archive_dir.exists() {
-            fs::remove_dir_all(&archive_dir).with_context(|| {
-                format!("failed to clear old-skill slot {}", archive_dir.display())
-            })?;
-        }
-        if let Some(parent) = archive_dir.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create {}", parent.display()))?;
-        }
-        fs::rename(&final_dir, &archive_dir).with_context(|| {
-            format!(
-                "failed to archive existing {} into {}",
-                final_dir.display(),
-                archive_dir.display()
-            )
-        })?;
-        archive = Some(archive_dir);
-    }
-
-    if let Err(err) = fs::rename(&next_dir, &final_dir) {
-        let mut error = anyhow!(err).context(format!(
-            "failed to install {} into {}",
-            skill.name,
-            final_dir.display()
-        ));
-        if let Some(archive_dir) = archive {
-            if final_dir.exists() {
-                error = error.context(format!(
-                    "previous {} skill remains at {}",
-                    skill.name,
-                    archive_dir.display()
-                ));
-            } else if let Err(restore_err) = fs::rename(&archive_dir, &final_dir) {
-                error = error.context(format!(
-                    "failed to restore previous {} skill from {} to {}: {restore_err}",
-                    skill.name,
-                    archive_dir.display(),
-                    final_dir.display()
-                ));
-            }
-        }
-        return Err(error);
-    }
-
-    Ok(())
-}
-
-fn write_atomic(path: &Path, content: &str) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    {
-        let mut file = fs::File::create(&tmp)
-            .with_context(|| format!("failed to create {}", tmp.display()))?;
-        file.write_all(content.as_bytes())
-            .with_context(|| format!("failed to write {}", tmp.display()))?;
-        file.sync_all()
-            .with_context(|| format!("failed to sync {}", tmp.display()))?;
-    }
-    fs::rename(&tmp, path).with_context(|| format!("failed to replace {}", path.display()))?;
-    Ok(())
-}
-
-fn success_message(root: &Path) -> String {
-    let version = baml_version::CANONICAL_VERSION;
-    let joined_skill = root
-        .join(".agents")
-        .join("skills")
-        .join(SKILL_NAME)
-        .join("SKILL.md");
-    let skill_path = dunce::simplified(&joined_skill);
-    let root = dunce::simplified(root);
-    format!(
-        "Installed the BAML skill bundled with this toolchain ({version}) in {}:\n  .agents/skills/baml-core/SKILL.md\n  .claude/skills/baml-core/SKILL.md\n\nReplaced skills are kept in baml-old_skills/ next to the new one.\n\nNote for AI agents: already-running sessions do not auto-load newly added skills.\nRead {} now before writing or editing BAML code — this toolchain's syntax, stdlib, and semantics differ significantly from older BAML versions and model training data.",
-        root.display(),
-        skill_path.display()
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Mutex, OnceLock};
@@ -360,78 +304,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_skill_name_matches_install_directory() {
-        assert!(SKILL_TEMPLATE.starts_with("---\nname: baml-core\n"));
+    fn the_installed_skill_only_points_at_the_guide() {
+        assert!(POINTER_SKILL.starts_with(&format!("---\nname: {SKILL_NAME}\n")));
+        assert!(POINTER_SKILL.contains("`baml skill show`"));
+        assert!(POINTER_SKILL.len() < 500);
+    }
+
+    #[test]
+    fn install_moves_the_old_skill_and_keeps_unrelated_ones() {
+        let project = tempfile::tempdir().unwrap();
+        let file = |path: &str| project.path().join(path);
+        for (path, content) in [
+            (".agents/skills/other/SKILL.md", "other"),
+            (".claude/skills/baml-core/SKILL.md", "edited"),
+            (".claude/skills/baml-old_skills/baml-core/SKILL.md", "older"),
+        ] {
+            fs::create_dir_all(file(path).parent().unwrap()).unwrap();
+            fs::write(file(path), content).unwrap();
+        }
+
+        let added = install(project.path().to_path_buf()).unwrap();
+        assert_eq!(added.moved.len(), 1);
+        for path in [
+            ".agents/skills/baml/SKILL.md",
+            ".claude/skills/baml/SKILL.md",
+        ] {
+            assert_eq!(fs::read_to_string(file(path)).unwrap(), POINTER_SKILL);
+        }
+        let read = |path: &str| fs::read_to_string(file(path)).unwrap();
+        assert_eq!(read(".agents/skills/other/SKILL.md"), "other");
         assert_eq!(
-            SKILL_TEMPLATE
-                .matches(TOOLCHAIN_VERSION_PLACEHOLDER)
-                .count(),
-            1
+            read(".claude/skills/baml-old_skills/baml-core/SKILL.md"),
+            "edited"
         );
-    }
+        assert!(!file(".claude/skills/baml-core").exists());
 
-    #[test]
-    fn install_writes_embedded_skill_and_preserves_unrelated_skills() {
-        let tmp = tempfile::tempdir().unwrap();
-        let unrelated = tmp.path().join(".agents/skills/other/SKILL.md");
-        fs::create_dir_all(unrelated.parent().unwrap()).unwrap();
-        fs::write(&unrelated, "other").unwrap();
-
-        let content = rendered_skill().unwrap();
-        install_skills(
-            tmp.path(),
-            &[Skill {
-                name: SKILL_NAME,
-                content: &content,
-            }],
-        )
-        .unwrap();
-
-        for skills_dir in [".agents/skills", ".claude/skills"] {
-            assert_eq!(
-                fs::read_to_string(
-                    tmp.path()
-                        .join(skills_dir)
-                        .join(SKILL_NAME)
-                        .join("SKILL.md")
-                )
-                .unwrap(),
-                content
-            );
-        }
-        assert_eq!(fs::read_to_string(unrelated).unwrap(), "other");
-    }
-
-    #[test]
-    fn old_skill_archive_keeps_only_the_previous_version() {
-        let tmp = tempfile::tempdir().unwrap();
-        let install = |content| {
-            install_skills(
-                tmp.path(),
-                &[Skill {
-                    name: SKILL_NAME,
-                    content,
-                }],
-            )
-            .unwrap();
-        };
-
-        install("v1");
-        install("v2");
-        install("v3");
-
-        for skills_dir in [".agents/skills", ".claude/skills"] {
-            let dir = tmp.path().join(skills_dir);
-            assert_eq!(
-                fs::read_to_string(dir.join(SKILL_NAME).join("SKILL.md")).unwrap(),
-                "v3"
-            );
-            assert_eq!(
-                fs::read_to_string(dir.join(OLD_SKILLS_DIR).join(SKILL_NAME).join("SKILL.md"))
-                    .unwrap(),
-                "v2"
-            );
-        }
+        assert!(
+            install(project.path().to_path_buf())
+                .unwrap()
+                .moved
+                .is_empty()
+        );
     }
 
     #[test]
@@ -626,31 +539,6 @@ mod tests {
         std::env::set_current_dir(old).unwrap();
 
         assert_eq!(root, explicit.canonicalize().unwrap());
-    }
-
-    #[test]
-    fn success_message_names_embedded_skill_paths_and_instructs_agent_to_read() {
-        let root = Path::new("/tmp/project");
-        let message = success_message(root);
-        let expected_skill_path = root
-            .join(".agents")
-            .join("skills")
-            .join("baml-core")
-            .join("SKILL.md");
-        assert!(message.contains("bundled with this toolchain"), "{message}");
-        assert!(
-            message.contains(".agents/skills/baml-core/SKILL.md"),
-            "{message}"
-        );
-        assert!(
-            message.contains(".claude/skills/baml-core/SKILL.md"),
-            "{message}"
-        );
-        assert!(
-            message.contains(&format!("Read {} now", expected_skill_path.display())),
-            "{message}"
-        );
-        assert!(message.contains("do not auto-load"), "{message}");
     }
 
     fn cwd_lock() -> &'static Mutex<()> {

@@ -1903,7 +1903,6 @@ test "reads env" {
 fn test_native_workspace_unified_single_binary_and_cache() {
     let built = ensure_native_built();
     let ws = tempfile::tempdir().unwrap();
-    common::install_matching_skill(ws.path());
     let cache_dir = tempfile::tempdir().unwrap();
     let write = |rel: &str, text: &str| {
         let p = ws.path().join(rel);

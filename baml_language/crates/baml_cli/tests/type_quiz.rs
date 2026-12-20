@@ -97,6 +97,7 @@ fn type_quiz_formatted() {
             .args(["fmt", "--dry-run"])
             .arg(&source)
             .env("BAML_CLI_ALLOW_DIRECT", "1")
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
             .current_dir(&workspace_root)
             .output()
             .expect("baml_cli fmt --dry-run should run");
@@ -147,6 +148,7 @@ fn type_quiz_conformance() {
         .arg(workspace_root.join("tools/type_quiz"))
         .current_dir(&workspace_root)
         .env("BAML_CLI_ALLOW_DIRECT", "1")
+        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("CI", "true")
         .env("BAML_HOME", &home)
         .status()

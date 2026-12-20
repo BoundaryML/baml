@@ -337,9 +337,7 @@ export default function QuickstartPage() {
               The <Cmd>baml</Cmd> command is a version manager, so it rarely
               needs updating. Update it with your package manager (
               <Cmd>brew upgrade baml</Cmd>) or with <Cmd>baml self update</Cmd>.
-              If you change your project&rsquo;s toolchain version, run{' '}
-              <Cmd>baml skill add</Cmd> again when the CLI asks. If something
-              doesn&rsquo;t work, tell us on Discord.
+              If something doesn&rsquo;t work, tell us on Discord.
             </p>
           </div>
         </div>

@@ -33,6 +33,7 @@ async fn cancelled_cloud_query_fails() {
         .env("CI", "true")
         .env("BAML_HOME", home.path())
         .env("BAML_CLI_ALLOW_DIRECT", "1")
+        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("DO_NOT_TRACK", "1")
         .env("BOUNDARY_API_URL", server.uri())
         .env("BOUNDARY_API_KEY", "bdry_secret_query_cancelled")

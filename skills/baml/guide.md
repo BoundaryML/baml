@@ -1,0 +1,185 @@
+# BAML {{BAML_TOOLCHAIN_VERSION}}
+
+BAML is a statically-typed, expression-oriented *language* with `snake_case` methods, `name: type,` fields, enums, interfaces, generics, closures, optional chaining, backtick strings with `${...}` interpolation, `.to_string()` on any value, a real stdlib. And a declarative *DSL* for LLM calls (`function … { client: prompt: }`, `test`) that desugars into it, so a model's structured output is just a typed return value.
+
+It largely behaves like something between TypeScript and Rust: the syntax reads like TypeScript, and the semantics are stricter, closer to Rust (exhaustive `match`, typed errors). Write it in Rust's functional style: expressions instead of statements, `map`/`filter`/`reduce` instead of loops that mutate an accumulator, and `match` instead of `if` chains. Errors are thrown and declared with `throws`, which plays the role of Rust's `Result`; don't return sentinel values or error fields.
+
+This is the core of the guide. Read the other topics as you need them:
+
+| Before you | Run |
+|---|---|
+| write more than a few lines of BAML | `baml skill show style` |
+| write a prompt, an agent or a tool, or debug a model call | `baml skill show ai` |
+| use classes, interfaces, `match`, closures, tuples or reflection | `baml skill show language` |
+| throw, catch or declare errors | `baml skill show errors` |
+| use `spawn`, `await`, locks, `defer` or cleanup | `baml skill show concurrency` |
+| choose what runs record, or keep a value out | `baml skill show tracing` |
+| work in a repo with several packages | `baml skill show workspaces` |
+
+## CLI and workflow
+
+**The CLI is the documentation. Discover via `baml describe`:**
+
+```bash
+brew install baml                # CLI binary: `baml`
+
+baml init                        # new project (baml.toml + baml_src/)
+baml init --workspace            # several packages, or a repo that has other code too
+baml help <command>              # CLI options and examples
+baml describe baml.json          # reference for any module/type/method/signature/keyword
+baml describe Array --limit 120  #   (Array, String, Map, assert, match, patterns, spawn, python, ...)
+                                 #   ends with "N more lines"? re-run with `--limit <N>`
+baml check                       # compile-check the project
+baml run -e 'expr'               # eval an expression; fast feedback + syntax check
+baml test --list && baml test    # run every test/testset block
+baml fmt baml_src/main.baml      # canonicalize the project's formatting
+baml codequality --functions     # complexity per function, worst first
+baml <command> --output-format json  # one JSON document on stdout, status on stderr
+                                 #   (`baml run` also passes the program's own output through)
+```
+
+`baml describe <name>` prints the **full source body** of stdlib functions. It's the fastest way to verify behavior, and the only path for embedded builtins like `assert` (no on-disk file). Pure functions need no test/client; check them with `baml run -e 'add(2, 3)'`. For anything not shown here (signatures, niche stdlib, advanced features), run `baml describe <name>`; never guess the stdlib.
+
+**Workflow: sketch → `baml run -e` / `baml check` constantly → `baml describe` anything unfamiliar → `baml test` → `baml codequality` → `baml fmt` when a feature is done.**
+
+**Check code quality as you go, not just at the end.** Run `baml codequality --functions` each time you finish a function or a piece of a feature, and look for anything that stands out: a function far more complex, more nested, or longer than the rest. Simplify those while the code is fresh, keeping the tests passing. Don't hill-climb the numbers: the metrics point at code worth a second look, and they aren't a score to lower. Splitting a function or moving logic around just to shrink a metric makes the code worse. `baml help codequality` explains each metric.
+
+- `baml build` can create a standalone native executable (or `--vm` / `--wasm` / `--recipe cloudflare-workers`).
+- **Call BAML from Python / TS.** Declare a `[bridge.<name>]` in `baml.toml`, run `baml bridge build`, then import the typed `baml_sdk`. Install + usage: `baml describe python` / `baml describe typescript` / `baml describe baml_sdk`. The selected toolchain must match the installed language bridge; use `baml toolchain use <channel-or-version>` to select it. Keep AI-related things and workflow logic in BAML as much as possible.
+
+## Silent traps
+
+These compile and quietly do the wrong thing, or fail where TypeScript wouldn't:
+
+- **Arithmetic is type-driven, not TS-style.** `int / int` is **truncating integer division** (`285 / 100 == 2`, NOT `2.85`) and `%` is the remainder (`285 % 100 == 85`); this compiles fine and just gives a quietly-wrong number, so it's the highest-value gotcha. Mix in a float to get float division (`285 / 100.0 == 2.85`, `285.0 / 100 == 2.85`); any mixed `int`/`float` op promotes to `float` (`5 + 2.0 == 7.0`). There is **no `.to_float()`**; convert an int with `n * 1.0` (or divide by a float). An `int` result does **not** auto-coerce to `float` on assignment (`let x: float = 285 / 100` is a compile error).
+- **`+` is numeric-only.** String concat needs both sides already `string` (`"n=" + 5` won't compile). ``score=${n}`` stringifies any value (implicit `.to_string()`); call `.to_string()` for the string alone.
+- **No ternary: `if/else` is the expression.** There's no `cond ? a : b`; `if (cond) { a } else { b }` *is* an expression that returns a value, so assign it directly: `let label = if (x > 3) { "big" } else { "small" };`. Each branch is a block whose last expression is its value (no `return`).
+- **`T?` does NOT make an argument optional.** Unlike TS `b?: T`, a `b: T?` param is still *required* (you must pass `null`, else `expected N argument(s), got …`); add `= null` to make it omittable. A class literal is different: it may leave out a field typed `T?`, and that field is then `null`. `Options { open: true }` is correct when the other fields are optional, and a `field: null,` line adds nothing.
+- **Args: defaults with `=`, keyword calls with `=` (never `:`).** Declare a default in the signature: `function f(a: int, b: int = 10)`; call `f(1)` or `f(1, b = 2)`. A **defaulted param must be passed by name**: `f(1, 2)` is an error (`defaulted parameter 'b' must be passed by name`). Any param (even required) may be passed by name (`f(a = 1, b = 2)`), and you can skip a middle default to set a later one (`f(1, c = 9)`). Keyword syntax is `name = value`; `name: value` won't parse (`:` is for types/fields). Built-ins follow this: `baml.http.fetch(url, timeout = baml.time.Duration.from_seconds(10))`.
+- **Narrowing: locals only.** `v is T`, `v != null` / `v == null` and a truthy test narrow `v` only when `v` is a **local** (a `let` or a parameter) that **no closure captures**: in the guarded `if` / `while` branch, after an early exit (`if (!(v is T)) { return … }`), and on the right side of `&&` (left side true) and `||` (left side false), as in `v is T && v.f == 1`, `s == null || s.length() == 0`. NOT narrowed: a captured local, a **field path** (`h.v is T && h.v.f` → `E0007`) and an index path (`xs[0] is T`). Tasks can interleave between statements, so another task or an alias can change a field between the test and the read. For a field write `let v = h.v;` first, or `if let v: T = h.v { … }`, or `match (h.v) { let v: T => … }` (each reads the field one time). An assignment to the local replaces the fact with the assigned type. `baml describe is`.
+- **Subscript panics on a missing index/key.** Use `.at(i)`/`.get(k)` (→ `T?`), reach through with `?.`, default with `??` (parenthesize: `(m.get(k) ?? 0) + 1`).
+- **Classes are reference types.** `find`/`at(i)`/subscript return a *live alias*, not a copy, so mutating the result mutates that element inside the array (`xs.find(p)?.n += 1` updates `xs`), and a class passed to a function can be mutated by the callee.
+- **Enums are plain variants: no methods, no associated data** (`E.A.foo()` won't compile). `enum E { A, B }`, access `E.A`. For variants that carry data, use a union of classes (`type Shape = Circle | Rect;`).
+
+## Files and blocks
+
+- **Blocks are expressions**: the last expression is the value (no `;`); `return x;` for early exit. A side-effect-only function returns `void` (another spelling of `null`, the unit type) and may omit its final expression or `return;`. A value left as the final expression of such a body is an error, not discarded: end it with `;` (`xs.push(x);`, since `push` returns the new length). `for (let x in xs)` iterates VALUES; `while (cond) { … }` loops; `while let PATTERN = expr { … }` loops until the pattern fails (e.g. draining a `T?`-returning `.pop()`).
+- **Namespaces = folders, no imports.** A project's `.baml` files are in its `baml_src/`, and only there. Files directly in `baml_src/` are the `root` namespace, and every folder of BAML files inside it is a namespace named exactly like the folder: `baml_src/billing/` is `root.billing`, `baml_src/billing/stripe/` is `root.billing.stripe`. So folder names must be BAML names, and not keywords (`tests/`, not `test/`). A folder starting with `_` is not a namespace: its files belong to the namespace around it. A folder with its own `baml.toml` is a separate package. Same namespace = same scope: files share definitions with no import. To reach *another* namespace, use the **absolute** path `root.<ns>.<name>` (for example, `root.llm.Response`). Run a target by its namespace-relative path (`baml run agent.main`), but `baml run -e` evaluates in the root scope, so reach in with the absolute form: `baml run -e 'root.agent.main()'`. Keep namespaces as flat as practical, like Go packages.
+
+## Example
+
+```baml
+// The return type IS the schema; @description/@alias shape what the model sees.
+enum Priority {
+    High,
+    Low,
+}
+
+class LineItem {
+    name: string,
+    amount: float,
+    priority: Priority,
+}
+
+class Invoice {
+    vendor: string @alias("seller"),
+    status: "draft" | "final" @description("invoice state"),
+    items: LineItem[],
+    note: string?,
+}
+
+// Clients are ordinary values implementing `ai.Client`.
+// `env.OPENAI_API_KEY` is a late-bound reference resolved when a request runs.
+const Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
+
+// Compose reliability by wrapping a client. `Retry`/`RoundRobin` have `.new(...)`;
+// `Fallback` has no `.new`, so construct it as a class literal.
+const Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = 3);
+
+const Safe = ai.clients.Fallback {
+    members: [Reliable, anthropic.Client.new(model = "claude-sonnet-5-5")],
+};
+
+function Extract(raw: string) -> Invoice {
+    client: Reliable // or shorthand: "openai/gpt-6-luna"
+    prompt: `Extract the invoice. ${ctx.output_format()}\n${raw}`
+}
+
+// Structured output is just a typed value - hand it to ordinary code.
+// Closure params/return infer from context; only the -> is required.
+// `min_amount` has a default - omit it, or pass it by name (`min_amount = 10.0`).
+function high_total(inv: Invoice, min_amount: float = 0.0) -> float {
+    inv.items
+        .filter((i) -> {
+            i.priority == Priority.High && i.amount >= min_amount
+        })
+        .reduce((a, i) -> { a + i.amount }, 0.0)
+}
+
+test "post-process a literal Invoice - no model call" {
+    let inv = Invoice {
+        vendor: "Acme",
+        status: "final",
+        note: null,
+        items: [
+            LineItem {
+                name: "srv",
+                amount: 900.0,
+                priority: Priority.High,
+            },
+            LineItem {
+                name: "mug",
+                amount: 12.0,
+                priority: Priority.Low,
+            },
+        ],
+    };
+    assert.equal(high_total(inv), 900.0); // default min_amount = 0.0
+    assert.equal(high_total(inv, min_amount = 1000.0), 0.0); // keyword arg
+    // `Extract@spec(...)` binds the call without running it; `.parse` reads a saved reply.
+    let parsed =
+        Extract@spec("raw").parse(`{"seller":"Acme","status":"draft","items":[],"note":null}`);
+    assert.equal(parsed.vendor, "Acme")
+}
+```
+
+## Tests
+
+- **Shape:** lone `test "name" { ... }` (no wrapper); `testset` only GROUPS. Asserts (only 6): `assert.equal`/`approx_equal`/`is_true`/`is_type`/`not_null`/`contains`. `assert.equal` compares **structurally** (deep, across classes/arrays/maps), and so does plain `==`, which is the bool form. `assert.equal` is *exact* on floats; use `assert.approx_equal(actual, expected, eps)` for computed ones. Last assert: no trailing `;`.
+- **Running:** canonical IDs are `root::TestName` for a top-level test and `root::Testset::TestName` inside a testset. Run one with `baml test -i "root::TestName"` (`-x` to exclude); `baml test --list` prints valid selectors.
+- **Test the pure code, not the model.** Unit-test orchestration/post-processing on literal data with `assert.*`. Calling an LLM function in a `test` with a live client makes a real request. To test prompts, requests, and parsing offline, use `F@spec(args)` or a fake client that implements `ai.Client` (see `baml skill show ai`).
+
+## Style rules
+
+ALWAYS follow these, in new code and in edits. `baml skill show style` shows a bad and a good form of each.
+
+1. Name repeated values
+2. Throw instead of returning error fields
+3. Prefer a functional style, especially on containers
+4. Use `match` instead of `if` chains
+5. Use truthiness
+6. Use template strings instead of `+`
+7. Prefer the standard library to handwritten code
+8. Say what a regex matches
+9. Use a class instead of a joined string
+10. Use a closed type for fixed sets of values
+11. Use literal unions for raw values, enums for concepts
+12. Throw error classes with data, not strings
+13. Use time methods instead of nanoseconds
+14. Validate in a constructor
+15. Throw instead of returning sentinel values
+16. Catch where you can recover
+17. Put functions in classes
+18. Implement builtin interfaces instead of ad-hoc methods
+19. Pin `throws` on your public API
+20. Model states as a union, not optional fields
+21. Use one generic function instead of copies that differ by output type
+22. Put per-type behavior in an interface, not a `match`
+23. Exit early instead of nesting
+24. Catch the errors you can handle, not everything
+25. End with the result; use `return` only to exit early
+26. Write multi-line strings as indented backtick literals
+27. Throw on invalid input instead of substituting a default
+28. Use `is` with an or-pattern instead of `==` chains
+29. Don't write functions that only forward their arguments
+30. Declare the error type implementors must throw

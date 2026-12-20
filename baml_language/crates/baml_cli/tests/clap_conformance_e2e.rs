@@ -396,7 +396,6 @@ fn materialize() -> tempfile::TempDir {
 }
 
 fn baml_outcomes(project: &Path, subject: &Subject, cases: &[Vec<String>]) -> Vec<Outcome> {
-    common::install_matching_skill(project);
     let cases_path = project.join(format!("{}.cases.json", subject.name));
     let out_path = project.join(format!("{}.out.json", subject.name));
     std::fs::write(&cases_path, serde_json::to_string(cases).unwrap()).unwrap();
@@ -410,6 +409,7 @@ fn baml_outcomes(project: &Path, subject: &Subject, cases: &[Vec<String>]) -> Ve
         .arg("--out_path")
         .arg(&out_path)
         .env("BAML_CLI_ALLOW_DIRECT", "1")
+        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("BAML_HOME", common::shared_baml_home())
         .env("BOUNDARY_API_KEY", "local")
         .env("DO_NOT_TRACK", "1")

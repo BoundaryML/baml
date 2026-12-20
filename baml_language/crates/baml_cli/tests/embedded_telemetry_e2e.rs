@@ -992,7 +992,6 @@ fn wrapper_boundaries_record_sanitized_errors_and_exit_status_without_inputs() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    common::install_matching_skill(&home);
     let binary = temp.path().join(if cfg!(windows) {
         "wrapper.exe"
     } else {

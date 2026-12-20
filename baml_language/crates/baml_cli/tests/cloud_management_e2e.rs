@@ -109,6 +109,7 @@ impl Cloud {
             .env_remove("BOUNDARY_STUDIO_URL")
             .env("BAML_HOME", home)
             .env("BAML_CLI_ALLOW_DIRECT", "1")
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
             .env("DO_NOT_TRACK", "1")
             .env("BOUNDARY_API_URL", self.api.uri())
             .env("BOUNDARY_CLOUD_SERVICES_URL", self.control.uri())

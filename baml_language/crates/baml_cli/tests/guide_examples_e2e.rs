@@ -1,4 +1,4 @@
-//! The bundled agent skills (`skills/*/SKILL.md`) teach by example, so every
+//! The BAML guide for agents (`skills/baml/`) teaches by example, so every
 //! example must hold on this toolchain:
 //!
 //! every ```` ```baml ```` block compiles with no errors or warnings, is
@@ -7,8 +7,8 @@
 //! Each block is a standalone program, like a rustdoc doctest: it is placed
 //! in a namespace of its own (`line_<n>/`), so blocks never see each
 //! other's declarations. The file is padded so that its line numbers are the
-//! block's line numbers in `SKILL.md`, which makes every diagnostic and test
-//! failure point straight at the skill.
+//! block's line numbers in the guide, which makes every diagnostic and test
+//! failure point straight at the guide.
 
 mod common;
 
@@ -25,8 +25,8 @@ use baml_db::{
 };
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
-/// One `skills/<name>/SKILL.md`.
-struct Skill {
+/// One file of the guide: the core or a topic.
+struct GuideFile {
     /// Repo-relative path, as diagnostics display it.
     path: PathBuf,
     examples: Vec<Example>,
@@ -34,7 +34,7 @@ struct Skill {
 
 /// A ```` ```baml ```` block.
 struct Example {
-    /// 1-based `SKILL.md` line of the block's first code line.
+    /// 1-based line in the file of the block's first code line.
     line: usize,
     code: String,
 }
@@ -45,7 +45,7 @@ impl Example {
         PathBuf::from(format!("line_{}/example.baml", self.line))
     }
 
-    /// The code, preceded by blank lines so its line numbers match `SKILL.md`.
+    /// The code, preceded by blank lines so its line numbers match the file.
     fn padded(&self) -> String {
         "\n".repeat(self.line - 1) + &self.code
     }
@@ -59,22 +59,24 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn skills() -> Vec<Skill> {
+fn guide_files() -> Vec<GuideFile> {
     let root = repo_root();
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(root.join("skills"))
-        .expect("read skills/")
-        .map(|entry| entry.expect("skills/ entry").path().join("SKILL.md"))
-        .filter(|path| path.is_file())
+    let guide = root.join("skills/baml");
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(guide.join("topics"))
+        .expect("read the topics")
+        .map(|entry| entry.expect("a topic").path())
         .collect();
+    paths.push(guide.join("guide.md"));
     paths.sort();
-    assert!(!paths.is_empty(), "no skills/*/SKILL.md found");
     paths
         .into_iter()
         .map(|path| {
-            let source = std::fs::read_to_string(&path).expect("read SKILL.md");
-            let rel = path.strip_prefix(&root).expect("skill under repo root");
-            parse_skill(rel.to_path_buf(), &source)
+            let source = std::fs::read_to_string(&path).expect("read the guide");
+            let rel = path.strip_prefix(&root).expect("guide under repo root");
+            parse_guide_file(rel.to_path_buf(), &source)
         })
+        // Some topics show only commands.
+        .filter(|guide_file| !guide_file.examples.is_empty())
         .collect()
 }
 
@@ -82,7 +84,7 @@ fn line_of(source: &str, offset: usize) -> usize {
     source[..offset].matches('\n').count() + 1
 }
 
-fn parse_skill(path: PathBuf, source: &str) -> Skill {
+fn parse_guide_file(path: PathBuf, source: &str) -> GuideFile {
     let mut examples = Vec::new();
     // The open ```baml block: its first line and code, once its text arrives.
     let mut open: Option<Option<Example>> = None;
@@ -116,18 +118,18 @@ fn parse_skill(path: PathBuf, source: &str) -> Skill {
             _ => {}
         }
     }
-    Skill { path, examples }
+    GuideFile { path, examples }
 }
 
-/// Writes `skill`'s examples as a BAML project.
-fn materialize(skill: &Skill) -> tempfile::TempDir {
+/// Writes `guide_file`'s examples as a BAML project.
+fn materialize(guide_file: &GuideFile) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("baml.toml"),
-        "[package]\nname = \"skill_examples\"\n",
+        "[package]\nname = \"guide_examples\"\n",
     )
     .expect("write baml.toml");
-    for example in &skill.examples {
+    for example in &guide_file.examples {
         let path = dir.path().join("baml_src").join(example.rel_path());
         std::fs::create_dir_all(path.parent().expect("example dir")).expect("create example dir");
         std::fs::write(path, example.padded()).expect("write example");
@@ -142,11 +144,11 @@ fn report(failures: &[String]) {
 #[test]
 fn examples_compile_without_diagnostics() {
     let mut failures = Vec::new();
-    for skill in skills() {
+    for guide_file in guide_files() {
         let mut db = ProjectDatabase::new();
         db.workspace(Path::new("."));
         let mut example_files = HashMap::new();
-        for example in &skill.examples {
+        for example in &guide_file.examples {
             let file = db.file(example.rel_path(), &example.padded());
             example_files.insert(file.file_id(&db), file);
         }
@@ -170,7 +172,7 @@ fn examples_compile_without_diagnostics() {
             let file_id = file.file_id(&db);
             sources.insert(file_id, file.text(&db).clone());
             let path = if example_files.contains_key(&file_id) {
-                skill.path.clone()
+                guide_file.path.clone()
             } else {
                 db.file_location(file).to_path_buf()
             };
@@ -189,20 +191,20 @@ fn examples_compile_without_diagnostics() {
 #[test]
 fn examples_are_formatted() {
     let mut failures = Vec::new();
-    for skill in skills() {
-        for example in &skill.examples {
+    for guide_file in guide_files() {
+        for example in &guide_file.examples {
             let formatted = baml_fmt::format(&example.code, &baml_fmt::FormatOptions::default())
                 .unwrap_or_else(|error| {
                     panic!(
                         "{}:{}: format failed: {error:?}",
-                        skill.path.display(),
+                        guide_file.path.display(),
                         example.line
                     )
                 });
             if formatted != example.code {
                 failures.push(format!(
                     "{}:{}: example is not formatted; `baml fmt` gives:\n{formatted}",
-                    skill.path.display(),
+                    guide_file.path.display(),
                     example.line
                 ));
             }
@@ -214,23 +216,23 @@ fn examples_are_formatted() {
 #[test]
 fn example_tests_pass() {
     let mut failures = Vec::new();
-    for skill in skills() {
-        let project = materialize(&skill);
-        common::install_matching_skill(project.path());
+    for guide_file in guide_files() {
+        let project = materialize(&guide_file);
         let output = Command::new(common::baml_cli())
             .arg("test")
             .arg("--project-dir")
             .arg(project.path())
             .args(["--color", "never"])
             .env("BAML_CLI_ALLOW_DIRECT", "1")
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
             .env("BAML_HOME", common::shared_baml_home())
             .output()
             .expect("spawn baml-cli test");
         if !output.status.success() {
             failures.push(format!(
                 "{}: `baml test` over its examples failed (paths are line_<n>/example.baml, \
-                 line numbers are SKILL.md's):\n{}{}",
-                skill.path.display(),
+                 line numbers are the guide's):\n{}{}",
+                guide_file.path.display(),
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr),
             ));

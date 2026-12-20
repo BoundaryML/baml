@@ -131,22 +131,11 @@ pub(crate) enum DiagnosticFormatChoice {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AgentSkillCheckPolicy {
-    /// Fail immediately on command #1 when missing or mismatched (detected agents).
-    Require,
-    /// Warn on commands 1..=3 within 10 minutes per directory, then error on #4+.
-    WarnThenRequire,
-    /// Skip all validation and counter state (CI environments).
-    Off,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OutputPolicy {
     pub stdout: StreamPolicy,
     pub stderr: StreamPolicy,
     pub diagnostics: DiagnosticPolicy,
     pub progress: bool,
-    pub agent_skill_check: AgentSkillCheckPolicy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +152,6 @@ pub(crate) struct DiagnosticPolicy {
 
 #[derive(Clone, Copy)]
 struct OutputSignals {
-    is_ci: bool,
     running_in_agent: bool,
     color_forced: bool,
     stdout_auto_color: bool,
@@ -186,7 +174,6 @@ const DEFAULT_POLICY: OutputPolicy = OutputPolicy {
         show_error_codes: true,
     },
     progress: true,
-    agent_skill_check: AgentSkillCheckPolicy::WarnThenRequire,
 };
 
 static OUTPUT_POLICY: RwLock<OutputPolicy> = RwLock::new(DEFAULT_POLICY);
@@ -239,10 +226,6 @@ pub(crate) fn progress() -> bool {
     policy().progress
 }
 
-pub(crate) fn agent_skill_check() -> AgentSkillCheckPolicy {
-    policy().agent_skill_check
-}
-
 /// How to render diagnostics about `files`. In a workspace, where most packages
 /// have a `main.baml`, paths are from its top.
 pub(crate) fn diagnostic_render_config<'a>(
@@ -282,13 +265,6 @@ fn resolve(args: OutputArgs, signals: OutputSignals) -> OutputPolicy {
             DiagnosticFormatChoice::Concise => DiagnosticFormat::Concise,
         };
     }
-    policy.agent_skill_check = if signals.is_ci {
-        AgentSkillCheckPolicy::Off
-    } else if signals.running_in_agent {
-        AgentSkillCheckPolicy::Require
-    } else {
-        AgentSkillCheckPolicy::WarnThenRequire
-    };
 
     policy
 }
@@ -310,7 +286,6 @@ impl OutputPreset {
                     show_error_codes: true,
                 },
                 progress: false,
-                agent_skill_check: AgentSkillCheckPolicy::WarnThenRequire,
             },
             Self::Human | Self::Auto => OutputPolicy {
                 stdout: StreamPolicy {
@@ -326,7 +301,6 @@ impl OutputPreset {
                     show_error_codes: true,
                 },
                 progress: true,
-                agent_skill_check: AgentSkillCheckPolicy::WarnThenRequire,
             },
         }
     }
@@ -348,11 +322,10 @@ fn resolve_hyperlinks(choice: HyperlinkChoice, is_terminal: bool) -> bool {
     }
 }
 
-/// Capture the shared CI/agent signals and each stream's terminal capabilities
-/// before resolving output presets and the agent skill-check policy.
+/// What the output presets depend on: whether an agent reads the output, and
+/// what each stream's terminal can do.
 fn output_signals(caller: &Caller) -> OutputSignals {
     OutputSignals {
-        is_ci: caller.is_ci(),
         running_in_agent: caller.agent().is_some(),
         color_forced: env_truthy("CLICOLOR_FORCE"),
         stdout_auto_color: auto_color(&console::Term::stdout()),
@@ -380,7 +353,6 @@ mod tests {
     use super::*;
 
     const INTERACTIVE: OutputSignals = OutputSignals {
-        is_ci: false,
         running_in_agent: false,
         color_forced: false,
         stdout_auto_color: true,
@@ -415,7 +387,6 @@ mod tests {
         assert!(!policy.stderr.hyperlinks);
         assert_eq!(policy.diagnostics.format, DiagnosticFormat::Agent);
         assert!(!policy.progress);
-        assert_eq!(policy.agent_skill_check, AgentSkillCheckPolicy::Require);
     }
 
     #[test]
@@ -437,10 +408,6 @@ mod tests {
         assert!(policy.stderr.hyperlinks);
         assert_eq!(policy.diagnostics.format, DiagnosticFormat::Human);
         assert!(policy.progress);
-        assert_eq!(
-            policy.agent_skill_check,
-            AgentSkillCheckPolicy::WarnThenRequire
-        );
     }
 
     #[test]
@@ -475,34 +442,5 @@ mod tests {
         assert!(!policy.stdout.hyperlinks);
         assert!(!policy.stderr.hyperlinks);
         assert_eq!(policy.diagnostics.format, DiagnosticFormat::Agent);
-    }
-
-    #[test]
-    fn ci_disables_skill_check_even_when_agent_is_detected() {
-        for running_in_agent in [false, true] {
-            let policy = resolve(
-                args(OutputPreset::Auto),
-                OutputSignals {
-                    is_ci: true,
-                    running_in_agent,
-                    ..INTERACTIVE
-                },
-            );
-            assert_eq!(policy.agent_skill_check, AgentSkillCheckPolicy::Off);
-        }
-    }
-
-    #[test]
-    fn explicit_human_output_does_not_disable_agent_skill_requirement() {
-        let policy = resolve(
-            args(OutputPreset::Human),
-            OutputSignals {
-                running_in_agent: true,
-                ..INTERACTIVE
-            },
-        );
-
-        assert_eq!(policy.diagnostics.format, DiagnosticFormat::Human);
-        assert_eq!(policy.agent_skill_check, AgentSkillCheckPolicy::Require);
     }
 }
