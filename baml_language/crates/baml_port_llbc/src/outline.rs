@@ -601,8 +601,13 @@ impl<'c, 'a> Outliner<'c, 'a> {
         } else {
             self.cx.k.fun_decls.get(id).is_some_and(|d| {
                 let at = d.item_meta.span.data();
-                let file = self.memo.files.parsed(self.cx, at.file_id);
-                file.is_some_and(|f| f.only_in_tests(at.beg.line))
+                let text = self.cx.k.files.get(at.file_id);
+                // Most files have nothing for tests alone, and need no
+                // parsing to say so.
+                text.and_then(|f| f.contents.as_deref())
+                    .is_some_and(may_have_tests)
+                    && (self.memo.files.parsed(self.cx, at.file_id))
+                        .is_some_and(|f| f.only_in_tests(at.beg.line))
             })
         };
         self.memo.only_in_tests.borrow_mut().insert(id, only);
@@ -1306,6 +1311,17 @@ impl Parsed {
 
 fn lines(span: proc_macro2::Span) -> Lines {
     span.start().line..=span.end().line
+}
+
+/// Whether `text` may have what [`Tests`] looks for: a `cfg`, then a `(`,
+/// then `test`, with only spaces or a comment between them.
+fn may_have_tests(text: &str) -> bool {
+    text.match_indices("cfg").any(|(at, cfg)| {
+        let rest = text[at + cfg.len()..].trim_start();
+        let condition = rest.strip_prefix('(').map(str::trim_start);
+        let starts = |with: &str| condition.is_some_and(|c| c.starts_with(with));
+        rest.starts_with('/') || starts("test") || starts("/")
+    })
 }
 
 /// See [`Parsed::tests`].
