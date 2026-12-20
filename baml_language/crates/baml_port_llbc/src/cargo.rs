@@ -207,9 +207,45 @@ impl Workspace {
     /// the bodies of its functions. With `--max-depth`, a unit whose depth is
     /// not known yet stays until a translation names it.
     fn keeps_in_rust(&self, unit: &Unit) -> bool {
-        let deep = (self.max_depth).is_some_and(|max| unit.depth.is_none_or(|d| d > max));
+        self.keeps_at(unit, unit.depth)
+    }
+
+    /// Whether all of `unit` would stay in Rust if its depth were `depth`.
+    fn keeps_at(&self, unit: &Unit, depth: Option<usize>) -> bool {
+        let deep = (self.max_depth).is_some_and(|max| depth.is_none_or(|d| d > max));
         let mapped = unit.name == crate::tokio_table::CRATE;
         !unit.selected && (deep || mapped || self.leaves.contains(&unit.name))
+    }
+
+    /// How many dependencies away from the members of the workspace each of
+    /// `units` is: the depth it would have if every crate named the crates
+    /// it depends on, and no other.
+    fn dependencies_away(&self, units: &[Unit]) -> Vec<Option<usize>> {
+        let nodes = self.meta.resolve.iter().flat_map(|r| &r.nodes);
+        let nodes: BTreeMap<&PackageId, _> = nodes.map(|n| (&n.id, n)).collect();
+        let mut away: BTreeMap<&PackageId, usize> = BTreeMap::new();
+        let mut queue: VecDeque<&PackageId> = VecDeque::new();
+        for u in units.iter().filter(|u| u.member) {
+            if away.insert(&u.package, 0).is_none() {
+                queue.push_back(&u.package);
+            }
+        }
+        while let Some(id) = queue.pop_front() {
+            let below = away[id] + 1;
+            let deps = nodes.get(id).into_iter().flat_map(|n| &n.deps);
+            let normal =
+                deps.filter(|d| d.dep_kinds.iter().any(|k| k.kind == DependencyKind::Normal));
+            for dep in normal {
+                if !away.contains_key(&dep.pkg) {
+                    away.insert(&dep.pkg, below);
+                    queue.push_back(&dep.pkg);
+                }
+            }
+        }
+        units
+            .iter()
+            .map(|u| away.get(&u.package).copied())
+            .collect()
     }
 }
 
@@ -504,6 +540,8 @@ struct Translated {
     listing: Listing,
     /// Whether the driver made it for this port.
     now: bool,
+    /// What the driver said of the unit on its standard error.
+    said: Vec<u8>,
 }
 
 /// The unit among `units` that `artifact` is of, if `cargo` made it for the
@@ -600,7 +638,12 @@ fn record_of<'r>(records: &'r [String], u: &Unit) -> Result<&'r str> {
 
 /// Gives each of `units` its depth, going by what the translations so far
 /// name: `named` has the crates each translated unit names, by its number.
-fn set_depths(units: &mut [Unit], named: &BTreeMap<usize, &BTreeSet<String>>) {
+/// What a unit deeper than `max_depth` names is not ported code's to name.
+fn set_depths(
+    units: &mut [Unit],
+    named: &BTreeMap<usize, &BTreeSet<String>>,
+    max_depth: Option<usize>,
+) {
     let numbers: BTreeMap<String, usize> = (units.iter().enumerate())
         .map(|(i, u)| (u.name.clone(), i))
         .collect();
@@ -609,6 +652,9 @@ fn set_depths(units: &mut [Unit], named: &BTreeMap<usize, &BTreeSet<String>>) {
         u.depth = u.member.then_some(0);
     }
     while let Some(i) = queue.pop_front() {
+        if max_depth.is_some_and(|max| units[i].depth.is_some_and(|d| d > max)) {
+            continue;
+        }
         let below = units[i].depth.map(|d| d + 1);
         let names = named.get(&i).into_iter().flat_map(|names| names.iter());
         for &j in names.filter_map(|name| numbers.get(name)) {
@@ -659,6 +705,12 @@ struct Apart {
 /// it and the translations so far show that it is not kept, while the build
 /// goes on: the compilations and the translations share the cores through
 /// one job server.
+///
+/// The translation that names a crate can be of one the build compiles
+/// last, and the named crate would wait for it. Most crates are named by
+/// the ones that depend on them, so a crate that would not be kept if those
+/// were all that named it is translated ahead, when the build has compiled
+/// it, and its translation is left unread if no translation names it.
 pub(crate) fn translate(
     charon: &Path,
     ws: &Workspace,
@@ -703,6 +755,7 @@ pub(crate) fn translate(
         let _turn = jobs.acquire()?;
         let file = translation(stem);
         let now = !file.exists();
+        let mut said = vec![];
         if now {
             let record = dest.join(format!("{stem}{RECORD_EXTENSION}"));
             let mut cmd = driver.translation(&record, &options)?;
@@ -710,18 +763,21 @@ pub(crate) fn translate(
             let output = cmd
                 .output()
                 .with_context(|| format!("running {}", driver.path.display()))?;
-            std::io::stderr().lock().write_all(&output.stderr)?;
+            said = output.stderr;
             if !output.status.success() {
-                bail!("charon failed to translate `{name}`");
+                let said = String::from_utf8_lossy(&said);
+                bail!("charon failed to translate `{name}`:\n{said}");
             }
         }
         Ok(Translated {
             part: (own, stem.to_owned(), kept::hash(&file)?),
             listing: list(&exe, &file, own, &units_path, scratch.path())?,
             now,
+            said,
         })
     };
     let (send, events) = std::sync::mpsc::channel();
+    let away = ws.dependencies_away(&units);
     let build = start_build(&driver, ws, &units, dest, &jobs)?;
     let found = std::thread::scope(|s| -> Result<_> {
         let built = units.clone();
@@ -731,7 +787,10 @@ pub(crate) fn translate(
             let _ = watching.send(Event::Built(cfgs));
         });
         let mut cfgs = None;
+        // Why the build failed, and why each unit that has no translation
+        // has none: that only matters for a unit that is not kept in Rust.
         let mut failed = None;
+        let mut untranslated: BTreeMap<usize, anyhow::Error> = BTreeMap::new();
         // The units `cargo` has compiled, and those whose translations were
         // asked for.
         let mut compiled = BTreeSet::new();
@@ -742,10 +801,13 @@ pub(crate) fn translate(
         let mut reads = false;
         loop {
             let built = cfgs.is_some() || failed.is_some();
-            if reads && failed.is_none() {
+            let needed = |i: &usize| !ws.keeps_in_rust(&units[*i]);
+            let fails = failed.is_some() || untranslated.keys().any(needed);
+            if reads && !fails {
+                let ahead = |i: &usize| !ws.keeps_at(&units[*i], away[*i]);
                 let ready: Vec<usize> = (0..units.len())
                     .filter(|i| cfgs.is_some() || compiled.contains(i))
-                    .filter(|i| !asked.contains(i) && !ws.keeps_in_rust(&units[*i]))
+                    .filter(|i| !asked.contains(i) && (needed(i) || ahead(i)))
                     .collect();
                 let records = if ready.is_empty() {
                     vec![]
@@ -764,7 +826,7 @@ pub(crate) fn translate(
                     });
                 }
             }
-            if built && found.len() == asked.len() {
+            if built && found.len() + untranslated.len() == asked.len() {
                 break;
             }
             match events.recv()? {
@@ -790,23 +852,33 @@ pub(crate) fn translate(
                 Event::Translated(i, Ok(translated)) => {
                     found.insert(i, *translated);
                     let named = found.iter().map(|(i, t)| (*i, &t.listing.named));
-                    set_depths(&mut units, &named.collect());
+                    set_depths(&mut units, &named.collect(), ws.max_depth);
                 }
                 Event::Translated(i, Err(e)) => {
-                    asked.remove(&i);
-                    failed = failed.or(Some(e));
+                    untranslated.insert(i, e);
                 }
             }
         }
-        match (cfgs, failed) {
-            (Some(cfgs), None) => Ok((cfgs, Ok(found))),
+        let needed = |i: &usize| !ws.keeps_in_rust(&units[*i]);
+        let untranslated = untranslated.into_iter().find(|(i, _)| needed(i));
+        match (cfgs, failed.or(untranslated.map(|(_, e)| e))) {
+            (Some(cfgs), None) => {
+                found.retain(|i, _| needed(i));
+                Ok((cfgs, Ok(found)))
+            }
             (_, Some(e)) => Err(e),
             (None, None) => bail!("the build under Charon did not end"),
         }
     });
     let (cfgs, found) = found?;
     let found = match found {
-        Ok(found) => found,
+        Ok(found) => {
+            let mut stderr = std::io::stderr().lock();
+            for translated in found.values() {
+                stderr.write_all(&translated.said)?;
+            }
+            found
+        }
         Err((merged, depths)) => {
             for (unit, depth) in units.iter_mut().zip(depths) {
                 unit.depth = depth;
