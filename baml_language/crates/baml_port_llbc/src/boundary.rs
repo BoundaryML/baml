@@ -22,6 +22,7 @@ use charon_lib::ast::{
     RefKind, Region, Rvalue, ScalarTy, SpanData, SwitchScrutinee, Ty, TyKind, TypeDeclId,
     TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId, UnOp, VariantId,
 };
+use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::btree_map::Entry;
@@ -369,10 +370,50 @@ struct Stage {
     clones: BTreeMap<FunDeclId, BTreeSet<Use>>,
     /// The functions that call each `clone` for these.
     cloners: BTreeMap<FunDeclId, Vec<FunDeclId>>,
+    callees: Callees,
     /// See [`holders`].
     held: BTreeMap<TypeInst, TypeDeclId>,
     /// What finding all but `scans` noted.
     noted: Option<Box<Noted>>,
+}
+
+/// The functions each function mentions, with each `clone` it calls, by
+/// the number of the function.
+struct Callees {
+    /// Where in `all` those of each function start, and where the last end.
+    starts: Vec<usize>,
+    all: Vec<FunDeclId>,
+}
+
+impl Callees {
+    /// For the `slots` functions there can be: those each of `mentioned`
+    /// has, then those each of `cloners` has.
+    fn new(
+        slots: usize,
+        mentioned: &BTreeMap<FunDeclId, Vec<FunDeclId>>,
+        cloners: &BTreeMap<FunDeclId, Vec<FunDeclId>>,
+    ) -> Self {
+        let (mut starts, mut all) = (Vec::with_capacity(slots + 1), vec![]);
+        let mut lists = [mentioned.iter().peekable(), cloners.iter().peekable()];
+        for i in 0..slots {
+            starts.push(all.len());
+            for list in &mut lists {
+                if let Some((_, callees)) = list.next_if(|(f, _)| f.index() == i) {
+                    all.extend(callees);
+                }
+            }
+        }
+        starts.push(all.len());
+        Callees { starts, all }
+    }
+
+    fn of(&self, f: FunDeclId) -> &[FunDeclId] {
+        let i = f.index();
+        match self.starts.get(i + 1) {
+            Some(end) => &self.all[self.starts[i]..*end],
+            None => &[],
+        }
+    }
 }
 
 /// Uses of functions, each with whether it crosses once that is asked.
@@ -497,7 +538,9 @@ impl<'a> Program<'a, '_> {
                 cloners.entry(u.caller).or_default().push(*clone);
             }
         }
+        let callees = Callees::new(cx.k.fun_decls.slot_count(), &mentioned.callees, &cloners);
         let stage = Rc::new(Stage {
+            callees,
             used: Cell::new(memo.boundaries.get()),
             version: mentioned.version,
             scans: RefCell::default(),
@@ -938,9 +981,7 @@ impl<'a> At<'a, '_, '_> {
 
     /// The functions `f` mentions, with each `clone` it calls.
     fn callees(&self, f: FunDeclId) -> impl Iterator<Item = FunDeclId> + use<'a> {
-        let callees = self.program.mentioned.callees.get(&f);
-        let cloned = self.stage.cloners.get(&f);
-        callees.into_iter().chain(cloned).flatten().copied()
+        self.stage.callees.of(f).iter().copied()
     }
 
     /// What [`with_handles`] gives for the local function `f`.
@@ -1161,7 +1202,8 @@ struct Own {
 /// outline could hold mentions runs in Rust with it, so it is not looked at,
 /// and nothing is found about it. Outlines change none of this.
 struct Ground {
-    examined: FxHashSet<FunDeclId>,
+    /// By the numbers of the functions.
+    examined: FixedBitSet,
     /// What keeps each in Rust by itself, with no outlines.
     own: BTreeMap<FunDeclId, Vec<Blocker>>,
     /// The functions of leaves that nothing else keeps in Rust.
@@ -1174,14 +1216,14 @@ impl Ground {
     fn new(at: &At, freed: &BTreeSet<FunDeclId>) -> Self {
         let outlines = Outlines::default();
         let mut ground = Ground {
-            examined: FxHashSet::default(),
+            examined: FixedBitSet::with_capacity(at.program.cx.k.fun_decls.slot_count()),
             own: BTreeMap::new(),
             portable_leaves: FxHashSet::default(),
             opaque: FxHashMap::default(),
         };
         let mut next: Vec<FunDeclId> = at.program.roots.iter().rev().copied().collect();
         while let Some(f) = next.pop() {
-            if !ground.examined.insert(f) {
+            if ground.examined.put(f.index()) {
                 continue;
             }
             let own = at.own(f, &outlines, freed);
@@ -1190,7 +1232,10 @@ impl Ground {
             }
             let may_port = |b: &Blocker| matches!(b, Blocker::Opaque(_) | Blocker::Holed);
             if own.blockers.iter().all(may_port) {
-                next.extend(at.callees(f).filter(|g| !ground.examined.contains(g)));
+                next.extend(
+                    at.callees(f)
+                        .filter(|g| !ground.examined.contains(g.index())),
+                );
             }
             if !own.blockers.is_empty() {
                 ground.own.insert(f, own.blockers);
@@ -1201,6 +1246,40 @@ impl Ground {
             ground.opaque.insert(at.inst(i), why);
         }
         ground
+    }
+}
+
+/// The functions a climb keeps in Rust.
+struct Kept {
+    /// Why each is kept, by its number; nothing for one that is not.
+    why: Vec<Vec<Blocker>>,
+}
+
+impl Kept {
+    fn new(slots: usize) -> Self {
+        Kept {
+            why: vec![vec![]; slots],
+        }
+    }
+
+    fn has(&self, f: FunDeclId) -> bool {
+        self.why.get(f.index()).is_some_and(|why| !why.is_empty())
+    }
+
+    /// Those kept, in the order of their numbers.
+    fn all(&self) -> impl Iterator<Item = FunDeclId> + '_ {
+        let kept = self
+            .why
+            .iter()
+            .enumerate()
+            .filter(|(_, why)| !why.is_empty());
+        kept.map(|(i, _)| FunDeclId::new(i))
+    }
+
+    fn into_map(self) -> BTreeMap<FunDeclId, Vec<Blocker>> {
+        let kept = self.why.into_iter().enumerate();
+        let kept = kept.filter(|(_, why)| !why.is_empty());
+        kept.map(|(i, why)| (FunDeclId::new(i), why)).collect()
     }
 }
 
@@ -1226,23 +1305,22 @@ const CALLED: u8 = 2;
 fn climb(at: &At, ground: &Ground, outlines: &Outlines, freed: &BTreeSet<FunDeclId>) -> Climb {
     let (program, stage) = (at.program, at.stage);
     let reached = program.reached.as_ref();
-    let mut unportable = ground.own.clone();
+    let mut unportable = Kept::new(program.cx.k.fun_decls.slot_count());
+    for (f, why) in &ground.own {
+        unportable.why[f.index()].clone_from(why);
+    }
     for f in outlines.of.keys() {
-        let own = at.own(*f, outlines, freed);
-        if own.blockers.is_empty() {
-            unportable.remove(f);
-        } else {
-            unportable.insert(*f, own.blockers);
-        }
+        unportable.why[f.index()] = at.own(*f, outlines, freed).blockers;
     }
     let in_rust = |f: &FunDeclId| {
-        if ground.examined.contains(f) && !outlines.of.contains_key(f) {
+        if ground.examined.contains(f.index()) && !outlines.of.contains_key(f) {
             ground.own.contains_key(f)
         } else {
             !at.own(*f, outlines, freed).blockers.is_empty()
         }
     };
-    let mut work: Vec<FunDeclId> = unportable.keys().rev().copied().collect();
+    let mut work: Vec<FunDeclId> = unportable.all().collect();
+    work.reverse();
     // What was asked of each of the stage's uses.
     let mut flags: Vec<u8> = vec![];
     let flag = |flags: &mut Vec<u8>, i: usize, flag: u8| {
@@ -1294,7 +1372,11 @@ fn climb(at: &At, ground: &Ground, outlines: &Outlines, freed: &BTreeSet<FunDecl
         if let Some(whole) = of.whole {
             cross(whole, of.matters);
         }
-        for u in of.by.iter().filter(|u| ground.examined.contains(&u.caller)) {
+        for u in of
+            .by
+            .iter()
+            .filter(|u| ground.examined.contains(u.caller.index()))
+        {
             if runs_in_rust(u, id) {
                 continue;
             }
@@ -1305,14 +1387,11 @@ fn climb(at: &At, ground: &Ground, outlines: &Outlines, freed: &BTreeSet<FunDecl
                 formats.entry(u.caller).or_default().insert((**a).clone());
                 continue;
             }
-            if !unportable.contains_key(&u.caller)
-                && u.matters
-                && ground.portable_leaves.contains(&id)
-            {
+            if !unportable.has(u.caller) && u.matters && ground.portable_leaves.contains(&id) {
                 newly_freed.insert(id);
                 continue;
             }
-            let blockers = unportable.entry(u.caller).or_default();
+            let blockers = &mut unportable.why[u.caller.index()];
             if blockers.is_empty() {
                 work.push(u.caller);
             }
@@ -1324,12 +1403,16 @@ fn climb(at: &At, ground: &Ground, outlines: &Outlines, freed: &BTreeSet<FunDecl
         }
     }
     // Nothing needs a binding of what only Rust calls.
-    for id in unportable.keys() {
-        let of = at.uses_of(*id);
-        for u in of.by.iter().filter(|u| ground.examined.contains(&u.caller)) {
+    for id in unportable.all() {
+        let of = at.uses_of(id);
+        for u in of
+            .by
+            .iter()
+            .filter(|u| ground.examined.contains(u.caller.index()))
+        {
             if let Some(i) = u.inst
-                && !unportable.contains_key(&u.caller)
-                && !runs_in_rust(u, *id)
+                && !unportable.has(u.caller)
+                && !runs_in_rust(u, id)
             {
                 flag(&mut flags, i, CALLED);
             }
@@ -1346,7 +1429,7 @@ fn climb(at: &At, ground: &Ground, outlines: &Outlines, freed: &BTreeSet<FunDecl
         }
     }
     Climb {
-        unportable,
+        unportable: unportable.into_map(),
         crosses,
         formats,
         freed: newly_freed,
@@ -1360,45 +1443,56 @@ fn share_statics(
     at: &At,
     ground: &Ground,
     outlines: &Outlines,
-    unportable: &mut BTreeMap<FunDeclId, Vec<Blocker>>,
+    unportable: &mut Kept,
     work: &mut Vec<FunDeclId>,
 ) {
     let program = at.program;
     let cx = program.cx;
     // Only a static that a function still to port names can move one.
-    let moves = |f: &FunDeclId| ground.examined.contains(f) && !unportable.contains_key(f);
+    let moves = |f: &FunDeclId| ground.examined.contains(f.index()) && !unportable.has(*f);
     let statics = program.statics.iter();
     let statics: Vec<_> = statics.filter(|(_, by)| by.iter().any(moves)).collect();
     if statics.is_empty() {
         return;
     }
-    let mut reached: FxHashSet<FunDeclId> = unportable.keys().copied().collect();
+    // The functions Rust reaches, by their numbers.
+    let mut reached = FixedBitSet::with_capacity(unportable.why.len());
+    let mut next: Vec<FunDeclId> = vec![];
+    let mut reach = |f: FunDeclId, next: &mut Vec<FunDeclId>| {
+        if !reached.put(f.index()) {
+            next.push(f);
+        }
+    };
+    for f in unportable.all() {
+        reach(f, &mut next);
+    }
     for (callee, to) in program.passed() {
-        if !to.is_empty() && to.iter().all(|f| unportable.contains_key(f)) {
-            reached.insert(*callee);
+        if !to.is_empty() && to.iter().all(|f| unportable.has(*f)) {
+            reach(*callee, &mut next);
         }
     }
     let mut named: BTreeSet<GlobalDeclId> = BTreeSet::new();
     for (fns, globals) in outlines.named.values() {
-        reached.extend(fns);
+        for f in fns {
+            reach(*f, &mut next);
+        }
         named.extend(globals);
     }
-    let mut next: Vec<FunDeclId> = reached.iter().copied().collect();
     while let Some(f) = next.pop() {
         for g in at.callees(f) {
-            if reached.insert(g) {
-                next.push(g);
-            }
+            reach(g, &mut next);
         }
     }
     for (g, readers) in statics {
         let foreign = !cx.k.global_decls[*g].item_meta.is_local;
-        if !foreign && !named.contains(g) && readers.iter().all(|f| !reached.contains(f)) {
+        let reaches = |f: &FunDeclId| reached.contains(f.index());
+        if !foreign && !named.contains(g) && !readers.iter().any(reaches) {
             continue;
         }
-        for f in readers.iter().filter(|f| ground.examined.contains(f)) {
-            if !unportable.contains_key(f) {
-                unportable.insert(*f, vec![Blocker::Static(*g)]);
+        let examined = |f: &&FunDeclId| ground.examined.contains(f.index());
+        for f in readers.iter().filter(examined) {
+            if !unportable.has(*f) {
+                unportable.why[f.index()] = vec![Blocker::Static(*g)];
                 work.push(*f);
             }
         }
