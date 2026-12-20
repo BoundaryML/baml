@@ -269,12 +269,11 @@ impl<S> Scans<S> {
     }
 
     /// Finds on many threads what [`Self::of`] would for each of `ds` that
-    /// it has nothing for yet, so that it then has it. `fresh` makes the
-    /// context of a thread.
+    /// it has nothing for yet, so that it then has it.
     pub(crate) fn warm<'k>(
         &self,
         cx: &Cx<'k>,
-        fresh: &(dyn Fn() -> Cx<'k> + Sync),
+        contexts: &crate::par::Contexts<Cx<'k>>,
         ds: &[&FunDecl],
         types: &Types,
         fixed: &(dyn Fn(&Cx<'k>, &FunDecl) -> S + Sync),
@@ -285,7 +284,7 @@ impl<S> Scans<S> {
         let state = &mut *self.state.borrow_mut();
         let unread = |d: &&&FunDecl| !state.fixed.contains_key(&d.def_id);
         let unread: Vec<&FunDecl> = ds.iter().filter(unread).copied().collect();
-        let read = crate::par::map(&unread, cx, fresh, &|cx, d| (named(cx, d), fixed(cx, d)));
+        let read = crate::par::map(&unread, cx, contexts, &|cx, d| (named(cx, d), fixed(cx, d)));
         for (d, (named, scan)) in unread.iter().zip(read) {
             let fixed = Rc::new(Fixed::new(named, scan));
             state.fixed.insert(d.def_id, fixed);
@@ -302,7 +301,7 @@ impl<S> Scans<S> {
                 unscanned.push((d, seen, &fixed.scan));
             }
         }
-        let scanned = crate::par::map(&unscanned, cx, fresh, &|cx, (d, _, fixed)| {
+        let scanned = crate::par::map(&unscanned, cx, contexts, &|cx, (d, _, fixed)| {
             scan(cx, d, fixed)
         });
         let keys: Vec<(FunDeclId, Key)> =

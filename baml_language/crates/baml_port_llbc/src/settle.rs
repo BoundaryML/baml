@@ -96,7 +96,9 @@ impl Choices {
             uncallable: &|handles, plain, f| trial.uncallable(handles, plain, f),
             unoutlinable: &|handles, plain, f, o| trial.unoutlinable(handles, plain, f, o),
         };
-        let mentioned = self.mentions.of(cx, &self.ov, &self.fresh(cx.k));
+        let fresh = self.fresh(cx.k);
+        let contexts = crate::par::Contexts::new(&fresh);
+        let mentioned = self.mentions.of(cx, &self.ov, &contexts);
         stages.part("mentions");
         let memos = (&self.scans, &self.found);
         // Of a crate that is only depended on, the port has what the
@@ -111,9 +113,8 @@ impl Choices {
             selected && !cx.copies.contains_key(&f)
         };
         let seek = (outline, &shim);
-        let fresh = self.fresh(cx.k);
         let places = (&*open, &is_root as &dyn Fn(FunDeclId) -> bool);
-        boundary::compute(cx, &self.ov, places, &fresh, seek, memos, &mentioned)
+        boundary::compute(cx, &self.ov, places, &contexts, seek, memos, &mentioned)
     }
 }
 
@@ -166,8 +167,13 @@ pub(crate) fn settle<R>(
         // Without a check there is no native build to keep holes out of,
         // and nothing to lower a boundary for but its port.
         let lowers = choices.binds || plan.is_empty();
-        let items = lowers.then(|| crate::lower(&cx, &boundary, &later, stages));
-        let revised = choices.binds && revise(&cx, &boundary, &mut choices.ov);
+        let ran = boundary::reach(&cx, &boundary).map(|r| r.ported);
+        let ran = ran.unwrap_or_default();
+        // A boundary that calls for copies is no port: it is lowered for
+        // the holes of what would run.
+        let only = (!plan.is_empty()).then_some(&ran);
+        let items = lowers.then(|| crate::lower(&cx, &boundary, &later, only, stages));
+        let revised = choices.binds && revise(&cx, &boundary, &ran, &mut choices.ov);
         if !plan.is_empty() {
             drop(items);
             drop(cx);
@@ -184,26 +190,14 @@ pub(crate) fn settle<R>(
     }
 }
 
-/// The functions `main` or a test runs as BAML that have a hole, which would
-/// panic:
-/// they, or the statements that need it, stay in Rust instead, so the port
-/// always runs.
-fn reached_holes(
-    cx: &cx::Cx,
-    boundary: &boundary::Boundary,
-) -> BTreeMap<charon_lib::ast::FunDeclId, cx::Holes> {
-    let holed = cx.holed.borrow();
-    boundary::reach(cx, boundary)
-        .into_iter()
-        .flat_map(|r| r.ported)
-        .filter_map(|f| Some((f, holed.get(&f)?.clone())))
-        .collect()
-}
-
 /// Keeps in Rust what the port of `b` shows can't run as BAML, and says
-/// whether `ov` changed.
-fn revise(cx: &cx::Cx, b: &Boundary, ov: &mut Overrides) -> bool {
-    let mut holes = reached_holes(cx, b);
+/// whether `ov` changed: of `ran`, the functions `main` or a test runs as
+/// BAML, those with a hole, which would panic. They, or the statements that
+/// need it, stay in Rust instead, so the port always runs.
+fn revise(cx: &cx::Cx, b: &Boundary, ran: &BTreeSet<FunDeclId>, ov: &mut Overrides) -> bool {
+    let holed = cx.holed.borrow();
+    let holes = ran.iter().filter_map(|f| Some((*f, holed.get(f)?.clone())));
+    let mut holes: BTreeMap<FunDeclId, cx::Holes> = holes.collect();
     // What a function has no BAML for can come of a callee's running as
     // BAML: one that calls another found wanting waits to be ported beside
     // it in Rust, unless they all wait for each other.

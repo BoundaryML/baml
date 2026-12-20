@@ -273,22 +273,22 @@ impl Mentions {
         state.run_by_drop.clear();
     }
 
-    /// What the functions mention; `fresh` makes a context like `cx` for
-    /// each thread that reads bodies.
+    /// What the functions mention; each thread that reads bodies has one
+    /// of `contexts`, which are like `cx`.
     pub(crate) fn of<'k>(
         &self,
         cx: &Cx<'k>,
         ov: &Overrides,
-        fresh: &(dyn Fn() -> Cx<'k> + Sync),
+        contexts: &par::Contexts<Cx<'k>>,
     ) -> Mentioned {
         let state = &mut *self.state.borrow_mut();
-        state.update(cx, ov, fresh);
+        state.update(cx, ov, contexts);
         state.all.clone()
     }
 }
 
 impl State {
-    fn update<'k>(&mut self, cx: &Cx<'k>, ov: &Overrides, fresh: &(dyn Fn() -> Cx<'k> + Sync)) {
+    fn update<'k>(&mut self, cx: &Cx<'k>, ov: &Overrides, contexts: &par::Contexts<Cx<'k>>) {
         let k = cx.k;
         let mut stale = std::mem::take(&mut self.changed);
         for (key, _) in cx.copy_ids.iter().filter(|(k, _)| !self.copies.contains(k)) {
@@ -303,7 +303,7 @@ impl State {
         let unread =
             |d: &&FunDecl| !self.calls.contains_key(&d.def_id) || stale.contains(&d.def_id);
         let unread: Vec<&FunDecl> = k.fun_decls.iter().filter(unread).collect();
-        let named = par::map(&unread, cx, fresh, &|cx, d| Named::of(cx, ov, d));
+        let named = par::map(&unread, cx, contexts, &|cx, d| Named::of(cx, ov, d));
         for (d, named) in unread.into_iter().zip(named) {
             let f = d.def_id;
             let Named {
@@ -368,7 +368,7 @@ impl State {
                 && (!self.local.contains_key(&d.def_id) || stale.contains(&d.def_id))
         };
         let unread: Vec<&FunDecl> = k.fun_decls.iter().filter(unread).collect();
-        let read = par::map(&unread, cx, fresh, &|cx, d| Read::of(cx, d));
+        let read = par::map(&unread, cx, contexts, &|cx, d| Read::of(cx, d));
         let mut read: HashMap<FunDeclId, Read> =
             unread.iter().map(|d| d.def_id).zip(read).collect();
         // What dropping each type runs, for the types not asked about yet.
@@ -377,7 +377,7 @@ impl State {
             .filter(|t| !self.run_by_drop.contains_key(*t))
             .collect();
         let unasked: Vec<&Ty> = unasked.into_iter().collect();
-        let run = par::map(&unasked, cx, fresh, &|cx, t| cx.run_by_drop(t, &|_| false));
+        let run = par::map(&unasked, cx, contexts, &|cx, t| cx.run_by_drop(t, &|_| false));
         for (t, run) in unasked.into_iter().zip(run) {
             self.run_by_drop.insert(t.clone(), run);
         }

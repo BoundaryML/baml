@@ -505,8 +505,7 @@ struct Program<'a, 'c> {
     cx: &'a Cx<'c>,
     ov: &'a Overrides,
     open: &'a Opened,
-    /// Makes the context of a thread.
-    fresh: &'a (dyn Fn() -> Cx<'c> + Sync),
+    contexts: &'a crate::par::Contexts<'a, Cx<'c>>,
     shim: &'a Shim<'a>,
     local_fns: &'a [&'c FunDecl],
     mentioned: &'a Mentioned,
@@ -599,7 +598,7 @@ pub(crate) fn compute<'k>(
     cx: &Cx<'k>,
     ov: &Overrides,
     (open, is_root): (&Opened, &dyn Fn(FunDeclId) -> bool),
-    fresh: &(dyn Fn() -> Cx<'k> + Sync),
+    contexts: &crate::par::Contexts<Cx<'k>>,
     (outline, shim): (FindOutlines, &Shim),
     (scans, memo): (&Scans<Scan>, &Memo),
     mentioned: &Mentioned,
@@ -648,7 +647,7 @@ pub(crate) fn compute<'k>(
         cx,
         ov,
         open,
-        fresh,
+        contexts,
         shim,
         local_fns: &local_fns,
         mentioned,
@@ -1055,7 +1054,7 @@ impl<'a> At<'a, '_, '_> {
             with_handles(cx, d, fixed, &access)
         };
         let fixed = |cx: &Cx, d: &FunDecl| fixed_blockers(cx, d);
-        (program.scans).warm(cx, program.fresh, ds, &stage.types, &fixed, &scan);
+        (program.scans).warm(cx, program.contexts, ds, &stage.types, &fixed, &scan);
     }
 
     /// What keeps `f` in Rust by itself, given the `outlines` it has and
