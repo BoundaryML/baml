@@ -496,6 +496,15 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_suite_aws_auth:
+                root = "baml_src",
+                suite = "aws_auth",
+                files = ["aws_auth/aws_auth.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             // ================================================================
             // Values, Dispatch, Reflection, and Core Language
             // ================================================================
