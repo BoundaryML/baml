@@ -272,6 +272,7 @@ macro_rules! with_runtime_imports {
             CurrentPackage / current_package : Anchored "baml_rt_current_package" (Ptr, Usize, Ptr) -> () [Out], GC_THROW, Always;
             CallAnyPrepare / call_any_prepare : Anchored "baml_rt_call_any_prepare" (Ptr, Value, Value, Ptr) -> (Ptr) [Prepared], GC_THROW, Always;
             CallValuePrepare / call_value_prepare : Anchored "baml_rt_call_value_prepare" (Ptr, Value, Ptr, Usize, Ptr, Usize, Ptr) -> (Ptr) [Prepared], GC_THROW, Always;
+            VirtualCallPrepare / virtual_call_prepare : Anchored "baml_rt_virtual_call_prepare" (Ptr, Ptr, Ptr, Usize, I32, Usize, Ptr, Usize, Ptr, Usize, Ptr, Usize, Ptr) -> (Ptr) [Prepared], GC_THROW, Always;
             CallAnyCheckRet / call_any_check_ret : Anchored "baml_rt_call_any_check_ret" (Ptr, Value, Value) -> () [Void], GC_THROW, Always;
             AllocRealizedFunc / alloc_realized_func : Anchored "baml_rt_alloc_realized_func" (Ptr, Ptr, Ptr, Usize, Ptr) -> () [Out], GC, Always;
             CallableTypeArgs / callable_type_args : Leaf "baml_rt_callable_type_args" (Ptr, Value, Ptr) -> (Ptr) [Int], NONE, Always;

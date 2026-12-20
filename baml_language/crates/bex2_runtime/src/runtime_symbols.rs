@@ -130,6 +130,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::CurrentPackage => baml_rt_current_package as *const (),
         RuntimeFunctionId::CallAnyPrepare => baml_rt_call_any_prepare as *const (),
         RuntimeFunctionId::CallValuePrepare => baml_rt_call_value_prepare as *const (),
+        RuntimeFunctionId::VirtualCallPrepare => baml_rt_virtual_call_prepare as *const (),
         RuntimeFunctionId::CallAnyCheckRet => baml_rt_call_any_check_ret as *const (),
         RuntimeFunctionId::AllocRealizedFunc => baml_rt_alloc_realized_func as *const (),
         RuntimeFunctionId::CallableTypeArgs => baml_rt_callable_type_args as *const (),

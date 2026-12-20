@@ -2440,7 +2440,17 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
             Terminator::CallValue { layout, .. } if layout.0.iter().any(Option::is_some) => {
                 self.st.register_raw_bytes(&encode_call_layout(layout));
             }
-            Terminator::VirtualCall { iface, method, .. } => self.call_iface(iface, method),
+            Terminator::VirtualCall {
+                layout,
+                iface,
+                method,
+                ..
+            } => {
+                if layout.0.iter().any(Option::is_some) {
+                    self.st.register_raw_bytes(&encode_call_layout(layout));
+                }
+                self.call_iface(iface, method);
+            }
             Terminator::Spawn { .. } => {
                 self.st.enqueue_types(self.st.lang.named(NamedType::Plan));
             }

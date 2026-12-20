@@ -5054,12 +5054,6 @@ impl<'a> FuncLowerer<'a, '_> {
                 unwind,
                 ..
             } => {
-                if layout.0.iter().any(Option::is_some) {
-                    return Err(self.unsupported(
-                        "Terminator::VirtualCall",
-                        "named/optional keyword CallLayout on virtual call not yet supported in AOT",
-                    ));
-                }
                 let eff_unwind = self.validate_unwind(*unwind)?.or(block_unwind);
                 let (type_arg_ops, value_arg_ops) = split_call_args(args, *has_trace, *ntypeargs);
 
@@ -5081,99 +5075,113 @@ impl<'a> FuncLowerer<'a, '_> {
                     )
                 })?;
 
-                // Inline zero-Rust-frame dispatch for reachable nominal class
-                // implementors (essential for `baml.io.Read`/`baml.io.Write`
-                // on `File`/`TcpStream` so async I/O parks with zero Rust frames
-                // on `task.stack` and builtin impl methods dispatch directly).
-                // Precomputed and capped in `CompiledSymbols::nominal_cases_cache`.
-                let nominal_cases: &[(TypeDefId, FuncId)] = if *self_arg == 0
-                    && eval_type_args.is_empty()
-                    && self.symbols.scion.is_none()
-                {
-                    let key = (
-                        iface.name,
-                        iface.generics.to_vec().into_boxed_slice(),
-                        method.clone(),
-                    );
-                    self.symbols
-                        .nominal_cases_cache
-                        .get(&key)
-                        .map_or(&[], Vec::as_slice)
-                } else {
-                    &[]
-                };
-
-                let res = if !nominal_cases.is_empty() {
-                    let merge_bb = self.builder.create_block();
-                    let merge_res = self.append_gc_block_param(merge_bb);
-                    let fallback_bb = self.builder.create_block();
-
-                    let inst_cls = self.no_safepoint(|ns| {
-                        let check_cls_bb = ns.create_block();
-                        let (rh0, rp0) = ns.unpack_val(recv);
-                        let is_inst =
-                            ns.emit_is_object_with_layout(rh0, rp0, ObjectLayout::Instance);
-                        ns.ins().brif(is_inst, check_cls_bb, &[], fallback_bb, &[]);
-
-                        ns.switch_to_block(check_cls_bb);
-                        ns.ins().load(
-                            types::I64,
-                            MemFlagsData::trusted(),
-                            rp0,
-                            off(INSTANCE_CLASS_OFFSET),
-                        )
-                    });
-
-                    for &(cid, tfid) in nominal_cases {
-                        let target_cls = self.load_meta_ptr(MetaTable::Class, cid);
-                        let matched = self.builder.ins().icmp(IntCC::Equal, inst_cls, target_cls);
-                        let hit_bb = self.builder.create_block();
-                        let next_bb = self.builder.create_block();
-                        self.builder.ins().brif(matched, hit_bb, &[], next_bb, &[]);
-
-                        self.builder.switch_to_block(hit_bb);
-                        let Some(LoweredVal::Boxed(hit_val)) = self.lower_direct_call(
-                            tfid,
-                            &[],
-                            DirectArgs::Boxed(&eval_args),
-                            eff_unwind,
-                            None,
-                        )?
-                        else {
-                            unreachable!(
-                                "a non-tail call with boxed arguments returns a boxed value"
-                            )
-                        };
-                        self.builder.ins().jump(merge_bb, &[hit_val.as_block_arg()]);
-
-                        self.builder.switch_to_block(next_bb);
-                    }
-                    self.builder.ins().jump(fallback_bb, &[]);
-
-                    self.builder.switch_to_block(fallback_bb);
-                    let fb_res = self.lower_virtual_call_resolve_and_invoke(
-                        recv,
+                let res = if layout.0.iter().any(Option::is_some) {
+                    self.lower_virtual_call_with_layout(
+                        *self_arg,
                         &eval_args,
                         &eval_type_args,
                         &eval_iface_args,
                         iface.name,
                         method_idx,
-                        eff_unwind,
-                    );
-                    self.builder.ins().jump(merge_bb, &[fb_res.as_block_arg()]);
-
-                    self.builder.switch_to_block(merge_bb);
-                    merge_res
-                } else {
-                    self.lower_virtual_call_resolve_and_invoke(
-                        recv,
-                        &eval_args,
-                        &eval_type_args,
-                        &eval_iface_args,
-                        iface.name,
-                        method_idx,
+                        layout,
                         eff_unwind,
                     )
+                } else {
+                    // Inline zero-Rust-frame dispatch for reachable nominal class
+                    // implementors (essential for `baml.io.Read`/`baml.io.Write`
+                    // on `File`/`TcpStream` so async I/O parks with zero Rust frames
+                    // on `task.stack` and builtin impl methods dispatch directly).
+                    // Precomputed and capped in `CompiledSymbols::nominal_cases_cache`.
+                    let nominal_cases: &[(TypeDefId, FuncId)] = if *self_arg == 0
+                        && eval_type_args.is_empty()
+                        && self.symbols.scion.is_none()
+                    {
+                        let key = (
+                            iface.name,
+                            iface.generics.to_vec().into_boxed_slice(),
+                            method.clone(),
+                        );
+                        self.symbols
+                            .nominal_cases_cache
+                            .get(&key)
+                            .map_or(&[], Vec::as_slice)
+                    } else {
+                        &[]
+                    };
+
+                    if !nominal_cases.is_empty() {
+                        let merge_bb = self.builder.create_block();
+                        let merge_res = self.append_gc_block_param(merge_bb);
+                        let fallback_bb = self.builder.create_block();
+
+                        let inst_cls = self.no_safepoint(|ns| {
+                            let check_cls_bb = ns.create_block();
+                            let (rh0, rp0) = ns.unpack_val(recv);
+                            let is_inst =
+                                ns.emit_is_object_with_layout(rh0, rp0, ObjectLayout::Instance);
+                            ns.ins().brif(is_inst, check_cls_bb, &[], fallback_bb, &[]);
+
+                            ns.switch_to_block(check_cls_bb);
+                            ns.ins().load(
+                                types::I64,
+                                MemFlagsData::trusted(),
+                                rp0,
+                                off(INSTANCE_CLASS_OFFSET),
+                            )
+                        });
+
+                        for &(cid, tfid) in nominal_cases {
+                            let target_cls = self.load_meta_ptr(MetaTable::Class, cid);
+                            let matched =
+                                self.builder.ins().icmp(IntCC::Equal, inst_cls, target_cls);
+                            let hit_bb = self.builder.create_block();
+                            let next_bb = self.builder.create_block();
+                            self.builder.ins().brif(matched, hit_bb, &[], next_bb, &[]);
+
+                            self.builder.switch_to_block(hit_bb);
+                            let Some(LoweredVal::Boxed(hit_val)) = self.lower_direct_call(
+                                tfid,
+                                &[],
+                                DirectArgs::Boxed(&eval_args),
+                                eff_unwind,
+                                None,
+                            )?
+                            else {
+                                unreachable!(
+                                    "a non-tail call with boxed arguments returns a boxed value"
+                                )
+                            };
+                            self.builder.ins().jump(merge_bb, &[hit_val.as_block_arg()]);
+
+                            self.builder.switch_to_block(next_bb);
+                        }
+                        self.builder.ins().jump(fallback_bb, &[]);
+
+                        self.builder.switch_to_block(fallback_bb);
+                        let fb_res = self.lower_virtual_call_resolve_and_invoke(
+                            recv,
+                            &eval_args,
+                            &eval_type_args,
+                            &eval_iface_args,
+                            iface.name,
+                            method_idx,
+                            eff_unwind,
+                        );
+                        self.builder.ins().jump(merge_bb, &[fb_res.as_block_arg()]);
+
+                        self.builder.switch_to_block(merge_bb);
+                        merge_res
+                    } else {
+                        self.lower_virtual_call_resolve_and_invoke(
+                            recv,
+                            &eval_args,
+                            &eval_type_args,
+                            &eval_iface_args,
+                            iface.name,
+                            method_idx,
+                            eff_unwind,
+                        )
+                    }
                 };
                 self.write_place(destination, res, eff_unwind)?;
                 self.builder.ins().jump(self.blocks[target.0], &[]);
@@ -5987,6 +5995,46 @@ impl<'a> FuncLowerer<'a, '_> {
         );
         self.emit_exception_check(unwind);
         res
+    }
+
+    /// Lowers a `Terminator::VirtualCall` carrying named/optional slots in
+    /// `layout` via `baml_rt_virtual_call_prepare` + scheduler-safe `call_indirect`.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_virtual_call_with_layout(
+        &mut self,
+        self_arg: usize,
+        eval_args: &[GcVal],
+        eval_type_args: &[GcVal],
+        eval_iface_args: &[GcVal],
+        iface_id: TypeDefId,
+        method_idx: u32,
+        layout: &baml_type::CallLayout,
+        unwind: Option<ValidUnwindTarget>,
+    ) -> GcVal {
+        let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface_id);
+        let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
+        let self_arg_val = self.builder.ins().iconst(types::I64, imm(self_arg));
+
+        let encoded = crate::reach::encode_call_layout(layout);
+        let blob_idx = self.reach.raw_bytes.index(&encoded);
+        let layout_ptr = self.data_addr(self.symbols.raw_bytes_data[blob_idx]);
+        let layout_len = self.builder.ins().iconst(types::I64, imm(encoded.len()));
+
+        self.prepare_and_call_trampoline(
+            |r| &r.virtual_call_prepare,
+            &[
+                RtArg::Mutator,
+                RtArg::Raw(iface_ptr),
+                RtArg::ValSliceWithLen(eval_iface_args),
+                RtArg::Raw(midx_val),
+                RtArg::Raw(self_arg_val),
+                RtArg::ValSliceWithLen(eval_type_args),
+                RtArg::ValSliceWithLen(eval_args),
+                RtArg::Raw(layout_ptr),
+                RtArg::Raw(layout_len),
+            ],
+            unwind,
+        )
     }
 
     /// Lowers an indirect `Terminator::CallValue` carrying named/optional slots in
