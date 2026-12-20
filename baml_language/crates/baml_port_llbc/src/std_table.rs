@@ -1885,6 +1885,13 @@ pub(crate) fn call(
             rstd(l, "ok", vec![t, e], vec![take(&mut args, 0).field("kind")])
         }
         "Metadata::file_type" => take(&mut args, 0).field("kind"),
+        "Metadata::permissions" => take(&mut args, 0).field("mode"),
+        "PermissionsExt for Permissions::mode" => small(take(&mut args, 0)),
+        "Permissions::readonly" => {
+            let writable = Expr::Lit(Lit::BigInt(0o222i128.into()));
+            let none = Expr::Lit(Lit::BigInt(0i128.into()));
+            bin("==", bin("&", take(&mut args, 0), writable), none)
+        }
         "Metadata::len" | "MetadataExt for Metadata::size" => take(&mut args, 0).field("len"),
         "MetadataExt for Metadata::dev" | "MetadataExt for Metadata::ino" => {
             take(&mut args, 0).field(method)

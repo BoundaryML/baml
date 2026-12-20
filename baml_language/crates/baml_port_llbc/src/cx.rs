@@ -421,6 +421,8 @@ pub(crate) fn foreign_ty(key: &str) -> Option<Foreign> {
         "std::fs::DirEntry" => Foreign::Os("DirEntry"),
         // The `kind` of a `Metadata`.
         "std::fs::FileType" => Foreign::Is(B::String),
+        // The `mode` of a `Metadata`.
+        "std::fs::Permissions" => Foreign::Is(B::BigInt),
         k if k.ends_with("::bufreader::BufReader") => Foreign::Generic("BufReader"),
         k if k.ends_with("::bufwriter::BufWriter") => Foreign::Generic("BufWriter"),
         k if k.ends_with("::io::util::Take") => Foreign::Generic("Take"),

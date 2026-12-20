@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 /// The lines of a file that are not comments, as a list of patterns is read.
@@ -101,6 +101,13 @@ fn about(path: &Path) -> io::Result<()> {
     );
     let open = File::open(path)?;
     println!("{:?} {:?}", followed.file_type(), itself.file_type());
+    let permissions = followed.permissions();
+    println!(
+        "{permissions:?} {} {} {}",
+        permissions.mode(),
+        permissions.mode() & 0o111 != 0,
+        permissions.readonly(),
+    );
     let text = format!("{followed:?}");
     println!("{}", text.split(", accessed").next().unwrap());
     let again = fs::OpenOptions::new().read(true).write(false).open(path)?;

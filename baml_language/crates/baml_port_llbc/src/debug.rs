@@ -125,6 +125,9 @@ pub(crate) fn text(l: &mut Lower, x: Expr, t: &Ty) -> Expr {
         TyKind::Adt(r) if matches!(l.cx.adt(r), Adt::Foreign(k) if k == "std::fs::FileType") => {
             rstd(l, "debug_file_type", vec![], vec![x])
         }
+        TyKind::Adt(r) if matches!(l.cx.adt(r), Adt::Foreign(k) if k == "std::fs::Permissions") => {
+            rstd(l, "debug_permissions", vec![], vec![x])
+        }
         _ if is_support(l, t, "ExitStatus") => x.field("debug"),
         TyKind::Adt(r) if l.cx.cow_text(r).is_some() => rstd(l, "debug_str", vec![], vec![x]),
         TyKind::Adt(_) if l.ty(t) == B::String && is_os_text(l.cx, t) => {
