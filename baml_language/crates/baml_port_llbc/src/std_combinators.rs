@@ -143,8 +143,8 @@ pub(crate) fn call(
             rstd(l, f, vec![t, e], std::mem::take(args))
         }
         "Option::unwrap_or_default" => {
-            let t = opt(l, 0)?;
-            let d = crate::passes::default_value(&t)?;
+            opt(l, 0)?;
+            let d = crate::defaults::of(l, dest)?;
             Expr::bin("??", take(args, 0), d)
         }
         "Option::copied" | "Option::cloned" => crate::copies::copied(l, take(args, 0), dest),

@@ -1170,3 +1170,16 @@ fn float_abs() {
     assert!(f64::NAN.abs().is_nan());
     assert_eq!((-3.25f32).abs(), 3.25);
 }
+
+fn limits_or_default(found: Option<Limits>) -> Limits {
+    found.unwrap_or_default()
+}
+
+#[test]
+fn option_default_of_a_local_type() {
+    assert_eq!(limits_or_default(None), Limits::default());
+    let given = Limits { most: 3, names: vec!["a".into()] };
+    assert_eq!(limits_or_default(Some(given)).most, 3);
+    let text: Option<String> = None;
+    assert_eq!(text.unwrap_or_default(), "");
+}
