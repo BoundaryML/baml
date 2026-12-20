@@ -10,10 +10,7 @@ Before running `gh pr create` or `gh pr edit`, you **must**:
 2. Capture **real before/after output** by running the repro against the base commit (e.g. in a temporary `git worktree`) and against your branch. Never invent or paraphrase command output.
 3. Lead with what a BAML user sees (a BAML snippet, CLI command, SDK call, or CI error), not internal Rust functions or crate names.
 4. Keep the title user-facing (`type(scope): <what users can now do or no longer hit>`).
-5. Run the local PR description linter before creating or editing the PR:
-   ```bash
-   python3 .github/scripts/pr_description_lint.py --title "<title>" --body-file <path> --base-sha "$(git merge-base HEAD origin/canary)"
-   ```
+5. Self-check against all hard rules in `.github/PR_DESCRIPTION_GUIDE.md` before creating or editing the PR.
 
 ## Rust Changes (`baml_language/`)
 

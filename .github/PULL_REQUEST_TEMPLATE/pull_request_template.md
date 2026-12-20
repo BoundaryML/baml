@@ -14,7 +14,7 @@ No "Files changed" lists, no diff walkthroughs, no crate/function-first summarie
 1. <!-- Outcome 1, as a full sentence about what a user can now do or no longer hits. -->
 
 Every program and result below is copied from a real run: before is `<base-sha>`, the
-tip of `canary`, and after is this branch.
+tip of `canary` (or the stacked base branch), and after is this branch.
 
 ## 1. <!-- Outcome 1 short title -->
 
