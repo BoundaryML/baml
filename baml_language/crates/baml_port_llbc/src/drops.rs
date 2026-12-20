@@ -13,7 +13,7 @@ use crate::std_table::rstd;
 use baml_codegen::Ty as B;
 use charon_lib::ast::llbc_ast::{self as llbc, StatementKind};
 use charon_lib::ast::{
-    BodyVisitable, CastKind, ClosureKind, DropKind, DynPredicate, FieldId, FunDeclId,
+    BodyVisitable, CastKind, ClosureKind, DropKind, DynPredicate, FieldId, FunDecl, FunDeclId,
     GenericParams, Operand, Place, Rvalue, ScalarTy, TraitImplId, Ty, TyKind, TypeDeclId,
     TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId, UnOp, VariantId,
 };
@@ -235,23 +235,36 @@ impl Cx<'_> {
                 }
                 _ => None,
             };
-            let mut out = Coercions::new();
-            for d in self.k.fun_decls.iter().filter(|d| d.item_meta.is_local) {
+            let made = |d: &FunDecl| {
+                let mut out = vec![];
+                if !d.item_meta.is_local {
+                    return out;
+                }
                 d.body.dyn_visit_in_body(|s: &StatementKind| {
                     if let StatementKind::Assign(dest, value) = s
                         && let Rvalue::UnaryOp(UnOp::Cast(CastKind::Unsize(..)), from) = &**value
                         && let (Some(to), Some(from)) = (boxed(&dest.ty), boxed(from.ty()))
-                        && let TyKind::DynTrait(p) = to.kind()
+                        && matches!(to.kind(), TyKind::DynTrait(_))
+                    {
+                        out.push((to, from));
+                    }
+                });
+                out
+            };
+            self.facts.coercions.of(self.k, made, |fns| {
+                let mut out = Coercions::new();
+                for (to, from) in fns.flat_map(|(_, made)| made) {
+                    if let TyKind::DynTrait(p) = to.kind()
                         && let Some(name) = self.object_name(p)
                     {
                         let made = out.entry(name).or_default();
-                        if !made.contains(&from) {
-                            made.push(from);
+                        if !made.contains(from) {
+                            made.push(from.clone());
                         }
                     }
-                });
-            }
-            out
+                }
+                out
+            })
         })
     }
 

@@ -17,8 +17,8 @@ use baml_codegen::Ty as B;
 use charon_lib::ast::llbc_ast::StatementKind;
 use charon_lib::ast::{
     AssocTypeId, AstVisitable, Body, BodyVisitable, DeBruijnVar, DynPredicate, FieldId, FloatTy,
-    FnOperand, FnPtr, FnPtrKind, FunDeclId, FunSig, GenericArgs, GenericParams, RefKind, Region,
-    ScalarTy, TraitImpl, TraitImplId, TraitMethodId, TraitRef, TraitRefKind, Ty, TyKind,
+    FnOperand, FnPtr, FnPtrKind, FunDecl, FunDeclId, FunSig, GenericArgs, GenericParams, RefKind,
+    Region, ScalarTy, TraitImpl, TraitImplId, TraitMethodId, TraitRef, TraitRefKind, Ty, TyKind,
     TypeDeclId, TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -329,8 +329,8 @@ impl Cx<'_> {
     /// their type, stays a list, as those methods are copies.
     fn iterated(&self) -> &BTreeSet<(TypeDeclId, TypeVarId)> {
         self.iterated_params.get_or_init(|| {
-            let (mut out, mut measured) = (BTreeSet::new(), BTreeSet::new());
-            for d in self.k.fun_decls.iter() {
+            let iterated = |d: &FunDecl| {
+                let (mut out, mut measured) = (vec![], vec![]);
                 let bounded = |by: &str| -> Vec<TypeVarId> {
                     let bounds = d.generics.trait_clauses.iter();
                     bounds
@@ -345,20 +345,28 @@ impl Cx<'_> {
                     exact.extend(&iterators);
                 }
                 if iterators.is_empty() && exact.is_empty() {
-                    continue;
+                    return (out, measured);
                 }
                 d.signature.visit_once(|s: &TypeDeclRef| {
                     for (i, t) in s.generics.types.iter_enumerated() {
                         if type_var(t).is_some_and(|v| iterators.contains(&v)) {
-                            out.insert((s.id, i));
+                            out.push((s.id, i));
                         }
                         if type_var(t).is_some_and(|v| exact.contains(&v)) {
-                            measured.insert((s.id, i));
+                            measured.push((s.id, i));
                         }
                     }
                 });
-            }
-            &out - &measured
+                (out, measured)
+            };
+            self.facts.iterated.of(self.k, iterated, |fns| {
+                let (mut out, mut measured) = (BTreeSet::new(), BTreeSet::new());
+                for (_, (iterated, exact)) in fns {
+                    out.extend(iterated);
+                    measured.extend(exact);
+                }
+                &out - &measured
+            })
         })
     }
 

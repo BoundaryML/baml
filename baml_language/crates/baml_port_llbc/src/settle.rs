@@ -2,11 +2,13 @@
 //! written.
 
 use crate::boundary::{self, Boundary, Overrides};
+use crate::facts::Facts;
 use crate::scans::Scans;
 use crate::{conventions, conversions, cx, outline, patch, shim, specialize};
 use charon_lib::ast::{FunDeclId, PathElem, TranslatedCrate};
 use charon_lib::export::CrateData;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// What a port decides about the crates.
 pub(crate) struct Choices {
@@ -18,6 +20,7 @@ pub(crate) struct Choices {
     pub mentions: crate::mentions::Mentions,
     pub found: boundary::Memo,
     pub outlines: outline::Memo,
+    pub facts: Arc<Facts>,
     /// Whether what can't be ported stays in Rust.
     pub binds: bool,
 }
@@ -35,9 +38,10 @@ impl Choices {
     ) -> impl Fn() -> cx::Cx<'k> + Sync + use<'s, 'k> {
         let (scalars, conventions) = (&self.scalars, &self.conventions);
         let (names, copies) = (&self.specializer.names, &self.specializer.copies);
-        let origins = &self.specializer.origins;
+        let (origins, facts) = (&self.specializer.origins, &self.facts);
         move || {
             let mut cx = cx::Cx::new(k);
+            cx.facts = Arc::clone(facts);
             cx.scalars.clone_from(scalars);
             cx.conventions.clone_from(conventions);
             cx.copies.clone_from(names);
@@ -54,6 +58,7 @@ impl Choices {
         mut plan: specialize::Plan,
         wanted: &specialize::Wants,
     ) {
+        let forwards = conversions::Forwards::of(k);
         while !plan.is_empty() {
             // What a caller had no BAML for was found in the body it had.
             for f in plan.callers() {
@@ -64,9 +69,10 @@ impl Choices {
             self.scans.forget(plan.callers());
             self.mentions.forget(plan.callers());
             self.found.forget(&plan.callers().collect());
+            self.facts.forget(&plan.callers().collect::<Vec<_>>());
             let new = self.specializer.apply(k, plan);
             // The types of a copy can tell which function converts.
-            conversions::resolve(k, &new);
+            conversions::resolve(k, &forwards, &new);
             plan = self.specializer.plan(&self.cx(k), new, wanted);
         }
     }
@@ -127,6 +133,8 @@ pub(crate) fn settle<R>(
             drop(cx);
             let asked = &boundary.conventions;
             let (added, mut seeing) = choices.conventions.extend(&mut data.translated, asked);
+            // What is local changed, and what every type is held as.
+            choices.facts = Arc::default();
             let of: Vec<_> = asked.iter().map(|c| c.of()).collect();
             seeing.extend(choices.scans.forget_types(&data.translated, &of));
             for f in &seeing {

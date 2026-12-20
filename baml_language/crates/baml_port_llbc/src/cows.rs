@@ -9,8 +9,8 @@ use crate::ir::{Expr, Lit, Stmt};
 use crate::lower::Lower;
 use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
 use charon_lib::ast::{
-    AggregateKind, Body, BodyVisitable, Call, FnOperand, FunDeclId, FunSource, Operand, Place,
-    Rvalue, SwitchScrutinee, Ty,
+    AggregateKind, Body, BodyVisitable, Call, FnOperand, FunDecl, FunDeclId, FunSource, Operand,
+    Place, Rvalue, SwitchScrutinee, Ty,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -139,54 +139,62 @@ impl Cx<'_> {
     pub(crate) fn returns_flag(&self, id: FunDeclId) -> bool {
         self.flagged
             .get_or_init(|| {
-                let mut out = BTreeSet::new();
-                let mut next = vec![];
-                for d in self.k.fun_decls.iter().filter(|d| d.item_meta.is_local) {
-                    let Body::Structured(body) = &d.body else {
-                        continue;
-                    };
-                    let matched = matched(self, body);
-                    if !matched.is_empty() {
-                        next.push((d.def_id, matched));
-                    }
-                }
-                while let Some((id, wanted)) = next.pop() {
-                    let Some(body) = self.structured(id) else {
-                        continue;
-                    };
-                    let sources = sources(self, body);
-                    for l in wanted {
-                        let Some((_, fns)) = traced(&sources, l) else {
-                            continue;
-                        };
-                        for f in fns {
-                            if out.insert(f) {
-                                next.push((f, vec![0]));
-                            }
-                        }
-                    }
-                }
-                // One gives a flag only if its result comes from what it
-                // makes and from others that give one.
-                loop {
-                    let gives = |f: &FunDeclId| {
-                        let Some(body) = self.structured(*f) else {
-                            return false;
-                        };
-                        traced(&sources(self, body), 0)
-                            .is_some_and(|(_, fns)| fns.iter().all(|g| out.contains(g)))
-                    };
-                    let cannot: Vec<FunDeclId> =
-                        out.iter().copied().filter(|f| !gives(f)).collect();
-                    if cannot.is_empty() {
-                        return out;
-                    }
-                    for f in cannot {
-                        out.remove(&f);
-                    }
-                }
+                let matched = |d: &FunDecl| match &d.body {
+                    Body::Structured(body) if d.item_meta.is_local => matched(self, body),
+                    _ => vec![],
+                };
+                self.facts
+                    .flagged
+                    .of(self.k, matched, |fns| self.flagged(fns))
             })
             .contains(&id)
+    }
+
+    /// The functions that return a flag, given the locals of each that a
+    /// `match` tells the variant of.
+    fn flagged(
+        &self,
+        matched: &mut dyn Iterator<Item = (&FunDecl, &Vec<usize>)>,
+    ) -> BTreeSet<FunDeclId> {
+        let mut out = BTreeSet::new();
+        let mut next: Vec<(FunDeclId, Vec<usize>)> = matched
+            .filter(|(_, matched)| !matched.is_empty())
+            .map(|(d, matched)| (d.def_id, matched.clone()))
+            .collect();
+        while let Some((id, wanted)) = next.pop() {
+            let Some(body) = self.structured(id) else {
+                continue;
+            };
+            let sources = sources(self, body);
+            for l in wanted {
+                let Some((_, fns)) = traced(&sources, l) else {
+                    continue;
+                };
+                for f in fns {
+                    if out.insert(f) {
+                        next.push((f, vec![0]));
+                    }
+                }
+            }
+        }
+        // One gives a flag only if its result comes from what it
+        // makes and from others that give one.
+        loop {
+            let gives = |f: &FunDeclId| {
+                let Some(body) = self.structured(*f) else {
+                    return false;
+                };
+                traced(&sources(self, body), 0)
+                    .is_some_and(|(_, fns)| fns.iter().all(|g| out.contains(g)))
+            };
+            let cannot: Vec<FunDeclId> = out.iter().copied().filter(|f| !gives(f)).collect();
+            if cannot.is_empty() {
+                return out;
+            }
+            for f in cannot {
+                out.remove(&f);
+            }
+        }
     }
 }
 

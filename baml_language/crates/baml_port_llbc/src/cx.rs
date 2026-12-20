@@ -1,6 +1,7 @@
 //! Crate-wide context: item names, ADT classification and type mapping.
 
 use crate::conventions::Conventions;
+use crate::facts::{Facts, GroupKey, Scope};
 use crate::futures::Held;
 use crate::inst::{self, FnInst, Inst, TypeInst};
 use crate::iter::{Source, iterator_ty};
@@ -10,7 +11,7 @@ use baml_codegen::Ty as B;
 use baml_parser::names;
 use charon_lib::ast::{
     AssocConstId, AssocTypeId, BuiltinAdt, BuiltinPathElem, DeBruijnVar, DynPredicate, Field,
-    FieldId, FnPtr, FnPtrKind, FunDeclId, FunSig, FunSource, GenericArgs, GenericParams,
+    FieldId, FnPtr, FnPtrKind, FunDecl, FunDeclId, FunSig, FunSource, GenericArgs, GenericParams,
     GlobalDeclId, IntTy, IntegerTy, ItemId, Name, PathElem, RefKind, ScalarTy, SpanData,
     TraitDeclId, TraitDeclRef, TraitImpl, TraitImplId, TraitMethodId, TraitParam, TraitRef,
     TraitRefKind, TranslatedCrate, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef, TypeSource,
@@ -20,6 +21,7 @@ use charon_lib::pretty::formatter::{FmtCtx, IntoFormatter};
 use charon_lib::pretty::print::Pretty;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// A std error that crosses the boundary as a class of `rstd`.
 #[derive(Clone, Copy)]
@@ -98,6 +100,8 @@ pub(crate) enum Support {
 pub(crate) struct Cx<'a> {
     pub k: &'a TranslatedCrate,
     pub fmt: FmtCtx<'a>,
+    /// What contexts of the crate found that holds for this one.
+    pub facts: Arc<Facts>,
     /// Each name as `key` prints it.
     keys: RefCell<HashMap<Name, String>>,
     /// Each item's key, as [`Cx::item_key`] gives it.
@@ -109,7 +113,7 @@ pub(crate) struct Cx<'a> {
     /// The types with a `Copy` impl.
     pub copy_types: std::cell::OnceCell<BTreeSet<TypeDeclId>>,
     /// The type parameters of local types that methods iterate over.
-    pub iterated_params: std::cell::OnceCell<BTreeSet<(TypeDeclId, TypeVarId)>>,
+    pub iterated_params: std::cell::OnceCell<Arc<BTreeSet<(TypeDeclId, TypeVarId)>>>,
     /// The `Iterator` impl of each type that has one.
     pub iterator_impls: std::cell::OnceCell<BTreeMap<TypeDeclId, TraitImplId>>,
     /// Constructs the port does not handle, as `item: what`.
@@ -145,29 +149,29 @@ pub(crate) struct Cx<'a> {
     /// the initializer instead.
     pub rust_initialized: RefCell<BTreeMap<GlobalDeclId, FunDeclId>>,
     /// The BAML name of each local function and global, unique per namespace.
-    value_names: std::cell::OnceCell<BTreeMap<ItemId, String>>,
+    value_names: std::cell::OnceCell<Arc<Scope>>,
     /// Where the body of each function and global is, by name: items
     /// declared inside lie within it.
     bodies: std::cell::OnceCell<HashMap<Name, Vec<SpanData>>>,
     /// Classes whose fields leave a type parameter open, so a literal of
     /// one spells its type arguments.
     pub explicit_construct: RefCell<BTreeSet<String>>,
-    type_names: std::cell::OnceCell<BTreeMap<ItemId, String>>,
+    type_names: std::cell::OnceCell<Arc<Scope>>,
     /// Associated types some impl sets to a type that can be null.
     nullable_assoc_types: std::cell::OnceCell<BTreeSet<(TraitDeclId, AssocTypeId)>>,
     /// See `Cx::changed`.
-    pub changed: std::cell::OnceCell<BTreeSet<TypeDeclId>>,
+    pub changed: std::cell::OnceCell<Arc<BTreeSet<TypeDeclId>>>,
     changing_statics: std::cell::OnceCell<BTreeSet<GlobalDeclId>>,
     /// Local types with a `Drop` impl.
     pub drop_impls: std::cell::OnceCell<crate::drops::DropImpls>,
     pub written_drops: std::cell::OnceCell<crate::drops::DropImpls>,
-    pub coercions: std::cell::OnceCell<crate::drops::Coercions>,
+    pub coercions: std::cell::OnceCell<Arc<crate::drops::Coercions>>,
     /// See `Cx::is_builtin_impl`.
     pub builtin_impls: RefCell<BTreeMap<TraitImplId, bool>>,
     /// See `Cx::gives_part`.
     pub part_givers: RefCell<BTreeMap<FunDeclId, bool>>,
     /// See `Cx::returns_flag`.
-    pub flagged: std::cell::OnceCell<BTreeSet<FunDeclId>>,
+    pub flagged: std::cell::OnceCell<Arc<BTreeSet<FunDeclId>>>,
     /// See `Cx::in_out`.
     pub in_out: RefCell<BTreeMap<FunDeclId, Vec<usize>>>,
     pub conventions: Conventions,
@@ -596,6 +600,7 @@ impl<'a> Cx<'a> {
         Cx {
             k,
             fmt: k.into_fmt(),
+            facts: Arc::default(),
             keys: RefCell::default(),
             item_keys: RefCell::default(),
             adts: RefCell::default(),
@@ -884,25 +889,22 @@ impl<'a> Cx<'a> {
     /// of a generic item is named for the item and its type arguments,
     /// `ParseResult__HiArgs`, numbered when that is already taken.
     pub(crate) fn bind_rust(&self, b: &crate::boundary::Boundary) {
-        let mut taken: BTreeSet<(Vec<String>, String)> = self
-            .names()
-            .iter()
-            .chain(self.type_names())
-            .map(|(id, name)| (self.ns_of(*id), name.clone()))
-            .collect();
+        // Every item's name is taken in its namespace, the one of its group.
+        let (values, types) = (self.value_scope(), self.type_scope());
+        let mut taken: BTreeSet<GroupKey> = BTreeSet::new();
         let mut name = |ns: Vec<String>, base: String, key: &str| {
             if key.is_empty() {
                 return base;
             }
             let stem = format!("{base}__{}", inst::mangle(key));
-            let mut name = stem.clone();
+            let mut at = (ns, stem.clone());
             for n in 2.. {
-                if taken.insert((ns.clone(), name.clone())) {
+                if !values.has(&at) && !types.has(&at) && taken.insert(at.clone()) {
                     break;
                 }
-                name = format!("{stem}_{n}");
+                at.1 = format!("{stem}_{n}");
             }
-            name
+            at.1
         };
         self.kept.borrow_mut().extend(b.unportable.keys());
         let types = b.bound_types.keys().map(|t| {
@@ -1434,7 +1436,7 @@ impl<'a> Cx<'a> {
     /// follow them, and an `async` binding can't throw a handle.
     pub(crate) fn apart<'t>(
         &self,
-        d: &charon_lib::ast::FunDecl,
+        d: &FunDecl,
         sig: &'t FunSig,
     ) -> Option<(&'t Ty, &'t Ty, Apart)> {
         let whole = self.result_args(&sig.output).map(|(ok, e)| {
@@ -2334,7 +2336,7 @@ impl<'a> Cx<'a> {
         self.names()
             .get(&ItemId::Fun(id))
             .cloned()
-            .unwrap_or_else(|| self.base_fn_name(id))
+            .unwrap_or_else(|| self.base_fn_name(id).0)
     }
 
     /// The BAML name of a local type.
@@ -2373,77 +2375,154 @@ impl<'a> Cx<'a> {
     /// by declaration order when nothing does, so a port names them the same
     /// way every time.
     fn names(&self) -> &BTreeMap<ItemId, String> {
+        &self.value_scope().names
+    }
+
+    /// The scope of [`Self::names`]. The groups of the functions there were
+    /// when it was last made are kept, as far as the names of types and a
+    /// function's own declaration decide them.
+    fn value_scope(&self) -> &Scope {
         self.value_names.get_or_init(|| {
-            let mut groups: BTreeMap<(Vec<String>, String), Vec<ItemId>> = BTreeMap::new();
-            for d in self.k.fun_decls.iter() {
-                if d.item_meta.is_local && !matches!(d.src, FunSource::GlobalInitializer(..)) {
-                    let mut name = self.base_fn_name(d.def_id);
-                    if let Some(types) = self.copies.get(&d.def_id)
-                        && !types.is_empty()
-                    {
-                        name = format!("{name}__{types}");
-                    }
-                    let key = (self.ns_of(d.def_id), name);
-                    groups.entry(key).or_default().push(ItemId::Fun(d.def_id));
+            // A function's name is built from those of types.
+            self.type_scope();
+            let names = &mut *self.facts.names();
+            let slots = self.k.fun_decls.slot_count();
+            if let Some(known) = &names.values
+                && names.values_hold
+                && names.fun_slots == slots
+            {
+                return Arc::clone(known);
+            }
+            let seen = match names.values {
+                Some(_) => names.fun_slots,
+                None => 0,
+            };
+            let mut made = names.values.take().unwrap_or_default();
+            let scope = Arc::make_mut(&mut made);
+            for (f, was) in &mut names.unsettled {
+                let (key, _) = self.fn_group(&self.k.fun_decls[*f]);
+                if key != *was {
+                    scope.remove(was, ItemId::Fun(*f));
+                    scope.add(key.clone(), ItemId::Fun(*f));
+                    *was = key;
                 }
             }
-            // Foreign globals too: one the port declares by name needs a unique one.
-            for g in self.k.global_decls.iter() {
-                let key = (self.ns_of(g.def_id), self.short(g.def_id).to_uppercase());
-                groups
-                    .entry(key)
-                    .or_default()
-                    .push(ItemId::Global(g.def_id));
+            for d in self.k.fun_decls.iter() {
+                if d.def_id.index() >= seen
+                    && d.item_meta.is_local
+                    && !matches!(d.src, FunSource::GlobalInitializer(..))
+                {
+                    let (key, settled) = self.fn_group(d);
+                    if !settled {
+                        names.unsettled.push((d.def_id, key.clone()));
+                    }
+                    scope.add(key, ItemId::Fun(d.def_id));
+                }
             }
-            self.unique(groups)
+            if seen == 0 {
+                // Foreign globals too: one the port declares by name needs a
+                // unique one.
+                for g in self.k.global_decls.iter() {
+                    let key = (self.ns_of(g.def_id), self.short(g.def_id).to_uppercase());
+                    scope.add(key, ItemId::Global(g.def_id));
+                }
+            }
+            (scope.names, scope.given) = self.unique(&scope.groups);
+            names.values = Some(Arc::clone(&made));
+            names.fun_slots = slots;
+            names.values_hold = true;
+            made
         })
+    }
+
+    /// The group of the function `d` in the scope of values, and whether
+    /// only its declaration and the names of types decide it.
+    fn fn_group(&self, d: &FunDecl) -> (GroupKey, bool) {
+        let (mut name, settled) = self.base_fn_name(d.def_id);
+        if let Some(types) = self.copies.get(&d.def_id)
+            && !types.is_empty()
+        {
+            name = format!("{name}__{types}");
+        }
+        ((self.ns_of(d.def_id), name), settled)
     }
 
     /// Names in the type scope, which types and interfaces share. Function
     /// names are built from these, so they are settled first.
     fn type_names(&self) -> &BTreeMap<ItemId, String> {
+        &self.type_scope().names
+    }
+
+    /// The scope of [`Self::type_names`]: the one there was, while there is
+    /// no new type.
+    fn type_scope(&self) -> &Scope {
         self.type_names.get_or_init(|| {
-            let mut groups: BTreeMap<(Vec<String>, String), Vec<ItemId>> = BTreeMap::new();
+            let names = &mut *self.facts.names();
+            let slots = self.k.type_decls.slot_count();
+            if let Some(known) = &names.types
+                && names.type_slots == slots
+            {
+                return Arc::clone(known);
+            }
+            let seen = match names.types {
+                Some(_) => names.type_slots,
+                None => 0,
+            };
+            let mut made = names.types.take().unwrap_or_default();
+            let scope = Arc::make_mut(&mut made);
             for d in self.k.type_decls.iter() {
-                if d.item_meta.is_local && !matches!(d.src, TypeSource::VTable { .. }) {
+                if d.def_id.index() >= seen
+                    && d.item_meta.is_local
+                    && !matches!(d.src, TypeSource::VTable { .. })
+                {
                     let key = (self.ns_of(d.def_id), self.short(d.def_id));
-                    groups.entry(key).or_default().push(ItemId::Type(d.def_id));
+                    scope.add(key, ItemId::Type(d.def_id));
                 }
             }
-            for d in self.k.trait_decls.iter() {
-                if d.item_meta.is_local {
-                    let key = (self.ns_of(d.def_id), self.short(d.def_id));
-                    groups
-                        .entry(key)
-                        .or_default()
-                        .push(ItemId::TraitDecl(d.def_id));
+            if seen == 0 {
+                for d in self.k.trait_decls.iter() {
+                    if d.item_meta.is_local {
+                        let key = (self.ns_of(d.def_id), self.short(d.def_id));
+                        scope.add(key, ItemId::TraitDecl(d.def_id));
+                    }
                 }
             }
-            self.unique(groups)
+            let (new, given) = self.unique(&scope.groups);
+            // The groups of functions were made with the names there were.
+            if scope
+                .names
+                .iter()
+                .any(|(id, name)| new.get(id) != Some(name))
+            {
+                names.values = None;
+                names.unsettled.clear();
+            }
+            (scope.names, scope.given) = (new, given);
+            names.types = Some(Arc::clone(&made));
+            names.type_slots = slots;
+            made
         })
     }
 
     /// One name per item: a group's natural name when it is alone in its
-    /// namespace, otherwise that name extended until it is free.
+    /// namespace, otherwise that name extended until it is free. Gives the
+    /// names of the items that are not alone too, with their namespaces.
     fn unique(
         &self,
-        groups: BTreeMap<(Vec<String>, String), Vec<ItemId>>,
-    ) -> BTreeMap<ItemId, String> {
-        let mut taken: BTreeSet<(Vec<String>, String)> = groups
-            .iter()
-            .filter(|(_, ids)| ids.len() == 1)
-            .map(|(key, _)| key.clone())
-            .collect();
+        groups: &BTreeMap<GroupKey, Vec<ItemId>>,
+    ) -> (BTreeMap<ItemId, String>, BTreeSet<GroupKey>) {
+        let alone = |key: &GroupKey| groups.get(key).is_some_and(|ids| ids.len() == 1);
+        let mut given: BTreeSet<GroupKey> = BTreeSet::new();
         let mut out = BTreeMap::new();
         // How far the numbers of each name have got.
-        let mut numbers: HashMap<(Vec<String>, String), usize> = HashMap::new();
+        let mut numbers: HashMap<GroupKey, usize> = HashMap::new();
         for ((ns, base), ids) in groups {
             if let [id] = ids.as_slice() {
-                out.insert(*id, base);
+                out.insert(*id, base.clone());
                 continue;
             }
             for id in ids {
-                let mut name = match self.distinguisher(id) {
+                let mut name = match self.distinguisher(*id) {
                     Some(d) => format!("{base}_{d}"),
                     None => base.clone(),
                 };
@@ -2451,19 +2530,19 @@ impl<'a> Cx<'a> {
                     name = name.to_uppercase();
                 }
                 let n = numbers.entry((ns.clone(), name.clone())).or_insert(1);
-                let mut candidate = name.clone();
+                let mut candidate = (ns.clone(), name.clone());
                 if *n > 1 {
                     *n += 1;
-                    candidate = format!("{name}_{n}");
+                    candidate.1 = format!("{name}_{n}");
                 }
-                while !taken.insert((ns.clone(), candidate.clone())) {
+                while alone(&candidate) || !given.insert(candidate.clone()) {
                     *n += 1;
-                    candidate = format!("{name}_{n}");
+                    candidate.1 = format!("{name}_{n}");
                 }
-                out.insert(id, candidate);
+                out.insert(*id, candidate.1);
             }
         }
-        out
+        (out, given)
     }
 
     /// What tells an item apart from others of its name: a trait impl's
@@ -2490,14 +2569,18 @@ impl<'a> Cx<'a> {
         Some(ident(owner))
     }
 
-    fn base_fn_name(&self, id: FunDeclId) -> String {
+    /// The name of the function `id` before it is told from others of that
+    /// name, and whether only its declaration and the names of types
+    /// decide it.
+    fn base_fn_name(&self, id: FunDeclId) -> (String, bool) {
         let d = &self.k.fun_decls[id];
         let short = self.short(id);
         let owner = |t: Option<&Ty>| match t.map(charon_lib::ast::Ty::kind) {
             Some(TyKind::Adt(r)) => self.type_name(r.id),
             _ => "Self".into(),
         };
-        match &d.src {
+        let mut settled = true;
+        let name = match &d.src {
             FunSource::InherentImpl { self_ty } => format!("{}_{short}", owner(Some(self_ty))),
             FunSource::TraitImpl {
                 impl_ref,
@@ -2509,6 +2592,7 @@ impl<'a> Cx<'a> {
                 let owner = match self_ty.map(Ty::kind) {
                     Some(TyKind::Adt(r)) if r.builtin.is_none() => self.type_name(r.id),
                     Some(_) => {
+                        settled = false;
                         ident(&self.quiet(|| self.ty(self_ty.unwrap(), &imp.generics).to_string()))
                     }
                     None => "Self".into(),
@@ -2531,7 +2615,8 @@ impl<'a> Cx<'a> {
                 _ => format!("{short}_ctor"),
             },
             _ => short,
-        }
+        };
+        (name, settled)
     }
 }
 

@@ -28,6 +28,7 @@ mod dyn_calls;
 mod early_exits;
 mod emit;
 mod equality;
+mod facts;
 mod fill;
 mod format;
 mod forward_breaks;
@@ -353,7 +354,8 @@ fn main() -> Result<()> {
     let all: Vec<_> = data.translated.fun_decls.iter().map(|d| d.def_id).collect();
     awaits::run_through(&mut data.translated);
     forward_breaks::unwrap(&mut data.translated);
-    conversions::resolve(&mut data.translated, &all);
+    let forwards = conversions::Forwards::of(&data.translated);
+    conversions::resolve(&mut data.translated, &forwards, &all);
     overflow::fold(&mut data.translated);
     byte_compares::restore(&mut data.translated);
     dyn_calls::restore(&mut data.translated);
@@ -394,6 +396,7 @@ fn port(
         mentions: mentions::Mentions::default(),
         found: boundary::Memo::default(),
         outlines: outline::Memo::default(),
+        facts: std::sync::Arc::default(),
         binds: baml_cli.is_some(),
     };
     settle::settle(

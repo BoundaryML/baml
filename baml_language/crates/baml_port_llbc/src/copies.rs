@@ -10,7 +10,7 @@ use crate::visit::VisitOnce;
 use charon_lib::ast::from_rustc::AttributeKind;
 use charon_lib::ast::llbc_ast::{Statement, StatementKind};
 use charon_lib::ast::{
-    Attribute, Body, BodyVisitable, BorrowKind, FnPtr, FnPtrKind, FunDeclId, FunSource,
+    Attribute, Body, BodyVisitable, BorrowKind, FnPtr, FnPtrKind, FunDecl, FunDeclId, FunSource,
     GenericArgs, Place, ProjectionElem, RefKind, Rvalue, ScalarTy, TraitImpl, TraitImplId,
     TraitRefKind, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
 };
@@ -75,11 +75,14 @@ impl Cx<'_> {
     /// reference, or hands to other crates to change.
     fn changed(&self) -> &BTreeSet<TypeDeclId> {
         self.changed.get_or_init(|| {
-            let mut out = BTreeSet::new();
-            for d in self.k.fun_decls.iter().filter(|d| d.item_meta.is_local) {
+            let changed = |d: &FunDecl| {
+                let mut out = BTreeSet::new();
                 let Body::Structured(body) = &d.body else {
-                    continue;
+                    return out;
                 };
+                if !d.item_meta.is_local {
+                    return out;
+                }
                 body.body.dyn_visit_in_body(|s: &Statement| match &s.kind {
                     StatementKind::Assign(dest, value) => {
                         mark(dest, true, &mut out);
@@ -107,8 +110,12 @@ impl Cx<'_> {
                     }
                     _ => {}
                 });
-            }
-            out
+                out
+            };
+            let all = |fns: &mut dyn Iterator<Item = (&FunDecl, &BTreeSet<TypeDeclId>)>| {
+                fns.flat_map(|(_, changed)| changed).copied().collect()
+            };
+            self.facts.changed.of(self.k, changed, all)
         })
     }
 

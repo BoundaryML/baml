@@ -18,28 +18,35 @@ struct Target {
     lifetimes: usize,
 }
 
-/// The trait whose method each of these calls.
+/// The trait whose method each of these calls. A copy of a function is
+/// called with no arguments that say which method, so the copies made
+/// since are not missed.
 #[derive(Default)]
-struct Forwards {
+pub(crate) struct Forwards {
     /// By the method of the impl.
     impls: BTreeMap<TraitImplId, Target>,
     functions: BTreeMap<FunDeclId, Target>,
 }
 
-pub(crate) fn resolve(k: &mut TranslatedCrate, within: &[FunDeclId]) {
-    let forwards = forwards(&Cx::new(k));
+pub(crate) fn resolve(k: &mut TranslatedCrate, forwards: &Forwards, within: &[FunDeclId]) {
     let within: BTreeSet<FunDeclId> = within.iter().copied().collect();
     crate::visit::each_body_mut(
         k,
         |d| within.contains(&d.def_id),
         |body| {
             body.body.dyn_visit_mut(|f: &mut FnPtr| {
-                if let Some(to) = forwarded(f, &forwards) {
+                if let Some(to) = forwarded(f, forwards) {
                     *f = to;
                 }
             });
         },
     );
+}
+
+impl Forwards {
+    pub(crate) fn of(k: &TranslatedCrate) -> Self {
+        forwards(&Cx::new(k))
+    }
 }
 
 fn forwards(cx: &Cx) -> Forwards {
