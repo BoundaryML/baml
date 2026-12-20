@@ -627,6 +627,19 @@ pub(crate) fn crate_items(
     let explicit = cx.explicit_construct.borrow().clone();
     fns.par_iter_mut()
         .for_each(|f| crate::passes::finish(&mut f.locals, &mut f.body));
+    // The passes call helpers that nothing else of the port may.
+    let helped = |f: &FnIr| {
+        let mut helped = false;
+        crate::ir::block_visit(&f.body, &mut |e| {
+            if let Expr::Path(p) | Expr::Call(p, _) = e {
+                helped |= p.starts_with(&["root".to_owned(), "rstd".to_owned()]);
+            }
+        });
+        helped
+    };
+    if fns.iter().any(helped) {
+        cx.need(Support::Std);
+    }
     crate::views::apply(&mut fns);
     for mut f in fns {
         // A test that gives an `Err` fails.

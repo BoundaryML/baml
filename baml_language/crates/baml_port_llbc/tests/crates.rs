@@ -850,3 +850,17 @@ fn passed() {
         assert!(boundary.contains(said), "no {said:?} in:\n{boundary}");
     }
 }
+
+/// A helper of the port's that only a pass over the finished code calls is
+/// in the port: here the one that gives the list of tuples a loop goes over
+/// its type.
+#[test]
+fn ordered() {
+    port_with(
+        "ordered",
+        &["--package", "ordered", "--leaf", "ranks"],
+        &["ordered::main", "ordered::name"],
+        &[],
+        &[],
+    );
+}
