@@ -1156,3 +1156,17 @@ fn to_char(b: u8) -> char {
 fn converts_bytes_to_chars() {
     assert_eq!([to_char(b'a'), to_char(0xe9)], ['a', '\u{e9}']);
 }
+
+fn distance(a: f64, b: f64) -> f64 {
+    (a - b).abs()
+}
+
+#[test]
+fn float_abs() {
+    assert_eq!(distance(1.5, 4.0), 2.5);
+    assert_eq!(distance(4.0, 1.5), 2.5);
+    assert!(f64::INFINITY.is_infinite() && !f64::NAN.is_infinite());
+    assert_eq!(f64::NEG_INFINITY.abs(), f64::INFINITY);
+    assert!(f64::NAN.abs().is_nan());
+    assert_eq!((-3.25f32).abs(), 3.25);
+}

@@ -107,7 +107,13 @@ impl Emit<'_> {
             Lit::Int(n) => b::Expr::Integer(n.unsigned_abs()),
             Lit::BigInt(n) if n.negative => b::Expr::Neg(Box::new(b::Expr::BigInt(n.magnitude))),
             Lit::BigInt(n) => b::Expr::BigInt(n.magnitude),
-            Lit::Float(f) => b::Expr::Float(f.parse().unwrap_or(f64::NAN)),
+            // A sign written apart, so that a method called on it takes the sign too.
+            Lit::Float(f) => match f.parse::<f64>() {
+                Ok(v) if v.is_sign_negative() && !v.is_nan() => {
+                    b::Expr::Neg(Box::new(b::Expr::Float(-v)))
+                }
+                v => b::Expr::Float(v.unwrap_or(f64::NAN)),
+            },
             Lit::Bool(v) => b::Expr::Bool(*v),
             Lit::Str(s) => b::Expr::String(s.clone()),
             Lit::Null => b::Expr::Null,

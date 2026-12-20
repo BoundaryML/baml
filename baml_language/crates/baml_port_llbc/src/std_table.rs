@@ -963,7 +963,10 @@ pub(crate) fn call(
             let t = crate::cx::element(l.ty(&tys[0]));
             rstd(l, method, vec![t], args)
         }
-        "f64::is_finite" | "f32::is_finite" => take(&mut args, 0).method("is_finite", vec![]),
+        "f64::is_finite" | "f32::is_finite" | "f64::is_nan" | "f32::is_nan"
+        | "f64::is_infinite" | "f32::is_infinite" | "f64::abs" | "f32::abs" => {
+            take(&mut args, 0).method(method, vec![])
+        }
         "[T]::to_vec" | "Clone for Vec::clone" => copied(l, take(&mut args, 0), &tys[0]),
         "[T]::reverse" => {
             let t = crate::cx::element(l.ty(&tys[0]));
