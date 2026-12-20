@@ -319,12 +319,9 @@ macro_rules! for_each_corpus_suite {
                 root = "baml_src",
                 suite = "unit_type",
                 files = ["unit_type/unit_type.baml"],
-                // 1 dynamic `Package.compile` test (deferred) + 2 explicit `r.cleanup(); r.cleanup()`
-                // tests tracking pre-existing AOT `baml.Cleanup` idempotency bug (runs 3x under GC stress).
+                // Dynamic `Package.compile` test is deferred.
                 excludes = [
                     "*a compiled package's tests are members of their declared type*",
-                    "*cleanup declared with a null return is the finalizer and runs once*",
-                    "*cleanup declared with an alias of the unit type is the finalizer too*",
                 ],
                 cranelift_excludes = [],
                 wasm_excludes = [],
@@ -514,18 +511,10 @@ macro_rules! for_each_corpus_suite {
                     "indirect_calls/indirect_call_many_type_args.baml",
                 ],
                 excludes = [
-                    // BUG: native/wasm and VM disagree on these; AOT fails them.
-                    // - `(42n).to_json()` is not equal to the int `42`.
-                    "*test_bigint_to_json_returns_number*",
-                    // - A cycle through a tuple renders as `<...>`, where the VM renders `…`.
+                    // Intentional native divergence: a cycle through a tuple renders as `<...>`,
+                    // where the VM renders `…` (covered by `native_baml_src/to_string_interface/cyclic_render/`).
                     "*string_rendering_terminates_on_cycles_through_tuples*",
                     "*override_rendering_terminates_on_cycles_through_tuples*",
-                    // - `UnknownError` loses the trace and context of the error it wraps.
-                    "*unknown_error_preserves_origin_trace*",
-                    "*unknown_error_interface_dispatch_preserves_context*",
-                    "*unknown_error_callback_preserves_context*",
-                    "*unknown_error_reflect_preserves_context*",
-                    "*unknown_error_reflect_names_callee*",
                 ],
                 cranelift_excludes = [],
                 wasm_excludes = [],
@@ -638,17 +627,6 @@ macro_rules! for_each_corpus_suite {
                     "*reflection refuses a run-time baml.panics.Panic witness*",
                     "*reflection refuses a run-time witness for a user in_class_only interface*",
                     "*reflection refuses a dynamic class for an interface requiring baml.panics.Panic*",
-                    // BUG: native/wasm and VM disagree on these; AOT fails them.
-                    // - The `Panicked` outcome of `all_settled` loses the panic's original stack trace.
-                    "*panic_and_input_cancellation_are_outcomes_with_context*",
-                    // - `await_any` takes an input that already settled over the caller's cancellation.
-                    "*await_any_delivers_cancellation_even_when_an_input_has_settled*",
-                    // - Intermittently, `all_settled` records its own cancellation as an input outcome.
-                    "*the_collectors_own_cancellation_is_not_an_input_outcome*",
-                    // - A task spawned under a repeated semaphore is queued (`0:1`), not running (`1:0`).
-                    "*a composite modifier applies its parts and a repeated semaphore is one slot*",
-                    // - `with_timeout` reports its own deadline over the caller's cancellation.
-                    "*with_timeout reports its caller's cancellation over its deadline*",
                 ],
                 cranelift_excludes = [],
                 wasm_excludes = [],
