@@ -8,7 +8,7 @@
 
 mod record;
 
-use std::marker::PhantomData;
+use std::{marker::PhantomData, path::Path};
 
 use baml_env::caller::{Agent, AgentIdentity, Caller};
 use serde::Serialize;
@@ -138,6 +138,16 @@ impl<C: ?Sized> Pass<C> {
                  run `{SHOW_SKILL}`."
             ));
         }
+    }
+}
+
+/// What an agent should run before it works on the project at `root`, if it
+/// hasn't. For commands that let it through, such as `baml new`.
+pub(crate) fn show_command_for(caller: &Caller, root: &Path) -> Option<String> {
+    let record = SkillRecord::of(caller.agent()?, Some(root));
+    match record.status() {
+        SkillStatus::Shown => None,
+        SkillStatus::NotShown | SkillStatus::CannotSave => Some(record.scope.show_command()),
     }
 }
 

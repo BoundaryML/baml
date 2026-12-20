@@ -1,7 +1,8 @@
 //! `baml skill`: how coding agents learn the BAML of this toolchain.
 //!
-//! The installed skill only says to run `baml skill show`, which prints the
-//! guide compiled into the CLI. So an installed copy never goes stale.
+//! The installed skill, and the lines added to `AGENTS.md`, only say to run
+//! `baml skill show`, which prints the guide compiled into the CLI. So what is
+//! in the project never goes stale.
 
 use std::{
     fs,
@@ -20,6 +21,9 @@ use crate::{
     skill_guide::{self, SkillTopic},
 };
 
+/// For agents that don't look at skills. Added to the project's `AGENTS.md`.
+const AGENTS_FILE_LINES: &str = include_str!("../../../../skills/baml/AGENTS.md");
+const AGENTS_FILE: &str = "AGENTS.md";
 const POINTER_SKILL: &str = include_str!("../../../../skills/baml/SKILL.md");
 /// Claude Code reads `.claude/skills`, other agents `.agents/skills`.
 const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
@@ -87,6 +91,8 @@ pub(crate) struct SkillAdded {
     pub root: PathBuf,
     /// Skill files, relative to `root`.
     pub skills: Vec<PathBuf>,
+    /// Whether lines were added to `AGENTS.md`, which may have had them.
+    pub agents_file_changed: bool,
     /// Folders of older skills that were moved, relative to `root`.
     pub moved: Vec<MovedSkill>,
 }
@@ -106,6 +112,9 @@ impl Report for SkillAdded {
         )?;
         for file in &self.skills {
             writeln!(out, "  {}", file.display())?;
+        }
+        if self.agents_file_changed {
+            writeln!(out, "  {AGENTS_FILE}")?;
         }
         for moved in &self.moved {
             writeln!(
@@ -242,6 +251,44 @@ impl Command for SkillStatusArgs {
     }
 }
 
+/// Adds the skill for a package that was just created, unless the repo or the
+/// workspace around it has it. A problem with it doesn't undo the package.
+pub(crate) fn add_to_new_package(package: &Path) {
+    let root = detect_install_root_in(
+        package,
+        git_toplevel(package).as_deref(),
+        user_home_dir().as_deref(),
+    );
+    let top = agent_folder(Some(package));
+    let has_skill = root
+        .ancestors()
+        .take_while(|folder| *folder == root || folder.starts_with(&top))
+        .any(has_pointer);
+    if has_skill {
+        return;
+    }
+    match install(root) {
+        Ok(added) => crate::reporter::Reporter::new().status(
+            "Added",
+            format!(
+                "the BAML skill for coding agents, in {}",
+                dunce::simplified(&added.root).display()
+            ),
+        ),
+        Err(error) => crate::reporter::print_warning(format_args!(
+            "couldn't add the BAML skill for coding agents: {error:#}. Run `baml skill add` to \
+             try again."
+        )),
+    }
+}
+
+/// Whether agents that work in `folder` are sent to the guide.
+fn has_pointer(folder: &Path) -> bool {
+    SKILLS_DIRS
+        .iter()
+        .any(|dir| folder.join(dir).join(SKILL_NAME).join("SKILL.md").is_file())
+}
+
 /// Writes the skill into the project at `root`.
 fn install(root: PathBuf) -> Result<SkillAdded> {
     let mut skills = Vec::new();
@@ -252,11 +299,59 @@ fn install(root: PathBuf) -> Result<SkillAdded> {
         skills.push(file);
         moved.extend(retire_old_skill(&root, skills_dir)?);
     }
+    let agents_file_changed = add_to_agents_file(&root)?;
+    note_claude_file(&root);
     Ok(SkillAdded {
         root,
         skills,
+        agents_file_changed,
         moved,
     })
+}
+
+/// Adds our lines to `AGENTS.md`, unless it already names the command. The
+/// rest of the file is the user's.
+fn add_to_agents_file(root: &Path) -> Result<bool> {
+    let path = root.join(AGENTS_FILE);
+    let context = || format!("failed to update {}", path.display());
+    let current = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error).with_context(context),
+    };
+    if current.contains(SHOW_SKILL) {
+        return Ok(false);
+    }
+    let gap = match current.as_str() {
+        "" => "",
+        text if text.ends_with("\n\n") => "",
+        text if text.ends_with('\n') => "\n",
+        _ => "\n\n",
+    };
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(format!("{gap}{AGENTS_FILE_LINES}").as_bytes()))
+        .with_context(context)?;
+    Ok(true)
+}
+
+/// Claude Code skips `AGENTS.md` where there is a `CLAUDE.md`. That file is the
+/// user's, so only say what to add.
+fn note_claude_file(root: &Path) {
+    let claude_file = root.join("CLAUDE.md");
+    let Ok(text) = fs::read_to_string(&claude_file) else {
+        return;
+    };
+    let is_agents_file =
+        claude_file.canonicalize().ok() == root.join(AGENTS_FILE).canonicalize().ok();
+    if !is_agents_file && !text.contains("@AGENTS.md") && !text.contains(SHOW_SKILL) {
+        crate::reporter::print_note(
+            "note: this repo has a CLAUDE.md, so Claude Code may not read AGENTS.md.\n\
+             To fix that, add the line `@AGENTS.md` to CLAUDE.md.",
+        );
+    }
 }
 
 /// Moves the skill of an older toolchain out of the way of agents. Moved, not
@@ -418,6 +513,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let file = |path: &str| project.path().join(path);
         for (path, content) in [
+            ("AGENTS.md", "# Ours"),
             (".agents/skills/other/SKILL.md", "other"),
             (".claude/skills/baml-core/SKILL.md", "edited"),
             (".claude/skills/baml-old_skills/baml-core/SKILL.md", "older"),
@@ -441,13 +537,13 @@ mod tests {
             "edited"
         );
         assert!(!file(".claude/skills/baml-core").exists());
+        assert!(added.agents_file_changed);
+        let agents_file = format!("# Ours\n\n{AGENTS_FILE_LINES}");
+        assert_eq!(read("AGENTS.md"), agents_file);
 
-        assert!(
-            install(project.path().to_path_buf())
-                .unwrap()
-                .moved
-                .is_empty()
-        );
+        let again = install(project.path().to_path_buf()).unwrap();
+        assert!(again.moved.is_empty() && !again.agents_file_changed);
+        assert_eq!(read("AGENTS.md"), agents_file);
     }
 
     #[test]

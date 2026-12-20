@@ -166,11 +166,69 @@ fn commands_that_need_no_skill_stay_open() {
         &["help", "check"],
         &["telemetry"],
         &["skill", "status"],
-        &["new", "other"],
     ] {
         let folder = machine.root.path();
         assert_silent_success(&machine.run_in(folder, CODEX, args));
     }
+}
+
+/// An agent that hasn't read the skill can start a project, and hears of it.
+#[test]
+fn starting_a_project_says_to_read_the_skill() {
+    let machine = Machine::new();
+    let folder = machine.root.path();
+    let created = machine.run_in(folder, CODEX, &["new", "codex"]);
+    assert!(created.status.success(), "{created:?}");
+    let next = "Next: run `baml skill show` before writing BAML";
+    assert!(stderr(&created).contains(next), "{created:?}");
+    for file in ["AGENTS.md", ".agents/skills/baml/SKILL.md"] {
+        let text = fs::read_to_string(folder.join("codex").join(file)).unwrap();
+        assert!(text.contains("`baml skill show`"), "{text}");
+    }
+
+    let created = machine.run_in(folder, &[], &["new", "person"]);
+    assert!(created.status.success(), "{created:?}");
+    assert!(!stderr(&created).contains("baml skill show"), "{created:?}");
+
+    machine.run_in(folder, CODEX, &["skill", "show"]);
+    let created = machine.run_in(folder, CODEX, &["new", "again"]);
+    assert!(!stderr(&created).contains(next), "{created:?}");
+}
+
+/// The folder the message names is where the agent works next.
+#[test]
+fn an_agent_without_an_id_can_follow_the_next_step() {
+    let machine = Machine::new();
+    let created = machine.run_in(machine.root.path(), GEMINI, &["new", "store"]);
+    let project = machine.root.path().join("store").canonicalize().unwrap();
+    let project = dunce::simplified(&project).to_str().unwrap();
+    assert!(
+        stderr(&created).contains(&format!("`baml skill show --project-dir {project}`")),
+        "{created:?}"
+    );
+    machine.run_in(
+        machine.root.path(),
+        GEMINI,
+        &["skill", "show", "--project-dir", project],
+    );
+    assert_silent_success(&machine.run_in(Path::new(project), GEMINI, &["check"]));
+}
+
+#[test]
+fn a_claude_file_is_left_alone_but_pointed_out() {
+    let machine = Machine::new();
+    let claude_file = machine.project().join("CLAUDE.md");
+    fs::write(&claude_file, "# Ours\n").unwrap();
+    let added = machine.run(&[], &["skill", "add"]);
+    assert!(
+        stderr(&added).contains("add the line `@AGENTS.md`"),
+        "{added:?}"
+    );
+    assert_eq!(fs::read_to_string(&claude_file).unwrap(), "# Ours\n");
+
+    fs::write(&claude_file, "@AGENTS.md\n").unwrap();
+    let added = machine.run(&[], &["skill", "add"]);
+    assert!(!stderr(&added).contains("CLAUDE.md"), "{added:?}");
 }
 
 #[test]
