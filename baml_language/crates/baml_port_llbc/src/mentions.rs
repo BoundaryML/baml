@@ -295,8 +295,9 @@ impl State {
             stale.extend(self.without_copy.remove(&key.0).into_iter().flatten());
         }
         self.copies.extend(cx.copy_ids.keys().cloned());
-        // Whether a body was read again, and whether what one calls changed.
-        let (mut reread, mut rewired) = (false, false);
+        // Whether a body was read again, and the functions that call
+        // something else than they did.
+        let (mut reread, mut rewired) = (false, vec![]);
         let globals = Rc::make_mut(&mut self.all.globals);
         let drops = Rc::make_mut(&mut self.all.drops);
         let leaves = Rc::make_mut(&mut self.all.leaves);
@@ -313,7 +314,9 @@ impl State {
                 pointed,
                 globals: named,
             } = named;
-            rewired |= self.calls.get(&f) != Some(&calls);
+            if self.calls.get(&f) != Some(&calls) {
+                rewired.push(f);
+            }
             self.calls.insert(f, calls);
             reread = true;
             if drop {
@@ -338,9 +341,10 @@ impl State {
                 globals.insert(f, named);
             }
         }
-        if rewired {
-            self.dispatch = Dispatch::new(cx, &self.calls);
+        if !rewired.is_empty() {
+            self.dispatch.update(cx, &self.calls, &rewired);
         }
+        let rewired = !rewired.is_empty();
         let uses = Rc::make_mut(&mut self.all.uses);
         let callees = Rc::make_mut(&mut self.all.callees);
         let dropped = Rc::make_mut(&mut self.all.dropped);
