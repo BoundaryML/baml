@@ -894,3 +894,31 @@ fn blocks() {
         assert!(boundary.contains(said), "no {said:?} in:\n{boundary}");
     }
 }
+
+/// A method a trait of a crate kept in Rust gives its types is bound for
+/// each type it is called on.
+#[test]
+fn provided() {
+    let boundary = port_with(
+        "provided",
+        &["--package", "provided", "--leaf", "shapes"],
+        &[
+            "provided::main",
+            "provided::fence",
+            "provided::report",
+            "provided::names",
+        ],
+        &[],
+        &[],
+    );
+    let said = [
+        "\nshapes::Shape::perimeter<Square> := Leaf\n",
+        "\nshapes::Shape::perimeter<Polygon> := Leaf\n",
+        "\nshapes::Shape::describe<Square> := Leaf\n",
+        "\nshapes::Shape::plural<Polygon> := Leaf\n",
+        "\nshapes::impl_Shape_for_Polygon::describe := Leaf\n",
+    ];
+    for said in said {
+        assert!(boundary.contains(said), "no {said:?} in:\n{boundary}");
+    }
+}

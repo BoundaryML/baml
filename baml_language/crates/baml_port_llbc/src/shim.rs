@@ -663,11 +663,15 @@ impl<'c, 'a> Gen<'c, 'a> {
                     self.type_args(d, f, |v| !of_impl.contains(&v))?
                 )
             }
-            FunSource::TraitImpl { trait_ref, .. } => format!(
-                "{}::{}({args})",
-                self.implemented(trait_ref, d, f)?,
-                ident(&self.cx.short(d.def_id))
-            ),
+            // A method the trait gives is called as one an impl has: on
+            // the trait, for the type the use is of.
+            FunSource::TraitImpl { trait_ref, .. } | FunSource::TraitDefault { trait_ref, .. } => {
+                format!(
+                    "{}::{}({args})",
+                    self.implemented(trait_ref, d, f)?,
+                    ident(&self.cx.short(d.def_id))
+                )
+            }
             FunSource::GlobalInitializer(g) => self.global_path(g.id)?,
             other => return Err(format!("{other:?}")),
         };
