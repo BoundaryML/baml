@@ -22,7 +22,7 @@ use charon_lib::ast::{
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use syn::spanned::Spanned;
@@ -253,6 +253,8 @@ pub(crate) struct Memo {
     /// by where they start and end.
     tried: RefCell<HashMap<FunDeclId, Tried>>,
     leaves: RefCell<HashMap<FunDeclId, Rc<Leaves>>>,
+    /// Whether each function asked about is one only tests have.
+    only_in_tests: RefCell<HashMap<FunDeclId, bool>>,
 }
 
 impl Memo {
@@ -587,18 +589,24 @@ impl<'c, 'a> Outliner<'c, 'a> {
     }
 
     fn only_in_tests(&self, id: FunDeclId) -> bool {
-        let path = crate::shim::source_path(self.cx, id);
-        if self
-            .sources
-            .is_tested(path.split("::").next().unwrap_or_default())
-        {
-            return crate::shim::test_only(self.cx, self.sources, id);
+        if let Some(known) = self.memo.only_in_tests.borrow().get(&id) {
+            return *known;
         }
-        self.cx.k.fun_decls.get(id).is_some_and(|d| {
-            let at = d.item_meta.span.data();
-            let file = self.memo.files.parsed(self.cx, at.file_id);
-            file.is_some_and(|f| f.only_in_tests(at.beg.line))
-        })
+        let path = crate::shim::source_path(self.cx, id);
+        let tested = self
+            .sources
+            .is_tested(path.split("::").next().unwrap_or_default());
+        let only = if tested {
+            crate::shim::test_only(self.cx, self.sources, id)
+        } else {
+            self.cx.k.fun_decls.get(id).is_some_and(|d| {
+                let at = d.item_meta.span.data();
+                let file = self.memo.files.parsed(self.cx, at.file_id);
+                file.is_some_and(|f| f.only_in_tests(at.beg.line))
+            })
+        };
+        self.memo.only_in_tests.borrow_mut().insert(id, only);
+        only
     }
 
     /// [`Self::try_stmts`], which gives the same for the same statements.
@@ -730,21 +738,39 @@ impl<'c, 'a> Outliner<'c, 'a> {
                 mentioned.insert(l.index());
             });
         }
-        let mut rest = body.body.clone();
-        for s in &mut rest.statements {
-            unmarked(s, &|id| ids.contains(&id));
-        }
+        // The statements that are not outside: those taken, what is nested
+        // in them, and the storage markers.
+        let is_gone = |s: &llbc::Statement| {
+            ids.contains(&s.id)
+                || matches!(
+                    s.kind,
+                    llbc::StatementKind::StorageLive(_) | llbc::StatementKind::StorageDead(_)
+                )
+        };
+        let mut gone: HashSet<*const llbc::Statement> = HashSet::new();
+        body.body.dyn_visit_in_body(|s: &llbc::Statement| {
+            if !gone.contains(&std::ptr::from_ref(s)) && is_gone(s) {
+                s.dyn_visit_in_body(|nested: &llbc::Statement| {
+                    gone.insert(std::ptr::from_ref(nested));
+                });
+            }
+        });
         let mut outside: BTreeSet<usize> = (1..=body.locals.arg_count).collect();
-        rest.dyn_visit_in_body(|s: &llbc::Statement| {
+        body.body.dyn_visit_in_body(|s: &llbc::Statement| {
             // A drop of a local outside says only that the local ends there.
-            if !matches!(s.kind, llbc::StatementKind::Drop { .. }) {
-                each_local(s, &mut |l| {
+            if !gone.contains(&std::ptr::from_ref(s))
+                && !matches!(s.kind, llbc::StatementKind::Drop { .. })
+            {
+                each_local(s, &is_gone, &mut |l| {
                     outside.insert(l);
                 });
             }
         });
         let mut drops = BTreeSet::new();
-        rest.dyn_visit_in_body(|s: &llbc::Statement| {
+        body.body.dyn_visit_in_body(|s: &llbc::Statement| {
+            if gone.contains(&std::ptr::from_ref(s)) {
+                return;
+            }
             if let llbc::StatementKind::Drop { place, .. } = &s.kind
                 && let Some(l) = place.local_id().map(LocalId::index)
                 && mentioned.contains(&l)
@@ -1669,20 +1695,36 @@ impl Changes {
     }
 }
 
-/// Applies `f` to each local `s` mentions itself, not in a statement nested
-/// in it.
-fn each_local(s: &llbc::Statement, f: &mut dyn FnMut(usize)) {
-    let mut own = s.clone();
-    match &mut own.kind {
-        llbc::StatementKind::Loop(b) => b.statements.clear(),
-        llbc::StatementKind::Switch { branches, .. } => {
-            for b in branches {
-                b.statements.clear();
-            }
+/// Applies `f` to each local `s` mentions itself: not in a branch of it or
+/// in its loop, and not in a statement nested in it that `is_gone`.
+fn each_local(
+    s: &llbc::Statement,
+    is_gone: &dyn Fn(&llbc::Statement) -> bool,
+    f: &mut dyn FnMut(usize),
+) {
+    match &s.kind {
+        llbc::StatementKind::Loop(_) => {}
+        llbc::StatementKind::Switch { data, .. } => {
+            data.dyn_visit_in_body(|l: &LocalId| f(l.index()));
         }
-        _ => {}
+        _ => {
+            let mut whole = true;
+            s.dyn_visit_in_body(|nested: &llbc::Statement| {
+                whole &= std::ptr::eq(nested, s) || !is_gone(nested);
+            });
+            if whole {
+                s.dyn_visit_in_body(|l: &LocalId| f(l.index()));
+                return;
+            }
+            let mut own = s.clone();
+            own.dyn_visit_in_body_mut(|nested: &mut llbc::Statement| {
+                if is_gone(nested) {
+                    nested.kind = llbc::StatementKind::Nop;
+                }
+            });
+            own.dyn_visit_in_body(|l: &LocalId| f(l.index()));
+        }
     }
-    own.dyn_visit_in_body(|l: &LocalId| f(l.index()));
 }
 
 /// Applies `f` to `s` and each statement nested in it.
