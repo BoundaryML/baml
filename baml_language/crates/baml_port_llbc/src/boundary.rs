@@ -2808,9 +2808,14 @@ impl Sig<'_, '_> {
             TyKind::Scalar(
                 ScalarTy::Bool | ScalarTy::Char | ScalarTy::Float(_) | ScalarTy::Integer(_),
             ) => Ok(()),
-            TyKind::Ref(region, ..) if self.cx.static_ref(t).is_some() => {
+            TyKind::Ref(region, ..) if let Some(r) = self.cx.static_ref(t) => {
                 if self.in_result && *region != Region::Static {
                     return Err(format!("type {}", self.cx.ty_str(t)));
+                }
+                // Its handle then only names it (see `shim`).
+                if let Some(why) = self.cx.handle_blocker(&Inst::whole(r.id)) {
+                    let name = self.cx.item_key(r.id);
+                    return Err(format!("{name} can't be a handle: {why}"));
                 }
                 Ok(())
             }
