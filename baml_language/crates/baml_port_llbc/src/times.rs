@@ -53,6 +53,10 @@ impl Times {
             let Some((was, time)) = self.was.get(&file) else {
                 return Ok(());
             };
+            // A file that still has its time was not written.
+            if std::fs::metadata(&file)?.modified()? == *time {
+                return Ok(());
+            }
             if content::of_file(&file)? == *was {
                 std::fs::File::options()
                     .write(true)
