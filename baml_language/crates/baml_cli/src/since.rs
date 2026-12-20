@@ -675,21 +675,12 @@ fn dependency_spec_equal(
 
 fn normalize_rel_path(path: &str) -> PathBuf {
     use std::path::Component;
-    let mut out = PathBuf::new();
-    for component in Path::new(path).components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
-                    out.pop();
-                } else {
-                    out.push(component.as_os_str());
-                }
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
+    // Drop harmless `./` components while preserving `..`, because collapsing
+    // `foo/..` lexically is unsound when `foo` is a symlink.
+    Path::new(path)
+        .components()
+        .filter(|component| !matches!(component, Component::CurDir))
+        .collect()
 }
 
 /// A nested project inherits attributes from its ancestors, which are outside

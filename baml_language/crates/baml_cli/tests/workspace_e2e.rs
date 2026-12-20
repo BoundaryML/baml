@@ -1469,6 +1469,32 @@ fn workspace_member_cannot_set_rust_profile() {
         stderr.contains("`[rust].profile` cannot be set in a workspace member"),
         "{stderr}"
     );
+
+    // Also rejected when set on a reached workspace dependency rather than the root app.
+    write(
+        dir,
+        "apps/desk/baml.toml",
+        "[package]\nname = \"desk\"\n[dependencies]\nlib = { path = \"../../packages/lib\" }\n",
+    );
+    write(
+        dir,
+        "packages/lib/baml.toml",
+        "[package]\nname = \"lib\"\n[rust]\nprofile = \"dev\"\n",
+    );
+    write(
+        dir,
+        "packages/lib/baml_src/lib.baml",
+        "function one() -> int { 1 }\n",
+    );
+    let (code, _, stderr) = run(dir, "", &["check", "-p", "desk"]);
+    assert_ne!(
+        code, 0,
+        "expected error for dependency member [rust].profile"
+    );
+    assert!(
+        stderr.contains("`[rust].profile` cannot be set in a workspace member"),
+        "{stderr}"
+    );
 }
 
 #[test]

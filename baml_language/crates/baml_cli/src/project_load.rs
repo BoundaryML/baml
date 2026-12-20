@@ -639,6 +639,9 @@ impl<'a> Walk<'a, '_> {
                 return Err(anyhow::Error::new(Problems(package.problems.clone()))
                     .context(format!("dependency `{key}` can't be loaded")));
             }
+            if !self.lenient {
+                check_member_rust_profile(root, &package.manifest)?;
+            }
             self.stack.push((root.to_path_buf(), &package.name));
             let dep_edges = self.edges(package);
             self.stack.pop();
@@ -677,21 +680,26 @@ pub(crate) fn resolve_package(package: &Selected) -> Result<ResolvedProject> {
         crate::reporter::print_warning_once(warning);
     }
     let resolved = read_package(package, false)?;
-    if package.manifest.rust.profile.is_some()
-        && let Some(workspace) = &resolved.workspace
-    {
-        anyhow::bail!(
-            "{}: `[rust].profile` cannot be set in a workspace member; set it in `{}` instead",
-            resolved.package.root.join(BAML_TOML).display(),
-            workspace.join(baml_db::BAML_WORKSPACE_TOML).display(),
-        );
-    }
+    check_member_rust_profile(&resolved.package.root, &package.manifest)?;
     for used in resolved.dependencies.iter().chain([&resolved.package]) {
         if let Some(warning) = workspace::ignored_sources(&NativeFiles, &used.root) {
             crate::reporter::print_warning_once(warning);
         }
     }
     Ok(resolved)
+}
+
+fn check_member_rust_profile(root: &Path, manifest: &manifest::BamlToml) -> Result<()> {
+    if manifest.rust.profile.is_some()
+        && let Some(workspace) = workspace::locate(&NativeFiles, root).workspace
+    {
+        anyhow::bail!(
+            "{}: `[rust].profile` cannot be set in a workspace member; set it in `{}` instead",
+            root.join(BAML_TOML).display(),
+            workspace.join(baml_db::BAML_WORKSPACE_TOML).display(),
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn read_package(selected: &Selected, lenient: bool) -> Result<ResolvedProject> {
