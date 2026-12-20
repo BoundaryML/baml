@@ -247,5 +247,8 @@ GOOD: "Generic aliases are expanded away before runtime, so `bex2_runtime` and
   leverage, streamline, "This PR aims to", "ensures proper".
 - No "Files changed" lists, no list of the crates you touched, no walking through
   the diff.
+- No "Verification" or "Tests run" lists (e.g. `cargo test ...: passed`). CI already
+  runs everything. Only show test output when the test or CI failure itself is the
+  user-visible outcome (for example, fixing a flaky test or crash).
 - Length test: if the implementation text is longer than the before/after text,
   cut the implementation.

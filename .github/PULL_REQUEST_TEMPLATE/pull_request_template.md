@@ -2,7 +2,8 @@
 Read .github/PR_DESCRIPTION_GUIDE.md before writing this PR.
 Rule #1: Show what a user of BAML sees BEFORE this change and what they see AFTER it,
 copied from real runs on the base commit and on this branch.
-No "Files changed" lists, no diff walkthroughs, no crate/function-first summaries.
+No "Files changed" lists, no "Verification" / "Tests run" lists (CI already runs
+everything), no diff walkthroughs, no crate/function-first summaries.
 -->
 
 <!-- Stacked on #1234. (Delete this line if not stacked.) -->

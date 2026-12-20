@@ -10,7 +10,8 @@ Before running `gh pr create` or `gh pr edit`, you **must**:
 2. Capture **real before/after output** by running the repro against the base commit (e.g. in a temporary `git worktree`) and against your branch. Never invent or paraphrase command output.
 3. Lead with what a BAML user sees (a BAML snippet, CLI command, SDK call, or CI error), not internal Rust functions or crate names.
 4. Keep the title user-facing (`type(scope): <what users can now do or no longer hit>`).
-5. Self-check against all hard rules in `.github/PR_DESCRIPTION_GUIDE.md` before creating or editing the PR.
+5. Do **not** include a "Verification" or "Tests run" section listing passing tests (CI already runs everything). Only show test output if the test or CI failure itself is the user-visible outcome (e.g. fixing a flaky test).
+6. Self-check against all hard rules in `.github/PR_DESCRIPTION_GUIDE.md` before creating or editing the PR.
 
 ## Rust Changes (`baml_language/`)
 

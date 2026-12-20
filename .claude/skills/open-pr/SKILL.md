@@ -56,6 +56,7 @@ Design 1–3 small programs, commands, or failing tests that show every user-vis
 - **Hard rules check before opening/editing**:
   - Do not start section 1 with internal Rust function names or crate paths.
   - Do not include a "Files changed" or "Crates touched" list, or walk through the diff.
+  - Do not include a "Verification" or "Tests run" list (CI already runs everything); only show test output when the test or CI failure itself is the user-visible outcome.
   - Keep any implementation note shorter than the before/after text (or omit it).
   - Avoid banned words in prose: `robust`, `comprehensive`, `seamless`, `enhance`, `leverage`, `streamline`, `"This PR aims to"`, `"ensures proper"`.
   - Keep facts apart from guesses ("this is an inference").
