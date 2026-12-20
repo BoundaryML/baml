@@ -2423,6 +2423,8 @@ fn outline_crosses(
         sig.crosses(r, Position::Nested)
             .map_err(|why| format!("the function's result: {why}"))?;
     }
+    // A std handle of `rstd` is one whatever is bound.
+    sig.needs.retain(|t| crate::os::handle(cx, t.id).is_none());
     if sig.needs.is_empty() {
         Ok(())
     } else {

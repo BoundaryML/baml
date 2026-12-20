@@ -121,6 +121,10 @@ fn written() {
         "written::noted",
         "written::byte_at",
         "written::own_list",
+        "written::started",
+        "written::start_or_show",
+        "written::ended",
+        "written::file_end",
     ];
     let mut in_baml = vec!["written::main"];
     in_baml.extend(fns);

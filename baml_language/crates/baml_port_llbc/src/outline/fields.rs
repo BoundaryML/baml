@@ -7,41 +7,42 @@ use crate::boundary::{decl_field, field_of};
 use crate::cx::{Adt, Cx};
 use charon_lib::ast::llbc_ast as llbc;
 use charon_lib::ast::{
-    BodyVisitable, BorrowKind, FieldId, Operand, Place, PlaceKind, RefKind, Rvalue, Ty, TyKind,
-    TypeDeclId,
+    BodyVisitable, BorrowKind, FieldId, Operand, Place, PlaceKind, ProjectionElem, RefKind, Rvalue,
+    Ty, TyKind, TypeDeclId,
 };
 use proc_macro2::{Group, Ident, Spacing, TokenStream, TokenTree};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The fields that lead from a parameter to a part of it.
 type Path = Vec<(TypeDeclId, FieldId)>;
 
-/// `params` and `source` with each struct whose every use in `source` reads a
-/// field replaced by those fields; `None` when there is no such struct.
-/// `taken` is what `source` compiles to.
+/// `params` and `source` with each struct whose every use in `source` is of
+/// a field replaced by those fields; `None` when there is no such struct.
+/// `taken` is what `source` compiles to. A field the statements write is
+/// borrowed mutably, apart from the others.
 pub(super) fn split(
     cx: &Cx,
     params: &[Param],
     source: &TokenStream,
     taken: &[&llbc::Statement],
 ) -> Option<(Vec<Param>, TokenStream)> {
-    let changed = changed(taken);
     let text = source.to_string();
     let mut out = vec![];
     let mut source = source.clone();
     let mut any = false;
     for p in params {
-        let reads = matches!(p.pass, Pass::Value | Pass::Borrow(RefKind::Shared));
-        let found = (reads && !changed.contains(&p.local))
+        let splits = matches!(p.pass, Pass::Value | Pass::Borrow(_));
+        let found = splits
             .then(|| {
                 let mut paths = Paths {
                     cx,
                     param: p,
+                    changed: Changed::of(cx, taken, p.local)?,
                     found: BTreeMap::new(),
                 };
                 let source = paths.rewrite(source.clone())?;
                 let new = |p: &Param| mentions_word(&text, &p.name);
-                (!paths.found.values().any(new)).then_some((paths.found, source))
+                (paths.apart() && !paths.found.values().any(new)).then_some((paths.found, source))
             })
             .flatten();
         match found {
@@ -56,46 +57,80 @@ pub(super) fn split(
     any.then_some((out, source))
 }
 
-/// The locals that `stmts` assign, borrow mutably or move, or do so to
-/// something they refer to.
-fn changed(stmts: &[&llbc::Statement]) -> BTreeSet<usize> {
-    fn root(p: &Place) -> Option<usize> {
-        match &p.kind {
-            PlaceKind::Local(l) => Some(l.index()),
-            PlaceKind::Projection(inner) => root(&inner.0),
-            PlaceKind::Global(_) => None,
+/// Whether one of two paths leads to a part of what the other leads to, or
+/// to the same.
+fn overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// The fields of a local that statements write: assign, borrow mutably, or
+/// do so to a part of.
+struct Changed {
+    written: Vec<Path>,
+}
+
+impl Changed {
+    /// `None` when `stmts` write `local` as a whole, or move any of it.
+    fn of(cx: &Cx, stmts: &[&llbc::Statement], local: usize) -> Option<Self> {
+        // The struct fields that lead from `local` to `p`, if it is in it.
+        let path = |p: &Place| -> Option<Path> {
+            let mut elems = vec![];
+            let mut at = p;
+            loop {
+                match &at.kind {
+                    PlaceKind::Local(l) if l.index() == local => break,
+                    PlaceKind::Local(_) | PlaceKind::Global(_) => return None,
+                    PlaceKind::Projection(inner) => {
+                        elems.push((&inner.0.ty, &inner.1));
+                        at = &inner.0;
+                    }
+                }
+            }
+            let mut fields = vec![];
+            for (of, elem) in elems.into_iter().rev() {
+                match (elem, cx.adt_of(of)) {
+                    (ProjectionElem::Deref, _) if fields.is_empty() => {}
+                    (ProjectionElem::Field(None, f), Some((Adt::Struct(_), r))) => {
+                        fields.push((r.id, *f));
+                    }
+                    _ => break,
+                }
+            }
+            Some(fields)
+        };
+        let mut written = vec![];
+        let mut moved = false;
+        for s in stmts {
+            s.dyn_visit_in_body(|s: &llbc::Statement| match &s.kind {
+                llbc::StatementKind::Assign(p, _) => written.extend(path(p)),
+                llbc::StatementKind::Call { dest, .. } => written.extend(path(dest)),
+                _ => {}
+            });
+            s.dyn_visit_in_body(|r: &Rvalue| match r {
+                Rvalue::Ref { place, kind, .. }
+                    if !matches!(kind, BorrowKind::Shared | BorrowKind::Shallow) =>
+                {
+                    written.extend(path(place));
+                }
+                Rvalue::RawPtr { place, .. } => written.extend(path(place)),
+                _ => {}
+            });
+            s.dyn_visit_in_body(|o: &Operand| {
+                if let Operand::Move(p) = o
+                    && matches!(p.kind, PlaceKind::Projection(_))
+                {
+                    moved |= path(p).is_some();
+                }
+            });
         }
+        (!moved && written.iter().all(|w| !w.is_empty())).then_some(Changed { written })
     }
-    let mut out = BTreeSet::new();
-    for s in stmts {
-        s.dyn_visit_in_body(|s: &llbc::Statement| match &s.kind {
-            llbc::StatementKind::Assign(p, _) => out.extend(root(p)),
-            llbc::StatementKind::Call { dest, .. } => out.extend(root(dest)),
-            _ => {}
-        });
-        s.dyn_visit_in_body(|r: &Rvalue| match r {
-            Rvalue::Ref { place, kind, .. }
-                if !matches!(kind, BorrowKind::Shared | BorrowKind::Shallow) =>
-            {
-                out.extend(root(place));
-            }
-            Rvalue::RawPtr { place, .. } => out.extend(root(place)),
-            _ => {}
-        });
-        s.dyn_visit_in_body(|o: &Operand| {
-            if let Operand::Move(p) = o
-                && matches!(p.kind, PlaceKind::Projection(_))
-            {
-                out.extend(root(p));
-            }
-        });
-    }
-    out
 }
 
 struct Paths<'p, 'c, 'a> {
     cx: &'c Cx<'a>,
     param: &'p Param,
+    changed: Changed,
     /// By path, what takes the parameter's place.
     found: BTreeMap<Path, Param>,
 }
@@ -172,11 +207,23 @@ impl Paths<'_, '_, '_> {
         (!path.is_empty()).then_some((path, ty, len))
     }
 
+    /// Whether each field the statements write has a parameter of its own:
+    /// one that no other parameter is a part of, or has as a part.
+    fn apart(&self) -> bool {
+        let paths = || self.found.keys();
+        let lone = |w: &Path| paths().filter(|p| overlap(p, w)).count() == 1;
+        let written = |p: &&Path| self.changed.written.iter().any(|w| overlap(p, w));
+        self.changed.written.iter().all(lone) && paths().filter(written).all(lone)
+    }
+
     /// The name of the parameter for what `path` leads to, of type `ty`, and
     /// whether it is a reference to that.
     fn take(&mut self, path: Path, ty: Ty) -> (String, bool) {
-        let by_value = matches!(ty.kind(), TyKind::Ref(..)) || self.cx.is_copy(&ty);
-        let pass = if by_value {
+        let written = self.changed.written.iter().any(|w| overlap(&path, w));
+        let by_value = !written && (matches!(ty.kind(), TyKind::Ref(..)) || self.cx.is_copy(&ty));
+        let pass = if written {
+            Pass::Borrow(RefKind::Mut)
+        } else if by_value {
             Pass::Value
         } else {
             Pass::Borrow(RefKind::Shared)

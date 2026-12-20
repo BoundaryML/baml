@@ -575,7 +575,10 @@ impl<'c, 'a> Outliner<'c, 'a> {
                 .filter(|(start, end)| *start < at || *end > last)
                 .collect();
             around.sort_by_key(|(start, end)| end - start);
-            let mut tries = after.chain(before).chain(around);
+            // Then all that follows: what ends the function can take what
+            // it moves only a part of.
+            let rest = (next..=at).rev().map(|start| (start, stmts.len() - 1));
+            let mut tries = after.chain(before).chain(around).chain(rest);
             let found = tries.find_map(|(start, end)| {
                 let key = (spans[start].0, spans[end].1);
                 let tried = self
@@ -766,14 +769,12 @@ impl<'c, 'a> Outliner<'c, 'a> {
             && !self.cx.is_unit(output)
             && sets_result(&body.body, span);
         let returns = scan.returns || scan.tries || is_tail;
-        let (block, range, epi) = region(&body.body, span)?;
+        let (block, range, ahead, epi) = region(&body.body, span)?;
         if !epi.is_empty() && !returns {
             return Err("it leaves the function without a `return`".into());
         }
-        let ids: BTreeSet<llbc::StatementId> = block.statements[range.clone()]
-            .iter()
-            .map(|s| s.id)
-            .collect();
+        let held = || ahead.iter().copied().chain(range.clone());
+        let ids: BTreeSet<llbc::StatementId> = held().map(|i| block.statements[i].id).collect();
         let first = block.statements[range.start].id;
 
         let returning = is_tail || matches!(last, syn::Stmt::Expr(syn::Expr::Return(_), _));
@@ -792,7 +793,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
             });
         };
         let is_last = block.statements[range.end..].iter().all(ends);
-        let mut taken: Vec<llbc::Statement> = block.statements[range].to_vec();
+        let mut taken: Vec<llbc::Statement> = held().map(|i| block.statements[i].clone()).collect();
         for s in &mut taken {
             unmarked(s, &|id| epi.contains(&id));
             // Nothing after them reads the flags of what they move.
@@ -1497,7 +1498,9 @@ fn ends(s: &llbc::Statement) -> bool {
 }
 
 /// The block whose statements in `range` are those within `span`, with
-/// the storage markers between them, and the epilogues nested in them.
+/// the storage markers between them, then those within `span` that come
+/// before them (see [`made_ahead`]), and the epilogues nested in them.
+#[allow(clippy::type_complexity)]
 fn region(
     b: &llbc::Block,
     span: InFile,
@@ -1505,6 +1508,7 @@ fn region(
     (
         &llbc::Block,
         std::ops::Range<usize>,
+        Vec<usize>,
         BTreeSet<llbc::StatementId>,
     ),
     String,
@@ -1535,23 +1539,64 @@ fn region(
     if found.iter().any(|(b, _)| b.id != block.id) {
         return Err("its statements are in different blocks".into());
     }
-    let lo = found.iter().map(|(_, i)| *i).min().unwrap_or(0);
-    let hi = found.iter().map(|(_, i)| *i).max().unwrap_or(0);
-    let gap = (lo..=hi).any(|i| {
-        !found.iter().any(|(_, j)| *j == i)
+    let held: BTreeSet<usize> = found.iter().map(|(_, i)| *i).collect();
+    let lo = held.first().copied().unwrap_or(0);
+    let hi = held.last().copied().unwrap_or(0);
+    let apart = |i: &usize| {
+        !held.contains(i)
             // What a macro such as `vec!` does has its span in std.
-            && block.statements[i].span.data().file_id == span.0
+            && block.statements[*i].span.data().file_id == span.0
             && !matches!(
-                block.statements[i].kind,
+                block.statements[*i].kind,
                 llbc::StatementKind::StorageLive(_)
                     | llbc::StatementKind::StorageDead(_)
                     | llbc::StatementKind::Nop
             )
-    });
-    if gap {
+    };
+    let Some(gap) = (lo..=hi).rfind(apart) else {
+        return Ok((block, lo..hi + 1, vec![], epi));
+    };
+    let ahead: Vec<usize> = held.range(..gap).copied().collect();
+    if !made_ahead(block, &ahead, lo..gap + 1) {
         return Err("its statements are not consecutive".into());
     }
-    Ok((block, lo..hi + 1, epi))
+    let start = held.range(gap..).next().copied().unwrap_or(hi);
+    Ok((block, start..hi + 1, ahead, epi))
+}
+
+/// Whether the statements `ahead` of `block` run as well after the others
+/// in `before`, where the compiler put them: as it does what makes a
+/// constant, such as `&[]`, before what the statement it is in follows. Each
+/// only gives a local a value made of constants and of locals the ones
+/// before it set, and nothing between them names those locals.
+fn made_ahead(block: &llbc::Block, ahead: &[usize], before: std::ops::Range<usize>) -> bool {
+    let mut set: BTreeSet<LocalId> = BTreeSet::new();
+    for &i in ahead {
+        let llbc::StatementKind::Assign(to, value) = &block.statements[i].kind else {
+            return false;
+        };
+        let PlaceKind::Local(to) = to.kind else {
+            return false;
+        };
+        if !matches!(
+            &**value,
+            Rvalue::Use(..) | Rvalue::Ref { .. } | Rvalue::Aggregate(..) | Rvalue::Repeat { .. }
+        ) {
+            return false;
+        }
+        let mut own = true;
+        value.dyn_visit_in_body(|l: &LocalId| own &= set.contains(l));
+        if !own {
+            return false;
+        }
+        set.insert(to);
+    }
+    let others = before.filter(|i| !ahead.contains(i));
+    let mut named = false;
+    for i in others {
+        block.statements[i].dyn_visit_in_body(|l: &LocalId| named |= set.contains(l));
+    }
+    !named
 }
 
 /// The outermost statements of `b` within `span`. Charon can give a loop

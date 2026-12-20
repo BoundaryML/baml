@@ -1305,7 +1305,7 @@ impl<'a, 'b> Lower<'a, 'b> {
             let TyKind::Ref(_, inner, _) = ty.kind() else {
                 unreachable!("only a `&mut` comes back changed")
             };
-            let at = Expr::Local(p.local);
+            let at = self.outline_arg(p);
             match self.cx.pointee(inner) {
                 crate::writes::Pointee::Struct(r) => {
                     for f in self.struct_fields(&r) {
@@ -1317,7 +1317,8 @@ impl<'a, 'b> Lower<'a, 'b> {
                     back.push(Stmt::Expr(self.write_back(at, Expr::Local(new), inner)));
                 }
                 // A local of the function's own, which nothing else names.
-                _ => back.push(Stmt::Set(p.local, Expr::Local(new))),
+                _ if p.fields.is_empty() => back.push(Stmt::Set(p.local, Expr::Local(new))),
+                _ => back.push(Stmt::Assign(at, Expr::Local(new))),
             }
         }
         out.push(Stmt::LetTuple(binds, call));

@@ -139,6 +139,133 @@ fn grow(reader: &mut Reader, tallies: &mut Vec<Tally>, at: u64) {
     tallies.push(Tally::default());
 }
 
+struct Limits {
+    most: u64,
+    name: String,
+}
+
+struct Kept {
+    path: Option<String>,
+}
+
+/// Owns a handle, so statements can't take it whole: they borrow the fields
+/// they use, each apart from the others.
+struct Options {
+    limits: Limits,
+    names: Vec<String>,
+    path: Option<String>,
+    kept: Kept,
+    reader: Reader,
+    loud: bool,
+}
+
+/// Stays in Rust, and writes what it is lent before it may fail.
+fn start(
+    limits: &Limits,
+    extra: &[u64],
+    names: &mut Vec<String>,
+    path: &mut Option<String>,
+    kept: &mut Option<String>,
+) -> std::io::Result<u64> {
+    names.push(limits.name.clone());
+    *path = Some(names.join("/"));
+    let mut reader = Reader::new(&limits.name);
+    let end = reader.inner.seek(SeekFrom::End(0))?;
+    if end + extra.len() as u64 > limits.most {
+        return Err(std::io::Error::other(format!("{end} is past {}", limits.most)));
+    }
+    *kept = path.take();
+    Ok(end)
+}
+
+/// The statements that call `start` borrow four fields, three to write; the
+/// `&[]` they pass is made ahead of them. Those after read what was written,
+/// and the last run to the end of the function.
+fn started(mut options: Options, by: u64) -> std::io::Result<String> {
+    let total = by + options.limits.most;
+    let end = start(
+        &options.limits,
+        &[],
+        &mut options.names,
+        &mut options.path,
+        &mut options.kept.path,
+    )?;
+    let names = options.names.join("+");
+    let loud = options.loud;
+    let mut reader = options.reader;
+    let at = reader.inner.seek(SeekFrom::Start(by))?;
+    let size = reader.inner.seek(SeekFrom::End(0))?;
+    Ok(format!(
+        "{total} {end} {names} {loud} {at}/{size} {:?} {:?}",
+        options.path, options.kept.path
+    ))
+}
+
+/// What `start` wrote before it failed is in the fields after it.
+fn start_or_show(mut options: Options) -> String {
+    let before = options.names.len();
+    let result = start(
+        &options.limits,
+        &[1, 2],
+        &mut options.names,
+        &mut options.path,
+        &mut options.kept.path,
+    );
+    format!(
+        "{before}->{} {:?} {:?} {:?}",
+        options.names.len(),
+        result.ok(),
+        options.path,
+        options.kept.path
+    )
+}
+
+struct Parts {
+    limits: Limits,
+    names: Vec<String>,
+    path: Option<String>,
+    reader: Reader,
+    loud: bool,
+}
+
+/// The statements left in Rust move a part of what the function owns, so
+/// they are all that follows, to its end.
+fn ended(parts: Parts, by: u64) -> String {
+    let count = parts.names.len() as u64 + by;
+    let size = {
+        let mut inner = parts.reader.inner;
+        inner.seek(SeekFrom::End(0)).unwrap_or(0)
+    };
+    let name = parts.limits.name;
+    let most = parts.limits.most;
+    let names = parts.names;
+    let path = parts.path;
+    let loud = parts.loud;
+    format!("{count} {size} {name} {most} {names:?} {path:?} {loud}")
+}
+
+/// A file BAML holds is lent to the statements left in Rust.
+fn file_end(path: &str) -> std::io::Result<u64> {
+    let mut file = std::fs::File::open(path)?;
+    let named = path.len() as u64;
+    let end = file.seek(SeekFrom::End(0))?;
+    Ok(end + named)
+}
+
+fn options(name: &str, most: u64) -> Options {
+    Options {
+        limits: Limits {
+            most,
+            name: name.to_string(),
+        },
+        names: vec!["first".to_string()],
+        path: None,
+        kept: Kept { path: None },
+        reader: Reader::new("options"),
+        loud: most > 4,
+    }
+}
+
 fn main() {
     let mut tally = Tally::default();
     tally.seen = 1;
@@ -157,4 +284,21 @@ fn main() {
     println!("{} {}", noted("text", 2), noted("text", -2));
     println!("{} {}", byte_at("text", 1), byte_at("text", -9));
     println!("{}", own_list("list"));
+    println!("{:?}", started(options("name", 9), 2).ok());
+    println!("{:?}", started(options("longer", 5), 3).ok());
+    println!("{}", start_or_show(options("name", 9)));
+    println!("{}", start_or_show(options("longer", 5)));
+    let parts = Parts {
+        limits: Limits {
+            most: 3,
+            name: "parts".to_string(),
+        },
+        names: vec!["one".to_string()],
+        path: Some("path".to_string()),
+        reader: Reader::new("parts"),
+        loud: true,
+    };
+    println!("{}", ended(parts, 2));
+    println!("{:?}", file_end("/dev/null").ok());
+    println!("{:?}", file_end("/no/such/file").ok());
 }
