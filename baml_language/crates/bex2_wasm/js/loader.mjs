@@ -1640,12 +1640,55 @@ export class BamlRuntime {
           throw new Error("too many redirects");
         }
         resp.body?.cancel().catch(() => {});
+        const currentParsed = new URL(currentUrl);
         const nextUrl = new URL(location, currentUrl);
+        const isLoopbackHost = (u) => {
+          const h = u.hostname.toLowerCase().replace(/\.$/, "");
+          return (
+            h === "localhost" ||
+            h === "::1" ||
+            h === "[::1]" ||
+            /^\[?::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]?$/.test(h) ||
+            /^127(?:\.\d{1,3}){3}$/.test(h)
+          );
+        };
+        const isLocalListenerHost = (u) => {
+          if (isLoopbackHost(u)) return true;
+          const h = u.hostname.toLowerCase();
+          return (
+            h === "0.0.0.0" ||
+            h === "::" ||
+            h === "[::]" ||
+            h === "::ffff:0:0" ||
+            h === "[::ffff:0:0]"
+          );
+        };
+        const isLinkLocalMetadataHost = (u) => {
+          const h = u.hostname.toLowerCase();
+          return (
+            h === "169.254.169.254" ||
+            h === "169.254.170.2" ||
+            h === "169.254.170.23" ||
+            h === "::ffff:a9fe:a9fe" ||
+            h === "[::ffff:a9fe:a9fe]" ||
+            h === "::ffff:a9fe:aa02" ||
+            h === "[::ffff:a9fe:aa02]" ||
+            h === "::ffff:a9fe:aa17" ||
+            h === "[::ffff:a9fe:aa17]" ||
+            h === "fd00:ec2::23" ||
+            h === "[fd00:ec2::23]" ||
+            h === "fd00:ec2::254" ||
+            h === "[fd00:ec2::254]"
+          );
+        };
+        if (currentParsed.protocol === "https:" && nextUrl.protocol === "http:") {
+          throw new Error("refused HTTPS-to-HTTP redirect");
+        }
         if (initialOrigin !== null && nextUrl.origin !== initialOrigin) {
           headers = headers.filter(([k]) => !isCredentialHeader(k));
         }
         if (
-          resp.status === 303 ||
+          (resp.status === 303 && method !== "GET" && method !== "HEAD") ||
           ((resp.status === 301 || resp.status === 302) && method === "POST")
         ) {
           method = "GET";
@@ -1653,7 +1696,35 @@ export class BamlRuntime {
           headers = headers.filter(
             ([k]) =>
               typeof k !== "string" ||
-              !["content-length", "content-type"].includes(k.toLowerCase()),
+              ![
+                "content-length",
+                "content-type",
+                "content-encoding",
+                "content-language",
+                "content-location",
+              ].includes(k.toLowerCase()),
+          );
+        }
+        if (
+          currentParsed.protocol === "http:" &&
+          nextUrl.protocol === "http:" &&
+          isLinkLocalMetadataHost(currentParsed) &&
+          !isLoopbackHost(nextUrl) &&
+          !isLinkLocalMetadataHost(nextUrl)
+        ) {
+          throw new Error(
+            "refused redirect from link-local metadata endpoint to non-allowlisted HTTP host",
+          );
+        }
+        if (
+          currentParsed.protocol === "http:" &&
+          nextUrl.protocol === "http:" &&
+          isLocalListenerHost(currentParsed) &&
+          nextUrl.origin !== currentParsed.origin &&
+          !isLoopbackHost(nextUrl)
+        ) {
+          throw new Error(
+            "refused loopback-HTTP redirect to non-loopback HTTP host",
           );
         }
         currentUrl = nextUrl.toString();
