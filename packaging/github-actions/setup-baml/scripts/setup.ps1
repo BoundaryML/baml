@@ -71,6 +71,44 @@ try {
   "version=$Version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
   "path=$Wrapper" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
   "toolchain-path=$ToolchainPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+  $Project = if ($env:INPUT_PROJECT) { $env:INPUT_PROJECT } else { "." }
+  $RustProfileInput = if ($env:INPUT_RUST_PROFILE) { $env:INPUT_RUST_PROFILE } else { "" }
+  if ($RustProfileInput) {
+    $RustProfileInput = ($RustProfileInput | & node $Helper "validate-rust-profile").Trim()
+    if ($LASTEXITCODE -ne 0) {
+      throw "setup-baml: invalid rust-profile input"
+    }
+  }
+  $CacheRust = if ($env:INPUT_CACHE_RUST) { $env:INPUT_CACHE_RUST } else { "true" }
+  $RustDetected = $false
+  if ($CacheRust -ne "false") {
+    $RustArgs = @("--project-dir", $Project, "__rust-info")
+    if ($RustProfileInput) {
+      $RustArgs += @("--rust-profile", $RustProfileInput)
+    }
+    $PrevErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $RustJson = (& $Wrapper @RustArgs 2>$null | Out-String)
+    $RustExit = $LASTEXITCODE
+    $ErrorActionPreference = $PrevErrorAction
+    if ($RustExit -eq 0 -and $RustJson.Trim()) {
+      $RustOutputs = ($RustJson | & node $Helper "rust-info" | Out-String)
+      if ($LASTEXITCODE -ne 0) {
+        throw "setup-baml: could not parse baml __rust-info output"
+      }
+      $RustOutputs.TrimEnd() | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      $RustDetected = $true
+    }
+  }
+  if (-not $RustDetected) {
+    $FallbackProfile = if ($RustProfileInput) { $RustProfileInput } else { "release" }
+    "needs-rust=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+    "rust-version=" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+    "rust-profile=$FallbackProfile" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+    "rust-target-dir=" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+    "rust-lockfile-hash=unlocked" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+  }
 } finally {
   Remove-Item -LiteralPath $Temp -Recurse -Force -ErrorAction SilentlyContinue
 }

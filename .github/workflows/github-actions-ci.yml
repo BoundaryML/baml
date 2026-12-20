@@ -233,6 +233,7 @@ jobs:
         with:
           toolchain: nightly
           project: packaging/github-actions/baml-action/test/fixtures/failing
+          incremental: false
           comment: false
 
       - name: Type error
