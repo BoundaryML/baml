@@ -129,8 +129,10 @@ fn outlines() {
             "outlines::{Settings}::order",
             "outlines::rest_after",
             "outlines::word_after",
+            "outlines::first_bytes",
         ],
         &[
+            "outlines::first_bytes",
             "outlines::bytes_after",
             "outlines::length_after",
             "outlines::longest_name",

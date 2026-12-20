@@ -592,10 +592,8 @@ impl<'c, 'a> Outliner<'c, 'a> {
     fn is_replaceable(&self, t: &Ty) -> bool {
         match t.kind() {
             TyKind::Scalar(_) => true,
-            TyKind::Adt(r) => {
-                self.cx.adt(r) == Adt::String || crate::boundary::in_out_elem(self.cx, t).is_some()
-            }
-            _ => false,
+            TyKind::Adt(r) if self.cx.adt(r) == Adt::String => true,
+            _ => crate::boundary::in_out_elem(self.cx, t).is_some(),
         }
     }
 

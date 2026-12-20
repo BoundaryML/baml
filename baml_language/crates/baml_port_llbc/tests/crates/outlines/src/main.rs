@@ -311,6 +311,17 @@ fn sought(text: &str, by: u64) -> u64 {
     length + place
 }
 
+/// The statement writes to an array of the function, which has what it
+/// wrote after it.
+fn first_bytes(text: &str) -> u64 {
+    use std::io::Read as _;
+    let mut head = [0u8; 4];
+    let mut reader = Reader::new(text);
+    let read = reader.inner.read(&mut head).unwrap_or(0) as u64;
+    let sum: u64 = head.iter().map(|byte| u64::from(*byte)).sum();
+    read * 1000 + sum
+}
+
 /// A local the statements declare ends with an outline of them, so what
 /// they leave to the rest may not borrow from it: the statement that takes
 /// what it needs of the borrow goes with them.
@@ -342,6 +353,7 @@ fn checked_line(reader: &mut Reader, want: String) -> usize {
 fn main() {
     println!("{}", checked_line(&mut Reader::new("first\nnext"), "first\n".to_string()));
     println!("{} {}", rest_after("three", 2), word_after("one two. three", 4));
+    println!("{} {}", first_bytes("ab"), first_bytes("abcdef"));
     println!("{}", place_after("three", 2));
     println!("{}", sought("three", 2));
     println!("{}", bytes_after("one", 1));
