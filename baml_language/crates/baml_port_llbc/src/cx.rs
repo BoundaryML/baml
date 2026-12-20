@@ -2230,7 +2230,15 @@ impl<'a> Cx<'a> {
     /// stands for, the `Trait::method` key to map it with.
     pub(crate) fn builtin_trait_method(&self, id: FunDeclId) -> Option<String> {
         let imp = self.impl_of(id)?;
-        let t = self.short(self.k.trait_impls.get(imp)?.impl_trait.id);
+        let of = &self.k.trait_impls.get(imp)?.impl_trait;
+        let t = self.short(of.id);
+        // BAML's `==` on two handles tells whether they are one handle:
+        // the `eq` of their type, which stays in Rust, compares them.
+        let of_handle = matches!(of.generics.types.iter().next().map(Ty::kind),
+            Some(TyKind::Adt(r)) if self.rust_type_ref(r).is_some());
+        if of_handle && t == "PartialEq" {
+            return None;
+        }
         let builtin = self.is_builtin_impl(imp) && !self.clones_by_parts(id);
         builtin.then(|| format!("{t}::{}", self.short(id)))
     }

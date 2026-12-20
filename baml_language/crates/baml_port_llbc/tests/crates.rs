@@ -390,7 +390,8 @@ fn failures() {
 /// driver wrote down. So a `main` that fails with the crate's error runs as
 /// BAML, with what converts other errors into it, takes its values and
 /// gives them back; a type that is not `Send`, or a use of a generic one
-/// with an argument that is not, stays behind a function kept in Rust.
+/// with an argument that is not, stays behind a function kept in Rust. Two
+/// handles are equal when Rust finds what they hold equal.
 #[test]
 fn opaques() {
     let boundary = port_with(
@@ -404,6 +405,7 @@ fn opaques() {
             "opaques::within",
             "opaques::seal",
             "opaques::opened",
+            "opaques::graded",
             "opaques::describe",
         ],
         &[],

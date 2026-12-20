@@ -1,7 +1,7 @@
 //! A binary that fails with the error of a crate kept in Rust and not
 //! translated, and passes that crate's types between its functions.
 
-use locker::{Fault, Scratch, Sealed, Tally};
+use locker::{Fault, Grade, Scratch, Sealed, Tally};
 use std::rc::Rc;
 
 #[derive(Debug)]
@@ -72,6 +72,11 @@ fn both(text: &str) -> usize {
     Rc::strong_count(&again) + shared.open().0.len()
 }
 
+/// Two handles are compared by what they hold, which only Rust sees.
+fn graded(points: u16, others: u16) -> bool {
+    Grade::of(points) == Grade::of(others)
+}
+
 fn describe(fault: &Fault) -> String {
     format!("{fault} [{fault:?}] {}", fault.code())
 }
@@ -92,6 +97,7 @@ fn main() -> Result<(), Fault> {
         Ok(total) => println!("{total}"),
         Err(fault) => println!("{}", describe(&fault)),
     }
+    println!("{} {}", graded(41, 49), graded(41, 51));
     println!("{}", scratched(&[4, 5]));
     println!("{:?} {}", opened(seal("abc")), both("abcd"));
     println!("{}", parse(&more)?);

@@ -129,3 +129,13 @@ impl<T> Sealed<T> {
         (self.item, self.opened)
     }
 }
+
+/// Like `http::StatusCode`: two of them are equal when what they hold is.
+#[derive(PartialEq)]
+pub struct Grade(u16);
+
+impl Grade {
+    pub fn of(points: u16) -> Grade {
+        Grade(points / 10)
+    }
+}
