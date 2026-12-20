@@ -24560,6 +24560,22 @@ pub mod sys {
     }
     pub mod OsThread {
         pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_8_OsThread: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_8_OsThread,
+                    )
+                }
+            }
+        }
         #[inline]
         pub fn downcast<
             'a,
