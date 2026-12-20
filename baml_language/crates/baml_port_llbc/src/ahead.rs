@@ -10,7 +10,10 @@
 //! dependencies, built in the same directory. Cargo tells a crate that is
 //! not of the workspace by where it is and how it is compiled, so the check
 //! of the bindings finds the crates this one compiled, and compiles again
-//! only those whose sources the port wrote since.
+//! only those whose sources the port wrote since. A crate of the workspace
+//! it tells by its name and where in the workspace it is, so the project
+//! that stands in has a name of its own: its crates are then none of the
+//! bindings'.
 
 use std::path::Path;
 use std::process::{Child, Stdio};
@@ -21,7 +24,9 @@ use crate::checks;
 use crate::fill;
 use crate::patch::Sources;
 
-/// A BAML project whose scaffold has a binding crate.
+/// A BAML project whose scaffold has a binding crate: its manifest, and
+/// its source.
+const MANIFEST: &str = "[package]\nname = \"port_ahead\"\n";
 const STAND_IN: &str = "rust function stand_in() -> int\n";
 
 /// A check that runs ahead of the one of the bindings.
@@ -48,7 +53,7 @@ impl Ahead {
         }
         let workspace = tempfile::tempdir().context("creating a scratch directory")?;
         let project = workspace.path();
-        std::fs::write(project.join("baml.toml"), "[package]\nname = \"port\"\n")?;
+        std::fs::write(project.join("baml.toml"), MANIFEST)?;
         std::fs::create_dir(project.join("baml_src"))?;
         std::fs::write(project.join("baml_src/root.baml"), STAND_IN)?;
         if let Err(text) = fill::scaffold(project, baml_cli)? {
