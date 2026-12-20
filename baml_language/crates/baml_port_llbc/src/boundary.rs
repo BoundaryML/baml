@@ -2584,7 +2584,7 @@ fn crossable(
     (plain, carried): (&BTreeSet<TypeDeclId>, &BTreeSet<TypeDeclId>),
 ) -> Crossable {
     let d = &cx.k.fun_decls[f.id];
-    if !cx.nameable(d.def_id) {
+    if !cx.nameable(d.def_id) && !cx.reached_through_type(d) {
         return Crossable::No("declared inside a function body".into());
     }
     if f.is_whole() && is_generic(cx, f.id) {

@@ -868,3 +868,29 @@ fn ordered() {
         &[],
     );
 }
+
+/// The methods a macro of a crate kept in Rust writes in anonymous `const _`
+/// blocks are called through their types, so their callers run as BAML.
+#[test]
+fn blocks() {
+    let boundary = port_with(
+        "blocks",
+        &["--package", "blocks", "--leaf", "flags"],
+        &[
+            "blocks::main",
+            "blocks::describe",
+            "blocks::widened",
+            "blocks::quiet",
+        ],
+        &[],
+        &[],
+    );
+    let said = [
+        "\nflags::_::{Access}::bits := Leaf\n",
+        "\nflags::_::impl_Named_for_Access::name := Leaf\n",
+        "\nflags::_#1::impl_Named_for_Mode::of := Leaf\n",
+    ];
+    for said in said {
+        assert!(boundary.contains(said), "no {said:?} in:\n{boundary}");
+    }
+}

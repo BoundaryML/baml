@@ -996,6 +996,12 @@ impl<'a> Cx<'a> {
     /// A module can share its path with a function (`rg::search` is both),
     /// so an item is inside a body only when its span is.
     pub(crate) fn nameable(&self, id: impl Into<ItemId>) -> bool {
+        self.has_path(id.into(), false)
+    }
+
+    /// [`Self::nameable`]; with `through_consts`, whether `id` is inside no
+    /// function body, whatever anonymous `const _` blocks it is in.
+    fn has_path(&self, id: ItemId, through_consts: bool) -> bool {
         let bodies = self.bodies.get_or_init(|| {
             let mut out: HashMap<Name, Vec<SpanData>> = HashMap::new();
             let funs = self.k.fun_decls.iter().map(|d| &d.item_meta);
@@ -1005,11 +1011,9 @@ impl<'a> Cx<'a> {
             }
             out
         });
-        let id = id.into();
         let name = self.k.item_name(id);
-        let anonymous = name
-            .elems()
-            .any(|e| matches!(e, PathElem::Ident(s, _) if s.as_str() == "_"));
+        let is_anonymous = |e: &PathElem| matches!(e, PathElem::Ident(s, _) if s.as_str() == "_");
+        let anonymous = name.elems().any(is_anonymous);
         let span = self.k.get_item(id).map(|i| i.item_meta().span.data());
         let within = |outer: &SpanData| {
             span.is_none_or(|s| {
@@ -1020,12 +1024,39 @@ impl<'a> Cx<'a> {
         };
         let mut parent = name.parent();
         while let Some(p) = parent {
-            if bodies.get(p).is_some_and(|spans| spans.iter().any(within)) {
+            let skipped = through_consts && p.elems().last().is_some_and(is_anonymous);
+            if !skipped && bodies.get(p).is_some_and(|spans| spans.iter().any(within)) {
                 return false;
             }
             parent = p.parent();
         }
-        !anonymous
+        through_consts || !anonymous
+    }
+
+    /// Whether code outside its crate calls the method `d`, which has no
+    /// path, through its type: its impl is in an anonymous `const _` block,
+    /// as a derive writes one, and it is a method of a trait, or a public
+    /// one of the type's own. The types the impl names must have paths.
+    pub(crate) fn reached_through_type(&self, d: &FunDecl) -> bool {
+        let mut named = true;
+        let mut note = |id: &TypeDeclId| named &= self.nameable(*id);
+        let through = match &d.src {
+            FunSource::TraitImpl {
+                impl_ref,
+                trait_ref,
+                ..
+            } => {
+                let header = &self.k.trait_impls[impl_ref.id].impl_trait;
+                header.generics.visit_once(&mut note);
+                self.nameable(trait_ref.id)
+            }
+            FunSource::InherentImpl { self_ty } => {
+                self_ty.visit_once(&mut note);
+                d.item_meta.attr_info.public
+            }
+            _ => false,
+        };
+        through && named && self.has_path(d.def_id.into(), true)
     }
 
     pub(crate) fn item_key(&self, id: impl Into<ItemId>) -> String {
