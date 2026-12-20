@@ -28,8 +28,8 @@ use std::{
 
 use bex2_abi::{
     OSWorker, ProgramDescriptor, ProgramInitFn, Scion, ScionCode, ScionCompileDiagnostic,
-    ScionCompileRequest, ScionCompileResponse, ScionMountedPackage, rust_instance_to_value,
-    value_as_raw_ptr, value_layout,
+    ScionCompileRequest, ScionCompileResponse, ScionDiagnosticSeverity, ScionMountedPackage,
+    rust_instance_to_value, value_as_raw_ptr, value_layout,
 };
 use bex2_heap_types::{
     Object, ObjectLayout, PackageKind, PackageObject, RustInstanceData, RustInstanceObject,
@@ -412,7 +412,33 @@ pub struct CompileSpan {
     pub end: usize,
 }
 
-/// One diagnostic of a failed compile.
+/// Styled byte range within a diagnostic headline, annotation label, or related info message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileDiagnosticHighlight {
+    pub start: u32,
+    pub end: u32,
+    pub kind: String,
+}
+
+/// Primary or secondary source annotation on a [`CompileDiagnostic`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileDiagnosticAnnotation {
+    pub span: CompileSpan,
+    pub message: Option<String>,
+    pub message_highlights: Vec<CompileDiagnosticHighlight>,
+    pub is_primary: bool,
+}
+
+/// Related source location attached to a [`CompileDiagnostic`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileDiagnosticRelatedInfo {
+    pub span: CompileSpan,
+    pub message: String,
+    pub message_highlights: Vec<CompileDiagnosticHighlight>,
+    pub file_path: Option<String>,
+}
+
+/// One diagnostic of a compile (error, warning, or info).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileDiagnostic {
     pub code: String,
@@ -422,6 +448,9 @@ pub struct CompileDiagnostic {
     pub phase: Option<String>,
     pub primary_label: Option<String>,
     pub span: Option<CompileSpan>,
+    pub message_highlights: Vec<CompileDiagnosticHighlight>,
+    pub annotations: Vec<CompileDiagnosticAnnotation>,
+    pub related_info: Vec<CompileDiagnosticRelatedInfo>,
 }
 
 impl CompileDiagnostic {
@@ -434,12 +463,20 @@ impl CompileDiagnostic {
             phase: None,
             primary_label: None,
             span: None,
+            message_highlights: Vec::new(),
+            annotations: Vec::new(),
+            related_info: Vec::new(),
         }
     }
 }
 
 impl From<ScionCompileDiagnostic> for CompileDiagnostic {
     fn from(d: ScionCompileDiagnostic) -> Self {
+        let map_highlight = |h: bex2_abi::ScionDiagnosticHighlight| CompileDiagnosticHighlight {
+            start: h.start,
+            end: h.end,
+            kind: h.kind,
+        };
         let span = match (d.start, d.end) {
             (Some(start), Some(end)) => Some(CompileSpan {
                 file: d.file,
@@ -448,14 +485,60 @@ impl From<ScionCompileDiagnostic> for CompileDiagnostic {
             }),
             _ => None,
         };
+        let severity = match d.severity {
+            ScionDiagnosticSeverity::Error => "error",
+            ScionDiagnosticSeverity::Warning => "warning",
+            ScionDiagnosticSeverity::Info => "info",
+        };
         Self {
             code: d.code,
             message: d.message,
-            severity: Some(if d.is_error { "error" } else { "warning" }.to_owned()),
+            severity: Some(severity.to_owned()),
             title: d.title,
             phase: d.phase,
             primary_label: d.primary_label,
             span,
+            message_highlights: d
+                .message_highlights
+                .into_iter()
+                .map(map_highlight)
+                .collect(),
+            annotations: d
+                .annotations
+                .into_iter()
+                .map(|a| CompileDiagnosticAnnotation {
+                    span: CompileSpan {
+                        file: a.file,
+                        start: a.start as usize,
+                        end: a.end as usize,
+                    },
+                    message: a.message,
+                    message_highlights: a
+                        .message_highlights
+                        .into_iter()
+                        .map(map_highlight)
+                        .collect(),
+                    is_primary: a.is_primary,
+                })
+                .collect(),
+            related_info: d
+                .related_info
+                .into_iter()
+                .map(|r| CompileDiagnosticRelatedInfo {
+                    span: CompileSpan {
+                        file: r.file,
+                        start: r.start as usize,
+                        end: r.end as usize,
+                    },
+                    message: r.message,
+                    message_highlights: r
+                        .message_highlights
+                        .into_iter()
+                        .map(map_highlight)
+                        .collect(),
+                    file_path: r.file_path,
+                })
+                .collect(),
         }
     }
 }
@@ -509,17 +592,7 @@ mod native_compiler_bridge {
     static NATIVE_FNS: Mutex<Option<NativeCompilerFns>> = Mutex::new(None);
 
     fn bridge_err(code: &str, message: impl Into<String>) -> ScionCompileResponse {
-        ScionCompileResponse::Err(vec![ScionCompileDiagnostic {
-            code: code.to_owned(),
-            message: message.into(),
-            title: None,
-            phase: None,
-            primary_label: None,
-            file: None,
-            start: None,
-            end: None,
-            is_error: true,
-        }])
+        ScionCompileResponse::Err(vec![ScionCompileDiagnostic::error(code, message)])
     }
 
     fn invoke_native_compiler(req: &ScionCompileRequest) -> ScionCompileResponse {
@@ -840,17 +913,9 @@ unsafe extern "C" fn run_compile_on_thread_stack(data: *mut c_void) {
                 .map(|s| (*s).to_owned())
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "runtime compiler panicked".to_owned());
-            ScionCompileResponse::Err(vec![bex2_abi::ScionCompileDiagnostic {
-                code: "E_RUNTIME_COMPILER_PANIC".to_owned(),
-                message: msg,
-                title: None,
-                phase: Some("compile".to_owned()),
-                primary_label: None,
-                file: None,
-                start: None,
-                end: None,
-                is_error: true,
-            }])
+            let mut diag = bex2_abi::ScionCompileDiagnostic::error("E_RUNTIME_COMPILER_PANIC", msg);
+            diag.phase = Some("compile".to_owned());
+            ScionCompileResponse::Err(vec![diag])
         }
     };
     call.response = Some(resp);

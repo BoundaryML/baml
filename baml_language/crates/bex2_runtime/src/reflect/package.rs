@@ -793,12 +793,13 @@ pub unsafe extern "C" fn reflect_package_diagnostics(
     }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
-    if read_package_ptr(w, self_val).is_none() {
+    let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
         return;
-    }
-    let elem_ty =
-        reflect_class_type_obj(w, "", "Diagnostic").unwrap_or_else(|| w.sentinels().unknown_type);
-    let arr = w.alloc_array_val(0, elem_ty);
+    };
+    let diags = program_of(w)
+        .map(|p| p.dynamic_packages().package_diagnostics(pkg_ptr))
+        .unwrap_or_default();
+    let arr = super::alloc_diagnostics_array(w, &diags);
     if !out.is_null() {
         unsafe { *out = arr };
     }

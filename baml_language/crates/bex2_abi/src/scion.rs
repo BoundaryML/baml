@@ -37,6 +37,9 @@ pub struct Scion {
     /// Associated-type names and `requires` edges for local interfaces baked
     /// into `image`.
     pub interface_meta: Vec<ScionInterfaceMeta>,
+    /// Non-error compiler diagnostics (warnings / infos) emitted while
+    /// compiling this scion, surfaced by `reflect.Package.diagnostics()`.
+    pub diagnostics: Vec<ScionCompileDiagnostic>,
     /// Backend-specific executable code payload and GC metadata.
     pub code: ScionCode,
 }
@@ -122,6 +125,44 @@ pub struct ScionCompileRequest {
     pub direct_mounts: Vec<(String, u64)>,
 }
 
+/// Severity of a [`ScionCompileDiagnostic`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum ScionDiagnosticSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+/// Styled byte range within a diagnostic headline, annotation label, or related info message.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct ScionDiagnosticHighlight {
+    pub start: u32,
+    pub end: u32,
+    pub kind: String,
+}
+
+/// Primary or secondary source annotation on a [`ScionCompileDiagnostic`].
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct ScionDiagnosticAnnotation {
+    pub file: Option<String>,
+    pub start: u32,
+    pub end: u32,
+    pub message: Option<String>,
+    pub message_highlights: Vec<ScionDiagnosticHighlight>,
+    pub is_primary: bool,
+}
+
+/// Related source location attached to a [`ScionCompileDiagnostic`].
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct ScionDiagnosticRelatedInfo {
+    pub file: Option<String>,
+    pub start: u32,
+    pub end: u32,
+    pub message: String,
+    pub message_highlights: Vec<ScionDiagnosticHighlight>,
+    pub file_path: Option<String>,
+}
+
 /// Structured compilation diagnostic returned by a dynamic scion compiler.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct ScionCompileDiagnostic {
@@ -133,7 +174,30 @@ pub struct ScionCompileDiagnostic {
     pub file: Option<String>,
     pub start: Option<u32>,
     pub end: Option<u32>,
-    pub is_error: bool,
+    pub severity: ScionDiagnosticSeverity,
+    pub message_highlights: Vec<ScionDiagnosticHighlight>,
+    pub annotations: Vec<ScionDiagnosticAnnotation>,
+    pub related_info: Vec<ScionDiagnosticRelatedInfo>,
+}
+
+impl ScionCompileDiagnostic {
+    /// Constructs a synthetic error diagnostic with no source span or annotations.
+    pub fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            title: None,
+            phase: None,
+            primary_label: None,
+            file: None,
+            start: None,
+            end: None,
+            severity: ScionDiagnosticSeverity::Error,
+            message_highlights: Vec::new(),
+            annotations: Vec::new(),
+            related_info: Vec::new(),
+        }
+    }
 }
 
 /// Binary Borsh response returned by a dynamic scion compiler.

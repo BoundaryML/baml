@@ -131,17 +131,9 @@ unsafe extern "C" {
 }
 
 fn sidecar_err(code: &str, message: impl Into<String>) -> bex2_abi::ScionCompileResponse {
-    bex2_abi::ScionCompileResponse::Err(vec![bex2_abi::ScionCompileDiagnostic {
-        code: code.to_owned(),
-        message: message.into(),
-        title: None,
-        phase: None,
-        primary_label: None,
-        file: None,
-        start: None,
-        end: None,
-        is_error: true,
-    }])
+    bex2_abi::ScionCompileResponse::Err(vec![bex2_abi::ScionCompileDiagnostic::error(
+        code, message,
+    )])
 }
 
 fn wasm_sidecar_compile(req: &bex2_abi::ScionCompileRequest) -> bex2_abi::ScionCompileResponse {

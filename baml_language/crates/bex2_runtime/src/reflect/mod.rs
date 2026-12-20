@@ -132,6 +132,214 @@ pub(crate) fn throw_invalid_argument(w: &mut OSWorker, message: &str) {
     }
 }
 
+fn reflect_class_ty(w: &mut OSWorker, name: &str) -> ThinPtr<TypeObject> {
+    if let Some(cls) = program_of(w).and_then(|p| p.find_reflect_class("", name)) {
+        let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+        w.alloc_type(None, RealizedTy::Class(head, Box::new([])))
+    } else {
+        w.sentinels().unknown_type
+    }
+}
+
+fn alloc_span_val(w: &mut OSWorker, sp: &crate::runtime_compile::CompileSpan) -> Value {
+    let Some(span_cls) = program_of(w).and_then(|p| p.find_reflect_class("", "Span")) else {
+        return Value::NULL;
+    };
+    let mark = w.root_mark();
+    let file_v = match sp.file.as_deref() {
+        Some(f) => w.alloc_string_val(f),
+        None => Value::NULL,
+    };
+    let r_file = w.push_root(file_v);
+    let start_v = Value::int(i64::try_from(sp.start).unwrap_or(i64::MAX));
+    let end_v = Value::int(i64::try_from(sp.end).unwrap_or(i64::MAX));
+    let inst = alloc_instance_with_fields(w, span_cls, &[], &[w.get_root(r_file), start_v, end_v]);
+    w.pop_roots_to(mark);
+    inst
+}
+
+fn alloc_highlights_array(
+    w: &mut OSWorker,
+    highlights: &[crate::runtime_compile::CompileDiagnosticHighlight],
+) -> Value {
+    let mark = w.root_mark();
+    let hl_ty = reflect_class_ty(w, "DiagnosticHighlight");
+    let arr = w.alloc_array_val(highlights.len(), hl_ty);
+    let r_arr = w.push_root(arr);
+    if let Some(hl_cls) =
+        program_of(w).and_then(|p| p.find_reflect_class("", "DiagnosticHighlight"))
+    {
+        for h in highlights {
+            let inner = w.root_mark();
+            let start_v = Value::int(i64::from(h.start));
+            let end_v = Value::int(i64::from(h.end));
+            let kind_v = w.alloc_string_val(&h.kind);
+            let r_kind = w.push_root(kind_v);
+            let inst =
+                alloc_instance_with_fields(w, hl_cls, &[], &[start_v, end_v, w.get_root(r_kind)]);
+            let r_inst = w.push_root(inst);
+            unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_inst)) };
+            w.pop_roots_to(inner);
+        }
+    }
+    let res = w.get_root(r_arr);
+    w.pop_roots_to(mark);
+    res
+}
+
+fn alloc_annotations_array(
+    w: &mut OSWorker,
+    annotations: &[crate::runtime_compile::CompileDiagnosticAnnotation],
+) -> Value {
+    let mark = w.root_mark();
+    let ann_ty = reflect_class_ty(w, "DiagnosticAnnotation");
+    let arr = w.alloc_array_val(annotations.len(), ann_ty);
+    let r_arr = w.push_root(arr);
+    if let Some(ann_cls) =
+        program_of(w).and_then(|p| p.find_reflect_class("", "DiagnosticAnnotation"))
+    {
+        for a in annotations {
+            let inner = w.root_mark();
+            let span_v = alloc_span_val(w, &a.span);
+            let r_span = w.push_root(span_v);
+            let msg_v = match a.message.as_deref() {
+                Some(m) => w.alloc_string_val(m),
+                None => Value::NULL,
+            };
+            let r_msg = w.push_root(msg_v);
+            let hl_v = alloc_highlights_array(w, &a.message_highlights);
+            let r_hl = w.push_root(hl_v);
+            let primary_v = Value::boolean(a.is_primary);
+            let inst = alloc_instance_with_fields(
+                w,
+                ann_cls,
+                &[],
+                &[
+                    w.get_root(r_span),
+                    w.get_root(r_msg),
+                    w.get_root(r_hl),
+                    primary_v,
+                ],
+            );
+            let r_inst = w.push_root(inst);
+            unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_inst)) };
+            w.pop_roots_to(inner);
+        }
+    }
+    let res = w.get_root(r_arr);
+    w.pop_roots_to(mark);
+    res
+}
+
+fn alloc_related_info_array(
+    w: &mut OSWorker,
+    related: &[crate::runtime_compile::CompileDiagnosticRelatedInfo],
+) -> Value {
+    let mark = w.root_mark();
+    let rel_ty = reflect_class_ty(w, "DiagnosticRelatedInfo");
+    let arr = w.alloc_array_val(related.len(), rel_ty);
+    let r_arr = w.push_root(arr);
+    if let Some(rel_cls) =
+        program_of(w).and_then(|p| p.find_reflect_class("", "DiagnosticRelatedInfo"))
+    {
+        for r in related {
+            let inner = w.root_mark();
+            let span_v = alloc_span_val(w, &r.span);
+            let r_span = w.push_root(span_v);
+            let msg_v = w.alloc_string_val(&r.message);
+            let r_msg = w.push_root(msg_v);
+            let hl_v = alloc_highlights_array(w, &r.message_highlights);
+            let r_hl = w.push_root(hl_v);
+            let fp_v = match r.file_path.as_deref() {
+                Some(fp) => w.alloc_string_val(fp),
+                None => Value::NULL,
+            };
+            let r_fp = w.push_root(fp_v);
+            let inst = alloc_instance_with_fields(
+                w,
+                rel_cls,
+                &[],
+                &[
+                    w.get_root(r_span),
+                    w.get_root(r_msg),
+                    w.get_root(r_hl),
+                    w.get_root(r_fp),
+                ],
+            );
+            let r_inst = w.push_root(inst);
+            unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_inst)) };
+            w.pop_roots_to(inner);
+        }
+    }
+    let res = w.get_root(r_arr);
+    w.pop_roots_to(mark);
+    res
+}
+
+/// Allocates a `reflect.Diagnostic[]` array from structured compiler diagnostics.
+pub(crate) fn alloc_diagnostics_array(
+    w: &mut OSWorker,
+    diags: &[crate::runtime_compile::CompileDiagnostic],
+) -> Value {
+    let mark = w.root_mark();
+    let diag_ty = reflect_class_ty(w, "Diagnostic");
+    let arr = w.alloc_array_val(diags.len(), diag_ty);
+    let r_arr = w.push_root(arr);
+    if let Some(diag_cls) = program_of(w).and_then(|p| p.find_reflect_class("", "Diagnostic")) {
+        for d in diags {
+            let inner = w.root_mark();
+            let code_v = w.alloc_string_val(&d.code);
+            let r_code = w.push_root(code_v);
+            let msg_v = w.alloc_string_val(&d.message);
+            let r_dmsg = w.push_root(msg_v);
+            let sev_v = w.alloc_string_val(d.severity.as_deref().unwrap_or("error"));
+            let r_sev = w.push_root(sev_v);
+            let headline_v = w.alloc_string_val(d.title.as_deref().unwrap_or(&d.message));
+            let r_head = w.push_root(headline_v);
+            let phase_v = match d.phase.as_deref() {
+                Some(p @ ("parse" | "hir" | "validation" | "type")) => w.alloc_string_val(p),
+                _ => Value::NULL,
+            };
+            let r_phase = w.push_root(phase_v);
+            let primary_v = match d.primary_label.as_deref() {
+                Some(p) => w.alloc_string_val(p),
+                None => Value::NULL,
+            };
+            let r_primary = w.push_root(primary_v);
+            let span_v = match &d.span {
+                Some(sp) => alloc_span_val(w, sp),
+                None => Value::NULL,
+            };
+            let r_span = w.push_root(span_v);
+            let hl_v = alloc_highlights_array(w, &d.message_highlights);
+            let r_hl = w.push_root(hl_v);
+            let ann_v = alloc_annotations_array(w, &d.annotations);
+            let r_ann = w.push_root(ann_v);
+            let rel_v = alloc_related_info_array(w, &d.related_info);
+            let r_rel = w.push_root(rel_v);
+            let fields = [
+                w.get_root(r_code),
+                w.get_root(r_span),
+                w.get_root(r_dmsg),
+                w.get_root(r_sev),
+                w.get_root(r_phase),
+                w.get_root(r_head),
+                w.get_root(r_primary),
+                w.get_root(r_hl),
+                w.get_root(r_ann),
+                w.get_root(r_rel),
+            ];
+            let diag = alloc_instance_with_fields(w, diag_cls, &[], &fields);
+            let r_diag = w.push_root(diag);
+            unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_diag)) };
+            w.pop_roots_to(inner);
+        }
+    }
+    let res = w.get_root(r_arr);
+    w.pop_roots_to(mark);
+    res
+}
+
 /// Throws `reflect.errors.CompilationError` with one diagnostic per entry of
 /// `diags`; the error's message is the first diagnostic's.
 pub(crate) fn throw_compilation_errors(
@@ -155,7 +363,7 @@ pub(crate) fn throw_compilation_errors(
     let msg_val = w.alloc_string_val(&message);
     let r_msg = w.push_root(msg_val);
     let program = program_of(w);
-    let (Some(err_cls), Some(diag_cls)) = (
+    let (Some(err_cls), Some(_diag_cls)) = (
         program.and_then(|p| p.find_reflect_class("errors", "CompilationError")),
         program.and_then(|p| p.find_reflect_class("", "Diagnostic")),
     ) else {
@@ -163,78 +371,8 @@ pub(crate) fn throw_compilation_errors(
         throw_compilation_error(w, &first.code, &message);
         return;
     };
-    let class_ty = |w: &mut OSWorker, name: &str| {
-        if let Some(cls) = program_of(w).and_then(|p| p.find_reflect_class("", name)) {
-            let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
-            w.alloc_type(None, RealizedTy::Class(head, Box::new([])))
-        } else {
-            w.sentinels().unknown_type
-        }
-    };
-    let diag_ty = class_ty(w, "Diagnostic");
-    let arr = w.alloc_array_val(diags.len(), diag_ty);
+    let arr = alloc_diagnostics_array(w, diags);
     let r_arr = w.push_root(arr);
-    for d in diags {
-        let inner = w.root_mark();
-        let code_v = w.alloc_string_val(&d.code);
-        let r_code = w.push_root(code_v);
-        let msg_v = w.alloc_string_val(&d.message);
-        let r_dmsg = w.push_root(msg_v);
-        let sev_v = w.alloc_string_val(d.severity.as_deref().unwrap_or("error"));
-        let r_sev = w.push_root(sev_v);
-        let headline_v = w.alloc_string_val(d.title.as_deref().unwrap_or(&d.message));
-        let r_head = w.push_root(headline_v);
-        let phase_v = match d.phase.as_deref() {
-            Some(p) => w.alloc_string_val(p),
-            None => Value::NULL,
-        };
-        let r_phase = w.push_root(phase_v);
-        let primary_v = match d.primary_label.as_deref() {
-            Some(p) => w.alloc_string_val(p),
-            None => Value::NULL,
-        };
-        let r_primary = w.push_root(primary_v);
-        let span_v = if let Some(sp) = &d.span
-            && let Some(span_cls) = program_of(w).and_then(|p| p.find_reflect_class("", "Span"))
-        {
-            let file_v = match sp.file.as_deref() {
-                Some(f) => w.alloc_string_val(f),
-                None => Value::NULL,
-            };
-            let r_file = w.push_root(file_v);
-            let start_v = Value::int(i64::try_from(sp.start).unwrap_or(i64::MAX));
-            let end_v = Value::int(i64::try_from(sp.end).unwrap_or(i64::MAX));
-            alloc_instance_with_fields(w, span_cls, &[], &[w.get_root(r_file), start_v, end_v])
-        } else {
-            Value::NULL
-        };
-        let r_span = w.push_root(span_v);
-        let hl_ty = class_ty(w, "DiagnosticHighlight");
-        let hl_arr = w.alloc_array_val(0, hl_ty);
-        let r_hl = w.push_root(hl_arr);
-        let ann_ty = class_ty(w, "DiagnosticAnnotation");
-        let ann_arr = w.alloc_array_val(0, ann_ty);
-        let r_ann = w.push_root(ann_arr);
-        let rel_ty = class_ty(w, "DiagnosticRelatedInfo");
-        let rel_arr = w.alloc_array_val(0, rel_ty);
-        let r_rel = w.push_root(rel_arr);
-        let fields = [
-            w.get_root(r_code),
-            w.get_root(r_span),
-            w.get_root(r_dmsg),
-            w.get_root(r_sev),
-            w.get_root(r_phase),
-            w.get_root(r_head),
-            w.get_root(r_primary),
-            w.get_root(r_hl),
-            w.get_root(r_ann),
-            w.get_root(r_rel),
-        ];
-        let diag = alloc_instance_with_fields(w, diag_cls, &[], &fields);
-        let r_diag = w.push_root(diag);
-        unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_diag)) };
-        w.pop_roots_to(inner);
-    }
     let err = alloc_instance_with_fields(w, err_cls, &[], &[w.get_root(r_msg), w.get_root(r_arr)]);
     w.pop_roots_to(mark);
     w.raise_exception(err);
