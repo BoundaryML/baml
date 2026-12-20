@@ -34,6 +34,7 @@ syn = { workspace = true, features = ["visit", "visit-mut"] }
 target-lexicon.workspace = true
 tempfile.workspace = true
 toml_edit.workspace = true
+xxhash-rust.workspace = true
 
 # A native CLI that drives the `charon` binary.
 [package.metadata.ci]

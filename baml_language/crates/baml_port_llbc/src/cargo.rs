@@ -44,6 +44,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use crate::Stages;
+use crate::kept::{self, Kept, Part};
 use crate::merge::{self, Counts, LeftOut};
 use crate::patch::ScriptCfgs;
 use crate::prune::{self, Outline};
@@ -598,10 +599,26 @@ fn set_depths(units: &mut [Unit], named: &BTreeMap<usize, &BTreeSet<String>>) {
 /// The translations of a build's crates.
 pub(crate) struct Translations {
     units: Vec<Unit>,
-    /// The numbers, among `units`, of the units that were translated.
+    made: Made,
+    kept: Kept,
+}
+
+/// What there is of the merged crate of a build's translations.
+enum Made {
+    /// The file of the one an earlier port kept, which is of the same
+    /// translations.
+    Before(PathBuf),
+    Apart(Apart),
+}
+
+/// The translations of a build's crates, yet to be merged.
+struct Apart {
+    /// The numbers, among the units, of the units that were translated.
     translated: Vec<usize>,
     /// The translation of each of `translated`.
     files: Vec<PathBuf>,
+    /// What the merged crate of the translations is kept as being of.
+    parts: Vec<Part>,
     /// What each of `translated` tells, read alone.
     listings: Vec<Listing>,
     /// Where the files that every translation is read with are.
@@ -634,12 +651,35 @@ pub(crate) fn translate(
     let cfgs = run_cargo(&driver, ws, &units, dest)?;
     stages.part("cargo");
     let records = records(dest)?;
+    let covers = (
+        &ws.meta.workspace_root,
+        &ws.name,
+        &ws.selection,
+        ws.tests,
+        &ws.leaves,
+        ws.max_depth,
+    );
+    let kept = Kept::new(dest, &covers, &units)?;
+    let translation = |stem: &str| dest.join(format!("{stem}{TRANSLATION_EXTENSION}"));
+    let current = |unit: usize| {
+        let stem = record_of(&records, units.get(unit)?).ok()?;
+        Some(stem.to_owned())
+    };
+    if let Some((merged, depths)) = kept.find(&current, &translation)? {
+        for (unit, depth) in units.iter_mut().zip(depths) {
+            unit.depth = depth;
+        }
+        stages.part("find the merged crate");
+        let made = Made::Before(merged);
+        return Ok((Translations { units, made, kept }, cfgs));
+    }
     let scratch = tempfile::tempdir().context("creating a scratch directory")?;
     let units_path = scratch.path().join("units.json");
     let to = std::io::BufWriter::new(std::fs::File::create(&units_path)?);
     // Read for what the units are and how they are named, which is settled.
     serde_json::to_writer(to, &units)?;
     let mut files: BTreeMap<usize, PathBuf> = BTreeMap::new();
+    let mut parts: Vec<Part> = vec![];
     let mut listings: BTreeMap<usize, Listing> = BTreeMap::new();
     // A crate kept in Rust is not translated: what the others use of it is
     // in their translations, without the bodies. Each round translates the
@@ -655,7 +695,7 @@ pub(crate) fn translate(
         let mut missing: Vec<(&Unit, &str)> = vec![];
         for &i in &level {
             let stem = record_of(&records, &units[i])?;
-            let file = dest.join(format!("{stem}{TRANSLATION_EXTENSION}"));
+            let file = translation(stem);
             if !file.exists() {
                 missing.push((&units[i], stem));
             }
@@ -664,6 +704,11 @@ pub(crate) fn translate(
         translate_units(&driver, &options, dest, &missing)?;
         let (of_level, made) = (level.len(), missing.len());
         stages.part(&format!("charon ({of_level} crates, {made} of them now)"));
+        let part = |i: &usize| -> Result<Part> {
+            let stem = record_of(&records, &units[*i])?;
+            Ok((*i, stem.to_owned(), kept::hash(&files[i])?))
+        };
+        parts.extend(level.par_iter().map(part).collect::<Result<Vec<_>>>()?);
         let read = level.iter().map(|i| (*i, &files[i]));
         listings.extend(list(read, &units_path, scratch.path())?);
         let named = listings.iter().map(|(i, l)| (*i, &l.named)).collect();
@@ -672,14 +717,15 @@ pub(crate) fn translate(
     }
     let all = format!("charon ({} of {} crates)", files.len(), units.len());
     stages.beside(&all, started.elapsed());
-    let translations = Translations {
-        units,
+    parts.sort_unstable();
+    let made = Made::Apart(Apart {
         translated: files.keys().copied().collect(),
         files: files.into_values().collect(),
+        parts,
         listings: listings.into_values().collect(),
         scratch,
-    };
-    Ok((translations, cfgs))
+    });
+    Ok((Translations { units, made, kept }, cfgs))
 }
 
 /// Reads each of `translations`, the file of a unit by the unit's number, in
@@ -716,24 +762,31 @@ fn list<'f>(
 
 impl Translations {
     /// One crate of what the crates the port is of reach in all of them.
-    pub(crate) fn merge(mut self, ws: &Workspace, stages: &mut Stages) -> Result<CrateData> {
-        let listings = std::mem::take(&mut self.listings);
-        let tmp = self.scratch.path();
-        let listed = self.file_table(listings, tmp)?;
+    pub(crate) fn merge(self, ws: &Workspace, stages: &mut Stages) -> Result<CrateData> {
+        let Translations { units, made, kept } = self;
+        let mut apart = match made {
+            Made::Before(merged) => {
+                let merged = kept::read(&merged)?;
+                stages.part("read the merged crate");
+                return Ok(merged);
+            }
+            Made::Apart(apart) => apart,
+        };
+        let listings = std::mem::take(&mut apart.listings);
+        let tmp = apart.scratch.path();
+        let listed = apart.file_table(&units, listings, tmp)?;
         stages.part("file table");
-        let roots: BTreeSet<String> = (self.units.iter().filter(|u| u.selected))
+        let roots: BTreeSet<String> = (units.iter().filter(|u| u.selected))
             .map(|u| u.name.clone())
             .collect();
-        let in_rust: Vec<&Unit> = (self.units.iter())
-            .filter(|u| ws.keeps_in_rust(u))
-            .collect();
+        let in_rust: Vec<&Unit> = units.iter().filter(|u| ws.keeps_in_rust(u)).collect();
         // The bodies that the roots cannot reach, going by what each crate
         // says alone, are not read. Only the merged crate tells what is
         // reached: if that is one of those bodies after all, the crates are
         // read whole.
         let mut reached = Some(prune::may_reach(&listed.outlines));
         loop {
-            let (files, left_out) = self.renumber(&listed, reached.as_deref(), tmp)?;
+            let (files, left_out) = apart.renumber(&listed, reached.as_deref(), tmp)?;
             stages.part("renumber");
             let krates = files
                 .iter()
@@ -753,6 +806,9 @@ impl Translations {
             stages.part(&format!("prune (kept {after} of {before} items)"));
             if left_out.iter().all(|o| k.fun_decls.get(o.fun).is_none()) {
                 k.files = listed.table.into_iter().collect();
+                let depths = units.iter().map(|u| u.depth).collect();
+                kept.keep(&merged, &apart.parts, depths)?;
+                stages.part("keep the merged crate");
                 return Ok(merged);
             }
             reached = None;
@@ -872,20 +928,21 @@ struct Listed {
 }
 
 impl Translations {
+    /// The units of the build, each with its depth.
+    pub(crate) fn units(&self) -> &[Unit] {
+        &self.units
+    }
+}
+
+impl Apart {
     /// The unit each translation is of, by its number among all units.
     fn numbered(&self) -> impl Iterator<Item = (usize, &PathBuf)> {
         self.translated.iter().copied().zip(&self.files)
     }
 
-    /// The units of the build, each with its depth.
-    pub(crate) fn units(&self) -> &[Unit] {
-        &self.units
-    }
-
-    /// Makes one file table of those of the translations, whose `listings`
-    /// are in their order.
-    fn file_table(&self, listings: Vec<Listing>, scratch: &Path) -> Result<Listed> {
-        let units = &self.units;
+    /// Makes one file table of those of the translations of `units`, whose
+    /// `listings` are in their order.
+    fn file_table(&self, units: &[Unit], listings: Vec<Listing>, scratch: &Path) -> Result<Listed> {
         let mut before = BTreeMap::new();
         let mut so_far = Counts::default();
         let mut lists = vec![];
@@ -933,7 +990,7 @@ impl Translations {
             to,
             &Shared {
                 files: table.iter().map(without_text).collect(),
-                units: units.clone(),
+                units: units.to_vec(),
                 before,
             },
         )?;
