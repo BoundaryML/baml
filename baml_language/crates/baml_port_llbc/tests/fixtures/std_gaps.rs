@@ -1183,3 +1183,32 @@ fn option_default_of_a_local_type() {
     let text: Option<String> = None;
     assert_eq!(text.unwrap_or_default(), "");
 }
+
+fn scaled(factor: f64) -> String {
+    format!("--scale {factor} [{factor:>6}] [{:<5}]", factor / 2.0)
+}
+
+#[test]
+fn shows_floats() {
+    assert_eq!(scaled(2.0), "--scale 2 [     2] [1    ]");
+    assert_eq!(scaled(0.1), "--scale 0.1 [   0.1] [0.05 ]");
+    let shown: Vec<String> = [1e21, 1e-7, -0.0, 0.1 + 0.2, 5e-324, 1.5, -2.25, 1e16]
+        .iter()
+        .map(|x: &f64| x.to_string())
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "1000000000000000000000",
+            "0.0000001",
+            "-0",
+            "0.30000000000000004",
+            &format!("0.{}5", "0".repeat(323)),
+            "1.5",
+            "-2.25",
+            "10000000000000000",
+        ]
+    );
+    assert_eq!(f64::INFINITY.to_string(), "inf");
+    assert_eq!(format!("{} {}", f64::NEG_INFINITY, f64::NAN), "-inf NaN");
+}

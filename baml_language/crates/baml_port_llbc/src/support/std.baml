@@ -2208,6 +2208,15 @@ function int_hex(n: int | bigint, upper: bool, prefixed: bool) -> string {
   if (prefixed) { `0x${out}` } else { out }
 }
 
+/// `{}` of an `f64`: the fewest digits that read back as it, with no exponent.
+function float_text(x: float) -> string {
+  if (x.is_infinite()) {
+    return if (x > 0.0) { "inf" } else { "-inf" };
+  }
+  let text = `${x}`;
+  str_strip_suffix(text, ".0") ?? text
+}
+
 /// `{:.digits}` of a float: its exact value, rounded half to even.
 function float_fixed(x: float, digits: int) -> string {
   if (x.is_nan()) {

@@ -12,8 +12,8 @@ use crate::std_enums::StdEnum;
 use crate::std_path::{holds_path, is_path};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
-    BinOp, FnPtr, FnPtrKind, GenericArgs, IntTy, IntegerTy, OverflowMode, RefKind, ScalarTy, Ty,
-    TyKind, VariantId,
+    BinOp, FloatTy, FnPtr, FnPtrKind, GenericArgs, IntTy, IntegerTy, OverflowMode, RefKind,
+    ScalarTy, Ty, TyKind, VariantId,
 };
 
 pub(crate) enum Mapped {
@@ -701,9 +701,10 @@ pub(crate) fn call(
         ),
         "Chars::as_str" => take(&mut args, 0).method("join", vec![Expr::str("")]),
         "str::chars" | "str::lines" => take(&mut args, 0).method(method, vec![]),
-        "ToString for T::to_string" if is_float(peeled(&tys[0])) => {
-            l.cx.hole("`Display` of a float")
-        }
+        "ToString for T::to_string" if is_float(peeled(&tys[0])) => match peeled(&tys[0]).kind() {
+            TyKind::Scalar(ScalarTy::Float(FloatTy::F64)) => rstd(l, "float_text", vec![], args),
+            _ => l.cx.hole("`Display` of an `f32`"),
+        },
         "ToString for T::to_string" if is_escape(l, peeled(&tys[0])) => {
             rstd(l, "str_from_utf8_unchecked", vec![], args)
         }
@@ -1510,7 +1511,9 @@ pub(crate) fn call(
                 },
                 Some(t) => match t.kind() {
                     TyKind::Scalar(ScalarTy::Integer(_)) => Shown::Integer,
-                    TyKind::Scalar(ScalarTy::Float(_)) => Shown::Float,
+                    TyKind::Scalar(ScalarTy::Float(f)) => Shown::Float {
+                        single: !matches!(f, FloatTy::F64),
+                    },
                     _ if is_escape(l, t) => Shown::Text,
                     _ if l.ty(t) == B::String || l.ty(t) == B::Bool => Shown::Text,
                     _ => Shown::Other,

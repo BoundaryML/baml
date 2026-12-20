@@ -104,7 +104,11 @@ pub(crate) enum Shown {
     /// Text, as it is.
     Text,
     Integer,
-    Float,
+    /// A float; `single` when it is an `f32`, whose shortest digits are not
+    /// those of the `f64` it is in BAML.
+    Float {
+        single: bool,
+    },
     Hex {
         upper: bool,
     },

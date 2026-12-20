@@ -39,7 +39,8 @@ impl Options {
         let int = |n: u16| Expr::int(n.into());
         let call = |f: &str, args| Expr::call(&format!("root.rstd.{f}"), args);
         let x = match (shown, self.precision) {
-            (Shown::Float, Some(digits)) => call("float_fixed", vec![x, int(digits)]),
+            (Shown::Float { .. }, Some(digits)) => call("float_fixed", vec![x, int(digits)]),
+            (Shown::Float { single: false }, None) => call("float_text", vec![x]),
             (Shown::Text, Some(most)) => call("str_first", vec![x, int(most)]),
             (Shown::Hex { upper }, None) => {
                 let upper = Expr::Lit(Lit::Bool(upper));
@@ -48,7 +49,7 @@ impl Options {
                     vec![x, upper, Expr::Lit(Lit::Bool(self.has(Self::ALTERNATE)))],
                 )
             }
-            (Shown::Float, None) | (_, Some(_)) => return None,
+            (Shown::Float { single: true }, None) | (_, Some(_)) => return None,
             (Shown::Other, _) if self.width.is_some() || self.has(Self::ALTERNATE) => return None,
             // Nothing to add to a number or to text.
             _ => x,
@@ -244,7 +245,10 @@ mod tests {
             Op::FmtArg(Shown::Hex { upper: false }),
             vec![Expr::Local(0)],
         );
-        let float = Expr::Op(Op::FmtArg(Shown::Float), vec![Expr::Local(1)]);
+        let float = Expr::Op(
+            Op::FmtArg(Shown::Float { single: false }),
+            vec![Expr::Local(1)],
+        );
         let args = Expr::Array(vec![hex, float]);
         let Some(Expr::Template(parts)) = decode_format(&template(&t), &args) else {
             panic!("not decoded");

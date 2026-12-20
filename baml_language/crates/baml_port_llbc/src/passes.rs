@@ -2432,7 +2432,7 @@ pub(crate) fn finalize(b: &mut Block) {
     // Arguments of a format left undecoded.
     ir::rewrite_block(b, &mut |e| {
         if let Expr::Op(Op::FmtArg(shown), r) = e {
-            let hole = || Expr::Hole("`Display` of a float".into(), Some(B::String), None);
+            let hole = || Expr::Hole("`Display` of an `f32`".into(), Some(B::String), None);
             *e = bare_arg(std::mem::take(r), *shown).unwrap_or_else(hole);
         }
     });
