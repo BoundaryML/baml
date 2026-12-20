@@ -278,7 +278,7 @@ pub enum RtError<'a> {
     },
 }
 
-/// Compact trap codes emitted by Cranelift for cold `baml_rt_trap(worker, code, arg0, arg1)`.
+/// Compact trap codes emitted by Cranelift and Wasm for cold `baml_rt_trap(worker, code, arg0, arg1)`.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RtTrap {
@@ -288,6 +288,8 @@ pub enum RtTrap {
     NegativeBitShift = 1,
     /// `arg0 = index (i64)`, `arg1 = length (i64)`.
     IndexOutOfBounds = 2,
+    /// `arg0 = 0`, `arg1 = 0`.
+    Unreachable = 3,
 }
 
 impl RtTrap {
@@ -297,6 +299,7 @@ impl RtTrap {
             0 => Some(Self::DivisionByZero),
             1 => Some(Self::NegativeBitShift),
             2 => Some(Self::IndexOutOfBounds),
+            3 => Some(Self::Unreachable),
             _ => None,
         }
     }

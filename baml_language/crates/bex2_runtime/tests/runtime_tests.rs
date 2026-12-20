@@ -3240,6 +3240,17 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
     assert!(nbs_exc.is_panic());
     assert!(!nbs_ctx.is_null());
 
+    unsafe { baml_rt_trap(w.as_mut(), RtTrap::Unreachable as u8, 0, 0) };
+    let (unr_exc, unr_ctx) = w.take_exception().expect("Unreachable trap must throw");
+    assert!(unr_exc.is_panic());
+    assert!(!unr_ctx.is_null());
+    let unr_raw = value_as_raw_ptr(unr_exc);
+    let unr_msg = unsafe { (*instance_slots_ptr(unr_raw).add(0)).get_relaxed() };
+    assert_eq!(
+        unsafe { read_str(unr_msg) },
+        Some("unreachable code executed")
+    );
+
     // 2. Throw inside a catch handler chains `ctx.cause = handling_ctx`, surviving STW GC.
     let e1 = w.alloc_string_val("first error");
     let (e1h, e1p) = value_to_parts(e1);

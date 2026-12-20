@@ -4942,7 +4942,24 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
             }
             Terminator::Unreachable => {
-                self.builder.ins().trap(ir::TrapCode::unwrap_user(2));
+                if self.body.blocks[cur_bb].statements.is_empty() {
+                    self.builder.set_cold_block(self.blocks[cur_bb]);
+                }
+                let code = self
+                    .builder
+                    .ins()
+                    .iconst(types::I8, i64::from(RtTrap::Unreachable as u8));
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                self.call_rt(
+                    |r| &r.trap,
+                    &[
+                        RtArg::Mutator,
+                        RtArg::Raw(code),
+                        RtArg::Raw(zero),
+                        RtArg::Raw(zero),
+                    ],
+                );
+                self.emit_unwind_transfer(block_unwind);
             }
             Terminator::Throw { value } => {
                 let val = self.lower_operand(value, block_unwind)?;
