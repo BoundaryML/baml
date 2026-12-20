@@ -376,6 +376,13 @@ impl Cx<'_> {
             && !key.ends_with("::Drain")
     }
 
+    /// Reads every function for what [`Self::run_by_drop`] asks of them
+    /// all, so that the contexts of other threads, which share it, do not
+    /// each read them at once.
+    pub(crate) fn read_for_drops(&self) {
+        self.coercions();
+    }
+
     /// The `Drop::drop`s of the crate that dropping a `t` runs, but for those
     /// of what `is_handle` holds: the handle drops it in Rust.
     pub(crate) fn run_by_drop(

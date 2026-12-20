@@ -560,7 +560,8 @@ impl<'a> Program<'a, '_> {
             // One that holds a handle is told from one that holds none.
             let other = other.chain(carried.difference(&plain)).copied();
             let types = (self.scans).types(cx.k, bound_types.keys(), carried.iter(), other);
-            let ran_drops = ran_drops(cx, &mentioned.dropped, bound_types, &types, memo);
+            let dropped = &mentioned.dropped;
+            let ran_drops = ran_drops(cx, self.contexts, dropped, bound_types, &types, memo);
             let clones = clones(&mentioned.uses, &mentioned.copied, bound_types);
             let held = holders(cx, &mentioned.type_uses, bound_types);
             ((plain, carried), not_plain, types, clones, ran_drops, held)
@@ -2554,30 +2555,47 @@ fn clones(
 
 /// Each function that drops something, with each `Drop::drop` it runs.
 /// `types` are those bound, and `memo` has what dropping each type ran
-/// before.
-fn ran_drops(
-    cx: &Cx,
+/// before; what it has not is found on many threads, each with one of
+/// `contexts`.
+fn ran_drops<'k>(
+    cx: &Cx<'k>,
+    contexts: &crate::par::Contexts<Cx<'k>>,
     dropped: &Dropped,
     bound_types: &BTreeMap<TypeInst, Vec<Blocker>>,
     types: &Types,
     memo: &Memo,
 ) -> FxHashSet<(FunDeclId, FunDeclId)> {
-    let handle = |r: &TypeDeclRef| is_handle(cx, bound_types, r);
     let mut known = memo.ran.borrow_mut();
-    let mut out = FxHashSet::default();
-    for (t, by) in dropped {
+    let seen = |t: &Ty| {
         let mut named = vec![];
         t.visit_once(|id: &TypeDeclId| named.push(*id));
-        let seen = types.seen(named.iter().copied());
+        types.seen(named.iter().copied())
+    };
+    let dropped: Vec<(&Ty, Key, &BTreeSet<FunDeclId>)> =
+        dropped.iter().map(|(t, by)| (t, seen(t), by)).collect();
+    let is_new = |t: &Ty, seen: Key| {
+        let known = known.get(t);
+        !known.is_some_and(|known| known.iter().any(|(key, _)| *key == seen))
+    };
+    let new = dropped.iter().map(|(t, seen, _)| (*t, *seen));
+    let new: Vec<(&Ty, Key)> = new.filter(|(t, seen)| is_new(t, *seen)).collect();
+    cx.read_for_drops();
+    let ran = crate::par::map(&new, cx, contexts, &|cx, (t, _)| {
+        Noted::of(cx, || cx.run_by_drop(t, &|r| is_handle(cx, bound_types, r)))
+    });
+    for ((t, seen), (ran, noted)) in new.into_iter().zip(ran) {
+        if let Some(noted) = noted {
+            noted.again(cx);
+        }
         let known = known.entry(t.clone()).or_default();
-        let ran = match known.iter().find(|(key, _)| *key == seen) {
-            Some((_, ran)) => Rc::clone(ran),
-            None => {
-                let ran = Rc::new(cx.run_by_drop(t, &handle));
-                known.push((seen, Rc::clone(&ran)));
-                ran
-            }
-        };
+        known.push((seen, Rc::new(ran)));
+    }
+    let mut out = FxHashSet::default();
+    for (t, seen, by) in dropped {
+        let (_, ran) = known[t]
+            .iter()
+            .find(|(key, _)| *key == seen)
+            .expect("what dropping each type runs was found");
         for f in by {
             out.extend(ran.iter().map(|d| (*f, *d)));
         }

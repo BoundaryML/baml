@@ -377,6 +377,7 @@ impl State {
             .filter(|t| !self.run_by_drop.contains_key(*t))
             .collect();
         let unasked: Vec<&Ty> = unasked.into_iter().collect();
+        cx.read_for_drops();
         let run = par::map(&unasked, cx, contexts, &|cx, t| {
             cx.run_by_drop(t, &|_| false)
         });
@@ -678,6 +679,7 @@ impl Found {
 /// The types code copies that have a `clone` of the crate's own.
 fn copied(cx: &Cx, copied_by: &BTreeMap<TypeDeclId, BTreeSet<FunDeclId>>) -> Vec<Copied> {
     let copies = copied_by.iter().filter_map(|(&id, by)| {
+        let clone = cx.clone_method(id)?;
         let mut holds = BTreeSet::from([id]);
         let mut work = vec![id];
         while let Some(t) = work.pop() {
@@ -689,7 +691,6 @@ fn copied(cx: &Cx, copied_by: &BTreeMap<TypeDeclId, BTreeSet<FunDeclId>>) -> Vec
                 });
             }
         }
-        let clone = cx.clone_method(id)?;
         let by = by.clone();
         Some(Copied { holds, clone, by })
     });

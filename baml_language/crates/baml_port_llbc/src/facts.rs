@@ -13,7 +13,7 @@ pub(crate) struct Fact<P, T> {
 }
 
 struct State<P, T> {
-    parts: FxHashMap<FunDeclId, P>,
+    parts: FxHashMap<FunDeclId, Arc<P>>,
     all: Option<Arc<T>>,
 }
 
@@ -35,7 +35,8 @@ impl<P, T> Fact<P, T> {
     /// their order. `part` reads nothing but its function, and what no
     /// function's body changes. Neither runs while this is locked, as they
     /// may ask for what another thread is making; a thread that asks
-    /// meanwhile makes all of it itself.
+    /// meanwhile makes it itself, of the parts there are and those it finds
+    /// missing.
     pub(crate) fn of(
         &self,
         k: &TranslatedCrate,
@@ -43,18 +44,26 @@ impl<P, T> Fact<P, T> {
         all: impl FnOnce(&mut dyn Iterator<Item = (&FunDecl, &P)>) -> T,
     ) -> Arc<T> {
         let mut parts = {
-            let state = &mut *locked(&self.state);
+            let state = &*locked(&self.state);
             if let Some(all) = &state.all {
                 return Arc::clone(all);
             }
-            std::mem::take(&mut state.parts)
+            state.parts.clone()
         };
+        let mut new = vec![];
         for d in &k.fun_decls {
-            parts.entry(d.def_id).or_insert_with(|| part(d));
+            parts.entry(d.def_id).or_insert_with(|| {
+                let part = Arc::new(part(d));
+                new.push((d.def_id, Arc::clone(&part)));
+                part
+            });
         }
-        let made = Arc::new(all(&mut k.fun_decls.iter().map(|d| (d, &parts[&d.def_id]))));
+        let made = Arc::new(all(&mut k
+            .fun_decls
+            .iter()
+            .map(|d| (d, &*parts[&d.def_id]))));
         let state = &mut *locked(&self.state);
-        state.parts = parts;
+        state.parts.extend(new);
         state.all = Some(Arc::clone(&made));
         made
     }

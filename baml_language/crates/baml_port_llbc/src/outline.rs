@@ -321,6 +321,8 @@ pub(crate) struct Memo {
     flat: RefCell<HashMap<FunDeclId, Rc<Flat>>>,
     /// Whether each function asked about is one only tests have.
     only_in_tests: RefCell<HashMap<FunDeclId, bool>>,
+    /// What [`may_have_tests`] says of each file asked about.
+    may_have_tests: RefCell<HashMap<FileId, bool>>,
 }
 
 impl Memo {
@@ -676,11 +678,15 @@ impl<'c, 'a> Outliner<'c, 'a> {
         } else {
             self.cx.k.fun_decls.get(id).is_some_and(|d| {
                 let at = d.item_meta.span.data();
-                let text = self.cx.k.files.get(at.file_id);
                 // Most files have nothing for tests alone, and need no
                 // parsing to say so.
-                text.and_then(|f| f.contents.as_deref())
-                    .is_some_and(may_have_tests)
+                let may_have_tests = || {
+                    let text = self.cx.k.files.get(at.file_id);
+                    text.and_then(|f| f.contents.as_deref())
+                        .is_some_and(may_have_tests)
+                };
+                let mut known = self.memo.may_have_tests.borrow_mut();
+                *known.entry(at.file_id).or_insert_with(may_have_tests)
                     && (self.memo.files.parsed(self.cx, at.file_id))
                         .is_some_and(|f| f.only_in_tests(at.beg.line))
             })
