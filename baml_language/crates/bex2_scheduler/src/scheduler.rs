@@ -2729,6 +2729,21 @@ impl BexScheduler {
                 shielded,
             } => {
                 let shielded = shielded && !abandoned;
+                // Deliver the caller's own cancellation before observing a
+                // settled input so `all_settled` and `with_timeout` never
+                // mistake their own cancellation for an input outcome or
+                // deadline.
+                if abandoned || (!shielded && t.is_cancelled()) {
+                    for n in nodes {
+                        // SAFETY: Releases task's reference on each waiter node.
+                        unsafe { self.release_waiter_fast(slot, n) };
+                    }
+                    // SAFETY: Releases task's reference on `group`.
+                    unsafe { AwaitAnyGroup::release(group) };
+                    t.park_val0 = Value::NULL;
+                    Self::set_task_cancelled_exception(worker, task);
+                    return WaitResolution::Resume;
+                }
                 // SAFETY: `group` is alive via our task reference.
                 let winner = unsafe { (*group).winner() };
                 if let Some(idx) = winner {
@@ -2741,17 +2756,6 @@ impl BexScheduler {
                     t.park_val0 = Value::NULL;
                     // SAFETY: `task` has a valid `SwitchFrame`.
                     unsafe { t.set_switch_frame_result(Value::int(idx)) };
-                    return WaitResolution::Resume;
-                }
-                if abandoned || (!shielded && t.is_cancelled()) {
-                    for n in nodes {
-                        // SAFETY: Releases task's reference on each waiter node.
-                        unsafe { self.release_waiter_fast(slot, n) };
-                    }
-                    // SAFETY: Releases task's reference on `group`.
-                    unsafe { AwaitAnyGroup::release(group) };
-                    t.park_val0 = Value::NULL;
-                    Self::set_task_cancelled_exception(worker, task);
                     return WaitResolution::Resume;
                 }
                 t.set_state(TASK_PARKING, Ordering::SeqCst);
@@ -3573,6 +3577,15 @@ impl BexScheduler {
         let shielded = t.park_arg != 0 || t.shielded_depth > 0;
         let futures_val = t.park_val0;
 
+        // An already-settled input does not skip the cancellation checkpoint:
+        // `all_settled` and `with_timeout` rely on `__await_any` delivering the
+        // caller's own cancellation over any settled input.
+        if !shielded && t.is_cancelled() {
+            t.park_val0 = Value::NULL;
+            Self::set_task_cancelled_exception(worker, task);
+            return StepNext::ContinueSameTask;
+        }
+
         let mut futs: Vec<(usize, *mut FutureObject)> = Vec::new();
         if unsafe { value_layout(futures_val) } == Some(ObjectLayout::Array) {
             let arr = value_as_raw_ptr(futures_val).cast::<ArrayObject>();
@@ -3610,12 +3623,6 @@ impl BexScheduler {
             }
         }
 
-        if !shielded && t.is_cancelled() {
-            t.park_val0 = Value::NULL;
-            Self::set_task_cancelled_exception(worker, task);
-            return StepNext::ContinueSameTask;
-        }
-
         let task_gen = t.generation(Ordering::Acquire);
         t.set_state(TASK_PARKING, Ordering::SeqCst);
 
@@ -3636,6 +3643,17 @@ impl BexScheduler {
                 break;
             }
             nodes.push(node);
+        }
+
+        if !shielded && t.is_cancelled() {
+            for n in nodes {
+                unsafe { self.release_waiter_fast(slot, n) };
+            }
+            unsafe { AwaitAnyGroup::release(group) };
+            t.set_state(TASK_RUNNABLE, Ordering::Release);
+            t.park_val0 = Value::NULL;
+            Self::set_task_cancelled_exception(worker, task);
+            return StepNext::ContinueSameTask;
         }
 
         if let Some(winner) = unsafe { (*group).winner() } {

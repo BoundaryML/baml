@@ -7,20 +7,21 @@ use std::mem::{offset_of, size_of};
 
 use baml_bcu::{FuncId, LocalTypeDecl};
 use baml_mir_linker::LinkedMirProgram;
-use baml_native_plan::reach::{
-    CompiledFuncKey, format_baml_fn_qualified_name, func_display_name_includes_pkg,
-};
 pub(crate) use baml_native_plan::static_meta::{
     RuntimeTable, instance_value_header, nominal_type_tag, prepare_static_metadata,
     prepare_static_metadata_with_surfaces,
+};
+use baml_native_plan::{
+    debug_info::DebugTableBuilder,
+    reach::{CompiledFuncKey, format_baml_fn_qualified_name, func_display_name_includes_pkg},
 };
 use bex2_abi::{
     COMPILED_FN_SYMBOL_CODE_SIZE_OFFSET, COMPILED_FN_SYMBOL_NAME_LEN_OFFSET,
     COMPILED_FN_SYMBOL_NAME_PTR_OFFSET, COMPILED_FN_SYMBOL_SIZE,
     COMPILED_FN_SYMBOL_START_PC_OFFSET, EXPORT_TABLE_VERSION, ExportTable, ExportTypePatch,
-    ExportedFunc, ExportedGlobal, ExportedParam, ExportedType, OBJECT_HEADER_LAYOUT_OFFSET,
-    PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget,
-    StaticRuntimeTables, UnwindTable,
+    ExportedFunc, ExportedGlobal, ExportedParam, ExportedType, NativeFnDebug,
+    OBJECT_HEADER_LAYOUT_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
+    PackDispatch, PackTarget, PcRangeDebug, StaticRuntimeTables, UnwindTable,
 };
 use bex2_heap_types::{ObjectLayout, SmallStringObject};
 use cranelift_module::{DataDescription, DataId, FuncId as CraneliftFuncId, Linkage, Module};
@@ -46,6 +47,14 @@ pub(crate) struct FuncStackMaps {
     pub func_id: CraneliftFuncId,
     /// `(return_address_offset_in_func, encoded_slot_words)` sorted by offset.
     pub sites: Vec<(u32, Vec<u32>)>,
+}
+
+/// Collected per-function `MachSrcLoc` ranges + MIR source-location table.
+#[derive(Debug, Clone)]
+pub(crate) struct FuncDebugInfo {
+    /// Sorted `(start_off, end_off, source_loc_idx)` ranges relative to function start.
+    pub src_ranges: Vec<(u32, u32, u32)>,
+    pub source_locs: Vec<crate::lower::MirSourceLoc>,
 }
 
 /// The byte offset of field `$f` of a `$T`, or of the `$T` at index `$i` of
@@ -215,6 +224,7 @@ impl PendingExportPatch {
 /// `SmallStringObject`s, raw byte blobs, Borsh `StaticProgramMetadata`,
 /// `__baml_static_fn_ptrs`, writable `.bss` runtime pointer tables,
 /// `StaticRuntimeTables`, export tables, pack dispatch, global count, unwind table).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_all_rodata<M: Module>(
     module: &mut M,
     program: &LinkedMirProgram,
@@ -223,6 +233,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     fn_code_sizes: &FxHashMap<CraneliftFuncId, u32>,
+    fn_debug_maps: &FxHashMap<CraneliftFuncId, FuncDebugInfo>,
 ) -> EmitResult<()> {
     let mut raw_bytes = RawBytesPool::new();
 
@@ -231,6 +242,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
     emit_static_metadata_blob(module, symbols)?;
     emit_static_fn_ptrs(module, symbols)?;
     emit_fn_symtab(module, program, reach, symbols, fn_code_sizes)?;
+    emit_fn_debug_info(module, program, reach, symbols, fn_debug_maps)?;
     emit_bss_pointer_tables(module, symbols)?;
 
     let (exported_funcs, export_patches) =
@@ -409,6 +421,76 @@ fn emit_fn_symtab<M: Module>(
         }
     }
     w.define(module, symtab_did, 8)
+}
+
+/// Emits `__baml_debug_info` (8-byte LE payload length prefix + Borsh
+/// [`bex2_abi::NativeDebugInfo`]) parallel to `__baml_fn_symtab` for accurate
+/// source-file, line-number, and inline-scope `baml.errors.StackTrace` capture.
+fn emit_fn_debug_info<M: Module>(
+    module: &mut M,
+    program: &LinkedMirProgram,
+    reach: &ReachableSet,
+    symbols: &CompiledSymbols,
+    fn_debug_maps: &FxHashMap<CraneliftFuncId, FuncDebugInfo>,
+) -> EmitResult<()> {
+    let Some(debug_did) = symbols.fn_debug_data else {
+        return Ok(());
+    };
+    let mut builder = DebugTableBuilder::new();
+    let mut funcs = Vec::with_capacity(reach.funcs.len());
+    for spec in &reach.funcs {
+        let cl_id = symbols.internal_func_id(spec.id);
+        let mir_fn = spec.key.resolve(program);
+        let default_chain =
+            builder.intern_site_chain(program, spec, &mir_fn.inline_scopes, None, mir_fn.span);
+        let mut ranges: Vec<PcRangeDebug> = Vec::new();
+        if let Some(info) = fn_debug_maps.get(&cl_id) {
+            let loc_chains: Vec<u32> = info
+                .source_locs
+                .iter()
+                .map(|loc| {
+                    builder.intern_site_chain(
+                        program,
+                        spec,
+                        &mir_fn.inline_scopes,
+                        loc.inline,
+                        loc.span,
+                    )
+                })
+                .collect();
+            for &(start_off, end_off, loc_idx) in &info.src_ranges {
+                let Some(&chain_idx) = loc_chains.get(loc_idx as usize) else {
+                    continue;
+                };
+                if let Some(last) = ranges.last_mut()
+                    && last.chain_idx == chain_idx
+                    && last.end_off == start_off
+                {
+                    last.end_off = end_off;
+                } else {
+                    ranges.push(PcRangeDebug {
+                        start_off,
+                        end_off,
+                        chain_idx,
+                    });
+                }
+            }
+        }
+        funcs.push(NativeFnDebug {
+            default_chain,
+            ranges,
+        });
+    }
+    let payload = borsh::to_vec(&builder.into_native(funcs))
+        .expect("failed to Borsh-serialize NativeDebugInfo");
+    let mut blob = Vec::with_capacity(8 + payload.len());
+    let payload_len = u64::try_from(payload.len()).expect("debug info fits u64");
+    blob.extend_from_slice(&payload_len.to_le_bytes());
+    blob.extend_from_slice(&payload);
+    let mut desc = DataDescription::new();
+    desc.define(blob.into_boxed_slice());
+    desc.set_align(8);
+    Ok(module.define_data(debug_did, &desc)?)
 }
 
 /// Zero-initializes all writable `.bss` pointer tables populated at startup by

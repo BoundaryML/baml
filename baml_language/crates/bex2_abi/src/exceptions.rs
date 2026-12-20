@@ -18,6 +18,7 @@ use baml_type::RealizedTy;
 #[cfg(not(target_arch = "wasm32"))]
 use bex2_heap::{AnchorSegment, WORD_SIZE};
 use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeHead, Value};
+use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::{
     abi::{CompiledFnSymbol, TAG_OBJ_ARRAY, instance_slots_ptr, value_as_raw_ptr, value_layout},
@@ -41,6 +42,245 @@ struct FnSymbolTable {
 
 static FN_SYMBOL_TABLE: AtomicPtr<FnSymbolTable> = AtomicPtr::new(ptr::null_mut());
 static FN_SYMBOL_REG_LOCK: Mutex<()> = Mutex::new(());
+
+/// One resolved source frame (`file`, 1-based `line`, `function_name`) inside a
+/// Borsh debug-info payload emitted by `baml_cranelift` or `baml_wasm`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+pub struct DebugFrameEntry {
+    /// Index into `strings` for the source file path (`""` if unknown).
+    pub file: u32,
+    /// 1-based source line number (`0` if unknown).
+    pub line: u32,
+    /// Index into `strings` for the dotted display function name.
+    pub function_name: u32,
+}
+
+/// Slice `[start .. start + len)` into a debug table's `frames`, ordered
+/// outermost-first (enclosing compiled function, followed by each inlined callee).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+pub struct DebugFrameChain {
+    pub start: u32,
+    pub len: u32,
+}
+
+/// One machine-code offset range `[start_off .. end_off)` within a compiled
+/// Cranelift function mapped to a [`DebugFrameChain`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct PcRangeDebug {
+    pub start_off: u32,
+    pub end_off: u32,
+    pub chain_idx: u32,
+}
+
+/// Per-function PC-offset debug map, parallel to `__baml_fn_symtab`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct NativeFnDebug {
+    /// Fallback chain (`u32::MAX` if none) when a PC has no specific `MachSrcLoc`.
+    pub default_chain: u32,
+    /// Sorted, non-overlapping `[start_off, end_off)` ranges relative to function `start_pc`.
+    pub ranges: Vec<PcRangeDebug>,
+}
+
+/// Borsh payload emitted in `.rodata.__baml_debug_info` by `baml_cranelift`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct NativeDebugInfo {
+    pub strings: Vec<String>,
+    pub frames: Vec<DebugFrameEntry>,
+    pub chains: Vec<DebugFrameChain>,
+    pub funcs: Vec<NativeFnDebug>,
+}
+
+/// Borsh payload emitted in `.rodata.__baml_debug_info` by `baml_wasm`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct WasmDebugInfo {
+    pub strings: Vec<String>,
+    pub frames: Vec<DebugFrameEntry>,
+    pub chains: Vec<DebugFrameChain>,
+    /// Indexed by module-local site index (`global_site_id - site_base`);
+    /// `u32::MAX` means no debug chain for that site.
+    pub site_chains: Vec<u32>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct RegisteredNativeDebug {
+    strings: Vec<String>,
+    frames: Vec<DebugFrameEntry>,
+    chains: Vec<DebugFrameChain>,
+    /// Sorted by `start_pc`: `(start_pc, code_size, fn_debug)`.
+    funcs: Vec<(usize, u32, NativeFnDebug)>,
+}
+
+struct RegisteredWasmDebug {
+    site_base: u32,
+    info: WasmDebugInfo,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static NATIVE_DEBUG_MODULES: Mutex<Vec<RegisteredNativeDebug>> = Mutex::new(Vec::new());
+static WASM_DEBUG_MODULES: Mutex<Vec<RegisteredWasmDebug>> = Mutex::new(Vec::new());
+
+/// Registers per-PC source-location & inline-scope debug metadata emitted by
+/// `baml_cranelift` alongside `__baml_fn_symtab`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn register_native_debug_info(entries: &[CompiledFnSymbol], debug_bytes: &[u8]) {
+    if entries.is_empty() || debug_bytes.is_empty() {
+        return;
+    }
+    let Ok(info) = borsh::from_slice::<NativeDebugInfo>(debug_bytes) else {
+        return;
+    };
+    let mut funcs: Vec<(usize, u32, NativeFnDebug)> = entries
+        .iter()
+        .zip(info.funcs)
+        .filter_map(|(sym, fn_dbg)| {
+            let start = sym.start_pc.get();
+            (start != 0 && sym.code_size != 0).then_some((start, sym.code_size, fn_dbg))
+        })
+        .collect();
+    if funcs.is_empty() {
+        return;
+    }
+    funcs.sort_by_key(|(start, code_size, _)| (*start, std::cmp::Reverse(*code_size)));
+    funcs.dedup_by_key(|(start, _, _)| *start);
+
+    let Ok(mut modules) = NATIVE_DEBUG_MODULES.lock() else {
+        return;
+    };
+    let first_pc = funcs[0].0;
+    let count = funcs.len();
+    if modules
+        .iter()
+        .any(|m| m.funcs.len() == count && m.funcs.first().is_some_and(|f| f.0 == first_pc))
+    {
+        return;
+    }
+    modules.push(RegisteredNativeDebug {
+        strings: info.strings,
+        frames: info.frames,
+        chains: info.chains,
+        funcs,
+    });
+}
+
+/// No-op on `wasm32`: stackless Wasm modules register debug metadata via
+/// [`register_wasm_debug_info`].
+#[cfg(target_arch = "wasm32")]
+pub fn register_native_debug_info(_entries: &[CompiledFnSymbol], _debug_bytes: &[u8]) {}
+
+/// Registers per-site source-location & inline-scope debug metadata emitted by
+/// `baml_wasm` for a module's `site_base .. site_base + site_chains.len()`.
+pub fn register_wasm_debug_info(site_base: u32, debug_bytes: &[u8]) {
+    if site_base == 0 || debug_bytes.is_empty() {
+        return;
+    }
+    let Ok(info) = borsh::from_slice::<WasmDebugInfo>(debug_bytes) else {
+        return;
+    };
+    let Ok(mut modules) = WASM_DEBUG_MODULES.lock() else {
+        return;
+    };
+    if let Some(existing) = modules.iter_mut().find(|m| m.site_base == site_base) {
+        existing.info = info;
+    } else {
+        modules.push(RegisteredWasmDebug { site_base, info });
+    }
+}
+
+fn expand_debug_chain(
+    strings: &[String],
+    frames: &[DebugFrameEntry],
+    chains: &[DebugFrameChain],
+    chain_idx: u32,
+    out: &mut Vec<(String, i64, String)>,
+) -> bool {
+    if chain_idx == u32::MAX {
+        return false;
+    }
+    let Some(chain) = chains.get(chain_idx as usize) else {
+        return false;
+    };
+    let start = chain.start as usize;
+    let end = start.saturating_add(chain.len as usize);
+    let Some(slice) = frames.get(start..end) else {
+        return false;
+    };
+    for entry in slice {
+        let file = strings.get(entry.file as usize).map_or("", String::as_str);
+        // Match VM `capture_user_stack_trace`: omit `<builtin>/...` stdlib frames
+        // so BAML-authored builtins (e.g. `baml.sys.panic`) stay indistinguishable
+        // from Rust-authored builtins.
+        if file.starts_with("<builtin>/") {
+            continue;
+        }
+        let function_name = strings
+            .get(entry.function_name as usize)
+            .map_or("", String::as_str);
+        out.push((
+            file.to_owned(),
+            i64::from(entry.line),
+            function_name.to_owned(),
+        ));
+    }
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn lookup_native_debug_frames(pc: usize, out: &mut Vec<(String, i64, String)>) -> bool {
+    let Ok(modules) = NATIVE_DEBUG_MODULES.lock() else {
+        return false;
+    };
+    if modules.is_empty() {
+        return false;
+    }
+    let lookup_pc = pc.saturating_sub(1);
+    for m in modules.iter().rev() {
+        let idx = m.funcs.partition_point(|(start, _, _)| *start <= lookup_pc);
+        if idx == 0 {
+            continue;
+        }
+        let (start, code_size, fn_dbg) = &m.funcs[idx - 1];
+        let Some(offset) = lookup_pc.checked_sub(*start) else {
+            continue;
+        };
+        if offset >= *code_size as usize {
+            continue;
+        }
+        let off32 = u32::try_from(offset).unwrap_or(u32::MAX);
+        let r_idx = fn_dbg.ranges.partition_point(|r| r.start_off <= off32);
+        let chain_idx = if r_idx > 0 && off32 < fn_dbg.ranges[r_idx - 1].end_off {
+            fn_dbg.ranges[r_idx - 1].chain_idx
+        } else {
+            fn_dbg.default_chain
+        };
+        if expand_debug_chain(&m.strings, &m.frames, &m.chains, chain_idx, out) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+fn lookup_wasm_debug_frames(site_id: u32, out: &mut Vec<(String, i64, String)>) {
+    let Ok(modules) = WASM_DEBUG_MODULES.lock() else {
+        return;
+    };
+    for m in modules.iter().rev() {
+        let Some(local) = site_id.checked_sub(m.site_base) else {
+            continue;
+        };
+        let Some(&chain_idx) = m.info.site_chains.get(local as usize) else {
+            continue;
+        };
+        let _ = expand_debug_chain(
+            &m.info.strings,
+            &m.info.frames,
+            &m.info.chains,
+            chain_idx,
+            out,
+        );
+        return;
+    }
+}
 
 /// Registers static `.rodata` [`CompiledFnSymbol`] entries (called at startup from
 /// `baml_rt_register_fn_symbols`, outside signal context). Entries are copied,
@@ -474,13 +714,14 @@ impl OSWorker {
     }
 
     /// Allocates `baml.errors.Context { error, stack_trace: StackTrace { frames }, cause }`,
-    /// capturing live compiled BAML stack frames from `self.header.anchor_head`
-    /// whenever a native symbol resolver is registered.
+    /// capturing live compiled BAML stack frames (with source file, line, and
+    /// expanded inline frames) from `self.header.anchor_head` on native targets
+    /// and from the stackless shadow-frame chain on wasm32.
     pub fn build_error_context(&mut self, error: Value, cause: Value) -> Value {
-        // Walk the live frame-pointer chain BEFORE allocating any GC objects so
-        // no collection can occur while reading `AnchorSegment` slots.
+        // Walk the live frame chain BEFORE allocating any GC objects so no
+        // collection can occur while reading raw frame pointers.
         #[cfg(not(target_arch = "wasm32"))]
-        let captured_names: Vec<String> = {
+        let captured_frames: Vec<(String, i64, String)> = {
             let anchor_head = self.header.anchor_head.get().cast_const();
             let has_symbols = !FN_SYMBOL_TABLE.load(Ordering::Acquire).is_null()
                 || !SYMBOL_RESOLVER.load(Ordering::Acquire).is_null();
@@ -488,21 +729,47 @@ impl OSWorker {
                 let mut pcs = collect_compiled_return_pcs(anchor_head, 64);
                 // Reverse to outermost-first (most recent call last), matching VM `Traceback`.
                 pcs.reverse();
-                pcs.into_iter()
-                    .map(|pc| resolve_symbol(pc).unwrap_or_else(|| format!("0x{pc:016x}")))
-                    .collect()
+                let mut frames = Vec::with_capacity(pcs.len());
+                for pc in pcs {
+                    if !lookup_native_debug_frames(pc, &mut frames) {
+                        let name = resolve_symbol(pc).unwrap_or_else(|| format!("0x{pc:016x}"));
+                        frames.push((String::new(), 0, name));
+                    }
+                }
+                frames
             } else {
                 Vec::new()
             }
         };
         #[cfg(target_arch = "wasm32")]
-        let captured_names: Vec<String> = Vec::new();
+        let captured_frames: Vec<(String, i64, String)> = {
+            let mut frames = Vec::new();
+            if let Some(get_stack) = bex2_heap::frames::running_stack_fn() {
+                let ext_ptr = (&raw mut self.ext).cast::<std::ffi::c_void>();
+                let stack = unsafe { get_stack(ext_ptr) };
+                if stack.top_fp != 0 && stack.top_fp < stack.stack_base {
+                    let mut site_ids = unsafe {
+                        bex2_heap::frames::collect_frame_site_ids(
+                            stack.top_fp,
+                            stack.stack_base,
+                            64,
+                        )
+                    };
+                    // Reverse to outermost-first (most recent call last), matching VM `Traceback`.
+                    site_ids.reverse();
+                    for site_id in site_ids {
+                        lookup_wasm_debug_frames(site_id, &mut frames);
+                    }
+                }
+            }
+            frames
+        };
 
         let mark = self.root_mark();
         let r_err = self.push_root(error);
         let r_cause = self.push_root(cause);
 
-        let frames = if captured_names.is_empty() {
+        let frames = if captured_frames.is_empty() {
             let frame_ty = if let Some(cls) = self
                 .ext
                 .runtime
@@ -524,16 +791,18 @@ impl OSWorker {
             // and `alloc_array` roots all inputs across its own allocations.
             let frame_ty = self.alloc_type(None, RealizedTy::Class(head, Box::new([])));
 
-            let empty_file = self.alloc_string_val("");
-            let r_empty_file = self.push_root(empty_file);
-            let mut frame_roots = Vec::with_capacity(captured_names.len());
-            for func_name in &captured_names {
+            let mut frame_roots = Vec::with_capacity(captured_frames.len());
+            for (file, line, func_name) in &captured_frames {
+                let iter_mark = self.root_mark();
+                let file_val = self.alloc_string_val(file);
+                let r_file = self.push_root(file_val);
                 let fn_val = self.alloc_string_val(func_name);
-                let live_file = self.get_root(r_empty_file);
+                let live_file = self.get_root(r_file);
                 let frame_obj = self.alloc_well_known_with_fields(
                     WellKnownClass::StackFrame,
-                    &[live_file, Value::int(0), fn_val],
+                    &[live_file, Value::int(*line), fn_val],
                 );
+                self.pop_roots_to(iter_mark);
                 frame_roots.push(self.push_root(frame_obj));
             }
             let live_frames: Vec<Value> =
@@ -644,9 +913,12 @@ impl OSWorker {
         if handling.is_null() {
             return;
         }
-        if unsafe { read_instance_field(handling, 0) }
-            .is_some_and(|handled_err| handled_err.to_words() == src.to_words())
-        {
+        let matches_handled = unsafe { read_instance_field(handling, 0) }
+            .is_some_and(|handled_err| handled_err.to_words() == src.to_words());
+        let matches_transfer = !self.ext.transfer_ctx.is_null()
+            && self.ext.transfer_ctx.to_words() == handling.to_words()
+            && self.ext.transfer_target.to_words() == src.to_words();
+        if matches_handled || matches_transfer {
             self.ext.transfer_target = dst;
             self.ext.transfer_ctx = handling;
         }

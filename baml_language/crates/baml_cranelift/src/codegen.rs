@@ -64,6 +64,8 @@ struct CompiledUnit {
     bytes: Vec<u8>,
     relocs: Vec<ModuleReloc>,
     stack_maps: Vec<(u32, Vec<u32>)>,
+    src_ranges: Vec<(u32, u32, u32)>,
+    source_locs: Vec<crate::lower::MirSourceLoc>,
     clif: Option<String>,
     disasm: Option<String>,
 }
@@ -359,6 +361,7 @@ pub(crate) fn compile_program_with_isa_overrides(
         .map_init(
             || (Context::new(), FunctionBuilderContext::new()),
             |(ctx, fb_ctx), sched| -> Result<CompiledUnit, CompileError> {
+                let mut source_locs = Vec::new();
                 let ir_func = match &sched.job {
                     CompileJob::MirFunc(compiled_func_id) => {
                         let spec = &reach.funcs[compiled_func_id.as_usize()];
@@ -380,6 +383,7 @@ pub(crate) fn compile_program_with_isa_overrides(
                             &lowered.known_scalar_values,
                         )
                         .map_err(|e| CompileError::Codegen(e.to_string()))?;
+                        source_locs = lowered.source_locs;
                         lowered.func
                     }
                     &CompileJob::Trampoline(compiled_func_id, kind) => {
@@ -479,6 +483,36 @@ pub(crate) fn compile_program_with_isa_overrides(
                 }
                 stack_maps.sort_unstable_by_key(|(off, _)| *off);
 
+                let mut src_ranges: Vec<(u32, u32, u32)> = Vec::new();
+                if !source_locs.is_empty() {
+                    let base_loc = ctx.func.params.base_srcloc();
+                    for sl in compiled.buffer.get_srclocs_sorted() {
+                        if sl.start >= sl.end {
+                            continue;
+                        }
+                        let abs = if sl.loc.is_abs() {
+                            sl.loc.as_abs()
+                        } else {
+                            sl.loc.relocate(base_loc)
+                        };
+                        if abs.is_default() {
+                            continue;
+                        }
+                        let loc_idx = abs.bits();
+                        if (loc_idx as usize) >= source_locs.len() {
+                            continue;
+                        }
+                        if let Some(last) = src_ranges.last_mut()
+                            && last.2 == loc_idx
+                            && last.1 == sl.start
+                        {
+                            last.1 = sl.end;
+                        } else {
+                            src_ranges.push((sl.start, sl.end, loc_idx));
+                        }
+                    }
+                }
+
                 let disasm = if options.emit_disassembly {
                     compiled.vcode.clone()
                 } else {
@@ -491,6 +525,8 @@ pub(crate) fn compile_program_with_isa_overrides(
                     bytes,
                     relocs,
                     stack_maps,
+                    src_ranges,
+                    source_locs,
                     clif,
                     disasm,
                 })
@@ -504,6 +540,7 @@ pub(crate) fn compile_program_with_isa_overrides(
     let function_count = compiled_units.len();
     let mut all_stack_maps = Vec::new();
     let mut fn_code_sizes = rustc_hash::FxHashMap::default();
+    let mut fn_debug_maps = rustc_hash::FxHashMap::default();
     let mut clif_buf = options.emit_clif.then(String::new);
     let mut disasm_buf = options.emit_disassembly.then(String::new);
 
@@ -512,6 +549,15 @@ pub(crate) fn compile_program_with_isa_overrides(
             unit.cl_func_id,
             u32::try_from(unit.bytes.len()).unwrap_or(u32::MAX),
         );
+        if !unit.source_locs.is_empty() {
+            fn_debug_maps.insert(
+                unit.cl_func_id,
+                rodata::FuncDebugInfo {
+                    src_ranges: unit.src_ranges,
+                    source_locs: unit.source_locs,
+                },
+            );
+        }
         module
             .define_function_bytes(unit.cl_func_id, unit.alignment, &unit.bytes, &unit.relocs)
             .map_err(|e| CompileError::Module(e.to_string()))?;
@@ -542,6 +588,7 @@ pub(crate) fn compile_program_with_isa_overrides(
         &reach,
         &symbols,
         &fn_code_sizes,
+        &fn_debug_maps,
     )?;
 
     let product = module.finish();
@@ -831,6 +878,8 @@ pub(crate) fn compile_dynamic_scion(
                     bytes,
                     relocs,
                     stack_maps,
+                    src_ranges: Vec::new(),
+                    source_locs: Vec::new(),
                     clif: None,
                     disasm: None,
                 })

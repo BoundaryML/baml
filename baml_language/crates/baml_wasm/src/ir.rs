@@ -7,6 +7,7 @@
 //! this IR before [`crate::structure`] produces structured wasm bytecode.
 
 use bex2_heap_types::{IdIn, section};
+use rustc_hash::FxHashMap;
 use wasm_encoder::{Instruction, ValType};
 
 use crate::util::to_u32;
@@ -362,6 +363,8 @@ pub struct Function {
     pub(crate) entry: BlockId,
     pub(crate) scratch_end: u32,
     pub(crate) overflow: Option<OverflowAction>,
+    /// Optional debug frame-chain index per block that terminates in a safepoint.
+    pub(crate) block_debug_chain: FxHashMap<BlockId, u32>,
 }
 
 impl Function {
@@ -381,6 +384,7 @@ impl Function {
             entry: BlockId(0),
             scratch_end: FRAME_HEADER_SIZE,
             overflow: None,
+            block_debug_chain: FxHashMap::default(),
         };
         if abi == FunctionAbi::Baml {
             f.fp = Some(f.add_decl(ValType::I32, LocalClass::FramePointer));
@@ -405,6 +409,10 @@ impl Function {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(crate) fn set_block_debug_chain(&mut self, block: BlockId, chain: u32) {
+        self.block_debug_chain.insert(block, chain);
     }
 
     pub fn abi(&self) -> FunctionAbi {

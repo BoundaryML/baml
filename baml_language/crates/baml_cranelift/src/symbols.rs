@@ -556,6 +556,8 @@ pub(crate) struct CompiledSymbols {
     pub static_fn_ptrs_data: Option<DataId>,
     /// Static lock-free compiled function symbol table (`__baml_fn_symtab`).
     pub fn_symtab_data: Option<DataId>,
+    /// Static Borsh source-location & inline-scope debug table (`__baml_debug_info`).
+    pub fn_debug_data: Option<DataId>,
     /// `StaticRuntimeTables` descriptor (`__baml_static_tables`).
     pub static_tables_data: Option<DataId>,
 
@@ -848,6 +850,11 @@ impl CompiledSymbols {
         } else {
             Some(module.declare_data("__baml_fn_symtab", Linkage::Local, false, false)?)
         };
+        let fn_debug_data = if reach.funcs.is_empty() {
+            None
+        } else {
+            Some(module.declare_data("__baml_debug_info", Linkage::Local, false, false)?)
+        };
         let static_tables_data =
             module.declare_data(STATIC_TABLES_SYMBOL, Linkage::Local, false, false)?;
 
@@ -983,6 +990,7 @@ impl CompiledSymbols {
             static_meta_data: Some(static_meta_data),
             static_fn_ptrs_data,
             fn_symtab_data,
+            fn_debug_data,
             static_tables_data: Some(static_tables_data),
             runtime_tables,
             class_symbol_data,
@@ -1356,6 +1364,7 @@ impl CompiledSymbols {
             static_meta_data: None,
             static_fn_ptrs_data: None,
             fn_symtab_data: None,
+            fn_debug_data: None,
             static_tables_data: None,
             runtime_tables: [None; RuntimeTable::ALL.len()],
             class_symbol_data: Vec::new(),

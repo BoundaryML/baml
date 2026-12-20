@@ -15,8 +15,8 @@ use baml_type::{CallLayout, Freshness, Literal, RealizedTy};
 use bex2_abi::{
     CompiledFnSymbol, FUTURE_PENDING, OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables,
     TAG_OBJ_TYPE, WellKnownClass, array_storage_data_ptr, instance_slots_ptr,
-    register_async_op_root_visitor, register_compiled_fn_symbols, rust_instance_to_value,
-    value_as_raw_ptr,
+    register_async_op_root_visitor, register_compiled_fn_symbols, register_native_debug_info,
+    rust_instance_to_value, value_as_raw_ptr,
 };
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
@@ -146,6 +146,24 @@ pub unsafe extern "C" fn baml_rt_register_fn_symbols(
     // records whose `name_ptr` slices live in static `.rodata` for `'static`.
     let slice = unsafe { std::slice::from_raw_parts(entries, count) };
     unsafe { register_compiled_fn_symbols(slice) };
+}
+
+/// Registers the static `.rodata.__baml_debug_info` Borsh payload emitted by
+/// `baml_cranelift` alongside `__baml_fn_symtab` for accurate source-file,
+/// line-number, and inline-scope `baml.errors.StackTrace` capture.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_register_debug_info(
+    entries: *const CompiledFnSymbol,
+    count: usize,
+    debug_ptr: *const u8,
+    debug_len: usize,
+) {
+    if entries.is_null() || count == 0 || debug_ptr.is_null() || debug_len == 0 {
+        return;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(entries, count) };
+    let bytes = unsafe { std::slice::from_raw_parts(debug_ptr, debug_len) };
+    register_native_debug_info(slice, bytes);
 }
 
 // ============================================================================

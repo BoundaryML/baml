@@ -241,7 +241,10 @@ impl JsonNode {
             Self::Null => Value::NULL,
             Self::Bool(b) => Value::boolean(*b),
             Self::Int(i) => Value::int(*i),
-            Self::BigInt(bi) => alloc_num_bigint(w, bi),
+            Self::BigInt(bi) => match i64::try_from(bi) {
+                Ok(i) => Value::int(i),
+                Err(_) => alloc_num_bigint(w, bi),
+            },
             Self::Float(f) => Value::float(*f),
             Self::String(s) => w.alloc_string_val(s),
             Self::Array(items) => {

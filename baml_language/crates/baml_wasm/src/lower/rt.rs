@@ -218,6 +218,9 @@ impl FnCx<'_, '_> {
         };
         let next = self.block();
         let on_exception = effects.may_throw.then(|| self.exc_block(self.unwind));
+        if self.cur_debug_chain != u32::MAX {
+            self.f.set_block_debug_chain(self.cur, self.cur_debug_chain);
+        }
         self.term(Terminator::Safepoint(Box::new(SafepointCall {
             callee,
             args: ops,
