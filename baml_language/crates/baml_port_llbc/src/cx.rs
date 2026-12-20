@@ -2497,9 +2497,9 @@ impl<'a> Cx<'a> {
                 scope.names.extend(new);
                 scope.given.extend(given);
             }
-            debug_assert!(
-                (scope.names.clone(), scope.given.clone())
-                    == self.unique(&scope.groups, scope.groups.iter())
+            debug_assert_eq!(
+                (scope.names.clone(), scope.given.clone()),
+                self.unique(&scope.groups, scope.groups.iter())
             );
             names.values = Some(Arc::clone(&made));
             names.fun_slots = slots;

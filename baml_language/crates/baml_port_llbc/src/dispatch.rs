@@ -63,11 +63,13 @@ pub(crate) struct Dispatch {
     /// The functions each function can run, by their indices and in their
     /// order: those it names, and the bodies of the methods it calls
     /// through a bound.
-    callees: Vec<Vec<u32>>,
+    callees: Vec<Vec<usize>>,
     /// The functions that can run each, likewise.
-    callers: Vec<Vec<u32>>,
+    callers: Vec<Vec<usize>>,
     /// The set of each function, by the function's index.
     reached: Vec<Option<Rc<[u64]>>>,
+    /// The set of every function that reaches no method.
+    none: Rc<[u64]>,
 }
 
 fn has_bit(set: &[u64], bit: usize) -> bool {
@@ -122,6 +124,7 @@ impl Dispatch {
             let methods: BTreeSet<Method> =
                 calls.values().flat_map(|c| &c.bound).copied().collect();
             *self = Dispatch {
+                none: vec![0; methods.len().div_ceil(64)].into(),
                 bits: methods.into_iter().zip(0..).collect(),
                 bodies,
                 ..Dispatch::default()
@@ -135,42 +138,42 @@ impl Dispatch {
         self.callees.resize(slots, vec![]);
         self.callers.resize(slots, vec![]);
         self.reached.resize(slots, None);
-        let index = |g: &FunDeclId| (g.index() < slots).then_some(g.index() as u32);
+        let index = |g: &FunDeclId| (g.index() < slots).then_some(g.index());
         for f in changed {
             let Some(calls) = calls.get(f) else {
                 continue;
             };
-            let mut callees: Vec<u32> = calls.named.iter().filter_map(index).collect();
+            let mut callees: Vec<usize> = calls.named.iter().filter_map(index).collect();
             for (t, m) in &calls.bound {
                 let bodies = m.and_then(|m| self.bodies.get(&(*t, m)));
                 callees.extend(bodies.into_iter().flatten().filter_map(index));
             }
             callees.sort_unstable();
             callees.dedup();
-            let f = f.index() as u32;
-            for g in &self.callees[f as usize] {
-                let callers = &mut self.callers[*g as usize];
+            let f = f.index();
+            for g in &self.callees[f] {
+                let callers = &mut self.callers[*g];
                 if let Ok(at) = callers.binary_search(&f) {
                     callers.remove(at);
                 }
             }
             for g in &callees {
-                let callers = &mut self.callers[*g as usize];
+                let callers = &mut self.callers[*g];
                 if let Err(at) = callers.binary_search(&f) {
                     callers.insert(at, f);
                 }
             }
-            self.callees[f as usize] = callees;
+            self.callees[f] = callees;
         }
         // The functions whose sets are made: where each is among them.
-        let mut place: Vec<u32> = vec![u32::MAX; slots];
-        let mut made: Vec<u32> = vec![];
-        let mut next: Vec<u32> = changed.iter().filter_map(index).collect();
+        let mut place: Vec<usize> = vec![usize::MAX; slots];
+        let mut made: Vec<usize> = vec![];
+        let mut next: Vec<usize> = changed.iter().filter_map(index).collect();
         while let Some(f) = next.pop() {
-            if place[f as usize] == u32::MAX {
-                place[f as usize] = made.len() as u32;
+            if place[f] == usize::MAX {
+                place[f] = made.len();
                 made.push(f);
-                next.extend(&self.callers[f as usize]);
+                next.extend(&self.callers[f]);
             }
         }
         let mut graph: DiGraph<(), (), u32> = DiGraph::with_capacity(made.len(), 0);
@@ -178,16 +181,14 @@ impl Dispatch {
             graph.add_node(());
         }
         for (i, f) in made.iter().enumerate() {
-            let among = self.callees[*f as usize].iter().map(|g| place[*g as usize]);
-            for g in among.filter(|g| *g != u32::MAX) {
-                graph.add_edge(NodeIndex::new(i), NodeIndex::new(g as usize), ());
+            let among = self.callees[*f].iter().map(|g| place[*g]);
+            for g in among.filter(|g| *g != usize::MAX) {
+                graph.add_edge(NodeIndex::new(i), NodeIndex::new(g), ());
             }
         }
-        let words = self.bits.len().div_ceil(64);
         // Tarjan's algorithm gives each group of functions that call each other
         // after every group it calls.
         let groups = tarjan_scc(&graph);
-        let none: Rc<[u64]> = vec![0; words].into();
         // Which group each function whose set is made is in, once the
         // group is met.
         let mut group_of: Vec<usize> = vec![usize::MAX; made.len()];
@@ -196,29 +197,26 @@ impl Dispatch {
                 group_of[f.index()] = i;
             }
             let fns = group.iter().map(|f| made[f.index()]);
-            let own = fns
-                .clone()
-                .filter_map(|f| calls.get(&FunDeclId::new(f as usize)));
+            let own = fns.clone().filter_map(|f| calls.get(&FunDeclId::new(f)));
             let mut own = own.flat_map(|c| &c.bound).peekable();
             // The sets of what the group calls: those of a group before it,
             // and those that stay as they were.
-            let called = fns.clone().flat_map(|f| &self.callees[f as usize]);
+            let called = fns.clone().flat_map(|f| &self.callees[f]);
             let outside = called.filter(|g| {
-                let at = place[**g as usize];
-                at == u32::MAX || group_of[at as usize] != i
+                let at = place[**g];
+                at == usize::MAX || group_of[at] != i
             });
-            let mut sets: Vec<&Rc<[u64]>> = outside
-                .filter_map(|g| self.reached[*g as usize].as_ref())
-                .filter(|set| set.iter().any(|word| *word != 0))
-                .collect();
-            sets.sort_unstable_by_key(|set| Rc::as_ptr(set).cast::<u64>());
-            sets.dedup_by_key(|set| Rc::as_ptr(set).cast::<u64>());
+            let sets = outside.filter_map(|g| self.reached[*g].as_ref());
+            let mut sets = sets.filter(|set| !Rc::ptr_eq(set, &self.none)).peekable();
             // Most functions call nothing through a bound and reach nothing
             // that does.
-            let reached = if own.peek().is_none() && sets.is_empty() {
-                Rc::clone(&none)
+            let reached = if own.peek().is_none() && sets.peek().is_none() {
+                Rc::clone(&self.none)
             } else {
-                let mut set = vec![0u64; words];
+                let mut sets: Vec<&Rc<[u64]>> = sets.collect();
+                sets.sort_unstable_by_key(|set| Rc::as_ptr(set).cast::<u64>());
+                sets.dedup_by_key(|set| Rc::as_ptr(set).cast::<u64>());
+                let mut set = vec![0u64; self.none.len()];
                 for m in own {
                     let bit = self.bits[m];
                     set[bit / 64] |= 1 << (bit % 64);
@@ -234,7 +232,7 @@ impl Dispatch {
                 same.map_or_else(|| set.into(), |of| Rc::clone(of))
             };
             for f in fns {
-                self.reached[f as usize] = Some(Rc::clone(&reached));
+                self.reached[f] = Some(Rc::clone(&reached));
             }
         }
         debug_assert!(whole || self.agrees(cx, calls));
