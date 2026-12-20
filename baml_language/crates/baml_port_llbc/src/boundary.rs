@@ -2374,6 +2374,18 @@ fn outline_crosses(
         }
         sig.crosses(&p.param_ty(), Position::Param)
             .map_err(|why| format!("parameter `{}`: {why}", p.name))?;
+        // A function gives back what it wrote through a `&mut` to a value
+        // that crosses by copy; an outline gives back only a list.
+        if let TyKind::Ref(_, inner, RefKind::Mut) = p.param_ty().kind()
+            && let TyKind::Adt(r) = inner.kind()
+            && matches!(cx.adt(r), Adt::Struct(_))
+            && !is_handle(cx, bound_types, r)
+        {
+            return Err(format!(
+                "parameter `{}`: what is written to it would not come back",
+                p.name
+            ));
+        }
     }
     sig.in_result = true;
     if let Some(e) = &o.throws {

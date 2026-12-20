@@ -322,6 +322,18 @@ fn first_bytes(text: &str) -> u64 {
     read * 1000 + sum
 }
 
+struct Tally {
+    seen: u64,
+}
+
+/// The statement writes through a `&mut` to a value that BAML has a copy
+/// of, so it is not taken out alone: the caller sees what it wrote.
+fn tally_after(tally: &mut Tally, text: &str, by: u64) -> u64 {
+    let mut reader = Reader::new(text);
+    tally.seen += reader.inner.seek(SeekFrom::Start(by)).unwrap_or(0);
+    tally.seen * 2
+}
+
 /// A local the statements declare ends with an outline of them, so what
 /// they leave to the rest may not borrow from it: the statement that takes
 /// what it needs of the borrow goes with them.
@@ -354,6 +366,8 @@ fn main() {
     println!("{}", checked_line(&mut Reader::new("first\nnext"), "first\n".to_string()));
     println!("{} {}", rest_after("three", 2), word_after("one two. three", 4));
     println!("{} {}", first_bytes("ab"), first_bytes("abcdef"));
+    let mut tally = Tally { seen: 1 };
+    println!("{} {}", tally_after(&mut tally, "four", 3), tally.seen);
     println!("{}", place_after("three", 2));
     println!("{}", sought("three", 2));
     println!("{}", bytes_after("one", 1));

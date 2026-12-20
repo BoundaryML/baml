@@ -77,19 +77,25 @@ fn words(text: &str) -> Words {
         at: 0,
     }
 }
-fn entry<A: Access>(access: &mut A) -> Result<(String, Option<u32>), String> {
+/// Stays in Rust, and what it reads of `access` is read for its caller too.
+fn count<A: Access>(access: &mut A) -> Result<u32, String> {
+    match access.next::<Option<Count>>()? {
+        Some(count) => Ok(count.map_or(0, |c| c.0)),
+        None => Err("missing count".to_string()),
+    }
+}
+fn entry<A: Access>(access: &mut A) -> Result<(String, u32), String> {
     let name = match access.next::<Name>()? {
         Some(name) => name,
         None => return Err("missing name".to_string()),
     };
-    let count = match access.next::<Option<Count>>()? {
-        Some(count) => count,
-        None => return Err("missing count".to_string()),
-    };
-    Ok((name.0, count.map(|c| c.0)))
+    let count = count(access)?;
+    Ok((name.0, count))
 }
-fn read(text: &str) -> Result<(String, Option<u32>), String> {
-    entry(&mut words(text))
+fn read(text: &str) -> (Result<(String, u32), String>, usize) {
+    let mut words = words(text);
+    let entry = entry(&mut words);
+    (entry, words.at)
 }
 
 fn main() {

@@ -333,7 +333,12 @@ fn runtimes() {
 fn seeds() {
     port_and_run(
         "seeds",
-        &["seeds::main", "seeds::read", "seeds::Access::next"],
+        &[
+            "seeds::main",
+            "seeds::read",
+            "seeds::entry",
+            "seeds::Access::next",
+        ],
         &[],
         &[],
     );
