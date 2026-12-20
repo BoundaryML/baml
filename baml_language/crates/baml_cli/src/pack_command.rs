@@ -41,6 +41,7 @@ use serde::Serialize;
 use sys_native::SysOpsExt;
 
 use crate::{
+    access::{AccessRule, Pass},
     commands::release_version,
     native_build::{NativeBuildConfig, NativeBuildProfile},
     output::{Command, CommandContext, Outcome, Report, Style},
@@ -400,9 +401,10 @@ pub(crate) struct ResolvedNativeTarget {
 }
 
 impl Command for PackArgs {
+    const ACCESS: AccessRule = AccessRule::NeedsSkill;
     type Output = PackReport;
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<PackReport>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<PackReport>> {
         let mut args = self.clone();
         args.project_dir.clone_from(&cx.project_dir);
         args.validate_flags()?;

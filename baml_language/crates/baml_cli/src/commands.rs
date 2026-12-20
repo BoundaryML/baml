@@ -9,6 +9,7 @@
 // - `login`, `logout` and `query` are the only shortcuts. Docs, help examples
 //   and agents use the explicit commands.
 // - Commands return a `Report`; only the dispatcher writes stdout.
+// - Commands state who may run them in `ACCESS` (see `crate::access`).
 
 use std::path::PathBuf;
 
@@ -424,6 +425,7 @@ impl RuntimeCli {
             Commands::Ide(crate::ide_command::IdeCommand::Install(args)) => run_command(args, cx),
             Commands::Skill(SkillCommand::Add(args)) => run_command(args, cx),
             Commands::Skill(SkillCommand::Show(args)) => run_command(args, cx),
+            Commands::Skill(SkillCommand::Status(args)) => run_command(args, cx),
             Commands::Telemetry(args) => run_command(args, cx),
             Commands::Help(args) => run_command(args, cx),
             Commands::LanguageServer(args) => run_raw(args, cx),

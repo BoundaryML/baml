@@ -14,6 +14,7 @@ use rayon::prelude::*;
 
 use crate::{
     ExitCode,
+    access::{AccessRule, Pass},
     output::{Command, CommandContext, Outcome},
     project_load::{PackagesArgs, Scope, build_db_from_packages, resolve_package},
     reporter::Reporter,
@@ -55,9 +56,10 @@ pub struct CheckArgs {
 }
 
 impl Command for CheckArgs {
+    const ACCESS: AccessRule = AccessRule::NeedsSkill;
     type Output = ();
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
+    fn run(&self, cx: &CommandContext, pass: Pass<Self>) -> Result<Outcome<()>> {
         self.rust_options.require("`--rust`", self.rust)?;
         let reporter = Reporter::new();
         let packages = Scope::open(cx.project_dir.as_deref())?
@@ -111,6 +113,7 @@ impl Command for CheckArgs {
             .map(|&root| CheckedWorld::check(&diagnostics, root))
             .collect();
         let Ok(worlds) = worlds.into_iter().collect::<Result<Vec<_>, _>>() else {
+            pass.remind_subagent();
             return Ok(Outcome::new((), ExitCode::Failure));
         };
 

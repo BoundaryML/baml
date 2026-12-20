@@ -15,7 +15,10 @@ use baml_env::caller::Caller;
 use clap::ValueEnum;
 use serde::Serialize;
 
-use crate::ExitCode;
+use crate::{
+    ExitCode,
+    access::{AccessRule, Pass},
+};
 
 /// What goes to stdout. Nothing switches it implicitly: not the preset, not
 /// agent detection, not a tty check.
@@ -128,13 +131,17 @@ impl<T> Outcome<T> {
 
 /// A command that produces one result.
 pub(crate) trait Command {
+    /// Who may run it. No default: every command has to choose.
+    const ACCESS: AccessRule;
     type Output: Report;
-    fn run(&self, cx: &CommandContext) -> anyhow::Result<Outcome<Self::Output>>;
+    fn run(&self, cx: &CommandContext, pass: Pass<Self>) -> anyhow::Result<Outcome<Self::Output>>;
 }
 
 /// A command that owns stdout. Only `lsp` and `run`.
 pub(crate) trait RawCommand {
-    fn run(&self, cx: &CommandContext) -> anyhow::Result<ExitCode>;
+    /// Who may run it. No default: every command has to choose.
+    const ACCESS: AccessRule;
+    fn run(&self, cx: &CommandContext, pass: Pass<Self>) -> anyhow::Result<ExitCode>;
 }
 
 pub(crate) fn run_command<C: Command>(
@@ -144,7 +151,8 @@ pub(crate) fn run_command<C: Command>(
     if cx.format == OutputFormat::Jsonl && !C::Output::JSONL {
         return Ok(jsonl_unsupported());
     }
-    let outcome = command.run(cx)?;
+    let pass = Pass::for_command(cx)?;
+    let outcome = command.run(cx, pass)?;
     write(cx.format, &outcome.value)?;
     Ok(outcome.status)
 }
@@ -153,7 +161,8 @@ pub(crate) fn run_raw<C: RawCommand>(command: &C, cx: &CommandContext) -> anyhow
     if cx.format == OutputFormat::Jsonl {
         return Ok(jsonl_unsupported());
     }
-    command.run(cx)
+    let pass = Pass::for_raw_command(cx)?;
+    command.run(cx, pass)
 }
 
 /// Render one value to stdout in the selected format.

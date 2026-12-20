@@ -18,6 +18,7 @@ use baml_db::{
 use clap::Args;
 
 use crate::{
+    access::{AccessRule, Pass},
     output::{Command, CommandContext, Outcome},
     reporter::Reporter,
 };
@@ -56,9 +57,10 @@ pub struct InitArgs {
 }
 
 impl Command for InitArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = ();
 
-    fn run(&self, _cx: &CommandContext) -> Result<Outcome<()>> {
+    fn run(&self, _cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<()>> {
         let root = future_path(&self.path)?;
         let name = package_name(self.name.as_deref(), &root)?;
         refuse_existing_project(&root)?;
@@ -176,9 +178,10 @@ pub struct NewArgs {
 }
 
 impl Command for NewArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = ();
 
-    fn run(&self, _cx: &CommandContext) -> Result<Outcome<()>> {
+    fn run(&self, _cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<()>> {
         let mut target = future_path(&self.path)?;
         let name = package_name(self.name.as_deref(), &target)?;
         let parent = target.parent().unwrap_or(&target).to_path_buf();
@@ -557,7 +560,7 @@ mod tests {
                 name: name.map(str::to_string),
                 workspace,
             }
-            .run(&CommandContext::for_test(None))
+            .run(&CommandContext::for_test(None), Pass::for_test())
             .map(|_| ())
         }
 
@@ -567,7 +570,7 @@ mod tests {
                 name: None,
                 app,
             }
-            .run(&CommandContext::for_test(None))
+            .run(&CommandContext::for_test(None), Pass::for_test())
             .map(|_| ())
         }
 

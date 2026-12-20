@@ -21,6 +21,7 @@ use sys_native::CallId;
 
 use crate::{
     ExitCode,
+    access::{AccessRule, Pass},
     output::{Command, CommandContext, Outcome, Report, Style},
     project_load::{
         PackagesArgs, ResolvedProject, Scope, Selected, build_db_from_packages, resolve_package,
@@ -647,9 +648,10 @@ impl Report for TestReport {
 }
 
 impl Command for TestArgs {
+    const ACCESS: AccessRule = AccessRule::NeedsSkill;
     type Output = TestReport;
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<TestReport>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<TestReport>> {
         let mut report = TestReport::default();
         let status = self.execute(cx, &mut report)?;
         Ok(Outcome::new(report, status))

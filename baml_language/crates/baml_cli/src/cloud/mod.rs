@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::{
     ExitCode,
+    access::{AccessRule, Pass},
     output::{
         Command, CommandContext, Outcome, Report, Style,
         layout::{self, Column, Fields, Table},
@@ -430,9 +431,10 @@ struct Scoped<'a, C> {
 }
 
 impl<C: CloudCommand> Command for Scoped<'_, C> {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = C::Output;
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<C::Output>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<C::Output>> {
         self.command.run(&Cloud::connect(cx, self.scope)?)
     }
 }

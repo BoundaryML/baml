@@ -19,6 +19,7 @@ use clap::Args;
 use sys_native::CallId;
 
 use crate::{
+    access::{AccessRule, Pass},
     output::{CommandContext, RawCommand, Report, Style},
     project_load::{
         find_project_root_from, is_in_project, one_project_dir, resolve_standalone_file,
@@ -457,7 +458,9 @@ impl RunArgs {
 /// `run` owns stdout: the program's own output passes through untouched, and
 /// the returned value follows it in the selected format.
 impl RawCommand for RunArgs {
-    fn run(&self, cx: &CommandContext) -> Result<crate::ExitCode> {
+    const ACCESS: AccessRule = AccessRule::NeedsSkill;
+
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<crate::ExitCode> {
         let mut args = self.clone();
         args.project_dir.clone_from(&cx.project_dir);
         args.choose_package()?;

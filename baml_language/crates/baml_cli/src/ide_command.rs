@@ -10,7 +10,10 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use clap::Args;
 
-use crate::output::{Command, CommandContext, Outcome};
+use crate::{
+    access::{AccessRule, Pass},
+    output::{Command, CommandContext, Outcome},
+};
 
 #[derive(clap::Subcommand, Clone, Debug)]
 pub(crate) enum IdeCommand {
@@ -53,9 +56,10 @@ pub(crate) struct IdeInstallArgs {
 }
 
 impl Command for IdeInstallArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = ();
 
-    fn run(&self, _cx: &CommandContext) -> Result<Outcome<()>> {
+    fn run(&self, _cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<()>> {
         let reporter = crate::reporter::Reporter::new();
         let vsix = active_toolchain_vsix()?;
         if let Some(dir) = &self.dir {

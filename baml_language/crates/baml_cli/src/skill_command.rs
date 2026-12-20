@@ -7,15 +7,16 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process,
 };
 
 use anyhow::{Context, Result};
+use baml_env::caller::Caller;
 use clap::Args;
 use serde::Serialize;
 
 use crate::{
-    output::{Command, CommandContext, Outcome, Report, Style},
+    access::{AccessRule, Pass, RecordScope, SHOW_SKILL, SkillRecord, SkillStatus},
+    output::{Command, CommandContext, Outcome, Report, Style, layout::Fields},
     skill_guide::{self, SkillTopic},
 };
 
@@ -36,6 +37,9 @@ pub(crate) enum SkillCommand {
 
     #[command(about = "Print the BAML guide for coding agents")]
     Show(SkillShowArgs),
+
+    #[command(about = "Show whether the agent running this has read the guide")]
+    Status(SkillStatusArgs),
 }
 
 /// Add the BAML skill to this project, for coding agents.
@@ -68,6 +72,14 @@ pub(crate) struct SkillShowArgs {
     #[arg(value_enum, value_name = "TOPIC")]
     pub topic: Option<SkillTopic>,
 }
+
+/// Show whether the agent running this has read the guide.
+#[derive(Args, Clone, Debug)]
+#[command(after_long_help = "\
+Examples:
+  See who BAML thinks is running it:
+    baml skill status")]
+pub(crate) struct SkillStatusArgs {}
 
 /// What `baml skill add` did.
 #[derive(Debug, Serialize)]
@@ -108,9 +120,10 @@ impl Report for SkillAdded {
 }
 
 impl Command for SkillAddArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = SkillAdded;
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<SkillAdded>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<SkillAdded>> {
         let root = match &cx.project_dir {
             Some(dir) => explicit_install_root(dir)?,
             None => detect_install_root()?,
@@ -133,15 +146,98 @@ impl Report for Guide {
 }
 
 impl Command for SkillShowArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = Guide;
 
-    fn run(&self, _cx: &CommandContext) -> Result<Outcome<Guide>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<Guide>> {
+        // Only the core lets an agent use BAML: a topic doesn't say how to
+        // work with it. Nowhere to save this is fine: the agent then gets
+        // reminders instead of being blocked.
+        if let (None, Some(agent)) = (self.topic, cx.caller.agent()) {
+            let _ = SkillRecord::of(agent, cx.project_dir.as_deref()).save();
+        }
         Ok(Outcome::ok(Guide {
             version: baml_version::CANONICAL_VERSION,
             text: match self.topic {
                 Some(topic) => topic.text().to_owned(),
                 None => skill_guide::core(),
             },
+        }))
+    }
+}
+
+/// Who runs the CLI, and whether BAML will ask them to read the guide.
+#[derive(Debug, Serialize)]
+pub(crate) struct AccessReport {
+    version: &'static str,
+    caller: &'static str,
+    is_ci: bool,
+    agent: Option<AgentReport>,
+}
+
+#[derive(Debug, Serialize)]
+struct AgentReport {
+    name: String,
+    detected_by: &'static str,
+    remembered_by: &'static str,
+    skill: SkillStatus,
+    record: PathBuf,
+}
+
+impl Report for AccessReport {
+    fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
+        let mut fields = vec![("BAML".into(), self.version.to_owned())];
+        let Some(agent) = &self.agent else {
+            fields.push(("caller".into(), self.caller.to_owned()));
+            fields.push(("skill".into(), "not needed".to_owned()));
+            return Fields::new(fields).write(out, style);
+        };
+        let skill = match agent.skill {
+            SkillStatus::Shown => "shown".to_owned(),
+            SkillStatus::NotShown => format!("not shown: run `{SHOW_SKILL}`"),
+            SkillStatus::CannotSave => "unknown: the record can't be written".to_owned(),
+        };
+        fields.extend([
+            (
+                "caller".into(),
+                format!("agent {} (from {})", agent.name, agent.detected_by),
+            ),
+            ("remembered by".into(), agent.remembered_by.to_owned()),
+            ("skill".into(), skill),
+            ("record".into(), agent.record.display().to_string()),
+        ]);
+        Fields::new(fields).write(out, style)
+    }
+}
+
+impl Command for SkillStatusArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
+    type Output = AccessReport;
+
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<AccessReport>> {
+        let agent = cx.caller.agent().map(|agent| {
+            let record = SkillRecord::of(agent, cx.project_dir.as_deref());
+            AgentReport {
+                name: agent.identity.label().to_owned(),
+                detected_by: agent.detected_by,
+                remembered_by: match record.scope {
+                    RecordScope::Thread(_) => "conversation",
+                    RecordScope::Session(_) => "conversation and its subagents",
+                    RecordScope::Project { .. } => "project, for four hours",
+                },
+                skill: record.status(),
+                record: record.path,
+            }
+        });
+        Ok(Outcome::ok(AccessReport {
+            version: baml_version::CANONICAL_VERSION,
+            caller: match &cx.caller {
+                Caller::Person => "person",
+                Caller::Ci => "ci",
+                Caller::Agent(_) => "agent",
+            },
+            is_ci: cx.caller.is_ci(),
+            agent,
         }))
     }
 }
@@ -269,22 +365,29 @@ fn detect_install_root_in(cwd: &Path, git_toplevel: Option<&Path>, home: Option<
     })
 }
 
-/// Canonicalized toplevel of the git repo containing `dir`, if any.
+/// The top of the git repo containing `dir`, if any. A worktree's or a
+/// submodule's `.git` is a file.
 fn git_toplevel(dir: &Path) -> Option<PathBuf> {
-    let output = process::Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(dir)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let root = stdout.trim();
-    if root.is_empty() {
-        return None;
-    }
-    PathBuf::from(root).canonicalize().ok()
+    dir.ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+
+/// The folder that stands for the work of an agent that gives no ID: the git
+/// repo, or else the project. The same from anywhere inside it.
+pub(crate) fn agent_folder(project_dir: Option<&Path>) -> PathBuf {
+    let start = project_dir
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    let start = start
+        .canonicalize()
+        .or_else(|_| std::path::absolute(&start))
+        .unwrap_or(start);
+    let home = user_home_dir();
+    git_toplevel(&start)
+        .filter(|top| !home.as_ref().is_some_and(|home| home.starts_with(top)))
+        .unwrap_or_else(|| detect_install_root_in(&start, None, home.as_deref()))
 }
 
 /// The user's canonicalized home directory (`HOME`, or `USERPROFILE` on

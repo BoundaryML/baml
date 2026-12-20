@@ -18,6 +18,7 @@ use num_bigint::BigUint;
 use serde::{Serialize, Serializer};
 
 use crate::{
+    access::{AccessRule, Pass},
     output::{
         Command, CommandContext, Outcome, Report,
         layout::{self, Align, Column, Table},
@@ -220,9 +221,10 @@ impl Report for CodeQualityReport {
 }
 
 impl Command for CodeQualityArgs {
+    const ACCESS: AccessRule = AccessRule::NeedsSkill;
     type Output = CodeQualityReport;
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<CodeQualityReport>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<CodeQualityReport>> {
         let metrics = self.selected()?;
         let reporter = Reporter::new();
         let session = ProjectSession::open(

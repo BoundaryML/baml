@@ -25,6 +25,7 @@ use clap::{Args, ValueEnum};
 
 use crate::{
     ExitCode,
+    access::{AccessRule, Pass},
     output::{Command, CommandContext, Outcome, Report, Style},
 };
 
@@ -131,9 +132,10 @@ impl Report for MirText {
 }
 
 impl Command for MirArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = MirText;
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<MirText>> {
+    fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<MirText>> {
         #[expect(
             clippy::print_stderr,
             reason = "diagnostics and compiler bugs are the command's error output"

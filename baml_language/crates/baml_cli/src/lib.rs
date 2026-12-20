@@ -10,6 +10,7 @@
     clippy::exit
 )]
 
+pub(crate) mod access;
 pub(crate) mod auth;
 pub(crate) mod build_record;
 pub(crate) mod check_command;

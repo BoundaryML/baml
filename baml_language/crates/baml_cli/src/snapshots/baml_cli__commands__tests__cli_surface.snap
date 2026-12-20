@@ -242,6 +242,7 @@ baml skill
 baml skill add
 baml skill show
   <topic>
+baml skill status
 baml telemetry
 baml telemetry status
 baml telemetry enable

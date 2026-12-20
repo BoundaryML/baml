@@ -5,6 +5,7 @@ use clap::Args;
 use serde::Serialize;
 
 use crate::{
+    access::{AccessRule, Pass},
     commands::RuntimeCli,
     output::{Command, CommandContext, Outcome, Report, Style},
 };
@@ -56,9 +57,10 @@ impl Report for HelpText {
 }
 
 impl Command for HelpArgs {
+    const ACCESS: AccessRule = AccessRule::Open;
     type Output = HelpText;
 
-    fn run(&self, _cx: &CommandContext) -> Result<Outcome<HelpText>> {
+    fn run(&self, _cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<HelpText>> {
         // A path that names no command is a mistake in the invocation.
         let rendered =
             render(&self.command).map_err(|error| crate::UsageError::new(error.to_string()))?;

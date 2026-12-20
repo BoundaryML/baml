@@ -1,0 +1,253 @@
+//! Coding agents read the BAML skill before they use BAML. People and CI never
+//! notice.
+
+mod common;
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const UNFORMATTED: &str = "function answer() -> int {   42   }\n";
+const BLOCKED: &str = "read the BAML skill before using BAML";
+const REMINDER: &str = "note for AI agents";
+
+const CODEX: &[(&str, &str)] = &[("CODEX_CI", "1"), ("CODEX_THREAD_ID", "thread-1")];
+const CLAUDE: &[(&str, &str)] = &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", "session-1")];
+const GEMINI: &[(&str, &str)] = &[("GEMINI_CLI", "1")];
+
+/// A project, and a machine whose temp folder nothing else uses.
+struct Machine {
+    root: tempfile::TempDir,
+}
+
+impl Machine {
+    fn new() -> Self {
+        let machine = Self {
+            root: tempfile::tempdir().unwrap(),
+        };
+        fs::create_dir_all(machine.project().join("baml_src")).unwrap();
+        fs::create_dir_all(machine.temp()).unwrap();
+        fs::write(
+            machine.project().join("baml.toml"),
+            "[package]\nname = \"shop\"\n",
+        )
+        .unwrap();
+        fs::write(machine.source(), UNFORMATTED).unwrap();
+        machine
+    }
+
+    fn project(&self) -> PathBuf {
+        self.root.path().join("shop")
+    }
+
+    fn source(&self) -> PathBuf {
+        self.project().join("baml_src/main.baml")
+    }
+
+    fn temp(&self) -> PathBuf {
+        self.root.path().join("temp")
+    }
+
+    fn run(&self, caller: &[(&str, &str)], args: &[&str]) -> Output {
+        self.run_in(&self.project(), caller, args)
+    }
+
+    fn run_in(&self, folder: &Path, caller: &[(&str, &str)], args: &[&str]) -> Output {
+        let mut command = Command::new(common::baml_cli());
+        // A clean environment: these tests may themselves be run by an agent.
+        command.env_clear();
+        for name in ["PATH", "SystemRoot", "USERPROFILE"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        command
+            .args(args)
+            .current_dir(folder)
+            .env("HOME", self.root.path())
+            .env("BAML_HOME", self.root.path().join("baml_home"))
+            .env("TMPDIR", self.temp())
+            .env("TMP", self.temp())
+            .env("TEMP", self.temp())
+            .env("BAML_CLI_ALLOW_DIRECT", "1")
+            .env("DO_NOT_TRACK", "1")
+            .envs(caller.iter().copied())
+            .output()
+            .unwrap()
+    }
+
+    fn has_records(&self) -> bool {
+        fs::read_dir(self.temp()).unwrap().any(|entry| {
+            let name = entry.unwrap().file_name();
+            name.to_string_lossy().starts_with(".baml")
+        })
+    }
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn assert_blocked(output: &Output) {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stderr(output).contains(BLOCKED), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+fn assert_silent_success(output: &Output) {
+    assert!(output.status.success(), "{output:?}");
+    let stderr = stderr(output);
+    assert!(
+        !stderr.contains(BLOCKED) && !stderr.contains(REMINDER),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_blocked_command_does_nothing_until_the_agent_reads_the_skill() {
+    let machine = Machine::new();
+    assert_blocked(&machine.run(CODEX, &["fmt"]));
+    assert_eq!(fs::read_to_string(machine.source()).unwrap(), UNFORMATTED);
+    assert_blocked(&machine.run(CODEX, &["test", "--output-format", "json"]));
+
+    let shown = machine.run(CODEX, &["skill", "show"]);
+    assert_silent_success(&shown);
+    let guide = String::from_utf8_lossy(&shown.stdout).into_owned();
+    assert!(guide.starts_with(&format!("# BAML {}", baml_version::CANONICAL_VERSION)));
+
+    assert_silent_success(&machine.run(CODEX, &["fmt"]));
+    assert_ne!(fs::read_to_string(machine.source()).unwrap(), UNFORMATTED);
+}
+
+#[test]
+fn one_topic_does_not_count_as_the_skill() {
+    let machine = Machine::new();
+    let shown = machine.run(CODEX, &["skill", "show", "style"]);
+    assert!(String::from_utf8_lossy(&shown.stdout).starts_with("# Style rules"));
+    assert_blocked(&machine.run(CODEX, &["check"]));
+}
+
+#[test]
+fn every_conversation_reads_it_for_itself() {
+    let machine = Machine::new();
+    machine.run(CODEX, &["skill", "show"]);
+    assert_silent_success(&machine.run(CODEX, &["check"]));
+    assert_blocked(&machine.run(
+        &[("CODEX_CI", "1"), ("CODEX_THREAD_ID", "thread-2")],
+        &["check"],
+    ));
+    assert_blocked(&machine.run(CLAUDE, &["check"]));
+}
+
+#[test]
+fn people_and_ci_notice_nothing() {
+    let machine = Machine::new();
+    for caller in [&[][..], &[("CI", "true")]] {
+        assert_silent_success(&machine.run(caller, &["check"]));
+        assert_silent_success(&machine.run(caller, &["skill", "show"]));
+    }
+    assert!(!machine.has_records());
+}
+
+#[test]
+fn an_agent_in_ci_is_blocked_too() {
+    let machine = Machine::new();
+    let caller = [CODEX, &[("CI", "true")]].concat();
+    assert_blocked(&machine.run(&caller, &["check"]));
+}
+
+#[test]
+fn commands_that_need_no_skill_stay_open() {
+    let machine = Machine::new();
+    for args in [
+        &["describe", "Array"][..],
+        &["help", "check"],
+        &["telemetry"],
+        &["skill", "status"],
+        &["new", "other"],
+    ] {
+        let folder = machine.root.path();
+        assert_silent_success(&machine.run_in(folder, CODEX, args));
+    }
+}
+
+#[test]
+fn an_agent_without_an_id_is_told_which_folder_to_name() {
+    let machine = Machine::new();
+    let folder = machine.project().join("baml_src");
+    let blocked = machine.run_in(&folder, GEMINI, &["check"]);
+    assert_blocked(&blocked);
+    let project = machine.project().canonicalize().unwrap();
+    let project = dunce::simplified(&project).to_str().unwrap();
+    assert!(
+        stderr(&blocked).contains(&format!("`baml skill show --project-dir {project}`")),
+        "{blocked:?}"
+    );
+
+    // As the message says, from anywhere.
+    machine.run_in(
+        machine.root.path(),
+        GEMINI,
+        &["skill", "show", "--project-dir", project],
+    );
+    assert_silent_success(&machine.run_in(&folder, GEMINI, &["check"]));
+}
+
+#[test]
+fn an_unnamed_agent_is_only_reminded() {
+    let machine = Machine::new();
+    let caller = &[("AGENT", "1")];
+    let checked = machine.run(caller, &["check"]);
+    assert!(checked.status.success(), "{checked:?}");
+    assert!(stderr(&checked).contains(REMINDER), "{checked:?}");
+    machine.run(caller, &["skill", "show"]);
+    assert_silent_success(&machine.run(caller, &["check"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agent_that_can_write_nowhere_is_only_reminded() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let machine = Machine::new();
+    fs::set_permissions(machine.temp(), fs::Permissions::from_mode(0o500)).unwrap();
+    let shown = machine.run(CODEX, &["skill", "show"]);
+    let checked = machine.run(CODEX, &["check"]);
+    fs::set_permissions(machine.temp(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(shown.status.success() && !shown.stdout.is_empty());
+    assert!(checked.status.success(), "{checked:?}");
+    assert!(stderr(&checked).contains(REMINDER), "{checked:?}");
+}
+
+/// Claude Code's subagents have the ID of the agent that started them, so one
+/// may get in without having read the skill.
+#[test]
+fn a_possible_subagent_is_asked_after_a_failed_check() {
+    let machine = Machine::new();
+    fs::write(machine.source(), "function answer() -> int { \"no\" }\n").unwrap();
+    for (caller, is_asked) in [(CLAUDE, true), (CODEX, false)] {
+        machine.run(caller, &["skill", "show"]);
+        let checked = machine.run(caller, &["check"]);
+        assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+        assert_eq!(
+            stderr(&checked).contains("haven't read the BAML skill in this conversation"),
+            is_asked,
+            "{checked:?}"
+        );
+    }
+}
+
+#[test]
+fn ids_are_never_stored_or_shown() {
+    let machine = Machine::new();
+    machine.run(CODEX, &["skill", "show"]);
+    let status = machine.run(CODEX, &["skill", "status"]);
+    let status = String::from_utf8_lossy(&status.stdout).into_owned();
+    assert!(
+        status.contains("codex") && status.contains("shown"),
+        "{status}"
+    );
+    assert!(!status.contains("thread-1"), "{status}");
+    assert!(machine.has_records());
+}
