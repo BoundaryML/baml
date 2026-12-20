@@ -445,6 +445,18 @@ impl<'a, 'b> Lower<'a, 'b> {
             Adt::Closure => b.field(format!("_{}", f.index())),
             Adt::Cell => b.field("value"),
             Adt::Range => b.field(if f.index() == 0 { "start" } else { "end" }),
+            // The `end` of one that ends before it; an inclusive one is kept
+            // as the one that ends one later.
+            Adt::RangeTo => {
+                let end = b.field("end");
+                if self.cx.item_key(r.id) == "core::ops::range::RangeTo" {
+                    end
+                } else if crate::cx::ty_is_big(&r.generics.types[TypeVarId::new(0)]) {
+                    Expr::bin("-", end, Expr::Lit(Lit::BigInt(1i128.into())))
+                } else {
+                    Expr::bin("-", end, Expr::int(1))
+                }
+            }
             Adt::Foreign(key) if let Some(name) = crate::process::field(&key, f.index()) => {
                 b.field(name)
             }

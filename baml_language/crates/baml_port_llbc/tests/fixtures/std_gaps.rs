@@ -1241,3 +1241,26 @@ fn drops_by_name() {
     assert_eq!(checked("").map(drop), Err("empty".to_string()));
     assert_eq!(Some(3).map(std::mem::drop), Some(()));
 }
+
+trait Cut {
+    fn cut<'a>(&self, text: &'a str) -> &'a str;
+}
+impl Cut for std::ops::RangeTo<u32> {
+    fn cut<'a>(&self, text: &'a str) -> &'a str {
+        &text[..self.end as usize]
+    }
+}
+impl Cut for std::ops::RangeToInclusive<usize> {
+    fn cut<'a>(&self, text: &'a str) -> &'a str {
+        &text[..self.end + 1]
+    }
+}
+
+#[test]
+fn reads_the_end_of_a_range() {
+    let scheme_end = 5u32;
+    assert_eq!((..scheme_end).cut("https://example"), "https");
+    assert_eq!((..=1usize).cut("https"), "ht");
+    let to = ..=7u8;
+    assert_eq!(to.end, 7);
+}
