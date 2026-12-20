@@ -243,7 +243,7 @@ function gcp_run_service_account_loopback() -> string {
     });
     let scope = "https://www.googleapis.com/auth/cloud-platform";
     let first = ai.internal._gcp_access_token(sa, scope);
-    // Second call with identical credential material & scope hits the process-wide cache.
+    // Second call with identical credential material & scope hits the per-engine cache.
     let second = ai.internal._gcp_access_token(sa, scope);
 
     assert.equal(first, "ya29.sa-loopback-token");
@@ -274,8 +274,23 @@ function gcp_run_service_account_loopback() -> string {
     assert.equal(baml.json.field(claims, "iss"), "sa@loopback-proj.iam.gserviceaccount.com");
     assert.equal(baml.json.field(claims, "scope"), scope);
     assert.equal(baml.json.field(claims, "aud"), token_uri);
+    let iat = match (baml.json.field(claims, "iat")) {
+        let n: int => n,
+        _ => -1,
+    };
+    let exp = match (baml.json.field(claims, "exp")) {
+        let n: int => n,
+        _ => -1,
+    };
+    assert.is_true(iat > 0);
+    assert.equal(exp - iat, 3600);
     let sig_bytes = uint8array.from_base64(s_b64);
     assert.equal(sig_bytes.length(), 256);
+    // RSASSA-PKCS1-v1_5 with SHA-256 is deterministic: verify the signature bytes
+    // match signing the exact captured `<header>.<claims>` with the fixture key.
+    let expected_sig = baml.crypto.RsaSha256.from_pkcs8_pem(gcp_test_rsa_pkcs8_pem())
+        .sign(`${h_b64}.${c_b64}`.to_utf8());
+    assert.equal(sig_bytes.to_hex(), expected_sig.to_hex());
 
     first
 }
@@ -385,4 +400,12 @@ function gcp_run_token_endpoint_error_loopback() -> string {
 
 test "gcp_token_endpoint_error_sanitization_loopback" {
     assert.equal(gcp_run_token_endpoint_error_loopback(), "ok")
+}
+
+test "gcp_redact_error_urls_preserves_unicode_offsets" {
+    let input = "İİİİİİ failed HTTP://user:pass@sts.example.com:8443/v1/tok?secret=TOPSECRET#frag";
+    let redacted = ai.internal._gcp_redact_error_urls(input);
+    assert.equal(redacted, "İİİİİİ failed HTTP://sts.example.com:8443");
+    assert.is_true(!redacted.includes("TOPSECRET"));
+    assert.is_true(!redacted.includes("pass"));
 }

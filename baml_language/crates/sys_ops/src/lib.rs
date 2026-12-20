@@ -2209,43 +2209,6 @@ impl io::IoNamespaceAiInternal for DefaultIoOps {
     ) -> SysOpOutput<bool> {
         reaches_media_op(&t, ctx)
     }
-    fn _gcp_access_token(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _credentials_json: Option<String>,
-        _scope: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "gcp-credentials".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn _gcp_project_id(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _credentials_json: Option<String>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "gcp-credentials".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn _gcp_quota_project_id(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _credentials_json: Option<String>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "gcp-credentials".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
 }
 
 impl io::IoPackageBaml for DefaultIoOps {}

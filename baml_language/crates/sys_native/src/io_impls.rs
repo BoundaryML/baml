@@ -3185,19 +3185,6 @@ impl io::IoNamespaceWs for NativeSysOps {
 }
 
 // ============================================================================
-// Provider auth (GCP OAuth2 tokens, AWS SigV4)
-// ============================================================================
-
-/// Surface a `sys_auth` failure as the matching `baml.errors.*` class: a bad or
-/// missing credential is an `AccessError` (retrying will not help), a transport
-/// failure while resolving one is `Io`.
-fn auth_error(err: sys_auth::AuthError) -> VmBamlError {
-    match err {
-        sys_auth::AuthError::Access(message) => VmBamlError::AccessError { message },
-        sys_auth::AuthError::Io(message) => VmBamlError::Io { message },
-    }
-}
-
 impl io::IoNamespaceAiInternal for NativeSysOps {
     fn render_output_format(
         &self,
@@ -3227,50 +3214,6 @@ impl io::IoNamespaceAiInternal for NativeSysOps {
         ctx: &SysOpContext,
     ) -> SysOpOutput<bool> {
         sys_ops::reaches_media_op(&t, ctx)
-    }
-
-    fn _gcp_access_token(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        credentials_json: Option<String>,
-        scope: String,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        let runtime_io = ctx.runtime_io.clone();
-        SysOpOutput::async_op(async move {
-            sys_auth::access_token(runtime_io, credentials_json, &scope)
-                .await
-                .map_err(|e| auth_error(e).into())
-        })
-    }
-
-    fn _gcp_project_id(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        credentials_json: Option<String>,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        let runtime_io = ctx.runtime_io.clone();
-        SysOpOutput::async_op(async move {
-            sys_auth::project_id(runtime_io, credentials_json)
-                .await
-                .map_err(|e| auth_error(e).into())
-        })
-    }
-
-    fn _gcp_quota_project_id(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        credentials_json: Option<String>,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        let runtime_io = ctx.runtime_io.clone();
-        SysOpOutput::async_op(async move {
-            Ok(sys_auth::quota_project_id(runtime_io, credentials_json).await)
-        })
     }
 }
 

@@ -2370,6 +2370,12 @@ impl BexEngine {
             let init = package
                 .init
                 .unwrap_or_else(|| unreachable!("the init order lists packages with an `$init`"));
+            // Language (stdlib) package `$init` (e.g. `ai`'s process-wide token
+            // cache) is internal runtime setup, not a user invocation, so it
+            // must not emit a root telemetry recording.
+            let init_telemetry = matches!(package.kind, bex_vm_types::types::PackageKind::Ordinary)
+                .then_some(telemetry.as_ref())
+                .flatten();
             let init_ptr = heap.compile_time_ptr(init.into_raw());
             let mut vm = BexVm::new(
                 Arc::clone(&heap),
@@ -2387,7 +2393,7 @@ impl BexEngine {
                 Arc::clone(&stdlib_heads),
                 Arc::clone(&monitors),
                 INIT_TASK,
-                EngineTelemetry::new_root(telemetry.as_ref()),
+                EngineTelemetry::new_root(init_telemetry),
                 trace_scope,
             );
             vm.set_root_context(launch_context.clone());
@@ -2404,7 +2410,7 @@ impl BexEngine {
             loop {
                 match active.vm.exec() {
                     Ok(VmExecState::Complete(_)) => {
-                        if let Some(telemetry) = &telemetry {
+                        if let Some(telemetry) = init_telemetry {
                             telemetry.validate(&active.vm, true);
                         }
                         active
@@ -2449,7 +2455,7 @@ impl BexEngine {
                     // Nothing cancels `$init`: take the settled input.
                     Ok(VmExecState::Checkpoint) => active.vm.pass_checkpoint(),
                     Ok(other) => {
-                        if let Some(telemetry) = &telemetry {
+                        if let Some(telemetry) = init_telemetry {
                             telemetry.validate(&active.vm, true);
                         }
                         active
@@ -2462,7 +2468,7 @@ impl BexEngine {
                         )));
                     }
                     Err(e) => {
-                        if let Some(telemetry) = &telemetry {
+                        if let Some(telemetry) = init_telemetry {
                             telemetry.validate(&active.vm, true);
                         }
                         active
