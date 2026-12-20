@@ -191,6 +191,10 @@ pub struct ProjectDatabase {
     /// seed map through a **tracked** dependency: mutating via the setter bumps
     /// the revision and correctly invalidates dependents.
     seeded_throw_facts: Option<SeededThrowFacts>,
+    /// The switches this database compiles with. Present from construction
+    /// like `source_roots`, so a query that reads one is recompiled when
+    /// [`Self::set_compiler_flags`] changes it.
+    compiler_flags: Option<baml_compiler2_mir::CompilerFlagsInput>,
 
     /// Where the language packages live (`baml`, `reflect`, ...): the one
     /// place a package is found by its manifest name. `None` until the
@@ -280,8 +284,25 @@ impl baml_compiler2_hir::Db for ProjectDatabase {
     }
 }
 
+/// The switches this process was started with: `baml run --hot`, and
+/// `BAML_UNSAFE_COMPILATION` or `baml mir`. What a database compiles with
+/// until it is told otherwise ([`ProjectDatabase::set_compiler_flags`]).
+pub(crate) fn process_compiler_flags() -> baml_compiler2_mir::CompilerFlags {
+    baml_compiler2_mir::CompilerFlags {
+        hot_swap: baml_env::hotswap_enabled(),
+        unsafe_compilation: baml_env::unsafe_compilation(),
+    }
+}
+
 #[salsa::db]
 impl baml_compiler2_mir::Db for ProjectDatabase {
+    fn compiler_flags(&self) -> baml_compiler2_mir::CompilerFlags {
+        let held = self
+            .compiler_flags
+            .unwrap_or_else(|| unreachable!("the flags are created in ProjectDatabase::new"));
+        *held.flags(self)
+    }
+
     fn parallel_mir_db_handle(&self) -> Option<Box<dyn baml_compiler2_mir::Db + Send>> {
         // A shared-storage salsa handle (an `Arc` bump): the clone is MOVED
         // into a MIR worker thread, and all clones share one memo table.
@@ -470,6 +491,7 @@ impl ProjectDatabase {
             next_file_id: Arc::new(AtomicU32::new(0)),
             source_roots: None,
             seeded_throw_facts: None,
+            compiler_flags: None,
             lang_roots: None,
             seeded_stdlib_interface: None,
             seeded_callable_throws: None,
@@ -483,6 +505,10 @@ impl ProjectDatabase {
         };
         db.source_roots = Some(SourceRootTable::new(&db, Vec::new()));
         db.seeded_throw_facts = Some(SeededThrowFacts::new(&db, HashMap::new()));
+        db.compiler_flags = Some(baml_compiler2_mir::CompilerFlagsInput::new(
+            &db,
+            process_compiler_flags(),
+        ));
         db.seeded_stdlib_interface = Some(SeededStdlibInterface::new(&db, BTreeMap::new()));
         db.seeded_callable_throws = Some(SeededCallableThrows::new(&db, HashMap::new()));
         db
@@ -1375,6 +1401,14 @@ impl ProjectDatabase {
     /// `new`) through its Salsa setter, so it bumps the revision and correctly
     /// invalidates any already-computed `file_throw_facts` memo — it is safe to
     /// call before *or* after queries have run.
+    /// Compile with `flags` from here on.
+    pub fn set_compiler_flags(&mut self, flags: baml_compiler2_mir::CompilerFlags) {
+        let held = self
+            .compiler_flags
+            .unwrap_or_else(|| unreachable!("the flags are created in ProjectDatabase::new"));
+        held.set_flags(self).to(flags);
+    }
+
     pub fn set_seeded_throw_facts(
         &mut self,
         by_file: HashMap<

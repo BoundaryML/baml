@@ -20,8 +20,8 @@ pub use baml_type::dynamic_compile::{DynamicCompileRequest, MountedPackageNode};
 use baml_type::wire::DepSlot;
 
 use crate::unit::{
-    FullGraph, FullPackage, InvalidGraph, LoadedUnit, Target, UnitDiagnostic, UnitInput, UnitParts,
-    mount_error,
+    FullGraph, FullPackage, InvalidGraph, LoadedUnit, Target, UnitDiagnostic, UnitFlags, UnitInput,
+    UnitParts, mount_error,
 };
 
 /// How an external `PackageIdx` in [`CompiledDynamicPackage::linked`] is
@@ -73,7 +73,10 @@ pub fn language_nodes(first_id: u64) -> Vec<MountedPackageNode> {
         .collect()
 }
 
-fn unit_input(input: &DynamicCompileRequest) -> Result<UnitInput, Vec<UnitDiagnostic>> {
+fn unit_input(
+    input: &DynamicCompileRequest,
+    process: baml_compiler2_mir::CompilerFlags,
+) -> Result<UnitInput, Vec<UnitDiagnostic>> {
     let fail = |message: String| vec![mount_error(message)];
     let node_by_id: HashMap<u64, &MountedPackageNode> =
         input.nodes.iter().map(|node| (node.id, node)).collect();
@@ -157,7 +160,10 @@ fn unit_input(input: &DynamicCompileRequest) -> Result<UnitInput, Vec<UnitDiagno
             },
             version: None,
         },
-        exclude_tests: false,
+        flags: UnitFlags {
+            exclude_tests: false,
+            unsafe_compilation: process.unsafe_compilation,
+        },
         files,
         language,
         graph,
@@ -175,8 +181,10 @@ pub fn compile_dynamic_package(
     opt: OptLevel,
 ) -> Result<CompiledDynamicPackage, Vec<UnitDiagnostic>> {
     let fail = |message: String| vec![mount_error(message)];
-    let input_unit = unit_input(input)?;
-    let unit = LoadedUnit::new(&input_unit)?;
+    // A running program compiles with the switches it was started with.
+    let process = crate::db::process_compiler_flags();
+    let input_unit = unit_input(input, process)?;
+    let unit = LoadedUnit::new(&input_unit, process.hot_swap)?;
     let (world, diagnostics) = unit.check();
     let Ok(world) = world else {
         return Err(diagnostics);

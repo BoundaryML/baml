@@ -91,7 +91,10 @@ impl<Id> Default for FullGraph<Id> {
 /// edges its interface passes on, and each leads to a package with the
 /// interface that dependency was compiled against. The order is the one
 /// every table has ([`Dependencies::arrange`]), and every entry is reached.
-#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+///
+/// It does not decode on its own: the only one there is came from
+/// [`FullGraph::sparse`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize)]
 pub struct SparseGraph {
     aliases: BTreeMap<String, LangPackage>,
     table: Dependencies,
@@ -310,7 +313,68 @@ impl SparseGraph {
             (&edge.name, to)
         })
     }
+}
 
+/// The switches of a unit's compile. Each is part of the input, and so of
+/// the key: the compile reads none from its process.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct UnitFlags {
+    /// Leave the package's `test` blocks out of the unit.
+    pub exclude_tests: bool,
+    /// Go on past MIR the verifier refuses. The unit can then be wrong, and
+    /// its key is not the key of the unit compiled without this.
+    pub unsafe_compilation: bool,
+}
+
+/// What [`UnitInput::new`] takes.
+#[derive(Debug, Clone, Default)]
+pub struct UnitParts {
+    pub claim: PackageClaim,
+    pub flags: UnitFlags,
+    /// The package's files. An input holds each with its line breaks as the
+    /// compiler reads them (`\n`), and a diagnostic's offsets are into that
+    /// text ([`UnitInput::files`]).
+    pub files: BTreeMap<SourcePath, String>,
+    /// The `.bmeta` of every package of the language.
+    pub language: BTreeMap<LangPackage, Vec<u8>>,
+    pub graph: SparseGraph,
+}
+
+/// The whole input of one package's compile, in its one form: two inputs that
+/// mean the same compile are equal and encode to the same bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitInput(Wire);
+
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize)]
+struct Wire {
+    claim: PackageClaim,
+    flags: UnitFlags,
+    files: BTreeMap<String, String>,
+    language: BTreeMap<LangPackage, Vec<u8>>,
+    graph: SparseGraph,
+}
+
+/// What bytes decode to, field for field a [`Wire`]: nothing about it is
+/// checked yet.
+#[derive(BorshDeserialize)]
+struct UncheckedWire {
+    claim: PackageClaim,
+    flags: UnitFlags,
+    files: BTreeMap<String, String>,
+    language: BTreeMap<LangPackage, Vec<u8>>,
+    graph: UncheckedGraph,
+}
+
+/// The fields of a [`SparseGraph`] as bytes spell them, which may be any
+/// graph.
+#[derive(BorshDeserialize)]
+struct UncheckedGraph {
+    aliases: BTreeMap<String, LangPackage>,
+    table: Dependencies,
+    interfaces: Vec<Vec<u8>>,
+}
+
+impl UncheckedGraph {
     /// The compiled package's own edges, each package named by its entry.
     fn own_edges(&self) -> BTreeMap<String, Target<u32>> {
         let aliases = self
@@ -324,8 +388,8 @@ impl SparseGraph {
         aliases.chain(packages).collect()
     }
 
-    /// This graph as a full one, each package named by its entry. Bytes may
-    /// decode to any graph, so nothing here assumes this one is well formed.
+    /// This graph as a full one, each package named by its entry. Nothing
+    /// here assumes the graph is well formed.
     fn full(&self) -> FullGraph<u32> {
         FullGraph {
             packages: (0u32..)
@@ -346,31 +410,6 @@ impl SparseGraph {
                 .collect(),
         }
     }
-}
-
-/// What [`UnitInput::new`] takes.
-#[derive(Debug, Clone, Default)]
-pub struct UnitParts {
-    pub claim: PackageClaim,
-    pub exclude_tests: bool,
-    pub files: BTreeMap<SourcePath, String>,
-    /// The `.bmeta` of every package of the language.
-    pub language: BTreeMap<LangPackage, Vec<u8>>,
-    pub graph: SparseGraph,
-}
-
-/// The whole input of one package's compile, in its one form: two inputs that
-/// mean the same compile are equal and encode to the same bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnitInput(Wire);
-
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-struct Wire {
-    claim: PackageClaim,
-    exclude_tests: bool,
-    files: BTreeMap<String, String>,
-    language: BTreeMap<LangPackage, Vec<u8>>,
-    graph: SparseGraph,
 }
 
 /// Why a value is not a [`UnitInput`].
@@ -399,7 +438,7 @@ impl UnitInput {
     pub fn new(parts: UnitParts) -> Result<Self, InvalidUnitInput> {
         let UnitParts {
             claim,
-            exclude_tests,
+            flags,
             files,
             language,
             graph,
@@ -421,10 +460,13 @@ impl UnitInput {
         }
         Ok(Self(Wire {
             claim,
-            exclude_tests,
+            flags,
             files: files
                 .into_iter()
-                .map(|(path, text)| (path.as_str().to_owned(), text))
+                .map(|(path, text)| {
+                    let text = crate::db::normalize_newlines(&text).into_owned();
+                    (path.as_str().to_owned(), text)
+                })
                 .collect(),
             language,
             graph,
@@ -444,22 +486,20 @@ impl UnitInput {
     /// [`InvalidUnitInput`] when `bytes` are not what [`Self::encode`] gives
     /// for a valid input.
     pub fn decode(bytes: &[u8]) -> Result<Self, InvalidUnitInput> {
-        let Wire {
+        let UncheckedWire {
             claim,
-            exclude_tests,
+            flags,
             files,
             language,
             graph,
         } = borsh::from_slice(bytes).map_err(|err| InvalidUnitInput::Encoding(err.to_string()))?;
         // The bytes may hold any graph; an input holds only what
-        // `FullGraph::sparse` gives.
+        // `FullGraph::sparse` gives. Encoding the result again, below, shows
+        // whether the bytes spelled that graph.
         let (sparse, _) = graph.full().sparse(&graph.own_edges())?;
-        if sparse != graph {
-            return Err(InvalidUnitInput::NotCanonical);
-        }
         let input = Self::new(UnitParts {
             claim,
-            exclude_tests,
+            flags,
             files: files
                 .into_iter()
                 .map(|(path, text)| Ok((SourcePath::new(path)?, text)))
@@ -487,8 +527,22 @@ impl UnitInput {
     }
 
     #[must_use]
+    pub fn flags(&self) -> UnitFlags {
+        self.0.flags
+    }
+
+    #[must_use]
     pub fn claim(&self) -> &PackageClaim {
         &self.0.claim
+    }
+
+    /// Each file's path and its text as the compiler reads it, which is what
+    /// the offsets of a diagnostic count in.
+    pub fn files(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
     }
 
     /// The packages its compile can read.
@@ -548,8 +602,10 @@ pub(crate) struct LoadedUnit {
 }
 
 impl LoadedUnit {
-    /// A new database holding `input`.
-    pub(crate) fn new(input: &UnitInput) -> Result<Self, Vec<UnitDiagnostic>> {
+    /// A new database holding `input`. `hot_swap` is not part of a unit's
+    /// input, as it changes nothing before optimization; it is for a caller
+    /// that goes on to optimize what it loaded.
+    pub(crate) fn new(input: &UnitInput, hot_swap: bool) -> Result<Self, Vec<UnitDiagnostic>> {
         let wire = &input.0;
         let mut language = BTreeMap::new();
         let mut raw = BTreeMap::new();
@@ -568,7 +624,12 @@ impl LoadedUnit {
             language.insert(lang, meta);
         }
         let mut db = ProjectDatabase::new();
-        db.ensure_precompiled_stdlib(&raw);
+        db.set_compiler_flags(baml_compiler2_mir::CompilerFlags {
+            hot_swap,
+            unsafe_compilation: wire.flags.unsafe_compilation,
+        });
+        db.try_ensure_precompiled_stdlib(&raw)
+            .map_err(|error| vec![mount_error(error)])?;
         let language_root = |db: &ProjectDatabase, lang: LangPackage| {
             db.source_roots()
                 .into_iter()
@@ -629,11 +690,17 @@ impl LoadedUnit {
         let root = db
             .add_source_root(spec)
             .map_err(|err| vec![mount_error(format!("cannot create the package: {err}"))])?;
-        db.set_root_exclude_tests(root, wire.exclude_tests);
-        for (path, text) in &wire.files {
-            db.add_or_update_file_in(root, &PathBuf::from(UNIT_ROOT).join(path), text)
-                .unwrap_or_else(|err| unreachable!("`UnitInput::new` parsed the path: {err}"));
-        }
+        db.set_root_exclude_tests(root, wire.flags.exclude_tests);
+        let files: Vec<(PathBuf, &str)> = wire
+            .files
+            .iter()
+            .map(|(path, text)| (PathBuf::from(UNIT_ROOT).join(path), text.as_str()))
+            .collect();
+        db.add_or_update_files_in(
+            root,
+            files.iter().map(|(path, text)| (path.as_path(), *text)),
+        )
+        .unwrap_or_else(|err| unreachable!("`UnitInput::new` parsed the path: {err}"));
         Ok(Self { db, root, language })
     }
 
@@ -645,14 +712,12 @@ impl LoadedUnit {
         Vec<UnitDiagnostic>,
     ) {
         let collected = ProjectDiagnostics::collect(&self.db);
-        // A span as the package's own file and a byte range within it.
+        // A span as a file and a byte range within it. The file is spelled as
+        // artifacts spell it, which is its place in its package: where the
+        // database keeps it depends on the folder the process runs in.
         let place = |span: baml_base::Span| -> Option<(String, u32, u32)> {
-            let path = self.db.file_id_to_path(span.file_id)?;
-            let shown = path.to_string_lossy().replace('\\', "/");
-            let file = shown
-                .strip_prefix(&format!("{UNIT_ROOT}/"))
-                .unwrap_or(&shown)
-                .to_owned();
+            let file = self.db.get_file(self.db.file_id_to_path(span.file_id)?)?;
+            let file = baml_compiler2_hir::file_package::artifact_source_path(&self.db, file);
             Some((file, span.range.start().into(), span.range.end().into()))
         };
         let diagnostics = collected
@@ -793,7 +858,7 @@ fn highlights(
 ///
 /// The compile's diagnostics, when one is an error.
 pub fn compile_unit(input: &UnitInput) -> Result<UnitOutput, Vec<UnitDiagnostic>> {
-    let unit = LoadedUnit::new(input)?;
+    let unit = LoadedUnit::new(input, false)?;
     let (world, diagnostics) = unit.check();
     let Ok(world) = world else {
         return Err(diagnostics);
@@ -923,60 +988,175 @@ mod tests {
         graph(&[("lib", 0)], &[(0, package(&lib.bmeta, &[]))])
     }
 
+    /// A package of a project: its name, its files, and its edges, each to
+    /// the place of another package of the project.
+    type Package<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [(&'a str, u32)]);
+
+    /// Checks that each of `packages` compiled as a unit, from the units
+    /// before it, is byte for byte what one build of the project from source
+    /// gives for it. The last is the project's own package, which alone has
+    /// `aliases` and `exclude_tests`. Gives that package's `.bcu`.
+    fn assert_units_are_the_build(
+        packages: &[Package<'_>],
+        aliases: &[(&str, LangPackage)],
+        exclude_tests: bool,
+    ) -> Vec<u8> {
+        let last = packages.len() - 1;
+        let version = "0.1.0";
+
+        let mut units: Vec<UnitOutput> = Vec::new();
+        for (at, (name, sources, edges)) in packages.iter().enumerate() {
+            let full = FullGraph {
+                packages: (0u32..)
+                    .zip(&units)
+                    .map(|(id, unit)| (id, package(&unit.bmeta, packages[id as usize].2)))
+                    .collect(),
+            };
+            let mut own: BTreeMap<String, Target<u32>> = edges
+                .iter()
+                .map(|(edge, to)| ((*edge).to_owned(), Target::Package(*to)))
+                .collect();
+            if at == last {
+                let aliases = aliases.iter().copied();
+                own.extend(aliases.map(|(edge, lang)| (edge.to_owned(), Target::Language(lang))));
+            }
+            let input = UnitInput::new(UnitParts {
+                claim: claim(name, version),
+                flags: UnitFlags {
+                    exclude_tests: at == last && exclude_tests,
+                    ..UnitFlags::default()
+                },
+                files: files(sources),
+                language: language(),
+                graph: full.sparse(&own).expect("the graph is whole").0,
+            })
+            .unwrap();
+            let unit = compile_unit(&input)
+                .unwrap_or_else(|errors| panic!("`{name}` does not compile: {errors:#?}"));
+            units.push(unit);
+        }
+
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        let mut roots: Vec<SourceRoot> = Vec::new();
+        for (at, (name, sources, edges)) in packages.iter().enumerate() {
+            let place = format!("/project/{name}");
+            let mut dependencies: Vec<Dependency> = edges
+                .iter()
+                .map(|(edge, to)| Dependency {
+                    name: Name::new(*edge),
+                    root: roots[*to as usize],
+                })
+                .collect();
+            let spec = if at == last {
+                dependencies.extend(aliases.iter().map(|(edge, lang)| {
+                    Dependency {
+                        name: Name::new(*edge),
+                        root: db
+                            .source_roots()
+                            .into_iter()
+                            .find(|root| {
+                                root.kind(&db) == SourceRootKind::Stdlib
+                                    && root.self_name(&db).as_deref() == Some(lang.manifest_name())
+                            })
+                            .unwrap(),
+                    }
+                }));
+                // BUG: `baml build` leaves the project's own package unnamed, so
+                // `__PACKAGE_NAME__` there is `user` where the same package
+                // compiled as a dependency, or as a unit, gives its claimed
+                // name. Named here so that both sides compile one package.
+                SourceRootSpec::new(&place, SourceRootKind::Workspace).named(Name::new(*name))
+            } else {
+                SourceRootSpec::new(&place, SourceRootKind::Dependency).named(Name::new(*name))
+            };
+            let root = db
+                .add_source_root(
+                    spec.claiming(claim(name, version))
+                        .depending_on(dependencies),
+                )
+                .unwrap();
+            for (path, text) in *sources {
+                db.add_or_update_file_in(root, &PathBuf::from(&place).join(path), text)
+                    .unwrap();
+            }
+            roots.push(root);
+        }
+        db.set_root_exclude_tests(roots[last], exclude_tests);
+        let built = CheckedWorld::collect(&db, roots[last])
+            .expect("the project checks")
+            .serialize()
+            .expect("the project serializes");
+        for (at, (name, ..)) in packages.iter().enumerate() {
+            let artifacts = if at == last {
+                &built.packages[built.root.as_usize()].artifacts
+            } else {
+                let named = built
+                    .packages
+                    .iter()
+                    .find(|package| package.display_name.as_str() == *name);
+                &named.unwrap().artifacts
+            };
+            assert!(
+                units[at].bmeta == artifacts.bmeta,
+                "`{name}`: `.bmeta` differs"
+            );
+            assert!(units[at].bcu == artifacts.bcu, "`{name}`: `.bcu` differs");
+        }
+        units.pop().unwrap().bcu
+    }
+
     /// A unit compiled from its input alone is, byte for byte, what a build
     /// of the whole project from source gives for that package.
     #[test]
     fn a_unit_is_what_the_project_build_gives() {
-        let lib = compile_unit(&lib_input()).expect("lib compiles");
-        let app = compile_unit(&unit("app", APP, &app_graph(&lib))).expect("app compiles");
+        assert_units_are_the_build(
+            &[("lib", LIB, &[]), ("app", APP, &[("lib", 0)])],
+            &[],
+            false,
+        );
+    }
 
-        let mut db = ProjectDatabase::new();
-        db.ensure_stdlib_sources();
-        let add =
-            |db: &mut ProjectDatabase, spec: SourceRootSpec, at: &str, files: &[(&str, &str)]| {
-                let root = db.add_source_root(spec).unwrap();
-                for (path, text) in files {
-                    db.add_or_update_file_in(root, &PathBuf::from(at).join(path), text)
-                        .unwrap();
-                }
-                root
-            };
-        let lib_root = add(
-            &mut db,
-            SourceRootSpec::new("/project/vendor/lib", SourceRootKind::Dependency)
-                .named(Name::new("lib"))
-                .claiming(claim("lib", "1.0.0")),
-            "/project/vendor/lib",
-            LIB,
+    /// The same where a package reaches another through two others.
+    #[test]
+    fn a_unit_over_a_shared_package_is_what_the_build_gives() {
+        assert_units_are_the_build(
+            &[
+                ("d", D, &[]),
+                ("b", B, &[("d", 0)]),
+                ("c", C, &[("d", 0)]),
+                ("a", A, &[("b", 1), ("c", 2)]),
+            ],
+            &[],
+            false,
         );
-        let app_root = add(
-            &mut db,
-            SourceRootSpec::new("/project/app", SourceRootKind::Workspace)
-                .claiming(claim("app", "0.1.0"))
-                .depending_on(vec![Dependency {
-                    name: Name::new("lib"),
-                    root: lib_root,
-                }]),
-            "/project/app",
-            APP,
+    }
+
+    /// The same with the package's tests left out, which changes its unit.
+    #[test]
+    fn a_unit_without_its_tests_is_what_the_build_gives() {
+        const TESTED: &[(&str, &str)] = &[(
+            "app.baml",
+            "function run() -> int { 42 }\ntest \"run gives 42\" { assert.equal(run(), 42); }",
+        )];
+        let with = assert_units_are_the_build(&[("app", TESTED, &[])], &[], false);
+        let without = assert_units_are_the_build(&[("app", TESTED, &[])], &[], true);
+        assert!(with != without, "leaving the tests out changes the unit");
+    }
+
+    /// The same where the package reaches a package of the language under a
+    /// name of its own choosing.
+    #[test]
+    fn a_unit_with_an_aliased_language_package_is_what_the_build_gives() {
+        const LOGS: &[(&str, &str)] = &[(
+            "app.baml",
+            "function run() -> int { logger.info(\"ran\"); 42 }",
+        )];
+        assert_units_are_the_build(
+            &[("app", LOGS, &[])],
+            &[("logger", LangPackage::Log)],
+            false,
         );
-        let built = CheckedWorld::collect(&db, app_root)
-            .expect("the project checks")
-            .serialize()
-            .expect("the project serializes");
-        let of = |name: &str| {
-            &built
-                .packages
-                .iter()
-                .find(|package| package.display_name.as_str() == name)
-                .unwrap_or_else(|| panic!("no package `{name}`"))
-                .artifacts
-        };
-        let built_app = &built.packages[built.root.as_usize()].artifacts;
-        assert!(lib.bmeta == of("lib").bmeta, "lib `.bmeta` differs");
-        assert!(lib.bcu == of("lib").bcu, "lib `.bcu` differs");
-        assert!(app.bmeta == built_app.bmeta, "app `.bmeta` differs");
-        assert!(app.bcu == built_app.bcu, "app `.bcu` differs");
     }
 
     const D: &[(&str, &str)] = &[("d.baml", "class Foo { x int }")];
@@ -1170,5 +1350,102 @@ mod tests {
             sparse(&over(4)),
             Err(InvalidGraph::Unbound { package, .. }) if package == "0"
         ));
+    }
+
+    /// A switch of the compile is part of what names it.
+    #[test]
+    fn a_flag_is_part_of_the_key() {
+        let with = |flags| {
+            UnitInput::new(UnitParts {
+                flags,
+                language: language(),
+                ..UnitParts::default()
+            })
+            .unwrap()
+            .key()
+        };
+        let plain = with(UnitFlags::default());
+        let (exclude_tests, unsafe_compilation) = (true, true);
+        assert_ne!(
+            plain,
+            with(UnitFlags {
+                exclude_tests,
+                ..UnitFlags::default()
+            })
+        );
+        assert_ne!(
+            plain,
+            with(UnitFlags {
+                unsafe_compilation,
+                ..UnitFlags::default()
+            })
+        );
+    }
+    /// A language interface that decodes but does not bind is an error of the
+    /// input, reported like any other.
+    #[test]
+    fn a_language_interface_that_does_not_bind_is_reported() {
+        let mut language = language();
+        let mut broken = 0;
+        for bytes in language.values_mut() {
+            let mut meta = BcuMeta::decode_artifact(bytes).unwrap();
+            if meta.dependencies.entries.is_empty() {
+                continue;
+            }
+            meta.dependencies = Dependencies::default();
+            *bytes = meta.encode_artifact().unwrap();
+            broken += 1;
+        }
+        assert!(broken > 0, "some language package uses another");
+        let input = UnitInput::new(UnitParts {
+            claim: claim("lib", "1.0.0"),
+            files: files(LIB),
+            language,
+            graph: FullGraph::<u32>::default()
+                .sparse(&BTreeMap::new())
+                .unwrap()
+                .0,
+            ..UnitParts::default()
+        })
+        .unwrap();
+        let Err(errors) = compile_unit(&input) else {
+            panic!("the input is refused");
+        };
+        assert!(
+            errors.iter().all(|error| error.code == "E_RUNTIME_MOUNT"),
+            "{errors:?}"
+        );
+    }
+    /// Line breaks are spelled one way in an input, so the same package
+    /// checked out with another line ending is the same input, and a
+    /// diagnostic's offsets are into the text the input holds.
+    #[test]
+    fn line_endings_are_not_part_of_an_input() {
+        let unit = |source: &str| {
+            UnitInput::new(UnitParts {
+                claim: claim("lib", "1.0.0"),
+                files: files(&[("lib.baml", source)]),
+                language: language(),
+                graph: FullGraph::<u32>::default()
+                    .sparse(&BTreeMap::new())
+                    .unwrap()
+                    .0,
+                ..UnitParts::default()
+            })
+            .unwrap()
+        };
+        let windows = unit("// one\r\n// two\rfunction broken() -> int { \"no\" }");
+        let unix = unit("// one\n// two\nfunction broken() -> int { \"no\" }");
+        assert_eq!(windows, unix);
+        assert_eq!(windows.key(), unix.key());
+        assert_eq!(UnitInput::decode(&windows.encode()).unwrap(), windows);
+
+        let Err(errors) = compile_unit(&windows) else {
+            panic!("the package does not compile");
+        };
+        let (_, text) = windows.files().next().unwrap();
+        let error = &errors[0];
+        let (start, end) = (error.start.unwrap() as usize, error.end.unwrap() as usize);
+        assert_eq!(&text[start..end], "{ \"no\" }", "{error:?}");
     }
 }
