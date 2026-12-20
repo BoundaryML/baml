@@ -1,11 +1,10 @@
 //! The modification times of the Rust sources a port writes.
 //!
-//! A port writes its copies of the sources and its bindings anew, and Cargo
-//! takes a file with a new time for a changed one: the check of the bindings
-//! would then compile every crate again. A file written with the content it
-//! had before the port keeps the time it had.
+//! A port writes its bindings anew, and the copies of the sources it makes
+//! again, and Cargo takes a file with a new time for a changed one: the check
+//! of the bindings would then compile every crate again. A file written with
+//! the content it had before the port keeps the time it had.
 
-use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -13,18 +12,18 @@ use anyhow::{Context as _, Result};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
+use crate::content;
+
 /// The directories of a port's output that hold Rust sources.
 const ROOTS: [&str; 2] = ["rust", "baml_native"];
 /// What Cargo builds into, which is not a source.
 const BUILT: &str = "target";
 
-/// What a file held: its length and a hash of its content.
-type Held = (u64, u64);
-
 /// The content and time of each source file before the port wrote any.
 pub(crate) struct Times {
     out: PathBuf,
-    was: FxHashMap<PathBuf, (Held, SystemTime)>,
+    /// A hash of what each file held, and its time.
+    was: FxHashMap<PathBuf, (u128, SystemTime)>,
 }
 
 impl Times {
@@ -34,7 +33,7 @@ impl Times {
             .into_par_iter()
             .map(|file| {
                 let time = std::fs::metadata(&file)?.modified()?;
-                Ok((held(&file)?, time)).map(|at| (file, at))
+                Ok((content::of_file(&file)?, time)).map(|at| (file, at))
             })
             .collect::<Result<_>>()?;
         Ok(Self {
@@ -54,7 +53,7 @@ impl Times {
             let Some((was, time)) = self.was.get(&file) else {
                 return Ok(());
             };
-            if held(&file)? == *was {
+            if content::of_file(&file)? == *was {
                 std::fs::File::options()
                     .write(true)
                     .open(&file)
@@ -64,13 +63,6 @@ impl Times {
             Ok(())
         })
     }
-}
-
-fn held(file: &Path) -> Result<Held> {
-    let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
-    let mut hasher = std::hash::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    Ok((bytes.len() as u64, hasher.finish()))
 }
 
 fn sources(out: &Path) -> Result<Vec<PathBuf>> {
