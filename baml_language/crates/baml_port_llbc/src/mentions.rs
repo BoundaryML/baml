@@ -377,7 +377,9 @@ impl State {
             .filter(|t| !self.run_by_drop.contains_key(*t))
             .collect();
         let unasked: Vec<&Ty> = unasked.into_iter().collect();
-        let run = par::map(&unasked, cx, contexts, &|cx, t| cx.run_by_drop(t, &|_| false));
+        let run = par::map(&unasked, cx, contexts, &|cx, t| {
+            cx.run_by_drop(t, &|_| false)
+        });
         for (t, run) in unasked.into_iter().zip(run) {
             self.run_by_drop.insert(t.clone(), run);
         }

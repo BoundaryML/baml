@@ -8,10 +8,10 @@
 //! a `Result` the generated one does too, so a `?` stays as it is, and an
 //! error it returns is one the function returns.
 
+use self::flat::Flat;
 use crate::cx::{Adt, Cx};
 use crate::patch::Sources;
 use crate::visit::VisitOnce;
-use self::flat::Flat;
 use baml_codegen::Ty as B;
 use charon_lib::ast::llbc_ast as llbc;
 use charon_lib::ast::{
@@ -550,7 +550,10 @@ impl<'c, 'a> Outliner<'c, 'a> {
         let mut blocks = Blocks::default();
         blocks.visit_stmt(s);
         let mut by_block: BTreeMap<usize, Vec<SpanData>> = BTreeMap::new();
-        let spans = blocks.0.iter().map(|b| b.iter().map(|s| syn_span(s.span())));
+        let spans = blocks
+            .0
+            .iter()
+            .map(|b| b.iter().map(|s| syn_span(s.span())));
         let spans: Vec<Vec<(Loc, Loc)>> = spans.map(Iterator::collect).collect();
         for site in sites {
             let holds = |b: &Vec<(Loc, Loc)>| b.iter().any(|s| contains(*s, site));

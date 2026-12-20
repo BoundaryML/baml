@@ -396,11 +396,12 @@ fn is_harness_main(cx: &Cx, d: &FunDecl) -> bool {
 }
 
 pub(crate) fn is_test(d: &FunDecl) -> bool {
-    d.item_meta
-        .attr_info
-        .attributes
-        .iter()
-        .any(|a| matches!(a, Attribute::Builtin(AttributeKind::RustcTestEntrypointMarker)))
+    d.item_meta.attr_info.attributes.iter().any(|a| {
+        matches!(
+            a,
+            Attribute::Builtin(AttributeKind::RustcTestEntrypointMarker)
+        )
+    })
 }
 
 /// Whether `d` is a test that passes when it panics.
