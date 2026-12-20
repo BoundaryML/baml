@@ -54,6 +54,7 @@ mod par;
 mod parts;
 mod passes;
 mod patch;
+mod patched;
 mod process;
 mod promoted;
 mod prune;

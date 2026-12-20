@@ -25,6 +25,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use syn::ext::IdentExt;
 
 use crate::cargo::Workspace;
+use crate::content;
+use crate::patched::Kept;
 use crate::units::Unit;
 
 /// A crate the bindings depend on.
@@ -98,8 +100,9 @@ pub(crate) struct Sources {
 }
 
 /// What the walk of a crate adds to [`Sources`], which a thread can hand to
-/// another.
-struct Walked {
+/// another and a port can keep for the next.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Walked {
     crates: BTreeMap<String, Krate>,
     test_only: BTreeSet<String>,
     tested: BTreeSet<String>,
@@ -132,6 +135,18 @@ impl From<Sources> for Walked {
             derefs: sources.derefs,
             originals: sources.originals,
         }
+    }
+}
+
+impl Walked {
+    /// The files of the copies that a port changes after the patch: the
+    /// manifests, which get the crates their outlines name, and the files of
+    /// the structs [`Sources::open`] may open.
+    /// `out` is the port's output directory.
+    pub(crate) fn changed_later(&self, out: &Path) -> BTreeSet<PathBuf> {
+        let manifests = (self.crates.values()).map(|k| out.join(&k.path).join("Cargo.toml"));
+        let closed = self.closed.values().map(|(file, _)| file.clone());
+        manifests.chain(closed).collect()
     }
 }
 
@@ -324,6 +339,8 @@ const DIR: &str = "rust";
 const BINS: &str = "__bins";
 
 /// Copies and patches the workspace at `dir` and every crate it depends on.
+/// A copy that an earlier port made of the same package, compiled the same
+/// way, is left as that port's patch made it.
 pub(crate) fn from_cargo(
     dir: &Path,
     out: &Path,
@@ -332,25 +349,11 @@ pub(crate) fn from_cargo(
     script_cfgs: ScriptCfgs,
 ) -> Result<Sources> {
     let (meta, graph) = (&ws.meta, &ws.graph);
-    let dest = out.join(DIR);
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest)?;
-    }
-    std::fs::create_dir_all(&dest)?;
     let ws_root = meta.workspace_root.as_std_path();
     let ws_name = ws_root
         .file_name()
         .map_or_else(|| "workspace".into(), |n| n.to_string_lossy().into_owned());
     let ws_copy = Path::new(DIR).join(&ws_name);
-    copy_dir(ws_root, &out.join(&ws_copy))?;
-    let mut sources = Sources {
-        workspace: Some(dir.to_owned()),
-        ..Sources::default()
-    };
-    let lock = ws_copy.join("Cargo.lock");
-    if out.join(&lock).exists() {
-        sources.lock = Some(lock);
-    }
     let pkgs: BTreeMap<&PackageId, &Package> = meta.packages.iter().map(|p| (&p.id, p)).collect();
     let build = Build {
         cfg: Cfg::host()?,
@@ -359,32 +362,51 @@ pub(crate) fn from_cargo(
         units,
         out,
     };
-    for id in &graph.members {
-        let p = pkgs[id];
-        let root = p
-            .manifest_path
-            .parent()
-            .context("manifest has no directory")?;
-        let rel = root
-            .as_std_path()
-            .strip_prefix(ws_root)
-            .with_context(|| format!("member {} is outside the workspace", p.name))?;
-        let copy = ws_copy.join(rel);
-        let mut own = units.iter().filter(|u| u.package == *id);
-        // Cargo builds one library per package, so a program is a library of
-        // its own in another copy, unless the package has no library.
-        let first = own.clone().find(|u| u.bin.is_none()).or_else(|| own.next());
-        for u in units.iter().filter(|u| u.package == *id) {
-            if first.is_some_and(|f| f.name == u.name) {
-                build.add(&mut sources, p, u, &copy)?;
-            } else {
-                let copy_of_bin = ws_copy.join(BINS).join(&u.name);
-                copy_dir(root.as_std_path(), &out.join(&copy_of_bin))?;
-                let library = first.filter(|f| f.bin.is_none());
-                separate(p, u, library.map(|_| &*copy), &copy_of_bin, &ws_copy, out)?;
-                build.add(&mut sources, p, u, &copy_of_bin)?;
+    let kept = Kept::new(out, DIR, &build.cfg.set)?;
+    let members = || -> Result<Walked> {
+        copy_dir(ws_root, &out.join(&ws_copy))?;
+        let mut sources = Sources::default();
+        for id in &graph.members {
+            let p = pkgs[id];
+            let root = p
+                .manifest_path
+                .parent()
+                .context("manifest has no directory")?;
+            let rel = root
+                .as_std_path()
+                .strip_prefix(ws_root)
+                .with_context(|| format!("member {} is outside the workspace", p.name))?;
+            let copy = ws_copy.join(rel);
+            let mut own = units.iter().filter(|u| u.package == *id);
+            // Cargo builds one library per package, so a program is a library of
+            // its own in another copy, unless the package has no library.
+            let first = own.clone().find(|u| u.bin.is_none()).or_else(|| own.next());
+            for u in units.iter().filter(|u| u.package == *id) {
+                if first.is_some_and(|f| f.name == u.name) {
+                    build.add(&mut sources, p, u, &copy)?;
+                } else {
+                    let copy_of_bin = ws_copy.join(BINS).join(&u.name);
+                    copy_dir(root.as_std_path(), &out.join(&copy_of_bin))?;
+                    let library = first.filter(|f| f.bin.is_none());
+                    separate(p, u, library.map(|_| &*copy), &copy_of_bin, &ws_copy, out)?;
+                    build.add(&mut sources, p, u, &copy_of_bin)?;
+                }
             }
         }
+        Ok(sources.into())
+    };
+    let of_members = (graph.members.iter().map(|id| build.given(pkgs[id])))
+        .collect::<Result<Vec<_>>>()?
+        .concat();
+    let key = kept.key(&hash_dir(ws_root)?, &of_members);
+    let mut sources = Sources {
+        workspace: Some(dir.to_owned()),
+        ..Sources::default()
+    };
+    sources.absorb(kept.copy(&out.join(&ws_copy), &key, members)?);
+    let lock = ws_copy.join("Cargo.lock");
+    if out.join(&lock).exists() {
+        sources.lock = Some(lock);
     }
     let versions: BTreeMap<&Path, String> = meta
         .packages
@@ -396,29 +418,36 @@ pub(crate) fn from_cargo(
             ))
         })
         .collect();
+    let copy_of = |p: &Package| Path::new(DIR).join(format!("{}-{}", p.name, p.version));
     let dep = |id: &PackageId| -> Result<Walked> {
         let p = pkgs[id];
         let root = p
             .manifest_path
             .parent()
             .context("manifest has no directory")?;
-        let copy = Path::new(DIR).join(format!("{}-{}", p.name, p.version));
-        copy_dir(root.as_std_path(), &out.join(&copy))?;
+        let copy = copy_of(p);
         // A registry's packages already stand alone.
-        if !p
-            .source
-            .as_ref()
-            .is_some_and(|s| s.repr.starts_with("registry+") || s.repr.starts_with("sparse+"))
-        {
-            let manifest = out.join(&copy).join("Cargo.toml");
-            stand_alone(&manifest, root.as_std_path(), &versions)
-                .with_context(|| format!("the manifest of {}", p.name))?;
+        let stands_alone = (p.source.as_ref())
+            .is_some_and(|s| s.repr.starts_with("registry+") || s.repr.starts_with("sparse+"));
+        let walk = || -> Result<Walked> {
+            copy_dir(root.as_std_path(), &out.join(&copy))?;
+            if !stands_alone {
+                let manifest = out.join(&copy).join("Cargo.toml");
+                stand_alone(&manifest, root.as_std_path(), &versions)
+                    .with_context(|| format!("the manifest of {}", p.name))?;
+            }
+            let mut of_dep = Sources::default();
+            for u in units.iter().filter(|u| u.package == *id) {
+                build.add(&mut of_dep, p, u, &copy)?;
+            }
+            Ok(of_dep.into())
+        };
+        let mut given = build.given(p)?;
+        if !stands_alone {
+            given.extend(serde_json::to_vec(&versions)?);
         }
-        let mut of_dep = Sources::default();
-        for u in units.iter().filter(|u| u.package == *id) {
-            build.add(&mut of_dep, p, u, &copy)?;
-        }
-        Ok(of_dep.into())
+        let key = kept.key(&hash_dir(root.as_std_path())?, &given);
+        kept.copy(&out.join(&copy), &key, walk)
     };
     // No dependency's copy has to do with another's.
     let next = AtomicUsize::new(0);
@@ -438,6 +467,20 @@ pub(crate) fn from_cargo(
     for walked in walked {
         for of_dep in walked? {
             sources.absorb(of_dep);
+        }
+    }
+    let of_deps = graph.deps.iter().map(|id| copy_of(pkgs[id]));
+    let copies = std::iter::once(ws_copy).chain(of_deps);
+    kept.only(
+        &copies
+            .filter_map(|c| Some(c.file_name()?.to_owned()))
+            .collect(),
+    )?;
+    // The depths are of this port's translations, whichever port a walk is
+    // kept from.
+    for u in units {
+        if let Some(krate) = sources.crates.get_mut(&u.name) {
+            krate.depth = u.depth;
         }
     }
     sources.notes.sort();
@@ -497,15 +540,36 @@ struct Build<'a> {
 }
 
 impl Build<'_> {
+    /// The features the build compiles the package `p` with.
+    fn features(&self, p: &Package) -> Vec<String> {
+        let resolved = self.meta.resolve.as_ref();
+        let node = resolved.and_then(|r| r.nodes.iter().find(|n| n.id == p.id));
+        node.map(|n| n.features.iter().map(ToString::to_string).collect())
+            .unwrap_or_default()
+    }
+
+    /// What the patch of a copy of the package `p` follows from besides the
+    /// files of the package: what `add` reads of the build for each of its
+    /// units. The depth of a unit is not among that.
+    fn given(&self, p: &Package) -> Result<Vec<u8>> {
+        let units = self.units.iter().filter(|u| u.package == p.id);
+        let units: Vec<(Unit, BTreeMap<String, String>)> = units
+            .map(|u| {
+                let externs = crate::units::externs(self.meta, self.units, u);
+                let unit = Unit {
+                    depth: None,
+                    ..u.clone()
+                };
+                (unit, externs)
+            })
+            .collect();
+        let cfgs = self.script_cfgs.get(&p.id);
+        Ok(serde_json::to_vec(&(p, units, self.features(p), cfgs))?)
+    }
+
     /// Patches `copy`, a copy of the package `p`, as the crate `unit`.
     fn add(&self, sources: &mut Sources, p: &Package, unit: &Unit, copy: &Path) -> Result<()> {
-        let features: Vec<String> = self
-            .meta
-            .resolve
-            .as_ref()
-            .and_then(|r| r.nodes.iter().find(|n| n.id == p.id))
-            .map(|n| n.features.iter().map(ToString::to_string).collect())
-            .unwrap_or_default();
+        let features = self.features(p);
         let mut cfg = self.cfg.with_features(&features);
         if let Some(of_script) = self.script_cfgs.get(&p.id) {
             cfg.set.extend(Cfg::parse(&of_script.join("\n")).set);
@@ -554,7 +618,8 @@ impl Build<'_> {
                 path: copy.to_owned(),
                 member: unit.member,
                 selected: unit.selected,
-                depth: unit.depth,
+                // The walk is kept for ports that find other depths.
+                depth: None,
                 features,
                 externs: crate::units::externs(self.meta, self.units, unit),
                 git: p.source.as_ref().and_then(|s| {
@@ -848,15 +913,44 @@ fn make_lib(manifest: &Path, name: &str, path: &str) -> Result<()> {
     })
 }
 
+/// What a copy of the directory `dir` has: its entries but what a build or
+/// a repository keeps there, in order of name.
+fn copied(dir: &Path) -> Result<Vec<std::fs::DirEntry>> {
+    let entries = std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
+    let mut entries = entries.collect::<std::io::Result<Vec<_>>>()?;
+    entries.retain(|e| e.file_name() != "target" && e.file_name() != ".git");
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    Ok(entries)
+}
+
+/// A hash of what [`copy_dir`] copies of `dir`.
+fn hash_dir(dir: &Path) -> Result<content::Parts> {
+    fn add(dir: &Path, hash: &mut content::Parts) -> Result<()> {
+        for e in copied(dir)? {
+            hash.add(e.file_name().as_encoded_bytes());
+            let ty = e.file_type()?;
+            if ty.is_dir() {
+                hash.add(b"directory");
+                add(&e.path(), hash)?;
+                hash.add(b"end");
+            } else if ty.is_file() {
+                hash.add(&content::of_file(&e.path())?.to_le_bytes());
+            } else if ty.is_symlink() {
+                hash.add(b"link");
+                hash.add(std::fs::read_link(e.path())?.as_os_str().as_encoded_bytes());
+            }
+        }
+        Ok(())
+    }
+    let mut hash = content::Parts::default();
+    add(dir, &mut hash)?;
+    Ok(hash)
+}
+
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
-    let mut entries = std::fs::read_dir(from)?.collect::<std::io::Result<Vec<_>>>()?;
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    for e in entries {
+    for e in copied(from)? {
         let name = e.file_name();
-        if name == "target" || name == ".git" {
-            continue;
-        }
         let ty = e.file_type()?;
         if ty.is_dir() {
             copy_dir(&e.path(), &to.join(&name))?;
