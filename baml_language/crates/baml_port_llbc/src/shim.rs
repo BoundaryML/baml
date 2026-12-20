@@ -695,26 +695,9 @@ impl<'c, 'a> Gen<'c, 'a> {
             let ret = if matches!(out.kind(), TyKind::Never) || self.cx.is_unit(out) {
                 format!("{{ {call}; }}")
             } else if let Some((ok, error, how)) = apart {
-                let some = "::core::option::Option::Some";
-                let none = "::core::option::Option::None";
-                let error = self.result(error, "__e", true)?;
-                let (value, empty) = match how {
-                    Apart::Unit => (String::new(), String::new()),
-                    Apart::Nullable => (
-                        format!(", {}", self.result(ok, "__v", true)?),
-                        format!(", {none}"),
-                    ),
-                    Apart::Value | Apart::Inner => (
-                        format!(", {some}({})", self.result(ok, "__v", true)?),
-                        format!(", {none}"),
-                    ),
-                };
                 b.lets.push(format!("let __r: {} = {call};", self.ty(out)?));
-                let (wrap, neither) = match how {
-                    Apart::Inner => (some, format!(" {none} => ({none}{empty}),")),
-                    _ => ("", String::new()),
-                };
-                b.lets.push(format!("let __apart = match __r {{{neither} {wrap}(::core::result::Result::Ok(__v)) => ({none}{value}), {wrap}(::core::result::Result::Err(__e)) => ({some}({error}){empty}) }};"));
+                let arms = self.apart_arms(ok, error, how)?;
+                b.lets.push(format!("let __apart = match __r {{{arms} }};"));
                 match how {
                     Apart::Unit => "__apart".to_owned(),
                     _ => "__apart.0, __apart.1".to_owned(),
@@ -830,13 +813,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                     format!("mut {at}{name}")
                 }
             };
-            let written = match ty.kind() {
-                TyKind::Ref(Region::Static, to, RefKind::Shared) if matches!(to.kind(), TyKind::Adt(r) if self.cx.adt(r) == Adt::Str) => {
-                    "&'static str".to_owned()
-                }
-                _ => self.ty(&ty)?,
-            };
-            params.push(format!("{name}: {written}"));
+            params.push(format!("{name}: {}", self.ty(&ty)?));
             args.push(self.param(&mut b, &ty, &format!("__p{i}"))?);
         }
         let call = format!("{module}::{}::{name}({})", outline::MODULE, args.join(", "));
@@ -873,7 +850,7 @@ impl<'c, 'a> Gen<'c, 'a> {
                     .results
                     .iter()
                     .zip(&names)
-                    .map(|(r, name)| self.result(&r.ty, name, true))
+                    .map(|(r, name)| self.set_local(&r.ty, name, true))
                     .collect::<Result<Vec<_>, _>>()?;
                 return Ok(format!(
                     "{{ let ({}) = {v}; ({}) }}",
@@ -881,19 +858,49 @@ impl<'c, 'a> Gen<'c, 'a> {
                     parts.join(", ")
                 ));
             };
-            self.result(&one.ty, v, nested)
+            self.set_local(&one.ty, v, nested)
         };
+        // Beside new values, what it returns is part of a tuple.
+        let nested = !b.outs.is_empty();
         let value = |v: &str| -> Result<String, String> {
             Ok(match &o.exit {
                 Exit::Finishes | Exit::ReturnsUnit if o.results.is_empty() => v.to_owned(),
-                Exit::Finishes => results(v, false)?,
+                Exit::Finishes => results(v, nested)?,
                 Exit::ReturnsUnit => format!("{v}.map(|x| {})", results("x", true)?),
                 Exit::Returns(t) => format!("{v}.map(|x| {})", self.result(t, "x", true)?),
-                Exit::Always(t) => self.result(t, v, false)?,
+                Exit::Always(t) => self.result(t, v, nested)?,
             })
         };
+        let news = b.outs.join(", ");
         let (ret, rest, result) = match &o.throws {
-            None => (ret, rest, value(&call)?),
+            None if b.outs.is_empty() => (ret, rest, value(&call)?),
+            None => (
+                ret,
+                rest,
+                format!("{{ let __v = {call}; ({}, {news}) }}", value("__v")?),
+            ),
+            Some(e) if !b.outs.is_empty() => {
+                let generics = &self.cx.k.fun_decls[f].generics;
+                let (given, none) = match o.value_apart(self.cx, generics) {
+                    None => (String::new(), String::new()),
+                    Some((_, false)) => (
+                        format!("{}, ", value("__v")?),
+                        "::core::option::Option::None, ".to_owned(),
+                    ),
+                    Some((_, true)) => (
+                        format!("{}, ", some(&value("__v")?)),
+                        "::core::option::Option::None, ".to_owned(),
+                    ),
+                };
+                let error = some(&self.result(e, "__e", true)?);
+                (
+                    format!("::core::result::Result<{ret}, {}>", self.ty(e)?),
+                    rest.map(|rest| format!("::core::result::Result::Ok({rest})")),
+                    format!(
+                        "match {call} {{ ::core::result::Result::Ok(__v) => (::core::option::Option::None, {given}{news}), ::core::result::Result::Err(__e) => ({error}, {none}{news}) }}"
+                    ),
+                )
+            }
             Some(e) => (
                 format!("::core::result::Result<{ret}, {}>", self.ty(e)?),
                 rest.map(|rest| format!("::core::result::Result::Ok({rest})")),
@@ -924,6 +931,49 @@ impl<'c, 'a> Gen<'c, 'a> {
             rest.unwrap_or_default()
         );
         Ok((item, b.ending_in(result)))
+    }
+
+    /// The binding value of a local an outline sets, `v` of type `t`; see
+    /// [`outline::SetLocal::crossing_ty`].
+    fn set_local(&self, t: &Ty, v: &str, nested: bool) -> Result<String, String> {
+        let Some((ok, error)) = self.cx.result_args(t) else {
+            return self.result(t, v, nested);
+        };
+        let how = if self.cx.is_unit(ok) {
+            Apart::Unit
+        } else {
+            Apart::Value
+        };
+        Ok(format!(
+            "match {v} {{{} }}",
+            self.apart_arms(ok, error, how)?
+        ))
+    }
+
+    /// The arms of a match that give the error and the value of a `Result`
+    /// of `ok` and `error` apart, as `how` says.
+    fn apart_arms(&self, ok: &Ty, error: &Ty, how: Apart) -> Result<String, String> {
+        let some = "::core::option::Option::Some";
+        let none = "::core::option::Option::None";
+        let error = self.result(error, "__e", true)?;
+        let (value, empty) = match how {
+            Apart::Unit => (String::new(), String::new()),
+            Apart::Nullable => (
+                format!(", {}", self.result(ok, "__v", true)?),
+                format!(", {none}"),
+            ),
+            Apart::Value | Apart::Inner => (
+                format!(", {some}({})", self.result(ok, "__v", true)?),
+                format!(", {none}"),
+            ),
+        };
+        let (wrap, neither) = match how {
+            Apart::Inner => (some, format!(" {none} => ({none}{empty}),")),
+            _ => ("", String::new()),
+        };
+        Ok(format!(
+            "{neither} {wrap}(::core::result::Result::Ok(__v)) => ({none}{value}), {wrap}(::core::result::Result::Err(__e)) => ({some}({error}){empty})"
+        ))
     }
 
     /// A global's path; an associated const is qualified by its type.
@@ -1018,6 +1068,9 @@ impl<'c, 'a> Gen<'c, 'a> {
     fn written(&self, t: &Ty) -> Result<String, String> {
         Ok(match t.kind() {
             TyKind::Scalar(s) => scalar(*s),
+            TyKind::Ref(Region::Static, inner, RefKind::Shared) => {
+                format!("&'static {}", self.ty(inner)?)
+            }
             TyKind::Ref(_, inner, RefKind::Shared) => format!("&{}", self.ty(inner)?),
             TyKind::Ref(_, inner, RefKind::Mut) => format!("&mut {}", self.ty(inner)?),
             TyKind::Slice(e, _) => format!("[{}]", self.ty(e)?),
@@ -1048,8 +1101,14 @@ impl<'c, 'a> Gen<'c, 'a> {
             .iter()
             .map(|t| self.ty(t))
             .collect::<Result<Vec<_>, _>>()?;
+        // A lifetime the source names `'static` is written, as what borrows
+        // for less can't be put where it is asked for.
+        let region = |region: &Region| match region {
+            Region::Static => "'static".to_owned(),
+            _ => "'_".to_owned(),
+        };
         let with_regions = || {
-            let regions = r.generics.regions.iter().map(|_| "'_".to_owned());
+            let regions = r.generics.regions.iter().map(region);
             regions.chain(args.iter().cloned()).collect::<Vec<_>>()
         };
         Ok(match self.cx.adt(r) {
@@ -1093,7 +1152,13 @@ impl<'c, 'a> Gen<'c, 'a> {
             }
             .into(),
             _ if let Some(t) = self.cx.cow_text(r) => {
-                format!("::std::borrow::Cow<'_, {}>", self.ty(t)?)
+                let lent = r
+                    .generics
+                    .regions
+                    .iter()
+                    .next()
+                    .map_or("'_".to_owned(), region);
+                format!("::std::borrow::Cow<{lent}, {}>", self.ty(t)?)
             }
             _ if self.available(r.id) && with_regions().is_empty() => self.item_path(r.id)?,
             _ if self.available(r.id) => {

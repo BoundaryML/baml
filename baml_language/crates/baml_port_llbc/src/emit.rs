@@ -881,6 +881,10 @@ pub(crate) fn entry(cx: &Cx, boundary: &Boundary) -> Option<b::Item> {
 /// by the name calls use.
 pub(crate) fn rust_throws(cx: &Cx, boundary: &Boundary) -> BTreeMap<String, (B, B)> {
     let outlines = outlines(boundary).filter_map(|(f, i, o)| {
+        // Its error comes with the new values, not thrown.
+        if !o.in_out(cx).is_empty() {
+            return None;
+        }
         let generics = &cx.k.fun_decls[f].generics;
         let value = o.value_ty(cx, generics).unwrap_or(B::Null);
         let name = Cx::qualify(&cx.ns_of(f), &crate::outline::name(cx, f, i));
@@ -958,13 +962,7 @@ fn outline(cx: &Cx, f: FunDeclId, i: usize, o: &Outline) -> b::Item {
             .iter()
             .map(|p| (arg_name(&p.name), cx.ty(&p.ty, generics)))
             .collect(),
-        result: {
-            let value = o.value_ty(cx, generics).unwrap_or(B::Void);
-            match &o.throws {
-                Some(e) => B::Throws(Box::new(value), Box::new(cx.ty(e, generics))),
-                None => value,
-            }
-        },
+        result: o.binding_ty(cx, generics),
         body: b::Body::Rust(None),
     })
 }

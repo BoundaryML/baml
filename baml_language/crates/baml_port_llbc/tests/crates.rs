@@ -109,6 +109,25 @@ fn port_with(
 }
 
 #[test]
+fn written() {
+    let fns = [
+        "written::tally_after",
+        "written::tally_or_fail",
+        "written::tally_until",
+        "written::tally_some",
+        "written::second_reader",
+        "written::own_tally",
+        "written::own_part",
+        "written::noted",
+        "written::byte_at",
+        "written::own_list",
+    ];
+    let mut in_baml = vec!["written::main"];
+    in_baml.extend(fns);
+    port_and_run("written", &in_baml, &fns, &["written::Tally"]);
+}
+
+#[test]
 fn outlines() {
     let boundary = port_with(
         "outlines",

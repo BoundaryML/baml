@@ -1218,19 +1218,23 @@ impl<'a, 'b> Lower<'a, 'b> {
     /// The call of an outline, then what it says to do: return, or go on.
     /// One that throws is a `?` on the call.
     fn outlined(&mut self, call: Expr, o: &Outline) -> Block {
-        let Some(e) = &o.throws else {
-            return self.outline_exit(call, o);
-        };
+        let in_out = o.in_out(self.cx);
+        if !in_out.is_empty() {
+            return self.outlined_in_out(call, o, &in_out);
+        }
+        match &o.throws {
+            Some(e) => self.outline_settled(Expr::Op(Op::Try, vec![call]), o, e),
+            None => self.outline_exit(call, o),
+        }
+    }
+
+    /// Acts on `result`, the `Result` of what the outline `o` returns and
+    /// the error `e` it can fail with.
+    fn outline_settled(&mut self, result: Expr, o: &Outline, e: &Ty) -> Block {
         let value = o.value_ty(self.cx, self.g).unwrap_or(B::Null);
         let error = self.ty(e);
-        let mut binder = |name: &str, class: &str, t: B| {
-            let t = B::Apply(class.into(), vec![t]);
-            self.locals
-                .push(Local::new(Some(name.into()), t.clone(), Origin::Binder));
-            (self.locals.len() - 1, t)
-        };
-        let (done, ok) = binder("done", "Ok", value);
-        let (residual, err) = binder("residual", "Err", error);
+        let (done, ok) = self.binder("done", B::Apply("Ok".into(), vec![value]));
+        let (residual, err) = self.binder("residual", B::Apply("Err".into(), vec![error]));
         let go_on = match &o.exit {
             Exit::Finishes if o.results.is_empty() => vec![],
             _ => self.outline_exit(Expr::Local(done).field("value"), o),
@@ -1242,12 +1246,88 @@ impl<'a, 'b> Lower<'a, 'b> {
         };
         let propagate = Expr::Op(Op::FromResidual, vec![Expr::Local(residual)]);
         vec![Stmt::Match(
-            Expr::Op(Op::Try, vec![call]),
+            result,
             vec![
                 arm(done, ok, go_on),
                 arm(residual, err, vec![Stmt::Return(Some(propagate))]),
             ],
         )]
+    }
+
+    /// A binder of BAML type `t`.
+    fn binder(&mut self, name: &str, t: B) -> (LocalId, B) {
+        self.locals
+            .push(Local::new(Some(name.into()), t.clone(), Origin::Binder));
+        (self.locals.len() - 1, t)
+    }
+
+    /// [`Self::outlined`] for an outline that gives new values of
+    /// `in_out`, which follow what it returns: they are written back first,
+    /// however it ended. Its error comes beside them, not thrown.
+    fn outlined_in_out(
+        &mut self,
+        call: Expr,
+        o: &Outline,
+        in_out: &[&crate::outline::Param],
+    ) -> Block {
+        let mut binds = vec![];
+        let settled = if let Some(e) = &o.throws {
+            let failed = self.fresh_nullable("error", e);
+            binds.push(failed);
+            let apart = o.value_apart(self.cx, self.g);
+            let (settled, value) = match apart {
+                None => ("settled_unit", None),
+                Some((t, false)) => ("settled_nullable", Some(self.binder("value", t).0)),
+                Some((t, true)) => ("settled", Some(self.binder("value", t).0)),
+            };
+            binds.extend(value);
+            let value_ty = o.value_ty(self.cx, self.g).filter(|_| value.is_some());
+            let generics = value_ty.into_iter().chain([self.ty(e)]);
+            let locals = std::iter::once(failed).chain(value).map(Expr::Local);
+            Some(std_table::rstd(
+                self,
+                settled,
+                generics.collect(),
+                locals.collect(),
+            ))
+        } else {
+            let value = o.value_ty(self.cx, self.g).unwrap_or(B::Null);
+            binds.push(self.binder("ret", value).0);
+            None
+        };
+        let ret = binds[0];
+        let mut out = vec![];
+        let mut back = vec![];
+        for p in in_out {
+            let ty = p.param_ty();
+            let new = self.fresh(Some("new".into()), ty.clone(), Origin::Lambda);
+            binds.push(new);
+            let TyKind::Ref(_, inner, _) = ty.kind() else {
+                unreachable!("only a `&mut` comes back changed")
+            };
+            let at = Expr::Local(p.local);
+            match self.cx.pointee(inner) {
+                crate::writes::Pointee::Struct(r) => {
+                    for f in self.struct_fields(&r) {
+                        let value = Expr::Local(new).field(&f);
+                        back.push(Stmt::Assign(at.clone().field(&f), value));
+                    }
+                }
+                crate::writes::Pointee::List => {
+                    back.push(Stmt::Expr(self.write_back(at, Expr::Local(new), inner)));
+                }
+                // A local of the function's own, which nothing else names.
+                _ => back.push(Stmt::Set(p.local, Expr::Local(new))),
+            }
+        }
+        out.push(Stmt::LetTuple(binds, call));
+        out.extend(back);
+        out.extend(match (settled, &o.throws) {
+            (Some(result), Some(e)) => self.outline_settled(result, o, e),
+            _ if matches!(o.exit, Exit::Finishes) && o.results.is_empty() => vec![],
+            _ => self.outline_exit(Expr::Local(ret), o),
+        });
+        out
     }
 
     /// Acts on what an outline returned: in a function with a `Result`, the
@@ -1302,7 +1382,7 @@ impl<'a, 'b> Lower<'a, 'b> {
     /// Gives the locals the outline `o` sets their parts of `value`.
     fn set_locals(&mut self, value: Expr, o: &Outline) -> Block {
         if let [one] = o.results.as_slice() {
-            return vec![self.set_local(one, value)];
+            return self.set_local(one, value);
         }
         let news: Vec<LocalId> = o
             .results
@@ -1311,7 +1391,7 @@ impl<'a, 'b> Lower<'a, 'b> {
             .collect();
         let mut out = vec![Stmt::LetTuple(news.clone(), value)];
         for (r, new) in o.results.iter().zip(news) {
-            out.push(self.set_local(r, Expr::Local(new)));
+            out.extend(self.set_local(r, Expr::Local(new)));
         }
         out
     }
@@ -1322,11 +1402,32 @@ impl<'a, 'b> Lower<'a, 'b> {
         })
     }
 
-    fn set_local(&self, r: &crate::outline::SetLocal, value: Expr) -> Stmt {
+    fn set_local(&mut self, r: &crate::outline::SetLocal, value: Expr) -> Block {
         if r.refilled {
-            return Stmt::Expr(self.write_back(Expr::Local(r.local), value, &r.ty));
+            return vec![Stmt::Expr(self.write_back(
+                Expr::Local(r.local),
+                value,
+                &r.ty,
+            ))];
         }
-        Stmt::Set(r.local, value)
+        // See `SetLocal::crossing_ty`.
+        let Some((ok, error)) = self.cx.result_args(&r.ty) else {
+            return vec![Stmt::Set(r.local, value)];
+        };
+        let (ok, error) = (ok.clone(), error.clone());
+        let e = self.ty(&error);
+        if self.cx.is_unit(&ok) {
+            let result = std_table::rstd(self, "settled_unit", vec![e], vec![value]);
+            return vec![Stmt::Set(r.local, result)];
+        }
+        let failed = self.fresh_nullable("error", &error);
+        let given = self.fresh_nullable("value", &ok);
+        let parts = vec![Expr::Local(failed), Expr::Local(given)];
+        let result = std_table::rstd(self, "settled", vec![self.ty(&ok), e], parts);
+        vec![
+            Stmt::LetTuple(vec![failed, given], value),
+            Stmt::Set(r.local, result),
+        ]
     }
 
     /// Gives the list `at`, of type `t`, the items of `new`.

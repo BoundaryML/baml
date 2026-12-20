@@ -327,7 +327,7 @@ struct Tally {
 }
 
 /// The statement writes through a `&mut` to a value that BAML has a copy
-/// of, so it is not taken out alone: the caller sees what it wrote.
+/// of: the caller sees what it wrote.
 fn tally_after(tally: &mut Tally, text: &str, by: u64) -> u64 {
     let mut reader = Reader::new(text);
     tally.seen += reader.inner.seek(SeekFrom::Start(by)).unwrap_or(0);

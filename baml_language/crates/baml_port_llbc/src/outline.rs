@@ -104,6 +104,21 @@ pub(crate) struct SetLocal {
 }
 
 impl SetLocal {
+    /// The type it crosses as: a `Result` has no owned form, so one comes
+    /// as its error, then its value unless that is `()`, each `null` when
+    /// there is the other.
+    pub(crate) fn crossing_ty(&self, cx: &Cx, g: &GenericParams) -> B {
+        let Some((ok, error)) = cx.result_args(&self.ty) else {
+            return cx.ty(&self.ty, g);
+        };
+        let maybe = |t: &Ty| B::Optional(Box::new(cx.ty(t, g)));
+        if cx.is_unit(ok) {
+            maybe(error)
+        } else {
+            B::Tuple(vec![maybe(error), maybe(ok)])
+        }
+    }
+
     /// The value it has at the end of the outline.
     pub(crate) fn source(&self) -> String {
         if self.refilled {
@@ -161,10 +176,56 @@ pub(crate) enum Exit {
 impl Outline {
     /// The type of `results`, in BAML; `None` when there are none.
     pub(crate) fn results_ty(&self, cx: &Cx, g: &GenericParams) -> Option<B> {
-        let mut types: Vec<B> = self.results.iter().map(|r| cx.ty(&r.ty, g)).collect();
+        let mut types: Vec<B> = self.results.iter().map(|r| r.crossing_ty(cx, g)).collect();
         match types.len() {
             0 | 1 => types.pop(),
             _ => Some(B::Tuple(types)),
+        }
+    }
+
+    /// The parameters whose targets cross by copy and come back changed:
+    /// each `&mut` to what is no handle. Their new values follow what the
+    /// outline returns, however it ends.
+    pub(crate) fn in_out(&self, cx: &Cx) -> Vec<&Param> {
+        let copied = |p: &&Param| match p.param_ty().kind() {
+            TyKind::Ref(_, inner, RefKind::Mut) => {
+                !matches!(inner.kind(), TyKind::Adt(r) if cx.rust_type_ref(r).is_some())
+            }
+            _ => false,
+        };
+        self.params.iter().filter(copied).collect()
+    }
+
+    /// How the value of [`Self::value_ty`] comes beside an error that
+    /// comes apart from it, as it does from an outline that gives new
+    /// values and can fail: `None` when there is no value, else its type,
+    /// and whether it is `null` only when there is an error.
+    pub(crate) fn value_apart(&self, cx: &Cx, g: &GenericParams) -> Option<(B, bool)> {
+        Some(match self.value_ty(cx, g)? {
+            t @ B::Optional(_) => (t, false),
+            t => (B::Optional(Box::new(t)), true),
+        })
+    }
+
+    /// What its binding returns, in BAML.
+    pub(crate) fn binding_ty(&self, cx: &Cx, g: &GenericParams) -> B {
+        let value = self.value_ty(cx, g);
+        let news: Vec<B> = self
+            .in_out(cx)
+            .iter()
+            .map(|p| cx.ty(&p.param_ty(), g))
+            .collect();
+        match &self.throws {
+            Some(e) if news.is_empty() => {
+                B::Throws(Box::new(value.unwrap_or(B::Void)), Box::new(cx.ty(e, g)))
+            }
+            Some(e) => {
+                let error = B::Optional(Box::new(cx.ty(e, g)));
+                let value = self.value_apart(cx, g).map(|(t, _)| t);
+                crate::writes::in_out_result(error, value.into_iter().chain(news))
+            }
+            None if news.is_empty() => value.unwrap_or(B::Void),
+            None => crate::writes::in_out_result(value.unwrap_or(B::Void), news.into_iter()),
         }
     }
 
@@ -820,9 +881,10 @@ impl<'c, 'a> Outliner<'c, 'a> {
                 Pass::Refilled
             } else if (set || borrowed) && self.is_replaceable(&ty) {
                 Pass::Replaced
-            } else if changes.set.contains(&l) || (moved && !given) {
+            } else if changes.set_whole.contains(&l) || (moved && !given) {
                 return Err(format!("it sets or moves `{name}`"));
-            } else if borrowed && !reference {
+            } else if (borrowed || changes.set.contains(&l)) && !reference {
+                // A part it assigns is written through the borrow.
                 Pass::Borrow(RefKind::Mut)
             } else if reference || given || self.cx.is_copy(&ty) {
                 Pass::Value
@@ -1638,6 +1700,8 @@ fn epilogue(b: &llbc::Block, span: InFile) -> usize {
 struct Changes {
     /// Assigned, in whole or in part.
     set: BTreeSet<usize>,
+    /// Assigned as a whole.
+    set_whole: BTreeSet<usize>,
     moved: BTreeSet<usize>,
     moved_in_part: BTreeSet<usize>,
     /// Borrowed mutably.
@@ -1665,10 +1729,16 @@ impl Changes {
         };
         let mut out = Changes::default();
         for s in stmts {
-            each_stmt(s, &mut |s| match &s.kind {
-                llbc::StatementKind::Assign(p, _) => out.set.extend(root(p)),
-                llbc::StatementKind::Call { dest, .. } => out.set.extend(root(dest)),
-                _ => {}
+            each_stmt(s, &mut |s| {
+                let p = match &s.kind {
+                    llbc::StatementKind::Assign(p, _) => p,
+                    llbc::StatementKind::Call { dest, .. } => dest,
+                    _ => return,
+                };
+                out.set.extend(root(p));
+                if let PlaceKind::Local(l) = p.kind {
+                    out.set_whole.insert(l.index());
+                }
             });
             s.dyn_visit_in_body(|r: &Rvalue| match r {
                 Rvalue::Ref { place, kind, .. }

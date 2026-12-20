@@ -12,7 +12,7 @@ use crate::cx::{Adt, Cx, Holes};
 use crate::inst::{self, FnInst, Inst, TypeInst};
 use crate::mentions::{Copied, Dropped, Mentioned, Use};
 use crate::noted::Noted;
-use crate::outline::{Exit, Outline};
+use crate::outline::{Exit, Outline, Pass};
 use crate::scans::{Key, Scans, Types};
 use crate::visit::VisitOnce;
 use charon_lib::ast::llbc_ast::StatementKind;
@@ -2367,37 +2367,54 @@ fn outline_crosses(
         in_result: false,
         lent: false,
     };
+    let mut gives_news = false;
     for p in &o.params {
         let handle = |(id, _): &(TypeDeclId, FieldId)| any_use(bound_types, *id);
         if p.fields.iter().any(handle) {
             return Err(format!("parameter `{}` is in a handle", p.name));
         }
-        sig.crosses(&p.param_ty(), Position::Param)
-            .map_err(|why| format!("parameter `{}`: {why}", p.name))?;
-        // A function gives back what it wrote through a `&mut` to a value
-        // that crosses by copy; an outline gives back only a list.
-        if let TyKind::Ref(_, inner, RefKind::Mut) = p.param_ty().kind()
-            && let TyKind::Adt(r) = inner.kind()
-            && matches!(cx.adt(r), Adt::Struct(_))
-            && !is_handle(cx, bound_types, r)
+        let ty = p.param_ty();
+        gives_news |= matches!(ty.kind(), TyKind::Ref(_, inner, RefKind::Mut)
+            if !matches!(inner.kind(), TyKind::Adt(r) if is_handle(cx, bound_types, r)));
+        // What the statements write to a local of theirs that crosses by
+        // copy comes back as a new value of it, whatever its type.
+        if p.pass == Pass::Borrow(RefKind::Mut)
+            && let TyKind::Ref(_, inner, _) = ty.kind()
+            && plain_field(cx, inner, plain)
+            && !matches!(inner.kind(), TyKind::Adt(r) if is_handle(cx, bound_types, r))
         {
-            return Err(format!(
-                "parameter `{}`: what is written to it would not come back",
-                p.name
-            ));
+            sig.crosses(inner, Position::Nested)
+                .map_err(|why| format!("parameter `{}`: {why}", p.name))?;
+            continue;
         }
+        sig.crosses(&ty, Position::Param)
+            .map_err(|why| format!("parameter `{}`: {why}", p.name))?;
     }
     sig.in_result = true;
     if let Some(e) = &o.throws {
         sig.thrown(e)
             .map_err(|why| format!("the function's error: {why}"))?;
+        // The error comes apart from the new values, `null` without one.
+        if gives_news && cx.needs_some(e) {
+            return Err("it gives new values, and its error is nullable".into());
+        }
     }
     for r in &o.results {
         if matches!(o.exit, Exit::ReturnsUnit) && cx.needs_some(&r.ty) {
             return Err(format!("`{}`, which it sets, is nullable", r.name));
         }
-        sig.crosses(&r.ty, Position::Nested)
-            .map_err(|why| format!("`{}`, which it sets: {why}", r.name))?;
+        let sets = |why| format!("`{}`, which it sets: {why}", r.name);
+        // See `SetLocal::crossing_ty`.
+        if let Some((ok, error)) = cx.result_args(&r.ty) {
+            let alone = cx.is_unit(ok) && matches!(o.exit, Exit::ReturnsUnit);
+            if alone || cx.needs_some(error) || (!cx.is_unit(ok) && cx.needs_some(ok)) {
+                return Err(sets("a nullable `Result`".into()));
+            }
+            sig.crosses(ok, Position::Nested).map_err(sets)?;
+            sig.crosses(error, Position::Nested).map_err(sets)?;
+            continue;
+        }
+        sig.crosses(&r.ty, Position::Nested).map_err(sets)?;
     }
     if let Exit::Returns(r) | Exit::Always(r) = &o.exit {
         if matches!(o.exit, Exit::Returns(_)) && cx.needs_some(r) {
