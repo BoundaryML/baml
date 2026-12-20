@@ -98,9 +98,6 @@ impl Kept {
         if record.exists() {
             std::fs::remove_file(&record)?;
         }
-        if copy.exists() {
-            std::fs::remove_dir_all(copy)?;
-        }
         let walked = make()?;
         let patched = (walked.changed_later(&self.out).into_iter())
             .map(|file| {

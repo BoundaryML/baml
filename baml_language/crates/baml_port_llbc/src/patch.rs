@@ -366,6 +366,7 @@ pub(crate) fn from_cargo(
     let members = || -> Result<Walked> {
         copy_dir(ws_root, &out.join(&ws_copy))?;
         let mut sources = Sources::default();
+        let mut bins = BTreeSet::new();
         for id in &graph.members {
             let p = pkgs[id];
             let root = p
@@ -386,11 +387,25 @@ pub(crate) fn from_cargo(
                     build.add(&mut sources, p, u, &copy)?;
                 } else {
                     let copy_of_bin = ws_copy.join(BINS).join(&u.name);
+                    bins.insert(std::ffi::OsString::from(&u.name));
                     copy_dir(root.as_std_path(), &out.join(&copy_of_bin))?;
                     let library = first.filter(|f| f.bin.is_none());
                     separate(p, u, library.map(|_| &*copy), &copy_of_bin, &ws_copy, out)?;
                     build.add(&mut sources, p, u, &copy_of_bin)?;
                 }
+            }
+        }
+        // The copies for the programs of an earlier port.
+        let all_bins = out.join(&ws_copy).join(BINS);
+        if all_bins.is_dir() {
+            for had in std::fs::read_dir(&all_bins)? {
+                let had = had?;
+                if !bins.contains(&had.file_name()) {
+                    remove(&had.path(), had.file_type()?.is_dir())?;
+                }
+            }
+            if bins.is_empty() {
+                std::fs::remove_dir(&all_bins)?;
             }
         }
         Ok(sources.into())
@@ -913,12 +928,16 @@ fn make_lib(manifest: &Path, name: &str, path: &str) -> Result<()> {
     })
 }
 
-/// What a copy of the directory `dir` has: its entries but what a build or
-/// a repository keeps there, in order of name.
+/// What a copy of the directory `dir` has: its entries but what a build, a
+/// repository or the port keeps there, in order of name.
 fn copied(dir: &Path) -> Result<Vec<std::fs::DirEntry>> {
     let entries = std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
     let mut entries = entries.collect::<std::io::Result<Vec<_>>>()?;
-    entries.retain(|e| e.file_name() != "target" && e.file_name() != ".git");
+    entries.retain(|e| {
+        !["target", ".git", BINS]
+            .iter()
+            .any(|kept| e.file_name() == *kept)
+    });
     entries.sort_by_key(std::fs::DirEntry::file_name);
     Ok(entries)
 }
@@ -947,30 +966,74 @@ fn hash_dir(dir: &Path) -> Result<content::Parts> {
     Ok(hash)
 }
 
+/// Removes `entry`, which is a directory or not as `is_dir` says.
+fn remove(entry: &Path, is_dir: bool) -> std::io::Result<()> {
+    if is_dir {
+        std::fs::remove_dir_all(entry)
+    } else {
+        std::fs::remove_file(entry)
+    }
+}
+
+/// Makes `to` a copy of `from`. What `to` has of an earlier copy stays where
+/// the copy has the same: a directory is new to Cargo when an entry of it
+/// comes or goes, as a file is when it is written.
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
-    for e in copied(from)? {
-        let name = e.file_name();
+    let entries = copied(from)?;
+    let names: BTreeSet<_> = entries.iter().map(std::fs::DirEntry::file_name).collect();
+    for had in copied(to)? {
+        if !names.contains(&had.file_name()) {
+            remove(&had.path(), had.file_type()?.is_dir())?;
+        }
+    }
+    for e in entries {
+        let to = to.join(e.file_name());
         let ty = e.file_type()?;
+        let had = std::fs::symlink_metadata(&to).ok();
+        let same_kind = |had: &std::fs::Metadata| {
+            let had = had.file_type();
+            (had.is_dir(), had.is_file()) == (ty.is_dir(), ty.is_file())
+        };
+        if let Some(had) = had.as_ref().filter(|had| !same_kind(had)) {
+            remove(&to, had.is_dir())?;
+        }
+        let had = had.filter(same_kind);
         if ty.is_dir() {
-            copy_dir(&e.path(), &to.join(&name))?;
+            copy_dir(&e.path(), &to)?;
         } else if ty.is_file() {
-            std::fs::copy(e.path(), to.join(&name))?;
+            if let Some(had) = had {
+                if std::fs::read(e.path())? == std::fs::read(&to)? {
+                    continue;
+                }
+                // A file that cannot be written is made anew.
+                if had.permissions().readonly() {
+                    std::fs::remove_file(&to)?;
+                }
+            }
+            std::fs::copy(e.path(), &to)?;
         } else if ty.is_symlink() {
-            copy_link(&e.path(), &to.join(&name))?;
+            let link = std::fs::read_link(e.path())?;
+            if had.is_some() {
+                if std::fs::read_link(&to)? == link {
+                    continue;
+                }
+                std::fs::remove_file(&to)?;
+            }
+            make_link(&link, &to)?;
         }
     }
     Ok(())
 }
 
 #[cfg(unix)]
-fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
+fn make_link(to: &Path, at: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(to, at)
 }
 
 /// Windows has no one kind of link, and needs a right to make any.
 #[cfg(not(unix))]
-fn copy_link(_: &Path, _: &Path) -> std::io::Result<()> {
+fn make_link(_: &Path, _: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
