@@ -15,7 +15,7 @@
 //! and its dev-dependencies are dependencies.
 
 use anyhow::{Context, Result, bail};
-use cargo_metadata::{Metadata, Package, PackageId, Target};
+use cargo_metadata::{Metadata, Package, PackageId};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -589,11 +589,7 @@ impl Build<'_> {
         if let Some(of_script) = self.script_cfgs.get(&p.id) {
             cfg.set.extend(Cfg::parse(&of_script.join("\n")).set);
         }
-        let of_unit = |t: &&Target| match &unit.bin {
-            Some(bin) => t.is_bin() && t.name == *bin,
-            None => t.is_lib() || t.is_proc_macro(),
-        };
-        let target = p.targets.iter().find(of_unit);
+        let target = p.targets.iter().find(|t| unit.is_built_from(t));
         let target = target.with_context(|| format!("`{}` has no target", unit.name))?;
         let rel = target.src_path.as_std_path().strip_prefix(&unit.root)?;
         let dir = self.out.join(copy);

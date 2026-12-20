@@ -8,17 +8,21 @@
 //!
 //! One build of the workspace, with Charon's driver as the compiler, compiles
 //! every crate for its metadata and records how; `cargo` keeps what is still
-//! current from one port to the next. The driver is then run again, as
-//! recorded, for each crate to translate that has no translation yet, so a
-//! crate is translated once, whichever crates are translated beside it.
+//! current from one port to the next. The driver is run again, as recorded,
+//! for each crate to translate that has no translation yet, so a crate is
+//! translated once, whichever crates are translated beside it.
 //!
 //! Which crates those are can depend on the translations: `--max-depth` goes
-//! by what ported code names (see `Unit::depth`). So they are made level by
-//! level: the members, then the crates that those name, and so on.
+//! by what ported code names (see `Unit::depth`). So a crate is translated
+//! when the build has compiled it and a translation is found to name it, the
+//! members first, while the build compiles the rest (see [`translate`]).
+//!
+//! The crate the translations merge into is kept too (see [`Kept`]): a port
+//! whose build leaves every translation as it was reads that one.
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{
-    DependencyKind, Message, Metadata, MetadataCommand, Package, PackageId, Target,
+    Artifact, DependencyKind, Message, Metadata, MetadataCommand, Package, PackageId, Target,
 };
 use charon_lib::ast::{
     AstVisitable, File, FileId, FileName, FunSource, GenericArgs, IndexVec, ItemId, Name, PathElem,
@@ -41,7 +45,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::Sender;
 
 use crate::Stages;
 use crate::kept::{self, Kept, Part};
@@ -431,14 +436,21 @@ fn keep_current(dest: &Path, driver: &Driver, options: &str) -> Result<()> {
     Ok(std::fs::write(stamp, state)?)
 }
 
-/// Builds the workspace with Charon's driver as the compiler, which compiles
-/// each crate for its metadata alone and records in `dest` how `cargo` had it
-/// compiled. `cargo` decides what to compile. To it, the record of a crate is
-/// a file the crate was made from, so it compiles a crate again when the
-/// record is gone, as it does when a source file is not what it was. The
-/// driver takes the translation of a crate it compiles out of `dest`: that is
-/// of what the crate was before.
-fn run_cargo(driver: &Driver, ws: &Workspace, units: &[Unit], dest: &Path) -> Result<ScriptCfgs> {
+/// Starts a build of the workspace with Charon's driver as the compiler,
+/// which compiles each crate for its metadata alone and records in `dest` how
+/// `cargo` had it compiled. `cargo` decides what to compile. To it, the record
+/// of a crate is a file the crate was made from, so it compiles a crate again
+/// when the record is gone, as it does when a source file is not what it was.
+/// The driver takes the translation of a crate it compiles out of `dest`:
+/// that is of what the crate was before. The compilations take their turns
+/// from `jobs`.
+fn start_build(
+    driver: &Driver,
+    ws: &Workspace,
+    units: &[Unit],
+    dest: &Path,
+    jobs: &jobserver::Client,
+) -> Result<Child> {
     let mut cmd = driver.cargo();
     cmd.current_dir(&ws.meta.workspace_root)
         .env("RUSTC_WRAPPER", &driver.path)
@@ -471,15 +483,71 @@ fn run_cargo(driver: &Driver, ws: &Workspace, units: &[Unit], dest: &Path) -> Re
         .arg(target_lexicon::HOST.to_string())
         .args(["--message-format", "json-render-diagnostics"])
         .stdout(Stdio::piped());
-    let mut child = cmd.spawn().context("running `cargo`")?;
-    let messages = child.stdout.take().context("`cargo` has no output")?;
+    jobs.configure(&mut cmd);
+    cmd.spawn().context("running `cargo`")
+}
+
+/// What happens while the workspace is built and its units are translated.
+enum Event {
+    /// `cargo` has a unit compiled: it compiled it, or found it `fresh`.
+    Compiled { unit: usize, fresh: bool },
+    /// The build ended, with the `--cfg`s of its build scripts if it went
+    /// well.
+    Built(Result<ScriptCfgs>),
+    /// A unit has its translation.
+    Translated(usize, Result<Box<Translated>>),
+}
+
+/// The translation of a unit, read alone.
+struct Translated {
+    part: Part,
+    listing: Listing,
+    /// Whether the driver made it for this port.
+    now: bool,
+}
+
+/// The unit among `units` that `artifact` is of, if `cargo` made it for the
+/// target: what it makes for build scripts and macros to use is of no unit.
+fn unit_of(units: &[Unit], artifact: &Artifact) -> Option<usize> {
+    let triple = target_lexicon::HOST.to_string();
+    let files = &artifact.filenames;
+    if !(files.iter()).any(|f| f.components().any(|c| c.as_str() == triple)) {
+        return None;
+    }
+    units.iter().position(|u| {
+        u.package == artifact.package_id
+            && u.tested == artifact.profile.test
+            && u.is_built_from(&artifact.target)
+    })
+}
+
+/// Follows `build`, a build of `ws` that [`start_build`] started, to its end:
+/// tells `events` of each of `units` that it has compiled, and returns the
+/// `--cfg`s its build scripts pass to rustc.
+fn watch(
+    mut build: Child,
+    ws: &Workspace,
+    units: &[Unit],
+    events: &Sender<Event>,
+) -> Result<ScriptCfgs> {
+    let messages = build.stdout.take().context("`cargo` has no output")?;
     let mut cfgs = ScriptCfgs::new();
     for message in Message::parse_stream(std::io::BufReader::new(messages)) {
-        if let Message::BuildScriptExecuted(script) = message? {
-            cfgs.insert(script.package_id, script.cfgs);
+        match message? {
+            Message::BuildScriptExecuted(script) => {
+                cfgs.insert(script.package_id, script.cfgs);
+            }
+            Message::CompilerArtifact(artifact) => {
+                if let Some(unit) = unit_of(units, &artifact) {
+                    let fresh = artifact.fresh;
+                    // Nobody listens once the translations have failed.
+                    let _ = events.send(Event::Compiled { unit, fresh });
+                }
+            }
+            _ => {}
         }
     }
-    if !child.wait()?.success() {
+    if !build.wait()?.success() {
         let hint = if ws.tests {
             "; with `--no-tests` the members' dev-dependencies need not build"
         } else {
@@ -528,50 +596,6 @@ fn record_of<'r>(records: &'r [String], u: &Unit) -> Result<&'r str> {
             u.name
         ),
     }
-}
-
-/// Has the driver translate each of `units` as the record in `dest` named by
-/// its stem says, as many at a time as there are cores: the translations
-/// share the cores through a job server, as the compilations of a build do.
-fn translate_units(
-    driver: &Driver,
-    options: &str,
-    dest: &Path,
-    units: &[(&Unit, &str)],
-) -> Result<()> {
-    let cores = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
-    let jobs = &jobserver::Client::new(cores).context("making a job server")?;
-    let translate = |stem: &str, token: std::io::Result<jobserver::Acquired>| -> Result<Output> {
-        let _held = token?;
-        let record = dest.join(format!("{stem}{RECORD_EXTENSION}"));
-        let mut cmd = driver.translation(&record, options)?;
-        jobs.configure(&mut cmd);
-        cmd.output()
-            .with_context(|| format!("running {}", driver.path.display()))
-    };
-    let outputs: Vec<Result<Output>> = std::thread::scope(|s| {
-        let running: Vec<_> = units
-            .iter()
-            .map(|(_, stem)| {
-                // A translation is one of the jobs the server counts.
-                let token = jobs.acquire();
-                s.spawn(move || translate(stem, token))
-            })
-            .collect();
-        let join = |t: std::thread::ScopedJoinHandle<_>| match t.join() {
-            Ok(output) => output,
-            Err(panic) => std::panic::resume_unwind(panic),
-        };
-        running.into_iter().map(join).collect()
-    });
-    for ((unit, _), output) in units.iter().zip(outputs) {
-        let output = output?;
-        std::io::stderr().lock().write_all(&output.stderr)?;
-        if !output.status.success() {
-            bail!("charon failed to translate `{}`", unit.name);
-        }
-    }
-    Ok(())
 }
 
 /// Gives each of `units` its depth, going by what the translations so far
@@ -628,13 +652,20 @@ struct Apart {
 /// Translates the crates of `ws`, each on its own. Charon's translations are
 /// kept in `kept`, or with what the build under Charon leaves in the target
 /// directory. Also gives the `--cfg`s of the build scripts of that build.
+///
+/// A crate kept in Rust is not translated: what the others use of it is in
+/// their translations, without the bodies. Which crates are kept can depend
+/// on the translations, so a crate is translated once the build has compiled
+/// it and the translations so far show that it is not kept, while the build
+/// goes on: the compilations and the translations share the cores through
+/// one job server.
 pub(crate) fn translate(
     charon: &Path,
     ws: &Workspace,
     kept: Option<&Path>,
     stages: &mut Stages,
 ) -> Result<(Translations, ScriptCfgs)> {
-    let started = std::time::Instant::now();
+    let began = std::time::Instant::now();
     let mut units = units(ws)?;
     let in_target = ws
         .meta
@@ -648,9 +679,6 @@ pub(crate) fn translate(
     let driver = Driver::of(charon)?;
     let options = charon_args(dest)?;
     keep_current(dest, &driver, &options)?;
-    let cfgs = run_cargo(&driver, ws, &units, dest)?;
-    stages.part("cargo");
-    let records = records(dest)?;
     let covers = (
         &ws.meta.workspace_root,
         &ws.name,
@@ -660,104 +688,166 @@ pub(crate) fn translate(
         ws.max_depth,
     );
     let kept = Kept::new(dest, &covers, &units)?;
-    let translation = |stem: &str| dest.join(format!("{stem}{TRANSLATION_EXTENSION}"));
-    let current = |unit: usize| {
-        let stem = record_of(&records, units.get(unit)?).ok()?;
-        Some(stem.to_owned())
-    };
-    if let Some((merged, depths)) = kept.find(&current, &translation)? {
-        for (unit, depth) in units.iter_mut().zip(depths) {
-            unit.depth = depth;
-        }
-        stages.part("find the merged crate");
-        let made = Made::Before(merged);
-        return Ok((Translations { units, made, kept }, cfgs));
-    }
     let scratch = tempfile::tempdir().context("creating a scratch directory")?;
     let units_path = scratch.path().join("units.json");
     let to = std::io::BufWriter::new(std::fs::File::create(&units_path)?);
     // Read for what the units are and how they are named, which is settled.
     serde_json::to_writer(to, &units)?;
-    let mut files: BTreeMap<usize, PathBuf> = BTreeMap::new();
-    let mut parts: Vec<Part> = vec![];
-    let mut listings: BTreeMap<usize, Listing> = BTreeMap::new();
-    // A crate kept in Rust is not translated: what the others use of it is
-    // in their translations, without the bodies. Each round translates the
-    // crates that the translations so far show are not kept, a level of
-    // depth at a time when depth is what keeps a crate.
-    loop {
-        let level: Vec<usize> = (0..units.len())
-            .filter(|i| !files.contains_key(i) && !ws.keeps_in_rust(&units[*i]))
-            .collect();
-        if level.is_empty() {
-            break;
-        }
-        let mut missing: Vec<(&Unit, &str)> = vec![];
-        for &i in &level {
-            let stem = record_of(&records, &units[i])?;
-            let file = translation(stem);
-            if !file.exists() {
-                missing.push((&units[i], stem));
+    let exe = std::env::current_exe().context("locating this executable")?;
+    let cores = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let jobs = jobserver::Client::new(cores).context("making a job server")?;
+    let translation = |stem: &str| dest.join(format!("{stem}{TRANSLATION_EXTENSION}"));
+    // The translation of the unit numbered `own` and named `name`, which the
+    // driver makes as the record named by `stem` says if there is none.
+    let translated = |own: usize, name: &str, stem: &str| -> Result<Translated> {
+        let _turn = jobs.acquire()?;
+        let file = translation(stem);
+        let now = !file.exists();
+        if now {
+            let record = dest.join(format!("{stem}{RECORD_EXTENSION}"));
+            let mut cmd = driver.translation(&record, &options)?;
+            jobs.configure(&mut cmd);
+            let output = cmd
+                .output()
+                .with_context(|| format!("running {}", driver.path.display()))?;
+            std::io::stderr().lock().write_all(&output.stderr)?;
+            if !output.status.success() {
+                bail!("charon failed to translate `{name}`");
             }
-            files.insert(i, file);
         }
-        translate_units(&driver, &options, dest, &missing)?;
-        let (of_level, made) = (level.len(), missing.len());
-        stages.part(&format!("charon ({of_level} crates, {made} of them now)"));
-        let part = |i: &usize| -> Result<Part> {
-            let stem = record_of(&records, &units[*i])?;
-            Ok((*i, stem.to_owned(), kept::hash(&files[i])?))
-        };
-        parts.extend(level.par_iter().map(part).collect::<Result<Vec<_>>>()?);
-        let read = level.iter().map(|i| (*i, &files[i]));
-        listings.extend(list(read, &units_path, scratch.path())?);
-        let named = listings.iter().map(|(i, l)| (*i, &l.named)).collect();
-        set_depths(&mut units, &named);
-        stages.part("list files");
-    }
-    let all = format!("charon ({} of {} crates)", files.len(), units.len());
-    stages.beside(&all, started.elapsed());
-    parts.sort_unstable();
+        Ok(Translated {
+            part: (own, stem.to_owned(), kept::hash(&file)?),
+            listing: list(&exe, &file, own, &units_path, scratch.path())?,
+            now,
+        })
+    };
+    let (send, events) = std::sync::mpsc::channel();
+    let build = start_build(&driver, ws, &units, dest, &jobs)?;
+    let found = std::thread::scope(|s| -> Result<_> {
+        let built = units.clone();
+        let watching = send.clone();
+        s.spawn(move || {
+            let cfgs = watch(build, ws, &built, &watching);
+            let _ = watching.send(Event::Built(cfgs));
+        });
+        let mut cfgs = None;
+        let mut failed = None;
+        // The units `cargo` has compiled, and those whose translations were
+        // asked for.
+        let mut compiled = BTreeSet::new();
+        let mut asked = BTreeSet::new();
+        let mut found: BTreeMap<usize, Translated> = BTreeMap::new();
+        // A build that compiles nothing may leave the translations that the
+        // merged crate an earlier port kept is of, so that none is read.
+        let mut reads = false;
+        loop {
+            let built = cfgs.is_some() || failed.is_some();
+            if reads && failed.is_none() {
+                let ready: Vec<usize> = (0..units.len())
+                    .filter(|i| cfgs.is_some() || compiled.contains(i))
+                    .filter(|i| !asked.contains(i) && !ws.keeps_in_rust(&units[*i]))
+                    .collect();
+                let records = if ready.is_empty() {
+                    vec![]
+                } else {
+                    records(dest)?
+                };
+                for i in ready {
+                    let stem = record_of(&records, &units[i])?.to_owned();
+                    let name = units[i].name.clone();
+                    let (send, translated) = (send.clone(), &translated);
+                    asked.insert(i);
+                    s.spawn(move || {
+                        let found = translated(i, &name, &stem).map(Box::new);
+                        // Nobody listens once another translation has failed.
+                        let _ = send.send(Event::Translated(i, found));
+                    });
+                }
+            }
+            if built && found.len() == asked.len() {
+                break;
+            }
+            match events.recv()? {
+                Event::Compiled { unit, fresh } => {
+                    compiled.insert(unit);
+                    reads |= !fresh;
+                }
+                Event::Built(Ok(of_scripts)) => {
+                    stages.part("cargo");
+                    let records = records(dest)?;
+                    let current = |unit: usize| {
+                        let stem = record_of(&records, units.get(unit)?).ok()?;
+                        Some(stem.to_owned())
+                    };
+                    if let Some(kept) = kept.find(&current, &translation)? {
+                        stages.part("find the merged crate");
+                        return Ok((of_scripts, Err(kept)));
+                    }
+                    cfgs = Some(of_scripts);
+                    reads = true;
+                }
+                Event::Built(Err(e)) => failed = failed.or(Some(e)),
+                Event::Translated(i, Ok(translated)) => {
+                    found.insert(i, *translated);
+                    let named = found.iter().map(|(i, t)| (*i, &t.listing.named));
+                    set_depths(&mut units, &named.collect());
+                }
+                Event::Translated(i, Err(e)) => {
+                    asked.remove(&i);
+                    failed = failed.or(Some(e));
+                }
+            }
+        }
+        match (cfgs, failed) {
+            (Some(cfgs), None) => Ok((cfgs, Ok(found))),
+            (_, Some(e)) => Err(e),
+            (None, None) => bail!("the build under Charon did not end"),
+        }
+    });
+    let (cfgs, found) = found?;
+    let found = match found {
+        Ok(found) => found,
+        Err((merged, depths)) => {
+            for (unit, depth) in units.iter_mut().zip(depths) {
+                unit.depth = depth;
+            }
+            let made = Made::Before(merged);
+            return Ok((Translations { units, made, kept }, cfgs));
+        }
+    };
+    let now = found.values().filter(|t| t.now).count();
+    let all = format!(
+        "charon ({} of {} crates, {now} of them now)",
+        found.len(),
+        units.len()
+    );
+    stages.part("charon after cargo");
+    stages.beside(&all, began.elapsed());
+    let file = |t: &Translated| translation(&t.part.1);
     let made = Made::Apart(Apart {
-        translated: files.keys().copied().collect(),
-        files: files.into_values().collect(),
-        parts,
-        listings: listings.into_values().collect(),
+        translated: found.keys().copied().collect(),
+        files: found.values().map(file).collect(),
+        parts: found.values().map(|t| t.part.clone()).collect(),
+        listings: found.into_values().map(|t| t.listing).collect(),
         scratch,
     });
     Ok((Translations { units, made, kept }, cfgs))
 }
 
-/// Reads each of `translations`, the file of a unit by the unit's number, in
-/// a process of its own.
-fn list<'f>(
-    translations: impl Iterator<Item = (usize, &'f PathBuf)>,
-    units: &Path,
-    scratch: &Path,
-) -> Result<Vec<(usize, Listing)>> {
-    let exe = std::env::current_exe().context("locating this executable")?;
-    let (jobs, lists): (Vec<Vec<std::ffi::OsString>>, Vec<(usize, PathBuf)>) = translations
-        .map(|(own, f)| {
-            let list = scratch.join(format!("files_{own}.json"));
-            let job = vec![
-                "list-files".into(),
-                f.into(),
-                own.to_string().into(),
-                units.into(),
-                list.clone().into(),
-            ];
-            (job, (own, list))
-        })
-        .unzip();
-    run_parallel(&exe, &jobs)?;
-    let read = |(own, l): &(usize, PathBuf)| -> Result<(usize, Listing)> {
-        let file = std::fs::File::open(l).with_context(|| format!("opening {}", l.display()))?;
-        Ok((
-            *own,
-            serde_json::from_reader(std::io::BufReader::new(file))?,
-        ))
-    };
-    lists.par_iter().map(read).collect()
+/// What the translation `file` of the unit numbered `own` tells, which a
+/// process of its own reads; `exe` is this program.
+fn list(exe: &Path, file: &Path, own: usize, units: &Path, scratch: &Path) -> Result<Listing> {
+    let list = scratch.join(format!("files_{own}.json"));
+    let status = Command::new(exe)
+        .arg("list-files")
+        .args([file, Path::new(&own.to_string()), units, &list])
+        .status()
+        .with_context(|| format!("running {}", exe.display()))?;
+    if !status.success() {
+        bail!("reading {} failed", file.display());
+    }
+    let list = std::fs::File::open(&list).with_context(|| format!("opening {}", list.display()))?;
+    Ok(serde_json::from_reader(std::io::BufReader::new(list))?)
 }
 
 impl Translations {

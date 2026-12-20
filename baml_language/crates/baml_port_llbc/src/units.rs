@@ -47,6 +47,15 @@ impl Unit {
     pub(crate) fn shares_name(&self) -> bool {
         self.name != self.rustc_name
     }
+
+    /// Whether `target`, a target of the unit's package, is what the unit is
+    /// built from.
+    pub(crate) fn is_built_from(&self, target: &Target) -> bool {
+        match &self.bin {
+            Some(bin) => target.is_bin() && target.name == *bin,
+            None => target.is_lib() || target.is_proc_macro(),
+        }
+    }
 }
 
 /// The directory whose files Charon writes as `/cargo/...`.
