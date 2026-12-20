@@ -15,7 +15,8 @@ const HANDLES: [(&str, &str, &str); 2] = [
 /// The class of `rstd` that the std type `id` is a handle of. A `ReadDir` is
 /// an iterator over one.
 pub(crate) fn handle(cx: &Cx, id: impl Into<ItemId>) -> Option<&'static str> {
-    (cx.item_key(id) == "std::fs::File").then_some("File")
+    let id = id.into();
+    (matches!(id, ItemId::Type(_)) && cx.item_key(id) == "std::fs::File").then_some("File")
 }
 
 /// The Rust path of the type that the handle `class` holds.
