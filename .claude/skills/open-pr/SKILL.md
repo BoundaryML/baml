@@ -15,24 +15,27 @@ Core rule: show **what a user of BAML sees before this change and what they see 
 
 ## 2. Identify the base commit
 
-Always compare against the PR's **actual target branch** — the parent branch for a stacked PR, or `canary` for a normal PR.
+Always compare against the PR's **actual target branch** — the parent branch for a stacked PR, or `canary` for a normal PR. Fetch the target ref from the PR's target remote (`upstream` if working from a fork, otherwise `origin`) so `FETCH_HEAD` is up to date (fetching does not touch your working tree or trigger a rebuild):
 
-Pick the baseline commit with developer speed in mind (rebuilding `baml_language` after syncing against a moved target branch can be expensive):
+```bash
+git fetch "<remote>" "<target-branch>"
+```
 
-- **Default (fast, avoids unnecessary rebuilds):** use the merge-base with the PR's target branch (`<target>` = your stacked parent branch, or your local/tracking `canary`):
+Then pick the baseline commit with developer speed in mind (rebuilding `baml_language` against a moved target tip can be expensive):
+
+- **Default (fast, avoids unnecessary rebuilds):** use the merge-base with `FETCH_HEAD`:
   ```bash
-  BASE_SHA=$(git merge-base HEAD "<target>")
+  BASE_SHA=$(git merge-base HEAD FETCH_HEAD)
   SHORT_BASE=$(git rev-parse --short=10 "$BASE_SHA")
   ```
-- **Sync with the remote target tip only when it's worth the rebuild cost** — for example, your branch is stale and recent commits on the target branch touch the same subsystem/crates, or your PR depends on/interacts with a recent change there. Fetch from the PR's target remote (`upstream` if working from a fork, otherwise `origin`) and resolve `FETCH_HEAD` (works in single-branch clones too):
+- **Compare against the remote target tip only when it's worth the rebuild cost** — for example, your branch is stale and recent commits on the target branch touch the same subsystem/crates, or your PR depends on/interacts with a recent change there:
   ```bash
-  git fetch "<remote>" "<target-branch>"
   BASE_SHA=$(git rev-parse FETCH_HEAD)
   SHORT_BASE=$(git rev-parse --short=10 "$BASE_SHA")
   ```
   If you compare against a newer remote tip, make sure the difference you report comes from your branch rather than unrelated commits in between (rebase/merge first if they overlap).
 
-Whatever commit you run `before` against, name that exact `$SHORT_BASE` honestly in the PR description (e.g. `before is <sha> (base commit on canary)` or `before is <sha> (tip of <parent>)`).
+Whatever commit you run `before` against, name that exact `$SHORT_BASE` honestly in the PR description (e.g. `before is <sha>, the base commit on canary` or `before is <sha>, the tip of <parent>`).
 
 ## 3. Capture real before/after output
 
@@ -56,7 +59,7 @@ Design 1–3 small programs, commands, or failing tests that show every user-vis
   - Bad: `feat(compiler): add generic_alias axis and fixpoint bound lowerer`
 - **Body structure**:
   1. Optional first line if stacked: `Stacked on #<number>.`
-  2. `## Why` — 1–3 plain sentences, numbered outcomes, and the base commit line (`before is <short-sha>, the tip of canary, and after is this branch.` — or name the stacked parent branch).
+  2. `## Why` — 1–3 plain sentences, numbered outcomes, and the base commit line naming the exact baseline you ran against (e.g. `before is <short-sha>, the base commit on canary, and after is this branch.` — or name the stacked parent branch / remote tip if that is what you used).
   3. `## 1. <Outcome>` (and `## 2.`, etc.) — start with the BAML program, command, or CI failure, followed by `- Before:` and `- After:` with verbatim copied output.
   4. `## Notes` — who is NOT affected, what breaks (with exact new error text), what you left out on purpose and why, and what any modified tests still catch.
 - **Hard rules check before opening/editing**:
