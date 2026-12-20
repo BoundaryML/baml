@@ -1755,3 +1755,823 @@ impl impls::root::Namespace for Package {
         "Tier 1 should still prune pure BAML test: {tier1_stdout}"
     );
 }
+
+fn run_ci_cli(dir: &Path, args: &[&str]) -> Output {
+    command(dir, args)
+        .env("CI", "1")
+        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+        .output()
+        .expect("run baml")
+}
+
+fn clear_symbol_hashes(dir: &Path) {
+    for entry in glob::glob(&format!(
+        "{}/.baml/rust/target/*/*/symbol-hashes",
+        dir.display()
+    ))
+    .unwrap()
+    .flatten()
+    {
+        fs::remove_dir_all(entry).unwrap();
+    }
+}
+
+#[test]
+fn incremental_rust_direct_dep_prunes_pure_and_untouched_dep_fns() {
+    if cfg!(windows) {
+        return;
+    }
+    let project = Project::empty();
+    let dir = project.path("");
+    project.write(
+        "baml.workspace.toml",
+        "[rust]\nprofile = \"dev\"\n\n[dependencies]\ncrypto = { path = \"packages/crypto\" }\n",
+    );
+    project.write(".gitignore", ".baml/\n");
+    project.write(
+        "packages/crypto/baml.toml",
+        "[package]\nname = \"crypto\"\n",
+    );
+    project.write(
+        "packages/crypto/baml_src/lib.baml",
+        r#"
+//baml:effects none
+rust function sign(n: int) -> int
+
+//baml:effects none
+rust function verify(n: int) -> int
+"#,
+    );
+    project.write(
+        "packages/crypto/baml_src/lib.rs",
+        r#"
+use baml_crypto::impls;
+
+baml_crypto::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn sign(n: i64) -> i64 {
+        n.wrapping_mul(3).wrapping_add(1)
+    }
+
+    fn verify(n: i64) -> i64 {
+        n.wrapping_mul(5)
+    }
+}
+"#,
+    );
+    project.write(
+        "apps/app/baml.toml",
+        "[package]\nname = \"app\"\n\n[dependencies]\ncrypto = { workspace = true }\n",
+    );
+    project.write(
+        "apps/app/baml_src/main.baml",
+        r#"
+test "calls sign" {
+    assert.equal(crypto.sign(2), 7)
+}
+
+test "calls verify" {
+    assert.equal(crypto.verify(2), 10)
+}
+
+test "pure local" {
+    assert.equal(1 + 1, 2)
+}
+"#,
+    );
+
+    let check = run_ci_cli(&dir, &["check", "--rust", "-p", "app"]);
+    assert!(check.status.success(), "{}", text(&check));
+
+    common::git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    common::git(&dir, &["add", "."]);
+    common::git(&dir, &["commit", "--quiet", "-m", "base"]);
+
+    // Warm Tier 2 baseline snapshot on clean HEAD.
+    let warm = run_ci_cli(&dir, &["test", "--native", "-p", "app", "--all"]);
+    assert!(warm.status.success(), "{}", text(&warm));
+
+    // Edit ONLY `sign` in `packages/crypto/baml_src/lib.rs`.
+    project.write(
+        "packages/crypto/baml_src/lib.rs",
+        r#"
+use baml_crypto::impls;
+
+baml_crypto::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn sign(n: i64) -> i64 {
+        n.wrapping_mul(11).wrapping_add(7)
+    }
+
+    fn verify(n: i64) -> i64 {
+        n.wrapping_mul(5)
+    }
+}
+"#,
+    );
+
+    // Tier 2: ONLY "calls sign" runs; both "calls verify" and "pure local" are pruned!
+    let tier2 = run_ci_cli(
+        &dir,
+        &["test", "--native", "-p", "app", "--list", "--since", "HEAD"],
+    );
+    assert!(tier2.status.success(), "{}", text(&tier2));
+    let tier2_out = String::from_utf8_lossy(&tier2.stdout);
+    assert!(tier2_out.contains("root::calls sign"), "{tier2_out}");
+    assert!(
+        !tier2_out.contains("root::calls verify"),
+        "Tier 2 should prune untouched dep Rust fn `verify`: {tier2_out}"
+    );
+    assert!(
+        !tier2_out.contains("root::pure local"),
+        "Tier 2 should prune pure local test: {tier2_out}"
+    );
+
+    // Clear symbol-hashes -> Tier 1 selects both dep Rust callers, still pruning "pure local".
+    clear_symbol_hashes(&dir);
+    let tier1 = run_ci_cli(
+        &dir,
+        &["test", "--native", "-p", "app", "--list", "--since", "HEAD"],
+    );
+    assert!(tier1.status.success(), "{}", text(&tier1));
+    let tier1_out = String::from_utf8_lossy(&tier1.stdout);
+    assert!(tier1_out.contains("root::calls sign"), "{tier1_out}");
+    assert!(tier1_out.contains("root::calls verify"), "{tier1_out}");
+    assert!(
+        !tier1_out.contains("root::pure local"),
+        "Tier 1 should still prune pure local test: {tier1_out}"
+    );
+}
+
+#[test]
+fn incremental_rust_transitive_dep_chain_baml_and_rust() {
+    if cfg!(windows) {
+        return;
+    }
+    let project = Project::empty();
+    let dir = project.path("");
+    project.write(
+        "baml.workspace.toml",
+        "[rust]\nprofile = \"dev\"\n\n[dependencies]\nleaf = { path = \"packages/leaf\" }\nmid = { path = \"packages/mid\" }\n",
+    );
+    project.write(".gitignore", ".baml/\n");
+    project.write("packages/leaf/baml.toml", "[package]\nname = \"leaf\"\n");
+    let leaf_baml = r#"
+function tag_a() -> string { "a1" }
+function tag_b() -> string { "b1" }
+
+//baml:effects none
+rust function compute_a(x: int) -> int
+
+//baml:effects none
+rust function compute_b(x: int) -> int
+"#;
+    project.write("packages/leaf/baml_src/leaf.baml", leaf_baml);
+    project.write(
+        "packages/leaf/baml_src/lib.rs",
+        r#"
+use baml_leaf::impls;
+
+baml_leaf::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn compute_a(x: i64) -> i64 {
+        x.wrapping_add(10)
+    }
+
+    fn compute_b(x: i64) -> i64 {
+        x.wrapping_mul(4)
+    }
+}
+"#,
+    );
+    project.write(
+        "packages/mid/baml.toml",
+        "[package]\nname = \"mid\"\n\n[dependencies]\nleaf = { workspace = true }\n",
+    );
+    project.write(
+        "packages/mid/baml_src/mid.baml",
+        r#"
+function get_tag_a() -> string { leaf.tag_a() }
+function get_tag_b() -> string { leaf.tag_b() }
+function run_a(x: int) -> int { leaf.compute_a(x) }
+function run_b(x: int) -> int { leaf.compute_b(x) }
+"#,
+    );
+    project.write(
+        "apps/app/baml.toml",
+        "[package]\nname = \"app\"\n\n[dependencies]\nmid = { workspace = true }\n",
+    );
+    project.write(
+        "apps/app/baml_src/main.baml",
+        r#"
+test "via mid baml a" { assert.equal(mid.get_tag_a(), "a1") }
+test "via mid baml b" { assert.equal(mid.get_tag_b(), "b1") }
+test "via mid rust a" { assert.equal(mid.run_a(2), 12) }
+test "via mid rust b" { assert.equal(mid.run_b(2), 8) }
+test "app local" { assert.equal(2 + 2, 4) }
+"#,
+    );
+
+    let check = run_ci_cli(&dir, &["check", "--rust", "-p", "app"]);
+    assert!(check.status.success(), "{}", text(&check));
+
+    common::git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    common::git(&dir, &["add", "."]);
+    common::git(&dir, &["commit", "--quiet", "-m", "base"]);
+
+    let warm = run_ci_cli(&dir, &["test", "--native", "-p", "app", "--all"]);
+    assert!(warm.status.success(), "{}", text(&warm));
+
+    // 1. Edit ONLY `leaf.tag_a` (BAML in transitive dep's dep).
+    project.write(
+        "packages/leaf/baml_src/leaf.baml",
+        &leaf_baml.replace("\"a1\"", "\"a2\""),
+    );
+    let baml_edit = run_ci_cli(
+        &dir,
+        &["test", "--native", "-p", "app", "--list", "--since", "HEAD"],
+    );
+    assert!(baml_edit.status.success(), "{}", text(&baml_edit));
+    let baml_out = String::from_utf8_lossy(&baml_edit.stdout);
+    assert!(baml_out.contains("root::via mid baml a"), "{baml_out}");
+    assert!(!baml_out.contains("root::via mid baml b"), "{baml_out}");
+    assert!(!baml_out.contains("root::via mid rust a"), "{baml_out}");
+    assert!(!baml_out.contains("root::via mid rust b"), "{baml_out}");
+    assert!(!baml_out.contains("root::app local"), "{baml_out}");
+
+    // 2. Revert BAML and edit ONLY `leaf.compute_a` (Rust in transitive dep's dep).
+    project.write("packages/leaf/baml_src/leaf.baml", leaf_baml);
+    project.write(
+        "packages/leaf/baml_src/lib.rs",
+        r#"
+use baml_leaf::impls;
+
+baml_leaf::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn compute_a(x: i64) -> i64 {
+        x.wrapping_add(99)
+    }
+
+    fn compute_b(x: i64) -> i64 {
+        x.wrapping_mul(4)
+    }
+}
+"#,
+    );
+    let rust_edit = run_ci_cli(
+        &dir,
+        &["test", "--native", "-p", "app", "--list", "--since", "HEAD"],
+    );
+    assert!(rust_edit.status.success(), "{}", text(&rust_edit));
+    let rust_out = String::from_utf8_lossy(&rust_edit.stdout);
+    assert!(rust_out.contains("root::via mid rust a"), "{rust_out}");
+    assert!(
+        !rust_out.contains("root::via mid rust b"),
+        "Tier 2 should prune untouched transitive Rust fn: {rust_out}"
+    );
+    assert!(!rust_out.contains("root::via mid baml a"), "{rust_out}");
+    assert!(!rust_out.contains("root::via mid baml b"), "{rust_out}");
+    assert!(!rust_out.contains("root::app local"), "{rust_out}");
+}
+
+#[test]
+fn incremental_rust_class_drop_impl_marks_callers_dirty_tier2() {
+    if cfg!(windows) {
+        return;
+    }
+    let project = Project::empty();
+    let dir = project.path("");
+    project.write(
+        "baml.toml",
+        "[package]\nname = \"drop_test\"\n\n[rust]\nprofile = \"dev\"\n",
+    );
+    project.write(".gitignore", ".baml/\n");
+    project.write(
+        "baml_src/main.baml",
+        r#"
+rust class Counter {
+    //baml:effects none
+    rust function create(n: int) -> Counter
+    //baml:effects none
+    rust function value(self) -> int
+}
+
+//baml:effects none
+rust function other(x: int) -> int
+
+test "uses counter" {
+    let c = Counter.create(5);
+    assert.equal(c.value(), 5)
+}
+
+test "uses other" {
+    assert.equal(other(3), 9)
+}
+
+test "pure baml" {
+    assert.equal(1 + 1, 2)
+}
+"#,
+    );
+    let make_lib = |drop_delta: i64| {
+        format!(
+            r#"
+use std::sync::{{
+    Arc,
+    atomic::{{AtomicI64, Ordering::Relaxed}},
+}};
+
+use baml_drop_test::impls;
+
+baml_drop_test::link!(pub struct Package);
+
+static DROPPED: AtomicI64 = AtomicI64::new(0);
+
+pub struct Counter {{
+    n: i64,
+}}
+
+impl Drop for Counter {{
+    fn drop(&mut self) {{
+        DROPPED.fetch_add({drop_delta}, Relaxed);
+    }}
+}}
+
+impl impls::root::Namespace for Package {{
+    type Counter = Counter;
+
+    fn other(x: i64) -> i64 {{
+        x.wrapping_mul(3)
+    }}
+}}
+
+impl impls::root::Counter for Counter {{
+    fn create(n: i64) -> Arc<Self> {{
+        Arc::new(Self {{ n }})
+    }}
+
+    fn value(self: Arc<Self>) -> i64 {{
+        self.n
+    }}
+}}
+"#
+        )
+    };
+    project.write("baml_src/lib.rs", &make_lib(1));
+
+    let check = run_ci_cli(&dir, &["check", "--rust"]);
+    assert!(check.status.success(), "{}", text(&check));
+
+    common::git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    common::git(&dir, &["add", "."]);
+    common::git(&dir, &["commit", "--quiet", "-m", "base"]);
+
+    let warm = run_ci_cli(&dir, &["test", "--native", "--all"]);
+    assert!(warm.status.success(), "{}", text(&warm));
+
+    // Edit ONLY `impl Drop for Counter` (leaving `create`, `value`, and `other` untouched).
+    project.write("baml_src/lib.rs", &make_lib(42));
+
+    let tier2 = run_ci_cli(&dir, &["test", "--native", "--list", "--since", "HEAD"]);
+    assert!(tier2.status.success(), "{}", text(&tier2));
+    let out = String::from_utf8_lossy(&tier2.stdout);
+    assert!(
+        out.contains("root::uses counter"),
+        "editing Drop for rust class Counter must dirty Counter callers: {out}"
+    );
+    assert!(
+        !out.contains("root::uses other"),
+        "editing Drop for Counter should not dirty unrelated fn `other`: {out}"
+    );
+    assert!(!out.contains("root::pure baml"), "{out}");
+}
+
+#[test]
+fn incremental_rust_sibling_path_crate_tier1_and_tier2() {
+    if cfg!(windows) {
+        return;
+    }
+    let project = Project::empty();
+    let dir = project.path("");
+    project.write(".gitignore", ".baml/\nshared_rust/target/\n");
+    project.write(
+        "shared_rust/Cargo.toml",
+        "[package]\nname = \"shared_rust\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    project.write(
+        "shared_rust/src/lib.rs",
+        r#"
+#[inline(never)]
+pub fn shared_a(x: i64) -> i64 {
+    x.wrapping_add(1)
+}
+
+#[inline(never)]
+pub fn shared_b(x: i64) -> i64 {
+    x.wrapping_mul(2)
+}
+"#,
+    );
+    project.write(
+        "baml_app/baml.toml",
+        "[package]\nname = \"baml_app\"\n\n[rust]\nprofile = \"dev\"\n",
+    );
+    project.write(
+        "baml_app/baml_src/main.baml",
+        r#"
+//baml:effects none
+rust function fn_a(x: int) -> int
+
+//baml:effects none
+rust function fn_b(x: int) -> int
+
+test "calls a" { assert.equal(fn_a(2), 3) }
+test "calls b" { assert.equal(fn_b(2), 4) }
+test "pure baml" { assert.equal(1 + 1, 2) }
+"#,
+    );
+    project.write(
+        "baml_app/baml_src/lib.rs",
+        r#"
+use baml_baml_app::impls;
+
+baml_baml_app::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn fn_a(x: i64) -> i64 {
+        shared_rust::shared_a(x)
+    }
+
+    fn fn_b(x: i64) -> i64 {
+        shared_rust::shared_b(x)
+    }
+}
+"#,
+    );
+
+    let app_dir = dir.join("baml_app");
+    // Scaffold `baml_app/Cargo.toml` first, then add sibling path dep `shared_rust`.
+    let _ = run_ci_cli(&app_dir, &["check"]);
+    let cargo_toml_path = app_dir.join("Cargo.toml");
+    let cargo_toml = fs::read_to_string(&cargo_toml_path).unwrap();
+    fs::write(
+        &cargo_toml_path,
+        cargo_toml.replace(
+            "[dependencies]\n",
+            "[dependencies]\nshared_rust = { path = \"../shared_rust\" }\n",
+        ),
+    )
+    .unwrap();
+    let check = run_ci_cli(&app_dir, &["check", "--rust"]);
+    assert!(check.status.success(), "{}", text(&check));
+
+    common::git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    common::git(&dir, &["add", "."]);
+    common::git(&dir, &["commit", "--quiet", "-m", "base"]);
+
+    let warm = run_ci_cli(&app_dir, &["test", "--native", "--all"]);
+    assert!(warm.status.success(), "{}", text(&warm));
+
+    // Edit ONLY `shared_a` in external sibling crate `../shared_rust/src/lib.rs`.
+    project.write(
+        "shared_rust/src/lib.rs",
+        r#"
+#[inline(never)]
+pub fn shared_a(x: i64) -> i64 {
+    x.wrapping_add(100)
+}
+
+#[inline(never)]
+pub fn shared_b(x: i64) -> i64 {
+    x.wrapping_mul(2)
+}
+"#,
+    );
+
+    // Tier 2: narrows across sibling path crate to ONLY "calls a"!
+    let tier2 = run_ci_cli(&app_dir, &["test", "--native", "--list", "--since", "HEAD"]);
+    assert!(tier2.status.success(), "{}", text(&tier2));
+    let tier2_out = String::from_utf8_lossy(&tier2.stdout);
+    assert!(tier2_out.contains("root::calls a"), "{tier2_out}");
+    assert!(
+        !tier2_out.contains("root::calls b"),
+        "Tier 2 should prune untouched sibling fn `shared_b`: {tier2_out}"
+    );
+    assert!(!tier2_out.contains("root::pure baml"), "{tier2_out}");
+
+    // Clear symbol-hashes -> Tier 1 detects sibling path crate edit, prunes "pure baml".
+    clear_symbol_hashes(&app_dir);
+    let tier1 = run_ci_cli(&app_dir, &["test", "--native", "--list", "--since", "HEAD"]);
+    assert!(tier1.status.success(), "{}", text(&tier1));
+    let tier1_out = String::from_utf8_lossy(&tier1.stdout);
+    assert!(tier1_out.contains("root::calls a"), "{tier1_out}");
+    assert!(tier1_out.contains("root::calls b"), "{tier1_out}");
+    assert!(!tier1_out.contains("root::pure baml"), "{tier1_out}");
+}
+
+#[test]
+fn incremental_rust_scoped_cargo_lock_ignores_unrelated_crate_bump() {
+    if cfg!(windows) {
+        return;
+    }
+    let project = Project::empty();
+    let dir = project.path("");
+    project.write(
+        "baml.toml",
+        "[package]\nname = \"lock_scope\"\n\n[rust]\nprofile = \"dev\"\n",
+    );
+    project.write(".gitignore", ".baml/\n");
+    project.write(
+        "baml_src/main.baml",
+        r#"
+//baml:effects none
+rust function fmt_num(n: int) -> string
+
+test "calls rust" { assert.equal(fmt_num(7), "7") }
+test "pure baml" { assert.equal(1 + 1, 2) }
+"#,
+    );
+    project.write(
+        "baml_src/lib.rs",
+        r#"
+use baml_lock_scope::{BamlStr, impls};
+
+baml_lock_scope::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn fmt_num(n: i64) -> BamlStr {
+        let mut buf = itoa::Buffer::new();
+        buf.format(n).into()
+    }
+}
+"#,
+    );
+
+    let _ = run_ci_cli(&dir, &["check"]);
+    let cargo_toml_path = dir.join("Cargo.toml");
+    let cargo_toml = fs::read_to_string(&cargo_toml_path).unwrap();
+    fs::write(
+        &cargo_toml_path,
+        cargo_toml.replace("[dependencies]\n", "[dependencies]\nitoa = \"1\"\n"),
+    )
+    .unwrap();
+    let check = run_ci_cli(&dir, &["check", "--rust", "--offline"]);
+    assert!(check.status.success(), "{}", text(&check));
+
+    // Append an unrelated crate entry to `Cargo.lock` before committing `base`.
+    let lock_path = dir.join("Cargo.lock");
+    let orig_lock = fs::read_to_string(&lock_path).unwrap();
+    let lock_with_unrelated = format!(
+        "{orig_lock}\n[[package]]\nname = \"unrelated_dummy_crate\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n"
+    );
+    fs::write(&lock_path, &lock_with_unrelated).unwrap();
+
+    common::git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    common::git(&dir, &["add", "."]);
+    common::git(&dir, &["commit", "--quiet", "-m", "base"]);
+
+    // 1. Bump ONLY `unrelated_dummy_crate` in `Cargo.lock` -> 0 tests selected!
+    let bumped_unrelated = lock_with_unrelated.replace(
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    );
+    fs::write(&lock_path, &bumped_unrelated).unwrap();
+    let out_unrelated = run_ci_cli(
+        &dir,
+        &["test", "--native", "--offline", "--list", "--since", "HEAD"],
+    );
+    assert!(out_unrelated.status.success(), "{}", text(&out_unrelated));
+    let unrelated_stdout = String::from_utf8_lossy(&out_unrelated.stdout);
+    assert!(
+        !unrelated_stdout.contains("root::calls rust")
+            && !unrelated_stdout.contains("root::pure baml"),
+        "unrelated Cargo.lock bump must select 0 tests: {unrelated_stdout}"
+    );
+
+    // 2. Commit a base where `itoa` (in this package's Cargo closure) had a
+    //    different checksum, then restore the real valid `Cargo.lock` in the
+    //    working tree so Cargo compiles cleanly while `--since HEAD` sees
+    //    `itoa` changed -> selects "calls rust" and still prunes "pure baml"!
+    let mut lock_table: toml::Table = lock_with_unrelated.parse().unwrap();
+    let pkgs = lock_table["package"].as_array_mut().unwrap();
+    let mut touched_itoa = false;
+    for pkg in pkgs {
+        if pkg.get("name").and_then(toml::Value::as_str) == Some("itoa") {
+            pkg.as_table_mut().unwrap().insert(
+                "checksum".into(),
+                toml::Value::String(
+                    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc".into(),
+                ),
+            );
+            touched_itoa = true;
+        }
+    }
+    assert!(touched_itoa, "itoa must be present in Cargo.lock");
+    fs::write(&lock_path, toml::to_string(&lock_table).unwrap()).unwrap();
+    common::git(&dir, &["add", "Cargo.lock"]);
+    common::git(&dir, &["commit", "--quiet", "-m", "old itoa checksum"]);
+    // Restore the real valid `Cargo.lock` in the working tree.
+    fs::write(&lock_path, &lock_with_unrelated).unwrap();
+
+    let out_itoa = run_ci_cli(
+        &dir,
+        &["test", "--native", "--offline", "--list", "--since", "HEAD"],
+    );
+    assert!(out_itoa.status.success(), "{}", text(&out_itoa));
+    let itoa_stdout = String::from_utf8_lossy(&out_itoa.stdout);
+    assert!(
+        itoa_stdout.contains("root::calls rust"),
+        "in-closure Cargo.lock change must select Rust caller: {itoa_stdout}"
+    );
+    assert!(
+        !itoa_stdout.contains("root::pure baml"),
+        "in-closure Cargo.lock change should still prune pure BAML test: {itoa_stdout}"
+    );
+}
+
+#[test]
+fn incremental_rust_dep_info_include_str_outside_crate_dir() {
+    if cfg!(windows) {
+        return;
+    }
+    let project = Project::empty();
+    let dir = project.path("");
+    project.write(".gitignore", ".baml/\n");
+    project.write("data.txt", "hello-v1");
+    project.write(
+        "app/baml.toml",
+        "[package]\nname = \"incl_app\"\n\n[rust]\nprofile = \"dev\"\n",
+    );
+    project.write(
+        "app/baml_src/main.baml",
+        r#"
+//baml:effects none
+rust function greeting() -> string
+
+test "calls rust" { assert.equal(greeting(), "hello-v1") }
+test "pure baml" { assert.equal(1 + 1, 2) }
+"#,
+    );
+    project.write(
+        "app/baml_src/lib.rs",
+        r#"
+use baml_incl_app::{BamlStr, impls};
+
+baml_incl_app::link!(pub struct Package);
+
+const DATA: &str = include_str!("../../data.txt");
+
+impl impls::root::Namespace for Package {
+    fn greeting() -> BamlStr {
+        DATA.into()
+    }
+}
+"#,
+    );
+
+    let app_dir = dir.join("app");
+    let check = run_ci_cli(&app_dir, &["check", "--rust"]);
+    assert!(check.status.success(), "{}", text(&check));
+
+    common::git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    common::git(&dir, &["add", "."]);
+    common::git(&dir, &["commit", "--quiet", "-m", "base"]);
+
+    // Warm build writes `.d` dep-info files into `.baml/rust/target/`.
+    let warm = run_ci_cli(&app_dir, &["test", "--native", "--all"]);
+    assert!(warm.status.success(), "{}", text(&warm));
+    // Clear Tier 2 snapshots so we specifically test Tier 1 `.d` dep-info detection!
+    clear_symbol_hashes(&app_dir);
+
+    // Edit `data.txt` outside the crate directory without touching any `.rs` or `.baml`.
+    project.write("data.txt", "hello-v2");
+
+    let out = run_ci_cli(&app_dir, &["test", "--native", "--list", "--since", "HEAD"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("root::calls rust"),
+        "editing external include_str! input tracked in .d must dirty Rust package: {stdout}"
+    );
+    assert!(
+        !stdout.contains("root::pure baml"),
+        "pure BAML test should stay pruned: {stdout}"
+    );
+}
+
+#[test]
+fn incremental_rust_adding_new_rust_function_prunes_existing_tier2() {
+    if cfg!(windows) {
+        return;
+    }
+    let project = Project::empty();
+    let dir = project.path("");
+    project.write(
+        "baml.toml",
+        "[package]\nname = \"add_fn\"\n\n[rust]\nprofile = \"dev\"\n",
+    );
+    project.write(".gitignore", ".baml/\n");
+    project.write(
+        "baml_src/main.baml",
+        r#"
+//baml:effects none
+rust function alpha(x: int) -> int
+
+//baml:effects none
+rust function beta(x: int) -> int
+
+test "calls alpha" { assert.equal(alpha(2), 5) }
+test "calls beta" { assert.equal(beta(2), 14) }
+test "pure baml" { assert.equal(1 + 1, 2) }
+"#,
+    );
+    project.write(
+        "baml_src/lib.rs",
+        r#"
+use baml_add_fn::impls;
+
+baml_add_fn::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn alpha(x: i64) -> i64 {
+        x.wrapping_mul(2).wrapping_add(1)
+    }
+
+    fn beta(x: i64) -> i64 {
+        x.wrapping_mul(7)
+    }
+}
+"#,
+    );
+
+    let check = run_ci_cli(&dir, &["check", "--rust"]);
+    assert!(check.status.success(), "{}", text(&check));
+
+    common::git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    common::git(&dir, &["add", "."]);
+    common::git(&dir, &["commit", "--quiet", "-m", "base"]);
+
+    let warm = run_ci_cli(&dir, &["test", "--native", "--all"]);
+    assert!(warm.status.success(), "{}", text(&warm));
+
+    // Add a brand-new `rust function gamma`, rotating `rust_interface_digest`
+    // and every connector's mangled symbol name.
+    project.write(
+        "baml_src/main.baml",
+        r#"
+//baml:effects none
+rust function alpha(x: int) -> int
+
+//baml:effects none
+rust function beta(x: int) -> int
+
+//baml:effects none
+rust function gamma(x: int) -> int
+
+test "calls alpha" { assert.equal(alpha(2), 5) }
+test "calls beta" { assert.equal(beta(2), 14) }
+test "calls gamma" { assert.equal(gamma(2), 20) }
+test "pure baml" { assert.equal(1 + 1, 2) }
+"#,
+    );
+    project.write(
+        "baml_src/lib.rs",
+        r#"
+use baml_add_fn::impls;
+
+baml_add_fn::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn alpha(x: i64) -> i64 {
+        x.wrapping_mul(2).wrapping_add(1)
+    }
+
+    fn beta(x: i64) -> i64 {
+        x.wrapping_mul(7)
+    }
+
+    fn gamma(x: i64) -> i64 {
+        x.wrapping_mul(10)
+    }
+}
+"#,
+    );
+
+    let out = run_ci_cli(&dir, &["test", "--native", "--list", "--since", "HEAD"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("root::calls gamma"), "{stdout}");
+    assert!(
+        !stdout.contains("root::calls alpha"),
+        "adding new rust function should keep untouched `alpha` pruned under Tier 2: {stdout}"
+    );
+    assert!(
+        !stdout.contains("root::calls beta"),
+        "adding new rust function should keep untouched `beta` pruned under Tier 2: {stdout}"
+    );
+    assert!(!stdout.contains("root::pure baml"), "{stdout}");
+}

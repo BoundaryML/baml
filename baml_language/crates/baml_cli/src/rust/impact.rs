@@ -573,6 +573,7 @@ fn local_crate_dir_changed(
 ) -> Result<bool> {
     let pathspec = dir.to_string_lossy().into_owned();
     let baml_dir = home_dir.join(".baml");
+    let home_lock = home_dir.join(CARGO_LOCK);
     let target_dir = dir.join("target");
 
     let diff = git_output(
@@ -609,6 +610,12 @@ fn local_crate_dir_changed(
         let rel = std::str::from_utf8(raw)?;
         let abs = top.join(rel);
         if abs.starts_with(&baml_dir) || abs.starts_with(&target_dir) {
+            continue;
+        }
+        // `home/Cargo.lock` is diffed by `scoped_cargo_lock_changed` (scoped
+        // to this package's resolved Cargo dependency closure) rather than
+        // invalidating unconditionally here.
+        if abs == home_lock {
             continue;
         }
         if only_rust_managed && !is_rust_managed_file(dir, &abs) {

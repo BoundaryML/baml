@@ -172,9 +172,7 @@ pub(crate) fn diff_package_hashes(
     let mut dirty: BTreeSet<String> = BTreeSet::new();
     for (item, head_conn) in &head.connectors {
         match base.connectors.get(item) {
-            Some(base_conn)
-                if base_conn.closure_hash == head_conn.closure_hash
-                    && base_conn.writable_statics == head_conn.writable_statics => {}
+            Some(base_conn) if base_conn.closure_hash == head_conn.closure_hash => {}
             _ => {
                 dirty.insert(item.clone());
             }
@@ -460,26 +458,30 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
     }
 
     fn hash_constructors(&self) -> (bool, String) {
-        let mut ctors: Vec<(String, usize, SectionIndex)> = Vec::new();
+        let mut ctors: Vec<(String, String)> = Vec::new();
         for (m_idx, member) in self.members.iter().enumerate() {
             for section in member.file.sections() {
                 let Ok(name) = section.name() else {
                     continue;
                 };
                 if is_constructor_section(name) && section.size() > 0 {
-                    ctors.push((format!("{}::{name}", member.name), m_idx, section.index()));
+                    let (sec_hash, _) = self.hash_root(GraphNode::Section(m_idx, section.index()));
+                    // Hash `(section_name, closure_hash)` without `member.name`
+                    // so recompiling an unrelated function in the same crate
+                    // (which changes the CGU filename hash) does not perturb
+                    // `init_hash` when the constructor itself did not change.
+                    ctors.push((name.to_owned(), sec_hash));
                 }
             }
         }
         if ctors.is_empty() {
             return (false, String::new());
         }
-        ctors.sort_by(|a, b| a.0.cmp(&b.0));
+        ctors.sort();
         let mut hasher = Sha256::new();
         hasher.update(b"baml-ctors-v1\0");
-        for (label, m_idx, sec_idx) in ctors {
-            let (sec_hash, _) = self.hash_root(GraphNode::Section(m_idx, sec_idx));
-            hasher.update(label.as_bytes());
+        for (sec_name, sec_hash) in ctors {
+            hasher.update(sec_name.as_bytes());
             hasher.update([0]);
             hasher.update(sec_hash.as_bytes());
             hasher.update([0]);
@@ -607,8 +609,10 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
 
         // Slice raw section bytes (empty for NOBITS / `.bss`), masking out
         // relocation displacement bytes so shifting addresses in the same `.o`
-        // do not perturb unchanged functions' hashes.
-        if let Ok(raw) = section.data() {
+        // do not perturb unchanged functions' hashes. Keep the unmasked raw
+        // slice around so Mach-O/COFF implicit addends can be read accurately.
+        let raw_bytes = section.data().ok();
+        if let Some(raw) = raw_bytes {
             let s = usize::try_from(start).unwrap_or(raw.len()).min(raw.len());
             let e = usize::try_from(end).unwrap_or(raw.len()).min(raw.len());
             let mut slice = raw[s..e].to_vec();
@@ -638,15 +642,47 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
                     };
                     if let Some(target_sec_idx) = target_sym.section_index() {
                         // Defined locally in this object file.
-                        let target_node = if target_sym.kind() == object::SymbolKind::Section {
-                            resolve_section_target(member, m_idx, target_sec_idx, reloc.addend())
+                        if target_sym.kind() == object::SymbolKind::Section {
+                            let (target_node, eff_addend) = resolve_section_reloc(
+                                member,
+                                m_idx,
+                                target_sec_idx,
+                                raw_bytes,
+                                off,
+                                &reloc,
+                            );
+                            let id = intern_node(target_node, visited, stack);
+                            hasher.update(b"INT\0");
+                            hasher.update(id.to_le_bytes());
+                            hasher.update(eff_addend.to_le_bytes());
                         } else {
-                            GraphNode::Symbol(m_idx, target_sym_idx)
-                        };
-                        let id = intern_node(target_node, visited, stack);
-                        hasher.update(b"INT\0");
-                        hasher.update(id.to_le_bytes());
-                        hasher.update(reloc.addend().to_le_bytes());
+                            let target_node = GraphNode::Symbol(m_idx, target_sym_idx);
+                            let id = intern_node(target_node, visited, stack);
+                            hasher.update(b"INT\0");
+                            hasher.update(id.to_le_bytes());
+                            hasher.update(reloc.addend().to_le_bytes());
+                            // If a non-zero addend lands outside `target_sym`'s
+                            // inferred span (e.g. Mach-O local symbol + offset
+                            // into a merged constant section), also resolve the
+                            // target at the effective section offset.
+                            if reloc.addend() != 0
+                                && let Some((sym_start, sym_end)) =
+                                    member.symbol_span(target_sec_idx, target_sym_idx)
+                                && let Some(effective) =
+                                    sym_start.checked_add_signed(reloc.addend())
+                                && (effective < sym_start || effective >= sym_end)
+                            {
+                                let extra = resolve_section_target(
+                                    member,
+                                    m_idx,
+                                    target_sec_idx,
+                                    i64::try_from(effective).unwrap_or(i64::MAX),
+                                );
+                                let extra_id = intern_node(extra, visited, stack);
+                                hasher.update(b"INT-OFF\0");
+                                hasher.update(extra_id.to_le_bytes());
+                            }
+                        }
                     } else if let Ok(raw_name) = target_sym.name() {
                         let norm = normalize_symbol_name(member.format, raw_name);
                         if let Some(&(other_m, other_s)) = self.globals.get(&norm) {
@@ -655,6 +691,27 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
                             hasher.update(b"ARC\0");
                             hasher.update(id.to_le_bytes());
                             hasher.update(reloc.addend().to_le_bytes());
+                            if reloc.addend() != 0 {
+                                let other_member = &self.members[other_m];
+                                if let Ok(other_sym) = other_member.file.symbol_by_index(other_s)
+                                    && let Some(other_sec) = other_sym.section_index()
+                                    && let Some((sym_start, sym_end)) =
+                                        other_member.symbol_span(other_sec, other_s)
+                                    && let Some(effective) =
+                                        sym_start.checked_add_signed(reloc.addend())
+                                    && (effective < sym_start || effective >= sym_end)
+                                {
+                                    let extra = resolve_section_target(
+                                        other_member,
+                                        other_m,
+                                        other_sec,
+                                        i64::try_from(effective).unwrap_or(i64::MAX),
+                                    );
+                                    let extra_id = intern_node(extra, visited, stack);
+                                    hasher.update(b"ARC-OFF\0");
+                                    hasher.update(extra_id.to_le_bytes());
+                                }
+                            }
                         } else {
                             // External symbol (libc / BAML runtime / OS lib).
                             hasher.update(b"EXT\0");
@@ -667,12 +724,18 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
                     }
                 }
                 RelocationTarget::Section(target_sec_idx) => {
-                    let target_node =
-                        resolve_section_target(member, m_idx, target_sec_idx, reloc.addend());
+                    let (target_node, eff_addend) = resolve_section_reloc(
+                        member,
+                        m_idx,
+                        target_sec_idx,
+                        raw_bytes,
+                        off,
+                        &reloc,
+                    );
                     let id = intern_node(target_node, visited, stack);
                     hasher.update(b"SEC\0");
                     hasher.update(id.to_le_bytes());
-                    hasher.update(reloc.addend().to_le_bytes());
+                    hasher.update(eff_addend.to_le_bytes());
                 }
                 RelocationTarget::Absolute => {
                     hasher.update(b"ABS\0");
@@ -699,6 +762,100 @@ fn intern_node(
     visited.insert(node, id);
     stack.push(node);
     id
+}
+
+/// Resolve a section-targeted relocation, handling both explicit addends (ELF
+/// RELA) and implicit in-section pointer addends (Mach-O `__mod_init_func`,
+/// vtables in `__DATA,__const`, and COFF).
+///
+/// Returns `(target_node, normalized_addend)` where `normalized_addend` is the
+/// offset relative to the resolved symbol (0 when pointing at the symbol's
+/// start, so shifting a symbol inside its section does not perturb the hash).
+fn resolve_section_reloc(
+    member: &ParsedMember<'_>,
+    m_idx: usize,
+    target_sec_idx: SectionIndex,
+    raw_bytes: Option<&[u8]>,
+    off: u64,
+    reloc: &object::Relocation,
+) -> (GraphNode, i64) {
+    if !reloc.has_implicit_addend() {
+        let node = resolve_section_target(member, m_idx, target_sec_idx, reloc.addend());
+        return (
+            node,
+            normalized_target_addend(member, target_sec_idx, node, reloc.addend()),
+        );
+    }
+    // Mach-O / COFF store the target address or section-relative offset inline
+    // in the raw relocation slot bytes.
+    let is_unsigned_ptr = matches!(
+        reloc.flags(),
+        RelocationFlags::MachO { r_type, .. } if r_type.0 == 0
+    ) || matches!(reloc.flags(), RelocationFlags::Coff { .. });
+    if is_unsigned_ptr
+        && let Some(raw) = raw_bytes
+        && let Ok(off_usize) = usize::try_from(off)
+        && let Ok(target_sec) = member.file.section_by_index(target_sec_idx)
+    {
+        let raw_val = match reloc.size() {
+            64 if off_usize.saturating_add(8) <= raw.len() => Some(u64::from_le_bytes([
+                raw[off_usize],
+                raw[off_usize + 1],
+                raw[off_usize + 2],
+                raw[off_usize + 3],
+                raw[off_usize + 4],
+                raw[off_usize + 5],
+                raw[off_usize + 6],
+                raw[off_usize + 7],
+            ])),
+            32 if off_usize.saturating_add(4) <= raw.len() => {
+                Some(u64::from(u32::from_le_bytes([
+                    raw[off_usize],
+                    raw[off_usize + 1],
+                    raw[off_usize + 2],
+                    raw[off_usize + 3],
+                ])))
+            }
+            _ => None,
+        };
+        if let Some(val) = raw_val {
+            // Mach-O stores the VM address in the `.o` file; COFF stores the
+            // section-relative offset directly.
+            let sec_off = if member.format == BinaryFormat::MachO {
+                val.checked_sub(target_sec.address())
+            } else {
+                Some(val)
+            };
+            if let Some(sec_off) = sec_off
+                && sec_off <= target_sec.size()
+            {
+                let addend = i64::try_from(sec_off).unwrap_or(i64::MAX);
+                let node = resolve_section_target(member, m_idx, target_sec_idx, addend);
+                return (
+                    node,
+                    normalized_target_addend(member, target_sec_idx, node, addend),
+                );
+            }
+        }
+    }
+    // Non-pointer implicit-addend section relocation: conservatively hash the
+    // entire target section so we never pick the wrong symbol at offset 0.
+    (GraphNode::Section(m_idx, target_sec_idx), reloc.addend())
+}
+
+fn normalized_target_addend(
+    member: &ParsedMember<'_>,
+    target_sec_idx: SectionIndex,
+    node: GraphNode,
+    sec_addend: i64,
+) -> i64 {
+    if let GraphNode::Symbol(_, sym_idx) = node
+        && let Some((sym_start, _)) = member.symbol_span(target_sec_idx, sym_idx)
+        && let Ok(sym_start_i64) = i64::try_from(sym_start)
+    {
+        return sec_addend.saturating_sub(sym_start_i64);
+    }
+    sec_addend
 }
 
 fn resolve_section_target(
@@ -926,7 +1083,7 @@ mod tests {
 
     use super::*;
 
-    fn compile_rust_staticlib(dir: &Path, name: &str, src: &str) -> PathBuf {
+    fn compile_rust_staticlib_with_opt(dir: &Path, name: &str, src: &str, opt: &str) -> PathBuf {
         let rs = dir.join(format!("{name}.rs"));
         let lib = dir.join(format!("lib{name}.a"));
         std::fs::write(&rs, src).unwrap();
@@ -935,7 +1092,7 @@ mod tests {
                 "--crate-type=staticlib",
                 "--edition=2024",
                 "-C",
-                "opt-level=2",
+                &format!("opt-level={opt}"),
                 "-C",
                 "panic=abort",
                 "-o",
@@ -950,6 +1107,10 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         lib
+    }
+
+    fn compile_rust_staticlib(dir: &Path, name: &str, src: &str) -> PathBuf {
+        compile_rust_staticlib_with_opt(dir, name, src, "2")
     }
 
     #[test]
@@ -1074,6 +1235,114 @@ pub extern "C" fn independent(x: i64) -> i64 {
         assert_eq!(
             diff_package_hashes(&base, &head),
             PackageRustImpact::DirtyAll
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn real_compiled_ctor_section_change_triggers_dirty_all() {
+        let tmp = tempfile::tempdir().unwrap();
+        let section = if cfg!(target_os = "macos") {
+            "__DATA,__mod_init_func"
+        } else {
+            ".init_array"
+        };
+        let make_src = |ctor_val: i64, fn_a_val: i64| {
+            format!(
+                r#"
+use std::sync::atomic::{{AtomicI64, Ordering}};
+
+#[unsafe(no_mangle)]
+pub static BOOT: AtomicI64 = AtomicI64::new(0);
+
+extern "C" fn my_ctor() {{
+    BOOT.store({ctor_val}, Ordering::SeqCst);
+}}
+
+#[used]
+#[unsafe(link_section = "{section}")]
+static INIT_FN: extern "C" fn() = my_ctor;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn conn_a(x: i64) -> i64 {{ x.wrapping_add({fn_a_val}) }}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn conn_b(x: i64) -> i64 {{ x.wrapping_mul(5) }}
+"#
+            )
+        };
+        let connectors = vec![
+            ("root.fn_a".to_string(), "conn_a".to_string()),
+            ("root.fn_b".to_string(), "conn_b".to_string()),
+        ];
+        let lib1 = compile_rust_staticlib(tmp.path(), "ctor1", &make_src(1, 10));
+        let lib2 = compile_rust_staticlib(tmp.path(), "ctor2", &make_src(2, 10));
+        let lib3 = compile_rust_staticlib(tmp.path(), "ctor3", &make_src(1, 99));
+        let h1 = hash_staticlib_connectors(&lib1, "prog", &connectors).unwrap();
+        let h2 = hash_staticlib_connectors(&lib2, "prog", &connectors).unwrap();
+        let h3 = hash_staticlib_connectors(&lib3, "prog", &connectors).unwrap();
+
+        assert!(h1.has_ctors, "expected real ctor section to be detected");
+        assert!(h2.has_ctors, "expected real ctor section to be detected");
+        assert_ne!(
+            h1.init_hash, h2.init_hash,
+            "editing ctor body must change init_hash"
+        );
+        // Editing the ctor body falls back conservatively to DirtyAll even though
+        // neither conn_a nor conn_b changed.
+        assert_eq!(diff_package_hashes(&h1, &h2), PackageRustImpact::DirtyAll);
+        // Keeping the ctor identical while editing only conn_a still narrows cleanly.
+        assert_eq!(h1.init_hash, h3.init_hash);
+        assert_eq!(
+            diff_package_hashes(&h1, &h3),
+            PackageRustImpact::DirtyItems(BTreeSet::from(["root.fn_a".to_string()]))
+        );
+    }
+
+    #[test]
+    fn dev_opt0_function_growing_above_unchanged_fn_keeps_hash_identical() {
+        let tmp = tempfile::tempdir().unwrap();
+        // `helper_before` sits ABOVE `conn_a`, and `conn_b` sits BELOW `conn_a`
+        // and calls `helper_before`. Growing `conn_a` by 100+ bytes of code in
+        // `-C opt-level=0` shifts `conn_b`'s address and its PC-relative `BL`
+        // displacement to `helper_before`; displacement masking must keep
+        // `conn_b`'s closure hash 100% identical.
+        let v1 = r#"
+#[inline(never)]
+fn helper_before(x: i64) -> i64 { x.wrapping_mul(7).wrapping_add(3) }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn conn_a(x: i64) -> i64 { x.wrapping_add(1) }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn conn_b(x: i64) -> i64 { helper_before(x).wrapping_add(9) }
+"#;
+        let v2 = r#"
+#[inline(never)]
+fn helper_before(x: i64) -> i64 { x.wrapping_mul(7).wrapping_add(3) }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn conn_a(mut x: i64) -> i64 { x = x.wrapping_mul(3); x = x.wrapping_add(5); x = x.wrapping_mul(7); x = x.wrapping_add(11); x = x.wrapping_mul(13); x = x.wrapping_add(17); x = x.wrapping_mul(19); x = x.wrapping_add(23); x = x.wrapping_mul(29); x = x.wrapping_add(31); x = x.wrapping_mul(37); x = x.wrapping_add(41); x = x.wrapping_mul(43); x = x.wrapping_add(47); x }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn conn_b(x: i64) -> i64 { helper_before(x).wrapping_add(9) }
+"#;
+        let connectors = vec![
+            ("root.fn_a".to_string(), "conn_a".to_string()),
+            ("root.fn_b".to_string(), "conn_b".to_string()),
+        ];
+        let lib1 = compile_rust_staticlib_with_opt(tmp.path(), "dev1", v1, "0");
+        let lib2 = compile_rust_staticlib_with_opt(tmp.path(), "dev2", v2, "0");
+        let h1 = hash_staticlib_connectors(&lib1, "prog", &connectors).unwrap();
+        let h2 = hash_staticlib_connectors(&lib2, "prog", &connectors).unwrap();
+
+        assert_eq!(
+            h1.connectors["root.fn_b"].closure_hash, h2.connectors["root.fn_b"].closure_hash,
+            "unchanged conn_b must keep identical hash under -C opt-level=0 when conn_a grows above it"
+        );
+        assert_eq!(
+            diff_package_hashes(&h1, &h2),
+            PackageRustImpact::DirtyItems(BTreeSet::from(["root.fn_a".to_string()]))
         );
     }
 }
