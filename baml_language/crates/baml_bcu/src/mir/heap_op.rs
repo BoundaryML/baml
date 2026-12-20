@@ -70,6 +70,8 @@ macro_rules! heap_op_table {
                 ChannelLen = channel_len(ch) => [channel_len(V(0))];
                 ChannelCapacity = channel_capacity(ch) => [channel_capacity(V(0))];
                 TaskIdEq = task_id_eq(lhs, rhs) => [task_id_eq(V(0), V(1))];
+                OsThreadIsCurrent = os_thread_is_current(thread) => [os_thread_is_current(V(0))];
+                OsThreadEq = os_thread_eq(lhs, rhs) => [os_thread_eq(V(0), V(1))];
             }
             /// Read-only on inputs, allocates on the GC heap, never throws on its own.
             ///
@@ -95,6 +97,7 @@ macro_rules! heap_op_table {
                 TaskIdHash = task_id_hash(id) => [task_id_hash(M, V(0))];
                 TaskIdToString = task_id_to_string(id) => [task_id_to_string(M, V(0))];
                 DeepCopy = deep_copy(val) => [deep_copy(M, V(0))];
+                OsThreadHash = os_thread_hash(thread) => [os_thread_hash(M, V(0))];
             }
             /// In-place mutation, zero GC allocation, infallible.
             ///
@@ -159,6 +162,8 @@ macro_rules! heap_op_table {
                 ErrorContextToString = error_context_to_string(ctx) => [error_context_to_string(M, V(0))];
                 EqualsEquals = equals_equals(lhs, rhs) => [value_eq(M, V(0), V(1))];
                 DispatchBinaryOp = dispatch_binary_op(op_tag, lhs, rhs) => [dispatch_binary_op(M, BinaryOps, I(0), V(1), V(2))];
+                OsThreadSpawn = os_thread_spawn(name, stack_size) => [os_thread_spawn(M, Class(OsThread), V(0), V(1))];
+                OsThreadMain = os_thread_main() => [os_thread_main(M, Class(OsThread))];
             }
             /// Suspending heap/scheduler operation that may yield the current task.
             ///

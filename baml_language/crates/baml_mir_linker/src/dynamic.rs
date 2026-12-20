@@ -1018,6 +1018,7 @@ fn collect_stub_well_known_types(
             WellKnownType::JsonSerializationError,
         ),
         (&["hash"], "DefaultHasher", WellKnownType::DefaultHasher),
+        (&["sys"], "OsThread", WellKnownType::OsThread),
         (&["ops"], "Ordering", WellKnownType::OrderingEnum),
     ];
 

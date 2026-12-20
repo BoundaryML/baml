@@ -501,9 +501,10 @@ impl FnCx<'_, '_> {
                     )
                 })
         };
-        Ok((slot("body")? & 0xFFFF)
-            | ((slot("semaphores")? & 0xFFFF) << 16)
-            | ((slot("cancel_tokens")? & 0xFFFF) << 32)
-            | ((slot("root")? & 0xFFFF) << 48))
+        Ok((slot("body")? & 0xFFF)
+            | ((slot("semaphores")? & 0xFFF) << 12)
+            | ((slot("cancel_tokens")? & 0xFFF) << 24)
+            | ((slot("root")? & 0xFFF) << 36)
+            | ((slot("os_thread")? & 0xFFF) << 48))
     }
 }

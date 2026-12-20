@@ -105,6 +105,9 @@ class Plan<T, E> {
     cancel_tokens: CancelToken[],
     /// Whether the task keeps running when its spawner is cancelled.
     root: bool,
+    /// When set, runs this task cooperatively on the given real OS thread
+    /// instead of the work-stealing pool. Not inherited by child `spawn`s.
+    os_thread: root.sys.OsThread?,
 
     /// A plan that runs `body`, with nothing added to it.
     function new(body: () -> T throws E, name: string? = null) -> Plan<T, E> throws never {
@@ -114,6 +117,7 @@ class Plan<T, E> {
             semaphores: [],
             cancel_tokens: [],
             root: false,
+            os_thread: null,
         }
     }
 
@@ -135,6 +139,7 @@ class Plan<T, E> {
             semaphores: self.semaphores,
             cancel_tokens: self.cancel_tokens,
             root: self.root,
+            os_thread: self.os_thread,
         }
     }
 

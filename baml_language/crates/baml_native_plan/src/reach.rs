@@ -297,6 +297,7 @@ named_types! {
     FutureState = ["future"] "State",
     CancelToken = ["spawn"] "CancelToken",
     TaskId = ["spawn"] "TaskId",
+    OsThread = ["sys"] "OsThread",
     Semaphore = ["sync"] "Semaphore",
     Permit = ["sync"] "Permit",
     Channel = ["sync"] "Channel",
@@ -349,6 +350,7 @@ const WELL_KNOWN_COUNT: usize = WellKnownType::OrderingEnum as usize + 1;
 const _: () = assert!(WellKnownClass::COUNT == WellKnownType::OrderingEnum as usize);
 const _: () = assert!(
     WellKnownClass::DefaultHasher.index() == WellKnownType::DefaultHasher as usize
+        && WellKnownClass::OsThread.index() == WellKnownType::OsThread as usize
         && WellKnownClass::JsonParseError.index() == WellKnownType::JsonParseError as usize
 );
 

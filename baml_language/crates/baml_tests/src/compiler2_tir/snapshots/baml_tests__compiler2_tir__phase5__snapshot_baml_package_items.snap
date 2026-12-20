@@ -365,6 +365,7 @@ namespace baml.sync:
   function atomic<R, E>
 namespace baml.sys:
   class HostInfo { methods: [] }
+  class OsThread { methods: [new, main, is_current, run] }
   class ProcessExit { methods: [ok] }
   type ProcessInput
   class ProcessOutput { methods: [ok] }
@@ -375,6 +376,9 @@ namespace baml.sys:
   class WritePipe { methods: [close, _write_some, _flush] }
   class _ProcessOptions { methods: [] }
   class _SubprocessState { methods: [wait, kill, close] }
+  function _os_thread_eq
+  function _os_thread_hash
+  function _os_thread_spawn
   function _run
   function _shell
   function _sleep

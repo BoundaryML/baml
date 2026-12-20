@@ -179,8 +179,8 @@ pub mod sync {
 }
 pub mod sys {
     pub use ::std_common_bindings::sys::{
-        _ProcessOptions, _SubprocessState, HostInfo, ProcessExit, ProcessOutput, ReadPipe,
-        ReadPipeLines, Stdin, Subprocess, WritePipe,
+        _ProcessOptions, _SubprocessState, HostInfo, OsThread, ProcessExit, ProcessOutput,
+        ReadPipe, ReadPipeLines, Stdin, Subprocess, WritePipe,
     };
 }
 pub mod time {

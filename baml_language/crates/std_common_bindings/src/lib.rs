@@ -4035,6 +4035,20 @@ impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::sys::HostI
         Self::Error(err)
     }
 }
+impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::sys::OsThread::Instance>>
+    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::sys::OsThread::Instance>>
+{
+    fn from(err: ::baml_native_rt::Root<'s, crate::sys::OsThread::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::sys::OsThread::Instance>>
+    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::sys::OsThread::Instance>>
+{
+    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::sys::OsThread::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
 impl ::core::convert::From<crate::sys::ProcessExit::Owned>
     for OwnedThrow<crate::sys::ProcessExit::Owned>
 {
@@ -24542,6 +24556,62 @@ pub mod sys {
                 }
             };
             unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+        }
+    }
+    pub mod OsThread {
+        pub struct Instance;
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_8_OsThread: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_8_OsThread,
+                    )
+                }
+            }
+        }
+        #[inline]
+        pub fn downcast<
+            'a,
+            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
+        >(
+            val: __R,
+        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_sys_8_OsThread: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::downcast_instance::<Instance>(
+                    val.into(),
+                    __baml_class_4_baml_1_3_sys_8_OsThread,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_3_sys_8_OsThread: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_3_sys_8_OsThread,
+                    value,
+                )
+            }
         }
     }
     pub mod ProcessExit {

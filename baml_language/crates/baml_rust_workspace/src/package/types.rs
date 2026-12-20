@@ -59,6 +59,7 @@ pub(super) enum RustTy {
     BigInt,
     Str,
     Bytes,
+    OsThread,
     Never,
     Json,
     /// Any type that Rust cannot describe. The value can be looked at with
@@ -299,6 +300,15 @@ impl<'a> Types<'a> {
                 .is_some_and(|package| package.is_baml)
     }
 
+    fn is_os_thread(&self, class: &TypeName) -> bool {
+        class.name().as_str() == "OsThread"
+            && matches!(class.namespace().as_slice(), [namespace] if namespace.as_str() == "sys")
+            && self
+                .packages
+                .get(class.key())
+                .is_some_and(|package| package.is_baml)
+    }
+
     // ── Aliases ──────────────────────────────────────────────────────────────
 
     /// What an alias stands for. `None` if it contains itself.
@@ -454,6 +464,9 @@ impl<'a> Types<'a> {
     }
 
     fn class(&mut self, head: &TypeName, nameable: bool) -> RustTy {
+        if self.is_os_thread(head) {
+            return RustTy::OsThread;
+        }
         let (Some(path), Some(ExportedType::Class { body, .. })) =
             (self.path(head), self.exported(head))
         else {
@@ -728,6 +741,7 @@ impl<'a> Types<'a> {
             | RustTy::Float
             | RustTy::Bool
             | RustTy::BigInt
+            | RustTy::OsThread
             | RustTy::Null => true,
             _ => false,
         }
@@ -860,6 +874,7 @@ enum Kind {
     Str,
     Bytes,
     BigInt,
+    OsThread,
     List,
     Map,
     Tuple(usize),
@@ -876,6 +891,7 @@ impl Kind {
             RustTy::Str => Self::Str,
             RustTy::Bytes => Self::Bytes,
             RustTy::BigInt => Self::BigInt,
+            RustTy::OsThread => Self::OsThread,
             RustTy::List(_) => Self::List,
             RustTy::Map(..) => Self::Map,
             RustTy::Tuple(items) => Self::Tuple(items.len()),
@@ -916,6 +932,7 @@ fn type_name(ty: &RustTy) -> String {
         RustTy::Str => "String".into(),
         RustTy::Bytes => "Bytes".into(),
         RustTy::BigInt => "BigInt".into(),
+        RustTy::OsThread => "OsThread".into(),
         RustTy::List(_) => "List".into(),
         RustTy::Map(..) => "Map".into(),
         RustTy::Tuple(_) => "Tuple".into(),
