@@ -1,18 +1,20 @@
 # BAML {{BAML_TOOLCHAIN_VERSION}}
 
-BAML is a statically-typed, expression-oriented *language* with `snake_case` methods, `name: type,` fields, enums, interfaces, generics, closures, optional chaining, backtick strings with `${...}` interpolation, `.to_string()` on any value, a real stdlib. And a declarative *DSL* for LLM calls (`function … { client: prompt: }`, `test`) that desugars into it, so a model's structured output is just a typed return value.
+BAML is a general-purpose, statically-typed, expression-oriented language, for anything from a script to a whole backend. It has `snake_case` methods, `name: type,` fields, enums, interfaces, generics, closures, optional chaining, backtick strings with `${...}` interpolation, typed errors, green threads, built-in tests and a real stdlib.
 
 It largely behaves like something between TypeScript and Rust: the syntax reads like TypeScript, and the semantics are stricter, closer to Rust (exhaustive `match`, typed errors). Write it in Rust's functional style: expressions instead of statements, `map`/`filter`/`reduce` instead of loops that mutate an accumulator, and `match` instead of `if` chains. Errors are thrown and declared with `throws`, which plays the role of Rust's `Result`; don't return sentinel values or error fields.
+
+Calling an LLM is also part of the language: a function with a `client` and a `prompt` instead of a body, whose return type is the schema of the reply. Run `baml skill show ai` before you write one.
 
 This is the core of the guide. Read the other topics as you need them:
 
 | Before you | Run |
 |---|---|
 | write more than a few lines of BAML | `baml skill show style` |
-| write a prompt, an agent or a tool, or debug a model call | `baml skill show ai` |
 | use classes, interfaces, `match`, closures, tuples or reflection | `baml skill show language` |
 | throw, catch or declare errors | `baml skill show errors` |
 | use `spawn`, `await`, locks, `defer` or cleanup | `baml skill show concurrency` |
+| write a prompt, an agent or a tool, or debug a model call | `baml skill show ai` |
 | choose what runs record, or keep a value out | `baml skill show tracing` |
 | work in a repo with several packages | `baml skill show workspaces` |
 
@@ -45,7 +47,7 @@ baml <command> --output-format json  # one JSON document on stdout, status on st
 **Check code quality as you go, not just at the end.** Run `baml codequality --functions` each time you finish a function or a piece of a feature, and look for anything that stands out: a function far more complex, more nested, or longer than the rest. Simplify those while the code is fresh, keeping the tests passing. Don't hill-climb the numbers: the metrics point at code worth a second look, and they aren't a score to lower. Splitting a function or moving logic around just to shrink a metric makes the code worse. `baml help codequality` explains each metric.
 
 - `baml build` can create a standalone native executable (or `--vm` / `--wasm` / `--recipe cloudflare-workers`).
-- **Call BAML from Python / TS.** Declare a `[bridge.<name>]` in `baml.toml`, run `baml bridge build`, then import the typed `baml_sdk`. Install + usage: `baml describe python` / `baml describe typescript` / `baml describe baml_sdk`. The selected toolchain must match the installed language bridge; use `baml toolchain use <channel-or-version>` to select it. Keep AI-related things and workflow logic in BAML as much as possible.
+- **Call BAML from Python / TS.** Declare a `[bridge.<name>]` in `baml.toml`, run `baml bridge build`, then import the typed `baml_sdk`. Install + usage: `baml describe python` / `baml describe typescript` / `baml describe baml_sdk`. The selected toolchain must match the installed language bridge; use `baml toolchain use <channel-or-version>` to select it. Prefer to write new logic in BAML, and keep the host code a thin caller.
 
 ## Silent traps
 
@@ -69,77 +71,99 @@ These compile and quietly do the wrong thing, or fail where TypeScript wouldn't:
 ## Example
 
 ```baml
-// The return type IS the schema; @description/@alias shape what the model sees.
-enum Priority {
-    High,
-    Low,
+enum Tier {
+    Free,
+    Pro,
 }
 
-class LineItem {
+class User {
     name: string,
-    amount: float,
-    priority: Priority,
+    tier: Tier,
+    score: int,
+
+    // static constructor (no self): called as `User.new(...)`
+    function new(name: string, score: int) -> Self {
+        User {
+            name: name,
+            tier: Tier.Pro,
+            score: score,
+        }
+    }
+
+    // method (bare self) + ${} interpolation (implicit .to_string() on the int)
+    function label(self) -> string {
+        `${self.name.to_upper_case()}:${self.score}`
+    }
+
+    // fields are MUTABLE like TS: assign / += on self in place; a side-effect method returns void
+    function celebrate(self) -> void {
+        self.score += 100;
+    }
 }
 
-class Invoice {
-    vendor: string @alias("seller"),
-    status: "draft" | "final" @description("invoice state"),
-    items: LineItem[],
-    note: string?,
+// inferred closures; sort_by_key; optional chaining + ?? over a possibly-null .at
+function top_label(us: User[]) -> string {
+    us.sort_by_key((u) -> { 0 - u.score }).at(0)?.label() ?? "none"
 }
 
-// Clients are ordinary values implementing `ai.Client`.
-// `env.OPENAI_API_KEY` is a late-bound reference resolved when a request runs.
-const Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
-
-// Compose reliability by wrapping a client. `Retry`/`RoundRobin` have `.new(...)`;
-// `Fallback` has no `.new`, so construct it as a class literal.
-const Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = 3);
-
-const Safe = ai.clients.Fallback {
-    members: [Reliable, anthropic.Client.new(model = "claude-sonnet-5-5")],
-};
-
-function Extract(raw: string) -> Invoice {
-    client: Reliable // or shorthand: "openai/gpt-6-luna"
-    prompt: `Extract the invoice. ${ctx.output_format()}\n${raw}`
+// map<string,int>: .get ?? default; explicit .to_string()
+function tier_counts(us: User[]) -> map<string, int> {
+    let counts: map<string, int> = {};
+    for (let u in us) {
+        counts.set(
+            u.tier.to_string(),
+            (counts.get(u.tier.to_string()) ?? 0) + 1,
+        );
+    }
+    counts
 }
 
-// Structured output is just a typed value - hand it to ordinary code.
-// Closure params/return infer from context; only the -> is required.
-// `min_amount` has a default - omit it, or pass it by name (`min_amount = 10.0`).
-function high_total(inv: Invoice, min_amount: float = 0.0) -> float {
-    inv.items
-        .filter((i) -> {
-            i.priority == Priority.High && i.amount >= min_amount
-        })
-        .reduce((a, i) -> { a + i.amount }, 0.0)
+// baml.json: decode<T>(text) and to<T>(j) read, stringify(v) and from(v) -> json write.
+// Options by name: naming = baml.json.Naming.Aliased (use @alias names), indent = 2 or "\t",
+// omit_nulls = true (leave out class fields holding null).
+function roundtrip(u: User) -> User {
+    baml.json.decode<User>(baml.json.stringify(u))
 }
 
-test "post-process a literal Invoice - no model call" {
-    let inv = Invoice {
-        vendor: "Acme",
-        status: "final",
-        note: null,
-        items: [
-            LineItem {
-                name: "srv",
-                amount: 900.0,
-                priority: Priority.High,
-            },
-            LineItem {
-                name: "mug",
-                amount: 12.0,
-                priority: Priority.Low,
-            },
-        ],
+// `catch` with a typed arm handles ONE specific error and lets the rest propagate:
+// a bad entry is skipped instead of failing the whole batch.
+function parse_scores(texts: string[]) -> int[] {
+    texts.filter_map((t) -> {
+        baml.Int.parse(t) catch (e) {
+            baml.errors.ParseError => null,
+        }
+    })
+}
+
+function truthy_label(s: string?) -> string {
+    if (s) {
+        "set"
+    } else {
+        "empty"
+    }
+}
+
+test "lang" {
+    let us = [User.new("ada", 90), User.new("bo", 30)];
+    log.info(us);
+    assert.equal(top_label(us), "ADA:90");
+    assert.equal(tier_counts(us).get("Pro") ?? 0, 2);
+    let kit = User.new("kit", 5);
+    kit.celebrate(); // mutate in place
+    kit.tier = Tier.Free; // direct field assignment
+    assert.equal(kit.score, 105);
+    let upgraded = User {
+        ...kit,
+        tier: Tier.Pro,
     };
-    assert.equal(high_total(inv), 900.0); // default min_amount = 0.0
-    assert.equal(high_total(inv, min_amount = 1000.0), 0.0); // keyword arg
-    // `Extract@spec(...)` binds the call without running it; `.parse` reads a saved reply.
-    let parsed =
-        Extract@spec("raw").parse(`{"seller":"Acme","status":"draft","items":[],"note":null}`);
-    assert.equal(parsed.vendor, "Acme")
+    assert.is_type<User>(upgraded);
+    assert.equal(upgraded.tier, Tier.Pro);
+    assert.equal(285 / 100, 2);
+    assert.equal(roundtrip(User.new("zoe", 7)).name, "zoe");
+    assert.equal(parse_scores(["42", "x", "7"]), [42, 7]);
+    assert.equal(truthy_label("value"), "set");
+    assert.equal(truthy_label(""), "empty");
+    assert.equal(truthy_label(null), "empty")
 }
 ```
 

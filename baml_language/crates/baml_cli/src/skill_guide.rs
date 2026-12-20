@@ -11,14 +11,14 @@ const VERSION_PLACEHOLDER: &str = "{{BAML_TOOLCHAIN_VERSION}}";
 pub(crate) enum SkillTopic {
     /// The style rules, each with a bad and a good form.
     Style,
-    /// Prompts, clients, agents, and debugging a recorded model call.
-    Ai,
     /// Classes, interfaces, patterns, closures, collections, reflection.
     Language,
     /// Throwing, catching and declaring errors.
     Errors,
     /// `spawn`, futures, locks, `defer` and cleanup.
     Concurrency,
+    /// Prompts, clients, agents, and debugging a recorded model call.
+    Ai,
     /// What runs record, and how to keep a value out.
     Tracing,
     /// Several packages in one repo.

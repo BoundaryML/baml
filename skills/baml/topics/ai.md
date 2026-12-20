@@ -67,3 +67,80 @@ test "Extract parses the recorded reply" {
     })
 }
 ```
+
+## Example: schema, attributes, clients, prompt and post-processing
+
+```baml
+// The return type IS the schema; @description/@alias shape what the model sees.
+enum Priority {
+    High,
+    Low,
+}
+
+class LineItem {
+    name: string,
+    amount: float,
+    priority: Priority,
+}
+
+class Invoice {
+    vendor: string @alias("seller"),
+    status: "draft" | "final" @description("invoice state"),
+    items: LineItem[],
+    note: string?,
+}
+
+// Clients are ordinary values implementing `ai.Client`.
+// `env.OPENAI_API_KEY` is a late-bound reference resolved when a request runs.
+const Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
+
+// Compose reliability by wrapping a client. `Retry`/`RoundRobin` have `.new(...)`;
+// `Fallback` has no `.new`, so construct it as a class literal.
+const Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = 3);
+
+const Safe = ai.clients.Fallback {
+    members: [Reliable, anthropic.Client.new(model = "claude-sonnet-5-5")],
+};
+
+function Extract(raw: string) -> Invoice {
+    client: Reliable // or shorthand: "openai/gpt-6-luna"
+    prompt: `Extract the invoice. ${ctx.output_format()}\n${raw}`
+}
+
+// Structured output is just a typed value - hand it to ordinary code.
+// Closure params/return infer from context; only the -> is required.
+// `min_amount` has a default - omit it, or pass it by name (`min_amount = 10.0`).
+function high_total(inv: Invoice, min_amount: float = 0.0) -> float {
+    inv.items
+        .filter((i) -> {
+            i.priority == Priority.High && i.amount >= min_amount
+        })
+        .reduce((a, i) -> { a + i.amount }, 0.0)
+}
+
+test "post-process a literal Invoice - no model call" {
+    let inv = Invoice {
+        vendor: "Acme",
+        status: "final",
+        note: null,
+        items: [
+            LineItem {
+                name: "srv",
+                amount: 900.0,
+                priority: Priority.High,
+            },
+            LineItem {
+                name: "mug",
+                amount: 12.0,
+                priority: Priority.Low,
+            },
+        ],
+    };
+    assert.equal(high_total(inv), 900.0); // default min_amount = 0.0
+    assert.equal(high_total(inv, min_amount = 1000.0), 0.0); // keyword arg
+    // `Extract@spec(...)` binds the call without running it; `.parse` reads a saved reply.
+    let parsed =
+        Extract@spec("raw").parse(`{"seller":"Acme","status":"draft","items":[],"note":null}`);
+    assert.equal(parsed.vendor, "Acme")
+}
+```
