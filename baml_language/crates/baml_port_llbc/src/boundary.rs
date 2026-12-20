@@ -524,6 +524,8 @@ struct Program<'a, 'c> {
     entries: Option<Vec<FunDeclId>>,
     /// The functions that a caller only passes to others, with those.
     passed: OnceCell<Vec<(FunDeclId, &'a BTreeSet<FunDeclId>)>>,
+    /// Each caller that only passes a function to others, with the function.
+    passers: OnceCell<FxHashSet<(FunDeclId, FunDeclId)>>,
 }
 
 impl<'a> Program<'a, '_> {
@@ -536,6 +538,20 @@ impl<'a> Program<'a, '_> {
             });
             passed.collect()
         })
+    }
+
+    /// Whether `f` only passes `g` to others. Few functions do, and this
+    /// is asked of every function looked at and each one it mentions.
+    fn passes(&self, f: FunDeclId, g: FunDeclId) -> bool {
+        let passers = self.passers.get_or_init(|| {
+            let uses = self.mentioned.uses.iter();
+            let passers = uses.flat_map(|(callee, us)| {
+                let passing = us.iter().filter(|u| u.passed_to.is_some());
+                passing.map(|u| (u.caller, *callee))
+            });
+            passers.collect()
+        });
+        passers.contains(&(f, g))
     }
 
     /// What holds while `bound_types` are the handles.
@@ -656,6 +672,7 @@ pub(crate) fn compute<'k>(
         statics: crate::statics::readers(cx, &local_fns, &mentioned.globals),
         entries: crate::emit::roots(cx),
         passed: OnceCell::new(),
+        passers: OnceCell::new(),
     };
     let mut freed = BTreeSet::new();
     let mut bound_for = vec![];
@@ -1235,7 +1252,9 @@ impl<'a> At<'a, '_, '_> {
     /// Whether `f` only passes `g` to callees that are `kept` in Rust, which
     /// call it there: no BAML runs it for `f`.
     fn only_passed(&self, f: FunDeclId, g: FunDeclId, kept: impl Fn(FunDeclId) -> bool) -> bool {
-        let to = self.uses(g).and_then(|uses| passed_to(uses, f));
+        let to = (self.program.passes(f, g))
+            .then(|| self.uses(g).and_then(|uses| passed_to(uses, f)))
+            .flatten();
         to.is_some_and(|to| to.iter().all(|c| kept(*c)))
     }
 

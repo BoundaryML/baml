@@ -2440,10 +2440,13 @@ impl<'a> Cx<'a> {
             let renamed = renamed.iter().filter_map(|id| names.named_for.get(id));
             let moving: BTreeSet<FunDeclId> =
                 renamed.flatten().chain(&names.unsettled).copied().collect();
+            // The namespaces whose groups are others than they were.
+            let mut regrouped: BTreeSet<Vec<String>> = BTreeSet::new();
             for f in moving {
                 let (key, _) = self.fn_group(&self.k.fun_decls[f]);
                 let was = names.groups.get_mut(&f).expect("its group was kept");
                 if key != *was {
+                    regrouped.extend([was.0.clone(), key.0.clone()]);
                     scope.remove(was, ItemId::Fun(f));
                     scope.add(key.clone(), ItemId::Fun(f));
                     *was = key;
@@ -2464,6 +2467,9 @@ impl<'a> Cx<'a> {
                     for named in basis.named {
                         names.named_for.entry(named).or_default().push(d.def_id);
                     }
+                    if seen > 0 {
+                        regrouped.insert(key.0.clone());
+                    }
                     scope.add(key, ItemId::Fun(d.def_id));
                 }
             }
@@ -2474,8 +2480,27 @@ impl<'a> Cx<'a> {
                     let key = (self.ns_of(g.def_id), self.short(g.def_id).to_uppercase());
                     scope.add(key, ItemId::Global(g.def_id));
                 }
+                (scope.names, scope.given) = self.unique(&scope.groups, scope.groups.iter());
             }
-            (scope.names, scope.given) = self.unique(&scope.groups);
+            // The names of a namespace depend on its groups alone.
+            for ns in regrouped {
+                let from = (ns, String::new());
+                let within = |key: &GroupKey| key.0 == from.0;
+                let groups = scope.groups.range(&from..);
+                let groups = groups.take_while(|(key, _)| within(key));
+                let (new, given) = self.unique(&scope.groups, groups);
+                let old = scope.given.range(&from..).take_while(|key| within(key));
+                let old: Vec<GroupKey> = old.cloned().collect();
+                for key in &old {
+                    scope.given.remove(key);
+                }
+                scope.names.extend(new);
+                scope.given.extend(given);
+            }
+            debug_assert!(
+                (scope.names.clone(), scope.given.clone())
+                    == self.unique(&scope.groups, scope.groups.iter())
+            );
             names.values = Some(Arc::clone(&made));
             names.fun_slots = slots;
             names.values_hold = true;
@@ -2535,7 +2560,7 @@ impl<'a> Cx<'a> {
                     }
                 }
             }
-            let (new, given) = self.unique(&scope.groups);
+            let (new, given) = self.unique(&scope.groups, scope.groups.iter());
             // The groups of functions were made with the names there were.
             let renamed = scope.names.iter();
             let renamed = renamed.filter(|(id, name)| new.get(id) != Some(name));
@@ -2547,19 +2572,22 @@ impl<'a> Cx<'a> {
         })
     }
 
-    /// One name per item: a group's natural name when it is alone in its
-    /// namespace, otherwise that name extended until it is free. Gives the
-    /// names of the items that are not alone too, with their namespaces.
-    fn unique(
+    /// One name per item of the groups `of`, which are all those of
+    /// `groups` in the namespaces they are in: a group's natural name when
+    /// it is alone in its namespace, otherwise that name extended until it
+    /// is free. Gives the names of the items that are not alone too, with
+    /// their namespaces.
+    fn unique<'g>(
         &self,
         groups: &BTreeMap<GroupKey, Vec<ItemId>>,
+        of: impl Iterator<Item = (&'g GroupKey, &'g Vec<ItemId>)>,
     ) -> (BTreeMap<ItemId, String>, BTreeSet<GroupKey>) {
         let alone = |key: &GroupKey| groups.get(key).is_some_and(|ids| ids.len() == 1);
         let mut given: BTreeSet<GroupKey> = BTreeSet::new();
         let mut out = BTreeMap::new();
         // How far the numbers of each name have got.
         let mut numbers: HashMap<GroupKey, usize> = HashMap::new();
-        for ((ns, base), ids) in groups {
+        for ((ns, base), ids) in of {
             if let [id] = ids.as_slice() {
                 out.insert(*id, base.clone());
                 continue;
