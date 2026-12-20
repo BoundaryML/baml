@@ -11,6 +11,7 @@
 use crate::cx::{Adt, Cx};
 use crate::patch::Sources;
 use crate::visit::VisitOnce;
+use self::flat::Flat;
 use baml_codegen::Ty as B;
 use charon_lib::ast::llbc_ast as llbc;
 use charon_lib::ast::{
@@ -22,7 +23,7 @@ use charon_lib::ast::{
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use syn::spanned::Spanned;
@@ -31,6 +32,7 @@ use syn::visit_mut::VisitMut;
 
 mod borrows;
 mod fields;
+mod flat;
 mod scope;
 
 /// Statements of a ported function that run in Rust.
@@ -253,6 +255,7 @@ pub(crate) struct Memo {
     /// by where they start and end.
     tried: RefCell<HashMap<FunDeclId, Tried>>,
     leaves: RefCell<HashMap<FunDeclId, Rc<Leaves>>>,
+    flat: RefCell<HashMap<FunDeclId, Rc<Flat>>>,
     /// Whether each function asked about is one only tests have.
     only_in_tests: RefCell<HashMap<FunDeclId, bool>>,
 }
@@ -262,6 +265,7 @@ impl Memo {
     pub(crate) fn forget(&mut self, f: FunDeclId) {
         self.tried.get_mut().remove(&f);
         self.leaves.get_mut().remove(&f);
+        self.flat.get_mut().remove(&f);
     }
 }
 
@@ -637,6 +641,13 @@ impl<'c, 'a> Outliner<'c, 'a> {
         found
     }
 
+    /// The statements of the body of `own`, read once.
+    fn flat(&self, own: &Own) -> Rc<Flat> {
+        let mut known = self.memo.flat.borrow_mut();
+        let flat = known.entry(own.d.def_id);
+        Rc::clone(flat.or_insert_with(|| Rc::new(Flat::of(&own.body.body))))
+    }
+
     /// What [`mentioned`] gives for each leaf statement of `body`, the body of
     /// `f`.
     fn leaves(&self, f: FunDeclId, body: &llbc::Block) -> Rc<Leaves> {
@@ -744,48 +755,16 @@ impl<'c, 'a> Outliner<'c, 'a> {
                 mentioned.insert(l.index());
             });
         }
-        // The statements that are not outside: those taken, what is nested
-        // in them, and the storage markers.
-        let is_gone = |s: &llbc::Statement| {
-            ids.contains(&s.id)
-                || matches!(
-                    s.kind,
-                    llbc::StatementKind::StorageLive(_) | llbc::StatementKind::StorageDead(_)
-                )
-        };
-        let mut gone: HashSet<*const llbc::Statement> = HashSet::new();
-        body.body.dyn_visit_in_body(|s: &llbc::Statement| {
-            if !gone.contains(&std::ptr::from_ref(s)) && is_gone(s) {
-                s.dyn_visit_in_body(|nested: &llbc::Statement| {
-                    gone.insert(std::ptr::from_ref(nested));
-                });
-            }
+        let flat = self.flat(own);
+        let flat::Outside {
+            locals: mut outside,
+            drops,
+        } = flat.outside(&ids);
+        outside.extend(1..=body.locals.arg_count);
+        let drops = drops.iter().filter(|(_, l, ty)| {
+            mentioned.contains(l) && !outside.contains(l) && self.cx.drops(ty)
         });
-        let mut outside: BTreeSet<usize> = (1..=body.locals.arg_count).collect();
-        body.body.dyn_visit_in_body(|s: &llbc::Statement| {
-            // A drop of a local outside says only that the local ends there.
-            if !gone.contains(&std::ptr::from_ref(s))
-                && !matches!(s.kind, llbc::StatementKind::Drop { .. })
-            {
-                each_local(s, &is_gone, &mut |l| {
-                    outside.insert(l);
-                });
-            }
-        });
-        let mut drops = BTreeSet::new();
-        body.body.dyn_visit_in_body(|s: &llbc::Statement| {
-            if gone.contains(&std::ptr::from_ref(s)) {
-                return;
-            }
-            if let llbc::StatementKind::Drop { place, .. } = &s.kind
-                && let Some(l) = place.local_id().map(LocalId::index)
-                && mentioned.contains(&l)
-                && !outside.contains(&l)
-                && self.cx.drops(&place.ty)
-            {
-                drops.insert(s.id);
-            }
-        });
+        let drops: BTreeSet<llbc::StatementId> = drops.map(|(id, ..)| *id).collect();
         if !drops.is_empty() && !is_last && !returning {
             return Err("it would drop a value before its scope ends".into());
         }
@@ -1709,38 +1688,6 @@ impl Changes {
             });
         }
         out
-    }
-}
-
-/// Applies `f` to each local `s` mentions itself: not in a branch of it or
-/// in its loop, and not in a statement nested in it that `is_gone`.
-fn each_local(
-    s: &llbc::Statement,
-    is_gone: &dyn Fn(&llbc::Statement) -> bool,
-    f: &mut dyn FnMut(usize),
-) {
-    match &s.kind {
-        llbc::StatementKind::Loop(_) => {}
-        llbc::StatementKind::Switch { data, .. } => {
-            data.dyn_visit_in_body(|l: &LocalId| f(l.index()));
-        }
-        _ => {
-            let mut whole = true;
-            s.dyn_visit_in_body(|nested: &llbc::Statement| {
-                whole &= std::ptr::eq(nested, s) || !is_gone(nested);
-            });
-            if whole {
-                s.dyn_visit_in_body(|l: &LocalId| f(l.index()));
-                return;
-            }
-            let mut own = s.clone();
-            own.dyn_visit_in_body_mut(|nested: &mut llbc::Statement| {
-                if is_gone(nested) {
-                    nested.kind = llbc::StatementKind::Nop;
-                }
-            });
-            own.dyn_visit_in_body(|l: &LocalId| f(l.index()));
-        }
     }
 }
 
