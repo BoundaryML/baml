@@ -2296,9 +2296,9 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_post(
     if handle.is_null() {
         return 0;
     }
-    // SAFETY: Caller holds a live ref.
+    // SAFETY: Caller holds a live ref and transfers valid `run_fn`/`drop_fn`/`data` ownership.
     let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
-    u8::from(h.inner().post_callback(run_fn, drop_fn, data))
+    u8::from(unsafe { h.inner().post_callback(run_fn, drop_fn, data) })
 }
 
 /// Atomically claims the active event-loop slot on `handle`.
@@ -2314,24 +2314,25 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_claim_loop(handle: *const c_vo
 }
 
 /// Installs the active event loop wake target on `handle`.
+/// Returns `1` if the loop is now active, or `0` if shutdown was requested before entry.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_set_active_loop_wake(
     handle: *const c_void,
     wake_fn: Option<bex2_scheduler::os_thread::OsThreadCallbackFn>,
     drop_fn: Option<bex2_scheduler::os_thread::OsThreadDropFn>,
     data: *mut c_void,
-) {
+) -> u8 {
     if handle.is_null() {
         if let Some(df) = drop_fn {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
                 df(data);
             }));
         }
-        return;
+        return 0;
     }
     // SAFETY: Caller holds a live ref and transfers valid `wake_fn`/`drop_fn`/`data` ownership.
     let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
-    unsafe { h.inner().set_active_loop_wake(wake_fn, drop_fn, data) };
+    u8::from(unsafe { h.inner().set_active_loop_wake(wake_fn, drop_fn, data) })
 }
 
 /// Restores `handle` from active event-loop mode back to idle mode.

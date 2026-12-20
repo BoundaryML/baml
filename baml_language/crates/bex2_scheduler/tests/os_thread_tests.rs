@@ -28,7 +28,7 @@ fn post_closure<F: FnOnce() + Send + 'static>(handle: &Arc<OsThreadHandle>, f: F
         drop(unsafe { Box::from_raw(data.cast::<F>()) });
     }
     let data = Box::into_raw(Box::new(f)).cast::<c_void>();
-    handle.inner().post_callback(run::<F>, drop_only::<F>, data)
+    unsafe { handle.inner().post_callback(run::<F>, drop_only::<F>, data) }
 }
 
 #[test]
@@ -177,13 +177,13 @@ fn stw_safepoint_never_stalls_on_idle_busy_or_loop_os_thread() {
     unsafe extern "C" fn drop_wake(data: *mut c_void) {
         drop(unsafe { Arc::from_raw(data.cast::<AtomicBool>()) });
     }
-    unsafe {
+    assert!(unsafe {
         t.inner().set_active_loop_wake(
             Some(wake_fn),
             Some(drop_wake),
             Arc::into_raw(woken_bg).cast_mut().cast(),
-        );
-    }
+        )
+    });
 
     let ran_in_loop = Arc::new(AtomicBool::new(false));
     let ran_bg = Arc::clone(&ran_in_loop);
@@ -234,13 +234,13 @@ fn drain_pending_is_bounded_and_claim_loop_rejects_after_shutdown() {
     let t_repost = Arc::clone(&t);
 
     assert!(post_closure(&t, move || {
-        unsafe {
+        assert!(unsafe {
             t_inner.set_active_loop_wake(
                 Some(wake_fn),
                 Some(drop_wake),
                 Arc::into_raw(wake_bg).cast_mut().cast(),
-            );
-        }
+            )
+        });
         // Queue 1 callback that re-enqueues itself once.
         let executed_inner = Arc::clone(&executed_bg);
         let t_repost_inner = Arc::clone(&t_repost);
@@ -280,4 +280,47 @@ fn drain_pending_is_bounded_and_claim_loop_rejects_after_shutdown() {
         g = ng;
     }
     assert!(wake_count.load(Ordering::Acquire) >= 1);
+}
+
+#[test]
+#[should_panic(expected = "owning OS thread")]
+fn pump_until_shutdown_panics_from_wrong_thread() {
+    let t = spawn_os_thread(Some("sched-wrong-pump"), None).expect("spawn os thread");
+    t.inner().pump_until_shutdown();
+}
+
+#[test]
+fn claimed_but_unstarted_loop_shutdown_returns_false_and_rejects_activation() {
+    let t = spawn_os_thread(Some("sched-unstarted-loop"), None).expect("spawn os thread");
+    // Claim the loop slot, but request shutdown BEFORE `set_active_loop_wake` activates it.
+    assert_eq!(t.inner().claim_loop(), 0);
+    assert!(
+        !t.inner().request_shutdown(),
+        "request_shutdown must return false when loop was claimed but never entered"
+    );
+
+    // Subsequent `set_active_loop_wake` must reject activation and still drop the wake payload.
+    let dropped = Arc::new(AtomicBool::new(false));
+    let dropped_bg = Arc::clone(&dropped);
+    unsafe extern "C" fn wake_fn(_data: *mut c_void) {}
+    unsafe extern "C" fn drop_wake(data: *mut c_void) {
+        let flag = unsafe { Arc::from_raw(data.cast::<AtomicBool>()) };
+        flag.store(true, Ordering::Release);
+    }
+    let activated = unsafe {
+        t.inner().set_active_loop_wake(
+            Some(wake_fn),
+            Some(drop_wake),
+            Arc::into_raw(dropped_bg).cast_mut().cast(),
+        )
+    };
+    assert!(
+        !activated,
+        "set_active_loop_wake must fail after request_shutdown"
+    );
+    assert!(
+        dropped.load(Ordering::Acquire),
+        "rejected custom wake callback must be dropped cleanly"
+    );
+    t.inner().finish_loop();
 }

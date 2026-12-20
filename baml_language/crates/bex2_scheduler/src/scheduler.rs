@@ -1510,7 +1510,10 @@ impl BexScheduler {
     pub fn detach(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
         #[cfg(not(stackless))]
-        self.wait_for_active_pinned_steps(None);
+        {
+            self.poison_active_pinned_stack_limits();
+            self.wait_for_active_pinned_steps(None);
+        }
         let self_ptr = ptr::from_ref(self).cast::<c_void>();
         self.runtime
             .safepoint
@@ -1566,6 +1569,23 @@ impl BexScheduler {
                 }
             }
         }
+        struct PinnedStackLimitGuard<'a> {
+            sched: &'a BexScheduler,
+            addr: usize,
+        }
+        impl Drop for PinnedStackLimitGuard<'_> {
+            fn drop(&mut self) {
+                let mut limits = self
+                    .sched
+                    .backend
+                    .pinned_stack_limits
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(pos) = limits.iter().position(|&a| a == self.addr) {
+                    limits.swap_remove(pos);
+                }
+            }
+        }
         struct ActivePinnedWorkerGuard(*const OSWorker);
         impl Drop for ActivePinnedWorkerGuard {
             fn drop(&mut self) {
@@ -1587,6 +1607,24 @@ impl BexScheduler {
 
         let _slot_guard = WorkerSlotGuard::enter_pinned(ptr::from_ref(&**self));
         let mut worker = OSWorker::new(Arc::clone(&self.runtime));
+        // Register `worker.stack_limit()` BEFORE running so `shutdown_background_workers`
+        // can interrupt tight non-allocating loops; dropped BEFORE `worker` (reverse order).
+        let limit_addr = ptr::from_ref(worker.stack_limit()) as usize;
+        let _limit_guard = {
+            let mut limits = self
+                .backend
+                .pinned_stack_limits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            limits.push(limit_addr);
+            if self.shutdown.load(Ordering::SeqCst) {
+                worker.stack_limit().store(usize::MAX, Ordering::SeqCst);
+            }
+            PinnedStackLimitGuard {
+                sched: self,
+                addr: limit_addr,
+            }
+        };
         let prev_worker = ACTIVE_PINNED_WORKER.with(|c| c.replace(ptr::from_ref(&*worker)));
         let _active_worker_guard = ActivePinnedWorkerGuard(prev_worker);
 
@@ -1708,7 +1746,7 @@ impl BexScheduler {
             && let Some(os_thread) = unsafe { (*task).os_thread.as_ref() }
             && let Some(weak) = self.backend.self_weak.get()
         {
-            if os_thread.enqueue_baml_task(weak.clone(), task) {
+            if unsafe { os_thread.enqueue_baml_task(weak.clone(), task) } {
                 return;
             }
             // The owning `OsThread` has already stopped; cancel the task so awaiters
@@ -1736,7 +1774,7 @@ impl BexScheduler {
             && let Some(os_thread) = unsafe { (*task).os_thread.as_ref() }
             && let Some(weak) = self.backend.self_weak.get()
         {
-            if os_thread.enqueue_baml_task(weak.clone(), task) {
+            if unsafe { os_thread.enqueue_baml_task(weak.clone(), task) } {
                 return;
             }
             self.cancel_task(unsafe { (*task).handle() });

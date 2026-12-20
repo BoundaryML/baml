@@ -449,7 +449,7 @@ mod native_ffi {
             wake_fn: Option<CallbackFn>,
             drop_fn: Option<CallbackFn>,
             data: *mut c_void,
-        );
+        ) -> u8;
         pub(super) fn baml_native_rt_os_thread_finish_loop(handle: *const c_void);
         pub(super) fn baml_native_rt_os_thread_drain(handle: *const c_void);
     }
@@ -981,7 +981,17 @@ impl OsThread {
             let (tx, rx) = oneshot::<Result<Result<(), E>, MainThreadError>>();
             let tx_slot = Arc::new(Mutex::new(Some(tx)));
             let tx_finish = Arc::clone(&tx_slot);
+            // Keep `IN_LOOP` claimed until `setup` + `run_loop` return even if user code
+            // calls `complete_handle().finish()` synchronously during launch.
+            let launching = Arc::new(AtomicBool::new(true));
+            let early_finished = Arc::new(AtomicBool::new(false));
+            let launching_cb = Arc::clone(&launching);
+            let early_finished_cb = Arc::clone(&early_finished);
             let complete = LoopComplete::new(Some(Box::new(move || {
+                if launching_cb.load(Ordering::Acquire) {
+                    early_finished_cb.store(true, Ordering::Release);
+                    return;
+                }
                 wasm_state::IN_LOOP.set(false);
                 if let Some(tx) = tx_finish
                     .lock()
@@ -1002,20 +1012,33 @@ impl OsThread {
                     // Non-blocking on wasm32: `run_loop` registers browser callbacks and returns;
                     // `in_loop` stays `true` until `complete_handle.finish()` is called.
                     let run_res = catch_unwind(AssertUnwindSafe(run_loop));
+                    launching.store(false, Ordering::Release);
                     if let Err(payload) = run_res {
                         complete.disarm();
                         wasm_state::IN_LOOP.set(false);
                         safe_drop_panic_payload(payload);
                         return Err(MainThreadError::ShutDown);
                     }
+                    if early_finished.load(Ordering::Acquire) {
+                        wasm_state::IN_LOOP.set(false);
+                        if let Some(tx) = tx_slot
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take()
+                        {
+                            tx.send(Ok(Ok(())));
+                        }
+                    }
                     rx.await.unwrap_or(Err(MainThreadError::ShutDown))
                 }
                 Ok(Err(err)) => {
+                    launching.store(false, Ordering::Release);
                     complete.disarm();
                     wasm_state::IN_LOOP.set(false);
                     Ok(Err(err))
                 }
                 Err(payload) => {
+                    launching.store(false, Ordering::Release);
                     complete.disarm();
                     wasm_state::IN_LOOP.set(false);
                     safe_drop_panic_payload(payload);
@@ -1071,19 +1094,23 @@ impl OsThread {
                     Ok(Ok((wake, run_loop))) => {
                         let wake_arc = Arc::new(wake);
                         let wake_raw = Arc::into_raw(wake_arc).cast_mut().cast::<c_void>();
-                        unsafe {
+                        let activated = unsafe {
                             native_ffi::baml_native_rt_os_thread_set_active_loop_wake(
                                 thread_for_job.raw,
                                 Some(native_ffi::call_arc_wake::<W>),
                                 Some(native_ffi::drop_arc_wake::<W>),
                                 wake_raw,
-                            );
-                        }
-                        match catch_unwind(AssertUnwindSafe(run_loop)) {
-                            Ok(()) => Ok(Ok(())),
-                            Err(payload) => {
-                                safe_drop_panic_payload(payload);
-                                Err(MainThreadError::ShutDown)
+                            ) != 0
+                        };
+                        if !activated {
+                            Err(MainThreadError::ShutDown)
+                        } else {
+                            match catch_unwind(AssertUnwindSafe(run_loop)) {
+                                Ok(()) => Ok(Ok(())),
+                                Err(payload) => {
+                                    safe_drop_panic_payload(payload);
+                                    Err(MainThreadError::ShutDown)
+                                }
                             }
                         }
                     }

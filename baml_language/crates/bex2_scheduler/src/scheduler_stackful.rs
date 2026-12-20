@@ -203,6 +203,10 @@ pub(super) struct SchedulerBackend {
     pub(super) active_pinned_steps: AtomicUsize,
     pub(super) pinned_step_lock: Mutex<()>,
     pub(super) pinned_step_cv: Condvar,
+    /// Raw `*const AtomicUsize` addresses of active pinned `OSWorker::stack_limit()` fields
+    /// so `shutdown_background_workers` / `detach` can poison tight non-allocating BAML loops
+    /// running on `OsThread`s before waiting for `active_pinned_steps == 0`.
+    pub(super) pinned_stack_limits: Mutex<Vec<usize>>,
 }
 
 impl SchedulerBackend {
@@ -230,6 +234,7 @@ impl SchedulerBackend {
             active_pinned_steps: AtomicUsize::new(0),
             pinned_step_lock: Mutex::new(()),
             pinned_step_cv: Condvar::new(),
+            pinned_stack_limits: Mutex::new(Vec::new()),
         }
     }
 
@@ -938,12 +943,14 @@ impl BexScheduler {
     /// CPU-bound background workers are guaranteed to yield promptly on shutdown!
     pub fn shutdown_background_workers(&self, worker: &mut OSWorker) {
         self.shutdown.store(true, Ordering::SeqCst);
-        // Proactively preempt all running slots before waking & joining workers.
+        // Proactively preempt all running slots AND active pinned `OsThread` workers
+        // before waking & joining workers.
         for slot in 0..self.max_workers {
             if self.workers[slot].run_start_ns.load(Ordering::Acquire) != 0 {
                 self.request_preempt_slot(slot);
             }
         }
+        self.poison_active_pinned_stack_limits();
         self.wake_all_workers();
 
         let worker_handles: Vec<JoinHandle<()>> = {
@@ -982,6 +989,23 @@ impl BexScheduler {
         self.backend
             .preempt_mon_started
             .store(false, Ordering::Release);
+    }
+
+    /// Poisons `header.stack_limit = usize::MAX` on every currently active pinned
+    /// `OSWorker` so non-allocating BAML loops on `OsThread`s hit the safepoint poll
+    /// and exit promptly on shutdown.
+    pub(super) fn poison_active_pinned_stack_limits(&self) {
+        let limits = self
+            .backend
+            .pinned_stack_limits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for &addr in limits.iter() {
+            // SAFETY: Each address stays valid until its `PinnedStackLimitGuard` drops
+            // and removes it while holding `pinned_stack_limits`.
+            let limit = unsafe { &*(addr as *const AtomicUsize) };
+            limit.store(usize::MAX, Ordering::SeqCst);
+        }
     }
 
     /// Blocks until every in-flight `run_pinned_task_step` on any `OsThread` has exited.

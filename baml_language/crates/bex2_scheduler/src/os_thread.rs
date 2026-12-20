@@ -419,10 +419,23 @@ impl MailboxItem {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoopPhase {
+    /// No `enter_loop_async` active or claimed.
+    None,
+    /// `claim_loop()` succeeded (prevents concurrent `enter_loop_async`), setup pending.
+    Claimed,
+    /// `set_active_loop_wake()` succeeded and `run_loop` is entering/running.
+    Active,
+}
+
 struct MailboxState {
     queue: VecDeque<MailboxItem>,
     wake_target: WakeTarget,
-    in_loop: bool,
+    /// Tracks `enter_loop_async` lifecycle so `request_shutdown()` only reports an active
+    /// loop once `set_active_loop_wake()` succeeds (a cancelled unstarted `claim_loop`
+    /// never triggers premature `process::exit` before queued work drains).
+    loop_phase: LoopPhase,
     stopped: bool,
     shutdown_requested: bool,
 }
@@ -507,10 +520,14 @@ impl OsThreadHandle {
         self.inner.pump_until_shutdown();
     }
 
+    /// Enqueues a pinned BAML task onto this thread's FIFO mailbox.
+    ///
+    /// # Safety
+    /// `task` must be a live, exclusively owned runnable `BexTask` belonging to `sched`.
     #[cfg(not(stackless))]
     #[inline]
-    pub fn enqueue_baml_task(&self, sched: Weak<BexScheduler>, task: *mut BexTask) -> bool {
-        self.inner.enqueue_baml_task(sched, task)
+    pub unsafe fn enqueue_baml_task(&self, sched: Weak<BexScheduler>, task: *mut BexTask) -> bool {
+        unsafe { self.inner.enqueue_baml_task(sched, task) }
     }
 }
 
@@ -526,7 +543,7 @@ impl OsThreadInner {
             state: Mutex::new(MailboxState {
                 queue: VecDeque::new(),
                 wake_target: WakeTarget::Idle,
-                in_loop: false,
+                loop_phase: LoopPhase::None,
                 stopped: false,
                 shutdown_requested: false,
             }),
@@ -557,21 +574,25 @@ impl OsThreadInner {
 
     /// Signals this thread's idle loop to exit once all queued items have been drained.
     ///
-    /// Atomically returns `true` if this thread currently has an active event loop
-    /// (`in_loop == true`) under the mailbox lock, closing any TOCTOU race with
-    /// concurrent `claim_loop()` calls.
+    /// Atomically returns `true` if this thread currently has a live running event loop
+    /// (`loop_phase == LoopPhase::Active`) under the mailbox lock, closing any TOCTOU
+    /// race with concurrent `claim_loop()` / `set_active_loop_wake()` calls.
     pub fn request_shutdown(&self) -> bool {
         let mut state = self.state.lock().unwrap();
         state.shutdown_requested = true;
         self.cv.notify_all();
-        state.in_loop
+        state.loop_phase == LoopPhase::Active
     }
 
     /// Posts a type-erased C-ABI callback onto this thread's FIFO mailbox.
     ///
     /// Returns `true` if enqueued (ownership of `data` transferred to the mailbox),
     /// or `false` if this thread has already stopped (caller retains ownership of `data`).
-    pub fn post_callback(
+    ///
+    /// # Safety
+    /// `data` must be valid to pass once to either `run` (on the owning OS thread) or
+    /// `drop_only` (on shutdown/teardown), and must be safe to send across threads.
+    pub unsafe fn post_callback(
         self: &Arc<Self>,
         run: OsThreadCallbackFn,
         drop_only: OsThreadDropFn,
@@ -585,8 +606,11 @@ impl OsThreadInner {
     }
 
     /// Enqueues a pinned BAML task onto this thread's FIFO mailbox.
+    ///
+    /// # Safety
+    /// `task` must be a live, exclusively owned runnable `BexTask` belonging to `sched`.
     #[cfg(not(stackless))]
-    pub fn enqueue_baml_task(
+    pub unsafe fn enqueue_baml_task(
         self: &Arc<Self>,
         sched: Weak<BexScheduler>,
         task: *mut BexTask,
@@ -694,10 +718,10 @@ impl OsThreadInner {
         if state.stopped || state.shutdown_requested {
             return CLAIM_LOOP_SHUT_DOWN;
         }
-        if state.in_loop {
+        if state.loop_phase != LoopPhase::None {
             return CLAIM_LOOP_ALREADY_IN_LOOP;
         }
-        state.in_loop = true;
+        state.loop_phase = LoopPhase::Claimed;
         self.in_loop_flag.store(true, Ordering::Release);
         CLAIM_LOOP_OK
     }
@@ -705,6 +729,10 @@ impl OsThreadInner {
     /// Transitions this `OsThread` into `WakeTarget::ActiveLoop`, enabling OS main-queue
     /// pumping (on macOS/Windows main thread) and optional custom `wake`, and triggers
     /// an immediate wakeup if items were already queued while `setup` ran.
+    ///
+    /// Returns `true` if the loop is now active, or `false` if shutdown was requested
+    /// before entering the loop (in which case `custom_wake` is dropped and the caller
+    /// must skip `run_loop`).
     ///
     /// # Safety
     /// `data` must be valid to pass to `wake_fn` (concurrently from any thread) and
@@ -714,7 +742,7 @@ impl OsThreadInner {
         wake_fn: Option<OsThreadCallbackFn>,
         drop_fn: Option<OsThreadDropFn>,
         data: *mut c_void,
-    ) {
+    ) -> bool {
         #[cfg(all(target_os = "windows", not(stackless)))]
         if self.is_main && self.is_current() {
             self.win32_pump.ensure_created(self);
@@ -737,29 +765,36 @@ impl OsThreadInner {
         };
         let use_os_main_queue = self.is_main;
 
-        let (old_target, wake_plan) = {
+        let (activated, old_target, wake_plan) = {
             let mut state = self.state.lock().unwrap();
-            self.drain_scheduled.store(false, Ordering::SeqCst);
-            let prev = std::mem::replace(
-                &mut state.wake_target,
-                WakeTarget::ActiveLoop {
-                    custom_wake,
-                    use_os_main_queue,
-                },
-            );
-            let wake_plan = if state.queue.is_empty() {
-                None
+            if state.shutdown_requested || state.stopped {
+                (false, None, None)
             } else {
-                self.reserve_wake_locked(&state)
-            };
-            (prev, wake_plan)
+                self.drain_scheduled.store(false, Ordering::SeqCst);
+                state.loop_phase = LoopPhase::Active;
+                let prev = std::mem::replace(
+                    &mut state.wake_target,
+                    WakeTarget::ActiveLoop {
+                        custom_wake: custom_wake.clone(),
+                        use_os_main_queue,
+                    },
+                );
+                let wake_plan = if state.queue.is_empty() {
+                    None
+                } else {
+                    self.reserve_wake_locked(&state)
+                };
+                (true, Some(prev), wake_plan)
+            }
         };
-        // Drop any prior `CustomWake` outside the mailbox lock to avoid self-deadlock.
+        // Drop any prior `CustomWake` (or unused `custom_wake` on shutdown) outside the lock.
         drop(old_target);
+        drop(custom_wake);
 
         if let Some((custom_wake, dispatch_os_queue)) = wake_plan {
             self.dispatch_reserved_wake(Some(self), custom_wake, dispatch_os_queue);
         }
+        activated
     }
 
     /// Restores this `OsThread` from `ActiveLoop` back to `Idle` and clears `in_loop`.
@@ -767,7 +802,7 @@ impl OsThreadInner {
         let old_target = {
             let mut state = self.state.lock().unwrap();
             let prev = std::mem::replace(&mut state.wake_target, WakeTarget::Idle);
-            state.in_loop = false;
+            state.loop_phase = LoopPhase::None;
             self.in_loop_flag.store(false, Ordering::Release);
             self.drain_scheduled.store(false, Ordering::SeqCst);
             if !state.queue.is_empty() || state.shutdown_requested {
@@ -826,12 +861,19 @@ impl OsThreadInner {
                 deferred_baml.push(item);
                 continue;
             }
-            Self::execute_item(item);
+            self.execute_item(arc_self, item);
         }
 
         let rearm = {
             #[cfg_attr(stackless, allow(unused_mut))]
             let mut state = self.state.lock().unwrap();
+            #[cfg(not(stackless))]
+            let had_deferred = !deferred_baml.is_empty();
+            #[cfg(not(stackless))]
+            let has_runnable_now = state
+                .queue
+                .iter()
+                .any(|item| matches!(item, MailboxItem::Callback { .. }));
             #[cfg(not(stackless))]
             for item in deferred_baml.into_iter().rev() {
                 state.queue.push_front(item);
@@ -839,7 +881,21 @@ impl OsThreadInner {
             if state.queue.is_empty() {
                 None
             } else {
-                self.reserve_wake_locked(&state)
+                // If only deferred BAML tasks remain while a pinned mutator is actively
+                // running on this thread, skip synchronous re-arming (a custom wake that
+                // calls `drain()` inline would recurse until stack overflow). The outer
+                // `execute_item` re-arms once the pinned mutator detaches.
+                #[cfg(not(stackless))]
+                let defer_wake = had_deferred
+                    && !has_runnable_now
+                    && crate::scheduler::current_thread_has_running_pinned_mutator();
+                #[cfg(stackless)]
+                let defer_wake = false;
+                if defer_wake {
+                    None
+                } else {
+                    self.reserve_wake_locked(&state)
+                }
             }
         };
         if let Some((custom_wake, dispatch_os_queue)) = rearm {
@@ -847,8 +903,10 @@ impl OsThreadInner {
         }
     }
 
-    #[cfg_attr(stackless, allow(clippy::needless_pass_by_value))]
-    fn execute_item(item: MailboxItem) {
+    #[cfg_attr(stackless, allow(clippy::needless_pass_by_value, clippy::unused_self))]
+    fn execute_item(&self, arc_self: Option<&Arc<Self>>, item: MailboxItem) {
+        #[cfg(stackless)]
+        let _ = arc_self;
         match item {
             MailboxItem::Callback { run, data, .. } => {
                 let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
@@ -862,6 +920,19 @@ impl OsThreadInner {
                         sched.run_pinned_task_step(task);
                     }));
                 }
+                // After the pinned mutator detaches, re-arm the loop wake if any
+                // deferred BAML tasks (or newly queued items) are waiting.
+                let rearm = {
+                    let state = self.state.lock().unwrap();
+                    if state.queue.is_empty() {
+                        None
+                    } else {
+                        self.reserve_wake_locked(&state)
+                    }
+                };
+                if let Some((custom_wake, dispatch_os_queue)) = rearm {
+                    self.dispatch_reserved_wake(arc_self, custom_wake, dispatch_os_queue);
+                }
             }
         }
     }
@@ -871,7 +942,10 @@ impl OsThreadInner {
     /// Sleeps on `Condvar` at 0% CPU when empty; drains remaining items before returning
     /// once `shutdown_requested` is set.
     pub fn pump_until_shutdown(&self) {
-        debug_assert!(self.is_current());
+        assert!(
+            self.is_current(),
+            "OsThread::pump_until_shutdown must be called on its owning OS thread"
+        );
         loop {
             let next = {
                 let mut state = self.state.lock().unwrap();
@@ -887,7 +961,7 @@ impl OsThreadInner {
                 }
             };
             match next {
-                Some(item) => Self::execute_item(item),
+                Some(item) => self.execute_item(None, item),
                 None => break,
             }
         }
