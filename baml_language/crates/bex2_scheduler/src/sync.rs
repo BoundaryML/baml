@@ -1700,6 +1700,37 @@ impl AtomicLockTable {
         Some(ticket)
     }
 
+    /// Every `(waiting_task, holding_task)` pair right now: a task queued in
+    /// `waiters_by_key` for a key currently held by another task in `locks`.
+    ///
+    /// Deduplicated per `(waiter, owner)` pair.
+    pub fn blocked_by(&self) -> Vec<(BexTaskRef, BexTaskRef)> {
+        let guard = self.inner.lock().unwrap();
+        let mut pairs = Vec::new();
+        for (key_id, queue) in &guard.waiters_by_key {
+            let Some(slot) = guard.locks.get(key_id) else {
+                continue;
+            };
+            let owner = slot.owner;
+            for ticket in queue {
+                if ticket.cancelled.load(Ordering::Acquire)
+                    || ticket.granted.load(Ordering::Acquire)
+                {
+                    continue;
+                }
+                let waiter = BexTaskRef::new(ticket.task, ticket.task_gen);
+                if waiter != owner {
+                    pairs.push((waiter, owner));
+                }
+            }
+        }
+        pairs.sort_unstable_by_key(|(w, o)| {
+            (w.ptr as usize, w.generation, o.ptr as usize, o.generation)
+        });
+        pairs.dedup();
+        pairs
+    }
+
     /// Checks whether `ticket` has already been granted (under table lock).
     pub fn is_granted(&self, ticket: &Arc<AtomicWaitTicket>) -> bool {
         let _guard = self.inner.lock().unwrap();

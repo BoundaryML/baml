@@ -1636,9 +1636,7 @@ mod tests {
                 ))
             );
             let (required, ok_with_none) = match name {
-                "task_report"
-                | "task_stack"
-                | "cancel_token_new"
+                "cancel_token_new"
                 | "task_id_current"
                 | "os_thread_main"
                 | "sys_collect_garbage"
