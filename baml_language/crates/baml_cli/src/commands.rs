@@ -13,6 +13,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
+use baml_env::caller::Caller;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 
 use crate::{
@@ -371,8 +372,10 @@ impl RuntimeCli {
         }
 
         // Resolve every output dial once, before any subcommand writes.
-        crate::output::init(self.output)?;
-        let cx = crate::output::context(self.output.format, self.global.project_dir.clone());
+        let caller = Caller::detect()?;
+        crate::output::init(self.output, &caller);
+        let cx =
+            crate::output::context(self.output.format, self.global.project_dir.clone(), caller);
 
         if self.command.requires_agent_skill() {
             crate::skill_check::check(cx.project_dir.as_deref())?;

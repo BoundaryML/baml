@@ -693,7 +693,7 @@ impl TestArgs {
             runs.push((package, invocation));
         }
         if let Some((_, invocation)) = runs.first() {
-            crate::output::init(invocation.output)?;
+            crate::output::init(invocation.output, &cx.caller);
         }
 
         // Fast path for multi-package native host test runs: share a single

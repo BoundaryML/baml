@@ -11,6 +11,7 @@ use std::{
     path::PathBuf,
 };
 
+use baml_env::caller::Caller;
 use clap::ValueEnum;
 use serde::Serialize;
 
@@ -47,6 +48,8 @@ pub(crate) struct CommandContext {
     /// The global `--project-dir`.
     pub project_dir: Option<PathBuf>,
     pub format: OutputFormat,
+    /// Who is running the CLI, worked out once at startup.
+    pub caller: Caller,
 }
 
 #[cfg(test)]
@@ -55,6 +58,7 @@ impl CommandContext {
         Self {
             project_dir: project_dir.map(std::path::Path::to_path_buf),
             format: OutputFormat::Text,
+            caller: Caller::Person,
         }
     }
 }
