@@ -300,6 +300,29 @@ pub(crate) type FindOutlines<'f> = &'f dyn Fn(
     crate::outline::Accept,
 ) -> Result<Vec<Outline>, String>;
 
+/// The types that the bindings can build and take apart (see
+/// [`plain_types`]), found once for each type there is.
+#[derive(Default)]
+pub(crate) struct Opened {
+    /// How many types there were.
+    read: usize,
+    open: FxHashSet<TypeDeclId>,
+}
+
+impl Opened {
+    /// Asks `is_open` about the types of `cx` that are new.
+    pub(crate) fn read(&mut self, cx: &Cx, is_open: &dyn Fn(TypeDeclId) -> bool) {
+        let types = cx.k.type_decls.iter().map(|d| d.def_id);
+        let new = types.filter(|t| t.index() >= self.read);
+        self.open.extend(new.filter(|t| is_open(*t)));
+        self.read = cx.k.type_decls.slot_count();
+    }
+
+    fn has(&self, t: TypeDeclId) -> bool {
+        self.open.contains(&t)
+    }
+}
+
 /// What one boundary found that the next finds again. Each thing found is
 /// kept with the [`Key`] of what the types it can see were, so it is found
 /// again whenever they are the same, in whichever boundary that is.
@@ -360,6 +383,8 @@ struct Stage {
     types: Types,
     /// What [`with_handles`] gives for each local function asked about.
     scans: RefCell<FxHashMap<FunDeclId, Option<Rc<Scan>>>>,
+    /// Whether [`At::warm`] ran.
+    warmed: Cell<bool>,
     /// The uses of functions that were asked about.
     insts: RefCell<Insts>,
     /// The mentions of each function asked about.
@@ -479,7 +504,9 @@ impl Memo {
 struct Program<'a, 'c> {
     cx: &'a Cx<'c>,
     ov: &'a Overrides,
-    open: &'a dyn Fn(TypeDeclId) -> bool,
+    open: &'a Opened,
+    /// Makes the context of a thread.
+    fresh: &'a (dyn Fn() -> Cx<'c> + Sync),
     shim: &'a Shim<'a>,
     local_fns: &'a [&'c FunDecl],
     mentioned: &'a Mentioned,
@@ -544,6 +571,7 @@ impl<'a> Program<'a, '_> {
             used: Cell::new(memo.boundaries.get()),
             version: mentioned.version,
             scans: RefCell::default(),
+            warmed: Cell::new(false),
             insts: RefCell::default(),
             uses: RefCell::default(),
             ran_drops,
@@ -567,10 +595,11 @@ impl<'a> Program<'a, '_> {
 /// shim can't call or make, so that nothing it can't is bound or outlined.
 /// So this is the boundary that the port is built of as it is: nothing is
 /// found about it later but what lowering finds (see `settle.rs`).
-pub(crate) fn compute(
-    cx: &Cx,
+pub(crate) fn compute<'k>(
+    cx: &Cx<'k>,
     ov: &Overrides,
-    (open, is_root): (&dyn Fn(TypeDeclId) -> bool, &dyn Fn(FunDeclId) -> bool),
+    (open, is_root): (&Opened, &dyn Fn(FunDeclId) -> bool),
+    fresh: &(dyn Fn() -> Cx<'k> + Sync),
     (outline, shim): (FindOutlines, &Shim),
     (scans, memo): (&Scans<Scan>, &Memo),
     mentioned: &Mentioned,
@@ -619,6 +648,7 @@ pub(crate) fn compute(
         cx,
         ov,
         open,
+        fresh,
         shim,
         local_fns: &local_fns,
         mentioned,
@@ -1002,6 +1032,32 @@ impl<'a> At<'a, '_, '_> {
         scan
     }
 
+    /// Scans the local functions on many threads, so that [`Self::scan`]
+    /// has what it asks for. Which of them a boundary looks at is only
+    /// known from the scans of others.
+    fn warm(&self) {
+        let (program, stage) = (self.program, self.stage);
+        if stage.warmed.replace(true) {
+            return;
+        }
+        let cx = program.cx;
+        let ds = program.local_fns;
+        let (bound_types, plain) = (self.bound_types, &stage.plain);
+        let (open, traits) = (program.open, program.traits);
+        let scan = |cx: &Cx, d: &FunDecl, fixed: &Scan| {
+            let access = AccessCx {
+                cx,
+                bound_types,
+                plain,
+                open,
+                traits,
+            };
+            with_handles(cx, d, fixed, &access)
+        };
+        let fixed = |cx: &Cx, d: &FunDecl| fixed_blockers(cx, d);
+        (program.scans).warm(cx, program.fresh, ds, &stage.types, &fixed, &scan);
+    }
+
     /// What keeps `f` in Rust by itself, given the `outlines` it has and
     /// the functions of leaves that are `freed`, and whether it is a
     /// function of a leaf that nothing else keeps there.
@@ -1221,6 +1277,7 @@ impl Ground {
             portable_leaves: FxHashSet::default(),
             opaque: FxHashMap::default(),
         };
+        at.warm();
         let mut next: Vec<FunDeclId> = at.program.roots.iter().rev().copied().collect();
         while let Some(f) = next.pop() {
             if ground.examined.put(f.index()) {
@@ -1751,7 +1808,7 @@ struct AccessCx<'c, 'a> {
     cx: &'c Cx<'a>,
     bound_types: &'c BTreeMap<TypeInst, Vec<Blocker>>,
     plain: &'c BTreeSet<TypeDeclId>,
-    open: &'c dyn Fn(TypeDeclId) -> bool,
+    open: &'c Opened,
     traits: &'c TraitImpls,
 }
 
@@ -2070,7 +2127,7 @@ impl AccessCx<'_, '_> {
                         return false;
                     };
                     ty = field_of(self.cx, &r, None, *f);
-                    (self.open)(r.id)
+                    self.open.has(r.id)
                 })
             };
             // An accessor reads what one handle holds, not a handle in it.
@@ -2167,7 +2224,7 @@ impl AccessCx<'_, '_> {
     /// it: a non-generic handle, or a use with concrete arguments, of a
     /// type the patch opened.
     fn handle_inst(&self, r: &TypeDeclRef) -> Option<TypeInst> {
-        if !(self.open)(r.id) {
+        if !self.open.has(r.id) {
             return None;
         }
         self.handle_of(r)
@@ -2862,7 +2919,7 @@ fn plain_types(
     cx: &Cx,
     bound_types: &BTreeMap<TypeInst, Vec<Blocker>>,
     pointed_to: &BTreeSet<TypeDeclId>,
-    open: &dyn Fn(TypeDeclId) -> bool,
+    open: &Opened,
 ) -> (BTreeSet<TypeDeclId>, BTreeMap<TypeDeclId, NotPlain>) {
     let k = cx.k;
     let bound: BTreeSet<TypeDeclId> = bound_types.keys().map(|t| t.id).collect();
@@ -2884,7 +2941,7 @@ fn plain_types(
             Some(NotPlain::Drops)
         } else if pointed_to.contains(&d.def_id) {
             Some(NotPlain::PointedTo)
-        } else if !open(d.def_id) {
+        } else if !open.has(d.def_id) {
             Some(NotPlain::Closed)
         } else if bound.contains(&d.def_id) || !type_blockers(cx, d.def_id).is_empty() {
             Some(NotPlain::Bound)

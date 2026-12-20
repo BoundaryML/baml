@@ -262,18 +262,75 @@ impl<S> Scans<S> {
         if let Some(found) = self.state.borrow().fixed.get(&d.def_id) {
             return Rc::clone(found);
         }
-        let mut types = types_in(cx.k, d);
-        types.sort_unstable();
-        types.dedup();
-        let new = Rc::new(Fixed {
-            handle: types.iter().any(|t| crate::os::handle(cx, *t).is_some()),
-            types,
-            scan: Rc::new(scan()),
-        });
+        let new = Rc::new(Fixed::new(named(cx, d), scan()));
         let fixed = &mut self.state.borrow_mut().fixed;
         fixed.insert(d.def_id, Rc::clone(&new));
         new
     }
+
+    /// Finds on many threads what [`Self::of`] would for each of `ds` that
+    /// it has nothing for yet, so that it then has it. `fresh` makes the
+    /// context of a thread.
+    pub(crate) fn warm<'k>(
+        &self,
+        cx: &Cx<'k>,
+        fresh: &(dyn Fn() -> Cx<'k> + Sync),
+        ds: &[&FunDecl],
+        types: &Types,
+        fixed: &(dyn Fn(&Cx<'k>, &FunDecl) -> S + Sync),
+        scan: &(dyn Fn(&Cx<'k>, &FunDecl, &S) -> S + Sync),
+    ) where
+        S: Send + Sync,
+    {
+        let state = &mut *self.state.borrow_mut();
+        let unread = |d: &&&FunDecl| !state.fixed.contains_key(&d.def_id);
+        let unread: Vec<&FunDecl> = ds.iter().filter(unread).copied().collect();
+        let read = crate::par::map(&unread, cx, fresh, &|cx, d| (named(cx, d), fixed(cx, d)));
+        for (d, (named, scan)) in unread.iter().zip(read) {
+            let fixed = Rc::new(Fixed::new(named, scan));
+            state.fixed.insert(d.def_id, fixed);
+        }
+        let mut unscanned: Vec<(&FunDecl, Key, &S)> = vec![];
+        for d in ds {
+            let fixed = &state.fixed[&d.def_id];
+            if !fixed.handle && !fixed.types.iter().any(|t| types.bound_ids.contains(t)) {
+                continue;
+            }
+            let seen = types.state(fixed.types.iter().copied());
+            let known = state.scans.get(&d.def_id);
+            if !known.is_some_and(|of| of.contains_key(&seen)) {
+                unscanned.push((d, seen, &fixed.scan));
+            }
+        }
+        let scanned = crate::par::map(&unscanned, cx, fresh, &|cx, (d, _, fixed)| {
+            scan(cx, d, fixed)
+        });
+        let keys: Vec<(FunDeclId, Key)> =
+            unscanned.iter().map(|(d, k, _)| (d.def_id, *k)).collect();
+        for ((f, seen), new) in keys.into_iter().zip(scanned) {
+            state.scans.entry(f).or_default().insert(seen, Rc::new(new));
+        }
+    }
+}
+
+impl<S> Fixed<S> {
+    fn new((types, handle): (Vec<TypeDeclId>, bool), scan: S) -> Self {
+        Fixed {
+            types,
+            handle,
+            scan: Rc::new(scan),
+        }
+    }
+}
+
+/// The types `d` names, and whether one of them is a handle whatever is
+/// bound.
+fn named(cx: &Cx, d: &FunDecl) -> (Vec<TypeDeclId>, bool) {
+    let mut types = types_in(cx.k, d);
+    types.sort_unstable();
+    types.dedup();
+    let handle = types.iter().any(|t| crate::os::handle(cx, *t).is_some());
+    (types, handle)
 }
 
 impl<S> State<S> {

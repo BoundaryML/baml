@@ -413,6 +413,7 @@ fn port(
         mentions: mentions::Mentions::default(),
         found: boundary::Memo::default(),
         outlines: outline::Memo::default(),
+        opened: std::cell::RefCell::default(),
         facts: std::sync::Arc::default(),
         binds: baml_cli.is_some(),
     };

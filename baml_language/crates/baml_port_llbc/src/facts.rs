@@ -5,7 +5,7 @@
 use charon_lib::ast::{FunDecl, FunDeclId, ItemId, TranslatedCrate, Ty, TypeDeclId, TypeVarId};
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// What every function gives for one question, and what they make together.
 pub(crate) struct Fact<P, T> {
@@ -150,6 +150,8 @@ pub(crate) struct Facts {
     /// `Cow` in, and the functions that return a flag (see `cows.rs`).
     pub flagged: Fact<Vec<usize>, BTreeSet<FunDeclId>>,
     pub iterated: Fact<Iterated, BTreeSet<(TypeDeclId, TypeVarId)>>,
+    /// See `Cx::namespaced`. No copy of a function is of another crate.
+    pub namespaced: OnceLock<bool>,
     names: Mutex<Names>,
 }
 

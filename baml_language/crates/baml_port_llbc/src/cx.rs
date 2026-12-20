@@ -126,9 +126,6 @@ pub(crate) struct Cx<'a> {
     pub support: RefCell<BTreeSet<Support>>,
     /// The item being translated, for hole reports.
     pub current: RefCell<String>,
-    /// Whether items live in per-crate, per-module namespaces; a single
-    /// crate is ported to the package root.
-    pub namespaced: bool,
     /// Types that stay in Rust (`rust class`), with their BAML names; set
     /// once the boundary is known.
     pub rust_types: RefCell<BTreeMap<TypeInst, String>>,
@@ -653,15 +650,17 @@ impl<'a> Cx<'a> {
             own_methods: std::cell::OnceCell::new(),
             closures: std::cell::OnceCell::new(),
             made_here: std::cell::OnceCell::new(),
-            namespaced: k
-                .fun_decls
-                .iter()
-                .filter(|d| d.item_meta.is_local)
-                .map(|d| d.item_meta.name.first())
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                > 1,
         }
+    }
+
+    /// Whether items live in per-crate, per-module namespaces; a single
+    /// crate is ported to the package root.
+    fn namespaced(&self) -> bool {
+        *self.facts.namespaced.get_or_init(|| {
+            let local = self.k.fun_decls.iter().filter(|d| d.item_meta.is_local);
+            let crates: BTreeSet<_> = local.map(|d| d.item_meta.name.first()).collect();
+            crates.len() > 1
+        })
     }
 
     /// The type `t` is a shared reference to, if its handles hold just that.
@@ -2251,7 +2250,7 @@ impl<'a> Cx<'a> {
         if crate::os::handle(self, id).is_some() {
             return vec!["rstd".to_owned()];
         }
-        if !self.namespaced {
+        if !self.namespaced() {
             return vec![];
         }
         // A constructor (`a::E::V` of a variant) lives with its type, not in

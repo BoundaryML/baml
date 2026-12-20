@@ -7,6 +7,7 @@ use crate::scans::Scans;
 use crate::{conventions, conversions, cx, outline, patch, shim, specialize};
 use charon_lib::ast::{FunDeclId, PathElem, TranslatedCrate};
 use charon_lib::export::CrateData;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -20,6 +21,7 @@ pub(crate) struct Choices {
     pub mentions: crate::mentions::Mentions,
     pub found: boundary::Memo,
     pub outlines: outline::Memo,
+    pub opened: RefCell<boundary::Opened>,
     pub facts: Arc<Facts>,
     /// Whether what can't be ported stays in Rust.
     pub binds: bool,
@@ -83,7 +85,9 @@ impl Choices {
         sources: &patch::Sources,
         stages: &mut crate::Stages,
     ) -> boundary::Boundary {
-        let open = |id| sources.is_open(&shim::source_path(cx, id));
+        let is_open = |id| sources.is_open(&shim::source_path(cx, id));
+        self.opened.borrow_mut().read(cx, &is_open);
+        let open = self.opened.borrow();
         let outliner = outline::Outliner::new(cx, sources, &self.outlines);
         let outline: boundary::FindOutlines =
             &|d, callees, holes, accept| outliner.outline(d, callees, holes, accept);
@@ -107,7 +111,9 @@ impl Choices {
             selected && !cx.copies.contains_key(&f)
         };
         let seek = (outline, &shim);
-        boundary::compute(cx, &self.ov, (&open, &is_root), seek, memos, &mentioned)
+        let fresh = self.fresh(cx.k);
+        let places = (&*open, &is_root as &dyn Fn(FunDeclId) -> bool);
+        boundary::compute(cx, &self.ov, places, &fresh, seek, memos, &mentioned)
     }
 }
 
