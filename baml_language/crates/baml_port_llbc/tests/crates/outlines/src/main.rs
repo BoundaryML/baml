@@ -329,7 +329,18 @@ fn word_after<'t>(text: &'t str, by: u64) -> &'t str {
     word.trim_end_matches('.')
 }
 
+/// A macro compares a local the outline borrows with one of its own.
+fn checked_line(reader: &mut Reader, want: String) -> usize {
+    assert_eq!(want, {
+        let mut line = String::new();
+        reader.inner.read_line(&mut line).unwrap_or(0);
+        line
+    });
+    want.len()
+}
+
 fn main() {
+    println!("{}", checked_line(&mut Reader::new("first\nnext"), "first\n".to_string()));
     println!("{} {}", rest_after("three", 2), word_after("one two. three", 4));
     println!("{}", place_after("three", 2));
     println!("{}", sought("three", 2));

@@ -1835,7 +1835,8 @@ impl<'s> Visit<'s> for Scan {
 }
 
 /// Reads each parameter the outline borrows through its reference where it is
-/// compared or borrowed, as neither does that by itself.
+/// compared, borrowed or given to a macro, as none of those does that by
+/// itself.
 struct Reads<'p>(Vec<&'p Param>);
 
 impl Reads<'_> {
@@ -1888,6 +1889,20 @@ impl VisitMut for Reads<'_> {
             self.read(&mut b.left);
             self.read(&mut b.right);
         }
+    }
+    /// The arguments of a macro that takes a list of expressions, as
+    /// `assert_eq!` does: what it does with each is its own, and it may
+    /// compare them, so one that is a borrowed parameter alone is read.
+    fn visit_macro_mut(&mut self, m: &mut syn::Macro) {
+        let list = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+        let Ok(mut args) = m.parse_body_with(list) else {
+            return;
+        };
+        for arg in &mut args {
+            self.visit_expr_mut(arg);
+            self.read(arg);
+        }
+        m.tokens = args.to_token_stream();
     }
     fn visit_item_mut(&mut self, _: &mut syn::Item) {}
 }
