@@ -503,6 +503,12 @@ pub(crate) fn crate_items(
         if !d.item_meta.is_local || closures.contains(&d.def_id) {
             continue;
         }
+        // The port has nothing of one kept in Rust that nothing binds, and
+        // nothing yet of one of `later`.
+        let unwritten = boundary.in_rust(d.def_id) || later.contains(&d.def_id);
+        if unwritten && !boundary.is_bound(d.def_id) {
+            continue;
+        }
         let key = cx.key(&d.item_meta.name);
         if key.contains("{closure") || is_harness_main(cx, d) {
             continue;
@@ -547,7 +553,7 @@ pub(crate) fn crate_items(
             }
             continue;
         }
-        if boundary.in_rust(d.def_id) || later.contains(&d.def_id) {
+        if unwritten {
             continue;
         }
         let Body::Structured(body) = &d.body else {

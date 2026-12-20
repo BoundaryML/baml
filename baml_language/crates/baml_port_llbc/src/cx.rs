@@ -2399,11 +2399,16 @@ impl<'a> Cx<'a> {
             };
             let mut made = names.values.take().unwrap_or_default();
             let scope = Arc::make_mut(&mut made);
-            for (f, was) in &mut names.unsettled {
-                let (key, _) = self.fn_group(&self.k.fun_decls[*f]);
+            let renamed = std::mem::take(&mut names.renamed);
+            let renamed = renamed.iter().filter_map(|id| names.named_for.get(id));
+            let moving: BTreeSet<FunDeclId> =
+                renamed.flatten().chain(&names.unsettled).copied().collect();
+            for f in moving {
+                let (key, _) = self.fn_group(&self.k.fun_decls[f]);
+                let was = names.groups.get_mut(&f).expect("its group was kept");
                 if key != *was {
-                    scope.remove(was, ItemId::Fun(*f));
-                    scope.add(key.clone(), ItemId::Fun(*f));
+                    scope.remove(was, ItemId::Fun(f));
+                    scope.add(key.clone(), ItemId::Fun(f));
                     *was = key;
                 }
             }
@@ -2412,9 +2417,15 @@ impl<'a> Cx<'a> {
                     && d.item_meta.is_local
                     && !matches!(d.src, FunSource::GlobalInitializer(..))
                 {
-                    let (key, settled) = self.fn_group(d);
-                    if !settled {
-                        names.unsettled.push((d.def_id, key.clone()));
+                    let (key, basis) = self.fn_group(d);
+                    if !basis.settled {
+                        names.unsettled.push(d.def_id);
+                    }
+                    if !basis.settled || !basis.named.is_empty() {
+                        names.groups.insert(d.def_id, key.clone());
+                    }
+                    for named in basis.named {
+                        names.named_for.entry(named).or_default().push(d.def_id);
                     }
                     scope.add(key, ItemId::Fun(d.def_id));
                 }
@@ -2435,9 +2446,9 @@ impl<'a> Cx<'a> {
         })
     }
 
-    /// The group of the function `d` in the scope of values, and whether
-    /// only its declaration and the names of types decide it.
-    fn fn_group(&self, d: &FunDecl) -> (GroupKey, bool) {
+    /// The group of the function `d` in the scope of values, and what
+    /// decides it.
+    fn fn_group(&self, d: &FunDecl) -> (GroupKey, NameBasis) {
         let (mut name, settled) = self.base_fn_name(d.def_id);
         if let Some(types) = self.copies.get(&d.def_id)
             && !types.is_empty()
@@ -2489,14 +2500,9 @@ impl<'a> Cx<'a> {
             }
             let (new, given) = self.unique(&scope.groups);
             // The groups of functions were made with the names there were.
-            if scope
-                .names
-                .iter()
-                .any(|(id, name)| new.get(id) != Some(name))
-            {
-                names.values = None;
-                names.unsettled.clear();
-            }
+            let renamed = scope.names.iter();
+            let renamed = renamed.filter(|(id, name)| new.get(id) != Some(name));
+            names.renamed.extend(renamed.map(|(id, _)| *id));
             (scope.names, scope.given) = (new, given);
             names.types = Some(Arc::clone(&made));
             names.type_slots = slots;
@@ -2570,13 +2576,21 @@ impl<'a> Cx<'a> {
     }
 
     /// The name of the function `id` before it is told from others of that
-    /// name, and whether only its declaration and the names of types
-    /// decide it.
-    fn base_fn_name(&self, id: FunDeclId) -> (String, bool) {
+    /// name, and what decides it.
+    fn base_fn_name(&self, id: FunDeclId) -> (String, NameBasis) {
         let d = &self.k.fun_decls[id];
         let short = self.short(id);
+        let named = RefCell::new(vec![]);
+        let type_name = |id: TypeDeclId| {
+            named.borrow_mut().push(ItemId::Type(id));
+            self.type_name(id)
+        };
+        let trait_name = |id: TraitDeclId| {
+            named.borrow_mut().push(ItemId::TraitDecl(id));
+            self.trait_name(id)
+        };
         let owner = |t: Option<&Ty>| match t.map(charon_lib::ast::Ty::kind) {
-            Some(TyKind::Adt(r)) => self.type_name(r.id),
+            Some(TyKind::Adt(r)) => type_name(r.id),
             _ => "Self".into(),
         };
         let mut settled = true;
@@ -2590,17 +2604,17 @@ impl<'a> Cx<'a> {
                 let imp = &self.k.trait_impls[impl_ref.id];
                 let self_ty = imp.impl_trait.generics.types.iter().next();
                 let owner = match self_ty.map(Ty::kind) {
-                    Some(TyKind::Adt(r)) if r.builtin.is_none() => self.type_name(r.id),
+                    Some(TyKind::Adt(r)) if r.builtin.is_none() => type_name(r.id),
                     Some(_) => {
                         settled = false;
                         ident(&self.quiet(|| self.ty(self_ty.unwrap(), &imp.generics).to_string()))
                     }
                     None => "Self".into(),
                 };
-                format!("{owner}_{}_{short}", self.trait_name(trait_ref.id))
+                format!("{owner}_{}_{short}", trait_name(trait_ref.id))
             }
             FunSource::TraitDefault { trait_ref, .. } => {
-                format!("{}_{short}", self.trait_name(trait_ref.id))
+                format!("{}_{short}", trait_name(trait_ref.id))
             }
             // A constructor named as a value (`.map(StateID)`).
             FunSource::AdtConstructor => match d.signature.output.kind() {
@@ -2610,14 +2624,23 @@ impl<'a> Cx<'a> {
                         Some(TypeDeclKind::Enum(_))
                     ) =>
                 {
-                    format!("{}_{short}_ctor", self.type_name(r.id))
+                    format!("{}_{short}_ctor", type_name(r.id))
                 }
                 _ => format!("{short}_ctor"),
             },
             _ => short,
         };
-        (name, settled)
+        let named = named.into_inner();
+        (name, NameBasis { named, settled })
     }
+}
+
+/// What decides the name of a function besides its declaration.
+struct NameBasis {
+    /// The types and traits whose names it has.
+    named: Vec<ItemId>,
+    /// Whether nothing else does.
+    settled: bool,
 }
 
 pub(crate) fn positional_or_named(f: &Field, id: FieldId) -> String {

@@ -124,9 +124,15 @@ pub(crate) struct Names {
     /// nothing changed since.
     pub fun_slots: usize,
     pub values_hold: bool,
-    /// The functions whose group depends on more than the names of types,
-    /// with the group each is in.
-    pub unsettled: Vec<(FunDeclId, GroupKey)>,
+    /// The functions whose group depends on more than their declaration
+    /// and the names of types.
+    pub unsettled: Vec<FunDeclId>,
+    /// The functions whose group has the name of each type or trait.
+    pub named_for: FxHashMap<ItemId, Vec<FunDeclId>>,
+    /// The group of each function that may move to another.
+    pub groups: FxHashMap<FunDeclId, GroupKey>,
+    /// The types and traits with another name than when `values` was made.
+    pub renamed: Vec<ItemId>,
 }
 
 /// Type parameters of types: those that methods iterate over, and those
