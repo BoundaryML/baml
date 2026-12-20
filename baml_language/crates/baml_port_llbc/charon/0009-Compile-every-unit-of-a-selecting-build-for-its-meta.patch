@@ -1,4 +1,4 @@
-Subject: [PATCH 8/8] Compile every unit of a selecting build for its metadata, and
+Subject: [PATCH 9/9] Compile every unit of a selecting build for its metadata, and
  translate a unit when asked again
 
 Which units to translate can depend on the translations of others, so whoever runs cargo

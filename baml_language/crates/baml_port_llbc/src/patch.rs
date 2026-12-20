@@ -910,6 +910,7 @@ fn patch_crate(
         rustc_name,
         derefs,
         item_macros: BTreeSet::new(),
+        unit_macros: BTreeMap::new(),
         module_file: None,
     };
     p.file(root, &dir, name, false)
@@ -1020,6 +1021,9 @@ struct Patcher<'s> {
     derefs: BTreeSet<String>,
     /// The macros seen so far that only take items (see [`takes_items`]).
     item_macros: BTreeSet<String>,
+    /// What each macro seen so far that takes nothing writes (see
+    /// [`written_items`]), by its name.
+    unit_macros: BTreeMap<String, Vec<syn::Item>>,
     /// The file the items being patched are written in, and the path of its
     /// module. None for the items a macro takes, which are no items of the
     /// file as it is parsed.
@@ -1073,7 +1077,23 @@ impl Patcher<'_> {
     ) -> Result<()> {
         let mut aliases = vec![];
         let mut fn_twins: Vec<syn::Item> = vec![];
-        for item in items.iter_mut() {
+        let mut next = 0;
+        while next < items.len() {
+            // The items such a macro writes are items of the module that uses
+            // it, a module file among them, so they stand where the use did
+            // and are patched like the module's others.
+            if let syn::Item::Macro(m) = &items[next]
+                && m.mac.tokens.is_empty()
+                && m.attrs.is_empty()
+                && let Some(name) = m.mac.path.get_ident()
+                && let Some(written) = self.unit_macros.get(&name.unraw().to_string())
+            {
+                let written = written.clone();
+                items.splice(next..=next, written);
+                continue;
+            }
+            let item = &mut items[next];
+            next += 1;
             match item {
                 syn::Item::Mod(m) => {
                     strip_lint_levels(&mut m.attrs);
@@ -1273,10 +1293,13 @@ impl Patcher<'_> {
                     let used = m.mac.path.get_ident().map(|i| i.unraw().to_string());
                     if m.mac.path.is_ident("macro_rules") {
                         tokens = matchers_as_written(tokens);
-                        if let Some(name) = &m.ident
-                            && takes_items(tokens.clone())
-                        {
-                            self.item_macros.insert(name.unraw().to_string());
+                        if let Some(name) = &m.ident {
+                            let name = name.unraw().to_string();
+                            if let Some(written) = written_items(tokens.clone()) {
+                                self.unit_macros.insert(name, written);
+                            } else if takes_items(tokens.clone()) {
+                                self.item_macros.insert(name);
+                            }
                         }
                     } else if used.is_some_and(|name| self.item_macros.contains(&name))
                         && let Ok(mut file) = syn::parse2::<syn::File>(tokens.clone())
@@ -1583,6 +1606,52 @@ fn unrestricted(tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
         }
     }
     out.into_iter().collect()
+}
+
+/// The items a `macro_rules!` of these `rules` writes where it is used, if
+/// it has one rule, which takes nothing and writes items that say nothing of
+/// `$crate`: its use stands for those items as they are written.
+fn written_items(rules: proc_macro2::TokenStream) -> Option<Vec<syn::Item>> {
+    use proc_macro2::{Delimiter, TokenStream, TokenTree};
+    fn literal(tokens: TokenStream) -> bool {
+        let mut dollar = false;
+        tokens.into_iter().all(|t| {
+            let after_dollar = std::mem::replace(
+                &mut dollar,
+                matches!(&t, TokenTree::Punct(p) if p.as_char() == '$'),
+            );
+            match t {
+                TokenTree::Group(g) => literal(g.stream()),
+                TokenTree::Ident(i) => !(after_dollar && i == "crate"),
+                TokenTree::Punct(p) => !(after_dollar && p.as_char() == '$'),
+                TokenTree::Literal(_) => true,
+            }
+        })
+    }
+    let mut rules = rules.into_iter();
+    let (Some(TokenTree::Group(matcher)), Some(TokenTree::Punct(eq)), Some(TokenTree::Punct(gt))) =
+        (rules.next(), rules.next(), rules.next())
+    else {
+        return None;
+    };
+    let Some(TokenTree::Group(body)) = rules.next() else {
+        return None;
+    };
+    let rest = match rules.next() {
+        Some(TokenTree::Punct(p)) if p.as_char() == ';' => rules.next(),
+        other => other,
+    };
+    if !matcher.stream().is_empty()
+        || eq.as_char() != '='
+        || gt.as_char() != '>'
+        || body.delimiter() != Delimiter::Brace
+        || rest.is_some()
+        || !literal(body.stream())
+    {
+        return None;
+    }
+    let file: syn::File = syn::parse2(body.stream()).ok()?;
+    (!file.items.is_empty()).then_some(file.items)
 }
 
 /// Whether each of the `rules` of a `macro_rules!` matches `$($name:item)*`
@@ -1919,6 +1988,26 @@ mod tests {
         assert!(sources.is_test_only("k::a::::t") && !sources.is_test_only("k::a::::m"));
         assert!(!sources.is_test_only("k::a::S"));
         assert!(!sources.is_test_only("k::testsuite"));
+    }
+
+    #[test]
+    fn a_macro_that_takes_nothing_is_patched_where_it_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib.rs");
+        std::fs::write(
+            &root,
+            "macro_rules! root {\n  () => { mod held; macro_rules! tri { ($e:expr) => { $e }; } fn f() {} };\n}\nroot!();\nmacro_rules! named { () => { fn g() { $crate::f() } }; }\nnamed!();\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("held.rs"), "struct S(u8);\n").unwrap();
+        let mut sources = Sources::default();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k", false).unwrap();
+        let lib = std::fs::read_to_string(&root).unwrap();
+        assert!(lib.contains("\npub mod held;"), "{lib}");
+        assert!(lib.contains("pub fn __baml_port_f()"), "{lib}");
+        assert!(lib.contains("\nnamed!();"), "{lib}");
+        let held = std::fs::read_to_string(dir.path().join("held.rs")).unwrap();
+        assert!(held.contains("pub struct S(pub u8);"), "{held}");
     }
 
     #[test]

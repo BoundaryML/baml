@@ -375,7 +375,7 @@ fn which_charon(charon: &Path) -> Result<PathBuf> {
 }
 
 /// How `cargo` ran the compiler for a unit, as Charon's driver records it
-/// (patch 0008 of the fork, `UnitRecord`).
+/// (patch 0009 of the fork, `UnitRecord`).
 #[derive(Deserialize)]
 struct Record {
     dir: PathBuf,

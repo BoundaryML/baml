@@ -1,7 +1,4 @@
-From 6310e03af2f2891d88afde25f47ddf7ff764a50c Mon Sep 17 00:00:00 2001
-From: Avery Townsend <avery@boundaryml.com>
-Date: Sat, 19 Dec 2026 18:00:57 -0500
-Subject: [PATCH] Compute the marker traits of a generic ADT, given those of
+Subject: [PATCH 8/9] Compute the marker traits of a generic ADT, given those of
  its type parameters
 
 A crate that uses a type of another without its contents (a struct with
