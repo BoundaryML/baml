@@ -673,6 +673,15 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [("BAML_WORKERS", "4")];
 
+            e2e_baml_suite_task_report:
+                root = "baml_src",
+                suite = "task_report",
+                files = ["task_report/task_report.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [("BAML_WORKERS", "4")];
+
             // ================================================================
             // `native_baml_src` suites (shared across Cranelift and WASM AOT)
             // ================================================================
@@ -687,7 +696,6 @@ macro_rules! for_each_corpus_suite {
                     "interfaces/requires_transitive/requires_transitive.baml",
                     "interfaces/requires_visits_each_once/requires_visits_each_once.baml",
                     "reflect_forged_package/reflect_forged_package.baml",
-                    "task_report_host_unavailable/task_report_host_unavailable.baml",
                     "to_string_default/byte_array_rendering.baml",
                     "to_string_interface/cyclic_render/cyclic_render.baml",
                     "type_kinds/any_function_implements/any_function_implements.baml",
