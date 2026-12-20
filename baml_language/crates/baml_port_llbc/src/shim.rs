@@ -293,12 +293,16 @@ pub(crate) fn spec(
 }
 
 /// Whether the BAML class of a field's owner reaches itself through a field
-/// of type `t` with no list between them. BEP-092 boxes such a field.
+/// of type `t` with no list between them. BEP-092 boxes such a field. A
+/// handle is a class of its own, whatever its type holds.
 fn boxed(cx: &Cx, owner: TypeDeclId, t: &Ty) -> bool {
     fn holds(cx: &Cx, t: &Ty, target: TypeDeclId, seen: &mut BTreeSet<TypeDeclId>) -> bool {
         let TyKind::Adt(r) = t.kind() else {
             return false;
         };
+        if cx.rust_type_ref(r).is_some() {
+            return false;
+        }
         match cx.adt(r) {
             Adt::Box | Adt::Option | Adt::Tuple => {
                 r.generics.types.iter().any(|t| holds(cx, t, target, seen))
@@ -1953,6 +1957,12 @@ impl Gen<'_, '_> {
                     visit(g, t, seen, out);
                 }
                 TyKind::Adt(r) => {
+                    if let Some(handle) = g.handle(r)
+                        && let Some(name) = g.cx.rust_type_name(r)
+                    {
+                        out.insert((g.cx.ns_of(r.id), name), handle);
+                        return;
+                    }
                     for t in &r.generics.types {
                         visit(g, t, seen, out);
                     }

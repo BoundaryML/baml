@@ -830,18 +830,20 @@ fn wires() {
 }
 
 /// What a crate kept in Rust is only given, as the methods of an impl, runs
-/// there and makes no type a handle.
+/// there and makes no type a handle; and a value that holds handles crosses
+/// where it is moved, with them.
 #[test]
 fn passed() {
     let boundary = port_with(
         "passed",
         &["--package", "passed", "--leaf", "source"],
-        &["passed::main"],
+        &["passed::main", "passed::run", "passed::shout"],
         &[],
-        &["passed::Mode"],
+        &["passed::Options", "passed::Mode"],
     );
     let said = [
         "\nsource::Level := Leaf\n",
+        "\nsource::parse<Options> := Leaf\n",
         "\nrust passed::impl_Fill_for_Options::refill\n",
     ];
     for said in said {

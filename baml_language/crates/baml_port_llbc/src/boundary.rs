@@ -167,6 +167,8 @@ pub(crate) struct Boundary {
     /// Local types that cross by value, as their ported BAML class, enum or
     /// union (see [`plain_types`]).
     pub(crate) by_value: BTreeSet<TypeDeclId>,
+    /// Those of them that hold no handle.
+    plain: BTreeSet<TypeDeclId>,
     /// The accessors ported code uses.
     pub(crate) accessors: BTreeSet<(TypeInst, Access)>,
     /// Ported functions that keep statements in Rust (see `outline`).
@@ -383,6 +385,9 @@ struct Stage {
     /// The [`Mentioned::version`] it is for.
     version: usize,
     plain: BTreeSet<TypeDeclId>,
+    /// `plain`, and the types that cross by value with the handles they
+    /// hold (see [`plain_types`]).
+    carried: BTreeSet<TypeDeclId>,
     /// Why each other local type does not cross by value.
     not_plain: BTreeMap<TypeDeclId, NotPlain>,
     types: Types,
@@ -547,16 +552,20 @@ impl<'a> Program<'a, '_> {
             old.used.set(memo.boundaries.get());
             return old;
         }
-        let ((plain, not_plain, types, clones, ran_drops, held), noted) = Noted::of(cx, || {
-            let (plain, not_plain) = plain_types(cx, bound_types, &mentioned.pointed_to, self.open);
+        let ((by_value, not_plain, types, clones, ran_drops, held), noted) = Noted::of(cx, || {
+            let (plain, carried, not_plain) =
+                plain_types(cx, bound_types, &mentioned.pointed_to, self.open);
             let lists = cx.conventions.lists.iter();
-            let other = lists.chain(&cx.conventions.static_refs).copied();
-            let types = (self.scans).types(cx.k, bound_types.keys(), plain.iter(), other);
+            let other = lists.chain(&cx.conventions.static_refs);
+            // One that holds a handle is told from one that holds none.
+            let other = other.chain(carried.difference(&plain)).copied();
+            let types = (self.scans).types(cx.k, bound_types.keys(), carried.iter(), other);
             let ran_drops = ran_drops(cx, &mentioned.dropped, bound_types, &types, memo);
             let clones = clones(&mentioned.uses, &mentioned.copied, bound_types);
             let held = holders(cx, &mentioned.type_uses, bound_types);
-            (plain, not_plain, types, clones, ran_drops, held)
+            ((plain, carried), not_plain, types, clones, ran_drops, held)
         });
+        let (plain, carried) = by_value;
         let mut cloners: BTreeMap<FunDeclId, Vec<FunDeclId>> = BTreeMap::new();
         for (clone, us) in &clones {
             for u in us {
@@ -576,6 +585,7 @@ impl<'a> Program<'a, '_> {
             held,
             noted,
             plain,
+            carried,
             not_plain,
             types,
             clones,
@@ -770,7 +780,8 @@ pub(crate) fn compute<'k>(
             b.bound_for = bound_for;
             b.overrides = ov.clone();
             b.opaque.clone_from(&memo.opaque.borrow());
-            b.by_value.clone_from(&stage.plain);
+            b.by_value.clone_from(&stage.carried);
+            b.plain.clone_from(&stage.plain);
             b.bound_types = bound_types;
             memo.end();
             return b;
@@ -1028,13 +1039,14 @@ impl<'a> At<'a, '_, '_> {
         }
         let cx = program.cx;
         let ds = program.local_fns;
-        let (bound_types, plain) = (self.bound_types, &stage.plain);
+        let (bound_types, plain, carried) = (self.bound_types, &stage.plain, &stage.carried);
         let (open, traits) = (program.open, program.traits);
         let scan = |cx: &Cx, d: &FunDecl, fixed: &Scan| {
             let access = AccessCx {
                 cx,
                 bound_types,
                 plain,
+                carried,
                 open,
                 traits,
             };
@@ -1141,8 +1153,9 @@ impl<'a> At<'a, '_, '_> {
             }
             return Rc::clone(&known.crosses);
         }
-        let (bound_types, plain) = (self.bound_types, &self.stage.plain);
-        let (c, noted) = Noted::of(cx, || crossable(cx, i, bound_types, plain));
+        let (bound_types, stage) = (self.bound_types, self.stage);
+        let by_value = (&stage.plain, &stage.carried);
+        let (c, noted) = Noted::of(cx, || crossable(cx, i, bound_types, by_value));
         let c = Rc::new(c);
         let found = Found {
             seen,
@@ -1161,11 +1174,11 @@ impl<'a> At<'a, '_, '_> {
         let seen = self.stage.types.state(known.types.iter().copied());
         let found = known.found.iter().find(|f| f.seen == seen);
         let found = found.expect("a use that crosses was asked about");
-        let (bound_types, plain) = (self.bound_types, &self.stage.plain);
+        let (bound_types, carried) = (self.bound_types, &self.stage.carried);
         let shim = self.program.shim;
         let why = found
             .uncallable
-            .get_or_init(|| (shim.uncallable)(bound_types, plain, i));
+            .get_or_init(|| (shim.uncallable)(bound_types, carried, i));
         why.clone()
     }
 
@@ -1179,7 +1192,8 @@ impl<'a> At<'a, '_, '_> {
         outline: FindOutlines,
     ) -> Option<Result<Vec<Outline>, String>> {
         let (cx, ov, memo) = (self.program.cx, self.program.ov, self.program.memo);
-        let (bound_types, plain) = (self.bound_types, &self.stage.plain);
+        let (bound_types, stage) = (self.bound_types, self.stage);
+        let by_value = (&stage.plain, &stage.carried);
         let calls = blockers.iter().filter_map(|b| match b {
             Blocker::Calls(f) => Some(*f),
             _ => None,
@@ -1203,8 +1217,8 @@ impl<'a> At<'a, '_, '_> {
         }
         let (_, callees, sites) = &key;
         let accept = |o: &Outline| {
-            outline_crosses(cx, o, bound_types, plain)?;
-            match (self.program.shim.unoutlinable)(bound_types, plain, id, o) {
+            outline_crosses(cx, o, bound_types, by_value)?;
+            match (self.program.shim.unoutlinable)(bound_types, by_value.1, id, o) {
                 Some(why) => Err(format!("no function can be made of it: {why}")),
                 None => Ok(()),
             }
@@ -1229,6 +1243,7 @@ impl<'a> At<'a, '_, '_> {
             cx: self.program.cx,
             bound_types: self.bound_types,
             plain: &self.stage.plain,
+            carried: &self.stage.carried,
             open: self.program.open,
             traits: self.program.traits,
         }
@@ -1829,6 +1844,7 @@ struct AccessCx<'c, 'a> {
     cx: &'c Cx<'a>,
     bound_types: &'c BTreeMap<TypeInst, Vec<Blocker>>,
     plain: &'c BTreeSet<TypeDeclId>,
+    carried: &'c BTreeSet<TypeDeclId>,
     open: &'c Opened,
     traits: &'c TraitImpls,
 }
@@ -2254,18 +2270,7 @@ impl AccessCx<'_, '_> {
     /// The handle a use of a bound type is, when the shim can lock it: a
     /// non-generic handle, or a use with concrete arguments.
     fn handle_of(&self, r: &TypeDeclRef) -> Option<TypeInst> {
-        let decl = self.cx.k.type_decls.get(r.id)?;
-        if !decl.generics.regions.is_empty() {
-            return None;
-        }
-        let whole = Inst::whole(r.id);
-        let t = if self.bound_types.contains_key(&whole) {
-            (decl.generics.types.is_empty() && decl.generics.const_generics.is_empty())
-                .then_some(whole)?
-        } else {
-            inst::type_use(self.cx, r).filter(|t| self.bound_types.contains_key(t))?
-        };
-        self.cx.handle_blocker(&t).is_none().then_some(t)
+        handle_of(self.cx, self.bound_types, r)
     }
 
     /// Whether `r` is a type without parameters whose values cross by value.
@@ -2300,7 +2305,10 @@ impl AccessCx<'_, '_> {
     /// Whether a value of `t` crosses into BAML by value, holding no handle.
     fn by_value(&self, t: &Ty) -> bool {
         let mut handle = false;
-        t.visit_once(|r: &TypeDeclRef| handle |= is_handle(self.cx, self.bound_types, r));
+        t.visit_once(|r: &TypeDeclRef| {
+            let holds_one = self.carried.contains(&r.id) && !self.plain.contains(&r.id);
+            handle |= holds_one || is_handle(self.cx, self.bound_types, r);
+        });
         !handle && self.moves_out(t)
     }
 
@@ -2310,12 +2318,35 @@ impl AccessCx<'_, '_> {
             cx: self.cx,
             bound_types: self.bound_types,
             plain: self.plain,
+            carried: self.carried,
             needs: BTreeSet::new(),
             asks: None,
             in_result: false,
+            lent: false,
         };
         sig.crosses(t, Position::Nested).is_ok() && sig.needs.is_empty()
     }
+}
+
+/// The handle a use of a bound type is, when the shim can lock it: a
+/// non-generic handle, or a use with concrete arguments.
+fn handle_of(
+    cx: &Cx,
+    bound_types: &BTreeMap<TypeInst, Vec<Blocker>>,
+    r: &TypeDeclRef,
+) -> Option<TypeInst> {
+    let decl = cx.k.type_decls.get(r.id)?;
+    if !decl.generics.regions.is_empty() {
+        return None;
+    }
+    let whole = Inst::whole(r.id);
+    let t = if bound_types.contains_key(&whole) {
+        (decl.generics.types.is_empty() && decl.generics.const_generics.is_empty())
+            .then_some(whole)?
+    } else {
+        inst::type_use(cx, r).filter(|t| bound_types.contains_key(t))?
+    };
+    cx.handle_blocker(&t).is_none().then_some(t)
 }
 
 /// Whether the parameters and the result of the outline `o` cross, with
@@ -2324,15 +2355,17 @@ fn outline_crosses(
     cx: &Cx,
     o: &Outline,
     bound_types: &BTreeMap<TypeInst, Vec<Blocker>>,
-    plain: &BTreeSet<TypeDeclId>,
+    (plain, carried): (&BTreeSet<TypeDeclId>, &BTreeSet<TypeDeclId>),
 ) -> Result<(), String> {
     let mut sig = Sig {
         cx,
         bound_types,
         plain,
+        carried,
         needs: BTreeSet::new(),
         asks: None,
         in_result: false,
+        lent: false,
     };
     for p in &o.params {
         let handle = |(id, _): &(TypeDeclId, FieldId)| any_use(bound_types, *id);
@@ -2542,12 +2575,13 @@ pub(crate) fn foreign_initializer(cx: &Cx, f: FunDeclId) -> bool {
 /// Whether BAML can call the use `f` through a generated `rust function`:
 /// the shim, generated into a patched copy of the function's crate, must be
 /// able to name it, and each parameter and the result must have a BEP-092
-/// representation once the use's type arguments are substituted.
-pub(crate) fn crossable(
+/// representation once the use's type arguments are substituted. `plain`
+/// and `carried` are the types that cross by value (see [`plain_types`]).
+fn crossable(
     cx: &Cx,
     f: &FnInst,
     bound_types: &BTreeMap<TypeInst, Vec<Blocker>>,
-    plain: &BTreeSet<TypeDeclId>,
+    (plain, carried): (&BTreeSet<TypeDeclId>, &BTreeSet<TypeDeclId>),
 ) -> Crossable {
     let d = &cx.k.fun_decls[f.id];
     if !cx.nameable(d.def_id) {
@@ -2574,9 +2608,11 @@ pub(crate) fn crossable(
         cx,
         bound_types,
         plain,
+        carried,
         needs: BTreeSet::new(),
         asks: None,
         in_result: false,
+        lent: false,
     };
     for (i, t) in signature.inputs.iter().enumerate() {
         if let Err(why) = sig.crosses(t, Position::Param) {
@@ -2712,12 +2748,16 @@ struct Sig<'c, 'a> {
     cx: &'c Cx<'a>,
     bound_types: &'c BTreeMap<TypeInst, Vec<Blocker>>,
     plain: &'c BTreeSet<TypeDeclId>,
+    carried: &'c BTreeSet<TypeDeclId>,
     /// Local types the signature crosses with once they are bound.
     needs: BTreeSet<TypeInst>,
     /// What would let the type in the way cross.
     asks: Option<Convention>,
     /// Checking the result, where a borrowed string can cross as a copy.
     in_result: bool,
+    /// Checking what a reference lends, which crosses as a copy: no handle
+    /// is moved with it.
+    lent: bool,
 }
 
 impl Sig<'_, '_> {
@@ -2729,6 +2769,12 @@ impl Sig<'_, '_> {
     }
 
     fn crosses(&mut self, t: &Ty, pos: Position) -> Result<(), String> {
+        if !self.lent && matches!(t.kind(), TyKind::Ref(..)) {
+            self.lent = true;
+            let crosses = self.crosses(t, pos);
+            self.lent = false;
+            return crosses;
+        }
         match t.kind() {
             TyKind::Scalar(
                 ScalarTy::Bool | ScalarTy::Char | ScalarTy::Float(_) | ScalarTy::Integer(_),
@@ -2798,6 +2844,14 @@ impl Sig<'_, '_> {
                 let arg = |i: usize| &r.generics.types[TypeVarId::new(i)];
                 self.crosses(arg(0), Position::Result)?;
                 self.thrown(arg(1))
+            }
+            // An owned value takes the handles it holds with it.
+            TyKind::Adt(r)
+                if !self.lent
+                    && self.carried.contains(&r.id)
+                    && !is_handle(self.cx, self.bound_types, r) =>
+            {
+                Ok(())
             }
             TyKind::Adt(r) if self.handle(r)? => Ok(()),
             // Formatted before the call, which gets the text.
@@ -2936,12 +2990,21 @@ pub(crate) fn borrows(t: &Ty) -> bool {
 /// [`Cx::holds_arguments`]). The type must have no type parameters and no `Drop` (the shim moves
 /// its fields out), and be `open`. Nothing may point to one, as `ptr::eq`
 /// does, for a copy is somewhere else: `pointed_to` has those.
+///
+/// The second set has those and the types that are such data but for the
+/// handles they hold. A value of one crosses where it is moved, and each
+/// handle in it moves with it; a borrow of one does not cross, as a copy of
+/// it would take what the handles hold.
 fn plain_types(
     cx: &Cx,
     bound_types: &BTreeMap<TypeInst, Vec<Blocker>>,
     pointed_to: &BTreeSet<TypeDeclId>,
     open: &Opened,
-) -> (BTreeSet<TypeDeclId>, BTreeMap<TypeDeclId, NotPlain>) {
+) -> (
+    BTreeSet<TypeDeclId>,
+    BTreeSet<TypeDeclId>,
+    BTreeMap<TypeDeclId, NotPlain>,
+) {
     let k = cx.k;
     let bound: BTreeSet<TypeDeclId> = bound_types.keys().map(|t| t.id).collect();
     let mut refused = BTreeMap::new();
@@ -2978,6 +3041,7 @@ fn plain_types(
             }
         }
     }
+    let candidates = set.clone();
     // The greatest set whose fields stay inside it.
     loop {
         let mut keep = BTreeSet::new();
@@ -2985,7 +3049,39 @@ fn plain_types(
             let lent = cx.holds_arguments(id);
             let text = |t: &Ty| matches!(t.kind(), TyKind::Adt(r) if cx.is_arguments(r));
             let plain = |t: &Ty| plain_field(cx, t, &set) || (lent && text(t));
-            match field_types(cx, id).into_iter().find(|t| !plain(t)) {
+            if field_types(cx, id).iter().all(plain) {
+                keep.insert(id);
+            }
+        }
+        if keep.len() == set.len() {
+            break;
+        }
+        set = keep;
+    }
+    // The entry point borrows the error `main` fails with, to show it.
+    let shown = crate::emit::binary_main(cx).and_then(|main| {
+        let output = &k.fun_decls[main].signature.output;
+        match crate::emit::fallible_unit(cx, output)?.kind() {
+            TyKind::Adt(r) => Some(r.id),
+            _ => None,
+        }
+    });
+    // The same of those left, whose fields may be handles too. A copy of
+    // one would be a second owner of what its handles hold.
+    let may_carry = |id: &TypeDeclId| {
+        !set.contains(id)
+            && !cx.holds_arguments(*id)
+            && !cx.is_copy(&crate::emit::plain_ty(cx, *id))
+            && shown != Some(*id)
+    };
+    let mut carried: BTreeSet<TypeDeclId> = candidates.iter().copied().filter(may_carry).collect();
+    let handle = |r: &TypeDeclRef| handle_of(cx, bound_types, r).is_some();
+    loop {
+        let mut keep = BTreeSet::new();
+        for &id in &carried {
+            let moves =
+                |t: &Ty| plain_field(cx, t, &set) || moved_field(cx, t, &set, &carried, &handle);
+            match field_types(cx, id).into_iter().find(|t| !moves(t)) {
                 Some(field) => {
                     refused.insert(id, NotPlain::Field(field));
                 }
@@ -2994,11 +3090,20 @@ fn plain_types(
                 }
             }
         }
-        if keep.len() == set.len() {
+        if keep.len() == carried.len() {
             break;
         }
-        set = keep;
+        carried = keep;
     }
+    for id in candidates.difference(&carried) {
+        let field = field_types(cx, *id)
+            .into_iter()
+            .find(|t| !plain_field(cx, t, &set));
+        if let (false, Some(field)) = (set.contains(id), field) {
+            refused.entry(*id).or_insert(NotPlain::Field(field));
+        }
+    }
+    carried.extend(&set);
     // A handle says what it holds that made it one.
     for t in bound_types.keys() {
         let field = |f: &Ty| !plain_field(cx, f, &set);
@@ -3008,7 +3113,35 @@ fn plain_types(
             refused.insert(t.id, NotPlain::Field(f));
         }
     }
-    (set, refused)
+    (set, carried, refused)
+}
+
+/// Whether a field of type `t` that holds a handle moves across with the
+/// value it is in: it is a `handle`, a type that is `carried`, or a
+/// container that owns such values. The `plain` types cross as copies.
+fn moved_field(
+    cx: &Cx,
+    t: &Ty,
+    plain: &BTreeSet<TypeDeclId>,
+    carried: &BTreeSet<TypeDeclId>,
+    handle: &dyn Fn(&TypeDeclRef) -> bool,
+) -> bool {
+    let TyKind::Adt(r) = t.kind() else {
+        return false;
+    };
+    if handle(r) {
+        return true;
+    }
+    let moves = |a: &Ty| plain_field(cx, a, plain) || moved_field(cx, a, plain, carried, handle);
+    match cx.adt(r) {
+        Adt::Tuple | Adt::Vec | Adt::Box => r.generics.types.iter().all(moves),
+        Adt::Option => {
+            let inner = &r.generics.types[TypeVarId::new(0)];
+            !cx.needs_some(inner) && moves(inner)
+        }
+        Adt::Struct(_) | Adt::DataEnum(_) => r.generics.types.is_empty() && carried.contains(&r.id),
+        _ => false,
+    }
 }
 
 /// Why a local type does not cross by value (see [`plain_types`]).
@@ -3256,7 +3389,8 @@ pub(crate) fn report(cx: &Cx, b: &Boundary) -> String {
                 !b.unbindable.contains_key(id) && !b.is_bound(**id) && !b.is_unused(**id)
             })
             .map(|(id, bs)| {
-                let why = crossable(cx, &Inst::whole(*id), &b.bound_types, &b.by_value);
+                let by_value = (&b.plain, &b.by_value);
+                let why = crossable(cx, &Inst::whole(*id), &b.bound_types, by_value);
                 let uses = uncrossable_uses.remove(id).unwrap_or_default();
                 let uses = if uses.is_empty() {
                     String::new()

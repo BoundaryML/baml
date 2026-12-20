@@ -1,5 +1,6 @@
 //! Like a program whose options a derive of clap fills: the crate kept in
-//! Rust is given the impls, and only it calls their methods.
+//! Rust is given the impls, and only it calls their methods. The options
+//! hold a value of that crate, and cross with it when they are moved.
 
 use source::{Fill, Level, Source};
 
