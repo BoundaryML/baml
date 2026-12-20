@@ -177,16 +177,27 @@ impl std::fmt::Display for RustDiag {
     }
 }
 
-/// Runs `cargo check` on the BEP-092 workspace in `native`.
-pub(crate) fn rust_check(native: &Path) -> Result<Vec<RustDiag>> {
-    let output = Command::new("cargo")
+/// The directory, in the BEP-092 workspace of a port, that the workspace is
+/// built in. Ports share crate names, so one target directory for several
+/// would mix them up. This is the one `baml pack` builds in.
+pub(crate) const TARGET: &str = "target";
+
+/// A `cargo check` of the BEP-092 workspace in `native`, which builds in
+/// `target`.
+pub(crate) fn cargo_check(native: &Path, target: &Path) -> Command {
+    let mut check = Command::new("cargo");
+    check
         .args(["check", "--workspace", "--message-format", "json"])
         // The workspace has a configuration of its own, which Cargo reads
         // from where it runs.
         .current_dir(native)
-        // Ports share crate names, so one target directory for several would
-        // mix them up. This is the one `baml pack` builds in.
-        .env("CARGO_TARGET_DIR", "target")
+        .env("CARGO_TARGET_DIR", target);
+    check
+}
+
+/// Runs `cargo check` on the BEP-092 workspace in `native`.
+pub(crate) fn rust_check(native: &Path) -> Result<Vec<RustDiag>> {
+    let output = cargo_check(native, Path::new(TARGET))
         .output()
         .context("running cargo check")?;
     let mut diags = vec![];

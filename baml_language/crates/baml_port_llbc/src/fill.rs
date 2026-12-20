@@ -79,14 +79,7 @@ pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
     if krate.exists() {
         std::fs::remove_dir_all(&krate)?;
     }
-    let output = Command::new(baml_cli)
-        .current_dir(out)
-        .args(["pack", "--native", "--codegen-only"])
-        .output()
-        .with_context(|| format!("running {}", baml_cli.display()))?;
-    if !output.status.success() {
-        let text = String::from_utf8_lossy(&output.stdout).into_owned()
-            + &String::from_utf8_lossy(&output.stderr);
+    if let Err(text) = scaffold(out, baml_cli)? {
         let ices: Vec<_> = text.lines().filter_map(crate::checks::parse_ice).collect();
         if !ices.is_empty() {
             return Ok(Filled::Ice(ices));
@@ -143,8 +136,8 @@ pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
         ..RustLayout::default()
     };
     locate(&syn::parse_file(&filled)?.items, &mut vec![], &mut layout);
-    // `baml_native/crates/default` is three levels below the output.
-    add_dependencies(&krate.join("Cargo.toml"), 3, &spec.crates)?;
+    let lock = spec.lock.as_ref().map(|lock| out.join(lock));
+    depend(&native, Path::new(".."), &spec.crates, lock.as_deref())?;
     if !futures.is_empty()
         && let Some(tokio) = tokio
     {
@@ -153,16 +146,45 @@ pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
         tokio.features.push("rt-multi-thread".into());
         tokio.features.sort();
         tokio.features.dedup();
-        add_dependencies(&krate.join("Cargo.toml"), 3, [&tokio])?;
-    }
-    add_patches(&native.join("Cargo.toml"), &spec.crates)?;
-    configure(&native)?;
-    if let Some(lock) = &spec.lock
-        && !native.join("Cargo.lock").exists()
-    {
-        std::fs::copy(out.join(lock), native.join("Cargo.lock"))?;
+        add_dependencies(&krate.join("Cargo.toml"), &up(3), [&tokio])?;
     }
     Ok(Filled::Crate(layout))
+}
+
+/// Has `baml_cli` write the scaffold of the BAML project in `out`, and
+/// gives what it says if it fails.
+pub(crate) fn scaffold(out: &Path, baml_cli: &Path) -> Result<Result<(), String>> {
+    let output = Command::new(baml_cli)
+        .current_dir(out)
+        .args(["pack", "--native", "--codegen-only"])
+        .output()
+        .with_context(|| format!("running {}", baml_cli.display()))?;
+    if output.status.success() {
+        return Ok(Ok(()));
+    }
+    Ok(Err(String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr)))
+}
+
+/// Has the binding crate of the scaffold `native` depend on `crates`, whose
+/// copies are in the port's output, which is `out` from `native`. The
+/// workspace starts from the lock file `lock` if it has none.
+pub(crate) fn depend(
+    native: &Path,
+    out: &Path,
+    crates: &[Krate],
+    lock: Option<&Path>,
+) -> Result<()> {
+    let krate = native.join("crates").join(CRATE);
+    add_dependencies(&krate.join("Cargo.toml"), &up(2).join(out), crates)?;
+    add_patches(&native.join("Cargo.toml"), out, crates)?;
+    configure(native)?;
+    if let Some(lock) = lock
+        && !native.join("Cargo.lock").exists()
+    {
+        std::fs::copy(lock, native.join("Cargo.lock"))?;
+    }
+    Ok(())
 }
 
 /// Starts a part of a patched file that holds outlines, and [`OUTLINES_END`]
@@ -458,18 +480,22 @@ fn dep_table(k: &Krate) -> toml_edit::InlineTable {
     t
 }
 
-/// `path`, which is relative to the port's output, from `depth` directories
-/// below it.
-fn from_out(depth: usize, path: &Path) -> String {
-    let up = "../".repeat(depth);
-    format!("{up}{}", path.display())
+/// The directory `depth` directories above another, from that one.
+fn up(depth: usize) -> PathBuf {
+    std::iter::repeat_n("..", depth).collect()
 }
 
-/// Adds `crates` to the manifest, which is `depth` directories below the
-/// port's output.
+/// `path`, which is relative to the port's output, from a directory that
+/// the output is `out` from.
+fn from_out(out: &Path, path: &Path) -> String {
+    out.join(path).display().to_string()
+}
+
+/// Adds `crates` to the manifest, from whose directory the port's output is
+/// `out`.
 fn add_dependencies<'k>(
     manifest: &Path,
-    depth: usize,
+    out: &Path,
     crates: impl IntoIterator<Item = &'k Krate>,
 ) -> Result<()> {
     let mut doc: toml_edit::DocumentMut = std::fs::read_to_string(manifest)?.parse()?;
@@ -481,7 +507,7 @@ fn add_dependencies<'k>(
     for k in crates {
         let mut t = dep_table(k);
         if k.member {
-            t.insert("path", from_out(depth, &k.path).into());
+            t.insert("path", from_out(out, &k.path).into());
         } else {
             t.insert("version", format!("={}", k.version).into());
         }
@@ -552,7 +578,7 @@ fn add_named_crates(out: &Path, file: &Path, fns: &mut [Outlined], crates: &[Kra
         return Ok(());
     }
     let manifest = out.join(&own.path).join("Cargo.toml");
-    add_dependencies(&manifest, own.path.components().count(), missing)
+    add_dependencies(&manifest, &up(own.path.components().count()), missing)
 }
 
 /// Has every build in the workspace `native` cap lints at warnings, as Cargo
@@ -571,7 +597,9 @@ fn configure(native: &Path) -> Result<()> {
     Ok(())
 }
 
-fn add_patches(manifest: &Path, crates: &[Krate]) -> Result<()> {
+/// Has the workspace of `manifest`, from whose directory the port's output
+/// is `out`, take the copies for the packages they are of.
+fn add_patches(manifest: &Path, out: &Path, crates: &[Krate]) -> Result<()> {
     let mut doc: toml_edit::DocumentMut = std::fs::read_to_string(manifest)?.parse()?;
     // The bindings name each copy as a crate of the registry; a member of
     // the ported workspace can name one in its repository.
@@ -579,7 +607,7 @@ fn add_patches(manifest: &Path, crates: &[Krate]) -> Result<()> {
     for k in crates.iter().filter(|k| !k.member) {
         let mut t = toml_edit::InlineTable::new();
         t.insert("package", k.package.as_str().into());
-        t.insert("path", from_out(1, &k.path).into());
+        t.insert("path", from_out(out, &k.path).into());
         for source in std::iter::once("crates-io").chain(k.git.as_deref()) {
             let table = sources.entry(source).or_default();
             table.insert(&k.name, toml_edit::value(t.clone()));

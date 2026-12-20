@@ -5,6 +5,7 @@
     reason = "IR walkers name nodes by the initial of their kind"
 )]
 
+mod ahead;
 mod any_error;
 mod as_ref;
 mod awaits;
@@ -236,11 +237,12 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let mut stages = Stages::new(cli.timings);
     let times = times::Times::of(&cli.out)?;
-    let (mut data, mut sources) = match &cli.command {
+    let (mut data, mut sources, ahead) = match &cli.command {
         Cmd::Llbc { file } => (
             CrateData::deserialize_from_file(file, SerializationFormat::Json)
                 .with_context(|| format!("reading {}", file.display()))?,
             patch::Sources::default(),
+            None,
         ),
         Cmd::Rustc { file, charon } => {
             std::fs::create_dir_all(&cli.out)?;
@@ -260,7 +262,7 @@ fn main() -> Result<()> {
             let data = CrateData::deserialize_from_file(&llbc, SerializationFormat::Json)
                 .with_context(|| format!("reading {}", llbc.display()))?;
             let krate = data.translated.crate_name.clone();
-            (data, patch::from_file(file, &krate, &cli.out)?)
+            (data, patch::from_file(file, &krate, &cli.out)?, None)
         }
         Cmd::Cargo {
             dir,
@@ -284,12 +286,20 @@ fn main() -> Result<()> {
             stages.part("workspace");
             let (translations, cfgs) =
                 cargo::translate(charon, &ws, charon_out.as_deref(), &mut stages)?;
-            // The copies of the sources need nothing of the merged crate.
+            // The copies of the sources need nothing of the merged crate,
+            // nor does the check of the crates the bindings depend on.
             let (data, sources, copying) = std::thread::scope(|s| {
                 let units = translations.units().to_vec();
                 let merging = s.spawn(|| translations.merge(&ws, &mut stages));
                 let started = std::time::Instant::now();
-                let sources = patch::from_cargo(dir, &cli.out, &ws, &units, cfgs);
+                let sources =
+                    patch::from_cargo(dir, &cli.out, &ws, &units, cfgs).and_then(|sources| {
+                        let ahead = match &cli.checker {
+                            Some(baml_cli) => ahead::Ahead::start(&cli.out, baml_cli, &sources)?,
+                            None => None,
+                        };
+                        Ok((sources, ahead))
+                    });
                 let copying = started.elapsed();
                 let data = merging
                     .join()
@@ -298,7 +308,8 @@ fn main() -> Result<()> {
             });
             stages.beside("sources", copying);
             stages.done("translate");
-            (data?, sources?)
+            let (sources, ahead) = sources?;
+            (data?, sources, ahead)
         }
         Cmd::Fill => {
             let baml_cli = cli.checker.as_deref().unwrap_or(Path::new("baml-cli"));
@@ -367,9 +378,15 @@ fn main() -> Result<()> {
         &sources,
         cli.checker.as_deref(),
         ov,
-        &times,
+        Rust { times, ahead },
         &mut stages,
     )
+}
+
+/// What the check of a port's bindings goes by.
+struct Rust {
+    times: times::Times,
+    ahead: Option<ahead::Ahead>,
 }
 
 /// Ports `data` into the BAML project `out`: settles what stays in Rust,
@@ -380,7 +397,7 @@ fn port(
     sources: &patch::Sources,
     baml_cli: Option<&Path>,
     ov: boundary::Overrides,
-    times: &times::Times,
+    rust: Rust,
     stages: &mut Stages,
 ) -> Result<()> {
     let scalars = newtypes::scalars(&cx::Cx::new(&data.translated), &ov);
@@ -404,7 +421,7 @@ fn port(
         sources,
         &mut choices,
         stages,
-        |cx, boundary, port, stages| check(cx, boundary, sources, &port, baml_cli, times, stages),
+        |cx, boundary, port, stages| check(cx, boundary, sources, &port, baml_cli, rust, stages),
     )
 }
 
@@ -415,9 +432,10 @@ fn check(
     sources: &patch::Sources,
     port: &Port,
     baml_cli: Option<&Path>,
-    times: &times::Times,
+    rust: Rust,
     stages: &mut Stages,
 ) -> Result<()> {
+    let Rust { times, ahead } = rust;
     let out = times.out();
     let layout = write(cx, boundary, sources, port, out)?;
     stages.done("write");
@@ -442,7 +460,16 @@ fn check(
         ),
     };
     stages.done("fill");
-    times.keep()?;
+    match ahead {
+        // What it compiled is of the sources as they were at some time
+        // since it started: a file written since must not have the time it
+        // had before.
+        Some(ahead) => {
+            ahead.finish()?;
+            stages.part("check ahead");
+        }
+        None => times.keep()?,
+    }
     let errors = checks::rust_check(&out.join("baml_native"))?;
     stages.done("rust check");
     if !errors.is_empty() {
