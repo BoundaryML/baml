@@ -77,6 +77,10 @@ pub struct MaterializedWellKnown {
     /// Immutable arena-backed `TypeObject` for the `baml.json.json` type alias,
     /// used as element/value type for dynamic `json[]` and `map<string, json>`.
     pub json_alias_type: Option<ThinPtr<TypeObject>>,
+    /// Immutable arena-backed `TypeObject` for the `baml.toml.Item` type alias,
+    /// used as element/value type for dynamic `baml.toml.Item[]` and
+    /// `map<string, baml.toml.Item>`.
+    pub toml_item_alias_type: Option<ThinPtr<TypeObject>>,
 }
 
 impl Default for MaterializedWellKnown {
@@ -85,6 +89,7 @@ impl Default for MaterializedWellKnown {
             classes: [None; WellKnownClass::COUNT],
             ordering_enum: None,
             json_alias_type: None,
+            toml_item_alias_type: None,
         }
     }
 }
@@ -743,13 +748,17 @@ impl MaterializeCtx<'_> {
     }
 }
 
-fn find_json_alias_and_type(meta: &StaticProgramMetadata) -> (Option<usize>, Option<usize>) {
+fn find_baml_alias_and_type(
+    meta: &StaticProgramMetadata,
+    namespace: &str,
+    name: &str,
+) -> (Option<usize>, Option<usize>) {
     let alias_idx = meta.type_aliases.iter().position(|a| {
         meta.packages
             .get(a.pkg_idx as usize)
             .is_some_and(|p| p.name == "baml")
-            && a.namespace_path.as_deref() == Some("json")
-            && a.name == "json"
+            && a.namespace_path.as_deref() == Some(namespace)
+            && a.name == name
     });
     let existing_type_idx = alias_idx.and_then(|ai| {
         meta.types
@@ -761,8 +770,12 @@ fn find_json_alias_and_type(meta: &StaticProgramMetadata) -> (Option<usize>, Opt
 
 fn compute_arena_capacity(meta: &StaticProgramMetadata, binding: &Binding) -> ArenaCapacity {
     let mut sizer = PackageArenaSizer::new();
-    let (json_alias_idx, existing_json_type_idx) = find_json_alias_and_type(meta);
+    let (json_alias_idx, existing_json_type_idx) = find_baml_alias_and_type(meta, "json", "json");
     let needs_extra_json_type = json_alias_idx.is_some() && existing_json_type_idx.is_none();
+    let (toml_item_alias_idx, existing_toml_item_type_idx) =
+        find_baml_alias_and_type(meta, "toml", "Item");
+    let needs_extra_toml_item_type =
+        toml_item_alias_idx.is_some() && existing_toml_item_type_idx.is_none();
 
     // Pass 1: Object slots (no drops yet).
     for bound in &binding.packages {
@@ -809,6 +822,9 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata, binding: &Binding) -> Ar
         sizer.alloc_data(size_of::<TypeObject>(), align_of::<TypeObject>());
     }
     if needs_extra_json_type {
+        sizer.alloc_data(size_of::<TypeObject>(), align_of::<TypeObject>());
+    }
+    if needs_extra_toml_item_type {
         sizer.alloc_data(size_of::<TypeObject>(), align_of::<TypeObject>());
     }
     for _ in &meta.strings {
@@ -910,6 +926,9 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata, binding: &Binding) -> Ar
             sizer.alloc_drop_node();
         }
         if needs_extra_json_type {
+            sizer.alloc_drop_node();
+        }
+        if needs_extra_toml_item_type {
             sizer.alloc_drop_node();
         }
     }
@@ -1179,7 +1198,9 @@ pub(crate) unsafe fn materialize_bound(
         func_slots.push(Some(slot));
     }
 
-    let (json_alias_idx, existing_json_type_idx) = find_json_alias_and_type(meta);
+    let (json_alias_idx, existing_json_type_idx) = find_baml_alias_and_type(meta, "json", "json");
+    let (toml_item_alias_idx, existing_toml_item_type_idx) =
+        find_baml_alias_and_type(meta, "toml", "Item");
     let mut type_slots = Vec::with_capacity(meta.types.len());
     let mut type_ptrs = Vec::with_capacity(meta.types.len());
     for _ in &meta.types {
@@ -1195,6 +1216,15 @@ pub(crate) unsafe fn materialize_bound(
     } else {
         None
     };
+    let extra_toml_item_type_slot =
+        if toml_item_alias_idx.is_some() && existing_toml_item_type_idx.is_none() {
+            let slot = builder.reserve_slot::<TypeObject>();
+            Some((slot, unsafe {
+                ThinPtr::<TypeObject>::from_addr(slot.cast())
+            }))
+        } else {
+            None
+        };
 
     let mut string_slots = Vec::with_capacity(meta.strings.len());
     let mut string_ptrs = Vec::with_capacity(meta.strings.len());
@@ -1230,6 +1260,11 @@ pub(crate) unsafe fn materialize_bound(
         well_known.json_alias_type = type_ptrs.get(ti).copied();
     } else if let Some((_, ptr)) = extra_json_type_slot {
         well_known.json_alias_type = Some(ptr);
+    }
+    if let Some(ti) = existing_toml_item_type_idx {
+        well_known.toml_item_alias_type = type_ptrs.get(ti).copied();
+    } else if let Some((_, ptr)) = extra_toml_item_type_slot {
+        well_known.toml_item_alias_type = Some(ptr);
     }
 
     // 2a. Classes
@@ -1586,18 +1621,23 @@ pub(crate) unsafe fn materialize_bound(
             }
         }
     }
-    if let (Some(ai), Some((slot, ptr))) = (json_alias_idx, extra_json_type_slot) {
-        let alias = &meta.type_aliases[ai];
-        let head = unsafe {
-            TypeHead::new(
-                TypeTag::from_raw(alias.type_tag),
-                alias_ptrs[ai].cast::<Object>(),
-            )
-        };
-        unsafe {
-            slot.write(TypeObject::new(None, RealizedTy::TypeAlias(head)));
-            if const { needs_drop::<TypeObject>() } {
-                builder.register_object_drop(ptr.cast());
+    for (alias_idx, extra_slot) in [
+        (json_alias_idx, extra_json_type_slot),
+        (toml_item_alias_idx, extra_toml_item_type_slot),
+    ] {
+        if let (Some(ai), Some((slot, ptr))) = (alias_idx, extra_slot) {
+            let alias = &meta.type_aliases[ai];
+            let head = unsafe {
+                TypeHead::new(
+                    TypeTag::from_raw(alias.type_tag),
+                    alias_ptrs[ai].cast::<Object>(),
+                )
+            };
+            unsafe {
+                slot.write(TypeObject::new(None, RealizedTy::TypeAlias(head)));
+                if const { needs_drop::<TypeObject>() } {
+                    builder.register_object_drop(ptr.cast());
+                }
             }
         }
     }

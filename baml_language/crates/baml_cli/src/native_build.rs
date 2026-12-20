@@ -34,10 +34,46 @@ pub(crate) enum NativeBuildProfile {
 pub(crate) struct NativeBuildConfig<'a> {
     pub target_triple: &'a str,
     pub profile: NativeBuildProfile,
+    pub opt_level: baml_bcu::mir::OptLevel,
     pub runtime_lib: Option<&'a Path>,
     pub std_lib_dir: Option<&'a Path>,
     pub rust: RustOptions,
     pub reporter: &'a Reporter,
+}
+
+/// Prunes unreachable MIR function bodies relative to `roots` and optimizes
+/// only the remaining reachable closure at `opt`.
+///
+/// Running reachability before post-link O2 avoids spending devirtualization,
+/// inlining, and intra-function optimization work on thousands of dead stdlib
+/// and workspace dependency functions. When `roots` can reach
+/// `reflect.Package.compile`, both Cranelift and Wasm later re-run reachability
+/// in `open_world` mode (seeding built-in language packages and dynamic scion
+/// targets), so body pruning is skipped and the full linked program is
+/// optimized instead.
+pub(crate) fn optimize_for_roots(
+    linked: &mut LinkedMirProgram,
+    roots: &CompileRoots,
+    opt: baml_bcu::mir::OptLevel,
+) {
+    if opt == baml_bcu::mir::OptLevel::Zero {
+        return;
+    }
+    let reach = baml_native_plan::reach::analyze_with(
+        linked,
+        roots,
+        baml_native_plan::reach::ReachOptions {
+            runtime_compile_natives: true,
+            open_world: false,
+        },
+    );
+    if reach.has_runtime_compile() {
+        baml_mir_linker::optimize_with_active(linked, opt, baml_env::hotswap_enabled(), None);
+        return;
+    }
+    let active = reach.active_func_mask(linked.funcs.len());
+    baml_mir_linker::prune_inactive_function_bodies(linked, &active);
+    baml_mir_linker::optimize_with_active(linked, opt, baml_env::hotswap_enabled(), Some(&active));
 }
 
 /// Checks that every item of the root package can be compiled to machine
@@ -70,7 +106,7 @@ pub(crate) fn build_native_artifact(
     config: &NativeBuildConfig<'_>,
 ) -> Result<u64> {
     let options = CompileOptions {
-        opt_level: crate::project_session::CLI_OPT_LEVEL,
+        opt_level: config.opt_level,
         profile: RuntimeProfile::Release,
         emit_clif: false,
         emit_disassembly: false,
@@ -163,7 +199,7 @@ pub(crate) fn build_wasm_linked_module(
     run_wasm_opt: bool,
 ) -> Result<u64> {
     let wasm_opts = baml_wasm::CompileOptions {
-        opt_level: crate::project_session::CLI_OPT_LEVEL,
+        opt_level: config.opt_level,
         profile: baml_wasm::RuntimeProfile::Release,
         emit_names: config.profile == NativeBuildProfile::Dev,
         preemption_polls: true,
@@ -295,4 +331,88 @@ fn sync_rust_packages(
     // Their Rust can use the Rust of a package that BAML does not call.
     let all = rust::sync_all(db, &sources, home)?;
     Ok(ReachableRust { packages, all })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load_linked(src: &str) -> (tempfile::TempDir, LinkedMirProgram) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let src_dir = tmp.path().join("baml_src");
+        std::fs::create_dir_all(&src_dir).expect("mkdir baml_src");
+        std::fs::write(src_dir.join("main.baml"), src).expect("write main.baml");
+        let session = crate::project_session::ProjectSession::open(Some(tmp.path()), None, "build")
+            .expect("open session");
+        let world = baml_db::CheckedWorld::collect(&session.db, session.package).expect("check");
+        let linked = world
+            .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+            .expect("compile_linked_mir");
+        (tmp, linked)
+    }
+
+    #[test]
+    fn optimize_for_roots_preserves_open_world_bodies_for_reflect_package_compile() {
+        let (_tmp, mut linked) = load_linked(
+            r#"
+function helper() -> int { 41 + 1 }
+function main() -> int throws unknown {
+    let pkg = reflect.Package.compile({ "a.baml": "function f() -> int { 1 }" });
+    let _ = pkg.diagnostics();
+    1
+}
+"#,
+        );
+        let callables = crate::pack_command::collect_native_callables(&linked);
+        let main = crate::pack_command::find_native_callable(&callables, "main")
+            .expect("find main")
+            .expect("main exists");
+        let roots = CompileRoots {
+            funcs: vec![main.func_id],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        optimize_for_roots(&mut linked, &roots, baml_bcu::mir::OptLevel::Two);
+
+        let opts = baml_wasm::CompileOptions {
+            opt_level: baml_bcu::mir::OptLevel::Two,
+            profile: baml_wasm::RuntimeProfile::Release,
+            emit_names: false,
+            preemption_polls: true,
+            export_functions: false,
+        };
+        baml_wasm::compile_object_with_image(&linked, &roots, None, &opts, Vec::new())
+            .expect("wasm open-world compile must succeed after optimize_for_roots");
+    }
+
+    #[test]
+    fn optimize_for_roots_prunes_unreachable_bodies_when_closed_world() {
+        let (_tmp, mut linked) = load_linked(
+            r#"
+function unused_helper(x: int) -> int { x + 1 }
+function main() -> int { 42 }
+"#,
+        );
+        let callables = crate::pack_command::collect_native_callables(&linked);
+        let main = crate::pack_command::find_native_callable(&callables, "main")
+            .expect("find main")
+            .expect("main exists");
+        let unused = crate::pack_command::find_native_callable(&callables, "unused_helper")
+            .expect("find unused_helper")
+            .expect("unused_helper exists");
+        let roots = CompileRoots {
+            funcs: vec![main.func_id],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        optimize_for_roots(&mut linked, &roots, baml_bcu::mir::OptLevel::Two);
+        let unused_body = match &linked.func(unused.func_id).1.body.kind {
+            baml_bcu::mir::MirFunctionKind::Bytecode(body) => body,
+            other => panic!("expected bytecode body, got {other:?}"),
+        };
+        assert!(
+            unused_body.blocks.is_empty(),
+            "unreachable helper in closed-world program should be pruned before O2"
+        );
+    }
 }

@@ -552,12 +552,11 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
     where
         Self: Sized,
     {
-        // Reflexivity fast path: structurally identical spellings canonicalize
-        // to the same form (canonicalization is deterministic and attr-erasure
-        // applies to both sides), and `is_subtype_of` starts with a `self == sup`
-        // fast path — so the two allocation-heavy canonicalization walks below
-        // would only rediscover `true`.
-        if sub == sup {
+        // Fast structural subtyping before running two canonicalization walks:
+        // handles reflexivity, `Never`/`Error`/`Unknown`, primitive literals vs
+        // their base types, enum variants vs their enum, and membership in a
+        // top-level union in zero allocations.
+        if fast_is_subtype_direct(sub, sup) {
             return true;
         }
         // Definite-mismatch filter. Unlike `equivalent`, differing heads do NOT
@@ -856,6 +855,61 @@ pub fn is_string_key<H: Head, C: TypeContext<H>>(key: &Ty<H>, ctx: &C) -> bool {
     ctx.is_subtype(key, &Ty::string())
 }
 
+/// True when `ty` can normalize to `Unknown` (and thus must NOT take the
+/// fast `sub <: Error => true` shortcut, because canonical subtyping rejects
+/// `Unknown <: Error` before accepting `Error` targets).
+fn can_normalize_to_unknown<H: Head>(ty: &Ty<H>) -> bool {
+    matches!(
+        ty,
+        Ty::Unknown
+            | Ty::Union(_)
+            | Ty::TypeAlias(_)
+            | Ty::GenericTypeAlias(..)
+            | Ty::AssociatedTypeProjection { .. }
+            | Ty::TypeVar(_)
+    )
+}
+
+/// Zero-allocation fast path for provable direct subtyping (`sub <: sup`)
+/// without running `NormalTy::canonical` on either side.
+///
+/// Only ever returns `true` when `sub <: sup` holds unconditionally under every
+/// `TypeContext`; returns `false` whenever context facts, alias expansion,
+/// normalization, or variance checks are needed.
+fn fast_is_subtype_direct<H: Head>(sub: &Ty<H>, sup: &Ty<H>) -> bool {
+    if sub == sup {
+        return true;
+    }
+    if matches!(sub, Ty::Never) || matches!(sup, Ty::Unknown) {
+        return true;
+    }
+    if matches!(sub, Ty::Unknown) {
+        return matches!(
+            sup,
+            Ty::Union(members) if members.iter().any(|m| fast_is_subtype_direct(sub, m))
+        );
+    }
+    if matches!(sub, Ty::Error) {
+        return true;
+    }
+    if matches!(sup, Ty::Error) {
+        return !can_normalize_to_unknown(sub);
+    }
+    match (sub, sup) {
+        (Ty::Literal(Literal::Int(_), _), Ty::Int)
+        | (Ty::Literal(Literal::Bigint(_), _), Ty::Bigint)
+        | (Ty::Literal(Literal::Float(_), _), Ty::Float)
+        | (Ty::Literal(Literal::String(_), _), Ty::String)
+        | (Ty::Literal(Literal::Bool(_), _), Ty::Bool) => return true,
+        (Ty::EnumVariant(e1, _), Ty::Enum(e2)) if e1 == e2 => return true,
+        _ => {}
+    }
+    if let Ty::Union(members) = sup {
+        return members.iter().any(|m| fast_is_subtype_direct(sub, m));
+    }
+    false
+}
+
 /// True only when `a` and `b` provably canonicalize to different forms, judged
 /// from their outermost constructor alone — a cheap reject for [`TypeContext::
 /// equivalent`] that skips the two canonicalization walks on the common
@@ -1041,7 +1095,7 @@ impl<H: Head> NormalTy<H> {
 /// ([`NormalTy::is_disjoint_from`]), and no subtyping rule or canonical form
 /// relates two categories ([`heads_definitely_differ`]). Same-category pairs
 /// are decided by the structural arms, not by this.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
     Int,
     Bigint,
@@ -3114,13 +3168,18 @@ impl<H: Head> NormalTy<H> {
         } else {
             vec![false; n]
         };
+        let cats: Vec<Option<Category>> = members.iter().map(Self::head_category).collect();
         let mut keep = vec![true; n];
         for i in 0..n {
             if members[i].is_sentinel() || open[i] {
                 continue;
             }
+            let cat_i = cats[i];
             for j in 0..n {
                 if i == j || !keep[j] || members[j].is_sentinel() || open[j] {
+                    continue;
+                }
+                if !Self::can_possibly_be_subtype(&members[i], cat_i, &members[j], cats[j]) {
                     continue;
                 }
                 if !members[i].is_subtype_of(&members[j], ctx, assumptions) {
@@ -3140,6 +3199,37 @@ impl<H: Head> NormalTy<H> {
             .filter(|&i| keep[i])
             .map(|i| members[i].clone())
             .collect()
+    }
+
+    /// Cheap O(1) filter for `absorb_subtypes`: returns `false` only when
+    /// `sub <: sup` is provably impossible from their canonical heads alone.
+    ///
+    /// Concrete categories never relate across different categories (literals
+    /// share their base's category, enum variants share `Category::Enum`), and
+    /// distinct nominal class/enum heads never subtype each other. Whenever
+    /// either side has no concrete category (`Interface`, `Unknown`, `Never`,
+    /// `TypeVar`, `AssociatedTypeProjection`, `Mu`, `Union`), this returns
+    /// `true` and falls back to full `is_subtype_of`.
+    fn can_possibly_be_subtype(
+        sub: &Self,
+        sub_cat: Option<Category>,
+        sup: &Self,
+        sup_cat: Option<Category>,
+    ) -> bool {
+        let (Some(ca), Some(cb)) = (sub_cat, sup_cat) else {
+            return true;
+        };
+        if ca != cb {
+            return false;
+        }
+        match (sub, sup) {
+            (Self::Class(a, _), Self::Class(b, _))
+            | (Self::Enum(a), Self::Enum(b))
+            | (Self::EnumVariant(a, _), Self::Enum(b))
+            | (Self::Enum(a), Self::EnumVariant(b, _))
+            | (Self::EnumVariant(a, _), Self::EnumVariant(b, _)) => a == b,
+            _ => true,
+        }
     }
 }
 
@@ -3479,7 +3569,7 @@ impl InternedCanonicalCache {
         sup: &interned::ClosedTy,
         ctx: &C,
     ) -> bool {
-        if sub == sup {
+        if fast_is_subtype_interned_direct(sub.as_ty(), sup.as_ty()) {
             return true;
         }
         if !matches!(
@@ -3849,6 +3939,59 @@ impl NormalTy<DefaultCompilerHead, Named> {
     }
 }
 
+/// Interned counterpart of [`can_normalize_to_unknown`].
+fn interned_can_normalize_to_unknown(ty: &interned::Ty) -> bool {
+    use interned::InferTy as K;
+    matches!(
+        ty.kind(),
+        K::Unknown
+            | K::Union(_)
+            | K::TypeAlias(_)
+            | K::GenericTypeAlias(..)
+            | K::AssociatedTypeProjection { .. }
+            | K::TypeVar(_)
+            | K::InferVar { .. }
+    )
+}
+
+/// Zero-allocation fast path for provable direct subtyping on interned types.
+fn fast_is_subtype_interned_direct(sub: &interned::Ty, sup: &interned::Ty) -> bool {
+    use interned::InferTy as K;
+    if sub == sup {
+        return true;
+    }
+    if matches!(sub.kind(), K::Never) || matches!(sup.kind(), K::Unknown) {
+        return true;
+    }
+    if matches!(sub.kind(), K::Unknown) {
+        return matches!(
+            sup.kind(),
+            K::Union(members) if members.iter().any(|m| fast_is_subtype_interned_direct(sub, m))
+        );
+    }
+    if matches!(sub.kind(), K::Error) {
+        return true;
+    }
+    if matches!(sup.kind(), K::Error) {
+        return !interned_can_normalize_to_unknown(sub);
+    }
+    match (sub.kind(), sup.kind()) {
+        (K::Literal(Literal::Int(_), _), K::Int)
+        | (K::Literal(Literal::Bigint(_), _), K::Bigint)
+        | (K::Literal(Literal::Float(_), _), K::Float)
+        | (K::Literal(Literal::String(_), _), K::String)
+        | (K::Literal(Literal::Bool(_), _), K::Bool) => return true,
+        (K::EnumVariant(e1, _), K::Enum(e2)) if e1 == e2 => return true,
+        _ => {}
+    }
+    if let K::Union(members) = sup.kind() {
+        return members
+            .iter()
+            .any(|m| fast_is_subtype_interned_direct(sub, m));
+    }
+    false
+}
+
 /// [`TypeContext::is_subtype`] for interned types: the subset relation,
 /// entered without materializing plain trees. Pointer identity is the
 /// reflexivity fast path.
@@ -3857,7 +4000,7 @@ pub fn is_subtype_interned<C: TypeContext>(
     sup: &interned::ClosedTy,
     ctx: &C,
 ) -> bool {
-    if sub == sup {
+    if fast_is_subtype_interned_direct(sub.as_ty(), sup.as_ty()) {
         return true;
     }
     if !matches!(

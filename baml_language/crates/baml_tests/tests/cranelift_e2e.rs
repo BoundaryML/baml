@@ -2382,6 +2382,127 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
     );
 }
 
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn e2e_stdlib_toml_yaml_typed_containers() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let src = r##"
+function test_toml_typed_containers() -> string throws never {
+    let tbl = baml.toml.Table.parse("nums = [1, 2]\nnested = [[3]]\n[sub]\nflag = true\n") catch (_) {
+        baml.toml.ParseError => baml.toml.Table.new(),
+    };
+    let arr_u: unknown = tbl.get("nums");
+    let arr_is = arr_u is baml.toml.Item[];
+    let arr_ty = reflect.Type.of_value(arr_u) == reflect.Type.of<baml.toml.Item[]>();
+
+    let items_u: unknown = tbl.items;
+    let map_is = items_u is map<string, baml.toml.Item>;
+    let map_ty = reflect.Type.of_value(items_u) == reflect.Type.of<map<string, baml.toml.Item>>();
+
+    let nested_len = match (tbl.get("nested")) {
+        let outer: baml.toml.Item[] => match (outer[0]) {
+            let inner: baml.toml.Item[] => inner.length(),
+            _ => -2,
+        },
+        _ => -1,
+    };
+
+    let sub_map_is = match (tbl.get("sub")) {
+        let sub: baml.toml.Table => {
+            let m: unknown = sub.items;
+            m is map<string, baml.toml.Item>
+        },
+        _ => false,
+    };
+
+    `${arr_is}|${arr_ty}|${map_is}|${map_ty}|${nested_len}|${sub_map_is}`
+}
+
+function test_yaml_typed_containers() -> string throws never {
+    let seq_val = baml.yaml.parse("[1, [2, 3]]") catch (_) {
+        baml.yaml.ParseError => null,
+    };
+    let seq_u: unknown = seq_val;
+    let seq_is = seq_u is baml.json.json[];
+    let seq_ty = reflect.Type.of_value(seq_u) == reflect.Type.of<baml.json.json[]>();
+    let nested_seq_is = match (seq_val) {
+        let outer: baml.json.json[] => {
+            let inner: unknown = outer[1];
+            inner is baml.json.json[]
+        },
+        _ => false,
+    };
+
+    let map_val = baml.yaml.parse("a: [1, 2]\nb:\n  c: 3\n") catch (_) {
+        baml.yaml.ParseError => null,
+    };
+    let map_u: unknown = map_val;
+    let map_is = map_u is map<string, baml.json.json>;
+    let map_ty = reflect.Type.of_value(map_u) == reflect.Type.of<map<string, baml.json.json>>();
+    let nested_ok = match (map_val) {
+        let m: map<string, baml.json.json> => {
+            let a_u: unknown = m["a"];
+            let b_u: unknown = m["b"];
+            (a_u is baml.json.json[]) && (b_u is map<string, baml.json.json>)
+        },
+        _ => false,
+    };
+
+    `${seq_is}|${seq_ty}|${nested_seq_is}|${map_is}|${map_ty}|${nested_ok}`
+}
+
+function test_sys_and_csv_typed_containers() -> string throws never {
+    let args_u: unknown = baml.sys.argv();
+    let argv_is = args_u is string[];
+    let argv_ty = reflect.Type.of_value(args_u) == reflect.Type.of<string[]>();
+
+    let reader = baml.csv.reader("a,b\n1,2\n") catch (_) {
+        baml.csv.Error => baml.sys.panic("csv reader init"),
+    };
+    let skipped_u: unknown = reader.skipped();
+    let skipped_is = skipped_u is baml.csv.Error[];
+    let skipped_ty = reflect.Type.of_value(skipped_u) == reflect.Type.of<baml.csv.Error[]>();
+
+    let row_map_ok = match (reader.next() catch (_) { _ => baml.iter.Done {} }) {
+        let rec: baml.csv.Record => {
+            let m_u: unknown = rec.to_map() catch (_) { baml.csv.Error => map {} };
+            (m_u is map<string, string>)
+                && (reflect.Type.of_value(m_u) == reflect.Type.of<map<string, string>>())
+        },
+        _ => false,
+    };
+
+    `${argv_is}|${argv_ty}|${skipped_is}|${skipped_ty}|${row_map_ok}`
+}
+
+function main_test() -> string throws never {
+    `${test_toml_typed_containers()}\n${test_yaml_typed_containers()}\n${test_sys_and_csv_typed_containers()}`
+}
+"##;
+
+    let program = link_single_package(src, OptLevel::Two);
+    let obj = compile_root(
+        &program,
+        Some(&single(&program, "main_test", "main_test")),
+        &O2_CHECKED,
+    );
+    let bin = link_executable(tmp.path(), "stdlib_toml_yaml_typed_containers", &obj);
+    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    assert!(
+        out.status.success(),
+        "stdlib_toml_yaml_typed_containers failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 3, "expected 3 lines, got:\n{stdout}");
+    assert_eq!(lines[0], "true|true|true|true|1|true");
+    assert_eq!(lines[1], "true|true|true|true|true|true");
+    assert_eq!(lines[2], "true|true|true|true|true");
+}
+
 // ============================================================================
 // 19. Native stdlib parity: baml.ws (Tokio-backed std_ws WebSocket echo + close)
 // ============================================================================
@@ -3952,4 +4073,148 @@ function main_test() -> string throws never {{
         out.starts_with("200|req=GET /hello?q=1 HTTP/"),
         "unexpected fetch result: {out}"
     );
+}
+
+#[test]
+fn e2e_generic_arg_union_match_jump_table() {
+    let src = r#"
+class Id<T> { raw int }
+class Pair<A, B> { first int }
+class N0 {}
+class N1 {}
+class N2 {}
+class N3 {}
+class N4 {}
+class N5 {}
+
+type DenseId = Id<N0> | Id<N1> | Id<N2> | Id<N3> | Id<N4> | Id<N5> | Id<int[]> | string
+type AnyId = Id<N0> | Id<N1> | Id<N2> | Id<N3> | Id<N4> | Id<N5> | Id<int> | Id<int[]> | string
+type AnyPair = Pair<N0, N1> | Pair<N0, N2> | Pair<N0, N3> | Pair<N0, int> | Pair<N1, N1>
+
+function dispatch_dense(x: DenseId) -> int {
+    match (x) {
+        let i: Id<N0> => i.raw + 10,
+        let i: Id<N1> => i.raw + 20,
+        let i: Id<N2> => i.raw + 30,
+        let i: Id<N3> => i.raw + 40,
+        let i: Id<N4> => i.raw + 50,
+        let i: Id<N5> => i.raw + 60,
+        let i: Id<int[]> => i.raw + 80,
+        let s: string => 900,
+    }
+}
+
+function dispatch_id(x: AnyId) -> int {
+    match (x) {
+        let i: Id<N0> => i.raw + 10,
+        let i: Id<N1> => i.raw + 20,
+        let i: Id<N2> => i.raw + 30,
+        let i: Id<N3> => i.raw + 40,
+        let i: Id<N4> => i.raw + 50,
+        let i: Id<N5> => i.raw + 60,
+        let i: Id<int> => i.raw + 70,
+        let i: Id<int[]> => i.raw + 80,
+        let s: string => 900,
+    }
+}
+
+function dispatch_pair(p: AnyPair) -> int {
+    match (p) {
+        let x: Pair<N0, N1> => x.first + 1,
+        let x: Pair<N0, N2> => x.first + 2,
+        let x: Pair<N0, N3> => x.first + 3,
+        let x: Pair<N0, int> => x.first + 4,
+        let x: Pair<N1, N1> => x.first + 5,
+    }
+}
+
+class Box<T> { val int }
+type AnyBox = Box<int> | Box<string> | Box<bool> | Box<int | 1> | Box<true | false> | string
+
+function dispatch_box_chain(b: AnyBox) -> int {
+    match (b) {
+        let x: Box<int> => x.val + 100,
+        let x: Box<string> => x.val + 200,
+        let x: Box<bool> => x.val + 300,
+        _ => 999,
+    }
+}
+
+function is_int_box_inline(b: AnyBox) -> int {
+    match (b) {
+        let x: Box<int> => 1,
+        _ => 0,
+    }
+}
+
+function main_test() -> int {
+    let dense: DenseId[] = [
+        Id<N0> { raw: 1 },
+        Id<N1> { raw: 2 },
+        Id<N2> { raw: 3 },
+        Id<N3> { raw: 4 },
+        Id<N4> { raw: 5 },
+        Id<N5> { raw: 6 },
+        Id<int[]> { raw: 8 },
+        "fallback",
+    ];
+    let total = 0;
+    for (let item in dense) {
+        total += dispatch_dense(item);
+    }
+    let ids: AnyId[] = [
+        Id<N0> { raw: 1 },
+        Id<N1> { raw: 2 },
+        Id<N2> { raw: 3 },
+        Id<N3> { raw: 4 },
+        Id<N4> { raw: 5 },
+        Id<N5> { raw: 6 },
+        Id<int> { raw: 7 },
+        Id<int[]> { raw: 8 },
+        "fallback",
+    ];
+    for (let item in ids) {
+        total += dispatch_id(item);
+    }
+    let pairs: AnyPair[] = [
+        Pair<N0, N1> { first: 10 },
+        Pair<N0, N2> { first: 20 },
+        Pair<N0, N3> { first: 30 },
+        Pair<N0, int> { first: 40 },
+        Pair<N1, N1> { first: 50 },
+    ];
+    for (let p in pairs) {
+        total += dispatch_pair(p);
+    }
+    let b_int_union: AnyBox = Box<int | 1> { val: 7 };
+    let b_bool_union: AnyBox = Box<true | false> { val: 9 };
+    // Equivalent unnormalized unions (`int | 1` == `int`, `true | false` == `bool`)
+    // have `canonical_id == 0` and must fall back to `baml_rt_is_type`:
+    // dispatch_box_chain: 107 + 309 = 416; inline instanceof: 1 + 0 = 1.
+    total += dispatch_box_chain(b_int_union) + dispatch_box_chain(b_bool_union);
+    total += is_int_box_inline(b_int_union) + is_int_box_inline(b_bool_union);
+    total
+}
+"#;
+    let options = CompileOptions {
+        emit_clif: true,
+        ..CompileOptions::default()
+    };
+    let prog = link_single_package(src, options.opt_level);
+    let obj = compile_root(
+        &prog,
+        Some(&single(&prog, "main_test", "main_test")),
+        &options,
+    );
+    let clif = obj.clif.as_deref().expect("emit_clif populates obj.clif");
+    assert!(
+        clif.contains("br_table"),
+        "expected dense generic-arg union match to emit Cranelift br_table:\n{clif}"
+    );
+    let out = Exe::link("generic_arg_union_match_jump_table", &obj).run_ok(&[], &[]);
+    // dense: (11+22+33+44+55+66+88+900) = 1219
+    // ids:   (11+22+33+44+55+66+77+88+900) = 1296
+    // pairs: (11+22+33+44+55) = 165
+    // boxes: (107+309+1+0) = 417
+    assert_eq!(out, "3097");
 }

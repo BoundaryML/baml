@@ -50,10 +50,10 @@
 //! * A callee that stores into a parameter ([`BodyAnalysis::mutates`]) widens
 //!   the argument's value at each call. A value handed to code of this
 //!   program the analysis does not trace (an interface method, a function
-//!   value) is widened by [`Hole::Indirect`]; one handed to a package served
-//!   from its interface, whose bodies are not loaded, by [`Hole::Top`]. A call
-//!   into a served package is `Top` too. (BEP-91 has the interface carry
-//!   effects; until the wire format does, `Top` is the sound reading.)
+//!   value) is widened by [`Hole::Indirect`]. A package served from its
+//!   interface carries its [`baml_bcu::ExportedEffects`] on the wire, so calls
+//!   into it instantiate its exact tags, parameter flows, returns, and
+//!   mutations.
 //! * `Package.current()`'s value is everything its package can run
 //!   ([`package_effects`]), so a function reached through reflection costs the
 //!   package's effects; code compiled at run time is [`Hole::Top`].
@@ -87,7 +87,7 @@ use baml_compiler2_hir::{
 };
 
 use crate::{
-    extern_loc::{FunctionRef, InterfaceRef},
+    extern_loc::{FunctionRef, InterfaceRef, extern_function_row},
     infer::{InferenceResult, MemberResolution, MethodCallee, ParamBinding, Receiver},
 };
 
@@ -471,6 +471,90 @@ fn function_analysis_cycle_initial<'db>(
     Arc::default()
 }
 
+/// Serialize a function's inferred BEP-91 [`BodyAnalysis`] into the
+/// deterministic wire-format [`baml_bcu::ExportedEffects`] carried in `.bmeta`.
+pub(crate) fn exported_function_effects<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionLoc<'db>,
+) -> baml_bcu::ExportedEffects {
+    let analysis = function_analysis(db, function);
+    let mut mutates: Vec<(Name, baml_bcu::ExportedEffectSet)> = analysis
+        .mutates
+        .iter()
+        .map(|(param, eff)| (param.clone(), export_effect_set(eff)))
+        .collect();
+    mutates.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+
+    let mut defaults: Vec<(Name, baml_bcu::ExportedEffectSet)> = analysis
+        .defaults
+        .iter()
+        .filter(|(_, eff)| !eff.is_empty())
+        .map(|(param, eff)| (param.clone(), export_effect_set(eff)))
+        .collect();
+    defaults.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+
+    let mut called_params: Vec<Name> = analysis.called_params.iter().cloned().collect();
+    called_params.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+
+    let mut returned_params: Vec<Name> = analysis.returned_params.iter().cloned().collect();
+    returned_params.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+
+    baml_bcu::ExportedEffects {
+        call: export_effect_set(&analysis.effects),
+        returns: export_effect_set(&analysis.returns),
+        mutates,
+        defaults,
+        called_params,
+        returned_params,
+    }
+}
+
+fn export_effect_set(effects: &Effects<'_>) -> baml_bcu::ExportedEffectSet {
+    let mut opaque = false;
+    let mut indirect = false;
+    let mut params = BTreeSet::new();
+    let mut dispatched_methods = BTreeSet::new();
+    for hole in &effects.holes {
+        match hole {
+            Hole::Top => opaque = true,
+            Hole::Indirect => indirect = true,
+            Hole::Param(name) => {
+                params.insert(name.as_str().to_owned());
+            }
+            Hole::Dispatch(method) | Hole::InterfaceMethod { method, .. } => {
+                dispatched_methods.insert(method.as_str().to_owned());
+            }
+        }
+    }
+    baml_bcu::ExportedEffectSet {
+        tags_bits: effects.tags.bits(),
+        opaque,
+        indirect,
+        params: params.into_iter().map(Name::new).collect(),
+        dispatched_methods: dispatched_methods.into_iter().map(Name::new).collect(),
+    }
+}
+
+fn effects_from_exported<'db>(set: &baml_bcu::ExportedEffectSet) -> Effects<'db> {
+    let mut holes = HashSet::new();
+    if set.opaque {
+        holes.insert(Hole::Top);
+    }
+    if set.indirect {
+        holes.insert(Hole::Indirect);
+    }
+    for param in &set.params {
+        holes.insert(Hole::Param(param.clone()));
+    }
+    for method in &set.dispatched_methods {
+        holes.insert(Hole::Dispatch(method.clone()));
+    }
+    Effects {
+        tags: EffectTags::from_bits_truncate(set.tags_bits),
+        holes,
+    }
+}
+
 /// The analysis of `function`'s body. An acyclic function uses its callees'
 /// final analyses. A recursive function uses the result of analyzing its
 /// cycle as a group.
@@ -516,6 +600,170 @@ pub fn package_effects(
     root: baml_base::SourceRoot,
 ) -> Effects<'_> {
     node_analysis(db, root, Node::Package).effects.clone()
+}
+
+/// Returns `true` iff values of `ty` are deeply immutable (cannot be mutated
+/// in place across concurrent test leaves sharing `VmGlobals::Shared`).
+fn ty_is_deeply_immutable<N: baml_type::Head>(ty: &baml_type::Ty<N>) -> bool {
+    use baml_type::Ty;
+    match ty {
+        Ty::Int
+        | Ty::Float
+        | Ty::String
+        | Ty::Bool
+        | Ty::Null
+        | Ty::Bigint
+        | Ty::Enum(_)
+        | Ty::EnumVariant(_, _)
+        | Ty::Literal(_, _)
+        | Ty::Never => true,
+        Ty::Union(members) | Ty::Tuple(members) => members.iter().all(ty_is_deeply_immutable),
+        _ => false,
+    }
+}
+
+/// Returns `true` iff every function and top-level `let` in source-served
+/// package `root` is proven pure for closed-world test caching: no user
+/// `rust function` / builtin bodies, no BEP-91 effect tags, no `Hole::Top`,
+/// no `Hole::Indirect` in user functions or top-level `let` bindings
+/// (including `let_analysis.returns`, so top-level aliases like
+/// `let g = baml.env.get` are rejected), and no mutable shared top-level
+/// globals (e.g. `let state: int[] = []`) that concurrent test leaves could
+/// mutate via `VmGlobals::Shared`.
+///
+/// Compiler-synthesized test registry wrappers (`$init_test_*` and `$tests*`)
+/// inherently carry `Hole::Indirect` from reading the global `TestRegistry`,
+/// so those synthetic items are gated on `tags.is_empty()` and `!Hole::Top`
+/// while every user function and top-level `let` binding is also checked for
+/// `Hole::Indirect` and deep immutability.
+pub fn source_package_is_pure(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+) -> bool {
+    let effects_strictly_pure = |eff: &Effects<'_>| {
+        eff.tags.is_empty()
+            && !eff
+                .holes
+                .iter()
+                .any(|h| matches!(h, Hole::Top | Hole::Indirect))
+    };
+    let effects_no_tags_or_top =
+        |eff: &Effects<'_>| eff.tags.is_empty() && !eff.holes.contains(&Hole::Top);
+
+    for &file in root.files(db) {
+        for &func in baml_compiler2_hir::item_data::file_functions(db, file) {
+            if matches!(
+                baml_compiler2_hir::body::function_body(db, func).as_ref(),
+                baml_compiler2_hir::body::FunctionBody::Builtin(_)
+            ) {
+                return false;
+            }
+            let name = baml_compiler2_hir::item_data::function_data(db, func)
+                .name
+                .as_str();
+            let analysis = function_analysis(db, func);
+            let ok = if name.starts_with("$init_test_") {
+                effects_no_tags_or_top(&analysis.all_code)
+            } else {
+                effects_strictly_pure(&analysis.all_code)
+            };
+            if !ok {
+                return false;
+            }
+        }
+        for &binding in baml_compiler2_hir::item_data::file_lets(db, file) {
+            let name = baml_compiler2_hir::item_data::let_data(db, binding)
+                .name
+                .as_str();
+            let analysis = let_analysis(db, binding);
+            let ok = if name == "$tests" || name.starts_with("$tests_") {
+                effects_no_tags_or_top(&analysis.all_code)
+                    && effects_no_tags_or_top(&analysis.returns)
+            } else {
+                let is_immutable = match baml_compiler2_hir::body::let_body(db, binding).as_ref() {
+                    baml_compiler2_hir::body::LetBody::Expr(expr_body) => expr_body
+                        .root_expr
+                        .and_then(|root_expr| {
+                            crate::infer::infer_body(db, BodyOwnerId::Let(binding))
+                                .type_of_expr
+                                .get(&root_expr)
+                        })
+                        .is_some_and(ty_is_deeply_immutable),
+                    baml_compiler2_hir::body::LetBody::Missing => false,
+                };
+                is_immutable
+                    && effects_strictly_pure(&analysis.all_code)
+                    && effects_strictly_pure(&analysis.returns)
+            };
+            if !ok {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Returns `true` iff every exported function, method, default interface
+/// method, impl method, and top-level global of interface-served package
+/// `root` is proven pure (no BEP-91 effect tags, not opaque, no user
+/// `rust function` / builtin whose native code lives outside `.baml`, and no
+/// mutable shared top-level globals).
+pub fn mounted_package_is_pure(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+) -> bool {
+    use crate::package_interface::{
+        ExportedEffectSet, ExportedFunction, ExportedType, package_interface,
+    };
+
+    let iface = package_interface(db, root);
+    let set_is_pure = |s: &ExportedEffectSet| s.tags_bits == 0 && !s.opaque && !s.indirect;
+    let fn_is_pure = |f: &ExportedFunction| {
+        f.builtin_kind.is_none()
+            && set_is_pure(&f.effects.call)
+            && set_is_pure(&f.effects.returns)
+            && f.effects.mutates.iter().all(|(_, s)| set_is_pure(s))
+            && f.effects.defaults.iter().all(|(_, s)| set_is_pure(s))
+    };
+
+    for ns in iface.functions.values() {
+        if !ns.values().all(fn_is_pure) {
+            return false;
+        }
+    }
+    for ns in iface.values.values() {
+        for (name, val) in ns {
+            let s = name.as_str();
+            if s != "$tests" && !s.starts_with("$tests_") && !ty_is_deeply_immutable(&val.ty) {
+                return false;
+            }
+        }
+    }
+    for ns in iface.types.values() {
+        for ty in ns.values() {
+            match ty {
+                ExportedType::Class { methods, .. } => {
+                    if !methods.iter().all(fn_is_pure) {
+                        return false;
+                    }
+                }
+                ExportedType::Interface {
+                    default_methods, ..
+                } => {
+                    if !default_methods.iter().all(fn_is_pure) {
+                        return false;
+                    }
+                }
+                ExportedType::Enum { .. } | ExportedType::TypeAlias { .. } => {}
+            }
+        }
+    }
+    for imp in &iface.impls {
+        if !imp.methods.iter().all(fn_is_pure) {
+            return false;
+        }
+    }
+    true
 }
 
 fn root_of(db: &dyn baml_compiler2_hir::Db, file: baml_base::SourceFile) -> baml_base::SourceRoot {
@@ -1348,7 +1596,7 @@ enum FlowAt<'db> {
     CallStore {
         call: ExprId,
         scope: FileScopeId,
-        func: FunctionLoc<'db>,
+        func: FunctionRef<'db>,
         param: Name,
     },
     /// Something the analysis cannot see: code of this program it does not
@@ -1804,13 +2052,22 @@ impl<'db> Walker<'_, 'db> {
                     func,
                     param,
                 } => {
-                    let stored = self
-                        .table
-                        .function(self.db, *func)
-                        .mutates
-                        .get(param)
-                        .cloned()
-                        .unwrap_or_default();
+                    let stored = match func {
+                        DeclRef::Source(func) => self
+                            .table
+                            .function(self.db, *func)
+                            .mutates
+                            .get(param)
+                            .cloned()
+                            .unwrap_or_default(),
+                        DeclRef::External(ext) => extern_function_row(self.db, *ext)
+                            .effects
+                            .mutates
+                            .iter()
+                            .find(|(name, _)| name == param)
+                            .map(|(_, set)| effects_from_exported(set))
+                            .unwrap_or_default(),
+                    };
                     (self.instantiate_at(&stored, *call, *func, *scope), true)
                 }
                 FlowAt::Untraced { write, top } => {
@@ -1901,21 +2158,22 @@ impl<'db> Walker<'_, 'db> {
                     ..
                 },
             ) => {
-                // A served package may store anything into what it is handed.
-                // TODO(BEP-91): with effects on the wire, what it stores would
-                // be known.
-                let DeclRef::Source(func) = func else {
-                    untraced(flows, true);
-                    return;
-                };
                 let receiver_kind = self.receiver_kind(callee);
-                let mutated: Vec<Name> = self
-                    .table
-                    .function(self.db, *func)
-                    .mutates
-                    .keys()
-                    .cloned()
-                    .collect();
+                let mutated: Vec<Name> = match func {
+                    DeclRef::Source(func) => self
+                        .table
+                        .function(self.db, *func)
+                        .mutates
+                        .keys()
+                        .cloned()
+                        .collect(),
+                    DeclRef::External(ext) => extern_function_row(self.db, *ext)
+                        .effects
+                        .mutates
+                        .iter()
+                        .map(|(name, _)| name.clone())
+                        .collect(),
+                };
                 for param in mutated {
                     let Some(arg) = self.argument_for(call, *func, receiver_kind, callee, &param)
                     else {
@@ -2075,7 +2333,8 @@ impl<'db> Walker<'_, 'db> {
                 let forwarded_arguments = |arguments: &ReflectiveArguments| match arguments {
                     ReflectiveArguments::Known(_) => Some(arguments.clone()),
                     ReflectiveArguments::Parameter(name) => {
-                        match self.argument_for(call, func, receiver, callee, name) {
+                        match self.argument_for(call, DeclRef::Source(func), receiver, callee, name)
+                        {
                             Some(expr) => self.reflective_arguments(expr, scope),
                             None => literal_default_map(self.db, func, name)
                                 .map(ReflectiveArguments::Known),
@@ -2083,9 +2342,13 @@ impl<'db> Walker<'_, 'db> {
                     }
                 };
                 for forwarded in &forwarded_analysis.reflective_callbacks {
-                    let Some(arg) =
-                        self.argument_for(call, func, receiver, callee, &forwarded.callback)
-                    else {
+                    let Some(arg) = self.argument_for(
+                        call,
+                        DeclRef::Source(func),
+                        receiver,
+                        callee,
+                        &forwarded.callback,
+                    ) else {
                         continue;
                     };
                     if let Some(arguments) = forwarded_arguments(&forwarded.arguments) {
@@ -2107,15 +2370,24 @@ impl<'db> Walker<'_, 'db> {
                     }
                 }
                 for forwarded in &forwarded_analysis.virtual_callbacks {
-                    let Some(arg) =
-                        self.argument_for(call, func, receiver, callee, &forwarded.callback)
-                    else {
+                    let Some(arg) = self.argument_for(
+                        call,
+                        DeclRef::Source(func),
+                        receiver,
+                        callee,
+                        &forwarded.callback,
+                    ) else {
                         continue;
                     };
                     let receivers = match &forwarded.receiver {
                         DispatchReceiver::Parameter(name) => {
-                            let Some(recv) = self.argument_for(call, func, receiver, callee, name)
-                            else {
+                            let Some(recv) = self.argument_for(
+                                call,
+                                DeclRef::Source(func),
+                                receiver,
+                                callee,
+                                name,
+                            ) else {
                                 continue;
                             };
                             self.dispatch_receivers(recv, scope, recv == callee)
@@ -2306,24 +2578,33 @@ impl<'db> Walker<'_, 'db> {
     fn argument_for(
         &self,
         call: ExprId,
-        func: FunctionLoc<'db>,
+        func: FunctionRef<'db>,
         receiver: Receiver,
         callee: ExprId,
         name: &Name,
     ) -> Option<ExprId> {
-        let params = &crate::lower::function_signature(self.db, func).params;
         let offset = usize::from(
-            receiver == Receiver::Bound
-                && crate::callable::callable_takes_self(self.db, DeclRef::Source(func)),
+            receiver == Receiver::Bound && crate::callable::callable_takes_self(self.db, func),
         );
-        if offset == 1 && params.first().map(|p| &p.name) == Some(name) {
+        let param_matches = |idx: usize| -> bool {
+            match func {
+                DeclRef::Source(src) => crate::lower::function_signature(self.db, src)
+                    .params
+                    .get(idx)
+                    .is_some_and(|p| &p.name == name),
+                DeclRef::External(ext) => extern_function_row(self.db, ext)
+                    .params
+                    .get(idx)
+                    .and_then(|p| p.name.as_ref())
+                    .is_some_and(|p| p == name),
+            }
+        };
+        if offset == 1 && param_matches(0) {
             return self.receiver_expr(callee);
         }
         let plan = self.inference.call_plans.get(&call)?;
         plan.bindings.iter().find_map(|binding| match binding {
-            ParamBinding::Provided { param_index, arg }
-                if params.get(param_index + offset).map(|p| &p.name) == Some(name) =>
-            {
+            ParamBinding::Provided { param_index, arg } if param_matches(param_index + offset) => {
                 Some(*arg)
             }
             _ => None,
@@ -2336,7 +2617,7 @@ impl<'db> Walker<'_, 'db> {
         &self,
         effects: &Effects<'db>,
         call: ExprId,
-        func: FunctionLoc<'db>,
+        func: FunctionRef<'db>,
         scope: FileScopeId,
     ) -> Effects<'db> {
         let (callee, args) = match &self.body.exprs[call] {
@@ -2368,8 +2649,25 @@ impl<'db> Walker<'_, 'db> {
                 for arg in args {
                     out.join(&self.value(arg.expr, scope));
                 }
-            } else if let Some(default) = self.table.function(self.db, func).defaults.get(name) {
-                out.join(default);
+            } else {
+                match func {
+                    DeclRef::Source(src) => {
+                        if let Some(default) = self.table.function(self.db, src).defaults.get(name)
+                        {
+                            out.join(default);
+                        }
+                    }
+                    DeclRef::External(ext) => {
+                        if let Some((_, set)) = extern_function_row(self.db, ext)
+                            .effects
+                            .defaults
+                            .iter()
+                            .find(|(param, _)| param == name)
+                        {
+                            out.join(&effects_from_exported(set));
+                        }
+                    }
+                }
             }
             // Otherwise an optional parameter left out: `null`.
         }
@@ -2525,11 +2823,11 @@ impl<'db> Walker<'_, 'db> {
                     ..
                 },
             ) => match func {
-                DeclRef::Source(func) => {
-                    if is_runtime_compile(self.db, DeclRef::Source(*func)) {
+                DeclRef::Source(src) => {
+                    if is_runtime_compile(self.db, *func) {
                         out.holes.insert(Hole::Top);
                     }
-                    let analysis = self.table.function(self.db, *func);
+                    let analysis = self.table.function(self.db, *src);
                     if self.definite.get() {
                         let called = Effects {
                             tags: EffectTags::NONE,
@@ -2545,12 +2843,26 @@ impl<'db> Walker<'_, 'db> {
                         out.join(&self.instantiate_at(&analysis.effects, call, *func, scope));
                     }
                 }
-                // A served package: its interface carries no effects.
-                // TODO(BEP-91): carry effects in the interface wire format, so
-                // a call into a served package gets its precise effects.
-                DeclRef::External(_) => {
-                    out.holes.insert(Hole::Top);
-                    self.handed_as_called(callee, args, scope, out);
+                DeclRef::External(ext) => {
+                    if is_runtime_compile(self.db, *func) {
+                        out.holes.insert(Hole::Top);
+                    }
+                    let exported = &extern_function_row(self.db, *ext).effects;
+                    if self.definite.get() {
+                        let called = Effects {
+                            tags: EffectTags::NONE,
+                            holes: exported
+                                .called_params
+                                .iter()
+                                .cloned()
+                                .map(Hole::Param)
+                                .collect(),
+                        };
+                        out.join(&self.instantiate_at(&called, call, *func, scope));
+                    } else {
+                        let call_effects = effects_from_exported(&exported.call);
+                        out.join(&self.instantiate_at(&call_effects, call, *func, scope));
+                    }
                 }
             },
             Some(MemberResolution::Method {
@@ -2811,8 +3123,14 @@ impl<'db> Walker<'_, 'db> {
                 .effects
                 .clone()
                 .without_params(),
-            // A served package: see `call`. TODO(BEP-91): effects on the wire.
-            DeclRef::External(_) => Effects::hole(Hole::Top),
+            DeclRef::External(ext) => {
+                if is_runtime_compile(self.db, func) {
+                    Effects::hole(Hole::Top)
+                } else {
+                    effects_from_exported(&extern_function_row(self.db, ext).effects.call)
+                        .without_params()
+                }
+            }
         }
     }
 
@@ -2825,36 +3143,51 @@ impl<'db> Walker<'_, 'db> {
                     callee: MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. },
                     ..
                 },
-            ) => match func {
-                DeclRef::Source(func) => {
-                    if is_runtime_compile(self.db, DeclRef::Source(*func))
-                        || is_root_package(self.db, DeclRef::Source(*func))
-                    {
-                        return Effects::hole(Hole::Top);
+            ) => {
+                if is_runtime_compile(self.db, *func) || is_root_package(self.db, *func) {
+                    return Effects::hole(Hole::Top);
+                }
+                if is_current_package(self.db, *func) {
+                    return self.table.package(self.db, self.package);
+                }
+                match func {
+                    DeclRef::Source(src) => {
+                        let analysis = self.table.function(self.db, *src);
+                        if self.definite.get() {
+                            let returns = Effects {
+                                tags: EffectTags::NONE,
+                                holes: analysis
+                                    .returned_params
+                                    .iter()
+                                    .cloned()
+                                    .map(Hole::Param)
+                                    .collect(),
+                            };
+                            self.instantiate_at(&returns, call, *func, scope)
+                        } else {
+                            self.instantiate_at(&analysis.returns, call, *func, scope)
+                        }
                     }
-                    if is_current_package(self.db, DeclRef::Source(*func)) {
-                        return self.table.package(self.db, self.package);
-                    }
-                    let analysis = self.table.function(self.db, *func);
-                    if self.definite.get() {
-                        let returns = Effects {
-                            tags: EffectTags::NONE,
-                            holes: analysis
-                                .returned_params
-                                .iter()
-                                .cloned()
-                                .map(Hole::Param)
-                                .collect(),
-                        };
-                        self.instantiate_at(&returns, call, *func, scope)
-                    } else {
-                        self.instantiate_at(&analysis.returns, call, *func, scope)
+                    DeclRef::External(ext) => {
+                        let exported = &extern_function_row(self.db, *ext).effects;
+                        if self.definite.get() {
+                            let returns = Effects {
+                                tags: EffectTags::NONE,
+                                holes: exported
+                                    .returned_params
+                                    .iter()
+                                    .cloned()
+                                    .map(Hole::Param)
+                                    .collect(),
+                            };
+                            self.instantiate_at(&returns, call, *func, scope)
+                        } else {
+                            let returns = effects_from_exported(&exported.returns);
+                            self.instantiate_at(&returns, call, *func, scope)
+                        }
                     }
                 }
-                // A served package: see `call`. TODO(BEP-91): effects on the
-                // wire would give its returns too.
-                DeclRef::External(_) => Effects::hole(Hole::Top),
-            },
+            }
             Some(MemberResolution::Variant { .. }) => Effects::default(),
             _ => Effects::hole(Hole::Indirect),
         }
@@ -3629,6 +3962,238 @@ let good_init = user_pure_sync(1)
         assert!(
             crate::init_io::let_init_io_diagnostics(&db, good_let).is_empty(),
             "explicitly pure user sync rust function should be allowed in top-level $init"
+        );
+    }
+
+    #[test]
+    fn served_package_wire_effects_preserve_purity_io_callbacks_returns_and_mutations() {
+        // 1. Compile dependency package `dep` from source and export its `.bmeta` artifact.
+        let mut dep_db = EffectsTestDb {
+            storage: salsa::Storage::default(),
+            roots: None,
+        };
+        let dep_src = r#"
+function add(a: int, b: int) -> int {
+    a + b
+}
+
+//baml:effects FsRead
+rust function read_disk(path: string) -> string
+
+function read_wrapper(path: string) -> string {
+    read_disk(path)
+}
+
+function apply(cb: (int) -> int, x: int) -> int {
+    cb(x)
+}
+
+function wrap_cb(cb: (int) -> int) -> (int) -> int {
+    (x: int) -> { cb(x) }
+}
+"#;
+        let dep_src_root = SourceRoot::new(
+            &dep_db,
+            SourceRootKind::Workspace,
+            Some(Name::new("dep")),
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        let dep_file = SourceFile::new(
+            &dep_db,
+            dep_src.to_string(),
+            SourcePath::new("lib.baml").unwrap(),
+            FileId::new(1),
+            dep_src_root,
+        );
+        dep_src_root.set_files(&mut dep_db).to(vec![dep_file]);
+        dep_db.roots = Some(SourceRootTable::new(&dep_db, vec![dep_src_root]));
+
+        let dep_meta_bytes = crate::package_interface::export_interface(&dep_db, dep_src_root)
+            .encode_artifact()
+            .expect("dep .bmeta encodes");
+
+        // 2. Mount `dep` solely via its `.bmeta` bytes (no source files!) in a fresh DB.
+        let mut user_db = EffectsTestDb {
+            storage: salsa::Storage::default(),
+            roots: None,
+        };
+        let dep_mounted = SourceRoot::new(
+            &user_db,
+            SourceRootKind::Dependency,
+            Some(Name::new("dep")),
+            Vec::new(),
+            Some(dep_meta_bytes),
+            Vec::new(),
+        );
+        let user_root = SourceRoot::new(
+            &user_db,
+            SourceRootKind::Workspace,
+            None,
+            Vec::new(),
+            None,
+            vec![baml_base::Dependency {
+                name: Name::new("dep"),
+                root: dep_mounted,
+            }],
+        );
+        let user_src = r#"
+//baml:effects Net
+rust function ping(x: int) -> int
+
+function pure_inc(x: int) -> int {
+    x + 1
+}
+
+function calls_pure() -> int {
+    dep.add(1, 2)
+}
+
+function calls_io() -> string {
+    dep.read_wrapper("a.txt")
+}
+
+function calls_apply_pure() -> int {
+    dep.apply(pure_inc, 5)
+}
+
+function calls_apply_io() -> int {
+    dep.apply(ping, 5)
+}
+
+function calls_fn_value() -> int {
+    let f = dep.add;
+    f(3, 4)
+}
+
+function calls_returned_pure() -> int {
+    let f = dep.wrap_cb(pure_inc);
+    f(10)
+}
+
+function calls_returned_io() -> int {
+    let f = dep.wrap_cb(ping);
+    f(10)
+}
+
+let pure_init = dep.add(10, 20)
+let io_init = dep.read_wrapper("b.txt")
+"#;
+        let user_file = SourceFile::new(
+            &user_db,
+            user_src.to_string(),
+            SourcePath::new("main.baml").unwrap(),
+            FileId::new(2),
+            user_root,
+        );
+        user_root.set_files(&mut user_db).to(vec![user_file]);
+        user_db.roots = Some(SourceRootTable::new(&user_db, vec![dep_mounted, user_root]));
+
+        // Pure external call has empty effects (no Hole::Top).
+        let eff_pure =
+            &super::function_analysis(&user_db, find_fn(&user_db, user_file, "calls_pure")).effects;
+        assert!(
+            eff_pure.is_empty(),
+            "expected pure external call to have empty effects, got {eff_pure:?}"
+        );
+
+        // Effectful external call reports exact FsRead | RustIo (and no Hole::Top).
+        let eff_io =
+            &super::function_analysis(&user_db, find_fn(&user_db, user_file, "calls_io")).effects;
+        assert_eq!(
+            eff_io.tags,
+            EffectTags::NONE
+                .with(EffectTag::FsRead)
+                .with(EffectTag::RustIo),
+            "expected exact FsRead | RustIo tags, got {eff_io:?}"
+        );
+        assert!(
+            eff_io.holes.is_empty(),
+            "expected no holes on concrete external IO call, got {eff_io:?}"
+        );
+
+        // Higher-order external call instantiates callback parameter precisely.
+        let eff_apply_pure =
+            &super::function_analysis(&user_db, find_fn(&user_db, user_file, "calls_apply_pure"))
+                .effects;
+        assert!(
+            eff_apply_pure.is_empty(),
+            "expected dep.apply(pure_inc, 5) to be pure, got {eff_apply_pure:?}"
+        );
+        let eff_apply_io =
+            &super::function_analysis(&user_db, find_fn(&user_db, user_file, "calls_apply_io"))
+                .effects;
+        assert_eq!(
+            eff_apply_io.tags,
+            EffectTags::NONE
+                .with(EffectTag::Net)
+                .with(EffectTag::RustIo),
+            "expected dep.apply(ping, 5) to inherit Net | RustIo, got {eff_apply_io:?}"
+        );
+        assert!(eff_apply_io.holes.is_empty());
+
+        // External function used as a value preserves purity.
+        let eff_fn_val =
+            &super::function_analysis(&user_db, find_fn(&user_db, user_file, "calls_fn_value"))
+                .effects;
+        assert!(
+            eff_fn_val.is_empty(),
+            "expected dep.add as function value to stay pure, got {eff_fn_val:?}"
+        );
+
+        // Returned callable value effects instantiate precisely across package boundary.
+        let eff_ret_pure = &super::function_analysis(
+            &user_db,
+            find_fn(&user_db, user_file, "calls_returned_pure"),
+        )
+        .effects;
+        assert!(
+            eff_ret_pure.is_empty(),
+            "expected dep.wrap_cb(pure_inc)(10) to be pure, got {eff_ret_pure:?}"
+        );
+        let eff_ret_io =
+            &super::function_analysis(&user_db, find_fn(&user_db, user_file, "calls_returned_io"))
+                .effects;
+        assert_eq!(
+            eff_ret_io.tags,
+            EffectTags::NONE
+                .with(EffectTag::Net)
+                .with(EffectTag::RustIo),
+            "expected dep.wrap_cb(ping)(10) to inherit Net | RustIo, got {eff_ret_io:?}"
+        );
+        assert!(eff_ret_io.holes.is_empty());
+
+        // Top-level `let` effect inference sees pure vs IO across the served boundary.
+        let lets = baml_compiler2_hir::item_data::file_lets(&user_db, user_file);
+        let pure_init = *lets
+            .iter()
+            .find(|&&l| {
+                baml_compiler2_hir::item_data::let_data(&user_db, l)
+                    .name
+                    .as_str()
+                    == "pure_init"
+            })
+            .expect("pure_init");
+        let io_init = *lets
+            .iter()
+            .find(|&&l| {
+                baml_compiler2_hir::item_data::let_data(&user_db, l)
+                    .name
+                    .as_str()
+                    == "io_init"
+            })
+            .expect("io_init");
+        assert!(
+            super::let_analysis(&user_db, pure_init).effects.is_empty(),
+            "pure call into served package should have empty let effects"
+        );
+        assert_eq!(
+            super::let_analysis(&user_db, io_init).effects.tags,
+            EffectTags::NONE
+                .with(EffectTag::FsRead)
+                .with(EffectTag::RustIo),
+            "IO call into served package should propagate FsRead | RustIo to let_analysis"
         );
     }
 }

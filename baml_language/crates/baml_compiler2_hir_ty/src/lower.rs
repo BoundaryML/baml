@@ -2787,14 +2787,18 @@ pub fn signature_lowering_diagnostics<'db>(
         {
             let plain_throws = reject_holes(&lowered);
             let panic_members = crate::layout::collect_panic_members(db, &scope_env, &plain_throws);
-            if !panic_members.is_empty() {
+            if !panic_members.members.is_empty() || panic_members.truncated {
                 let vp = crate::render::Viewpoint::for_file(db, function.file(db));
                 let mut extra_types: Vec<String> = panic_members
+                    .members
                     .iter()
                     .map(|ty| crate::render::Spell::spell(ty, &vp))
                     .collect();
                 extra_types.sort();
                 extra_types.dedup();
+                if panic_members.truncated {
+                    extra_types.push("... (additional panic types may be omitted)".to_string());
+                }
                 out.push((
                     elaborated_map.type_refs.span(throws),
                     TirTypeError::ExtraneousThrowsDeclaration { extra_types },

@@ -45,9 +45,11 @@ baml test
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --max-concurrency <N>
   --native [default: false]
+  --no-cache [default: false]
   --no-prioritization [default: false] (hidden)
   --no-profile [default: false]
   --offline [default: false]
+  --opt <LEVEL>
   --profile <NAME>
   --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
@@ -122,8 +124,11 @@ baml bridge add
   --sdk-import-path <IMPORT_PATH>
   -p, --package <NAME>
 baml describe
+  --body [default: false]
   --limit <N>
+  --no-refs [default: false]
   --search [default: false]
+  --workspace [default: false]
   -F, --features <FEATURES>
   -p, --package <NAME>
   <name>

@@ -945,6 +945,41 @@ pub(crate) fn resolve_native_compiler_lib(
     }
 }
 
+/// Directories that [`resolve_std_libs`] searches for native stdlib archives
+/// in precedence order.
+pub(crate) fn std_lib_search_dirs(
+    explicit_dir: Option<&Path>,
+    runtime_lib_dir: Option<&Path>,
+    target_triple: &str,
+) -> Vec<PathBuf> {
+    let env_dir = non_empty_os_var(STD_LIB_DIR_ENV);
+    if let Some(dir) = explicit_dir
+        .map(Path::to_path_buf)
+        .or_else(|| env_dir.map(PathBuf::from))
+    {
+        return vec![dir];
+    }
+    let env = ToolchainEnv::from_process();
+    let mut dirs = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
+    if let Some(dir) = runtime_lib_dir {
+        push_unique(dir.to_path_buf());
+    }
+    if target_triple == env.host_triple
+        && let Some(dir) = &env.exe_dir
+    {
+        push_unique(dir.clone());
+    }
+    for (_, dir) in env.toolchain_lib_dirs(target_triple, env.include_dev_fallback) {
+        push_unique(dir);
+    }
+    dirs
+}
+
 /// Discover the prebuilt static archives for every required native Rust stdlib
 /// crate in `needed_crates` (`lib<crate>.a` / `<crate>.lib`).
 pub(crate) fn resolve_std_libs<'a>(
@@ -1663,6 +1698,75 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
     } else {
         fs::remove_file(path)
     }
+}
+
+fn is_runnable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Returns `true` when no linker override (`BAML_CC` / `CC`) is configured, or
+/// when the configured linker executable exists (and is executable on Unix)
+/// on disk or on `PATH`.
+pub(crate) fn linker_override_is_valid(target_triple: &str) -> bool {
+    let Some(raw) = resolve_linker_override(target_triple) else {
+        return true;
+    };
+    let (program, _) = parse_linker_command(&raw);
+    let prog_path = Path::new(&program);
+    if prog_path.components().count() > 1 || prog_path.is_absolute() {
+        return is_runnable_file(prog_path);
+    }
+    let Some(path_var) = baml_env::os_var("PATH") else {
+        return false;
+    };
+    let path_exts: Vec<OsString> = if cfg!(windows) {
+        baml_env::os_var("PATHEXT")
+            .and_then(|s| s.into_string().ok())
+            .map(|s| {
+                s.split(';')
+                    .filter(|e| !e.is_empty())
+                    .map(OsString::from)
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                vec![
+                    OsString::from(".EXE"),
+                    OsString::from(".CMD"),
+                    OsString::from(".BAT"),
+                ]
+            })
+    } else {
+        Vec::new()
+    };
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(&program);
+        if is_runnable_file(&candidate) {
+            return true;
+        }
+        if cfg!(windows) && candidate.extension().is_none() {
+            for ext in &path_exts {
+                let mut with_ext = candidate.as_os_str().to_os_string();
+                with_ext.push(ext);
+                if is_runnable_file(Path::new(&with_ext)) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn resolve_linker_override(target_triple: &str) -> Option<OsString> {
@@ -2772,6 +2876,21 @@ mod tests {
             resolve_linker_override_from("x86_64-unknown-linux-gnu", None, cc.clone()),
             cc
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runnable_file_requires_executable_bit_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("fake-ld");
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_runnable_file(&file));
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_runnable_file(&file));
     }
 
     #[test]

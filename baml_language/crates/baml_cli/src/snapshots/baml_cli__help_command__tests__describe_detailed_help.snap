@@ -47,6 +47,9 @@ Package options:
 
           By default the command acts on the package you are in, or on the only one there is.
 
+      --workspace
+          Search, list, or describe across every package of the workspace
+
 Output options:
       --search
           Search names *and* docstrings for NAME, instead of resolving it.
@@ -55,6 +58,12 @@ Output options:
           the question you have when you know the job and not the name: `baml describe --search
           'read a file'`. Matching is on whole words of names and of docstrings, best first, so it
           finds a symbol whose documentation uses your words even when its name does not.
+
+      --no-refs
+          Omit the `references` section from symbol descriptions
+
+      --body
+          Show the complete item body without line-limit truncation
 
       --limit <N>
           How much text to show: search results, listing rows, or lines of one description. Defaults

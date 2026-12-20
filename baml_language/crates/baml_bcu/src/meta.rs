@@ -258,7 +258,7 @@ map_heads_by_fields!(ExportedImpl {
 map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
     params, return_type, callable_throws, generic_param_bounds, target;
-    name, generic_params, builtin_kind, linkability
+    name, generic_params, builtin_kind, linkability, effects
 });
 map_heads_by_fields!(FunctionThrowSets { direct, transitive; });
 
@@ -568,6 +568,41 @@ pub struct ExportedValue<N: Head = DefaultCompilerHead> {
     pub ty: Ty<N>,
 }
 
+/// Wire-serializable summary of a BEP-91 effect set: bitmask of
+/// `EffectTags`, `opaque` (`Hole::Top`), `indirect` (`Hole::Indirect`),
+/// parameter-variable holes (`Hole::Param`), and dispatched interface method
+/// names (`Hole::Dispatch` and method names of `Hole::InterfaceMethod`).
+///
+/// Vectors are kept sorted and deduplicated for deterministic Borsh bytes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct ExportedEffectSet {
+    pub tags_bits: u16,
+    pub opaque: bool,
+    pub indirect: bool,
+    pub params: Vec<Name>,
+    pub dispatched_methods: Vec<Name>,
+}
+
+/// Summary of a function's BEP-91 effects carried across a package boundary
+/// in `.bmeta` ([`ExportedFunction::effects`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct ExportedEffects {
+    /// Effects incurred by calling the function.
+    pub call: ExportedEffectSet,
+    /// Value effect of what the function returns.
+    pub returns: ExportedEffectSet,
+    /// For each parameter the function may mutate/store into, the value effect
+    /// of what it stores, sorted by parameter name.
+    pub mutates: Vec<(Name, ExportedEffectSet)>,
+    /// Value effect of any parameter default that can hold a callable, sorted
+    /// by parameter name.
+    pub defaults: Vec<(Name, ExportedEffectSet)>,
+    /// Parameters unconditionally called on every path (for `$init` checks), sorted.
+    pub called_params: Vec<Name>,
+    /// Parameters unconditionally captured in the returned callable, sorted.
+    pub returned_params: Vec<Name>,
+}
+
 /// A function exported from a package (free function or method).
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
@@ -582,6 +617,9 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub builtin_kind: Option<BuiltinKind>,
     pub target: ExternalCallTarget<N>,
     pub linkability: ExternalLinkability,
+    /// BEP-91 effect summary carried across package boundaries so callers into
+    /// a served/cached package retain precise effect inference.
+    pub effects: ExportedEffects,
 }
 
 /// The stable, source-location-free identity of a callable exported across a

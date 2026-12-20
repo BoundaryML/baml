@@ -143,10 +143,16 @@ impl Command for CheckArgs {
                 .map(|world| (db.clone(), world.detach()))
                 .collect();
             let checked = first_error_in_order(jobs, |(db, world)| {
-                let linked = world
+                let mut linked = world
                     .in_db(&db)
-                    .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
+                    .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
                     .map_err(|err| format!("native check failed: {err}"))?;
+                let roots = baml_cranelift::CompileRoots::root_package(&linked);
+                crate::native_build::optimize_for_roots(
+                    &mut linked,
+                    &roots,
+                    crate::project_session::CLI_OPT_LEVEL,
+                );
                 crate::native_build::check_native_readonly(&linked).map_err(|err| err.to_string())
             });
             if let Err(err) = checked {
