@@ -249,9 +249,20 @@ class StripToolSelectionTests(unittest.TestCase):
             "aarch64-unknown-linux-gnu",
             which=lambda _name: None,
             find_rust_objcopy=lambda: (Path("/rust/bin/rust-objcopy"), Path("/rust/lib")),
+            platform="linux",
         )
         self.assertEqual(cmd[0], "/rust/bin/rust-objcopy")
         self.assertIn("/rust/lib", env["LD_LIBRARY_PATH"])
+
+        cmd, env = tool.elf_strip_command(
+            archive,
+            "aarch64-unknown-linux-gnu",
+            which=lambda _name: None,
+            find_rust_objcopy=lambda: (Path("/rust/bin/rust-objcopy"), Path("/rust/lib")),
+            platform="darwin",
+        )
+        self.assertEqual(cmd[0], "/rust/bin/rust-objcopy")
+        self.assertIn("/rust/lib", env["DYLD_FALLBACK_LIBRARY_PATH"])
 
         cmd, env = tool.elf_strip_command(
             archive,
@@ -261,6 +272,54 @@ class StripToolSelectionTests(unittest.TestCase):
         )
         self.assertEqual(cmd[0], "strip")
         self.assertIsNone(env)
+
+    def test_darwin_prefers_rust_objcopy_then_llvm_and_never_uses_apple_strip(self):
+        archive = Path("/tmp/libstd_http.a")
+        expected_flags = [
+            "--strip-debug",
+            "-R",
+            "__LLVM,__bitcode",
+            "-R",
+            "__LLVM,__cmdline",
+            str(archive),
+        ]
+
+        selected = tool.darwin_strip_command(
+            archive,
+            which=lambda name: f"/usr/bin/{name}",
+            find_rust_objcopy=lambda: (Path("/rust/bin/rust-objcopy"), Path("/rust/lib")),
+            platform="darwin",
+        )
+        self.assertIsNotNone(selected)
+        cmd, env = selected
+        self.assertEqual(cmd, ["/rust/bin/rust-objcopy", *expected_flags])
+        self.assertIn("/rust/lib", env["DYLD_FALLBACK_LIBRARY_PATH"])
+
+        selected = tool.darwin_strip_command(
+            archive,
+            which=lambda name: "/opt/llvm/bin/llvm-objcopy" if name == "llvm-objcopy" else None,
+            find_rust_objcopy=lambda: None,
+            platform="darwin",
+        )
+        self.assertEqual(selected, (["/opt/llvm/bin/llvm-objcopy", *expected_flags], None))
+
+        selected = tool.darwin_strip_command(
+            archive,
+            which=lambda name: "/opt/llvm/bin/llvm-strip" if name == "llvm-strip" else None,
+            find_rust_objcopy=lambda: None,
+            platform="darwin",
+        )
+        self.assertEqual(selected, (["/opt/llvm/bin/llvm-strip", *expected_flags], None))
+
+        # Apple's `/usr/bin/strip -S` corrupts arm64 `aws-lc-sys` Mach-O objects,
+        # so darwin stripping must return None rather than falling back to `strip`.
+        selected = tool.darwin_strip_command(
+            archive,
+            which=lambda name: "/usr/bin/strip" if name == "strip" else None,
+            find_rust_objcopy=lambda: None,
+            platform="darwin",
+        )
+        self.assertIsNone(selected)
 
     def test_strip_sysroot_debug_info_strips_only_elf_and_archives(self):
         with tempfile.TemporaryDirectory() as tmp:
