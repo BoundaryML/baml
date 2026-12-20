@@ -15,18 +15,24 @@ Core rule: show **what a user of BAML sees before this change and what they see 
 
 ## 2. Identify the base commit
 
-Determine the exact base commit SHA for the PR:
-- Normal PR against `canary`:
+Always compare against the PR's **actual target branch** — the parent branch for a stacked PR, or `canary` for a normal PR.
+
+Pick the baseline commit with developer speed in mind (rebuilding `baml_language` after syncing against a moved target branch can be expensive):
+
+- **Default (fast, avoids unnecessary rebuilds):** use the merge-base with the PR's target branch (`<target>` = your stacked parent branch, or your local/tracking `canary`):
   ```bash
-  git fetch origin canary
-  BASE_SHA=$(git rev-parse origin/canary)
+  BASE_SHA=$(git merge-base HEAD "<target>")
   SHORT_BASE=$(git rev-parse --short=10 "$BASE_SHA")
   ```
-- Stacked PR on another branch `<parent>`:
+- **Sync with the remote target tip only when it's worth the rebuild cost** — for example, your branch is stale and recent commits on the target branch touch the same subsystem/crates, or your PR depends on/interacts with a recent change there. Fetch from the PR's target remote (`upstream` if working from a fork, otherwise `origin`) and resolve `FETCH_HEAD` (works in single-branch clones too):
   ```bash
-  BASE_SHA=$(git rev-parse "<parent>")
+  git fetch "<remote>" "<target-branch>"
+  BASE_SHA=$(git rev-parse FETCH_HEAD)
   SHORT_BASE=$(git rev-parse --short=10 "$BASE_SHA")
   ```
+  If you compare against a newer remote tip, make sure the difference you report comes from your branch rather than unrelated commits in between (rebase/merge first if they overlap).
+
+Whatever commit you run `before` against, name that exact `$SHORT_BASE` honestly in the PR description (e.g. `before is <sha> (base commit on canary)` or `before is <sha> (tip of <parent>)`).
 
 ## 3. Capture real before/after output
 
