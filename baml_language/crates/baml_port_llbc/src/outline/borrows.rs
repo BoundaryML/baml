@@ -173,7 +173,7 @@ impl Lenders<'_, '_> {
                     let TyKind::Ref(_, inner, RefKind::Mut) = p.ty.kind() else {
                         continue;
                     };
-                    if !may_borrow(&inner) {
+                    if !may_borrow(inner) {
                         continue;
                     }
                     for l in self.operand(arg) {
