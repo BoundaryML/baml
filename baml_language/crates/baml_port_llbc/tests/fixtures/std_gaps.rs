@@ -1230,3 +1230,14 @@ fn repeats_lists() {
     let none: Vec<char> = ['a'].repeat(0);
     assert!(none.is_empty());
 }
+
+fn checked(text: &str) -> Result<usize, String> {
+    if text.is_empty() { Err("empty".into()) } else { Ok(text.len()) }
+}
+
+#[test]
+fn drops_by_name() {
+    assert_eq!(checked("ab").map(drop), Ok(()));
+    assert_eq!(checked("").map(drop), Err("empty".to_string()));
+    assert_eq!(Some(3).map(std::mem::drop), Some(()));
+}

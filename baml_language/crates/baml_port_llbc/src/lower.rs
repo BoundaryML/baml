@@ -602,8 +602,11 @@ impl<'a, 'b> Lower<'a, 'b> {
         let key = crate::names::std_key(self.cx, f);
         let generics: Vec<Ty> = f.generics.types.iter().cloned().collect();
         let mapped = std_table::call(self, &key, args, &sig.inputs, &sig.output, &generics);
-        let (Mapped::Expr(e) | Mapped::Alias(e)) = mapped else {
-            return None;
+        let e = match mapped {
+            Mapped::Expr(e) | Mapped::Alias(e) => e,
+            // What drops a value does nothing in BAML.
+            Mapped::Drop if self.cx.is_unit(&sig.output) => Expr::null(),
+            _ => return None,
         };
         Some(Expr::Lambda(params, result, vec![Stmt::Tail(e)]))
     }
