@@ -14,6 +14,8 @@ This is the core of the guide. Read the other topics as you need them:
 | use classes, interfaces, `match`, closures, tuples or reflection | `baml skill show language` |
 | throw, catch or declare errors | `baml skill show errors` |
 | use `spawn`, `await`, locks, `defer` or cleanup | `baml skill show concurrency` |
+| build something with a loop, a screen, threads, or a binary to ship | `baml skill show apps` |
+| need what the standard library lacks: single key presses, a window, the GPU, audio, a Rust library | `baml skill show rust` |
 | write a prompt, an agent or a tool, or debug a model call | `baml skill show ai` |
 | choose what runs record, or keep a value out | `baml skill show tracing` |
 | work in a repo with several packages | `baml skill show workspaces` |
@@ -62,6 +64,17 @@ These compile and quietly do the wrong thing, or fail where TypeScript wouldn't:
 - **Subscript panics on a missing index/key.** Use `.at(i)`/`.get(k)` (→ `T?`), reach through with `?.`, default with `??` (parenthesize: `(m.get(k) ?? 0) + 1`).
 - **Classes are reference types.** `find`/`at(i)`/subscript return a *live alias*, not a copy, so mutating the result mutates that element inside the array (`xs.find(p)?.n += 1` updates `xs`), and a class passed to a function can be mutated by the callee.
 - **Enums are plain variants: no methods, no associated data** (`E.A.foo()` won't compile). `enum E { A, B }`, access `E.A`. For variants that carry data, use a union of classes (`type Shape = Circle | Rect;`).
+
+## Shape of a program
+
+Keep what the program decides apart from how it talks to the world:
+
+- **Logic is pure BAML.** Rules, parsing, state changes: values in, values out. No clock, network, files or drawing, so a test needs only literal data.
+- **The edge is thin.** Windows, sockets, files, model calls and Rust functions sit behind a small class or `interface`, so a test can pass a fake one.
+- **`main` connects the two** and contains little else.
+- **The standard library lacks something? Write a Rust function** (`baml skill show rust`). Don't start Python, Node or a shell script to fill the gap: whoever runs your program would need that too, and `baml build` can't put it in the binary.
+
+This holds for a game, a server, a CLI and an AI workflow alike. When a function both decides and draws, or grows past about a screen, split it along that line.
 
 ## Files and blocks
 
@@ -172,6 +185,16 @@ test "lang" {
 - **Shape:** lone `test "name" { ... }` (no wrapper); `testset` only GROUPS. Asserts (only 6): `assert.equal`/`approx_equal`/`is_true`/`is_type`/`not_null`/`contains`. `assert.equal` compares **structurally** (deep, across classes/arrays/maps), and so does plain `==`, which is the bool form. `assert.equal` is *exact* on floats; use `assert.approx_equal(actual, expected, eps)` for computed ones. Last assert: no trailing `;`.
 - **Running:** canonical IDs are `root::TestName` for a top-level test and `root::Testset::TestName` inside a testset. Run one with `baml test -i "root::TestName"` (`-x` to exclude); `baml test --list` prints valid selectors.
 - **Test the pure code, not the model.** Unit-test orchestration/post-processing on literal data with `assert.*`. Calling an LLM function in a `test` with a live client makes a real request. To test prompts, requests, and parsing offline, use `F@spec(args)` or a fake client that implements `ai.Client` (see `baml skill show ai`).
+
+## Before you say you're done
+
+1. `baml check` is clean; with Rust functions, `baml check --rust --strict`.
+2. Every new piece of logic has a test that would fail without it, and `baml test --all` passes (with `--native` if a package has Rust functions). "It compiles" and "it ran once" are not tests.
+3. No `catch` hides an error you didn't expect: name the error types, not `_`.
+4. `baml codequality --functions` shows no function far worse than the rest.
+5. `baml fmt` has run.
+
+Then say what you ran and what you could not check.
 
 ## Style rules
 

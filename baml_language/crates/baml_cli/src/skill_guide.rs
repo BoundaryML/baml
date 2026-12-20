@@ -17,6 +17,10 @@ pub(crate) enum SkillTopic {
     Errors,
     /// `spawn`, futures, locks, `defer` and cleanup.
     Concurrency,
+    /// Loops, threads, arguments, and programs you ship.
+    Apps,
+    /// Functions and classes written in Rust.
+    Rust,
     /// Prompts, clients, agents, and debugging a recorded model call.
     Ai,
     /// What runs record, and how to keep a value out.
@@ -33,6 +37,8 @@ impl SkillTopic {
             Self::Language => include_str!("../../../../skills/baml/topics/language.md"),
             Self::Errors => include_str!("../../../../skills/baml/topics/errors.md"),
             Self::Concurrency => include_str!("../../../../skills/baml/topics/concurrency.md"),
+            Self::Apps => include_str!("../../../../skills/baml/topics/apps.md"),
+            Self::Rust => include_str!("../../../../skills/baml/topics/rust.md"),
             Self::Tracing => include_str!("../../../../skills/baml/topics/tracing.md"),
             Self::Workspaces => include_str!("../../../../skills/baml/topics/workspaces.md"),
         }
