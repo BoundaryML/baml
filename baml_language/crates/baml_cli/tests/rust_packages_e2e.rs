@@ -1569,3 +1569,189 @@ fn fmt_formats_the_rust_of_a_package_and_no_other() {
     assert!(!broken.status.success());
     assert!(text(&broken).contains("lib.rs:1"), "{}", text(&broken));
 }
+
+#[test]
+fn incremental_rust_tier1_tier2_and_unannotated_why() {
+    if cfg!(windows) {
+        return;
+    }
+    let project = Project::empty();
+    let dir = project.path("");
+    project.write(
+        "baml.toml",
+        "[package]\nname = \"incr_rust\"\n\n[rust]\nprofile = \"dev\"\n",
+    );
+    project.write(".gitignore", ".baml/\n");
+    project.write(
+        "baml_src/main.baml",
+        r#"
+//baml:effects none
+rust function alpha(x: int) -> int
+
+//baml:effects none
+rust function beta(x: int) -> int
+
+rust function mystery(x: int) -> int
+
+test "calls alpha" {
+    assert.equal(alpha(2), 5)
+}
+
+test "calls beta" {
+    assert.equal(beta(2), 14)
+}
+
+test "calls mystery" {
+    assert.equal(mystery(2), 2)
+}
+
+test "pure baml" {
+    assert.equal(1 + 1, 2)
+}
+"#,
+    );
+    project.write(
+        "baml_src/lib.rs",
+        r#"
+use baml_incr_rust::impls;
+
+baml_incr_rust::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn alpha(x: i64) -> i64 {
+        x.wrapping_mul(2).wrapping_add(1)
+    }
+
+    fn beta(x: i64) -> i64 {
+        x.wrapping_mul(7)
+    }
+
+    fn mystery(x: i64) -> i64 {
+        x
+    }
+}
+"#,
+    );
+
+    let run_cli = |args: &[&str]| {
+        command(&dir, args)
+            .env("CI", "1")
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+            .output()
+            .expect("run baml")
+    };
+
+    // Scaffold Cargo.toml / Cargo.lock / rust-toolchain.toml via `baml check --rust`.
+    let check = run_cli(&["check", "--rust"]);
+    assert!(check.status.success(), "{}", text(&check));
+
+    common::git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    common::git(&dir, &["add", "."]);
+    common::git(&dir, &["commit", "--quiet", "-m", "base"]);
+
+    // 1. Clean HEAD: `--list --why` selects ONLY "calls mystery" (unannotated),
+    //    pruning "calls alpha", "calls beta", and "pure baml", and prints
+    //    actionable `//baml:effects none` advice instead of `ignore_effects`.
+    let why_out = run_cli(&["test", "--native", "--list", "--why", "--since", "HEAD"]);
+    assert!(why_out.status.success(), "{}", text(&why_out));
+    let why_stdout = String::from_utf8_lossy(&why_out.stdout);
+    let why_stderr = String::from_utf8_lossy(&why_out.stderr);
+    assert!(why_stdout.contains("root::calls mystery"), "{why_stdout}");
+    assert!(!why_stdout.contains("root::calls alpha"), "{why_stdout}");
+    assert!(!why_stdout.contains("root::calls beta"), "{why_stdout}");
+    assert!(!why_stdout.contains("root::pure baml"), "{why_stdout}");
+    assert!(
+        why_stdout.contains("[unannotated rust] root.mystery"),
+        "{why_stdout}"
+    );
+    assert!(
+        why_stderr.contains("call unannotated rust functions (root.mystery: 1)"),
+        "{why_stderr}"
+    );
+    assert!(why_stderr.contains("//baml:effects none"), "{why_stderr}");
+    assert!(!why_stderr.contains("ignore_effects"), "{why_stderr}");
+
+    // 2. Warm the Tier 2 baseline symbol-hash snapshot on clean HEAD via `--all`.
+    let warm = run_cli(&["test", "--native", "--all"]);
+    assert!(warm.status.success(), "{}", text(&warm));
+    let snap_files: Vec<_> = glob::glob(&format!(
+        "{}/.baml/rust/target/*/*/symbol-hashes/*.json",
+        dir.display()
+    ))
+    .unwrap()
+    .flatten()
+    .collect();
+    assert!(
+        !snap_files.is_empty(),
+        "expected Tier 2 symbol-hashes snapshot to be persisted after clean native build"
+    );
+
+    // 3. Edit ONLY `alpha` in `baml_src/lib.rs` (leaving `beta` untouched).
+    //    Tier 2 compiled symbol-closure diff narrows selection to ONLY
+    //    `calls alpha` (+ unannotated `calls mystery`), pruning BOTH
+    //    `pure baml` AND `calls beta`!
+    project.write(
+        "baml_src/lib.rs",
+        r#"
+use baml_incr_rust::impls;
+
+baml_incr_rust::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn alpha(x: i64) -> i64 {
+        x.wrapping_mul(3).wrapping_add(99)
+    }
+
+    fn beta(x: i64) -> i64 {
+        x.wrapping_mul(7)
+    }
+
+    fn mystery(x: i64) -> i64 {
+        x
+    }
+}
+"#,
+    );
+    let tier2 = run_cli(&["test", "--native", "--list", "--why", "--since", "HEAD"]);
+    assert!(tier2.status.success(), "{}", text(&tier2));
+    let tier2_stdout = String::from_utf8_lossy(&tier2.stdout);
+    let snap_json = fs::read_to_string(&snap_files[0]).unwrap();
+    assert!(tier2_stdout.contains("root::calls alpha"), "{tier2_stdout}");
+    assert!(
+        tier2_stdout.contains("root::calls mystery"),
+        "{tier2_stdout}"
+    );
+    assert!(
+        !tier2_stdout.contains("root::calls beta"),
+        "Tier 2 should prune untouched Rust fn `beta`:\nstdout:\n{tier2_stdout}\nsnap:\n{snap_json}"
+    );
+    assert!(
+        !tier2_stdout.contains("root::pure baml"),
+        "Tier 2 should prune pure BAML test: {tier2_stdout}"
+    );
+
+    // 4. Remove cached symbol-hashes -> Tier 1 fallback still prunes `pure baml`
+    //    while conservatively selecting both `calls alpha` and `calls beta`.
+    for entry in glob::glob(&format!(
+        "{}/.baml/rust/target/*/*/symbol-hashes",
+        dir.display()
+    ))
+    .unwrap()
+    .flatten()
+    {
+        fs::remove_dir_all(entry).unwrap();
+    }
+    let tier1 = run_cli(&["test", "--native", "--list", "--since", "HEAD"]);
+    assert!(tier1.status.success(), "{}", text(&tier1));
+    let tier1_stdout = String::from_utf8_lossy(&tier1.stdout);
+    assert!(tier1_stdout.contains("root::calls alpha"), "{tier1_stdout}");
+    assert!(tier1_stdout.contains("root::calls beta"), "{tier1_stdout}");
+    assert!(
+        tier1_stdout.contains("root::calls mystery"),
+        "{tier1_stdout}"
+    );
+    assert!(
+        !tier1_stdout.contains("root::pure baml"),
+        "Tier 1 should still prune pure BAML test: {tier1_stdout}"
+    );
+}

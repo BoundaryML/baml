@@ -60,6 +60,7 @@ baml test
   --std-lib-dir <DIR> (hidden)
   --strict [default: false]
   --test-timeout <DURATION> [default: 5m]
+  --why [default: false]
   --workspace [default: false]
   -F, --features <FEATURES>
   -i, --include <INCLUDE>

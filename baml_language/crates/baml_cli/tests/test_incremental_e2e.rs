@@ -960,3 +960,73 @@ fn a_submodule_runs_every_test() {
     assert_eq!(names, EVERY_TEST, "{stderr}");
     assert!(stderr.contains("submodule"), "{stderr}");
 }
+
+#[test]
+fn list_why_explains_selection_and_ranks_blockers_in_text_and_json() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("baml.toml"), "[package]\nname = \"why_e2e\"\n").unwrap();
+    std::fs::write(dir.join(".gitignore"), ".baml-home/\n.baml/\n").unwrap();
+    std::fs::create_dir_all(dir.join("baml_src")).unwrap();
+    std::fs::write(
+        dir.join("baml_src/main.baml"),
+        r#"
+function pure_add(a: int, b: int) -> int { a + b }
+
+test "reads env 1" {
+    let _ = baml.env.get("FOO");
+    assert.is_true(true)
+}
+
+test "reads env 2" {
+    let _ = baml.env.get("BAR");
+    assert.is_true(true)
+}
+
+test "pure math" {
+    assert.equal(pure_add(1, 2), 3)
+}
+"#,
+    )
+    .unwrap();
+    git(dir, &["init", "--quiet", "--initial-branch=main"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "--quiet", "-m", "base"]);
+
+    let output = run(dir, &["test", "--list", "--why", "--since", "HEAD"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("root::reads env 1"), "{stdout}");
+    assert!(stdout.contains("root::reads env 2"), "{stdout}");
+    assert!(!stdout.contains("root::pure math"), "{stdout}");
+    assert!(
+        stdout.contains("Why tests were selected since `HEAD`:"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Pruning blockers:"), "{stdout}");
+    assert!(stdout.contains("[effect] Env"), "{stdout}");
+
+    // JSON output carries structured `why` entries when `--why` is passed.
+    let json_out = run(
+        dir,
+        &[
+            "test",
+            "--list",
+            "--why",
+            "--since",
+            "HEAD",
+            "--output-format",
+            "json",
+        ],
+    );
+    assert!(json_out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    let blockers = json["why"][0]["blockers"].as_array().unwrap();
+    assert_eq!(blockers[0]["kind"], "effect");
+    assert_eq!(blockers[0]["name"], "Env");
+    assert_eq!(blockers[0]["tests"], 2);
+}

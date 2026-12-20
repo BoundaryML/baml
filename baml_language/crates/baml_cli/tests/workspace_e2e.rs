@@ -205,24 +205,31 @@ fn since_covers_the_packages_a_package_uses() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     create_workspace(dir);
+    // Add an unrelated test in `desk` that does not call `identity`.
+    write(
+        dir,
+        "apps/desk/baml_src/main.baml",
+        "function main() -> string {\n    identity.oauth.greet(\"ada\")\n}\n\n\
+         test \"same\" {\n    assert.equal(main(), \"hi ada\")\n}\n\n\
+         test \"local only\" {\n    assert.equal(1 + 1, 2)\n}\n",
+    );
     git(dir, &["init", "--quiet", "--initial-branch=main"]);
     git(dir, &["add", "."]);
     git(dir, &["commit", "--quiet", "-m", "base"]);
     let since = ["--since", "HEAD", "--incremental"];
-    // The tests of a package that uses others are never narrowed.
-    assert_eq!(listed(dir, "", &since), ["desk root::same"]);
+    // With no changes, cross-package analysis prunes every test in `desk`.
+    assert!(listed(dir, "", &since).is_empty());
 
+    // Editing `packages/auth` selects ONLY the test in `desk` that calls
+    // `identity.oauth.greet`, leaving `desk root::local only` pruned!
     write(
         dir,
         "packages/auth/baml_src/oauth/greet.baml",
-        "function greet(name: string) -> string {\n    \"hello \" + name\n}\n",
+        "function greet(name: string) -> string {\n    \"hello \" + name\n}\n\n\
+         test \"same\" {\n    assert.is_true(true)\n}\n\n\
+         test \"slow\" {\n    assert.is_true(true)\n}\n",
     );
     assert_eq!(listed(dir, "", &since), ["desk root::same"]);
-    let (_, _, stderr) = run(dir, "", &[&["test", "--list"][..], &since].concat());
-    assert!(
-        stderr.contains("greet.baml` changed, in a package this one uses"),
-        "{stderr}"
-    );
 }
 
 #[test]
@@ -1200,7 +1207,7 @@ fn test_output_has_no_repetition() {
     assert_eq!(code, 0, "{stderr}");
     assert!(!stderr.contains("cannot be narrowed"), "{stderr}");
     let (_, _, stderr) = run(dir, "", &["test", "--since", "HEAD"]);
-    assert_eq!(stderr.matches("cannot be narrowed").count(), 1, "{stderr}");
+    assert!(!stderr.contains("cannot be narrowed"), "{stderr}");
 
     // `search` has a `greet.baml` too, so both need their folders.
     write(dir, "packages/search/baml_src/oauth/greet.baml", "");

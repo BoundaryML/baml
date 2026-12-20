@@ -68,7 +68,8 @@ INCREMENTAL TESTING:
   `--since` (default `HEAD`) can affect, most likely affected first, and stops
   soon after a failure. `--all` runs every test. In CI, pass the revision the
   change is based on, such as a pull request's base: `--since "$BASE_SHA"`.
-  A package that uses code of other packages always runs all its tests.
+  Use `--list --why` to inspect why each test was selected and what blocks
+  further pruning.
 
   Selection is conservative. A project can vouch for facts the analysis
   cannot prove in baml.toml, whatever profile is active:
@@ -126,6 +127,13 @@ pub struct TestArgs {
     /// Each canonical ID is valid as an `--include` or `--exclude` selector.
     #[arg(long, default_value_t = false, help_heading = "Selection options")]
     list: bool,
+
+    /// Explain why incremental selection picked each test and rank blockers.
+    ///
+    /// Useful with `--list` to see which unannotated `rust function`s, effects,
+    /// or shared mutable globals prevent further test pruning.
+    #[arg(long, default_value_t = false, help_heading = "Selection options")]
+    why: bool,
 
     #[arg(long, short = 'i', help_heading = "Selection options")]
     /// Include tests matching a canonical-ID selector. A direct include
@@ -335,6 +343,7 @@ struct TestInvocation {
     opt: Option<TestOptLevel>,
     no_cache: bool,
     list: bool,
+    why: bool,
     /// The revision to compare with: `--since`, else `HEAD` unless `--all`
     /// or there is none.
     since: Option<String>,
@@ -499,6 +508,37 @@ pub(crate) struct TestReport {
     /// Absent for `--list`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<TestSummary>,
+    /// Present when `--why` is passed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub why: Vec<WhyPackage>,
+}
+
+/// Explanation of incremental test selection for one package (`--why`).
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct WhyPackage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    pub since: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fallback_reasons: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub selected: Vec<WhyTest>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blockers: Vec<WhyBlocker>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct WhyTest {
+    pub declaration: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct WhyBlocker {
+    pub kind: &'static str,
+    pub name: String,
+    pub tests: usize,
+    pub suggestion: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -589,6 +629,7 @@ impl TestReport {
             (summary @ None, other) => *summary = other,
             (Some(_), None) => {}
         }
+        self.why.extend(other.why);
     }
 }
 
@@ -613,21 +654,55 @@ impl Report for TestReport {
                 Some(TestStatus::Skipped) => writeln!(out, "SKIP {id}")?,
             }
         }
-        let Some(summary) = &self.summary else {
-            return Ok(());
-        };
-        if summary.total == 0 {
-            return Ok(());
+        if let Some(summary) = &self.summary
+            && summary.total > 0
+        {
+            if summary.outcome != "pass" {
+                writeln!(out, "AGGREGATE FAIL [outcome={}]", summary.outcome)?;
+            } else if summary.tolerated > 0 {
+                writeln!(
+                    out,
+                    "AGGREGATE PASS [outcome=pass; {} tolerated {}]",
+                    summary.tolerated,
+                    pluralize(summary.tolerated, "failure", "failures")
+                )?;
+            }
         }
-        if summary.outcome != "pass" {
-            writeln!(out, "AGGREGATE FAIL [outcome={}]", summary.outcome)?;
-        } else if summary.tolerated > 0 {
+        for entry in &self.why {
+            let in_pkg = entry
+                .package
+                .as_deref()
+                .map_or_else(String::new, |p| format!(" of `{p}`"));
             writeln!(
                 out,
-                "AGGREGATE PASS [outcome=pass; {} tolerated {}]",
-                summary.tolerated,
-                pluralize(summary.tolerated, "failure", "failures")
+                "\nWhy tests{in_pkg} were selected since `{}`:",
+                entry.since
             )?;
+            if !entry.fallback_reasons.is_empty() {
+                for reason in &entry.fallback_reasons {
+                    writeln!(out, "  fallback (all tests): {reason}")?;
+                }
+            } else if entry.selected.is_empty() {
+                writeln!(out, "  (no test declarations affected)")?;
+            } else {
+                for item in &entry.selected {
+                    writeln!(out, "  {} — {}", item.declaration, item.reason)?;
+                }
+            }
+            if !entry.blockers.is_empty() {
+                writeln!(out, "Pruning blockers:")?;
+                for blocker in &entry.blockers {
+                    writeln!(
+                        out,
+                        "  {} {}: [{}] {} — {}",
+                        blocker.tests,
+                        pluralize(blocker.tests, "test", "tests"),
+                        blocker.kind,
+                        blocker.name,
+                        blocker.suggestion
+                    )?;
+                }
+            }
         }
         Ok(())
     }
@@ -641,6 +716,9 @@ impl Report for TestReport {
             .collect();
         if let Some(summary) = &self.summary {
             lines.push(serde_json::json!({ "summary": summary }));
+        }
+        if !self.why.is_empty() {
+            lines.push(serde_json::json!({ "why": self.why }));
         }
         lines
     }
@@ -847,6 +925,7 @@ impl TestArgs {
                 &session.resolved,
                 rev,
                 invocation.assumptions.clone(),
+                rust_since_context(&invocation),
             )),
             _ => None,
         };
@@ -980,6 +1059,7 @@ impl TestArgs {
             registry.is_some(),
             invocation.package.as_deref(),
             invocation.since_explicit,
+            invocation.why.then_some(&mut report.why),
         ) {
             Ok(selected) => selected,
             Err(()) => {
@@ -1206,6 +1286,7 @@ impl TestArgs {
             // options should use clap value-source tracking so an explicit CLI
             // value overrides the profile value.
             list: self.list || profile_args.as_ref().is_some_and(|p| p.test.list),
+            why: self.why || profile_args.as_ref().is_some_and(|p| p.test.why),
             since,
             since_explicit,
             narrow,
@@ -1324,6 +1405,7 @@ impl TestArgs {
             true,
             invocation.package.as_deref(),
             invocation.since_explicit,
+            invocation.why.then_some(&mut report.why),
         ) else {
             return Ok(ExitCode::Failure);
         };
@@ -1856,6 +1938,7 @@ impl TestArgs {
                             resolved,
                             rev,
                             invocation.assumptions.clone(),
+                            rust_since_context(&invocation),
                         )),
                         _ => None,
                     };
@@ -1875,6 +1958,7 @@ impl TestArgs {
                         true,
                         invocation.package.as_deref(),
                         invocation.since_explicit,
+                        invocation.why.then_some(&mut report.why),
                     ) else {
                         pkg_results.push(PkgResult::Done {
                             name,
@@ -3487,9 +3571,21 @@ fn join_priorities(
     }
 }
 
+fn rust_since_context(
+    invocation: &TestInvocation,
+) -> Option<crate::rust::impact::RustSinceContext> {
+    (invocation.native && invocation.recipe.is_none()).then(|| {
+        crate::rust::impact::RustSinceContext {
+            rust: invocation.native_flags.rust,
+            target_triple: crate::native_link::host_target_triple(),
+        }
+    })
+}
+
 /// Join the background impact-analysis thread, render its selection note or
 /// fallback warnings, adjust `fail_fast` on fallback, and return the narrowed
 /// selection (or `Err(())` when impact analysis itself failed).
+#[allow(clippy::too_many_arguments)]
 fn resolve_impact_selection(
     impact: Option<std::thread::JoinHandle<Result<crate::since::Impact>>>,
     fail_fast: &mut FailFast,
@@ -3498,6 +3594,7 @@ fn resolve_impact_selection(
     emit_selection: bool,
     package: Option<&str>,
     since_explicit: bool,
+    why_out: Option<&mut Vec<WhyPackage>>,
 ) -> std::result::Result<Option<baml_test_impact::SelectedTests>, ()> {
     let Some(thread) = impact else {
         return Ok(None);
@@ -3524,6 +3621,15 @@ fn resolve_impact_selection(
     let in_package = package.map_or_else(String::new, |name| format!(" of `{name}`"));
     match impact.selection {
         baml_test_impact::Selection::All { reasons } => {
+            if let Some(why) = why_out {
+                why.push(WhyPackage {
+                    package: package.map(str::to_owned),
+                    since: impact.rev.clone(),
+                    fallback_reasons: reasons.clone(),
+                    selected: Vec::new(),
+                    blockers: Vec::new(),
+                });
+            }
             // Nothing to act on, unless the change to select by was chosen.
             if impact.uses_others && !since_explicit {
                 crate::reporter::print_note(format_args!(
@@ -3543,6 +3649,14 @@ fn resolve_impact_selection(
             Ok(None)
         }
         baml_test_impact::Selection::Some(selected) => {
+            if let Some(why) = why_out {
+                why.push(build_why_package(
+                    package,
+                    &impact.rev,
+                    &selected,
+                    &impact.assumptions,
+                ));
+            }
             crate::reporter::print_note(format_args!(
                 "Selected {} of {} test declarations{in_package} affected by changes since `{}`{}{}; `baml test --all` runs every test",
                 selected.sites.len(),
@@ -3722,11 +3836,15 @@ fn reason_breakdown(
     reasons: &std::collections::BTreeMap<String, baml_test_impact::Reason>,
 ) -> String {
     use baml_test_impact::Reason;
-    let (mut added, mut changed, mut effects, mut shared) = (0, 0, 0, 0);
+    let (mut added, mut changed, mut unannotated_rust, mut effects, mut shared) = (0, 0, 0, 0, 0);
     for reason in reasons.values() {
         match reason {
             Reason::Added => added += 1,
             Reason::Changed => changed += 1,
+            Reason::HasEffects {
+                unannotated_rust: fns,
+                ..
+            } if !fns.is_empty() => unannotated_rust += 1,
             Reason::HasEffects { .. } => effects += 1,
             Reason::SharedState { .. } => shared += 1,
         }
@@ -3734,6 +3852,7 @@ fn reason_breakdown(
     let parts: Vec<String> = [
         (added, "new"),
         (changed, "reach changed code"),
+        (unannotated_rust, "call unannotated rust functions"),
         (effects, "have effects"),
         (shared, "share mutable state"),
     ]
@@ -3748,14 +3867,125 @@ fn reason_breakdown(
     }
 }
 
+/// Build the structured `--why` explanation and ranked pruning-blocker list
+/// for one narrowed package.
+fn build_why_package(
+    package: Option<&str>,
+    since: &str,
+    selected: &baml_test_impact::SelectedTests,
+    assumptions: &baml_test_impact::Assumptions,
+) -> WhyPackage {
+    use std::collections::BTreeMap;
+
+    use baml_test_impact::Reason;
+
+    let selected_tests: Vec<WhyTest> = selected
+        .reasons
+        .iter()
+        .map(|(decl, reason)| WhyTest {
+            declaration: decl.clone(),
+            reason: reason.to_string(),
+        })
+        .collect();
+
+    let mut unannotated_fns: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut globals: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut effects: BTreeMap<&str, usize> = BTreeMap::new();
+    for reason in selected.reasons.values() {
+        match reason {
+            Reason::Added | Reason::Changed => {}
+            Reason::HasEffects {
+                effects: named,
+                unannotated_rust,
+            } => {
+                if !unannotated_rust.is_empty() {
+                    for func in unannotated_rust {
+                        *unannotated_fns.entry(func.as_str()).or_default() += 1;
+                    }
+                } else {
+                    for effect in named {
+                        *effects.entry(effect.as_str()).or_default() += 1;
+                    }
+                }
+            }
+            Reason::SharedState {
+                state,
+                effects: named,
+                unannotated_rust,
+                ..
+            } => {
+                if state != baml_test_impact::EXTERNAL_STATE {
+                    *globals.entry(state.as_str()).or_default() += 1;
+                } else if !unannotated_rust.is_empty() {
+                    for func in unannotated_rust {
+                        *unannotated_fns.entry(func.as_str()).or_default() += 1;
+                    }
+                } else {
+                    for effect in named {
+                        *effects.entry(effect.as_str()).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut blockers = Vec::new();
+    for (func, count) in unannotated_fns {
+        blockers.push(WhyBlocker {
+            kind: "unannotated rust",
+            name: func.to_owned(),
+            tests: count,
+            suggestion: "add `//baml:effects none` (or specific tags like `//baml:effects FsRead`) above this declaration".to_owned(),
+        });
+    }
+    for (global, count) in globals {
+        let suggestion = if assumptions.isolated_globals {
+            "shared mutable global".to_owned()
+        } else {
+            "set `assume_isolated_globals = true` under `[test.incremental]` in baml.toml if tests do not mutate this global across tests".to_owned()
+        };
+        blockers.push(WhyBlocker {
+            kind: "mutable global",
+            name: global.to_owned(),
+            tests: count,
+            suggestion,
+        });
+    }
+    for (effect, count) in effects {
+        let suggestion = if effect == baml_test_impact::UNKNOWN_EFFECTS {
+            "comes from code the analysis cannot follow and cannot be ignored".to_owned()
+        } else {
+            format!(
+                "add \"{effect}\" to `ignore_effects` under `[test.incremental]` in baml.toml if tests are isolated from it"
+            )
+        };
+        blockers.push(WhyBlocker {
+            kind: "effect",
+            name: effect.to_owned(),
+            tests: count,
+            suggestion,
+        });
+    }
+    blockers.sort_by(|a, b| b.tests.cmp(&a.tests).then(a.name.cmp(&b.name)));
+
+    WhyPackage {
+        package: package.map(str::to_owned),
+        since: since.to_owned(),
+        fallback_reasons: Vec::new(),
+        selected: selected_tests,
+        blockers,
+    }
+}
+
 /// The share of all tests, selected only for their effects or for sharing
 /// state, past which [`avoidable_selection`] warns.
 // ponytail: uncalibrated threshold; tune against real projects.
 const AVOIDABLE_SHARE: f64 = 0.10;
 
-/// A warning when many tests were selected only because of effects or shared
-/// globals that `[test.incremental]` in baml.toml could rule out, naming the
-/// settings that would; `None` below [`AVOIDABLE_SHARE`].
+/// A warning when many tests were selected only because of unannotated Rust
+/// functions, effects, or shared globals that annotations or
+/// `[test.incremental]` in baml.toml could rule out; `None` below
+/// [`AVOIDABLE_SHARE`].
 fn avoidable_selection(
     selected: &baml_test_impact::SelectedTests,
     assumptions: &baml_test_impact::Assumptions,
@@ -3765,23 +3995,40 @@ fn avoidable_selection(
     use baml_test_impact::Reason;
     let mut avoidable = 0usize;
     let mut globals = 0usize;
+    let mut unannotated_tests = 0usize;
+    let mut unannotated_fns: BTreeMap<&str, usize> = BTreeMap::new();
     let mut effects: BTreeMap<&str, usize> = BTreeMap::new();
     // Effects whose ignoring would deselect a test: not those of a test that
-    // a shared global keeps selected anyway.
+    // a shared global or an unannotated Rust function keeps selected anyway.
     let mut ignorable = std::collections::BTreeSet::new();
     for reason in selected.reasons.values() {
-        let (named, through_global) = match reason {
+        let (named, unannotated, through_global) = match reason {
             Reason::Added | Reason::Changed => continue,
-            Reason::HasEffects { effects } => (effects, false),
-            Reason::SharedState { state, effects, .. } => {
+            Reason::HasEffects {
+                effects,
+                unannotated_rust,
+            } => (effects, unannotated_rust, false),
+            Reason::SharedState {
+                state,
+                effects,
+                unannotated_rust,
+                ..
+            } => {
                 let global = state != baml_test_impact::EXTERNAL_STATE;
                 if global {
                     globals += 1;
                 }
-                (effects, global)
+                (effects, unannotated_rust, global)
             }
         };
         avoidable += 1;
+        if !through_global && !unannotated.is_empty() {
+            unannotated_tests += 1;
+            for func in unannotated {
+                *unannotated_fns.entry(func.as_str()).or_default() += 1;
+            }
+            continue;
+        }
         for effect in named {
             *effects.entry(effect.as_str()).or_default() += 1;
             if !through_global && effect.as_str() != baml_test_impact::UNKNOWN_EFFECTS {
@@ -3794,6 +4041,25 @@ fn avoidable_selection(
         return None;
     }
     let mut causes = Vec::new();
+    if unannotated_tests > 0 {
+        let mut ranked: Vec<(&str, usize)> = unannotated_fns.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        const MAX_SHOWN: usize = 5;
+        let shown: Vec<String> = ranked
+            .iter()
+            .take(MAX_SHOWN)
+            .map(|(name, n)| format!("{name}: {n}"))
+            .collect();
+        let more = ranked
+            .len()
+            .checked_sub(MAX_SHOWN)
+            .filter(|&n| n > 0)
+            .map_or_else(String::new, |n| format!(", +{n} more"));
+        causes.push(format!(
+            "call unannotated rust functions ({}{more})",
+            shown.join(", ")
+        ));
+    }
     if globals > 0 {
         causes.push(format!("share mutable globals ({globals})"));
     }
@@ -3824,6 +4090,11 @@ fn avoidable_selection(
         avoidable as f64 * 100.0 / selected.total as f64,
         causes.join(" or ")
     );
+    if unannotated_tests > 0 {
+        message.push_str(
+            "\n  Add `//baml:effects none` (or specific tags like `//baml:effects FsRead`) above those `rust function` declarations so `baml test` can prune tests that call them; run `baml test --list --why` for details.",
+        );
+    }
     if !advice.is_empty() {
         let mut advice = advice.join("; ");
         advice[..1].make_ascii_uppercase();
@@ -4461,6 +4732,7 @@ args = ["--color", "never", "--log", "warn"]
             opt: None,
             no_cache: false,
             list: false,
+            why: false,
             since: Some("HEAD".to_string()),
             since_explicit: false,
             narrow: true,

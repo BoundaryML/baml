@@ -61,15 +61,16 @@
 use std::collections::BTreeSet;
 
 use baml_base::{LangPackage, Name, SourceFile, SourceRoot, SourceRootKind, line_index::LineIndex};
-use baml_compiler2_ast::{AstSourceMap, EffectTags, FunctionOrigin};
+use baml_compiler2_ast::{AstSourceMap, BuiltinKind, EffectTags, FunctionOrigin};
 use baml_compiler2_hir::{
-    body::BodyOwnerId,
+    body::{BodyOwnerId, FunctionBody},
     file_package::file_package,
     item_data::{
-        class_data, class_source_map, enum_data, enum_source_map, file_classes, file_enums,
-        file_functions, file_impls, file_interfaces, file_lets, file_type_aliases, function_data,
-        function_source_map, impl_block_source_map, interface_data, interface_source_map, let_data,
-        let_source_map, method_owner, type_alias_data, type_alias_source_map,
+        MethodOwner, class_data, class_source_map, enum_data, enum_source_map, file_classes,
+        file_enums, file_functions, file_impls, file_interfaces, file_lets, file_type_aliases,
+        function_data, function_source_map, impl_block_source_map, interface_data,
+        interface_source_map, let_data, let_source_map, method_owner, type_alias_data,
+        type_alias_source_map,
     },
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
 };
@@ -92,7 +93,40 @@ use crate::{
     },
 };
 
-/// The analysis of one package at one revision.
+/// Rust-code dirtiness for one package between two revisions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PackageRustImpact {
+    /// No Rust inputs for this package changed.
+    #[default]
+    Clean,
+    /// Rust inputs changed without item-level narrowing (Tier 1): every
+    /// `rust function` and `rust class` in this package counts as changed.
+    DirtyAll,
+    /// Compiled symbol-closure diff (Tier 2): only these canonical BAML item
+    /// paths within the package changed (for example `"root.parse_uuid"` or
+    /// `"root.Counter.inc"`).
+    DirtyItems(BTreeSet<String>),
+}
+
+/// Rust-code dirtiness across the packages of a database.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RustImpact {
+    /// Per-package Rust dirtiness, keyed by each package's [`SourceRoot`].
+    /// Packages absent from the map are treated as [`PackageRustImpact::Clean`].
+    pub packages: FxHashMap<SourceRoot, PackageRustImpact>,
+}
+
+impl RustImpact {
+    /// Whether any package has dirty Rust code.
+    pub fn is_empty(&self) -> bool {
+        self.packages.values().all(|impact| {
+            matches!(impact, PackageRustImpact::Clean)
+                || matches!(impact, PackageRustImpact::DirtyItems(items) if items.is_empty())
+        })
+    }
+}
+
+/// The analysis of one package (and its source-available dependencies) at one revision.
 pub struct ImpactGraph {
     nodes: Vec<Node>,
     /// Nodes every root reaches (see the module docs).
@@ -168,6 +202,16 @@ struct Node {
     /// reach graph, never of a fingerprint (the toolchain covers the
     /// standard library) or of what the accessors list.
     stdlib: bool,
+    /// Whether this node owns any user `rust function` or `rust class`.
+    has_rust: bool,
+    /// Canonical BAML paths within the owning package for any user
+    /// `rust function` or `rust class` in this node (e.g. `"root.parse_uuid"`,
+    /// `"root.Counter"`, `"root.Counter.inc"`).
+    rust_items: BTreeSet<String>,
+    /// Unannotated user `rust function`s directly called or referenced by this
+    /// node's bodies (formatted for user display, e.g. `"root.parse_uuid"` or
+    /// `"crypto.hash"`).
+    unannotated_rust: BTreeSet<String>,
 }
 
 /// Why a node links to another. Selection ignores kinds (any edge is a
@@ -242,7 +286,17 @@ struct ImplHeader {
 impl ImpactGraph {
     /// Analyze `package`.
     pub fn build(db: &dyn baml_compiler2_hir::Db, package: SourceRoot) -> Self {
-        Builder::new(db, package).build()
+        Self::build_with_rust(db, package, &RustImpact::default())
+    }
+
+    /// Analyze `package`, applying `rust_impact` to salt nodes whose Rust
+    /// implementations changed since the base revision.
+    pub fn build_with_rust(
+        db: &dyn baml_compiler2_hir::Db,
+        package: SourceRoot,
+        rust_impact: &RustImpact,
+    ) -> Self {
+        Builder::new(db, package, rust_impact).build()
     }
 
     /// The snapshot selection compares.
@@ -339,6 +393,7 @@ impl ImpactGraph {
                 reads_mutable,
                 writes_mutable: facts.writes_mutable.clone(),
                 effects: facts.effects.clone(),
+                unannotated_rust: facts.unannotated_rust.clone(),
             });
         }
         roots.sort_by(|a, b| a.key.cmp(&b.key));
@@ -387,11 +442,18 @@ impl ImpactGraph {
         }
         reads_mutable.sort();
         writes_mutable.sort();
+        let mut unannotated_rust: Vec<String> = reach
+            .iter()
+            .flat_map(|&n| self.nodes[n].unannotated_rust.iter().cloned())
+            .collect();
+        unannotated_rust.sort();
+        unannotated_rust.dedup();
         ReachFacts {
             positions,
             reads_mutable,
             writes_mutable,
             effects,
+            unannotated_rust,
         }
     }
 
@@ -565,6 +627,8 @@ struct ReachFacts {
     writes_mutable: Vec<String>,
     /// The effects reached, by name, sorted, or [`UNKNOWN_EFFECTS`].
     effects: Vec<String>,
+    /// Unannotated user `rust function`s reached, sorted.
+    unannotated_rust: Vec<String>,
 }
 
 /// The toolchain a snapshot belongs to.
@@ -588,20 +652,32 @@ enum Target<'db> {
     Impl(ImplLoc<'db>),
 }
 
-struct Builder<'db> {
+struct Builder<'db, 'a> {
     db: &'db dyn baml_compiler2_hir::Db,
     package: SourceRoot,
+    rust_impact: &'a RustImpact,
+    /// `self.package` plus every transitive non-stdlib dependency root loaded
+    /// into this graph.
+    analyzed_roots: FxHashSet<SourceRoot>,
+    /// Canonical label for each dependency root (e.g. `"auth"` or
+    /// `"auth/crypto"`); `self.package` is not in this map.
+    root_labels: FxHashMap<SourceRoot, String>,
     nodes: Vec<Node>,
-    /// Every source location of the package, to its node.
+    /// Which analyzed `SourceRoot` owns each node (parallel to `nodes`).
+    node_roots: Vec<SourceRoot>,
+    /// Every source location of every analyzed package, to its node.
     loc_node: FxHashMap<Target<'db>, usize>,
-    /// A declaration's simple name, to every node declaring it.
-    by_name: FxHashMap<String, Vec<usize>>,
-    /// A declaration's namespace and name, to every node declaring it.
-    by_scope: FxHashMap<(Vec<Name>, Name), Vec<usize>>,
+    /// A declaration's simple name within a root, to every node declaring it.
+    by_name: FxHashMap<(SourceRoot, String), Vec<usize>>,
+    /// A declaration's simple name across all analyzed roots, for `implements`
+    /// header dispatch across package boundaries.
+    by_name_all: FxHashMap<String, Vec<usize>>,
+    /// A declaration's root, namespace and name, to every node declaring it.
+    by_scope: FxHashMap<(SourceRoot, Vec<Name>, Name), Vec<usize>>,
     /// Each node's namespace.
     namespaces: Vec<Vec<Name>>,
-    /// A nominal type's namespace and name, to its node.
-    by_type: FxHashMap<(Vec<Name>, Name), Vec<usize>>,
+    /// A nominal type's root, namespace and name, to its node.
+    by_type: FxHashMap<(SourceRoot, Vec<Name>, Name), Vec<usize>>,
     /// The bodies each node owns.
     bodies: Vec<Vec<BodyOwnerId<'db>>>,
     /// Each file's test registrar.
@@ -623,14 +699,23 @@ struct Builder<'db> {
     deferred_edges: Vec<(usize, usize)>,
 }
 
-impl<'db> Builder<'db> {
-    fn new(db: &'db dyn baml_compiler2_hir::Db, package: SourceRoot) -> Self {
+impl<'db, 'a> Builder<'db, 'a> {
+    fn new(
+        db: &'db dyn baml_compiler2_hir::Db,
+        package: SourceRoot,
+        rust_impact: &'a RustImpact,
+    ) -> Self {
         Self {
             db,
             package,
+            rust_impact,
+            analyzed_roots: FxHashSet::default(),
+            root_labels: FxHashMap::default(),
             nodes: Vec::new(),
+            node_roots: Vec::new(),
             loc_node: FxHashMap::default(),
             by_name: FxHashMap::default(),
+            by_name_all: FxHashMap::default(),
             by_scope: FxHashMap::default(),
             namespaces: Vec::new(),
             by_type: FxHashMap::default(),
@@ -647,20 +732,94 @@ impl<'db> Builder<'db> {
         }
     }
 
+    /// Discover `self.package` and every transitive non-stdlib dependency
+    /// reachable via `SourceRoot::dependencies`, in deterministic BFS order.
+    fn discover_packages(&mut self) -> Vec<(SourceRoot, Option<String>)> {
+        let db = self.db;
+        let mut packages: Vec<(SourceRoot, Option<String>)> = vec![(self.package, None)];
+        self.analyzed_roots.insert(self.package);
+        let mut next = 0;
+        while next < packages.len() {
+            let (root, prefix) = packages[next].clone();
+            next += 1;
+            let mut deps: Vec<(String, SourceRoot)> = root
+                .dependencies(db)
+                .iter()
+                .filter(|edge| edge.root.kind(db) != SourceRootKind::Stdlib)
+                .map(|edge| (edge.name.to_string(), edge.root))
+                .collect();
+            deps.sort_by(|a, b| a.0.cmp(&b.0));
+            for (edge_name, dep_root) in deps {
+                if !self.analyzed_roots.insert(dep_root) {
+                    continue;
+                }
+                let label = match &prefix {
+                    Some(parent) => format!("{parent}/{edge_name}"),
+                    None => edge_name,
+                };
+                self.root_labels.insert(dep_root, label.clone());
+                packages.push((dep_root, Some(label)));
+            }
+        }
+        packages
+    }
+
     fn build(mut self) -> ImpactGraph {
         let db = self.db;
-        let mut files: Vec<(String, SourceFile)> = self
-            .package
-            .files(db)
-            .iter()
-            .map(|&file| (file.path(db).to_string(), file))
-            .collect();
-        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let packages = self.discover_packages();
         let mut key_counts: FxHashMap<String, usize> = FxHashMap::default();
-        for (rel, file) in &files {
-            self.add_file(rel, *file, &mut key_counts);
+        let mut all_sources: Vec<(String, SourceFile)> = Vec::new();
+        for (root, dep_label) in &packages {
+            let mut files: Vec<(String, SourceFile)> = root
+                .files(db)
+                .iter()
+                .map(|&file| (file.path(db).to_string(), file))
+                .collect();
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+            for (rel, file) in &files {
+                self.add_file(*root, dep_label.as_deref(), rel, *file, &mut key_counts);
+                let source_key = match dep_label {
+                    Some(label) => format!("dep::{label}::{rel}"),
+                    None => rel.clone(),
+                };
+                all_sources.push((source_key, *file));
+            }
         }
-        // Nodes are numbered in file order, then source order.
+        // Apply Rust-code dirtiness salt to nodes owning dirty Rust items.
+        for (idx, node) in self.nodes.iter_mut().enumerate() {
+            if !node.has_rust {
+                continue;
+            }
+            let root = self.node_roots[idx];
+            match self.rust_impact.packages.get(&root) {
+                None | Some(PackageRustImpact::Clean) => {}
+                Some(PackageRustImpact::DirtyAll) => {
+                    let mut h = Xxh3::new();
+                    h.update(&node.text.0.to_le_bytes());
+                    h.update(b"\0rust:dirty-all");
+                    node.text = Fingerprint(h.digest128());
+                }
+                Some(PackageRustImpact::DirtyItems(dirty)) => {
+                    let matched: Vec<&str> = node
+                        .rust_items
+                        .iter()
+                        .filter(|item| dirty.contains(item.as_str()))
+                        .map(String::as_str)
+                        .collect();
+                    if !matched.is_empty() {
+                        let mut h = Xxh3::new();
+                        h.update(&node.text.0.to_le_bytes());
+                        h.update(b"\0rust:dirty-items");
+                        for item in matched {
+                            h.update(&[0]);
+                            h.update(item.as_bytes());
+                        }
+                        node.text = Fingerprint(h.digest128());
+                    }
+                }
+            }
+        }
+        // Nodes are numbered in package order, then file order, then source order.
         let (mut classes, mut enums) = (0, 0);
         for node in &mut self.nodes {
             let counter = match node.kind {
@@ -673,7 +832,7 @@ impl<'db> Builder<'db> {
         }
         let sources = {
             let mut h = Xxh3::new();
-            for (rel, file) in &files {
+            for (rel, file) in &all_sources {
                 h.update(rel.as_bytes());
                 h.update(&[0]);
                 h.update(file.text(db).as_bytes());
@@ -746,7 +905,7 @@ impl<'db> Builder<'db> {
         for header in std::mem::take(&mut self.impl_headers) {
             let mut mentioned = false;
             for name in &header.names {
-                for &target in self.by_name.get(name).into_iter().flatten() {
+                for &target in self.by_name_all.get(name).into_iter().flatten() {
                     if matches!(
                         self.nodes[target].kind,
                         NodeKind::Class
@@ -786,12 +945,18 @@ impl<'db> Builder<'db> {
         ambient.dedup();
 
         let init_order = {
-            let plan = baml_compiler2_hir_ty::globals::package_global_init_plan(db, self.package);
             let mut h = Xxh3::new();
-            for binding in &plan.order {
-                if let Some(&node) = self.loc_node.get(&Target::Let(*binding)) {
-                    h.update(self.nodes[node].key.as_bytes());
-                    h.update(&[0]);
+            for (root, dep_label) in &packages {
+                if let Some(label) = dep_label {
+                    h.update(label.as_bytes());
+                }
+                h.update(&[0xff]);
+                let plan = baml_compiler2_hir_ty::globals::package_global_init_plan(db, *root);
+                for binding in &plan.order {
+                    if let Some(&node) = self.loc_node.get(&Target::Let(*binding)) {
+                        h.update(self.nodes[node].key.as_bytes());
+                        h.update(&[0]);
+                    }
                 }
             }
             Fingerprint(h.digest128())
@@ -806,10 +971,23 @@ impl<'db> Builder<'db> {
         }
     }
 
-    fn add_file(&mut self, rel: &str, file: SourceFile, key_counts: &mut FxHashMap<String, usize>) {
+    fn add_file(
+        &mut self,
+        root: SourceRoot,
+        dep_label: Option<&str>,
+        rel: &str,
+        file: SourceFile,
+        key_counts: &mut FxHashMap<String, usize>,
+    ) {
         let db = self.db;
+        let is_main = dep_label.is_none();
+        let display_rel = match dep_label {
+            Some(label) => format!("{label}/{rel}"),
+            None => rel.to_string(),
+        };
         if !baml_parser::typed_parse_errors(db, file).is_empty() {
-            self.incomplete.insert(format!("`{rel}` has syntax errors"));
+            self.incomplete
+                .insert(format!("`{display_rel}` has syntax errors"));
         }
         let text = file.text(db).as_str();
         let tokens = baml_syntax::lexer::lex(text);
@@ -826,7 +1004,9 @@ impl<'db> Builder<'db> {
             let data = function_data(db, function);
             let span = function_source_map(db, function).span;
             if data.metadata.origin == FunctionOrigin::TestInitializer {
-                init_test = Some(function);
+                if is_main {
+                    init_test = Some(function);
+                }
                 continue;
             }
             if span.is_empty() {
@@ -919,14 +1099,23 @@ impl<'db> Builder<'db> {
         }
         let tree = baml_parser::typed_tree(db, file);
         let file_key = baml_compiler2_ast::init_test_key_from_path(file.path(db).as_path());
+        // Dependency packages' `test`/`testset` blocks are never executed when
+        // running `self.package`'s tests, so we skip creating test roots for
+        // them while still marking their spans as covered so `unowned_tokens`
+        // does not treat dependency tests as ambient unowned code.
+        let mut ignored_test_spans: Vec<TextRange> = Vec::new();
         for (index, decl) in baml_compiler2_ast::lower_tree::test_decls(&tree)
             .into_iter()
             .enumerate()
         {
-            let name = text[decl.name_range].trim().to_string();
-            let mut seg = segment(NodeKind::Test, name, decl.range);
-            seg.site = Some(baml_compiler2_ast::test_site_key(Some(&file_key), index));
-            candidates.push((seg, Vec::new()));
+            if is_main {
+                let name = text[decl.name_range].trim().to_string();
+                let mut seg = segment(NodeKind::Test, name, decl.range);
+                seg.site = Some(baml_compiler2_ast::test_site_key(Some(&file_key), index));
+                candidates.push((seg, Vec::new()));
+            } else {
+                ignored_test_spans.push(decl.range);
+            }
         }
 
         // Outermost spans become nodes; anything inside one folds into it.
@@ -952,7 +1141,16 @@ impl<'db> Builder<'db> {
             seg.owned_start = previous_end.min(seg.span.start());
             previous_end = seg.span.end();
             let line = lines.line(seg.span.start().into()) as usize;
-            let node = self.push_node(rel, &namespace, &seg, &tokens, (text, line), key_counts);
+            let node = self.push_node(
+                root,
+                dep_label,
+                rel,
+                &namespace,
+                &seg,
+                &tokens,
+                (text, line),
+                key_counts,
+            );
             self.nodes[node].file = Some(file);
             for target in targets {
                 self.place(target, node);
@@ -965,7 +1163,7 @@ impl<'db> Builder<'db> {
         if let Some(init) = init_test {
             self.registrars.push(Registrar {
                 function: init,
-                rel: rel.to_string(),
+                rel: display_rel,
                 tests,
             });
         }
@@ -988,7 +1186,23 @@ impl<'db> Builder<'db> {
         // Code outside every declaration this analysis recognizes, and the
         // declarations the compiler synthesizes, go to one node per file that
         // every root reaches: a change to either selects every test.
-        let unowned = unowned_tokens(&tokens, &file_nodes);
+        let mut covered: Vec<(TextRange, usize)> = file_nodes;
+        if !ignored_test_spans.is_empty() {
+            covered.extend(ignored_test_spans.into_iter().map(|r| (r, usize::MAX)));
+            covered.sort_by_key(|(r, _)| (r.start(), std::cmp::Reverse(r.end())));
+            // Merge any nested spans so `covered` stays sorted and disjoint.
+            let mut merged: Vec<(TextRange, usize)> = Vec::with_capacity(covered.len());
+            for item in covered {
+                if let Some(last) = merged.last()
+                    && last.0.contains_range(item.0)
+                {
+                    continue;
+                }
+                merged.push(item);
+            }
+            covered = merged;
+        }
+        let unowned = unowned_tokens(&tokens, &covered);
         if !synthetic.is_empty() || !unowned.is_empty() {
             let seg = Segment {
                 kind: NodeKind::Synthetic,
@@ -998,7 +1212,16 @@ impl<'db> Builder<'db> {
                 header_end: None,
                 site: None,
             };
-            let node = self.push_node(rel, &namespace, &seg, &tokens, (text, 0), key_counts);
+            let node = self.push_node(
+                root,
+                dep_label,
+                rel,
+                &namespace,
+                &seg,
+                &tokens,
+                (text, 0),
+                key_counts,
+            );
             self.nodes[node].file = Some(file);
             let (fingerprint, paths) = tokens_fingerprint(&tokens, text, &unowned);
             self.nodes[node].text = fingerprint;
@@ -1012,6 +1235,18 @@ impl<'db> Builder<'db> {
         for (target, node) in std::mem::take(&mut self.placed) {
             match target {
                 Target::Function(function) => {
+                    if is_user_rust_function(db, function) {
+                        self.nodes[node].has_rust = true;
+                        self.nodes[node]
+                            .rust_items
+                            .insert(rust_item_path(db, function));
+                        if self.nodes[node].kind == NodeKind::Impl
+                            && function_data(db, function).effects.is_none()
+                        {
+                            let display = self.rust_display_path(function);
+                            self.nodes[node].unannotated_rust.insert(display);
+                        }
+                    }
                     self.bodies[node].push(BodyOwnerId::Function(function));
                     let has_defaults =
                         baml_compiler2_hir::signature::function_parameter_defaults(db, function)
@@ -1020,6 +1255,14 @@ impl<'db> Builder<'db> {
                             .any(Option::is_some);
                     if has_defaults {
                         self.bodies[node].push(BodyOwnerId::ParameterDefaults(function));
+                    }
+                }
+                Target::Class(class) => {
+                    if class_data(db, class).rust_type.is_some() {
+                        self.nodes[node].has_rust = true;
+                        self.nodes[node]
+                            .rust_items
+                            .insert(rust_class_path(db, class));
                     }
                 }
                 Target::Let(binding) => {
@@ -1049,24 +1292,41 @@ impl<'db> Builder<'db> {
 
     /// The nodes `node`'s paths can name. A bare name, or the first segment
     /// of a path, resolves only in the namespace it is written in; any other
-    /// namespace of the package is reachable only as `root.a.b.Item`. No
-    /// `use` brings another namespace's names into scope.
+    /// namespace of the package is reachable only as `root.a.b.Item`, and any
+    /// direct dependency package as `<dep>.a.b.Item`.
     fn named_by(&self, node: usize) -> FxHashSet<usize> {
         let mut out = FxHashSet::default();
+        let root = self.node_roots[node];
+        let deps = root.dependencies(self.db);
         let namespace = &self.namespaces[node];
-        let mut key = (Vec::new(), Name::new(""));
+        let mut key = (root, Vec::new(), Name::new(""));
         for path in &self.paths[node] {
-            key.0.clone_from(namespace);
-            key.1 = Name::new(&path[0]);
+            key.0 = root;
+            key.1.clone_from(namespace);
+            key.2 = Name::new(&path[0]);
             if let Some(nodes) = self.by_scope.get(&key) {
                 out.extend(nodes.iter().copied());
             }
             if path[0] == "root" {
                 // `root.a.b.X.member`: every split into a namespace and an
-                // item.
+                // item in the node's own package.
                 for i in 1..path.len() {
-                    key.0 = path[1..i].iter().map(Name::new).collect();
-                    key.1 = Name::new(&path[i]);
+                    key.0 = root;
+                    key.1 = path[1..i].iter().map(Name::new).collect();
+                    key.2 = Name::new(&path[i]);
+                    if let Some(nodes) = self.by_scope.get(&key) {
+                        out.extend(nodes.iter().copied());
+                    }
+                }
+            } else if path.len() > 1
+                && let Some(edge) = deps.iter().find(|edge| edge.name.as_str() == path[0])
+                && self.analyzed_roots.contains(&edge.root)
+            {
+                // `<dep>.a.b.X.member`: every split in the dependency package.
+                for i in 1..path.len() {
+                    key.0 = edge.root;
+                    key.1 = path[1..i].iter().map(Name::new).collect();
+                    key.2 = Name::new(&path[i]);
                     if let Some(nodes) = self.by_scope.get(&key) {
                         out.extend(nodes.iter().copied());
                     }
@@ -1081,8 +1341,11 @@ impl<'db> Builder<'db> {
         self.placed.push((target, node));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_node(
         &mut self,
+        root: SourceRoot,
+        dep_label: Option<&str>,
         rel: &str,
         namespace: &[Name],
         seg: &Segment,
@@ -1090,7 +1353,10 @@ impl<'db> Builder<'db> {
         (text, line): (&str, usize),
         key_counts: &mut FxHashMap<String, usize>,
     ) -> usize {
-        let base_key = format!("{rel}::{}:{}", seg.kind.tag(), seg.name);
+        let base_key = match dep_label {
+            Some(label) => format!("dep::{label}::{rel}::{}:{}", seg.kind.tag(), seg.name),
+            None => format!("{rel}::{}:{}", seg.kind.tag(), seg.name),
+        };
         let count = key_counts.entry(base_key.clone()).or_insert(0);
         let key = if *count == 0 {
             base_key
@@ -1103,15 +1369,23 @@ impl<'db> Builder<'db> {
         let (fingerprint, paths) = token_fingerprint(tokens, text, owned, seg.span.start());
         let positional = {
             let mut h = Xxh3::new();
+            if let Some(label) = dep_label {
+                h.update(label.as_bytes());
+                h.update(&[0]);
+            }
             h.update(rel.as_bytes());
             h.update(&u32::from(seg.span.start()).to_le_bytes());
             h.update(&line.to_le_bytes());
             h.update(text[owned].as_bytes());
             Fingerprint(h.digest128())
         };
+        let display_rel = match dep_label {
+            Some(label) => format!("{label}/{rel}"),
+            None => rel.to_string(),
+        };
         let display = match seg.kind {
-            NodeKind::Test => format!("{rel}: test {}", seg.name),
-            kind => format!("{rel}: {} {}", kind.tag(), seg.name),
+            NodeKind::Test => format!("{display_rel}: test {}", seg.name),
+            kind => format!("{display_rel}: {} {}", kind.tag(), seg.name),
         };
         self.nodes.push(Node {
             key,
@@ -1130,7 +1404,11 @@ impl<'db> Builder<'db> {
             stdlib: false,
             file: None,
             kinds: Vec::new(),
+            has_rust: false,
+            rust_items: BTreeSet::new(),
+            unannotated_rust: BTreeSet::new(),
         });
+        self.node_roots.push(root);
         self.bodies.push(Vec::new());
         self.paths.push(paths);
         self.namespaces.push(namespace.to_vec());
@@ -1147,9 +1425,16 @@ impl<'db> Builder<'db> {
             | NodeKind::Interface
             | NodeKind::TypeAlias
             | NodeKind::Global => {
-                self.by_name.entry(seg.name.clone()).or_default().push(node);
+                self.by_name
+                    .entry((root, seg.name.clone()))
+                    .or_default()
+                    .push(node);
+                self.by_name_all
+                    .entry(seg.name.clone())
+                    .or_default()
+                    .push(node);
                 self.by_scope
-                    .entry((namespace.to_vec(), Name::new(&seg.name)))
+                    .entry((root, namespace.to_vec(), Name::new(&seg.name)))
                     .or_default()
                     .push(node);
             }
@@ -1160,7 +1445,7 @@ impl<'db> Builder<'db> {
             NodeKind::Class | NodeKind::Enum | NodeKind::Interface | NodeKind::TypeAlias
         ) {
             self.by_type
-                .entry((namespace.to_vec(), Name::new(&seg.name)))
+                .entry((root, namespace.to_vec(), Name::new(&seg.name)))
                 .or_default()
                 .push(node);
         }
@@ -1205,6 +1490,7 @@ impl<'db> Builder<'db> {
             }
         };
         let mut flags: FxHashMap<usize, Flags> = FxHashMap::default();
+        let mut unannotated: FxHashMap<usize, BTreeSet<String>> = FxHashMap::default();
         let mut stray = None;
         let mut sink = |node: Result<Option<usize>, TextRange>| match node {
             Ok(node) => node,
@@ -1231,6 +1517,7 @@ impl<'db> Builder<'db> {
                     resolution,
                     &mut edges[node][kind],
                     flags.entry(node).or_default(),
+                    unannotated.entry(node).or_default(),
                 );
             }
         }
@@ -1238,10 +1525,16 @@ impl<'db> Builder<'db> {
             if let Some(node) = sink(route.expr(expr)) {
                 let kind = use_kind(&expr);
                 let node_flags = flags.entry(node).or_default();
+                let node_unannotated = unannotated.entry(node).or_default();
                 for segment in &path.segments {
                     self.add_type(&segment.ty, &mut edges[node][TYPE], node_flags);
                     if let Some(resolution) = &segment.resolution {
-                        self.add_resolution(resolution, &mut edges[node][kind], node_flags);
+                        self.add_resolution(
+                            resolution,
+                            &mut edges[node][kind],
+                            node_flags,
+                            node_unannotated,
+                        );
                     }
                 }
             }
@@ -1256,7 +1549,7 @@ impl<'db> Builder<'db> {
                         );
                     }
                     DeclRef::External(binding) => {
-                        self.check_external_root(binding.head(db).root());
+                        self.mark_external_interface(binding.head(db).root());
                     }
                 }
             }
@@ -1276,10 +1569,14 @@ impl<'db> Builder<'db> {
                 hook.function,
                 &mut edges[*node][EdgeKind::Call as usize],
                 flags.entry(*node).or_default(),
+                unannotated.entry(*node).or_default(),
             );
         }
         for (node, f) in flags {
             self.nodes[node].flags.merge(f);
+        }
+        for (node, fns) in unannotated {
+            self.nodes[node].unannotated_rust.extend(fns);
         }
         stray.map_or(Ok(()), Err)
     }
@@ -1289,21 +1586,24 @@ impl<'db> Builder<'db> {
         resolution: &MemberResolution<'db>,
         edges: &mut FxHashSet<usize>,
         flags: &mut Flags,
+        unannotated: &mut BTreeSet<String>,
     ) {
         let db = self.db;
         match resolution {
             MemberResolution::Field { class, .. } => match class {
                 DeclRef::Source(class) => self.add_target(Target::Class(*class), edges),
-                DeclRef::External(class) => self.check_external_root(class.head(db).root()),
+                DeclRef::External(class) => self.mark_external_interface(class.head(db).root()),
             },
             MemberResolution::Variant { enum_loc, .. } => match enum_loc {
                 DeclRef::Source(item) => self.add_target(Target::Enum(*item), edges),
-                DeclRef::External(item) => self.check_external_root(item.head(db).root()),
+                DeclRef::External(item) => self.mark_external_interface(item.head(db).root()),
             },
-            MemberResolution::Free { func } => self.add_function(*func, edges, flags),
+            MemberResolution::Free { func } => self.add_function(*func, edges, flags, unannotated),
             MemberResolution::Method { callee, .. } => {
                 match callee {
-                    MethodCallee::Inherent(func) => self.add_function(*func, edges, flags),
+                    MethodCallee::Inherent(func) => {
+                        self.add_function(*func, edges, flags, unannotated);
+                    }
                     MethodCallee::Virtual {
                         interface, view, ..
                     } => {
@@ -1317,16 +1617,18 @@ impl<'db> Builder<'db> {
                     } => {
                         match impl_block {
                             DeclRef::Source(block) => self.add_target(Target::Impl(*block), edges),
-                            DeclRef::External(block) => self.check_external_root(block.package(db)),
+                            DeclRef::External(block) => {
+                                self.mark_external_interface(block.package(db));
+                            }
                         }
-                        self.add_function(*func, edges, flags);
+                        self.add_function(*func, edges, flags, unannotated);
                         for ty in frame_type_args {
                             self.add_type(ty, edges, flags);
                         }
                     }
                 }
                 if let Some(callable) = callee.callable(db) {
-                    self.add_function(callable, edges, flags);
+                    self.add_function(callable, edges, flags, unannotated);
                 }
             }
             MemberResolution::InterfaceVirtualField {
@@ -1345,7 +1647,7 @@ impl<'db> Builder<'db> {
     ) {
         match interface {
             DeclRef::Source(item) => self.add_target(Target::Interface(item), edges),
-            DeclRef::External(item) => self.check_external_root(item.head(self.db).root()),
+            DeclRef::External(item) => self.mark_external_interface(item.head(self.db).root()),
         }
     }
 
@@ -1354,17 +1656,33 @@ impl<'db> Builder<'db> {
         func: FunctionRef<'db>,
         edges: &mut FxHashSet<usize>,
         flags: &mut Flags,
+        unannotated: &mut BTreeSet<String>,
     ) {
         let db = self.db;
         match func {
-            // Package and standard-library functions are nodes.
-            DeclRef::Source(function) => self.add_target(Target::Function(function), edges),
+            // Package, dependency, and standard-library functions are nodes.
+            DeclRef::Source(function) => {
+                self.add_target(Target::Function(function), edges);
+                if is_user_rust_function(db, function)
+                    && function_data(db, function).effects.is_none()
+                {
+                    unannotated.insert(self.rust_display_path(function));
+                }
+            }
             // A dependency served from its interface: not analyzed.
-            DeclRef::External(function) => self.check_external_root(function.package(db)),
+            DeclRef::External(function) => self.mark_external_interface(function.package(db)),
         }
         if is_current_package(db, func) {
             flags.current_package = true;
         }
+    }
+
+    fn rust_display_path(&self, function: FunctionLoc<'db>) -> String {
+        let db = self.db;
+        let file = function.file(db);
+        let root = file.source_root(db);
+        let prefix = self.root_labels.get(&root).map_or("root", String::as_str);
+        rust_qualified_path(db, function, prefix)
     }
 
     /// The methods of every standard-library `implements` block for the
@@ -1403,9 +1721,9 @@ impl<'db> Builder<'db> {
         }
         let file = target_file(db, target);
         let root = file.source_root(db);
-        if root == self.package {
-            // Every location of this package was given a node when its file
-            // was read, and every file is read before edges are built.
+        if self.analyzed_roots.contains(&root) {
+            // Every location of every analyzed package was given a node when
+            // its file was read, and every file is read before edges are built.
             self.incomplete
                 .insert(format!("a declaration in `{}` has no node", file.path(db)));
         } else if root.kind(db) == SourceRootKind::Stdlib {
@@ -1482,7 +1800,11 @@ impl<'db> Builder<'db> {
             stdlib: true,
             file: None,
             kinds: Vec::new(),
+            has_rust: false,
+            rust_items: BTreeSet::new(),
+            unannotated_rust: BTreeSet::new(),
         });
+        self.node_roots.push(self.package);
         self.bodies.push(Vec::new());
         self.paths.push(Vec::new());
         self.namespaces.push(Vec::new());
@@ -1511,10 +1833,19 @@ impl<'db> Builder<'db> {
         node
     }
 
-    /// A reference out of the package: the standard library is part of the
-    /// toolchain; anything else is a dependency the snapshot does not cover.
+    /// A reference to an opaque interface-served package whose source is not
+    /// in this database.
+    fn mark_external_interface(&mut self, root: SourceRoot) {
+        if root.kind(self.db) != SourceRootKind::Stdlib {
+            self.incomplete.insert(USES_OTHER_PACKAGES.to_owned());
+        }
+    }
+
+    /// A reference out of the analyzed packages: the standard library is part
+    /// of the toolchain; anything else not in `analyzed_roots` is a dependency
+    /// the snapshot does not cover.
     fn check_external_root(&mut self, root: SourceRoot) {
-        if root == self.package {
+        if self.analyzed_roots.contains(&root) {
             return;
         }
         if root.kind(self.db) != SourceRootKind::Stdlib {
@@ -1528,7 +1859,7 @@ impl<'db> Builder<'db> {
         let mut stdlib = Vec::new();
         walk_ty(ty, &mut |ty| {
             if let Ty::Class(name, _) | Ty::Enum(name) = ty
-                && name.root() != self.package
+                && !self.analyzed_roots.contains(&name.root())
             {
                 stdlib.push(name.clone());
             }
@@ -1543,14 +1874,16 @@ impl<'db> Builder<'db> {
             let Some(name) = name else {
                 return;
             };
-            if name.root() == self.package {
-                if let Some(nodes) = self
-                    .by_type
-                    .get(&(name.namespace().clone(), name.name().clone()))
+            if self.analyzed_roots.contains(&name.root()) {
+                if let Some(nodes) =
+                    self.by_type
+                        .get(&(name.root(), name.namespace().clone(), name.name().clone()))
                 {
                     edges.extend(nodes.iter().copied());
-                } else if let Some(nodes) = self.by_name.get(name.name().as_str()) {
-                    // Not where its namespace says: by name, wherever.
+                } else if let Some(nodes) =
+                    self.by_name.get(&(name.root(), name.name().to_string()))
+                {
+                    // Not where its namespace says: by name within its root.
                     edges.extend(nodes.iter().copied());
                 }
             } else if lang.is(LangPackage::Baml, name.root()) {
@@ -1575,6 +1908,55 @@ impl<'db> Builder<'db> {
             }
         }
     }
+}
+
+/// Whether `func` is a user-defined `rust function` (or `rust class` method).
+fn is_user_rust_function(db: &dyn baml_compiler2_hir::Db, func: FunctionLoc<'_>) -> bool {
+    func.file(db).source_root(db).kind(db) != SourceRootKind::Stdlib
+        && matches!(
+            baml_compiler2_hir::body::function_body(db, func).as_ref(),
+            FunctionBody::Builtin(BuiltinKind::Vm | BuiltinKind::Io)
+        )
+}
+
+/// Canonical BAML item path within a package (e.g. `"root.parse_uuid"`,
+/// `"root.oauth.verify"`, `"root.Counter.inc"`), matching
+/// `baml_rust_workspace::package::RustFunction::path`.
+fn rust_item_path(db: &dyn baml_compiler2_hir::Db, func: FunctionLoc<'_>) -> String {
+    rust_qualified_path(db, func, "root")
+}
+
+fn rust_qualified_path(
+    db: &dyn baml_compiler2_hir::Db,
+    func: FunctionLoc<'_>,
+    root_prefix: &str,
+) -> String {
+    let file = func.file(db);
+    let namespace = file_package(db, file).namespace_path;
+    let class_name = match method_owner(db, func) {
+        Some(MethodOwner::Class(class)) => Some(class_data(db, class).name.clone()),
+        _ => None,
+    };
+    let name = &function_data(db, func).name;
+    std::iter::once(root_prefix)
+        .chain(namespace.iter().map(Name::as_str))
+        .chain(class_name.as_ref().map(Name::as_str))
+        .chain(std::iter::once(name.as_str()))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Canonical BAML item path for a `rust class` within its package
+/// (e.g. `"root.Counter"`).
+fn rust_class_path(db: &dyn baml_compiler2_hir::Db, class: ClassLoc<'_>) -> String {
+    let file = class.file(db);
+    let namespace = file_package(db, file).namespace_path;
+    let name = &class_data(db, class).name;
+    std::iter::once("root")
+        .chain(namespace.iter().map(Name::as_str))
+        .chain(std::iter::once(name.as_str()))
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 /// Which node an expression or pattern of a body belongs to.

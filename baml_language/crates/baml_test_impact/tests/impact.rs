@@ -2150,7 +2150,8 @@ test "plain" {
         [(
             "reads source".to_string(),
             Reason::HasEffects {
-                effects: vec!["FsRead".to_string()]
+                effects: vec!["FsRead".to_string()],
+                unannotated_rust: vec![],
             }
         )]
     );
@@ -2216,4 +2217,278 @@ fn a_block_comment_spanning_lines_counts_as_a_line_break() {
 fn reindenting_a_function_selects_nothing() {
     let head = edit(MINUS, "    a\n    - 1\n", "        a\n        - 1\n");
     assert_eq!(selected(MINUS, &head), Vec::<String>::new());
+}
+
+// ─── Cross-package & Rust impact ────────────────────────────────────────────
+
+fn multi_package_world(
+    dep_files: &[(&str, &str)],
+    app_files: &[(&str, &str)],
+) -> (ProjectDatabase, SourceRoot, SourceRoot) {
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let dep = db
+        .add_source_root(
+            SourceRootSpec::new("/impact/dep", SourceRootKind::Workspace)
+                .named(baml_base::Name::new("dep")),
+        )
+        .expect("dep root");
+    let app = db
+        .add_source_root(
+            SourceRootSpec::new("/impact/app", SourceRootKind::Workspace)
+                .named(baml_base::Name::new("app")),
+        )
+        .expect("app root");
+    assert!(
+        db.replace_dependencies(vec![(
+            app,
+            vec![baml_base::Dependency {
+                name: baml_base::Name::new("dep"),
+                root: dep,
+            }],
+        )])
+        .is_empty()
+    );
+    let load = |db: &mut ProjectDatabase, root: SourceRoot, base: &str, files: &[(&str, &str)]| {
+        let owned: Vec<(PathBuf, &str)> = files
+            .iter()
+            .map(|(p, t)| (Path::new(base).join(p), *t))
+            .collect();
+        db.set_root_files(root, owned.iter().map(|(p, t)| (p.as_path(), *t)))
+            .unwrap();
+    };
+    load(&mut db, dep, "/impact/dep", dep_files);
+    load(&mut db, app, "/impact/app", app_files);
+    if let Err(e) = CheckedWorld::collect(&db, app) {
+        panic!("multi-package world must compile:\n{:#?}", e.errors());
+    }
+    (db, app, dep)
+}
+
+#[test]
+fn cross_package_prunes_unrelated_tests_and_tracks_dep_edits() {
+    let dep_base = r#"
+function alpha(x: int) -> int { x + 1 }
+function beta(x: int) -> int { x * 2 }
+test "dep own test" { assert.equal(alpha(1), 2) }
+"#;
+    let app_code = r#"
+test "uses alpha" { assert.equal(dep.alpha(2), 3) }
+test "uses beta" { assert.equal(dep.beta(2), 4) }
+test "pure local" { assert.equal(1 + 1, 2) }
+"#;
+    let (mut db, app, dep) =
+        multi_package_world(&[("lib.baml", dep_base)], &[("main.baml", app_code)]);
+    let base_snap = ImpactGraph::build(&db, app).snapshot();
+    assert!(
+        base_snap.incomplete.is_empty(),
+        "source dependency should not mark incomplete: {:?}",
+        base_snap.incomplete
+    );
+
+    // No change -> 0 tests selected (no longer Selection::All!).
+    assert_eq!(
+        names(&select(&base_snap, &base_snap, &Assumptions::default())),
+        Vec::<String>::new()
+    );
+
+    // Edit only `dep.alpha` -> only "uses alpha" runs!
+    let dep_edit_alpha = edit(dep_base, "x + 1", "x + 10");
+    db.set_root_files(
+        dep,
+        [(Path::new("/impact/dep/lib.baml"), dep_edit_alpha.as_str())],
+    )
+    .unwrap();
+    let head_snap = ImpactGraph::build(&db, app).snapshot();
+    assert_eq!(
+        names(&select(&base_snap, &head_snap, &Assumptions::default())),
+        ["uses alpha"]
+    );
+
+    // Edit only the dependency's own `test` block -> 0 app tests selected!
+    let dep_edit_test = edit(
+        dep_base,
+        "assert.equal(alpha(1), 2)",
+        "assert.equal(alpha(2), 3)",
+    );
+    db.set_root_files(
+        dep,
+        [(Path::new("/impact/dep/lib.baml"), dep_edit_test.as_str())],
+    )
+    .unwrap();
+    let head_test_snap = ImpactGraph::build(&db, app).snapshot();
+    assert_eq!(
+        names(&select(
+            &base_snap,
+            &head_test_snap,
+            &Assumptions::default()
+        )),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn cross_package_mutable_global_couples_app_tests() {
+    let dep_base = r#"
+class Box {
+    value: int,
+}
+const shared: Box = Box { value: 1 };
+function bump() -> int {
+    shared.value = shared.value + 1;
+    shared.value
+}
+function peek() -> int { shared.value }
+"#;
+    let app_code = r#"
+function helper() -> int { 1 }
+test "writer" { assert.is_true(dep.bump() > helper()) }
+test "reader" { assert.is_true(dep.peek() >= 1) }
+test "pure" { assert.equal(1, 1) }
+"#;
+    let (mut db, app, _) =
+        multi_package_world(&[("lib.baml", dep_base)], &[("main.baml", app_code)]);
+    let base_snap = ImpactGraph::build(&db, app).snapshot();
+    let app_edit = edit(
+        app_code,
+        "function helper() -> int { 1 }",
+        "function helper() -> int { 2 }",
+    );
+    db.set_root_files(
+        app,
+        [(Path::new("/impact/app/main.baml"), app_edit.as_str())],
+    )
+    .unwrap();
+    let head_snap = ImpactGraph::build(&db, app).snapshot();
+    // Editing helper changes "writer", which shares dep's mutable global `shared` with "reader".
+    assert_eq!(
+        names(&select(&base_snap, &head_snap, &Assumptions::default())),
+        ["reader", "writer"]
+    );
+}
+
+#[test]
+fn rust_impact_tier1_and_tier2_prune_pure_and_untouched_rust_tests() {
+    use std::collections::BTreeSet;
+
+    use baml_test_impact::{PackageRustImpact, RustImpact};
+
+    let code = r#"
+//baml:effects none
+rust function fast_hash(s: string) -> string
+
+//baml:effects none
+//rust:async
+rust function async_parse(s: string) -> int
+
+rust class Counter {
+    //baml:effects none
+    rust function create() -> Counter
+    //baml:effects none
+    rust function inc(self) -> int
+}
+
+test "pure baml" { assert.equal(1 + 2, 3) }
+test "uses hash" { assert.equal(fast_hash("a"), "a") }
+test "uses async parse" { assert.equal(async_parse("1"), 1) }
+test "uses counter" {
+    let c = Counter.create();
+    assert.equal(c.inc(), 1)
+}
+"#;
+    let mut world = World::new();
+    world.load(&[("main.baml", code)]);
+    assert!(world.compiles(), "{}", world.errors());
+    let base_snap = ImpactGraph::build(&world.db, world.root).snapshot();
+
+    // Clean Rust + no BAML changes -> 0 tests selected (including //rust:async + //baml:effects none!).
+    assert_eq!(
+        names(&select(&base_snap, &base_snap, &Assumptions::default())),
+        Vec::<String>::new()
+    );
+
+    // Tier 1 (DirtyAll): selects all Rust-calling tests, prunes "pure baml".
+    let mut tier1 = RustImpact::default();
+    tier1
+        .packages
+        .insert(world.root, PackageRustImpact::DirtyAll);
+    let tier1_snap = ImpactGraph::build_with_rust(&world.db, world.root, &tier1).snapshot();
+    assert_eq!(
+        names(&select(&base_snap, &tier1_snap, &Assumptions::default())),
+        ["uses async parse", "uses counter", "uses hash"]
+    );
+
+    // Tier 2 (DirtyItems: only root.fast_hash): selects ONLY "uses hash"!
+    let mut tier2_hash = RustImpact::default();
+    tier2_hash.packages.insert(
+        world.root,
+        PackageRustImpact::DirtyItems(BTreeSet::from(["root.fast_hash".to_string()])),
+    );
+    let tier2_hash_snap =
+        ImpactGraph::build_with_rust(&world.db, world.root, &tier2_hash).snapshot();
+    assert_eq!(
+        names(&select(
+            &base_snap,
+            &tier2_hash_snap,
+            &Assumptions::default()
+        )),
+        ["uses hash"]
+    );
+
+    // Tier 2 (DirtyItems: only root.Counter.inc): selects ONLY "uses counter"!
+    let mut tier2_counter = RustImpact::default();
+    tier2_counter.packages.insert(
+        world.root,
+        PackageRustImpact::DirtyItems(BTreeSet::from(["root.Counter.inc".to_string()])),
+    );
+    let tier2_counter_snap =
+        ImpactGraph::build_with_rust(&world.db, world.root, &tier2_counter).snapshot();
+    assert_eq!(
+        names(&select(
+            &base_snap,
+            &tier2_counter_snap,
+            &Assumptions::default()
+        )),
+        ["uses counter"]
+    );
+}
+
+#[test]
+fn unannotated_rust_function_is_recorded_on_reason() {
+    let dep_code = r#"
+rust function dep_mystery(x: int) -> int
+"#;
+    let app_code = r#"
+rust function local_mystery(x: int) -> int
+
+//baml:effects none
+rust function local_pure(x: int) -> int
+
+test "calls local" { assert.equal(local_mystery(1), 1) }
+test "calls dep" { assert.equal(dep.dep_mystery(1), 1) }
+test "calls pure" { assert.equal(local_pure(1), 1) }
+"#;
+    let (db, app, _) = multi_package_world(&[("lib.baml", dep_code)], &[("main.baml", app_code)]);
+    let snap = ImpactGraph::build(&db, app).snapshot();
+    let Selection::Some(sel) = select(&snap, &snap, &Assumptions::default()) else {
+        panic!("expected narrowed selection");
+    };
+    let by_name: std::collections::BTreeMap<String, Reason> = sel
+        .reasons
+        .into_iter()
+        .map(|(k, v)| (test_name(&k), v))
+        .collect();
+    assert!(!by_name.contains_key("calls pure"));
+    match &by_name["calls local"] {
+        Reason::HasEffects {
+            unannotated_rust, ..
+        } => assert_eq!(unannotated_rust, &["root.local_mystery"]),
+        other => panic!("unexpected reason: {other:?}"),
+    }
+    match &by_name["calls dep"] {
+        Reason::HasEffects {
+            unannotated_rust, ..
+        } => assert_eq!(unannotated_rust, &["dep.dep_mystery"]),
+        other => panic!("unexpected reason: {other:?}"),
+    }
 }

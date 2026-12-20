@@ -22,12 +22,14 @@
 mod build;
 mod cargo;
 mod files;
+pub(crate) mod impact;
 mod libraries;
 mod output;
 mod outside;
 mod package;
 mod project;
 mod sdk;
+pub(crate) mod symbol_hash;
 
 use std::path::{Path, PathBuf};
 
@@ -40,10 +42,10 @@ use baml_db::{
     relative,
 };
 use baml_rust_workspace::{slashes, write_file_if_changed_atomic};
-pub(crate) use build::{build, check};
+pub(crate) use build::{build, build_program, check};
 pub(crate) use cargo::Rustfmt;
 pub(crate) use outside::Home;
-pub(crate) use project::{RustPackage, Written, home_of, sync, sync_all};
+pub(crate) use project::{RustPackage, Written, has_rust, home_of, sync, sync_all};
 use serde::Serialize;
 
 /// The Rust that baml's prebuilt runtime was compiled with. Code from another

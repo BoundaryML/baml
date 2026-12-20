@@ -33,6 +33,12 @@ use crate::{
     native_link::{self, ExtraLinkInputs, NativeOutputKind},
 };
 
+/// Result of compiling a program's Rust crates into a staticlib.
+pub(crate) struct BuiltRust {
+    pub(crate) link: ExtraLinkInputs,
+    pub(crate) program_name: String,
+}
+
 /// Compiles `packages` for a program whose root package has its home at `home`.
 /// `all` also has the packages that only their Rust uses.
 pub(crate) fn build(
@@ -42,6 +48,17 @@ pub(crate) fn build(
     output_kind: NativeOutputKind,
     config: &NativeBuildConfig<'_>,
 ) -> Result<ExtraLinkInputs> {
+    Ok(build_program(packages, all, project, output_kind, config)?.link)
+}
+
+/// Like [`build`], also returning the compiled `program_<id>` archive name.
+pub(crate) fn build_program(
+    packages: &[RustPackage],
+    all: &[RustPackage],
+    project: &Home,
+    output_kind: NativeOutputKind,
+    config: &NativeBuildConfig<'_>,
+) -> Result<BuiltRust> {
     let started = Instant::now();
     let cargo = Cargo::find(config.rust)?;
     let manifest = complete(project)?;
@@ -141,7 +158,10 @@ pub(crate) fn build(
             ),
         );
     }
-    Ok(compiled.link)
+    Ok(BuiltRust {
+        link: compiled.link,
+        program_name: program.name,
+    })
 }
 
 /// Runs `cargo check` on the Rust that the users of `packages` wrote.

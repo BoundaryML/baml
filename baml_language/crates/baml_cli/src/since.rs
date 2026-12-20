@@ -24,9 +24,17 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use baml_test_impact::{Assumptions, ImpactGraph, Selection, USES_OTHER_PACKAGES};
+use baml_db::baml_compiler2_hir::package::visible_packages;
+use baml_test_impact::{
+    Assumptions, ImpactGraph, PackageRustImpact, RustImpact, Selection, USES_OTHER_PACKAGES,
+};
 
-use crate::project_load::{ResolvedProject, build_db_from_sources};
+use crate::{
+    project_load::{ResolvedPackage, ResolvedProject, build_db_from_sources},
+    rust::impact::{
+        RustSinceContext, is_rust_managed_file, narrow_with_tier2, tier1_package_impact,
+    },
+};
 
 /// The selection for one `--incremental` run.
 pub(crate) struct Impact {
@@ -44,6 +52,7 @@ pub(crate) fn spawn(
     resolved: &ResolvedProject,
     rev: &str,
     assumptions: Assumptions,
+    rust_ctx: Option<RustSinceContext>,
 ) -> std::thread::JoinHandle<Result<Impact>> {
     let resolved = resolved.clone();
     let rev = rev.to_string();
@@ -60,12 +69,20 @@ pub(crate) fn spawn(
             .with_context(|| format!("could not select the tests changed since `{rev}`"))?;
             let (root, top, commit) = baseline;
             let failed = |err: anyhow::Error| format!("could not compare with `{rev}`: {err:#}");
-            let changed = changed_dependency(&resolved, &root, &top, &commit);
+            let changed = changed_dependency_meta(&resolved, &top, &commit);
             let (uses_others, selection) = match changed.map_err(&failed) {
                 Ok(Some((uses_others, reason))) => (uses_others, all(reason)),
                 Ok(None) => {
-                    let selection = analyze(&resolved, &rev, &assumptions, &root, &top, &commit)
-                        .unwrap_or_else(|err| all(failed(err)));
+                    let selection = analyze(
+                        &resolved,
+                        &rev,
+                        &assumptions,
+                        rust_ctx.as_ref(),
+                        &root,
+                        &top,
+                        &commit,
+                    )
+                    .unwrap_or_else(|err| all(failed(err)));
                     let uses_others = matches!(&selection, Selection::All { reasons }
                         if reasons.iter().all(|reason| reason == USES_OTHER_PACKAGES));
                     (uses_others, selection)
@@ -163,17 +180,24 @@ fn resolve(root: &Path, rev: &str) -> Result<(PathBuf, String)> {
     Ok((top, commit))
 }
 
-fn analyze(
-    resolved: &ResolvedProject,
-    rev: &str,
-    assumptions: &Assumptions,
-    root: &Path,
+enum PackageDiff {
+    Fallback(String),
+    Analyzed {
+        base_files: BTreeMap<PathBuf, String>,
+        baml_changed: bool,
+    },
+}
+
+fn diff_package_baml(
+    pkg: &ResolvedPackage,
+    has_rust: bool,
     top: &Path,
     commit: &str,
-) -> Result<Selection> {
+    rev: &str,
+) -> Result<PackageDiff> {
+    let root = dunce_canonical(&pkg.root)?;
     let pathspec = root.to_string_lossy().into_owned();
-    let head: BTreeMap<PathBuf, &str> = resolved
-        .package
+    let head: BTreeMap<PathBuf, &str> = pkg
         .files
         .iter()
         .map(|(path, text)| Ok((dunce_canonical(path)?, text.as_str())))
@@ -208,7 +232,7 @@ fn analyze(
             Some(b'M' | b'T') => Change::Modified,
             Some(b'D') => Change::Deleted,
             _ => {
-                return Ok(all(format!(
+                return Ok(PackageDiff::Fallback(format!(
                     "`{path}` has status `{}` in `git diff`",
                     String::from_utf8_lossy(status)
                 )));
@@ -233,7 +257,7 @@ fn analyze(
         // The CLI may write untracked output here even in a clean checkout.
         // Tracked files in the directory still appear in the diff above.
         let absolute = top.join(&path);
-        if is_cli_output(root, &absolute) {
+        if is_cli_output(&root, &absolute) {
             continue;
         }
         changes.insert(path, Change::Added);
@@ -241,7 +265,7 @@ fn analyze(
     // The directory the compiler loads `.baml` files from. A deleted `.baml`
     // file under it is a deleted source, compared below; anywhere else, also
     // in a package of its own, it is a file a test could read.
-    let source_dir = baml_db::project_source_root(root);
+    let source_dir = baml_db::project_source_root(&root);
     let is_source = |path: &Path| {
         path.extension()
             .is_some_and(|extension| extension == "baml")
@@ -257,18 +281,27 @@ fn analyze(
         if head.contains_key(&absolute) || *change == Change::Deleted && is_source(&absolute) {
             continue;
         }
+        // For packages with Rust code, Rust-owned files (`.rs`, `Cargo.toml`,
+        // `Cargo.lock`, `build.rs`, `.cargo/**`, `rust-toolchain*`) are tracked
+        // precisely by Tier 1 / Tier 2 Rust impact rather than causing an
+        // unconditional Selection::All.
+        if has_rust && is_rust_managed_file(&root, &absolute) {
+            continue;
+        }
         if path.ends_with(".baml") {
-            return Ok(all(format!(
+            return Ok(PackageDiff::Fallback(format!(
                 "`{path}` changed, but the project does not load it"
             )));
         }
-        return Ok(all(format!("`{path}` changed and is not a `.baml` source")));
+        return Ok(PackageDiff::Fallback(format!(
+            "`{path}` changed and is not a `.baml` source"
+        )));
     }
-    if let Some(reason) = changed_ancestor_attributes(root, top, commit)? {
-        return Ok(all(reason));
+    if let Some(reason) = changed_ancestor_attributes(&root, top, commit)? {
+        return Ok(PackageDiff::Fallback(reason));
     }
     if let Some(reason) = hidden_edits(top, &pathspec, commit, &head, &changes)? {
-        return Ok(all(reason));
+        return Ok(PackageDiff::Fallback(reason));
     }
 
     // The project's files at `commit`.
@@ -278,7 +311,7 @@ fn analyze(
         .unwrap_or_default();
     let tree = git_tree(top, commit, &project)?;
     if let Some((path, _)) = tree.iter().find(|(_, entry)| entry.mode == "160000") {
-        return Ok(all(format!(
+        return Ok(PackageDiff::Fallback(format!(
             "`{path}` is a submodule, whose changes git does not fully report"
         )));
     }
@@ -289,7 +322,7 @@ fn analyze(
     };
     let source_prefix = format!("{prefix}{}/", baml_db::BAML_SRC_DIR);
     if !tree.keys().any(|path| path.starts_with(&source_prefix)) {
-        return Ok(all(format!(
+        return Ok(PackageDiff::Fallback(format!(
             "`{}/` does not exist at `{rev}`",
             baml_db::BAML_SRC_DIR
         )));
@@ -305,12 +338,12 @@ fn analyze(
         .map(|(path, _)| path.as_str())
         .collect();
     let mut base: BTreeMap<PathBuf, String> = BTreeMap::new();
-    let mut changed = false;
+    let mut baml_changed = false;
     // (absolute, repo-relative, the loaded text if the compiler loaded it)
     let mut wanted: Vec<(PathBuf, String, Option<&str>)> = Vec::new();
     for (absolute, text) in &head {
         let Ok(rel) = absolute.strip_prefix(top) else {
-            return Ok(all(format!(
+            return Ok(PackageDiff::Fallback(format!(
                 "`{}` is loaded from outside the repository",
                 absolute.display()
             )));
@@ -321,13 +354,13 @@ fn analyze(
                 wanted.push((absolute.clone(), rel, Some(*text)));
             }
             Some(_) => {
-                return Ok(all(format!(
+                return Ok(PackageDiff::Fallback(format!(
                     "`{rel}` is loaded but is not a file at `{rev}`"
                 )));
             }
-            None if added.contains(rel.as_str()) => changed = true,
+            None if added.contains(rel.as_str()) => baml_changed = true,
             None => {
-                return Ok(all(format!(
+                return Ok(PackageDiff::Fallback(format!(
                     "`{rel}` is loaded, but git does not track it or report it as new"
                 )));
             }
@@ -346,7 +379,7 @@ fn analyze(
     }
     // `cat-file --batch` frames requests by newline.
     if let Some((_, rel, _)) = wanted.iter().find(|(_, rel, _)| rel.contains('\n')) {
-        return Ok(all(format!(
+        return Ok(PackageDiff::Fallback(format!(
             "`{}` has a newline in its name",
             rel.escape_debug()
         )));
@@ -354,7 +387,9 @@ fn analyze(
     let blobs = git_blobs(top, commit, wanted.iter().map(|(_, rel, _)| rel.as_str()))?;
     for ((absolute, rel, loaded), blob) in wanted.into_iter().zip(blobs) {
         let Some(blob) = blob else {
-            return Ok(all(format!("`{rel}` is missing from `{rev}`")));
+            return Ok(PackageDiff::Fallback(format!(
+                "`{rel}` is missing from `{rev}`"
+            )));
         };
         // Compare with the text the engine compiled, not a fresh disk read:
         // the file may have changed on disk since it was loaded.
@@ -362,14 +397,16 @@ fn analyze(
             continue;
         }
         let Ok(text) = String::from_utf8(blob) else {
-            return Ok(all(format!("`{rel}` is not UTF-8 at `{rev}`")));
+            return Ok(PackageDiff::Fallback(format!(
+                "`{rel}` is not UTF-8 at `{rev}`"
+            )));
         };
-        changed = true;
+        baml_changed = true;
         base.insert(absolute, text);
     }
     for absolute in head.keys() {
         if !base.contains_key(absolute) {
-            changed = true;
+            baml_changed = true;
         }
     }
     // New files are not in the base.
@@ -380,26 +417,109 @@ fn analyze(
             .unwrap_or(true)
     });
 
+    Ok(PackageDiff::Analyzed {
+        base_files: base,
+        baml_changed,
+    })
+}
+
+fn analyze(
+    resolved: &ResolvedProject,
+    rev: &str,
+    assumptions: &Assumptions,
+    rust_ctx: Option<&RustSinceContext>,
+    _root: &Path,
+    top: &Path,
+    commit: &str,
+) -> Result<Selection> {
     let (mut db, package) = build_db_from_sources(resolved)?;
+
+    // Map each package's canonical root directory to its SourceRoot in `db`.
+    let mut root_by_dir: HashMap<PathBuf, baml_db::SourceRoot> = HashMap::new();
+    for &sr in visible_packages(&db, package) {
+        if sr.kind(&db) == baml_db::SourceRootKind::Stdlib {
+            continue;
+        }
+        if let Ok(dir) = dunce_canonical(db.root_directory(sr)) {
+            root_by_dir.insert(dir, sr);
+        }
+    }
+
+    let rust_opts = rust_ctx.map_or_default(|ctx| ctx.rust);
+    let mut rust_impact = RustImpact::default();
+    let mut base_updates: Vec<(baml_db::SourceRoot, BTreeMap<PathBuf, String>)> = Vec::new();
+    let mut any_baml_changed = false;
+
+    for pkg in std::iter::once(&resolved.package).chain(resolved.dependencies.iter()) {
+        let pkg_root = dunce_canonical(&pkg.root)?;
+        let Some(&sr) = root_by_dir.get(&pkg_root) else {
+            return Ok(all(format!(
+                "the package `{}` could not be matched to a loaded source root",
+                pkg.name
+            )));
+        };
+        let has_rust = crate::rust::has_rust(&db, sr).unwrap_or(false);
+        match diff_package_baml(pkg, has_rust, top, commit, rev)? {
+            PackageDiff::Fallback(reason) => return Ok(all(reason)),
+            PackageDiff::Analyzed {
+                base_files,
+                baml_changed,
+            } => {
+                if baml_changed {
+                    any_baml_changed = true;
+                    base_updates.push((sr, base_files));
+                }
+            }
+        }
+        if has_rust {
+            let home = crate::rust::home_of(&db, sr);
+            let pkg_impact =
+                tier1_package_impact(&db, sr, &pkg_root, &home.dir, top, commit, rust_opts);
+            if pkg_impact != PackageRustImpact::Clean {
+                rust_impact.packages.insert(sr, pkg_impact);
+            }
+        }
+    }
+
+    // Tier 2: if a native test run has a cached baseline symbol-hash snapshot
+    // for `commit`, narrow any Tier-1 `DirtyAll` packages to the exact BAML
+    // items whose compiled machine-code / shared-static closure changed.
+    if let Some(ctx) = rust_ctx
+        && !rust_impact.is_empty()
+    {
+        narrow_with_tier2(&db, package, top, commit, ctx, &mut rust_impact);
+    }
+
     // The graph walks every body on this thread; infer them in parallel first.
     // (The base revision's are inferred by the compile check below.)
     baml_db::prime_inference_parallel(&db);
-    let head_snapshot = ImpactGraph::build(&db, package).snapshot();
-    if !changed {
-        // Nothing changed in the source, but tests that read environment
-        // variables still run: the head compared with itself selects them.
+    let head_snapshot = ImpactGraph::build_with_rust(&db, package, &rust_impact).snapshot();
+    if !any_baml_changed {
+        if rust_impact.is_empty() {
+            // Nothing changed in BAML or Rust, but tests that read environment
+            // variables still run: the head compared with itself selects them.
+            return Ok(baml_test_impact::select(
+                &head_snapshot,
+                &head_snapshot,
+                assumptions,
+            ));
+        }
+        let base_snapshot = ImpactGraph::build(&db, package).snapshot();
         return Ok(baml_test_impact::select(
-            &head_snapshot,
+            &base_snapshot,
             &head_snapshot,
             assumptions,
         ));
     }
-    if let Err(invalid) = db.set_root_files(
-        package,
-        base.iter()
-            .map(|(path, text)| (path.as_path(), text.as_str())),
-    ) {
-        return Ok(all(format!("{invalid} at `{rev}`")));
+    for (sr, base_files) in &base_updates {
+        if let Err(invalid) = db.set_root_files(
+            *sr,
+            base_files
+                .iter()
+                .map(|(path, text)| (path.as_path(), text.as_str())),
+        ) {
+            return Ok(all(format!("{invalid} at `{rev}`")));
+        }
     }
     if baml_db::CheckedWorld::collect(&db, package).is_err() {
         return Ok(all(format!("the project does not compile at `{rev}`")));
@@ -412,9 +532,16 @@ fn analyze(
     ))
 }
 
-/// Whether `file` is something the CLI itself writes below the package `root`.
+/// Whether `file` is something the CLI itself writes below the package `root`
+/// (or its workspace home).
 fn is_cli_output(root: &Path, file: &Path) -> bool {
-    let telemetry_dir = crate::project_load::baml_home(root).join(".baml/btel");
+    let home = crate::project_load::baml_home(root);
+    let home = dunce_canonical(&home).unwrap_or(home);
+    let rust_dir = home.join(".baml/rust");
+    if file.starts_with(&rust_dir) {
+        return true;
+    }
+    let telemetry_dir = home.join(".baml/btel");
     file.starts_with(telemetry_dir.join("recordings"))
         || file.starts_with(telemetry_dir.join("cas"))
         || file.strip_prefix(&telemetry_dir).is_ok_and(|file| {
@@ -430,14 +557,12 @@ fn is_cli_output(root: &Path, file: &Path) -> bool {
         })
 }
 
-/// The first change since `commit` in a package `resolved` depends on, or an
-/// affecting change in the workspace's manifest. The graph compares two
-/// revisions of one package, so any such change runs every test.
+/// Checks workspace manifest edits and verifies every dependency package lies
+/// inside the git repository so `analyze` can diff its sources directly.
 ///
 /// Returns `(uses_others, reason)`.
-fn changed_dependency(
+fn changed_dependency_meta(
     resolved: &ResolvedProject,
-    root: &Path,
     top: &Path,
     commit: &str,
 ) -> Result<Option<(bool, String)>> {
@@ -446,7 +571,6 @@ fn changed_dependency(
     {
         return Ok(Some(hit));
     }
-    let mut paths = Vec::new();
     for dependency in &resolved.dependencies {
         let folder = dunce_canonical(&dependency.root)?;
         if !folder.starts_with(top) {
@@ -458,74 +582,8 @@ fn changed_dependency(
                 ),
             )));
         }
-        paths.push(folder);
     }
-    if paths.is_empty() {
-        return Ok(None);
-    }
-    let pathspecs: Vec<String> = paths
-        .iter()
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect();
-    let list = |args: &[&str]| -> Result<Vec<String>> {
-        let args: Vec<&str> = args
-            .iter()
-            .copied()
-            .chain(pathspecs.iter().map(String::as_str))
-            .collect();
-        git(top, &args)?
-            .split(|&b| b == 0)
-            .filter(|path| !path.is_empty())
-            .map(|path| String::from_utf8(path.to_vec()).context("git printed a non-UTF-8 path"))
-            .collect()
-    };
-    let mut changed = list(&[
-        "--literal-pathspecs",
-        "diff",
-        "--name-only",
-        "--no-renames",
-        "-z",
-        commit,
-        "--",
-    ])?;
-    changed.extend(
-        list(&[
-            "--literal-pathspecs",
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-        ])?
-        .into_iter()
-        .filter(|path| {
-            let absolute = top.join(path);
-            !paths.iter().any(|folder| is_cli_output(folder, &absolute))
-        }),
-    );
-    if let Some(path) = changed.first() {
-        return Ok(Some((
-            true,
-            format!("`{path}` changed, in a package this one uses"),
-        )));
-    }
-    // What the compiler read can differ from what git reports: ignored files,
-    // index flags, clean filters.
-    let loaded = || {
-        resolved
-            .dependencies
-            .iter()
-            .flat_map(|dependency| dependency.files.iter())
-    };
-    let before = files_at(root, commit, loaded().map(|(path, _)| path.clone()))?;
-    Ok(loaded()
-        .find(|(path, text)| before.get(path).and_then(Option::as_ref) != Some(text))
-        .map(|(path, _)| {
-            (
-                true,
-                format!("`{}` changed, in a package this one uses", path.display()),
-            )
-        }))
+    Ok(None)
 }
 
 /// Checks whether changes in `baml.workspace.toml` since `commit` can affect
