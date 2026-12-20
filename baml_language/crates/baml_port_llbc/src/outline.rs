@@ -10,6 +10,8 @@
 
 use self::flat::Flat;
 use crate::cx::{Adt, Cx};
+use crate::early_exits::goes_on;
+use crate::lower::llbc_diverges;
 use crate::patch::Sources;
 use crate::visit::VisitOnce;
 use baml_codegen::Ty as B;
@@ -769,13 +771,16 @@ impl<'c, 'a> Outliner<'c, 'a> {
             && !self.cx.is_unit(output)
             && sets_result(&body.body, span);
         let returns = scan.returns || scan.tries || is_tail;
-        let (block, range, ahead, epi) = region(&body.body, span)?;
+        let Within {
+            held,
+            first,
+            after,
+            epi,
+        } = region(&body.body, span)?;
         if !epi.is_empty() && !returns {
             return Err("it leaves the function without a `return`".into());
         }
-        let held = || ahead.iter().copied().chain(range.clone());
-        let ids: BTreeSet<llbc::StatementId> = held().map(|i| block.statements[i].id).collect();
-        let first = block.statements[range.start].id;
+        let ids: BTreeSet<llbc::StatementId> = held.iter().map(|s| s.id).collect();
 
         let returning = is_tail || matches!(last, syn::Stmt::Expr(syn::Expr::Return(_), _));
         // The epilogues run in the ported function, as its own return, and
@@ -792,8 +797,8 @@ impl<'c, 'a> Outliner<'c, 'a> {
                 }
             });
         };
-        let is_last = block.statements[range.end..].iter().all(ends);
-        let mut taken: Vec<llbc::Statement> = held().map(|i| block.statements[i].clone()).collect();
+        let is_last = after.iter().all(ends);
+        let mut taken: Vec<llbc::Statement> = held.into_iter().cloned().collect();
         for s in &mut taken {
             unmarked(s, &|id| epi.contains(&id));
             // Nothing after them reads the flags of what they move.
@@ -1497,25 +1502,26 @@ fn ends(s: &llbc::Statement) -> bool {
     }
 }
 
-/// The block whose statements in `range` are those within `span`, with
-/// the storage markers between them, then those within `span` that come
-/// before them (see [`made_ahead`]), and the epilogues nested in them.
-#[allow(clippy::type_complexity)]
-fn region(
-    b: &llbc::Block,
-    span: InFile,
-) -> Result<
-    (
-        &llbc::Block,
-        std::ops::Range<usize>,
-        Vec<usize>,
-        BTreeSet<llbc::StatementId>,
-    ),
-    String,
-> {
+/// The statements of a body that are within a span.
+struct Within<'b> {
+    /// In the order they run: those that come before the others (see
+    /// [`made_ahead`]), then the rest with the storage markers between them.
+    held: Vec<&'b llbc::Statement>,
+    /// Where the rest start.
+    first: llbc::StatementId,
+    /// What follows them in their block.
+    after: &'b [llbc::Statement],
+    /// The epilogues nested in them.
+    epi: BTreeSet<llbc::StatementId>,
+}
+
+fn region(b: &llbc::Block, span: InFile) -> Result<Within<'_>, String> {
     let mut found: Vec<(&llbc::Block, usize)> = vec![];
     let mut epi = BTreeSet::new();
-    within(b, span, &mut found, &mut epi);
+    let mut leaving = BTreeSet::new();
+    breaks_that_leave(b, false, &mut vec![], &mut leaving);
+    let leaving = &leaving;
+    within(b, span, leaving, &mut found, &mut epi);
     // A switch is not part of the source when all it holds is one branch
     // of an `if` before: the rest of a block whose other branch left it.
     while let [(block, i)] = found[..]
@@ -1529,39 +1535,93 @@ fn region(
     {
         found.clear();
         epi = BTreeSet::new();
-        let tail = epilogue(branch, span);
+        let tail = epilogue(branch, span, leaving);
         epi.extend(branch.statements[tail..].iter().map(|s| s.id));
-        within(branch, span, &mut found, &mut epi);
+        within(branch, span, leaving, &mut found, &mut epi);
     }
     let Some((block, _)) = found.first() else {
         return Err("no statement of the body is within it".into());
     };
-    if found.iter().any(|(b, _)| b.id != block.id) {
-        return Err("its statements are in different blocks".into());
+    let own = found.iter().take_while(|(b, _)| b.id == block.id).count();
+    let (outer, inner) = found.split_at(own);
+    let (ahead, range) = consecutive(block, outer.iter().map(|(_, i)| *i), span)?;
+    let mut held: Vec<&llbc::Statement> = ahead.iter().map(|i| &block.statements[*i]).collect();
+    held.extend(&block.statements[range.clone()]);
+    let first = block.statements[range.start].id;
+    let Some((body, _)) = inner.first() else {
+        let after = &block.statements[range.end..];
+        return Ok(Within {
+            held,
+            first,
+            after,
+            epi,
+        });
+    };
+    // The first `?` of a block has the rest of the block in a loop that
+    // its error leaves, and that runs once: what the statements start
+    // with is before the loop, and what they end with is how it starts.
+    let between = |stmts: &[llbc::Statement]| stmts.iter().all(marker);
+    let entered = block.statements[range.end..].iter().position(|s| {
+        matches!(&s.kind, llbc::StatementKind::Loop(l)
+            if l.id == body.id && llbc_diverges(&l.statements) && !goes_on(l, 0))
+    });
+    let different = || "its statements are in different blocks".to_string();
+    let entered = entered.ok_or_else(different)?;
+    if inner.iter().any(|(b, _)| b.id != body.id)
+        || !between(&block.statements[range.end..range.end + entered])
+    {
+        return Err(different());
     }
-    let held: BTreeSet<usize> = found.iter().map(|(_, i)| *i).collect();
+    let (ahead, range) = consecutive(body, inner.iter().map(|(_, i)| *i), span)?;
+    if !ahead.is_empty() || !between(&body.statements[..range.start]) {
+        return Err("its statements are not consecutive".into());
+    }
+    held.extend(&body.statements[..range.end]);
+    let after = &body.statements[range.end..];
+    Ok(Within {
+        held,
+        first,
+        after,
+        epi,
+    })
+}
+
+/// Whether `s` only says where a local's storage starts or ends.
+fn marker(s: &llbc::Statement) -> bool {
+    matches!(
+        s.kind,
+        llbc::StatementKind::StorageLive(_)
+            | llbc::StatementKind::StorageDead(_)
+            | llbc::StatementKind::Nop
+    )
+}
+
+/// The statements `found` of `block` as a range of it, with the storage
+/// markers between them, and those of them that come before the range (see
+/// [`made_ahead`]).
+fn consecutive(
+    block: &llbc::Block,
+    found: impl Iterator<Item = usize>,
+    span: InFile,
+) -> Result<(Vec<usize>, std::ops::Range<usize>), String> {
+    let held: BTreeSet<usize> = found.collect();
     let lo = held.first().copied().unwrap_or(0);
     let hi = held.last().copied().unwrap_or(0);
     let apart = |i: &usize| {
         !held.contains(i)
             // What a macro such as `vec!` does has its span in std.
             && block.statements[*i].span.data().file_id == span.0
-            && !matches!(
-                block.statements[*i].kind,
-                llbc::StatementKind::StorageLive(_)
-                    | llbc::StatementKind::StorageDead(_)
-                    | llbc::StatementKind::Nop
-            )
+            && !marker(&block.statements[*i])
     };
     let Some(gap) = (lo..=hi).rfind(apart) else {
-        return Ok((block, lo..hi + 1, vec![], epi));
+        return Ok((vec![], lo..hi + 1));
     };
     let ahead: Vec<usize> = held.range(..gap).copied().collect();
     if !made_ahead(block, &ahead, lo..gap + 1) {
         return Err("its statements are not consecutive".into());
     }
     let start = held.range(gap..).next().copied().unwrap_or(hi);
-    Ok((block, start..hi + 1, ahead, epi))
+    Ok((ahead, start..hi + 1))
 }
 
 /// Whether the statements `ahead` of `block` run as well after the others
@@ -1605,19 +1665,20 @@ fn made_ahead(block: &llbc::Block, ahead: &[usize], before: std::ops::Range<usiz
 fn within<'b>(
     b: &'b llbc::Block,
     span: InFile,
+    leaving: &BTreeSet<llbc::StatementId>,
     out: &mut Vec<(&'b llbc::Block, usize)>,
     epi: &mut BTreeSet<llbc::StatementId>,
 ) {
     for (i, s) in b.statements.iter().enumerate() {
-        if leaves_inside(s, span, epi) {
+        if leaves_inside(s, span, leaving, epi) {
             out.push((b, i));
             continue;
         }
         match &s.kind {
-            llbc::StatementKind::Loop(inner) => within(inner, span, out, epi),
+            llbc::StatementKind::Loop(inner) => within(inner, span, leaving, out, epi),
             llbc::StatementKind::Switch { branches, .. } => {
                 for br in branches {
-                    within(br, span, out, epi);
+                    within(br, span, leaving, out, epi);
                 }
             }
             _ => {}
@@ -1631,52 +1692,106 @@ fn within<'b>(
 /// epilogue of a `return` (see [`epilogue`]), which is added to `epi`, nor a
 /// jump of a loop that is itself within, whose span can end where the function
 /// does.
-fn leaves_inside(s: &llbc::Statement, span: InFile, epi: &mut BTreeSet<llbc::StatementId>) -> bool {
-    fn block(
-        b: &llbc::Block,
+fn leaves_inside(
+    s: &llbc::Statement,
+    span: InFile,
+    leaving: &BTreeSet<llbc::StatementId>,
+    epi: &mut BTreeSet<llbc::StatementId>,
+) -> bool {
+    struct Inside<'a> {
         span: InFile,
-        epi: &mut BTreeSet<llbc::StatementId>,
-        leaves: &mut usize,
-        loops: usize,
-    ) -> bool {
-        let tail = epilogue(b, span);
-        for s in &b.statements[..tail] {
-            if !stmt(s, span, epi, leaves, loops) {
-                return false;
+        leaving: &'a BTreeSet<llbc::StatementId>,
+        epi: BTreeSet<llbc::StatementId>,
+        leaves: usize,
+    }
+    impl Inside<'_> {
+        fn block(&mut self, b: &llbc::Block, loops: usize) -> bool {
+            let tail = epilogue(b, self.span, self.leaving);
+            for s in &b.statements[..tail] {
+                if !self.stmt(s, loops) {
+                    return false;
+                }
+            }
+            self.epi.extend(b.statements[tail..].iter().map(|s| s.id));
+            true
+        }
+
+        fn stmt(&mut self, s: &llbc::Statement, loops: usize) -> bool {
+            match &s.kind {
+                llbc::StatementKind::Loop(b) => self.block(b, loops + 1),
+                llbc::StatementKind::Switch { branches, .. } => {
+                    branches.iter().all(|b| self.block(b, loops))
+                }
+                llbc::StatementKind::Break(n) | llbc::StatementKind::Continue(n) if *n < loops => {
+                    true
+                }
+                llbc::StatementKind::Break(_) if self.leaving.contains(&s.id) => {
+                    self.epi.insert(s.id);
+                    true
+                }
+                llbc::StatementKind::StorageLive(_)
+                | llbc::StatementKind::StorageDead(_)
+                | llbc::StatementKind::Nop => true,
+                _ => {
+                    self.leaves += 1;
+                    inside(&s.span.data(), self.span)
+                }
             }
         }
-        epi.extend(b.statements[tail..].iter().map(|s| s.id));
-        true
     }
-    fn stmt(
-        s: &llbc::Statement,
-        span: InFile,
-        epi: &mut BTreeSet<llbc::StatementId>,
-        leaves: &mut usize,
-        loops: usize,
-    ) -> bool {
-        match &s.kind {
-            llbc::StatementKind::Loop(b) => block(b, span, epi, leaves, loops + 1),
-            llbc::StatementKind::Switch { branches, .. } => {
-                branches.iter().all(|b| block(b, span, epi, leaves, loops))
-            }
-            llbc::StatementKind::Break(n) | llbc::StatementKind::Continue(n) if *n < loops => true,
-            llbc::StatementKind::StorageLive(_)
-            | llbc::StatementKind::StorageDead(_)
-            | llbc::StatementKind::Nop => true,
-            _ => {
-                *leaves += 1;
-                inside(&s.span.data(), span)
-            }
-        }
-    }
-    let mut leaves = 0;
-    let mut mine = BTreeSet::new();
-    let ok = stmt(s, span, &mut mine, &mut leaves, 0) && leaves > 0;
+    let mut inside = Inside {
+        span,
+        leaving,
+        epi: BTreeSet::new(),
+        leaves: 0,
+    };
+    let ok = inside.stmt(s, 0) && inside.leaves > 0;
     if ok {
-        epi.extend(mine);
+        epi.extend(inside.epi);
     }
     ok
+}
+
+/// Adds to `out` each `break` of `b` to a loop that only an epilogue
+/// follows (see [`epilogue`]): a `return` in all but name. `follows` says
+/// whether only one follows `b`, and `loops` the same of each loop around
+/// it, the innermost last.
+fn breaks_that_leave(
+    b: &llbc::Block,
+    follows: bool,
+    loops: &mut Vec<bool>,
+    out: &mut BTreeSet<llbc::StatementId>,
+) {
+    let quiet = |s: &llbc::Statement| {
+        matches!(s.kind, llbc::StatementKind::Drop { .. }) || marker(s) || sets_drop_flag(&s.kind)
+    };
+    for (i, s) in b.statements.iter().enumerate() {
+        let after = || match b.statements[i + 1..].split_last() {
+            Some((last, rest)) if matches!(last.kind, llbc::StatementKind::Return) => {
+                rest.iter().all(quiet)
+            }
+            _ => follows && b.statements[i + 1..].iter().all(quiet),
+        };
+        match &s.kind {
+            llbc::StatementKind::Break(n) => {
+                if loops.iter().rev().nth(*n).is_some_and(|leaves| *leaves) {
+                    out.insert(s.id);
+                }
+            }
+            llbc::StatementKind::Loop(inner) => {
+                loops.push(after());
+                breaks_that_leave(inner, false, loops, out);
+                loops.pop();
+            }
+            llbc::StatementKind::Switch { branches, .. } => {
+                let follows = after();
+                for branch in branches {
+                    breaks_that_leave(branch, follows, loops, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Whether a statement of `b` within `span` assigns the function's result.
@@ -1715,17 +1830,22 @@ fn sets_drop_flag(s: &llbc::StatementKind) -> bool {
 /// the source that drop the function's locals and return, which are
 /// outside the statement that returns. Lowering leaves them out, since
 /// the ported function returns when its outline says the statement did.
-fn epilogue(b: &llbc::Block, span: InFile) -> usize {
-    if !matches!(
-        b.statements.last().map(|s| &s.kind),
-        Some(llbc::StatementKind::Return)
-    ) {
+/// One can end with a `break` that is among `leaving` (see
+/// [`breaks_that_leave`]) to the rest of it.
+fn epilogue(b: &llbc::Block, span: InFile, leaving: &BTreeSet<llbc::StatementId>) -> usize {
+    let leaves = |s: &llbc::Statement| match s.kind {
+        llbc::StatementKind::Return => true,
+        llbc::StatementKind::Break(_) => leaving.contains(&s.id),
+        _ => false,
+    };
+    if !b.statements.last().is_some_and(leaves) {
         return b.statements.len();
     }
     let in_epilogue = |s: &llbc::Statement| {
         !inside(&s.span.data(), span)
             && match &s.kind {
                 llbc::StatementKind::Return
+                | llbc::StatementKind::Break(_)
                 | llbc::StatementKind::Drop { .. }
                 | llbc::StatementKind::StorageLive(_)
                 | llbc::StatementKind::StorageDead(_)

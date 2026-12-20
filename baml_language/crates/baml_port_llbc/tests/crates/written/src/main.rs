@@ -252,6 +252,25 @@ fn file_end(path: &str) -> std::io::Result<u64> {
     Ok(end + named)
 }
 
+/// The first `?` after an `if` that returns: its call is in one block, and
+/// what its error does starts another, a loop that runs once.
+fn checked(mut options: Options, by: u64) -> std::io::Result<String> {
+    if by > 100 {
+        return Err(std::io::Error::other("too far"));
+    };
+    let end = start(
+        &options.limits,
+        &[by],
+        &mut options.names,
+        &mut options.path,
+        &mut options.kept.path,
+    )?;
+    let mut reader = options.reader;
+    let at = reader.inner.seek(SeekFrom::Start(by))?;
+    let names = options.names;
+    Ok(format!("{end} {at} {names:?} {:?}", options.kept.path))
+}
+
 fn options(name: &str, most: u64) -> Options {
     Options {
         limits: Limits {
@@ -288,6 +307,9 @@ fn main() {
     println!("{:?}", started(options("longer", 5), 3).ok());
     println!("{}", start_or_show(options("name", 9)));
     println!("{}", start_or_show(options("longer", 5)));
+    println!("{:?}", checked(options("name", 9), 2).ok());
+    println!("{:?}", checked(options("name", 9), 200).map_err(|e| e.to_string()));
+    println!("{:?}", checked(options("longer", 5), 2).map_err(|e| e.to_string()));
     let parts = Parts {
         limits: Limits {
             most: 3,

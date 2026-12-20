@@ -124,6 +124,7 @@ fn written() {
         "written::started",
         "written::start_or_show",
         "written::ended",
+        "written::checked",
         "written::file_end",
     ];
     let mut in_baml = vec!["written::main"];
