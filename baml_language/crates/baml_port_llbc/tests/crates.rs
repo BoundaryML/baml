@@ -110,8 +110,9 @@ fn port_with(
 
 #[test]
 fn outlines() {
-    port_and_run(
+    let boundary = port_with(
         "outlines",
+        &[],
         &[
             "outlines::main",
             "outlines::{Printer<S>}::print",
@@ -126,6 +127,8 @@ fn outlines() {
             "outlines::{Settings}::catalog",
             "outlines::{Settings}::names",
             "outlines::{Settings}::order",
+            "outlines::rest_after",
+            "outlines::word_after",
         ],
         &[
             "outlines::bytes_after",
@@ -138,6 +141,16 @@ fn outlines() {
         ],
         &["outlines::Search", "outlines::Patterns"],
     );
+    // An outline does not leave a borrow of a local that ends with it.
+    let kept = [
+        "\noutlines::rest_after (text, by) := let mut cursor",
+        "let rest = & cursor . get_ref () [at ..] ; let size = rest . len () ;\n",
+        "\noutlines::word_after (text, by) := let at = ",
+        ". unwrap_or (0) as usize ;\n",
+    ];
+    for kept in kept {
+        assert!(boundary.contains(kept), "no {kept:?} in:\n{boundary}");
+    }
 }
 
 #[test]

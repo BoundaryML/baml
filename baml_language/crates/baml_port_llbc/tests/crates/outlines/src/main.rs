@@ -311,7 +311,26 @@ fn sought(text: &str, by: u64) -> u64 {
     length + place
 }
 
+/// A local the statements declare ends with an outline of them, so what
+/// they leave to the rest may not borrow from it: the statement that takes
+/// what it needs of the borrow goes with them.
+fn rest_after(text: &str, by: u64) -> String {
+    let mut cursor = Cursor::new(text.as_bytes().to_vec());
+    let at = cursor.seek(SeekFrom::Start(by)).unwrap_or(0) as usize;
+    let rest = &cursor.get_ref()[at..];
+    let size = rest.len();
+    format!("{size} after {by}")
+}
+
+/// What they leave may borrow from what they were lent.
+fn word_after<'t>(text: &'t str, by: u64) -> &'t str {
+    let at = Cursor::new(text).seek(SeekFrom::Start(by)).unwrap_or(0) as usize;
+    let word = text[at..].split(' ').next().unwrap_or("");
+    word.trim_end_matches('.')
+}
+
 fn main() {
+    println!("{} {}", rest_after("three", 2), word_after("one two. three", 4));
     println!("{}", place_after("three", 2));
     println!("{}", sought("three", 2));
     println!("{}", bytes_after("one", 1));

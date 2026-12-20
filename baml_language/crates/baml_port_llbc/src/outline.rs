@@ -29,6 +29,7 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
 
+mod borrows;
 mod fields;
 mod scope;
 
@@ -843,6 +844,21 @@ impl<'c, 'a> Outliner<'c, 'a> {
             if shadowed {
                 return Err(format!("two locals are named `{}`", r.name));
             }
+        }
+        // The locals the statements declare end with the outline.
+        let ending: BTreeSet<usize> = mentioned.difference(&outside).copied().collect();
+        let kept = results.iter().map(|r| r.local);
+        let kept = kept.chain(params.iter().map(|p| p.local));
+        if let Some((kept, from)) = borrows::of_ending(self.cx, &taken, kept, &ending) {
+            let name = |l: usize| {
+                let name = body.locals.locals[LocalId::new(l)].name.clone();
+                name.map_or_else(|| "a temporary".to_owned(), |n| format!("`{n}`"))
+            };
+            return Err(format!(
+                "{} would borrow from {}, which ends with the statements",
+                name(kept),
+                name(from)
+            ));
         }
         let value = result.as_ref().map_or(output, |(ok, _)| ok);
         let exit = if is_tail {
