@@ -742,3 +742,71 @@ function make_wrap() -> Wrap<int> {
         "specialized ToJson interface rule must activate full embed codec"
     );
 }
+
+#[test]
+fn wasm_terminator_unreachable_imports_baml_rt_trap() {
+    let src = r#"
+//baml:trust_me_bro
+function unreachable_leaf() -> int throws never {
+    `
+    bb0: {
+        unreachable;
+    }
+    `
+}
+
+function run_unreachable() -> string throws never {
+    let log: string[] = [];
+    let outcome = {
+        defer {
+            log.push("defer_ran");
+        }
+        let _ = unreachable_leaf();
+        "ok"
+    } catch_all_panics (e) {
+        baml.panics.Unreachable => `caught:${e.message}`,
+        _ => "caught_other",
+    };
+    `${outcome}|${log.join(",")}`
+}
+"#;
+
+    let serialized = {
+        let mut db = ProjectDatabase::new();
+        let app = db.workspace(Path::new("/wasm-unreachable-check"));
+        db.file("main.baml", src);
+        serialize_world_and_drop_db(db, app)
+    };
+    let program = serialized
+        .decode_and_link(OptLevel::Zero, false)
+        .expect("MIR link succeeds");
+    let roots = CompileRoots::root_package(&program);
+    let entry_fid = find_root_func(&program, "run_unreachable");
+    let func_index = u32::try_from(
+        roots
+            .funcs
+            .iter()
+            .position(|&f| f == entry_fid)
+            .expect("entry function present in root package roots"),
+    )
+    .expect("func index fits u32");
+    let pack_mode = baml_wasm::PackMode::Single {
+        func_index,
+        display_name: "run_unreachable".to_string(),
+    };
+    let wasm_opts = baml_wasm::CompileOptions {
+        opt_level: OptLevel::Zero,
+        profile: baml_wasm::RuntimeProfile::Release,
+        emit_names: true,
+        preemption_polls: true,
+        export_functions: false,
+    };
+    let obj = baml_wasm::compile_object(&program, &roots, Some(&pack_mode), &wasm_opts)
+        .expect("compile_object failed for wasm_terminator_unreachable_imports_baml_rt_trap");
+    assert!(
+        obj.bytes
+            .windows(b"baml_rt_trap".len())
+            .any(|w| w == b"baml_rt_trap"),
+        "expected Wasm lowering of Terminator::Unreachable to import `baml_rt_trap`"
+    );
+}
