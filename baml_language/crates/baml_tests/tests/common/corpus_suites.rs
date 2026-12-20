@@ -506,6 +506,20 @@ macro_rules! for_each_corpus_suite {
                 cranelift_envs = [];
 
             // ================================================================
+            // `ai.internal` Google Cloud OAuth2 / ADC Auth & Diagnostics
+            // ================================================================
+
+            e2e_baml_suite_gcp_auth:
+                root = "baml_src",
+                suite = "gcp_auth",
+                files = ["gcp_auth/gcp_auth.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                // Loopback tests bind `baml.http.Server`, which is unavailable on WASM.
+                wasm_excludes = ["*loopback*"],
+                cranelift_envs = [];
+
+            // ================================================================
             // Values, Dispatch, Reflection, and Core Language
             // ================================================================
 
