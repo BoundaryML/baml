@@ -1548,7 +1548,10 @@ fn bake_class<C>(
     arena: &mut ArenaDefinition<C, HostSymbol>,
 ) {
     let mut kind = ClassKind::empty();
-    if cls.rust.is_some() || cls.rust_type__vm_only.is_some() {
+    if cls.rust.is_some()
+        || cls.rust_type__vm_only.is_some()
+        || cls.declared_crossing.runtime_owned()
+    {
         kind |= ClassKind::RUST;
     }
     if cls.is_panic {

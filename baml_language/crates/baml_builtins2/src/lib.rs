@@ -262,6 +262,7 @@ pub const ALL: &[BuiltinFile] = &[
     // Prompt-rendering plumbing shared by `ai.*` and the `prompt` tag desugar;
     // lives here; the render-context classes sit in ai/context.baml.
     builtin!("ai", "internal/prompt.baml"),
+    builtin!("ai", "internal/prompt_assemble.baml"),
     // --- provider client packages ---
     builtin!("openai", "decisions.baml"),
     builtin!("openai", "internal/decisions/decisions.baml"),

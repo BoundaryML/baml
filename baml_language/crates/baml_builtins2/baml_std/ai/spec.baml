@@ -80,13 +80,30 @@ class PromptMessage {
 /// The rendered, provider-neutral prompt passed to clients. Roles split the
 /// prompt into messages and media remains structural until a provider lowers
 /// it to its wire format.
-rust class Prompt {
+class Prompt {
+    _messages: PromptMessage[],
+
     /// Render the prompt as readable text. Message roles are emitted as headers.
-    rust function text(self) -> string throws never
+    function text(self) -> string throws never {
+        let blocks: string[] = [];
+        for (let msg in self._messages) {
+            if (msg.role == "") {
+                blocks.push(msg.content);
+            } else {
+                blocks.push("[" + msg.role + "]\n" + msg.content);
+            }
+        }
+        blocks.join("\n\n")
+    }
 
     /// Return the ordered chat messages used by provider request builders.
-    //rust:allow_object_writes
-    rust function messages(self) -> PromptMessage[] throws never
+    function messages(self) -> PromptMessage[] throws never {
+        let out: PromptMessage[] = [];
+        for (let msg in self._messages) {
+            out.push(root.internal._clone_prompt_message(msg));
+        }
+        out
+    }
 
     implements baml.ToString {
         function to_string(self) -> string throws never {
