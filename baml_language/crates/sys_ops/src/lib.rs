@@ -99,60 +99,6 @@ mod json_defs;
 pub mod output_format;
 
 // ============================================================================
-// Blanket IO LLM implementation
-// ============================================================================
-
-/// Look up an LLM function by name via the canonical
-/// [`sys_types::resolve_name`] rule. The suffix-scan step handles
-/// functions declared inside a user namespace (e.g. `lorem/`) — the
-/// synthesized companion passes the bare BAML identifier, not the FQN,
-/// so without it a namespaced LLM function fails to resolve. Returns the
-/// full `ResolveOutcome` (rather than collapsing to `Option`) so callers
-/// can distinguish ambiguity from a true not-found in their error
-/// messages: both still abort the sysop as an `InvalidArgument`, but the
-/// distinction matters for diagnosing synthesis / name-resolution bugs.
-fn lookup_llm_function<'a>(
-    function_name: &str,
-    llm_functions: &'a std::collections::HashMap<String, LlmFunctionInfo>,
-) -> sys_types::ResolveOutcome<'a, LlmFunctionInfo> {
-    sys_types::resolve_name(llm_functions, function_name)
-}
-
-/// Format a `lookup_llm_function` miss as a sysop error message,
-/// distinguishing ambiguous from not-found.
-fn llm_function_lookup_error(
-    function_name: &str,
-    outcome: &sys_types::ResolveOutcome<'_, LlmFunctionInfo>,
-) -> VmRustFnError {
-    match outcome {
-        sys_types::ResolveOutcome::Found(_, _) => {
-            // Unreachable in practice — caller only invokes this on a miss.
-            // We still produce a coherent error rather than panicking so
-            // a future refactor can't accidentally trip on this.
-            VmInternalError::BridgeFailure {
-                message: format!(
-                    "llm_function_lookup_error called with a Found \
-                     outcome for `{function_name}`"
-                ),
-            }
-            .into()
-        }
-        sys_types::ResolveOutcome::NotFound => VmBamlError::InvalidArgument {
-            message: format!("LLM function not found: {function_name}"),
-        }
-        .into(),
-        sys_types::ResolveOutcome::Ambiguous => VmBamlError::InvalidArgument {
-            message: format!(
-                "LLM function name `{function_name}` is ambiguous: two or more \
-                 namespaced functions end with `.{function_name}`. Pass a fully \
-                 qualified name (e.g. `<pkg>.<ns>.{function_name}`) to disambiguate."
-            ),
-        }
-        .into(),
-    }
-}
-
-// ============================================================================
 // `baml.json.schema` — provider-neutral JSON Schema lowering
 // ============================================================================
 
@@ -1448,18 +1394,6 @@ pub fn build_output_format_op(
     SysOpOutput::ok(std::sync::Arc::new(content))
 }
 
-/// Look up an LLM function's declared return type by name.
-pub fn get_return_type_op(
-    function_name: &str,
-    ctx: &SysOpContext,
-) -> SysOpOutput<::sys_types::SapTy> {
-    let outcome = lookup_llm_function(function_name, &ctx.llm_functions);
-    let sys_types::ResolveOutcome::Found(_, info) = outcome else {
-        return SysOpOutput::err(llm_function_lookup_error(function_name, &outcome));
-    };
-    SysOpOutput::ok(info.return_type.clone())
-}
-
 // ============================================================================
 // IoSysOpsBuilder — Compose an io::SysOps table by overriding namespaces
 // ============================================================================
@@ -2275,15 +2209,6 @@ impl io::IoNamespaceAiInternal for DefaultIoOps {
     ) -> SysOpOutput<bool> {
         reaches_media_op(&t, ctx)
     }
-    fn get_return_type(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        function_name: String,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<::sys_types::SapTy> {
-        get_return_type_op(&function_name, ctx)
-    }
     fn _gcp_access_token(
         &self,
         _h: &Arc<BexHeap>,
@@ -2820,10 +2745,7 @@ impl Default for IoSysOpsBuilder {
 use ::bex_heap::{BexExternalValue, BexHeap};
 use ::std::sync::Arc;
 // Re-export io::SysOps as the primary SysOps type.
-use ::sys_types::{
-    CallId, LlmFunctionInfo, SysOpContext, SysOpOutput, VmBamlError, VmInternalError, VmPanic,
-    VmRustFnError,
-};
+use ::sys_types::{CallId, SysOpContext, SysOpOutput, VmBamlError, VmPanic};
 pub use io::SysOps;
 
 /// Builder for composing a [`SysOps`] table by overriding namespaces.

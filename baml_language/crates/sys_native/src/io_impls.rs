@@ -3229,16 +3229,6 @@ impl io::IoNamespaceAiInternal for NativeSysOps {
         sys_ops::reaches_media_op(&t, ctx)
     }
 
-    fn get_return_type(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        function_name: String,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<::sys_types::SapTy> {
-        sys_ops::get_return_type_op(&function_name, ctx)
-    }
-
     fn _gcp_access_token(
         &self,
         _heap: &Arc<BexHeap>,

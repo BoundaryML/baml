@@ -151,8 +151,7 @@ macro_rules! for_each_corpus_suite {
                 root = "baml_src",
                 suite = "type_reflection",
                 files = ["type_reflection/type_reflection.baml"],
-                // These 4 tests call `ai.internal.get_return_type` (LLM package, not `reflect.*`).
-                excludes = ["*eq_type_values_*", "*neq_type_values_*"],
+                excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
