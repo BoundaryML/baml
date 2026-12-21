@@ -84,8 +84,7 @@ mod tests {
         baml_env::caller::KnownAgent::ALL.iter().any(|agent| {
             let spec = agent.spec();
             spec.detected_by.contains(&name)
-                || spec.thread_id == Some(name)
-                || spec.session_id == Some(name)
+                || spec.work_id == Some(name)
         })
     }
 
