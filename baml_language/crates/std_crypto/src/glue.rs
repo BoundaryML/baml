@@ -27,6 +27,12 @@ impl ::baml_native_rt::RustClassBacking for crate::crypto::ChaCha20Poly1305 {
 impl ::baml_native_rt::RustClassBacking for crate::crypto::XChaCha20Poly1305 {
     type Marker = crate::bindings::crypto::XChaCha20Poly1305::Instance;
 }
+impl ::baml_native_rt::RustClassBacking for crate::crypto::HmacSha256 {
+    type Marker = crate::bindings::crypto::HmacSha256::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::crypto::RsaSha256 {
+    type Marker = crate::bindings::crypto::RsaSha256::Instance;
+}
 impl ::baml_native_rt::RustClassBacking for crate::crypto::Sha256 {
     type Marker = crate::bindings::crypto::Sha256::Instance;
 }
@@ -247,6 +253,109 @@ pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_16_ChaCha20Poly1305_9__udecryp
                     val_1,
                     val_2,
                 );
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_10_HmacSha256_3_new(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+    out: *mut RawVal,
+) {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
+            let res = <crate::crypto::HmacSha256 as crate::bindings::crypto::HmacSha256::Rust>::new(
+                &mut gc, val_0,
+            );
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_10_HmacSha256_8__uupdate(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+    out: *mut RawVal,
+) {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let this_arc: ::std::sync::Arc<crate::crypto::HmacSha256> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
+            let res =
+                <crate::crypto::HmacSha256 as crate::bindings::crypto::HmacSha256::Rust>::_update(
+                    &*this_arc, &mut gc, val_0,
+                );
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_10_HmacSha256_8__ufinish(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+    out: *mut RawVal,
+) {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let this_arc: ::std::sync::Arc<crate::crypto::HmacSha256> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            let res =
+                <crate::crypto::HmacSha256 as crate::bindings::crypto::HmacSha256::Rust>::_finish(
+                    &*this_arc, &mut gc,
+                );
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_9_RsaSha256_16_from_upkcs8_upem(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+    out: *mut RawVal,
+) {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
+            let res = <crate::crypto::RsaSha256 as crate::bindings::crypto::RsaSha256::Rust>::from_pkcs8_pem(
+                    &mut gc,
+                    val_0,
+                );
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
+        });
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_9_RsaSha256_4_sign(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+    out: *mut RawVal,
+) {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_sync(ctx, out, || {
+            let mut gc = __glue::enter_gc(ctx);
+            let this_arc: ::std::sync::Arc<crate::crypto::RsaSha256> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
+            let res = <crate::crypto::RsaSha256 as crate::bindings::crypto::RsaSha256::Rust>::sign(
+                &*this_arc, &mut gc, val_0,
+            );
             __glue::finish_gc_sync(ctx, out, res);
             drop(gc);
         });

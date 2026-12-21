@@ -47,6 +47,9 @@ namespace baml.crypto:
   class DecryptionFailure { methods: [] }
   type GenerateKey
   type Hasher
+  class HmacSha256 { methods: [new, mac, _update, _finish] }
+  class InvalidKey { methods: [] }
+  class RsaSha256 { methods: [from_pkcs8_pem, sign] }
   class Sha256 { methods: [new, _update, _finish] }
   class XChaCha20Poly1305 { methods: [new, _encrypt, _decrypt] }
 namespace baml.csv:

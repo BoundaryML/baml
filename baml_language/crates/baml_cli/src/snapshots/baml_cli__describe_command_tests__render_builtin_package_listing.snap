@@ -30,9 +30,12 @@ class            baml.crypto.Aes128GcmSiv         <builtin>/baml/crypto/aes_gcm_
 class            baml.crypto.ChaCha20Poly1305     <builtin>/baml/crypto/chacha20poly1305.baml:38
 class            baml.crypto.XChaCha20Poly1305    <builtin>/baml/crypto/chacha20poly1305.baml:149
 class            baml.crypto.DecryptionFailure    <builtin>/baml/crypto/errors.baml:10
+class            baml.crypto.InvalidKey           <builtin>/baml/crypto/errors.baml:22
+class            baml.crypto.HmacSha256           <builtin>/baml/crypto/hmac.baml:33
 interface        baml.crypto.Hasher               <builtin>/baml/crypto/interfaces.baml:2
 interface        baml.crypto.Aead                 <builtin>/baml/crypto/interfaces.baml:35
 interface        baml.crypto.GenerateKey          <builtin>/baml/crypto/interfaces.baml:85
+class            baml.crypto.RsaSha256            <builtin>/baml/crypto/rsa.baml:18
 class            baml.crypto.Sha256               <builtin>/baml/crypto/sha2.baml:25
 enum             baml.csv.ErrorKind               <builtin>/baml/csv/csv.baml:20
 class            baml.csv.Error                   <builtin>/baml/csv/csv.baml:54
