@@ -114,6 +114,7 @@ struct RolledBackProgram {
 struct ScionArenaEntry {
     package_id: u32,
     arena: ThinPtr<PackageArena>,
+    packages: Box<[usize]>,
     tag_base: u64,
     tag_end: u64,
     type_base: u32,
@@ -123,6 +124,7 @@ struct ScionArenaEntry {
     type_templates: Box<[Option<TyTemplate<TypeHead>>]>,
     interface_assoc_names: HashMap<usize, Box<[baml_type::Name]>>,
     interface_requires: HashMap<usize, Box<[TyTemplateInterface<TypeHead>]>>,
+    diagnostics: Box<[crate::runtime_compile::CompileDiagnostic]>,
     resources: Option<Box<dyn Any + Send + Sync>>,
 }
 
@@ -140,6 +142,7 @@ pub(crate) struct RegisterScionParams {
     pub type_templates: Box<[Option<TyTemplate<TypeHead>>]>,
     pub interface_assoc_names: HashMap<usize, Box<[baml_type::Name]>>,
     pub interface_requires: HashMap<usize, Box<[TyTemplateInterface<TypeHead>]>>,
+    pub diagnostics: Box<[crate::runtime_compile::CompileDiagnostic]>,
     pub resources: Option<Box<dyn Any + Send + Sync>>,
     pub staged: bool,
 }
@@ -952,9 +955,16 @@ impl Registry {
             inner.reserved_global_ranges.swap_remove(pos);
         }
 
+        let package_addrs: Box<[usize]> = params
+            .packages
+            .iter()
+            .map(|p| p.addr().as_ptr() as usize)
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         inner.scions.push(ScionArenaEntry {
             package_id: params.package_id,
             arena: params.arena,
+            packages: package_addrs,
             tag_base: params.tag_base,
             tag_end,
             type_base: params.type_base,
@@ -964,6 +974,7 @@ impl Registry {
             type_templates: params.type_templates,
             interface_assoc_names: params.interface_assoc_names,
             interface_requires: params.interface_requires,
+            diagnostics: params.diagnostics,
             resources: params.resources,
         });
 
@@ -1021,6 +1032,26 @@ impl Registry {
     /// The dynamically loaded packages, in load order, with their runtime ids.
     pub fn loaded_packages(&self) -> Vec<(u32, ThinPtr<PackageObject>)> {
         self.read().loaded.clone()
+    }
+
+    /// Compiler diagnostics (warnings / infos) captured when a dynamically
+    /// grafted package was compiled, or empty for static / diagnostic-free
+    /// packages.
+    pub(crate) fn package_diagnostics(
+        &self,
+        pkg: ThinPtr<PackageObject>,
+    ) -> Vec<crate::runtime_compile::CompileDiagnostic> {
+        if !self.has_dynamic_programs.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        let key = pkg.addr().as_ptr() as usize;
+        let inner = self.read();
+        for entry in inner.scions.iter().chain(inner.rolled_back_scions.iter()) {
+            if entry.packages.contains(&key) {
+                return entry.diagnostics.to_vec();
+            }
+        }
+        Vec::new()
     }
 
     /// The dynamically loaded programs, for reflection over their

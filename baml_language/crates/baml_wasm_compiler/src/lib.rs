@@ -17,24 +17,82 @@ use std::alloc::{Layout, alloc, dealloc};
 
 use baml_bcu::mir::OptLevel;
 use baml_db::dynamic::{
-    DynamicCompileInput, DynamicPackageOrigin, MountedPackageNode, compile_dynamic_package,
+    DynamicCompileDiagnostic, DynamicCompileInput, DynamicDiagnosticHighlight,
+    DynamicDiagnosticSeverity, DynamicPackageOrigin, MountedPackageNode, compile_dynamic_package,
 };
 use baml_native_plan::scion_plan::{DynamicPackagePlan, ScionDepOrigin};
 use baml_wasm::{CompileOptions, RuntimeProfile};
-use bex2_abi::{ScionCompileDiagnostic, ScionCompileRequest, ScionCompileResponse};
+use bex2_abi::{
+    ScionCompileDiagnostic, ScionCompileRequest, ScionCompileResponse, ScionDiagnosticAnnotation,
+    ScionDiagnosticHighlight, ScionDiagnosticRelatedInfo, ScionDiagnosticSeverity,
+};
 
 fn err_response(code: &str, message: impl Into<String>) -> ScionCompileResponse {
-    ScionCompileResponse::Err(vec![ScionCompileDiagnostic {
-        code: code.to_owned(),
-        message: message.into(),
-        title: None,
-        phase: None,
-        primary_label: None,
-        file: None,
-        start: None,
-        end: None,
-        is_error: true,
-    }])
+    ScionCompileResponse::Err(vec![ScionCompileDiagnostic::error(code, message)])
+}
+
+fn to_scion_highlight(h: DynamicDiagnosticHighlight) -> ScionDiagnosticHighlight {
+    ScionDiagnosticHighlight {
+        start: h.start,
+        end: h.end,
+        kind: h.kind,
+    }
+}
+
+fn to_scion_diagnostic(d: DynamicCompileDiagnostic) -> ScionCompileDiagnostic {
+    let severity = match d.severity {
+        DynamicDiagnosticSeverity::Error => ScionDiagnosticSeverity::Error,
+        DynamicDiagnosticSeverity::Warning => ScionDiagnosticSeverity::Warning,
+        DynamicDiagnosticSeverity::Info => ScionDiagnosticSeverity::Info,
+    };
+    ScionCompileDiagnostic {
+        code: d.code,
+        message: d.message,
+        title: d.title,
+        phase: d.phase,
+        primary_label: d.primary_label,
+        file: d.file,
+        start: d.start,
+        end: d.end,
+        severity,
+        message_highlights: d
+            .message_highlights
+            .into_iter()
+            .map(to_scion_highlight)
+            .collect(),
+        annotations: d
+            .annotations
+            .into_iter()
+            .map(|a| ScionDiagnosticAnnotation {
+                file: a.file,
+                start: a.start,
+                end: a.end,
+                message: a.message,
+                message_highlights: a
+                    .message_highlights
+                    .into_iter()
+                    .map(to_scion_highlight)
+                    .collect(),
+                is_primary: a.is_primary,
+            })
+            .collect(),
+        related_info: d
+            .related_info
+            .into_iter()
+            .map(|r| ScionDiagnosticRelatedInfo {
+                file: r.file,
+                start: r.start,
+                end: r.end,
+                message: r.message,
+                message_highlights: r
+                    .message_highlights
+                    .into_iter()
+                    .map(to_scion_highlight)
+                    .collect(),
+                file_path: r.file_path,
+            })
+            .collect(),
+    }
 }
 
 /// Normalizes a package-relative source path to forward slashes and rejects
@@ -120,22 +178,7 @@ pub fn compile_scion(req: &ScionCompileRequest) -> ScionCompileResponse {
     let compiled = match compile_dynamic_package(&input, OptLevel::default()) {
         Ok(c) => c,
         Err(diags) => {
-            return ScionCompileResponse::Err(
-                diags
-                    .into_iter()
-                    .map(|d| ScionCompileDiagnostic {
-                        code: d.code,
-                        message: d.message,
-                        title: d.title,
-                        phase: d.phase,
-                        primary_label: d.primary_label,
-                        file: d.file,
-                        start: d.start,
-                        end: d.end,
-                        is_error: d.is_error,
-                    })
-                    .collect(),
-            );
+            return ScionCompileResponse::Err(diags.into_iter().map(to_scion_diagnostic).collect());
         }
     };
 
@@ -162,7 +205,14 @@ pub fn compile_scion(req: &ScionCompileRequest) -> ScionCompileResponse {
     };
 
     match baml_wasm::compile_dynamic_scion(&plan, compiled.surface_bytes, &opts) {
-        Ok(scion) => ScionCompileResponse::Ok(Box::new(scion)),
+        Ok(mut scion) => {
+            scion.diagnostics = compiled
+                .warnings
+                .into_iter()
+                .map(to_scion_diagnostic)
+                .collect();
+            ScionCompileResponse::Ok(Box::new(scion))
+        }
         Err(e) => err_response("E_WASM_EMIT", e.to_string()),
     }
 }
@@ -253,6 +303,7 @@ mod tests {
             panic!("expected Ok(Scion), got {resp:?}");
         };
         assert_eq!(scion.image.contents.packages.len(), 1);
+        assert!(scion.diagnostics.is_empty());
         match scion.code {
             ScionCode::Wasm {
                 wasm_bytes,
@@ -264,5 +315,30 @@ mod tests {
             }
             ScionCode::Native { .. } => panic!("expected Wasm scion"),
         }
+    }
+
+    #[test]
+    fn preserves_compiler_warnings_in_wasm_scion() {
+        let req = ScionCompileRequest {
+            package_name: "dyn_warn_test".to_owned(),
+            files: vec![(
+                "main.baml".to_owned(),
+                r#"function main() -> string { if (true) { "taken" } else { "unreachable" } }"#
+                    .to_owned(),
+            )],
+            nodes: Vec::new(),
+            direct_mounts: Vec::new(),
+        };
+        let resp = compile_scion(&req);
+        let ScionCompileResponse::Ok(scion) = resp else {
+            panic!("expected Ok(Scion), got {resp:?}");
+        };
+        assert_eq!(scion.diagnostics.len(), 1);
+        assert_eq!(scion.diagnostics[0].code, "E0167");
+        assert_eq!(
+            scion.diagnostics[0].severity,
+            bex2_abi::ScionDiagnosticSeverity::Warning
+        );
+        assert_eq!(scion.diagnostics[0].annotations.len(), 2);
     }
 }

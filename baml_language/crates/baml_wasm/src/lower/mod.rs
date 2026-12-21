@@ -489,6 +489,7 @@ pub fn compile_dynamic_scion(
             offset: u64::from(slot),
         }),
         interface_meta,
+        diagnostics: Vec::new(),
         code: ScionCode::Wasm {
             wasm_bytes: out.wasm_bytes,
             table_len: out.table_len,

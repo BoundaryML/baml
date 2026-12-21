@@ -57,7 +57,45 @@ pub struct DynamicCompileInput {
     pub direct_mounts: Vec<(String, u64)>,
 }
 
-/// Structured compilation diagnostic returned when [`compile_dynamic_package`] fails.
+/// Severity of a [`DynamicCompileDiagnostic`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum DynamicDiagnosticSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+/// Styled byte range within a diagnostic headline, annotation label, or related info message.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct DynamicDiagnosticHighlight {
+    pub start: u32,
+    pub end: u32,
+    pub kind: String,
+}
+
+/// Primary or secondary source annotation on a [`DynamicCompileDiagnostic`].
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct DynamicDiagnosticAnnotation {
+    pub file: Option<String>,
+    pub start: u32,
+    pub end: u32,
+    pub message: Option<String>,
+    pub message_highlights: Vec<DynamicDiagnosticHighlight>,
+    pub is_primary: bool,
+}
+
+/// Related source location attached to a [`DynamicCompileDiagnostic`].
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct DynamicDiagnosticRelatedInfo {
+    pub file: Option<String>,
+    pub start: u32,
+    pub end: u32,
+    pub message: String,
+    pub message_highlights: Vec<DynamicDiagnosticHighlight>,
+    pub file_path: Option<String>,
+}
+
+/// Structured compilation diagnostic emitted during [`compile_dynamic_package`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct DynamicCompileDiagnostic {
     pub code: String,
@@ -68,7 +106,10 @@ pub struct DynamicCompileDiagnostic {
     pub file: Option<String>,
     pub start: Option<u32>,
     pub end: Option<u32>,
-    pub is_error: bool,
+    pub severity: DynamicDiagnosticSeverity,
+    pub message_highlights: Vec<DynamicDiagnosticHighlight>,
+    pub annotations: Vec<DynamicDiagnosticAnnotation>,
+    pub related_info: Vec<DynamicDiagnosticRelatedInfo>,
 }
 
 /// How an external `PackageIdx` in [`CompiledDynamicPackage::linked`] is
@@ -129,8 +170,58 @@ fn mount_error(msg: impl Into<String>) -> Vec<DynamicCompileDiagnostic> {
         file: None,
         start: None,
         end: None,
-        is_error: true,
+        severity: DynamicDiagnosticSeverity::Error,
+        message_highlights: Vec::new(),
+        annotations: Vec::new(),
+        related_info: Vec::new(),
     }]
+}
+
+fn highlight_kind_str(kind: baml_compiler_diagnostics::DiagnosticMessageKind) -> &'static str {
+    use baml_compiler_diagnostics::{DiagnosticIdentifierKind, DiagnosticMessageKind};
+    match kind {
+        DiagnosticMessageKind::Identifier(DiagnosticIdentifierKind::Type) => "identifier.type",
+        DiagnosticMessageKind::Identifier(DiagnosticIdentifierKind::Function) => {
+            "identifier.function"
+        }
+        DiagnosticMessageKind::Identifier(DiagnosticIdentifierKind::Field) => "identifier.field",
+        DiagnosticMessageKind::Identifier(DiagnosticIdentifierKind::Variable) => {
+            "identifier.variable"
+        }
+        DiagnosticMessageKind::Identifier(DiagnosticIdentifierKind::EnumVariant) => {
+            "identifier.enum_variant"
+        }
+        DiagnosticMessageKind::Identifier(DiagnosticIdentifierKind::Attribute) => {
+            "identifier.attribute"
+        }
+        DiagnosticMessageKind::TypeExpression => "type_expression",
+        DiagnosticMessageKind::Code => "code",
+    }
+}
+
+fn collect_highlights(
+    text: &str,
+    highlights: &[baml_compiler_diagnostics::DiagnosticMessageHighlight],
+) -> Vec<DynamicDiagnosticHighlight> {
+    highlights
+        .iter()
+        .filter_map(|highlight| {
+            let start = usize::try_from(highlight.start).ok()?;
+            let end = usize::try_from(highlight.end).ok()?;
+            if start > end
+                || end > text.len()
+                || !text.is_char_boundary(start)
+                || !text.is_char_boundary(end)
+            {
+                return None;
+            }
+            Some(DynamicDiagnosticHighlight {
+                start: highlight.start,
+                end: highlight.end,
+                kind: highlight_kind_str(highlight.kind).to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// Compiles a single dynamic package against mounted `PackageInterface` blobs
@@ -332,7 +423,10 @@ pub fn compile_dynamic_package(
                     file: Some(normalized),
                     start: None,
                     end: None,
-                    is_error: true,
+                    severity: DynamicDiagnosticSeverity::Error,
+                    message_highlights: Vec::new(),
+                    annotations: Vec::new(),
+                    related_info: Vec::new(),
                 }]);
             }
             continue;
@@ -345,23 +439,35 @@ pub fn compile_dynamic_package(
 
     // 5. Typecheck ONLY the new package against mounted interfaces.
     let collected = ProjectDiagnostics::collect(&db);
+    let owned_span = |span: baml_base::Span| -> Option<(String, u32, u32)> {
+        let file = db.file_id_to_path(span.file_id).map(|p| {
+            let s = p.to_string_lossy().replace('\\', "/");
+            s.strip_prefix(&format!("{VIRTUAL_WORKSPACE_ROOT}/"))
+                .unwrap_or(&s)
+                .to_owned()
+        })?;
+        Some((
+            file,
+            u32::from(span.range.start()),
+            u32::from(span.range.end()),
+        ))
+    };
     let mut diagnostics: Vec<DynamicCompileDiagnostic> = Vec::new();
     for diag in collected.iter() {
-        let is_error = diag.severity == baml_compiler_diagnostics::Severity::Error;
+        let severity = match diag.severity {
+            baml_compiler_diagnostics::Severity::Error => DynamicDiagnosticSeverity::Error,
+            baml_compiler_diagnostics::Severity::Warning => DynamicDiagnosticSeverity::Warning,
+            baml_compiler_diagnostics::Severity::Info => DynamicDiagnosticSeverity::Info,
+        };
         let (file, start, end) = match diag.primary_span() {
-            Some(span) => {
-                let f = db.file_id_to_path(span.file_id).map(|p| {
-                    let s = p.to_string_lossy().replace('\\', "/");
-                    s.strip_prefix(&format!("{VIRTUAL_WORKSPACE_ROOT}/"))
-                        .unwrap_or(&s)
-                        .to_owned()
-                });
-                (
-                    f,
-                    Some(span.range.start().into()),
-                    Some(span.range.end().into()),
-                )
-            }
+            Some(span) => match owned_span(span) {
+                Some((f, s, e)) => (Some(f), Some(s), Some(e)),
+                None => (
+                    None,
+                    Some(u32::from(span.range.start())),
+                    Some(u32::from(span.range.end())),
+                ),
+            },
             None => (None, None, None),
         };
         let phase = Some(
@@ -378,6 +484,54 @@ pub fn compile_dynamic_package(
             .iter()
             .find(|a| a.is_primary)
             .and_then(|a| a.message.clone());
+        let message_highlights = collect_highlights(&diag.message, &diag.message_highlights);
+        let annotations = diag
+            .annotations
+            .iter()
+            .filter_map(|annotation| {
+                let (ann_file, ann_start, ann_end) = owned_span(annotation.span)?;
+                let (ann_msg, ann_highlights) = match annotation.message.as_deref() {
+                    None => (None, Vec::new()),
+                    Some(msg) => (
+                        Some(msg.to_owned()),
+                        collect_highlights(msg, &annotation.message_highlights),
+                    ),
+                };
+                Some(DynamicDiagnosticAnnotation {
+                    file: Some(ann_file),
+                    start: ann_start,
+                    end: ann_end,
+                    message: ann_msg,
+                    message_highlights: ann_highlights,
+                    is_primary: annotation.is_primary,
+                })
+            })
+            .collect();
+        let related_info = diag
+            .related_info
+            .iter()
+            .filter_map(|related| {
+                let (rel_file, rel_start, rel_end) = owned_span(related.span).or_else(|| {
+                    related.file_path.as_ref().map(|fp| {
+                        (
+                            fp.clone(),
+                            u32::from(related.span.range.start()),
+                            u32::from(related.span.range.end()),
+                        )
+                    })
+                })?;
+                let rel_highlights =
+                    collect_highlights(&related.message, &related.message_highlights);
+                Some(DynamicDiagnosticRelatedInfo {
+                    file: Some(rel_file),
+                    start: rel_start,
+                    end: rel_end,
+                    message: related.message.clone(),
+                    message_highlights: rel_highlights,
+                    file_path: related.file_path.clone(),
+                })
+            })
+            .collect();
         diagnostics.push(DynamicCompileDiagnostic {
             code: diag.code().to_owned(),
             message: diag.message_with_primary_label().into_owned(),
@@ -387,7 +541,10 @@ pub fn compile_dynamic_package(
             file,
             start,
             end,
-            is_error,
+            severity,
+            message_highlights,
+            annotations,
+            related_info,
         });
     }
 
@@ -538,7 +695,10 @@ pub fn compile_dynamic_package(
     .map_err(|err| mount_error(format!("dynamic MIR link failed: {err}")))?;
 
     let origins = mounted_owned.into_iter().map(|(_, _, _, _, o)| o).collect();
-    let warnings = diagnostics.into_iter().filter(|d| !d.is_error).collect();
+    let warnings = diagnostics
+        .into_iter()
+        .filter(|d| d.severity != DynamicDiagnosticSeverity::Error)
+        .collect();
 
     Ok(CompiledDynamicPackage {
         linked,
