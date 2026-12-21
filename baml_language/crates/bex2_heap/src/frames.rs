@@ -244,6 +244,45 @@ impl SiteRegistry {
         }
         debug_assert_eq!(fp, stack_base, "frame walk overshot the stack base");
     }
+
+    /// Walks `top_fp .. stack_base` and returns up to `max_frames` global site
+    /// ids ordered from innermost (top) frame to outermost caller.
+    ///
+    /// # Safety
+    /// `top_fp .. stack_base` must be a stack of frames laid out as described in
+    /// the module docs, each with a registered site id at offset 0.
+    pub unsafe fn collect_site_ids(
+        &self,
+        top_fp: usize,
+        stack_base: usize,
+        max_frames: usize,
+    ) -> Vec<u32> {
+        let mut out = Vec::new();
+        if top_fp == 0 || top_fp >= stack_base || !top_fp.is_multiple_of(FRAME_ALIGN) {
+            return out;
+        }
+        let sites = self
+            .sites
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut fp = top_fp;
+        while fp < stack_base && out.len() < max_frames {
+            // SAFETY: caller guarantees `fp` is a frame with a site id at offset 0.
+            let site = unsafe { ((fp + FRAME_SITE_OFFSET) as *const u32).read() };
+            let Some(info) = Self::lookup_in(&sites, site) else {
+                break;
+            };
+            let Some(next) = fp
+                .checked_add(info.frame_size as usize)
+                .filter(|&next| next <= stack_base)
+            else {
+                break;
+            };
+            out.push(site);
+            fp = next;
+        }
+        out
+    }
 }
 
 static SITES: SiteRegistry = SiteRegistry::new();
@@ -293,6 +332,19 @@ pub fn unregister_module_sites(site_base: u32, site_count: u32) {
 /// Looks up a global site id's copied header fields in the process-wide registry.
 pub fn lookup_site(site: u32) -> Option<SiteHeader> {
     SITES.lookup(site)
+}
+
+/// Collects up to `max_frames` global site ids from `top_fp .. stack_base`
+/// (innermost-first) using the process-wide registry.
+///
+/// # Safety
+/// As for [`SiteRegistry::collect_site_ids`].
+pub unsafe fn collect_frame_site_ids(
+    top_fp: usize,
+    stack_base: usize,
+    max_frames: usize,
+) -> Vec<u32> {
+    unsafe { SITES.collect_site_ids(top_fp, stack_base, max_frames) }
 }
 
 /// Visits the roots of one task stack, `top_fp .. stack_base`, using the

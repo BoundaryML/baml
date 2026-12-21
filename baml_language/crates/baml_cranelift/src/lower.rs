@@ -14,12 +14,12 @@
 //! `gc_verify` path across all calls and safepoints.
 
 use baml_bcu::{
-    FuncId, LocalTypeDecl, TypeDefId, WellKnownType,
+    BcuSpan, FuncId, LocalTypeDecl, TypeDefId, WellKnownType,
     mir::{
         AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, FallibleHeapOp, IndexKind,
-        IntrinsicOp, Landing, Local, MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place,
-        RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface,
-        TypeTest, UnaryOp,
+        InlineScopeId, IntrinsicOp, Landing, Local, MirFunctionBody, MirFunctionKind, Operand,
+        OperandKind, Place, RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate,
+        TyTemplateInterface, TypeTest, UnaryOp,
     },
 };
 use baml_mir_linker::LinkedMirProgram;
@@ -177,8 +177,17 @@ struct ValidUnwindTarget {
     landing: Landing,
 }
 
+/// One deduplicated MIR source location (`inline` scope + `span`) tagged on
+/// Cranelift IR instructions via `FunctionBuilder::set_srcloc`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct MirSourceLoc {
+    pub(crate) inline: Option<InlineScopeId>,
+    pub(crate) span: Option<BcuSpan>,
+}
+
 pub(crate) struct LoweredFunction {
     pub(crate) func: ir::Function,
+    pub(crate) source_locs: Vec<MirSourceLoc>,
     /// `I64` payloads produced by explicit known-scalar (`int`/`float`/`bool`)
     /// unboxing of an `I128` `Value`, exempted from GC-pointer taint in
     /// [`crate::gc_verify::verify_gc_safepoints`].
@@ -225,11 +234,14 @@ pub(crate) fn lower_mir_function(
         shielded_var: None,
         current_block_shielded: false,
         saved_handling_ctx_var: None,
+        source_locs: Vec::new(),
+        source_loc_map: FxHashMap::default(),
         #[cfg(any(debug_assertions, test))]
         known_scalar_values: rustc_hash::FxHashSet::default(),
     };
 
     lowerer.lower_body()?;
+    let source_locs = lowerer.source_locs;
     #[cfg(any(debug_assertions, test))]
     let known_scalar_values = lowerer.known_scalar_values;
 
@@ -242,6 +254,7 @@ pub(crate) fn lower_mir_function(
     builder.finalize(frontend_config);
     Ok(LoweredFunction {
         func,
+        source_locs,
         #[cfg(any(debug_assertions, test))]
         known_scalar_values,
     })
@@ -1160,6 +1173,9 @@ struct FuncLowerer<'a, 'b> {
     /// Per-function GC-tracked `I128` variable saving the caller's `worker.ext.handling_ctx`
     /// (only allocated when any block in this function has `block.handling.is_some()`).
     saved_handling_ctx_var: Option<Variable>,
+    /// Deduplicated MIR `(inline, span)` table indexed by Cranelift `SourceLoc::bits()`.
+    source_locs: Vec<MirSourceLoc>,
+    source_loc_map: FxHashMap<MirSourceLoc, u32>,
     /// `I64` payloads produced by explicit known-scalar unboxes (`int`/`float`/`bool`).
     #[cfg(any(debug_assertions, test))]
     known_scalar_values: rustc_hash::FxHashSet<ir::Value>,
@@ -1781,6 +1797,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             let mir_bb = &self.body.blocks[bb_idx];
             self.builder.switch_to_block(self.blocks[bb_idx]);
+            self.set_mir_srcloc(mir_bb.inline, mir_bb.span);
             self.current_block_shielded = mir_bb.shielded;
             self.emit_sync_shielded_state(mir_bb.shielded);
             self.emit_sync_handling_ctx(mir_bb.handling);
@@ -1819,9 +1836,11 @@ impl<'a> FuncLowerer<'a, '_> {
                 {
                     continue;
                 }
+                self.set_mir_srcloc(mir_bb.inline, stmt.span.or(mir_bb.span));
                 self.lower_statement(&stmt.kind, unwind)?;
             }
 
+            self.set_mir_srcloc(mir_bb.inline, mir_bb.terminator_span.or(mir_bb.span));
             if let Some(chain) = ta_chain {
                 self.lower_type_arg_switch_chain(bb_idx, chain)?;
             } else {
@@ -1840,6 +1859,23 @@ impl<'a> FuncLowerer<'a, '_> {
         // 5. Seal all blocks once all CFG edges are emitted.
         self.builder.seal_all_blocks();
         Ok(())
+    }
+
+    fn set_mir_srcloc(&mut self, inline: Option<InlineScopeId>, span: Option<BcuSpan>) {
+        if inline.is_none() && span.is_none() {
+            self.builder.set_srcloc(ir::SourceLoc::default());
+            return;
+        }
+        let key = MirSourceLoc { inline, span };
+        let id = if let Some(&existing) = self.source_loc_map.get(&key) {
+            existing
+        } else {
+            let idx = u32::try_from(self.source_locs.len()).expect("srcloc table fits u32");
+            self.source_locs.push(key);
+            self.source_loc_map.insert(key, idx);
+            idx
+        };
+        self.builder.set_srcloc(ir::SourceLoc::new(id));
     }
 
     /// Emits a safepoint poll on `worker.stack_limit`, with a cold call into the
