@@ -75,26 +75,15 @@ pub mod caller {
 
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     pub struct AgentIds {
-        pub thread: Option<ThreadId>,
-        pub session: Option<SessionId>,
+        pub work: Option<WorkId>,
     }
 
-    /// One conversation with a memory of its own. A subagent is a new thread.
+    /// One piece of work: a conversation and the subagents it starts. Two
+    /// conversations never share it.
     #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct ThreadId(SecretId);
+    pub struct WorkId(SecretId);
 
-    /// A whole piece of work, including its subagents.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct SessionId(SecretId);
-
-    impl ThreadId {
-        /// Only for hashing: the ID itself must not be stored, shown or sent.
-        pub fn bytes_to_hash(&self) -> &[u8] {
-            self.0.0.as_encoded_bytes()
-        }
-    }
-
-    impl SessionId {
+    impl WorkId {
         /// Only for hashing: the ID itself must not be stored, shown or sent.
         pub fn bytes_to_hash(&self) -> &[u8] {
             self.0.0.as_encoded_bytes()
@@ -118,9 +107,12 @@ pub mod caller {
         /// Set only in commands the agent runs, never in a person's terminal.
         /// Only their presence is used: they can hold paths or credentials.
         pub detected_by: &'static [&'static str],
-        pub thread_id: Option<&'static str>,
-        /// Also where an ID goes when it's unknown whether subagents share it.
-        pub session_id: Option<&'static str>,
+        /// Holds the [`WorkId`].
+        pub work_id: Option<&'static str>,
+        /// For agents whose subagents get IDs of their own but run in the
+        /// agent's process: the name of that process. Better than `work_id`
+        /// when it can be found.
+        pub process_name: Option<&'static str>,
     }
 
     macro_rules! known_agents {
@@ -149,53 +141,57 @@ pub mod caller {
         Claude => AgentSpec {
             label: "claude",
             detected_by: &["CLAUDECODE"],
-            thread_id: None,
-            session_id: Some("CLAUDE_CODE_SESSION_ID"),
+            work_id: Some("CLAUDE_CODE_SESSION_ID"),
+            process_name: None,
         },
-        // `CODEX_SANDBOX` is missing when the sandbox is off.
+        // `CODEX_SANDBOX` is missing when the sandbox is off. Each subagent
+        // has a `CODEX_THREAD_ID` of its own, and its parent's
+        // `CODEX_SESSION_ID`.
         Codex => AgentSpec {
             label: "codex",
             detected_by: &["CODEX_SANDBOX", "CODEX_CI", "CODEX_THREAD_ID"],
-            thread_id: Some("CODEX_THREAD_ID"),
-            session_id: Some("CODEX_SESSION_ID"),
+            work_id: Some("CODEX_SESSION_ID"),
+            process_name: None,
         },
         Antigravity => AgentSpec {
             label: "antigravity",
             detected_by: &["ANTIGRAVITY_AGENT"],
-            thread_id: Some("ANTIGRAVITY_CONVERSATION_ID"),
-            session_id: Some("ANTIGRAVITY_ROOT_CONVERSATION_ID"),
+            work_id: Some("ANTIGRAVITY_ROOT_CONVERSATION_ID"),
+            process_name: None,
         },
+        // Each subagent has an `OPENCODE_SESSION_ID` of its own, and nothing
+        // that names its parent, but runs in the same `opencode` process.
         Opencode => AgentSpec {
             label: "opencode",
             detected_by: &["OPENCODE", "OPENCODE_CLIENT"],
-            thread_id: Some("OPENCODE_SESSION_ID"),
-            session_id: None,
+            work_id: Some("OPENCODE_SESSION_ID"),
+            process_name: Some("opencode"),
         },
         // `COPILOT_CLI` is the command line agent, `COPILOT_AGENT` VS Code's.
         Copilot => AgentSpec {
             label: "copilot",
             detected_by: &["COPILOT_CLI", "COPILOT_AGENT"],
-            thread_id: None,
-            session_id: Some("COPILOT_AGENT_SESSION_ID"),
+            work_id: Some("COPILOT_AGENT_SESSION_ID"),
+            process_name: None,
         },
         // Not `CURSOR_TRACE_ID`, which a person's terminal in Cursor has too.
         Cursor => AgentSpec {
             label: "cursor",
             detected_by: &["CURSOR_AGENT"],
-            thread_id: None,
-            session_id: Some("CURSOR_CONVERSATION_ID"),
+            work_id: Some("CURSOR_CONVERSATION_ID"),
+            process_name: None,
         },
         Pi => AgentSpec {
             label: "pi",
             detected_by: &["PI_CODING_AGENT"],
-            thread_id: None,
-            session_id: Some("PI_SESSION_ID"),
+            work_id: Some("PI_SESSION_ID"),
+            process_name: None,
         },
         Gemini => AgentSpec {
             label: "gemini",
             detected_by: &["GEMINI_CLI"],
-            thread_id: None,
-            session_id: None,
+            work_id: None,
+            process_name: None,
         },
     }
 
@@ -229,17 +225,14 @@ pub mod caller {
                     continue;
                 };
                 detected_by.get_or_insert(variable);
-                let mut id = |variable: Option<&str>| {
-                    read(variable?)
-                        .filter(|value| !value.is_empty())
-                        .map(SecretId)
-                };
+                let work = spec
+                    .work_id
+                    .and_then(&mut read)
+                    .filter(|value| !value.is_empty())
+                    .map(|value| WorkId(SecretId(value)));
                 present.push(PresentAgent {
                     agent,
-                    ids: AgentIds {
-                        thread: id(spec.thread_id).map(ThreadId),
-                        session: id(spec.session_id).map(SessionId),
-                    },
+                    ids: AgentIds { work },
                 });
             }
 
@@ -416,7 +409,8 @@ pub mod caller {
         }
 
         #[test]
-        fn ids_are_read_by_kind_and_never_printed() {
+        fn the_id_subagents_share_is_read_and_never_printed() {
+            // A Codex subagent: a thread of its own, its parent's session.
             let found = agent(&[
                 ("CODEX_CI", "1"),
                 ("CODEX_THREAD_ID", "secret-thread"),
@@ -424,11 +418,7 @@ pub mod caller {
             ]);
             let ids = &found.present[0].ids;
             assert_eq!(
-                ids.thread.as_ref().unwrap().bytes_to_hash(),
-                b"secret-thread"
-            );
-            assert_eq!(
-                ids.session.as_ref().unwrap().bytes_to_hash(),
+                ids.work.as_ref().unwrap().bytes_to_hash(),
                 b"secret-session"
             );
             assert!(!format!("{found:?}").contains("secret"));

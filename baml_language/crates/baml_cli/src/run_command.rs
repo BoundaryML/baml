@@ -458,7 +458,7 @@ impl RunArgs {
 /// `run` owns stdout: the program's own output passes through untouched, and
 /// the returned value follows it in the selected format.
 impl RawCommand for RunArgs {
-    const ACCESS: AccessRule = AccessRule::NeedsSkill;
+    const ACCESS: AccessRule = AccessRule::SuggestsSkill;
 
     fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<crate::ExitCode> {
         let mut args = self.clone();

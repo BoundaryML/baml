@@ -251,12 +251,11 @@ impl Command for SkillStatusArgs {
                 name: agent.identity.label().to_owned(),
                 detected_by: agent.detected_by,
                 remembered_by: match record.scope {
-                    RecordScope::Thread(_) => "conversation",
-                    RecordScope::Session(_) => "conversation and its subagents",
+                    RecordScope::Work(_) => "conversation and its subagents",
                     RecordScope::Project { .. } => "project, for four hours",
                 },
                 skill: record.status(),
-                record: record.path,
+                record: record.path().to_path_buf(),
             }
         });
         Ok(Outcome::ok(AccessReport {

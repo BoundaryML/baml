@@ -191,7 +191,7 @@ struct LanguageBridgeBuild<'a> {
 }
 
 impl Command for BridgeArgs {
-    const ACCESS: AccessRule = AccessRule::NeedsSkill;
+    const ACCESS: AccessRule = AccessRule::SuggestsSkill;
     type Output = ();
 
     fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<()>> {

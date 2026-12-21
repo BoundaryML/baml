@@ -11,7 +11,10 @@ use std::{
 use baml_env::caller::{Agent, AgentIdentity};
 use sha2::{Digest as _, Sha256};
 
-use super::{SHOW_SKILL, SkillStatus};
+use super::{
+    SHOW_SKILL, SkillStatus,
+    process::{self, ProcessStamp},
+};
 
 /// A project record stands for whoever works there, so it has to run out.
 const PROJECT_RECORD_LASTS: Duration = Duration::from_secs(4 * 60 * 60);
@@ -21,10 +24,11 @@ const RECORDS_ARE_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// Whom a record is for, from the surest to the least sure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RecordScope {
-    /// One conversation.
-    Thread(RecordKey),
-    /// A conversation and its subagents, which can't be told apart.
-    Session(RecordKey),
+    /// One piece of work: a conversation and the subagents it starts. Most
+    /// agents give one key for it. An agent known by its process also gives
+    /// the ID its commands inherit, which a command detached from the process
+    /// still has. Any key counts, and the guide saves them all.
+    Work(Vec<RecordKey>),
     /// The agent gives no ID, so any conversation in this folder.
     Project { key: RecordKey, folder: PathBuf },
 }
@@ -49,36 +53,58 @@ impl RecordKey {
 }
 
 impl RecordScope {
-    /// The narrowest scope the agent's IDs allow. When one agent runs another,
-    /// the inner one inherits the outer one's variables, so all of them count:
-    /// the inner agent's key then differs from the outer one's.
     fn of(agent: &Agent, project_dir: Option<&Path>) -> Self {
-        let mut parts: Vec<&[u8]> = Vec::new();
-        let mut has_id = false;
-        let mut only_threads = true;
-        for present in &agent.present {
-            parts.push(present.agent.spec().label.as_bytes());
-            let (kind, id): (&[u8], &[u8]) = match (&present.ids.thread, &present.ids.session) {
-                (Some(thread), _) => (b"thread", thread.bytes_to_hash()),
-                (None, Some(session)) => {
-                    only_threads = false;
-                    (b"session", session.bytes_to_hash())
-                }
-                (None, None) => {
-                    only_threads = false;
-                    parts.push(b"no id");
-                    continue;
-                }
-            };
-            has_id = true;
-            parts.extend([kind, id]);
+        Self::of_with(agent, project_dir, process::nearest_ancestor)
+    }
+
+    /// When one agent runs another, the inner one inherits the outer one's
+    /// variables, so all of them count: the inner agent's key then differs
+    /// from the outer one's.
+    fn of_with(
+        agent: &Agent,
+        project_dir: Option<&Path>,
+        mut nearest_ancestor: impl FnMut(&str) -> Option<ProcessStamp>,
+    ) -> Self {
+        // For each agent, its IDs from the surest to the least sure.
+        let ids: Vec<(&[u8], Vec<Vec<u8>>)> = agent
+            .present
+            .iter()
+            .map(|present| {
+                let spec = present.agent.spec();
+                let process = spec
+                    .process_name
+                    .and_then(&mut nearest_ancestor)
+                    .map(|stamp| [b"process".as_slice(), &stamp.bytes_to_hash()].concat());
+                let work = present
+                    .ids
+                    .work
+                    .as_ref()
+                    .map(|work| [b"work".as_slice(), work.bytes_to_hash()].concat());
+                (
+                    spec.label.as_bytes(),
+                    process.into_iter().chain(work).collect(),
+                )
+            })
+            .collect();
+        let key_count = ids.iter().map(|(_, ids)| ids.len()).max().unwrap_or(0);
+        if key_count > 0 {
+            let keys = (0..key_count)
+                .map(|index| {
+                    let mut parts: Vec<&[u8]> = Vec::new();
+                    for (label, ids) in &ids {
+                        parts.push(label);
+                        parts.push(match ids.get(index).or(ids.last()) {
+                            Some(id) => id,
+                            None => b"no id",
+                        });
+                    }
+                    RecordKey::new("work", &parts)
+                })
+                .collect();
+            return Self::Work(keys);
         }
-        if has_id && only_threads {
-            return Self::Thread(RecordKey::new("thread", &parts));
-        }
-        if has_id {
-            return Self::Session(RecordKey::new("session", &parts));
-        }
+
+        let mut parts: Vec<&[u8]> = ids.iter().map(|(label, _)| *label).collect();
         if let AgentIdentity::SelfNamed(name) = &agent.identity {
             parts.push(name.as_bytes());
         }
@@ -90,9 +116,10 @@ impl RecordScope {
         }
     }
 
-    fn key(&self) -> &RecordKey {
+    fn keys(&self) -> &[RecordKey] {
         match self {
-            Self::Thread(key) | Self::Session(key) | Self::Project { key, .. } => key,
+            Self::Work(keys) => keys,
+            Self::Project { key, .. } => std::slice::from_ref(key),
         }
     }
 
@@ -100,7 +127,7 @@ impl RecordScope {
     /// the agent runs it from another folder.
     pub(super) fn show_command(&self) -> String {
         match self {
-            Self::Thread(_) | Self::Session(_) => SHOW_SKILL.to_owned(),
+            Self::Work(_) => SHOW_SKILL.to_owned(),
             Self::Project { folder, .. } => {
                 let folder = dunce::simplified(folder).display().to_string();
                 format!("{SHOW_SKILL} --project-dir {}", quoted(&folder))
@@ -127,7 +154,8 @@ fn quoted(path: &str) -> String {
 #[derive(Clone, Debug)]
 pub(crate) struct SkillRecord {
     pub scope: RecordScope,
-    pub path: PathBuf,
+    /// One file for each of the scope's keys. The first is the surest.
+    pub paths: Vec<PathBuf>,
 }
 
 impl SkillRecord {
@@ -136,11 +164,21 @@ impl SkillRecord {
     }
 
     fn in_folder(folder: &Path, scope: RecordScope) -> Self {
-        let name = format!("{}-{}", scope.key().0, baml_version::CANONICAL_VERSION);
-        Self {
-            path: folder.join(name),
-            scope,
-        }
+        let paths = scope
+            .keys()
+            .iter()
+            .map(|key| folder.join(format!("{}-{}", key.0, baml_version::CANONICAL_VERSION)))
+            .collect();
+        Self { paths, scope }
+    }
+
+    /// Where the surest record is, or would be.
+    pub(crate) fn path(&self) -> &Path {
+        &self.paths[0]
+    }
+
+    fn folder(&self) -> Option<&Path> {
+        self.path().parent()
     }
 
     pub(crate) fn status(&self) -> SkillStatus {
@@ -154,23 +192,24 @@ impl SkillRecord {
     }
 
     fn is_current(&self, now: SystemTime) -> bool {
-        let Ok(metadata) = fs::symlink_metadata(&self.path) else {
-            return false;
-        };
-        let is_current = metadata.is_file()
-            && match self.scope {
-                RecordScope::Thread(_) | RecordScope::Session(_) => true,
-                // A time in the future has no age, and doesn't count.
-                RecordScope::Project { .. } => metadata
-                    .modified()
-                    .is_ok_and(|shown| is_younger(shown, now, PROJECT_RECORD_LASTS)),
-            };
-        is_current && self.path.parent().is_some_and(is_private)
+        let any_current = self.paths.iter().any(|path| {
+            fs::symlink_metadata(path).is_ok_and(|metadata| {
+                metadata.is_file()
+                    && match self.scope {
+                        RecordScope::Work(_) => true,
+                        // A time in the future has no age, and doesn't count.
+                        RecordScope::Project { .. } => metadata
+                            .modified()
+                            .is_ok_and(|shown| is_younger(shown, now, PROJECT_RECORD_LASTS)),
+                    }
+            })
+        });
+        any_current && self.folder().is_some_and(is_private)
     }
 
     /// Only asked when the command is about to be blocked.
     fn can_save(&self) -> bool {
-        self.path.parent().is_some_and(|folder| {
+        self.folder().is_some_and(|folder| {
             create_private(folder).is_ok() && tempfile::NamedTempFile::new_in(folder).is_ok()
         })
     }
@@ -178,12 +217,13 @@ impl SkillRecord {
     /// Remembers that the skill was shown just now.
     pub(crate) fn save(&self) -> io::Result<()> {
         let folder = self
-            .path
-            .parent()
+            .folder()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         create_private(folder)?;
         let now = SystemTime::now();
-        fs::File::create(&self.path)?.set_modified(now)?;
+        for path in &self.paths {
+            fs::File::create(path)?.set_modified(now)?;
+        }
         delete_old_records(folder, now);
         Ok(())
     }
@@ -282,7 +322,25 @@ mod tests {
                 .map(|(_, value)| OsString::from(value))
         })
         .unwrap();
-        RecordScope::of(caller.agent().expect("an agent"), Some(project))
+        // Tests don't run inside an agent's process.
+        RecordScope::of_with(caller.agent().expect("an agent"), Some(project), |_| None)
+    }
+
+    fn scope_in_process(
+        variables: &[(&str, &str)],
+        project: &Path,
+        process: Option<u32>,
+    ) -> RecordScope {
+        let caller = Caller::detect_with(|name| {
+            variables
+                .iter()
+                .find(|(variable, _)| *variable == name)
+                .map(|(_, value)| OsString::from(value))
+        })
+        .unwrap();
+        RecordScope::of_with(caller.agent().unwrap(), Some(project), |_| {
+            process.map(|id| ProcessStamp { id, started: 7 })
+        })
     }
 
     #[test]
@@ -291,7 +349,7 @@ mod tests {
         for &agent in KnownAgent::ALL {
             let spec = agent.spec();
             let marker = (spec.detected_by[0], "1");
-            for id in [spec.thread_id, spec.session_id].into_iter().flatten() {
+            if let Some(id) = spec.work_id {
                 let first = scope(&[marker, (id, "one")], project.path());
                 let again = scope(&[marker, (id, "one")], project.path());
                 let other = scope(&[marker, (id, "two")], project.path());
@@ -303,8 +361,9 @@ mod tests {
     }
 
     #[test]
-    fn the_narrowest_id_is_used() {
+    fn subagents_share_their_parents_record() {
         let project = tempfile::tempdir().unwrap();
+        // What Codex sets: a thread for each subagent, the parent's session.
         let codex = |thread, session| {
             scope(
                 &[
@@ -315,13 +374,57 @@ mod tests {
                 project.path(),
             )
         };
-        assert!(matches!(codex("main", "all"), RecordScope::Thread(_)));
-        assert_ne!(codex("main", "all"), codex("subagent", "all"));
-        let claude = scope(
-            &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", "all")],
-            project.path(),
+        assert_eq!(codex("parent", "work"), codex("subagent", "work"));
+        assert_ne!(codex("parent", "work"), codex("parent", "other work"));
+    }
+
+    #[test]
+    fn opencode_is_known_by_its_process_then_by_its_session() {
+        let project = tempfile::tempdir().unwrap();
+        let opencode = |session, process| {
+            scope_in_process(
+                &[("OPENCODE", "1"), ("OPENCODE_SESSION_ID", session)],
+                project.path(),
+                process,
+            )
+        };
+        let parent = opencode("parent", Some(85));
+        let RecordScope::Work(keys) = &parent else {
+            panic!("{parent:?}")
+        };
+        assert_eq!(keys.len(), 2);
+        // A subagent: a session of its own, the same process.
+        let RecordScope::Work(subagent) = opencode("subagent", Some(85)) else {
+            unreachable!()
+        };
+        assert_eq!(subagent[0], keys[0]);
+        // Detached from the process, with the session it inherited.
+        assert_eq!(
+            opencode("parent", None),
+            RecordScope::Work(vec![keys[1].clone()])
         );
-        assert!(matches!(claude, RecordScope::Session(_)));
+        // Another opencode.
+        let RecordScope::Work(other) = opencode("other", Some(99)) else {
+            unreachable!()
+        };
+        assert!(other.iter().all(|key| !keys.contains(key)));
+    }
+
+    #[test]
+    fn any_saved_key_counts() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().join("user/skill");
+        let process = RecordKey::new("test", &[b"process"]);
+        let session = RecordKey::new("test", &[b"session"]);
+        let parent = SkillRecord::in_folder(
+            &folder,
+            RecordScope::Work(vec![process.clone(), session.clone()]),
+        );
+        parent.save().unwrap();
+        for keys in [vec![process], vec![session]] {
+            let record = SkillRecord::in_folder(&folder, RecordScope::Work(keys));
+            assert_eq!(record.status(), SkillStatus::Shown);
+        }
     }
 
     #[test]
@@ -367,7 +470,7 @@ mod tests {
         let folder = folder.path().join("user/skill");
         let key = || RecordKey::new("test", &[]);
         let now = SystemTime::now();
-        let thread = SkillRecord::in_folder(&folder, RecordScope::Thread(key()));
+        let thread = SkillRecord::in_folder(&folder, RecordScope::Work(vec![key()]));
         assert_eq!(thread.status(), SkillStatus::NotShown);
         thread.save().unwrap();
         assert_eq!(thread.status(), SkillStatus::Shown);
@@ -391,7 +494,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path().join("user/skill");
         let record = |name: &str| {
-            SkillRecord::in_folder(&folder, RecordScope::Thread(RecordKey(name.into())))
+            SkillRecord::in_folder(&folder, RecordScope::Work(vec![RecordKey(name.into())]))
         };
         for (name, age) in [
             ("old", 2 * RECORDS_ARE_KEPT),
@@ -400,15 +503,15 @@ mod tests {
             record(name).save().unwrap();
             fs::File::options()
                 .write(true)
-                .open(record(name).path)
+                .open(record(name).path())
                 .unwrap()
                 .set_modified(SystemTime::now() - age)
                 .unwrap();
         }
         record("new").save().unwrap();
-        assert!(!record("old").path.exists());
-        assert!(record("recent").path.exists());
-        assert!(record("new").path.exists());
+        assert!(!record("old").path().exists());
+        assert!(record("recent").path().exists());
+        assert!(record("new").path().exists());
     }
 
     #[cfg(unix)]
@@ -417,7 +520,7 @@ mod tests {
         use std::os::unix::fs::{PermissionsExt as _, symlink};
         let temp = tempfile::tempdir().unwrap();
         let record = |folder: &Path| {
-            SkillRecord::in_folder(folder, RecordScope::Thread(RecordKey::new("test", &[])))
+            SkillRecord::in_folder(folder, RecordScope::Work(vec![RecordKey::new("test", &[])]))
         };
 
         // A link someone else could have made, to a folder with a record in it.

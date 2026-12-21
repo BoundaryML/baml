@@ -6,6 +6,7 @@
 //!
 //! People and CI always pass, without a disk access.
 
+mod process;
 mod record;
 
 use std::{marker::PhantomData, path::Path};
@@ -23,8 +24,12 @@ pub(crate) const SHOW_SKILL: &str = "baml skill show";
 pub(crate) enum AccessRule {
     /// Anyone can run it at any time.
     Open,
-    /// For working with BAML code: an agent must have seen the skill.
+    /// For writing BAML: an agent must have seen the skill.
     NeedsSkill,
+    /// For building and running BAML, which install steps, build scripts and
+    /// benchmarks do for agents that may not be working on BAML at all. An
+    /// agent that hasn't seen the skill is reminded of it, never stopped.
+    SuggestsSkill,
 }
 
 /// Whether this agent has been shown the skill.
@@ -50,13 +55,19 @@ fn decide(
     status_of: impl FnOnce(&Agent) -> SkillStatus,
 ) -> Access {
     let agent = match (rule, caller) {
-        (AccessRule::Open, _) | (AccessRule::NeedsSkill, Caller::Person | Caller::Ci) => {
+        (AccessRule::Open, _)
+        | (AccessRule::NeedsSkill | AccessRule::SuggestsSkill, Caller::Person | Caller::Ci) => {
             return Access::Allow;
         }
-        (AccessRule::NeedsSkill, Caller::Agent(agent)) => agent,
+        (AccessRule::NeedsSkill | AccessRule::SuggestsSkill, Caller::Agent(agent)) => agent,
     };
     match (status_of(agent), &agent.identity) {
         (SkillStatus::Shown, _) => Access::Allow,
+        (SkillStatus::NotShown | SkillStatus::CannotSave, _)
+            if rule == AccessRule::SuggestsSkill =>
+        {
+            Access::AllowWithReminder
+        }
         (SkillStatus::CannotSave, _) => Access::AllowWithReminder,
         // `AGENT=1` alone is too weak a sign to stop someone for.
         (SkillStatus::NotShown, AgentIdentity::Unnamed) => Access::AllowWithReminder,
@@ -105,17 +116,21 @@ impl<C: ?Sized> Pass<C> {
                 .insert(SkillRecord::of(agent, cx.project_dir.as_deref()))
                 .status()
         });
+        let show = || {
+            record.as_ref().map_or_else(
+                || SHOW_SKILL.to_owned(),
+                |record| record.scope.show_command(),
+            )
+        };
         match access {
             Access::Allow => {}
             Access::AllowWithReminder => crate::reporter::print_note(format_args!(
-                "note for AI agents: run `{SHOW_SKILL}` before writing BAML ({})",
+                "note for AI agents: run `{}` before writing BAML ({})",
+                show(),
                 baml_version::CANONICAL_VERSION
             )),
             Access::Block => {
-                let show = record.as_ref().map_or_else(
-                    || SHOW_SKILL.to_owned(),
-                    |record| record.scope.show_command(),
-                );
+                let show = show();
                 crate::skill_command::warn_if_pointer_outdated(cx.project_dir.as_deref());
                 anyhow::bail!(
                     "read the BAML skill before using BAML in this session\n  \
@@ -126,7 +141,7 @@ impl<C: ?Sized> Pass<C> {
             }
         }
         Ok(Self::new(record.is_some_and(|record| {
-            matches!(record.scope, RecordScope::Session(_))
+            matches!(record.scope, RecordScope::Work(_))
         })))
     }
 
@@ -205,6 +220,29 @@ mod tests {
                 decide(AccessRule::NeedsSkill, &caller, |_| status),
                 expected,
                 "{caller:?} {status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn building_and_running_only_remind_agents() {
+        use SkillStatus::{CannotSave, NotShown, Shown};
+        let never = |_: &Agent| panic!("looked for a record");
+        for caller in [Caller::Person, Caller::Ci] {
+            assert_eq!(
+                decide(AccessRule::SuggestsSkill, &caller, never),
+                Access::Allow
+            );
+        }
+        let codex = agent(AgentIdentity::Known(KnownAgent::Codex));
+        for (status, expected) in [
+            (Shown, Access::Allow),
+            (NotShown, Access::AllowWithReminder),
+            (CannotSave, Access::AllowWithReminder),
+        ] {
+            assert_eq!(
+                decide(AccessRule::SuggestsSkill, &codex, |_| status),
+                expected
             );
         }
     }

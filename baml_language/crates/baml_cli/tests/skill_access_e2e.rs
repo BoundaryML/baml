@@ -13,7 +13,22 @@ const UNFORMATTED: &str = "function answer() -> int {   42   }\n";
 const BLOCKED: &str = "read the BAML skill before using BAML";
 const REMINDER: &str = "note for AI agents";
 
-const CODEX: &[(&str, &str)] = &[("CODEX_CI", "1"), ("CODEX_THREAD_ID", "thread-1")];
+/// What Codex sets. A subagent has a thread of its own and its parent's session.
+const CODEX: &[(&str, &str)] = &[
+    ("CODEX_CI", "1"),
+    ("CODEX_THREAD_ID", "thread-1"),
+    ("CODEX_SESSION_ID", "thread-1"),
+];
+const CODEX_SUBAGENT: &[(&str, &str)] = &[
+    ("CODEX_CI", "1"),
+    ("CODEX_THREAD_ID", "thread-2"),
+    ("CODEX_SESSION_ID", "thread-1"),
+];
+const OTHER_CODEX: &[(&str, &str)] = &[
+    ("CODEX_CI", "1"),
+    ("CODEX_THREAD_ID", "thread-3"),
+    ("CODEX_SESSION_ID", "thread-3"),
+];
 const CLAUDE: &[(&str, &str)] = &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", "session-1")];
 const GEMINI: &[(&str, &str)] = &[("GEMINI_CLI", "1")];
 
@@ -134,11 +149,32 @@ fn every_conversation_reads_it_for_itself() {
     let machine = Machine::new();
     machine.run(CODEX, &["skill", "show"]);
     assert_silent_success(&machine.run(CODEX, &["check"]));
-    assert_blocked(&machine.run(
-        &[("CODEX_CI", "1"), ("CODEX_THREAD_ID", "thread-2")],
-        &["check"],
-    ));
+    assert_blocked(&machine.run(OTHER_CODEX, &["check"]));
     assert_blocked(&machine.run(CLAUDE, &["check"]));
+}
+
+/// Subagents working in parallel don't each read the guide again.
+#[test]
+fn subagents_use_the_guide_their_parent_read() {
+    let machine = Machine::new();
+    assert_blocked(&machine.run(CODEX_SUBAGENT, &["check"]));
+    machine.run(CODEX, &["skill", "show"]);
+    let checked = machine.run(CODEX_SUBAGENT, &["check"]);
+    assert!(checked.status.success(), "{checked:?}");
+    assert!(!stderr(&checked).contains(BLOCKED), "{checked:?}");
+}
+
+/// Install steps, build scripts and benchmarks build and run BAML for agents
+/// that may not be working on it: they are reminded, never stopped.
+#[test]
+fn building_and_running_only_remind_agents() {
+    let machine = Machine::new();
+    let built = machine.run(CODEX, &["build", "--help"]);
+    assert!(built.status.success(), "{built:?}");
+    let ran = machine.run(CODEX, &["run", "-e", "1 + 1"]);
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(stderr(&ran).contains(REMINDER), "{ran:?}");
+    assert_blocked(&machine.run(CODEX, &["check"]));
 }
 
 #[test]
@@ -278,13 +314,13 @@ fn an_agent_that_can_write_nowhere_is_only_reminded() {
     assert!(stderr(&checked).contains(REMINDER), "{checked:?}");
 }
 
-/// Claude Code's subagents have the ID of the agent that started them, so one
-/// may get in without having read the skill.
+/// Subagents get in on the guide the agent that started them read, so one
+/// that didn't read it is asked after a mistake.
 #[test]
 fn a_possible_subagent_is_asked_after_a_failed_check() {
     let machine = Machine::new();
     fs::write(machine.source(), "function answer() -> int { \"no\" }\n").unwrap();
-    for (caller, is_asked) in [(CLAUDE, true), (CODEX, false)] {
+    for (caller, is_asked) in [(CLAUDE, true), (CODEX, true), (GEMINI, false)] {
         machine.run(caller, &["skill", "show"]);
         let checked = machine.run(caller, &["check"]);
         assert_eq!(checked.status.code(), Some(1), "{checked:?}");

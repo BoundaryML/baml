@@ -401,7 +401,7 @@ pub(crate) struct ResolvedNativeTarget {
 }
 
 impl Command for PackArgs {
-    const ACCESS: AccessRule = AccessRule::NeedsSkill;
+    const ACCESS: AccessRule = AccessRule::SuggestsSkill;
     type Output = PackReport;
 
     fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<PackReport>> {
