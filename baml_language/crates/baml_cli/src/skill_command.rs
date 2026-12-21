@@ -21,15 +21,39 @@ use crate::{
     skill_guide::{self, SkillTopic},
 };
 
-/// For agents that don't look at skills. Added to the project's `AGENTS.md`.
-const AGENTS_FILE_LINES: &str = include_str!("../../../../skills/baml/AGENTS.md");
+/// What every agent is told first, in the skill and in `AGENTS.md`.
+const INTRO: &str = include_str!("../../../../skills/baml/intro.md");
+/// When agents load the skill.
+const SKILL_DESCRIPTION: &str =
+    "Use when writing, editing, reviewing or debugging BAML code, or running the baml CLI.";
 const AGENTS_FILE: &str = "AGENTS.md";
-const POINTER_SKILL: &str = include_str!("../../../../skills/baml/SKILL.md");
-/// Pointers that earlier toolchains installed. When the pointer's wording
-/// changes, its old text goes here, so projects that still have it are told to
-/// run `baml skill add`. A file that matches none of these was edited by
-/// someone, and is left alone.
-const PAST_POINTERS: &[&str] = &[];
+/// Where our part of `AGENTS.md` begins and ends. `baml skill add` replaces
+/// what is between them; the rest of the file is the user's.
+const BLOCK_BEGIN: &str =
+    "<!-- BEGIN BAML: written by `baml skill add`, which replaces everything up to END BAML -->";
+const BLOCK_END: &str = "<!-- END BAML -->";
+/// Skills that earlier toolchains installed. When the skill changes, its old
+/// text goes here, so projects that still have it are told to run
+/// `baml skill add`. A file that matches none of these was edited by someone,
+/// and is left alone.
+const PAST_POINTERS: &[&str] = &[
+    "---\nname: baml\ndescription: Use when writing, editing, reviewing or debugging BAML code, or running the baml CLI.\n---\n\nRun `baml skill show` and follow it before working with BAML.\nIt prints the guide for the BAML version installed here.\nFor one topic, run `baml skill show <topic>`.\n",
+];
+/// What earlier toolchains added to `AGENTS.md`, without markers.
+const PAST_AGENTS_LINES: &[&str] = &[
+    "## BAML\n\nBAML isn't TypeScript, and it has changed since AI models were trained on it.\nRun `baml skill show` before you write, edit or review `.baml` files.\n",
+];
+
+/// The skill `baml skill add` installs: only the intro, which points at the
+/// guide, so an installed copy can't hold guidance for another version.
+fn pointer_skill() -> String {
+    format!("---\nname: {SKILL_NAME}\ndescription: {SKILL_DESCRIPTION}\n---\n\n{INTRO}")
+}
+
+/// Our part of `AGENTS.md`.
+fn agents_block() -> String {
+    format!("{BLOCK_BEGIN}\n{INTRO}{BLOCK_END}\n")
+}
 /// Claude Code reads `.claude/skills`, other agents `.agents/skills`.
 const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
 const SKILL_NAME: &str = "baml";
@@ -321,18 +345,90 @@ fn outdated_pointers_in(start: &Path, top: &Path, past_pointers: &[&str]) -> Vec
         .take_while(|folder| folder.starts_with(top))
         .chain(std::iter::once(top))
         .collect::<std::collections::BTreeSet<_>>();
-    folders
-        .into_iter()
-        .flat_map(|folder| {
-            SKILLS_DIRS.map(|dir| folder.join(dir).join(SKILL_NAME).join("SKILL.md"))
-        })
-        .filter(|file| {
-            fs::read_to_string(file).is_ok_and(|installed| {
-                let installed = installed.replace("\r\n", "\n");
-                past_pointers.contains(&installed.as_str())
-            })
-        })
-        .collect()
+    let mut outdated = Vec::new();
+    for folder in folders {
+        for dir in SKILLS_DIRS {
+            let file = folder.join(dir).join(SKILL_NAME).join("SKILL.md");
+            let is_old = fs::read_to_string(&file).is_ok_and(|installed| {
+                past_pointers.contains(&installed.replace("\r\n", "\n").as_str())
+            });
+            if is_old {
+                outdated.push(file);
+            }
+        }
+        let file = folder.join(AGENTS_FILE);
+        let is_old = fs::read_to_string(&file)
+            .is_ok_and(|text| agents_file_state(&text) == AgentsFileState::Outdated);
+        if is_old {
+            outdated.push(file);
+        }
+    }
+    outdated
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AgentsFileState {
+    Current,
+    /// Our block from another version, or the lines older toolchains added.
+    Outdated,
+    Missing,
+    /// A begin marker without an end, which we can't safely replace.
+    Broken,
+}
+
+fn agents_file_state(text: &str) -> AgentsFileState {
+    let text = text.replace("\r\n", "\n");
+    match block_bounds(&text) {
+        Some(Ok(bounds)) if text[bounds.clone()] == agents_block() => AgentsFileState::Current,
+        Some(Ok(_)) => AgentsFileState::Outdated,
+        Some(Err(())) => AgentsFileState::Broken,
+        None if PAST_AGENTS_LINES.iter().any(|lines| text.contains(lines)) => {
+            AgentsFileState::Outdated
+        }
+        None => AgentsFileState::Missing,
+    }
+}
+
+/// Where our block is, from its begin marker through the end of its end
+/// marker's line.
+fn block_bounds(text: &str) -> Option<std::result::Result<std::ops::Range<usize>, ()>> {
+    let start = text.find(BLOCK_BEGIN)?;
+    let Some(end) = text[start..].find(BLOCK_END) else {
+        return Some(Err(()));
+    };
+    let mut end = start + end + BLOCK_END.len();
+    if text[end..].starts_with('\n') {
+        end += 1;
+    }
+    Some(Ok(start..end))
+}
+
+/// `AGENTS.md` with our block brought up to date: replaced where it is,
+/// put in place of the lines older toolchains added, or added at the end.
+/// None when nothing would change.
+fn updated_agents_file(text: &str) -> Result<Option<String>> {
+    let text = text.replace("\r\n", "\n");
+    let block = agents_block();
+    let updated = match block_bounds(&text) {
+        Some(Ok(bounds)) => format!("{}{block}{}", &text[..bounds.start], &text[bounds.end..]),
+        Some(Err(())) => anyhow::bail!(
+            "{AGENTS_FILE} has a `{BLOCK_BEGIN}` line without `{BLOCK_END}`. Remove that line, \
+             or add the end line after it, then run `baml skill add` again."
+        ),
+        None => match PAST_AGENTS_LINES.iter().find(|lines| text.contains(*lines)) {
+            Some(lines) => text.replacen(lines, &block, 1),
+            None => {
+                let gap = match text.as_str() {
+                    "" => "",
+                    text if text.ends_with("\n\n") => "",
+                    text if text.ends_with('\n') => "\n",
+                    _ => "\n\n",
+                };
+                format!("{text}{gap}{block}")
+            }
+        },
+    };
+    Ok((updated != text).then_some(updated))
 }
 
 /// Tells whoever runs `command` that the project's pointer skill is older than
@@ -361,7 +457,7 @@ fn install(root: PathBuf) -> Result<SkillAdded> {
     let mut moved = Vec::new();
     for skills_dir in SKILLS_DIRS.map(Path::new) {
         let file = skills_dir.join(SKILL_NAME).join("SKILL.md");
-        write_atomic(&root.join(&file), POINTER_SKILL)?;
+        write_atomic(&root.join(&file), &pointer_skill())?;
         skills.push(file);
         moved.extend(retire_old_skill(&root, skills_dir)?);
     }
@@ -375,8 +471,8 @@ fn install(root: PathBuf) -> Result<SkillAdded> {
     })
 }
 
-/// Adds our lines to `AGENTS.md`, unless it already names the command. The
-/// rest of the file is the user's.
+/// Adds our block to `AGENTS.md`, or brings it up to date. The rest of the
+/// file is the user's.
 fn add_to_agents_file(root: &Path) -> Result<bool> {
     let path = root.join(AGENTS_FILE);
     let context = || format!("failed to update {}", path.display());
@@ -385,21 +481,10 @@ fn add_to_agents_file(root: &Path) -> Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error).with_context(context),
     };
-    if current.contains(SHOW_SKILL) {
+    let Some(updated) = updated_agents_file(&current).with_context(context)? else {
         return Ok(false);
-    }
-    let gap = match current.as_str() {
-        "" => "",
-        text if text.ends_with("\n\n") => "",
-        text if text.ends_with('\n') => "\n",
-        _ => "\n\n",
     };
-    fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .and_then(|mut file| file.write_all(format!("{gap}{AGENTS_FILE_LINES}").as_bytes()))
-        .with_context(context)?;
+    write_atomic(&path, &updated).with_context(context)?;
     Ok(true)
 }
 
@@ -568,24 +653,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_installed_skill_only_points_at_the_guide() {
-        assert!(POINTER_SKILL.starts_with(&format!("---\nname: {SKILL_NAME}\n")));
-        assert!(POINTER_SKILL.contains("`baml skill show`"));
-        assert!(POINTER_SKILL.len() < 500);
+    fn the_skill_and_agents_file_say_the_same_thing() {
+        let skill = pointer_skill();
+        assert!(skill.starts_with(&format!("---\nname: {SKILL_NAME}\n")));
+        assert!(skill.ends_with(INTRO) && agents_block().contains(INTRO));
+        assert!(INTRO.contains("`baml skill show`"));
+        assert!(INTRO.len() < 1_000);
+        assert!(!INTRO.contains(BLOCK_BEGIN) && !INTRO.contains(BLOCK_END));
     }
 
     #[test]
-    fn the_pointer_wording_is_pinned() {
-        // Changing the pointer? Add the text below to `PAST_POINTERS` first, so
-        // projects that have it are told to update, then change both.
+    fn the_skill_wording_is_pinned() {
+        // Changing `intro.md` or the skill? Add the old `pointer_skill()` to
+        // `PAST_POINTERS` first, so projects that have it are told to update,
+        // then pin the new text's hash here.
+        use sha2::{Digest as _, Sha256};
+        let hash = Sha256::digest(pointer_skill().as_bytes());
+        let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(hash, PINNED_SKILL_HASH);
+        assert!(!PAST_POINTERS.contains(&pointer_skill().as_str()));
+    }
+
+    const PINNED_SKILL_HASH: &str =
+        "1e0ec39f092dca1a20e99eb13a7b849eea1e6192f7c059255fbd0108f9d1f73e";
+
+    #[test]
+    fn agents_file_block_is_added_replaced_and_kept() {
+        let block = agents_block();
+        let added = updated_agents_file("# Ours\n").unwrap().unwrap();
+        assert_eq!(added, format!("# Ours\n\n{block}"));
+        assert_eq!(updated_agents_file(&added).unwrap(), None);
+        assert_eq!(agents_file_state(&added), AgentsFileState::Current);
+
+        // Another version's block is replaced, and only it.
+        let old = format!("# Ours\n\n{BLOCK_BEGIN}\nold\n{BLOCK_END}\n\n# More of ours\n");
+        assert_eq!(agents_file_state(&old), AgentsFileState::Outdated);
         assert_eq!(
-            POINTER_SKILL,
-            "---\nname: baml\ndescription: Use when writing, editing, reviewing or debugging \
-             BAML code, or running the baml CLI.\n---\n\nRun `baml skill show` and follow it \
-             before working with BAML.\nIt prints the guide for the BAML version installed \
-             here.\nFor one topic, run `baml skill show <topic>`.\n"
+            updated_agents_file(&old).unwrap().unwrap(),
+            format!("# Ours\n\n{block}\n# More of ours\n")
         );
-        assert!(!PAST_POINTERS.contains(&POINTER_SKILL));
+
+        // The lines older toolchains added, without markers.
+        let older = format!("# Ours\n\n{}\n# More\n", PAST_AGENTS_LINES[0]);
+        assert_eq!(agents_file_state(&older), AgentsFileState::Outdated);
+        assert_eq!(
+            updated_agents_file(&older).unwrap().unwrap(),
+            format!("# Ours\n\n{block}\n# More\n")
+        );
+
+        // Windows line ends.
+        assert_eq!(
+            updated_agents_file(&added.replace('\n', "\r\n")).unwrap(),
+            None
+        );
+
+        let broken = format!("{BLOCK_BEGIN}\nno end\n");
+        assert_eq!(agents_file_state(&broken), AgentsFileState::Broken);
+        assert!(updated_agents_file(&broken).is_err());
+        assert_eq!(agents_file_state("# Ours\n"), AgentsFileState::Missing);
     }
 
     #[test]
@@ -601,12 +726,20 @@ mod tests {
         };
         write(&root, ".claude/skills", "old pointer\r\n");
         write(&root, ".agents/skills", "edited by hand\n");
-        write(&package, ".agents/skills", POINTER_SKILL);
+        write(&package, ".agents/skills", &pointer_skill());
+        fs::write(package.join(AGENTS_FILE), agents_block()).unwrap();
+        fs::write(root.join(AGENTS_FILE), PAST_AGENTS_LINES[0]).unwrap();
         assert_eq!(
             outdated_pointers_in(&package, &root, &[old]),
-            vec![root.join(".claude/skills/baml/SKILL.md")]
+            vec![
+                root.join(".claude/skills/baml/SKILL.md"),
+                root.join(AGENTS_FILE)
+            ]
         );
-        assert!(outdated_pointers_in(&package, &root, &[]).is_empty());
+        assert_eq!(
+            outdated_pointers_in(&package, &root, &[]),
+            vec![root.join(AGENTS_FILE)]
+        );
     }
 
     #[test]
@@ -629,7 +762,7 @@ mod tests {
             ".agents/skills/baml/SKILL.md",
             ".claude/skills/baml/SKILL.md",
         ] {
-            assert_eq!(fs::read_to_string(file(path)).unwrap(), POINTER_SKILL);
+            assert_eq!(fs::read_to_string(file(path)).unwrap(), pointer_skill());
         }
         let read = |path: &str| fs::read_to_string(file(path)).unwrap();
         assert_eq!(read(".agents/skills/other/SKILL.md"), "other");
@@ -639,7 +772,7 @@ mod tests {
         );
         assert!(!file(".claude/skills/baml-core").exists());
         assert!(added.agents_file_changed);
-        let agents_file = format!("# Ours\n\n{AGENTS_FILE_LINES}");
+        let agents_file = format!("# Ours\n\n{}", agents_block());
         assert_eq!(read("AGENTS.md"), agents_file);
 
         let again = install(project.path().to_path_buf()).unwrap();
