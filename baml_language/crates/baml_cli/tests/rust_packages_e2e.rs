@@ -2461,6 +2461,21 @@ impl impls::root::Namespace for Package {
         !stdout.contains("root::pure baml"),
         "pure BAML test should stay pruned: {stdout}"
     );
+
+    // Also verify missing `.baml/rust/target` (no `.d` dep-info at all) does NOT
+    // treat external `data.txt` as unchanged: annotated Rust caller must still run!
+    fs::remove_dir_all(app_dir.join(".baml/rust/target")).unwrap();
+    let out_no_target = run_ci_cli(&app_dir, &["test", "--native", "--list", "--since", "HEAD"]);
+    assert!(out_no_target.status.success(), "{}", text(&out_no_target));
+    let stdout_no_target = String::from_utf8_lossy(&out_no_target.stdout);
+    assert!(
+        stdout_no_target.contains("root::calls rust"),
+        "absent .baml/rust/target must conservatively select Rust caller: {stdout_no_target}"
+    );
+    assert!(
+        !stdout_no_target.contains("root::pure baml"),
+        "pure BAML test should stay pruned even without target dir: {stdout_no_target}"
+    );
 }
 
 #[test]
@@ -2574,4 +2589,81 @@ impl impls::root::Namespace for Package {
         "adding new rust function should keep untouched `beta` pruned under Tier 2: {stdout}"
     );
     assert!(!stdout.contains("root::pure baml"), "{stdout}");
+}
+
+#[test]
+fn incremental_rust_comment_only_edit_invalidates_fs_read_test() {
+    if cfg!(windows) {
+        return;
+    }
+    let project = Project::empty();
+    let dir = project.path("");
+    project.write(
+        "baml.toml",
+        "[package]\nname = \"fs_rust\"\n\n[rust]\nprofile = \"dev\"\n",
+    );
+    project.write(".gitignore", ".baml/\n");
+    project.write(
+        "baml_src/main.baml",
+        r#"
+//baml:effects none
+rust function alpha(x: int) -> int
+
+test "calls alpha" { assert.equal(alpha(2), 5) }
+
+test "reads lib rs" {
+    let f = baml.fs.open("baml_src/lib.rs", "r");
+    let text = f.text();
+    assert.is_true(text.length() > 0)
+}
+
+test "pure baml" { assert.equal(1 + 1, 2) }
+"#,
+    );
+    let lib_rs = r#"
+use baml_fs_rust::impls;
+
+baml_fs_rust::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn alpha(x: i64) -> i64 {
+        x.wrapping_mul(2).wrapping_add(1)
+    }
+}
+"#;
+    project.write("baml_src/lib.rs", lib_rs);
+
+    let check = run_ci_cli(&dir, &["check", "--rust"]);
+    assert!(check.status.success(), "{}", text(&check));
+
+    common::git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    common::git(&dir, &["add", "."]);
+    common::git(&dir, &["commit", "--quiet", "-m", "base"]);
+
+    // Warm Tier 2 baseline snapshot on clean HEAD.
+    let warm = run_ci_cli(&dir, &["test", "--native", "--all"]);
+    assert!(warm.status.success(), "{}", text(&warm));
+
+    // Comment-only edit to `baml_src/lib.rs`: Tier 2 returns Clean for `alpha`,
+    // but the `baml.fs.open` test reads `baml_src/lib.rs` directly and MUST run!
+    project.write(
+        "baml_src/lib.rs",
+        &format!("// doc comment changed\n{lib_rs}"),
+    );
+
+    let out = run_ci_cli(&dir, &["test", "--native", "--list", "--since", "HEAD"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("root::reads lib rs"),
+        "comment-only Rust edit must invalidate FsRead test even when Tier 2 is Clean: {stdout}"
+    );
+    assert!(
+        !stdout.contains("root::calls alpha"),
+        "comment-only Rust edit should keep untouched annotated Rust caller pruned: {stdout}"
+    );
+    assert!(
+        !stdout.contains("root::pure baml"),
+        "comment-only Rust edit should keep pure BAML test pruned: {stdout}"
+    );
 }

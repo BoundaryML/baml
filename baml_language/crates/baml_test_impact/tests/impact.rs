@@ -2328,6 +2328,44 @@ test "pure local" { assert.equal(1 + 1, 2) }
 }
 
 #[test]
+fn cross_package_dep_test_before_declaration_does_not_taint_following_fn() {
+    // Dependency `test` placed BEFORE `function beta` (between `alpha` and `beta`):
+    // editing only the dependency test must NOT fold into `beta`'s prefix fingerprint.
+    let dep_base = r#"
+function alpha(x: int) -> int { x + 1 }
+
+test "dep own test" { assert.equal(alpha(1), 2) }
+
+function beta(x: int) -> int { x * 2 }
+"#;
+    let app_code = r#"
+test "uses alpha" { assert.equal(dep.alpha(2), 3) }
+test "uses beta" { assert.equal(dep.beta(2), 4) }
+test "pure local" { assert.equal(1 + 1, 2) }
+"#;
+    let (mut db, app, dep) =
+        multi_package_world(&[("lib.baml", dep_base)], &[("main.baml", app_code)]);
+    let base_snap = ImpactGraph::build(&db, app).snapshot();
+
+    let dep_edit_test = edit(
+        dep_base,
+        "assert.equal(alpha(1), 2)",
+        "assert.equal(alpha(99), 100)",
+    );
+    db.set_root_files(
+        dep,
+        [(Path::new("/impact/dep/lib.baml"), dep_edit_test.as_str())],
+    )
+    .unwrap();
+    let head_snap = ImpactGraph::build(&db, app).snapshot();
+    assert_eq!(
+        names(&select(&base_snap, &head_snap, &Assumptions::default())),
+        Vec::<String>::new(),
+        "editing a dependency test placed before `beta` must not select callers of `beta`"
+    );
+}
+
+#[test]
 fn cross_package_mutable_global_couples_app_tests() {
     let dep_base = r#"
 class Box {

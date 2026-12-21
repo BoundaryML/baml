@@ -1101,21 +1101,21 @@ impl<'db, 'a> Builder<'db, 'a> {
         let file_key = baml_compiler2_ast::init_test_key_from_path(file.path(db).as_path());
         // Dependency packages' `test`/`testset` blocks are never executed when
         // running `self.package`'s tests, so we skip creating test roots for
-        // them while still marking their spans as covered so `unowned_tokens`
-        // does not treat dependency tests as ambient unowned code.
+        // them while still preserving their ownership boundary (`previous_end`)
+        // so the following declaration does not absorb their tokens into its
+        // prefix fingerprint, and marking their spans as covered so
+        // `unowned_tokens` does not treat dependency tests as ambient code.
         let mut ignored_test_spans: Vec<TextRange> = Vec::new();
         for (index, decl) in baml_compiler2_ast::lower_tree::test_decls(&tree)
             .into_iter()
             .enumerate()
         {
+            let name = text[decl.name_range].trim().to_string();
+            let mut seg = segment(NodeKind::Test, name, decl.range);
             if is_main {
-                let name = text[decl.name_range].trim().to_string();
-                let mut seg = segment(NodeKind::Test, name, decl.range);
                 seg.site = Some(baml_compiler2_ast::test_site_key(Some(&file_key), index));
-                candidates.push((seg, Vec::new()));
-            } else {
-                ignored_test_spans.push(decl.range);
             }
+            candidates.push((seg, Vec::new()));
         }
 
         // Outermost spans become nodes; anything inside one folds into it.
@@ -1136,6 +1136,11 @@ impl<'db, 'a> Builder<'db, 'a> {
                 for target in targets {
                     self.place(target, node);
                 }
+                continue;
+            }
+            if !is_main && seg.kind == NodeKind::Test {
+                previous_end = previous_end.max(seg.span.end());
+                ignored_test_spans.push(seg.span);
                 continue;
             }
             seg.owned_start = previous_end.min(seg.span.start());

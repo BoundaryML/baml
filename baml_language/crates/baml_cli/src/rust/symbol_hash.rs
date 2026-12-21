@@ -37,7 +37,7 @@ use super::{RUST_VERSION, RustDirs};
 
 /// Schema version for on-disk symbol-hash snapshots. Bump whenever the hashing
 /// algorithm changes so stale snapshots are ignored safely.
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 /// On-disk snapshot persisted at
 /// `.baml/rust/target/<triple>/<profile>/symbol-hashes/<commit_sha>.json`.
@@ -172,7 +172,9 @@ pub(crate) fn diff_package_hashes(
     let mut dirty: BTreeSet<String> = BTreeSet::new();
     for (item, head_conn) in &head.connectors {
         match base.connectors.get(item) {
-            Some(base_conn) if base_conn.closure_hash == head_conn.closure_hash => {}
+            Some(base_conn)
+                if base_conn.closure_hash == head_conn.closure_hash
+                    && base_conn.writable_statics == head_conn.writable_statics => {}
             _ => {
                 dirty.insert(item.clone());
             }
@@ -952,11 +954,25 @@ fn writable_static_key(
     if let Some((sym_idx, off)) = sym_info
         && let Ok(sym) = member.file.symbol_by_index(sym_idx)
     {
-        if !sym.is_local()
-            && let Ok(raw) = sym.name()
+        if let Ok(raw) = sym.name()
             && !raw.is_empty()
         {
-            return format!("sym:{}", normalize_symbol_name(member.format, raw));
+            let norm = normalize_symbol_name(member.format, raw);
+            if !sym.is_local() {
+                return format!("sym:{norm}");
+            }
+            // Private Rust `static` items still receive globally-unique Rust
+            // mangled names (legacy `_ZN...` or v0 `_RN...`). Keying by that
+            // stable mangled name distinguishes distinct zero-initialized
+            // statics without perturbing unrelated functions when CGU names or
+            // `.bss` offsets shift.
+            if norm.starts_with("_ZN")
+                || norm.starts_with("_RN")
+                || norm.starts_with("ZN")
+                || norm.starts_with("RN")
+            {
+                return format!("local_sym:{norm}");
+            }
         }
         let sec_name = member
             .file
@@ -1340,6 +1356,136 @@ pub extern "C" fn conn_b(x: i64) -> i64 { helper_before(x).wrapping_add(9) }
             h1.connectors["root.fn_b"].closure_hash, h2.connectors["root.fn_b"].closure_hash,
             "unchanged conn_b must keep identical hash under -C opt-level=0 when conn_a grows above it"
         );
+        assert_eq!(
+            diff_package_hashes(&h1, &h2),
+            PackageRustImpact::DirtyItems(BTreeSet::from(["root.fn_a".to_string()]))
+        );
+    }
+
+    fn compile_named_rust_staticlib(
+        dir: &Path,
+        file_stem: &str,
+        crate_name: &str,
+        src: &str,
+    ) -> PathBuf {
+        let rs = dir.join(format!("{file_stem}.rs"));
+        let lib = dir.join(format!("lib{file_stem}.a"));
+        std::fs::write(&rs, src).unwrap();
+        let out = Command::new("rustc")
+            .args([
+                "--crate-type=staticlib",
+                "--edition=2024",
+                "--crate-name",
+                crate_name,
+                "-C",
+                "opt-level=2",
+                "-C",
+                "panic=abort",
+                "-o",
+            ])
+            .arg(&lib)
+            .arg(&rs)
+            .output()
+            .expect("rustc must be available in test environment");
+        assert!(
+            out.status.success(),
+            "rustc failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        lib
+    }
+
+    #[test]
+    fn switching_reader_between_identical_zero_init_statics_marks_dirty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let v1 = r#"
+use std::sync::atomic::{AtomicI64, Ordering};
+
+static A: AtomicI64 = AtomicI64::new(0);
+static B: AtomicI64 = AtomicI64::new(0);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn writer(x: i64) -> i64 {
+    A.fetch_add(x, Ordering::SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn reader() -> i64 {
+    A.load(Ordering::SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn touch_b(x: i64) -> i64 {
+    B.fetch_add(x, Ordering::SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn independent(x: i64) -> i64 {
+    x.wrapping_add(7)
+}
+"#;
+        // Reader switches from loading zero-initialized `A` to loading zero-initialized `B`.
+        let v2 = v1.replace("A.load(Ordering::SeqCst)", "B.load(Ordering::SeqCst)");
+        let connectors = vec![
+            ("root.writer".to_string(), "writer".to_string()),
+            ("root.reader".to_string(), "reader".to_string()),
+            ("root.touch_b".to_string(), "touch_b".to_string()),
+            ("root.independent".to_string(), "independent".to_string()),
+        ];
+        let lib1 = compile_named_rust_staticlib(tmp.path(), "sw1", "switch_pkg", v1);
+        let lib2 = compile_named_rust_staticlib(tmp.path(), "sw2", "switch_pkg", &v2);
+        let h1 = hash_staticlib_connectors(&lib1, "prog", &connectors).unwrap();
+        let h2 = hash_staticlib_connectors(&lib2, "prog", &connectors).unwrap();
+
+        // Even though A and B are both zero-initialized in `.bss` (so closure_hash
+        // for `reader` may match), writable_statics membership changed!
+        assert_ne!(
+            h1.connectors["root.reader"].writable_statics,
+            h2.connectors["root.reader"].writable_statics,
+            "switching from static A to static B must change writable_statics"
+        );
+        assert_eq!(
+            diff_package_hashes(&h1, &h2),
+            PackageRustImpact::DirtyItems(BTreeSet::from([
+                "root.reader".to_string(),
+                "root.touch_b".to_string(),
+                "root.writer".to_string(),
+            ]))
+        );
+    }
+
+    #[test]
+    fn unchanged_fn_with_private_static_stays_clean_when_other_fn_edited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let v1 = r#"
+use std::sync::atomic::{AtomicI64, Ordering};
+
+static A: AtomicI64 = AtomicI64::new(0);
+static B: AtomicI64 = AtomicI64::new(0);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fn_a(x: i64) -> i64 {
+    A.fetch_add(x, Ordering::SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fn_b(x: i64) -> i64 {
+    B.fetch_add(x, Ordering::SeqCst)
+}
+"#;
+        let v2 = v1.replace(
+            "A.fetch_add(x, Ordering::SeqCst)",
+            "A.fetch_add(x.wrapping_mul(3), Ordering::SeqCst)",
+        );
+        let connectors = vec![
+            ("root.fn_a".to_string(), "fn_a".to_string()),
+            ("root.fn_b".to_string(), "fn_b".to_string()),
+        ];
+        let lib1 = compile_named_rust_staticlib(tmp.path(), "priv1", "priv_pkg", v1);
+        let lib2 = compile_named_rust_staticlib(tmp.path(), "priv2", "priv_pkg", &v2);
+        let h1 = hash_staticlib_connectors(&lib1, "prog", &connectors).unwrap();
+        let h2 = hash_staticlib_connectors(&lib2, "prog", &connectors).unwrap();
+
         assert_eq!(
             diff_package_hashes(&h1, &h2),
             PackageRustImpact::DirtyItems(BTreeSet::from(["root.fn_a".to_string()]))

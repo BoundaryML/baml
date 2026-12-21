@@ -185,6 +185,7 @@ enum PackageDiff {
     Analyzed {
         base_files: BTreeMap<PathBuf, String>,
         baml_changed: bool,
+        rust_files_changed: bool,
     },
 }
 
@@ -276,6 +277,7 @@ fn diff_package_baml(
                 .take_while(|dir| *dir != source_dir)
                 .any(|dir| dir.join(baml_db::BAML_TOML).is_file())
     };
+    let mut rust_files_changed = false;
     for (path, change) in &changes {
         let absolute = top.join(path);
         if head.contains_key(&absolute) || *change == Change::Deleted && is_source(&absolute) {
@@ -284,8 +286,11 @@ fn diff_package_baml(
         // For packages with Rust code, Rust-owned files (`.rs`, `Cargo.toml`,
         // `Cargo.lock`, `build.rs`, `.cargo/**`, `rust-toolchain*`) are tracked
         // precisely by Tier 1 / Tier 2 Rust impact rather than causing an
-        // unconditional Selection::All.
+        // unconditional Selection::All. Still record that a raw Rust file
+        // changed so tests with `FsRead` (which may read e.g. `baml_src/lib.rs`
+        // directly) are invalidated even if compiled symbols are unchanged.
         if has_rust && is_rust_managed_file(&root, &absolute) {
+            rust_files_changed = true;
             continue;
         }
         if path.ends_with(".baml") {
@@ -420,6 +425,7 @@ fn diff_package_baml(
     Ok(PackageDiff::Analyzed {
         base_files: base,
         baml_changed,
+        rust_files_changed,
     })
 }
 
@@ -449,6 +455,7 @@ fn analyze(
     let mut rust_impact = RustImpact::default();
     let mut base_updates: Vec<(baml_db::SourceRoot, BTreeMap<PathBuf, String>)> = Vec::new();
     let mut any_baml_changed = false;
+    let mut any_rust_files_changed = false;
 
     for pkg in std::iter::once(&resolved.package).chain(resolved.dependencies.iter()) {
         let pkg_root = dunce_canonical(&pkg.root)?;
@@ -464,7 +471,9 @@ fn analyze(
             PackageDiff::Analyzed {
                 base_files,
                 baml_changed,
+                rust_files_changed,
             } => {
+                any_rust_files_changed |= rust_files_changed;
                 if baml_changed {
                     any_baml_changed = true;
                     base_updates.push((sr, base_files));
@@ -490,12 +499,17 @@ fn analyze(
         narrow_with_tier2(&db, package, top, commit, ctx, &mut rust_impact);
     }
 
+    // Any raw edit to a Rust-managed file (even a comment-only edit where
+    // Tier 2 returns `Clean`) or any dirty Rust input can be observed by tests
+    // with `FsRead` (e.g. `baml.fs.read("baml_src/lib.rs")`).
+    let rust_sources_changed = any_rust_files_changed || !rust_impact.is_empty();
+
     // The graph walks every body on this thread; infer them in parallel first.
     // (The base revision's are inferred by the compile check below.)
     baml_db::prime_inference_parallel(&db);
-    let head_snapshot = ImpactGraph::build_with_rust(&db, package, &rust_impact).snapshot();
+    let mut head_snapshot = ImpactGraph::build_with_rust(&db, package, &rust_impact).snapshot();
     if !any_baml_changed {
-        if rust_impact.is_empty() {
+        if !rust_sources_changed {
             // Nothing changed in BAML or Rust, but tests that read environment
             // variables still run: the head compared with itself selects them.
             return Ok(baml_test_impact::select(
@@ -505,6 +519,10 @@ fn analyze(
             ));
         }
         let base_snapshot = ImpactGraph::build(&db, package).snapshot();
+        if head_snapshot.sources == base_snapshot.sources {
+            head_snapshot.sources =
+                baml_test_impact::Fingerprint(head_snapshot.sources.0.wrapping_add(1));
+        }
         return Ok(baml_test_impact::select(
             &base_snapshot,
             &head_snapshot,
@@ -525,6 +543,10 @@ fn analyze(
         return Ok(all(format!("the project does not compile at `{rev}`")));
     }
     let base_snapshot = ImpactGraph::build(&db, package).snapshot();
+    if rust_sources_changed && head_snapshot.sources == base_snapshot.sources {
+        head_snapshot.sources =
+            baml_test_impact::Fingerprint(head_snapshot.sources.0.wrapping_add(1));
+    }
     Ok(baml_test_impact::select(
         &base_snapshot,
         &head_snapshot,

@@ -153,72 +153,55 @@ pub(crate) fn tier1_package_impact(
     }
 
     // 2. Discover exact local path crates + transitive external crate names via
-    //    `cargo metadata`. If unavailable, fall back to direct pkg_root +
-    //    unscoped `Cargo.lock` checks.
+    //    `cargo metadata`. If unavailable, conservatively return `DirtyAll`
+    //    rather than guessing without the full sibling-path closure.
     let manifest_path = pkg_root.join(CARGO_TOML);
-    let closure = if manifest_path.is_file() {
+    let Some(closure) = (if manifest_path.is_file() {
         read_cargo_closure(&manifest_path, &home_dir, rust_options)
     } else {
         None
+    }) else {
+        return PackageRustImpact::DirtyAll;
     };
 
-    match closure {
-        Some(closure) => {
-            // Check local path crates (both `pkg_root` and any sibling path crates).
-            for local_dir in &closure.local_dirs {
-                let Ok(dir) = dunce::canonicalize(local_dir) else {
-                    return PackageRustImpact::DirtyAll;
-                };
-                if !dir.starts_with(top) {
-                    return PackageRustImpact::DirtyAll;
-                }
-                let is_pkg = dir == pkg_root;
-                if local_crate_dir_changed(&dir, &home_dir, top, base_commit, is_pkg)
-                    .unwrap_or(true)
-                {
-                    return PackageRustImpact::DirtyAll;
-                }
-            }
-
-            // Check `Cargo.lock` scoped to this package's external Cargo crates.
-            if !closure.external_crates.is_empty()
-                && scoped_cargo_lock_changed(&home_dir, top, base_commit, &closure.external_crates)
-                    .unwrap_or(true)
-            {
-                return PackageRustImpact::DirtyAll;
-            }
-
-            // Check `.d` dep-info files if present in `.baml/rust/target/` for
-            // `include_str!` / `include_bytes!` / `cargo:rerun-if-changed`
-            // inputs outside the local crate directories.
-            if dep_info_external_inputs_changed(
-                &home_dir,
-                top,
-                base_commit,
-                &closure.local_crate_names,
-                &closure.local_dirs,
-            )
-            .unwrap_or(false)
-            {
-                return PackageRustImpact::DirtyAll;
-            }
-
-            PackageRustImpact::Clean
+    // Check local path crates (both `pkg_root` and any sibling path crates).
+    for local_dir in &closure.local_dirs {
+        let Ok(dir) = dunce::canonicalize(local_dir) else {
+            return PackageRustImpact::DirtyAll;
+        };
+        if !dir.starts_with(top) {
+            return PackageRustImpact::DirtyAll;
         }
-        None => {
-            // Fallback without `cargo metadata`: check `pkg_root` Rust files +
-            // full `home/Cargo.lock`.
-            if local_crate_dir_changed(&pkg_root, &home_dir, top, base_commit, true).unwrap_or(true)
-            {
-                return PackageRustImpact::DirtyAll;
-            }
-            if file_changed_vs_commit(&home_dir.join(CARGO_LOCK), top, base_commit).unwrap_or(true)
-            {
-                return PackageRustImpact::DirtyAll;
-            }
-            PackageRustImpact::Clean
+        let is_pkg = dir == pkg_root;
+        if local_crate_dir_changed(&dir, &home_dir, top, base_commit, is_pkg).unwrap_or(true) {
+            return PackageRustImpact::DirtyAll;
         }
     }
+
+    // Check `Cargo.lock` scoped to this package's external Cargo crates.
+    if !closure.external_crates.is_empty()
+        && scoped_cargo_lock_changed(&home_dir, top, base_commit, &closure.external_crates)
+            .unwrap_or(true)
+    {
+        return PackageRustImpact::DirtyAll;
+    }
+
+    // Check `.d` dep-info files in `.baml/rust/target/` for `include_str!` /
+    // `include_bytes!` / `cargo:rerun-if-changed` inputs outside the local
+    // crate directories. If dep-info is missing or unreadable, stay dirty.
+    if dep_info_external_inputs_changed(
+        &home_dir,
+        top,
+        base_commit,
+        &closure.local_crate_names,
+        &closure.local_dirs,
+    )
+    .unwrap_or(true)
+    {
+        return PackageRustImpact::DirtyAll;
+    }
+
+    PackageRustImpact::Clean
 }
 
 /// Attempt to narrow any [`PackageRustImpact::DirtyAll`] packages in `impact`
@@ -443,6 +426,15 @@ struct CargoPackage {
     name: String,
     source: Option<String>,
     manifest_path: PathBuf,
+    #[serde(default)]
+    targets: Vec<CargoTarget>,
+}
+
+#[derive(Deserialize)]
+struct CargoTarget {
+    name: String,
+    #[serde(default)]
+    kind: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -523,7 +515,21 @@ fn read_cargo_closure(
                         continue;
                     }
                     local_dirs.insert(canon);
-                    local_crate_names.insert(pkg.name.replace('-', "_"));
+                    let mut added_target = false;
+                    for target in &pkg.targets {
+                        if target.kind.iter().any(|k| {
+                            matches!(
+                                k.as_str(),
+                                "lib" | "rlib" | "cdylib" | "staticlib" | "dylib" | "proc-macro"
+                            )
+                        }) {
+                            local_crate_names.insert(target.name.replace('-', "_"));
+                            added_target = true;
+                        }
+                    }
+                    if !added_target {
+                        local_crate_names.insert(pkg.name.replace('-', "_"));
+                    }
                 }
             } else {
                 external_crates.insert(pkg.name.clone());
@@ -689,6 +695,10 @@ fn parse_lock_entries(
 /// Inspect Cargo `.d` dep-info files in `.baml/rust/target/` for local crates to
 /// catch `include_str!` / `include_bytes!` / `cargo:rerun-if-changed` inputs
 /// that live outside the crate's own directory.
+///
+/// Returns `Ok(true)` (conservatively dirty) whenever `.baml/rust/target/` is
+/// absent or any local crate lacks a readable `.d` file, because the external
+/// input inventory cannot be established without dep-info.
 fn dep_info_external_inputs_changed(
     home_dir: &Path,
     top: &Path,
@@ -696,10 +706,14 @@ fn dep_info_external_inputs_changed(
     local_crate_names: &BTreeSet<String>,
     local_dirs: &BTreeSet<PathBuf>,
 ) -> Result<bool> {
-    let target = RustDirs::of(home_dir).target();
-    if !target.is_dir() {
+    if local_crate_names.is_empty() {
         return Ok(false);
     }
+    let target = RustDirs::of(home_dir).target();
+    if !target.is_dir() {
+        return Ok(true);
+    }
+    let mut seen_crates: HashSet<&str> = HashSet::new();
     let mut extra_paths: BTreeSet<PathBuf> = BTreeSet::new();
     let mut stack = vec![target];
     while let Some(dir) = stack.pop() {
@@ -717,14 +731,15 @@ fn dep_info_external_inputs_changed(
                 stack.push(path);
             } else if path.extension().is_some_and(|e| e == "d")
                 && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                && local_crate_names.iter().any(|krate| {
-                    stem == krate
+                && let Some(matched_crate) = local_crate_names.iter().find(|krate| {
+                    stem == krate.as_str()
                         || stem == format!("lib{krate}")
                         || stem.starts_with(&format!("{krate}-"))
                         || stem.starts_with(&format!("lib{krate}-"))
                 })
                 && let Ok(text) = std::fs::read_to_string(&path)
             {
+                seen_crates.insert(matched_crate.as_str());
                 for dep in parse_dep_info_paths(&text) {
                     let abs = if dep.is_absolute() {
                         dep
@@ -740,6 +755,9 @@ fn dep_info_external_inputs_changed(
                 }
             }
         }
+    }
+    if seen_crates.len() < local_crate_names.len() {
+        return Ok(true);
     }
     for path in extra_paths {
         if !path.starts_with(top) || file_changed_vs_commit(&path, top, base_commit)? {
@@ -915,6 +933,97 @@ checksum = "bbb"
                 PathBuf::from("src/lib.rs"),
                 PathBuf::from("/path/with space/data.txt"),
             ]
+        );
+    }
+
+    #[test]
+    fn missing_dep_info_conservatively_reports_dirty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let pkg_dir = home.join("pkg");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        let crates = BTreeSet::from(["my_pkg".to_string()]);
+        let dirs = BTreeSet::from([dunce::canonicalize(&pkg_dir).unwrap()]);
+
+        // 1. Absent `.baml/rust/target/` must report dirty (`Ok(true)`).
+        assert!(
+            dep_info_external_inputs_changed(home, home, "HEAD", &crates, &dirs).unwrap(),
+            "missing .baml/rust/target must be conservatively dirty"
+        );
+
+        // 2. Existing target dir without a `.d` file for `my_pkg` must also report dirty.
+        let deps_dir = RustDirs::of(home)
+            .target()
+            .join("x86_64-unknown-linux-gnu/debug/deps");
+        std::fs::create_dir_all(&deps_dir).unwrap();
+        std::fs::write(deps_dir.join("libother_crate-1234.d"), "out: src/lib.rs\n").unwrap();
+        assert!(
+            dep_info_external_inputs_changed(home, home, "HEAD", &crates, &dirs).unwrap(),
+            "missing .d for local crate must be conservatively dirty"
+        );
+
+        // 3. Once `my_pkg` has a readable `.d` listing only files inside `pkg_dir`, it is clean.
+        let lib_rs = dunce::canonicalize(&pkg_dir).unwrap().join("lib.rs");
+        std::fs::write(
+            deps_dir.join("libmy_pkg-abcd.d"),
+            format!("out: {}\n", lib_rs.display()),
+        )
+        .unwrap();
+        assert!(
+            !dep_info_external_inputs_changed(home, home, "HEAD", &crates, &dirs).unwrap(),
+            "complete dep-info with only in-crate paths should be clean"
+        );
+    }
+
+    #[test]
+    fn tier1_returns_dirty_all_when_cargo_metadata_unavailable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let baml_src = dir.join("baml_src");
+        std::fs::create_dir_all(&baml_src).unwrap();
+        let main_baml = baml_src.join("main.baml");
+        std::fs::write(
+            &main_baml,
+            "//baml:effects none\nrust function ping() -> int\n",
+        )
+        .unwrap();
+        // Deliberately no `Cargo.toml`, so `read_cargo_closure` returns `None`.
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "base"]);
+
+        let mut db = ProjectDatabase::new();
+        let root = db
+            .add_source_root(baml_db::SourceRootSpec::new(
+                &dir,
+                SourceRootKind::Workspace,
+            ))
+            .unwrap();
+        let text = std::fs::read_to_string(&main_baml).unwrap();
+        db.set_root_files(root, [(main_baml.as_path(), text.as_str())])
+            .unwrap();
+
+        let impact =
+            tier1_package_impact(&db, root, &dir, &dir, &dir, "HEAD", RustOptions::default());
+        assert_eq!(
+            impact,
+            PackageRustImpact::DirtyAll,
+            "when cargo metadata is unavailable, Tier 1 must stay DirtyAll even on clean HEAD"
         );
     }
 }

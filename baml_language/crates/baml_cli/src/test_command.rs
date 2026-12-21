@@ -1778,6 +1778,7 @@ impl TestArgs {
             fail_fast: FailFast,
             selected_impact: Option<baml_test_impact::SelectedTests>,
             priorities: Vec<(String, f64)>,
+            why: Vec<WhyPackage>,
             is_pure: bool,
             cache_slot: Option<(PathBuf, String)>,
             framing: NativeTestFraming,
@@ -1933,6 +1934,22 @@ impl TestArgs {
                     let root = roots[resolved_idx];
                     let resolved = &resolved_projects[resolved_idx];
 
+                    let is_pure = crate::test_cache::is_package_pure(db, root);
+                    let can_use_cache = !list
+                        && !invocation.no_cache
+                        && !env_no_cache
+                        && lib_overrides_valid
+                        && is_pure;
+                    let needs_isolated = has_throwing_init[resolved_idx]
+                        || package_needs_isolated_native_runner(resolved);
+                    if needs_isolated && !can_use_cache {
+                        pkg_results.push(PkgResult::Isolated {
+                            selected,
+                            invocation,
+                        });
+                        continue;
+                    }
+
                     let impact = match &invocation.since {
                         Some(rev) if invocation.narrow => Some(crate::since::spawn(
                             resolved,
@@ -1950,6 +1967,7 @@ impl TestArgs {
                     };
                     let priorities = join_priorities(ranking, reporter);
                     let mut fail_fast = invocation.fail_fast;
+                    let mut pkg_why = Vec::new();
                     let Ok(selected_impact) = resolve_impact_selection(
                         impact,
                         &mut fail_fast,
@@ -1958,7 +1976,7 @@ impl TestArgs {
                         true,
                         invocation.package.as_deref(),
                         invocation.since_explicit,
-                        invocation.why.then_some(&mut report.why),
+                        invocation.why.then_some(&mut pkg_why),
                     ) else {
                         pkg_results.push(PkgResult::Done {
                             name,
@@ -1974,13 +1992,7 @@ impl TestArgs {
                         continue;
                     };
 
-                    let is_pure = crate::test_cache::is_package_pure(db, root);
-                    let cache_slot = if !list
-                        && !invocation.no_cache
-                        && !env_no_cache
-                        && lib_overrides_valid
-                        && is_pure
-                    {
+                    let cache_slot = if can_use_cache {
                         let retain_ref = selected_impact
                             .as_ref()
                             .map(|s| (s.sites.as_slice(), s.known.as_deref()));
@@ -2012,7 +2024,10 @@ impl TestArgs {
                                 cached.passed_ms.clear();
                                 cached.failed_ms.clear();
                                 cached.tolerated_ms.clear();
-                                let mut part = TestReport::default();
+                                let mut part = TestReport {
+                                    why: pkg_why,
+                                    ..Default::default()
+                                };
                                 let mut summary = TestSummary::default();
                                 let command_failed =
                                     consume_flat_report(cached, &mut part, &mut summary);
@@ -2043,9 +2058,7 @@ impl TestArgs {
                         None
                     };
 
-                    if has_throwing_init[resolved_idx]
-                        || package_needs_isolated_native_runner(resolved)
-                    {
+                    if needs_isolated {
                         pkg_results.push(PkgResult::Isolated {
                             selected,
                             invocation,
@@ -2061,6 +2074,7 @@ impl TestArgs {
                             fail_fast,
                             selected_impact,
                             priorities,
+                            why: pkg_why,
                             is_pure,
                             cache_slot,
                             framing: NativeTestFraming::fresh(),
@@ -2458,10 +2472,11 @@ impl TestArgs {
                     for (pos, (name, label, immediate, batch_idx)) in run.into_iter().enumerate() {
                         listed |= batched[batch_idx].invocation.list;
                         let (exit, mut part) = if let Some(outputs) = unified_outputs.as_mut() {
-                            let Some(res) = outputs[pos].take() else {
+                            let Some((exit, mut part)) = outputs[pos].take() else {
                                 break 'merge;
                             };
-                            res
+                            part.why = std::mem::take(&mut batched[batch_idx].why);
+                            (exit, part)
                         } else if !shared_db_poisoned && let Some((db, _)) = shared_db.as_mut() {
                             let item = &batched[batch_idx];
                             let resolved = &resolved_projects[item.resolved_idx];
@@ -2642,13 +2657,15 @@ impl TestArgs {
                                 };
                                 Ok((exit, part))
                             })();
-                            match run_single {
+                            let (exit, mut part) = match run_single {
                                 Ok(res) => res,
                                 Err(error) => {
                                     crate::reporter::print_anyhow_error(&error);
                                     (ExitCode::Failure, TestReport::default())
                                 }
-                            }
+                            };
+                            part.why = std::mem::take(&mut batched[batch_idx].why);
+                            (exit, part)
                         } else {
                             // Unified build/run failed (mutating `shared_db`), so
                             // open a clean per-package session to isolate errors.
