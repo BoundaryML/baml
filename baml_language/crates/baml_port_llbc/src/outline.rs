@@ -18,9 +18,9 @@ use baml_codegen::Ty as B;
 use charon_lib::ast::llbc_ast as llbc;
 use charon_lib::ast::{
     BodyVisitable, BorrowKind, FieldId, FileId, FileName, FnPtr, FunDecl, FunDeclId, FunSource,
-    GenericArgs, GenericParams, ImplElem, LocalId, Operand, PathElem, Place, PlaceKind,
-    ProjectionElem, RefKind, Region, Rvalue, ScalarTy, SpanData, TraitRefKind, Ty, TyKind,
-    TypeDeclId, TypeVarId,
+    GenericArgs, GenericParams, GlobalDeclId, ImplElem, LocalId, Operand, PathElem, Place,
+    PlaceKind, ProjectionElem, RefKind, Region, Rvalue, ScalarTy, SpanData, Ty, TyKind, TypeDeclId,
+    TypeDeclRef, TypeSource, TypeVarId,
 };
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
@@ -54,6 +54,9 @@ pub(crate) struct Outline {
     /// The drops of the function's own that it does: those of what only its
     /// statements use.
     pub drops: BTreeSet<llbc::StatementId>,
+    /// The drops the function does when the statements leave it: those on
+    /// its way out of what is still its own.
+    pub leaving: Vec<llbc::Statement>,
     /// What its `Self` is, when its source names it.
     pub self_ty: Option<Ty>,
     /// The error of the function's `Result`, when the statements can return
@@ -80,6 +83,11 @@ pub(crate) struct Param {
     pub name: String,
     pub ty: Ty,
     pub pass: Pass,
+    /// Whether all of what it takes is there when the statements run: the
+    /// function moves no part of it out.
+    pub whole: bool,
+    /// Whether no other parameter can reach what it takes, or a part of it.
+    pub apart: bool,
 }
 
 /// How an outline gets a local of its function.
@@ -310,6 +318,10 @@ type Tried = HashMap<(Loc, Loc), Rc<Attempt>>;
 /// The leaf statements of a function that mention others, with those.
 type Leaves = Vec<(SpanData, BTreeSet<FunDeclId>)>;
 
+/// [`Leaves`], with how many copies of functions there were when they were
+/// read: a mention of a function is of its copy once that is made.
+type LeavesThen = (usize, Rc<Leaves>);
+
 /// What outliners found that does not depend on what is bound.
 #[derive(Default)]
 pub(crate) struct Memo {
@@ -317,13 +329,23 @@ pub(crate) struct Memo {
     /// What [`Outliner::try_stmts`] gave for the statements of each function,
     /// by where they start and end.
     tried: RefCell<HashMap<FunDeclId, Tried>>,
-    leaves: RefCell<HashMap<FunDeclId, Rc<Leaves>>>,
+    leaves: RefCell<HashMap<FunDeclId, LeavesThen>>,
     flat: RefCell<HashMap<FunDeclId, Rc<Flat>>>,
     /// Whether each function asked about is one only tests have.
     only_in_tests: RefCell<HashMap<FunDeclId, bool>>,
     /// What [`may_have_tests`] says of each file asked about.
     may_have_tests: RefCell<HashMap<FileId, bool>>,
+    /// The parts of locals that each function moves out, by local.
+    moved: RefCell<HashMap<FunDeclId, Rc<[Moved]>>>,
+    /// What [`borrows::lenders`] gives for each function asked about.
+    lenders: RefCell<HashMap<FunDeclId, Rc<Lenders>>>,
 }
+
+/// A local and the part of it that is moved out.
+type Moved = (usize, fields::Path);
+
+/// The locals that each local of a function may borrow from.
+type Lenders = BTreeMap<usize, BTreeSet<usize>>;
 
 impl Memo {
     /// Forgets `f`, whose body or types changed.
@@ -331,6 +353,8 @@ impl Memo {
         self.tried.get_mut().remove(&f);
         self.leaves.get_mut().remove(&f);
         self.flat.get_mut().remove(&f);
+        self.moved.get_mut().remove(&f);
+        self.lenders.get_mut().remove(&f);
     }
 }
 
@@ -406,6 +430,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
         if sites.is_empty() {
             return Err("no statement calls them".into());
         }
+
         if sites.iter().any(|s| s.file_id != span.file_id) {
             return Err("a call comes from another file".into());
         }
@@ -721,10 +746,97 @@ impl<'c, 'a> Outliner<'c, 'a> {
         Rc::clone(flat.or_insert_with(|| Rc::new(Flat::of(&own.body.body))))
     }
 
+    /// The parts of locals that the body of `own` moves out. A reference
+    /// gives none of what it refers to away.
+    fn moved(&self, own: &Own) -> Rc<[Moved]> {
+        let mut known = self.memo.moved.borrow_mut();
+        let moved = known.entry(own.d.def_id).or_insert_with(|| {
+            let locals = &own.body.locals.locals;
+            let mut out = vec![];
+            own.body.body.dyn_visit_in_body(|o: &Operand| {
+                if let Operand::Move(p) = o
+                    && matches!(p.kind, PlaceKind::Projection(_))
+                    && let Some((l, path)) = fields::path_in(self.cx, p)
+                    && !matches!(locals[LocalId::new(l)].ty.kind(), TyKind::Ref(..))
+                {
+                    out.push((l, path));
+                }
+            });
+            Rc::from(out)
+        });
+        Rc::clone(moved)
+    }
+
+    fn lenders(&self, own: &Own) -> Rc<Lenders> {
+        let mut known = self.memo.lenders.borrow_mut();
+        let lenders = known
+            .entry(own.d.def_id)
+            .or_insert_with(|| Rc::new(borrows::lenders(self.cx, &own.body.body)));
+        Rc::clone(lenders)
+    }
+
+    /// Says of each of `params`, those of one outline of `own`, whether it
+    /// is whole and apart from the others. Two that are of one local are
+    /// apart when neither is a part of the other. Of two locals, one that
+    /// holds no reference and is behind none is apart from all; one that
+    /// may borrow is apart from what it does not borrow from; and nothing
+    /// tells two apart that both may borrow, but that one of them is only
+    /// text and numbers, of which a copy crosses.
+    fn mark(&self, own: &Own, params: &mut [Param]) {
+        let locals = &own.body.locals.locals;
+        let behind = |p: &Param| borrows::may_borrow(&locals[LocalId::new(p.local)].ty);
+        let copied = |p: &Param| {
+            let mut copied = true;
+            p.ty.visit_once(|r: &TypeDeclRef| {
+                copied &= matches!(
+                    self.cx.adt(r),
+                    Adt::Unit | Adt::Str | Adt::String | Adt::Tuple | Adt::Vec | Adt::Option
+                );
+            });
+            copied
+        };
+        let moved = self.moved(own);
+        let mut lenders = None;
+        let mut borrows_from = |a: &Param, b: &Param| {
+            let lenders = lenders.get_or_insert_with(|| self.lenders(own));
+            lenders
+                .get(&a.local)
+                .is_some_and(|from| from.contains(&b.local))
+        };
+        let mut reaches = |q: &Param, p: &Param| {
+            if q.local == p.local {
+                return fields::overlap(&q.fields, &p.fields);
+            }
+            match (behind(q), behind(p)) {
+                (false, false) => false,
+                _ if copied(q) || copied(p) => false,
+                (true, true) => true,
+                (true, false) => borrows_from(q, p),
+                (false, true) => borrows_from(p, q),
+            }
+        };
+        let apart: Vec<bool> = (0..params.len())
+            .map(|i| {
+                let others = params.iter().enumerate().filter(|(j, _)| *j != i);
+                !others.into_iter().any(|(_, q)| reaches(q, &params[i]))
+            })
+            .collect();
+        for (p, apart) in params.iter_mut().zip(apart) {
+            p.apart = apart;
+            let gone = |(l, path): &(usize, fields::Path)| {
+                *l == p.local && fields::overlap(path, &p.fields)
+            };
+            p.whole = !moved.iter().any(gone);
+        }
+    }
+
     /// What [`mentioned`] gives for each leaf statement of `body`, the body of
     /// `f`.
     fn leaves(&self, f: FunDeclId, body: &llbc::Block) -> Rc<Leaves> {
-        if let Some(known) = self.memo.leaves.borrow().get(&f) {
+        let copies = self.cx.copy_ids.len();
+        if let Some((then, known)) = self.memo.leaves.borrow().get(&f)
+            && *then == copies
+        {
             return Rc::clone(known);
         }
         let leaves = RefCell::new(vec![]);
@@ -738,7 +850,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
         leaf_spans(body, &keep, &|_| false, &mut vec![]);
         let leaves = Rc::new(leaves.into_inner());
         let mut known = self.memo.leaves.borrow_mut();
-        known.insert(f, Rc::clone(&leaves));
+        known.insert(f, (copies, Rc::clone(&leaves)));
         leaves
     }
 
@@ -784,10 +896,11 @@ impl<'c, 'a> Outliner<'c, 'a> {
             after,
             epi,
         } = region(&body.body, span, &flat.leaving)?;
-        if !epi.is_empty() && !returns {
+        if !epi.ids.is_empty() && !returns {
             return Err("it leaves the function without a `return`".into());
         }
         let ids: BTreeSet<llbc::StatementId> = held.iter().map(|s| s.id).collect();
+        let last_held = held.last().map(|s| s.id);
 
         let returning = is_tail || matches!(last, syn::Stmt::Expr(syn::Expr::Return(_), _));
         // The epilogues run in the ported function, as its own return, and
@@ -807,7 +920,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
         let is_last = after.iter().all(ends);
         let mut taken: Vec<llbc::Statement> = held.into_iter().cloned().collect();
         for s in &mut taken {
-            unmarked(s, &|id| epi.contains(&id));
+            unmarked(s, &|id| epi.ids.contains(&id));
             // Nothing after them reads the flags of what they move.
             if returning && sets_drop_flag(&s.kind) && !is_named(body, &s.kind) {
                 s.kind = llbc::StatementKind::Nop;
@@ -917,8 +1030,58 @@ impl<'c, 'a> Outliner<'c, 'a> {
                 name,
                 ty,
                 pass,
+                whole: true,
+                apart: true,
             });
         }
+        self.mark(own, &mut params);
+        // The ways out of the function that start in the statements: at
+        // each `return`, and at their end when the function ends there.
+        let returned = epi.starts.iter().map(|start| flat.way_from(*start));
+        // What ends the body has its ends in it, each a `return`.
+        let ends_body = body.body.statements.last().map(|s| s.id) == last_held;
+        let ended = (is_tail && !ends_body).then(|| last_held.and_then(|l| flat.way_after(l)));
+        let mut leaving: Option<Vec<&llbc::Statement>> = None;
+        for way in returned.chain(ended) {
+            let way = way.ok_or("what follows a `return` of it is more than drops")?;
+            // The statements drop what they declare and what they are given.
+            let theirs = |l: LocalId| {
+                let local = &body.locals.locals[l];
+                let given = |p: &Param| {
+                    p.local == l.index()
+                        && p.pass == Pass::Value
+                        && !matches!(p.ty.kind(), TyKind::Ref(..))
+                };
+                !outside.contains(&l.index())
+                    || inside(&local.span.data(), span)
+                    || params.iter().any(given)
+            };
+            let own = |s: &&llbc::Statement| match &s.kind {
+                llbc::StatementKind::Drop { place, .. } => {
+                    self.cx.drops(&place.ty) && place.local_id().is_some_and(|l| !theirs(l))
+                }
+                _ => false,
+            };
+            let way: Vec<&llbc::Statement> = way.into_iter().filter(own).collect();
+            let same = |a: &&llbc::Statement, b: &&llbc::Statement| match (&a.kind, &b.kind) {
+                (
+                    llbc::StatementKind::Drop { place: a, .. },
+                    llbc::StatementKind::Drop { place: b, .. },
+                ) => a == b,
+                _ => false,
+            };
+            match &leaving {
+                Some(known)
+                    if known.len() != way.len()
+                        || !known.iter().zip(&way).all(|(a, b)| same(a, b)) =>
+                {
+                    return Err("its `return`s drop different values".into());
+                }
+                Some(_) => {}
+                None => leaving = Some(way),
+            }
+        }
+        let leaving: Vec<llbc::Statement> = leaving.into_iter().flatten().cloned().collect();
         // A result whose name a later local of the statements has would
         // return that one.
         for r in &results {
@@ -1037,7 +1200,11 @@ impl<'c, 'a> Outliner<'c, 'a> {
         });
         let by_field = (!shadowed)
             .then(|| fields::split(self.cx, &params, &tokens, &taken))
-            .flatten();
+            .flatten()
+            .map(|(mut params, tokens)| {
+                self.mark(own, &mut params);
+                (params, tokens)
+            });
         let whole = Outline {
             stmts: ids,
             first,
@@ -1046,6 +1213,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
             self_ty: names_self.then(|| own.self_ty.clone()).flatten(),
             exit,
             drops,
+            leaving,
             throws,
             source,
             callees: BTreeSet::new(),
@@ -1451,13 +1619,40 @@ fn mentioned(cx: &Cx, s: &llbc::Statement) -> BTreeSet<FunDeclId> {
     s.visit_once(|f: &FunDeclId| {
         out.insert(*f);
     });
-    // A generic function may call any method of an impl it is given.
+    // A closure is made where its type is named, and a global is read
+    // where it is: either can be what stays in Rust.
+    s.visit_once(|t: &TypeDeclId| {
+        if let Some(TypeSource::Closure { info }) = cx.k.type_decls.get(*t).map(|t| &t.src) {
+            out.insert(info.closure_body.id);
+        }
+    });
+    s.visit_once(|g: &GlobalDeclId| {
+        if let Some(g) = cx.k.global_decls.get(*g) {
+            g.visit_once(|f: &FunDeclId| {
+                out.insert(*f);
+            });
+        }
+    });
+    // A generic function may call any method of an impl it is given, or
+    // of an impl of a supertrait: the copy made for the types it is given
+    // at, where there is one.
     s.visit_once(|g: &GenericArgs| {
         for t in &g.trait_refs {
-            if let TraitRefKind::TraitImpl(r) = &t.0.skip_binder.kind
-                && let Some(imp) = cx.k.trait_impls.get(r.id)
-            {
-                out.extend(imp.methods.iter().map(|m| m.skip_binder.id));
+            let proof = &t.0.skip_binder;
+            let mut impls = BTreeSet::new();
+            crate::mentions::with_supertraits(cx.k, proof, &mut impls);
+            for imp in impls.into_iter().map(|id| &cx.k.trait_impls[id]) {
+                for m in &imp.methods {
+                    let m = m.skip_binder.id;
+                    out.insert(m);
+                    out.insert(crate::mentions::copy_of(
+                        cx,
+                        proof,
+                        imp,
+                        m,
+                        &mut BTreeSet::new(),
+                    ));
+                }
             }
         }
     });
@@ -1518,7 +1713,29 @@ struct Within<'b> {
     /// What follows them in their block.
     after: &'b [llbc::Statement],
     /// The epilogues nested in them.
-    epi: BTreeSet<llbc::StatementId>,
+    epi: Epilogues,
+}
+
+/// The epilogues nested in some statements (see [`epilogue`]).
+#[derive(Default)]
+struct Epilogues {
+    /// Their statements.
+    ids: BTreeSet<llbc::StatementId>,
+    /// The first statement of each.
+    starts: Vec<llbc::StatementId>,
+}
+
+impl Epilogues {
+    /// Adds the epilogue of `b`, which starts at `tail`.
+    fn add(&mut self, b: &llbc::Block, tail: usize) {
+        self.ids.extend(b.statements[tail..].iter().map(|s| s.id));
+        self.starts.extend(b.statements.get(tail).map(|s| s.id));
+    }
+
+    fn extend(&mut self, other: Epilogues) {
+        self.ids.extend(other.ids);
+        self.starts.extend(other.starts);
+    }
 }
 
 /// See [`Within`]. `leaving` is what [`breaks_that_leave`] finds in the body.
@@ -1528,7 +1745,7 @@ fn region<'b>(
     leaving: &BTreeSet<llbc::StatementId>,
 ) -> Result<Within<'b>, String> {
     let mut found: Vec<(&llbc::Block, usize)> = vec![];
-    let mut epi = BTreeSet::new();
+    let mut epi = Epilogues::default();
     within(b, span, leaving, &mut found, &mut epi);
     // A switch is not part of the source when all it holds is one branch
     // of an `if` before: the rest of a block whose other branch left it.
@@ -1542,9 +1759,8 @@ fn region<'b>(
         && let (Some(branch), None) = (held.next(), held.next())
     {
         found.clear();
-        epi = BTreeSet::new();
-        let tail = epilogue(branch, span, leaving);
-        epi.extend(branch.statements[tail..].iter().map(|s| s.id));
+        epi = Epilogues::default();
+        epi.add(branch, epilogue(branch, span, leaving));
         within(branch, span, leaving, &mut found, &mut epi);
     }
     let Some((block, _)) = found.first() else {
@@ -1675,7 +1891,7 @@ fn within<'b>(
     span: InFile,
     leaving: &BTreeSet<llbc::StatementId>,
     out: &mut Vec<(&'b llbc::Block, usize)>,
-    epi: &mut BTreeSet<llbc::StatementId>,
+    epi: &mut Epilogues,
 ) {
     for (i, s) in b.statements.iter().enumerate() {
         if leaves_inside(s, span, leaving, epi) {
@@ -1704,12 +1920,12 @@ fn leaves_inside(
     s: &llbc::Statement,
     span: InFile,
     leaving: &BTreeSet<llbc::StatementId>,
-    epi: &mut BTreeSet<llbc::StatementId>,
+    epi: &mut Epilogues,
 ) -> bool {
     struct Inside<'a> {
         span: InFile,
         leaving: &'a BTreeSet<llbc::StatementId>,
-        epi: BTreeSet<llbc::StatementId>,
+        epi: Epilogues,
         leaves: usize,
     }
     impl Inside<'_> {
@@ -1720,7 +1936,7 @@ fn leaves_inside(
                     return false;
                 }
             }
-            self.epi.extend(b.statements[tail..].iter().map(|s| s.id));
+            self.epi.add(b, tail);
             true
         }
 
@@ -1734,7 +1950,8 @@ fn leaves_inside(
                     true
                 }
                 llbc::StatementKind::Break(_) if self.leaving.contains(&s.id) => {
-                    self.epi.insert(s.id);
+                    self.epi.ids.insert(s.id);
+                    self.epi.starts.push(s.id);
                     true
                 }
                 llbc::StatementKind::StorageLive(_)
@@ -1750,7 +1967,7 @@ fn leaves_inside(
     let mut inside = Inside {
         span,
         leaving,
-        epi: BTreeSet::new(),
+        epi: Epilogues::default(),
         leaves: 0,
     };
     let ok = inside.stmt(s, 0) && inside.leaves > 0;

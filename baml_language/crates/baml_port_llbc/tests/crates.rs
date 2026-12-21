@@ -132,6 +132,45 @@ fn written() {
     port_and_run("written", &in_baml, &fns, &["written::Tally"]);
 }
 
+/// Statements left in Rust are lent what holds handles and is none: a `&`
+/// gets what the handles hold back in them, a `&mut` gives new ones, and
+/// the function drops what it owns when the statements leave it.
+#[test]
+fn lent() {
+    let fns = [
+        "lent::whole",
+        "lent::named_before",
+        "lent::through",
+        "lent::fields",
+        "lent::fails",
+        "lent::written",
+        "lent::left",
+        "lent::left_failing",
+        "lent::rewritten",
+        "lent::reached",
+        "lent::parted",
+    ];
+    let mut in_baml = vec!["lent::main", "lent::failed", "lent::rewrites"];
+    in_baml.extend(fns);
+    let boundary = port_with(
+        "lent",
+        &["--package", "lent", "--leaf", "keyring"],
+        &in_baml,
+        &fns,
+        &["lent::Options", "lent::Config"],
+    );
+    let said = [
+        "\nkeyring::Key := Leaf\n",
+        "\nlent::whole (options) := let stamped = stamp (& (* options) ,",
+        "\nlent::fields (config_options) := ",
+        "\nlent::written (options) := let refit = refit (& mut (* options) ,",
+        "\nlent::stamp_with := parameter `options`: another parameter may reach it\n",
+    ];
+    for said in said {
+        assert!(boundary.contains(said), "no {said:?} in:\n{boundary}");
+    }
+}
+
 #[test]
 fn outlines() {
     let boundary = port_with(

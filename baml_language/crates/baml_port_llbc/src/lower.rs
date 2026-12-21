@@ -1245,13 +1245,21 @@ impl<'a, 'b> Lower<'a, 'b> {
             body,
         };
         let propagate = Expr::Op(Op::FromResidual, vec![Expr::Local(residual)]);
+        let mut leave = self.outline_leaves(o);
+        leave.push(Stmt::Return(Some(propagate)));
         vec![Stmt::Match(
             result,
-            vec![
-                arm(done, ok, go_on),
-                arm(residual, err, vec![Stmt::Return(Some(propagate))]),
-            ],
+            vec![arm(done, ok, go_on), arm(residual, err, leave)],
         )]
+    }
+
+    /// What the function drops as it returns where the outline `o` says to.
+    fn outline_leaves(&mut self, o: &Outline) -> Block {
+        let mut out = vec![];
+        for s in &o.leaving {
+            self.stmt(s, &mut out);
+        }
+        out
     }
 
     /// A binder of BAML type `t`.
@@ -1346,11 +1354,28 @@ impl<'a, 'b> Lower<'a, 'b> {
         match &o.exit {
             Exit::Finishes if o.results.is_empty() => vec![Stmt::Expr(value)],
             Exit::Finishes => self.set_locals(value, o),
-            Exit::Always(t) => vec![Stmt::Return(Some(ok(self.ty(t), value)))],
+            Exit::Always(t) => {
+                let mut leave = self.outline_leaves(o);
+                if leave.is_empty() {
+                    return vec![Stmt::Return(Some(ok(self.ty(t), value)))];
+                }
+                // The value is made before the drops, as in the function.
+                let returned = if self.cx.is_unit(t) {
+                    leave.insert(0, Stmt::Expr(value));
+                    Expr::null()
+                } else {
+                    let made = self.fresh(Some("returned".into()), t.clone(), Origin::Temp);
+                    leave.insert(0, Stmt::Set(made, value));
+                    Expr::Local(made)
+                };
+                leave.push(Stmt::Return(Some(ok(self.ty(t), returned))));
+                leave
+            }
             Exit::ReturnsUnit => {
-                let leave = vec![Stmt::Return(
+                let mut leave = self.outline_leaves(o);
+                leave.push(Stmt::Return(
                     o.throws.as_ref().map(|_| ok(B::Null, Expr::null())),
-                )];
+                ));
                 let Some(t) = o.results_ty(self.cx, self.g) else {
                     return vec![Stmt::If(value, leave, vec![])];
                 };
@@ -1368,7 +1393,8 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let v = self.fresh(Some("returned".into()), t.clone(), Origin::Binder);
                 let t = self.ty(t);
                 let returned = ok(t.clone(), Expr::Local(v));
-                let leave = vec![Stmt::Return(Some(returned))];
+                let mut leave = self.outline_leaves(o);
+                leave.push(Stmt::Return(Some(returned)));
                 vec![Stmt::Match(
                     value,
                     vec![

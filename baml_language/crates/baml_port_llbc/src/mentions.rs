@@ -703,7 +703,7 @@ fn copied(cx: &Cx, copied_by: &BTreeMap<TypeDeclId, BTreeSet<FunDeclId>>) -> Vec
 
 /// The copy made of the method `m` of `imp` for the types `proof` uses it at,
 /// or `m`.
-fn copy_of(
+pub(crate) fn copy_of(
     cx: &Cx,
     proof: &TraitRef,
     imp: &TraitImpl,
@@ -721,7 +721,11 @@ fn copy_of(
 }
 
 /// The impl `proof` names and the impls of its supertraits.
-fn with_supertraits(k: &TranslatedCrate, proof: &TraitRef, out: &mut BTreeSet<TraitImplId>) {
+pub(crate) fn with_supertraits(
+    k: &TranslatedCrate,
+    proof: &TraitRef,
+    out: &mut BTreeSet<TraitImplId>,
+) {
     if let TraitRefKind::TraitImpl(r) = &proof.kind
         && let Some(imp) = k.trait_impls.get(r.id)
         && out.insert(r.id)

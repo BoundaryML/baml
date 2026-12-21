@@ -44,6 +44,22 @@ pub(super) fn of_ending(
     })
 }
 
+/// The locals that each local of `body` may borrow from.
+pub(super) fn lenders(cx: &Cx, body: &llbc::Block) -> BTreeMap<usize, BTreeSet<usize>> {
+    let mut lenders = Lenders {
+        cx,
+        of: BTreeMap::new(),
+    };
+    loop {
+        let before = lenders.count();
+        super::each_in(body, &mut |s| lenders.statement(s));
+        if lenders.count() == before {
+            break;
+        }
+    }
+    lenders.of
+}
+
 struct Lenders<'c, 'a> {
     cx: &'c Cx<'a>,
     /// The locals each local may borrow from.
@@ -52,7 +68,7 @@ struct Lenders<'c, 'a> {
 
 /// Whether a value of type `t` can hold a borrow. A type parameter stands
 /// for a type that may.
-fn may_borrow(t: &Ty) -> bool {
+pub(super) fn may_borrow(t: &Ty) -> bool {
     let mut found = false;
     t.dyn_visit(|t: &Ty| {
         found |= matches!(

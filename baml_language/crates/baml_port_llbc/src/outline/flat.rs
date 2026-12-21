@@ -2,9 +2,10 @@
 //! asks of each, so that an attempt reads the list and not the body.
 
 use std::any::Any;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use charon_lib::ast::llbc_ast as llbc;
 use charon_lib::ast::{BodyVisitable, LocalId, Ty, VisitBody};
@@ -38,6 +39,19 @@ pub(super) struct Flat {
     open: Vec<usize>,
     /// See [`super::breaks_that_leave`].
     pub(super) leaving: BTreeSet<llbc::StatementId>,
+    /// The way out of the function that starts with each statement that
+    /// has one, and the one that follows each that has one after it.
+    ways: HashMap<llbc::StatementId, (Option<Way>, Option<Way>)>,
+}
+
+/// The drops that run on a way out of the function, in turn: from a
+/// statement to the `return`, with nothing between them but drops, storage
+/// markers and drop flags.
+type Way = Option<Rc<Dropped>>;
+
+struct Dropped {
+    drop: llbc::Statement,
+    then: Way,
 }
 
 impl Visitor for Flat {
@@ -93,7 +107,68 @@ impl Flat {
         let mut flat = Flat::default();
         let ControlFlow::Continue(()) = VisitBody::visit(&mut flat, body);
         super::breaks_that_leave(body, false, &mut vec![], &mut flat.leaving);
+        flat.find_ways(body, None, &mut vec![]);
         flat
+    }
+
+    /// Finds the ways out of the statements of `b`. `follows` is the way
+    /// that follows `b`, and `loops` the one that follows each loop around
+    /// it, the innermost last.
+    fn find_ways(&mut self, b: &llbc::Block, follows: Option<Way>, loops: &mut Vec<Option<Way>>) {
+        use llbc::StatementKind as K;
+        let mut after = follows;
+        for s in b.statements.iter().rev() {
+            let from = match &s.kind {
+                K::Return => Some(None),
+                K::Break(n) => loops.iter().rev().nth(*n).cloned().flatten(),
+                K::Drop { .. } => after.clone().map(|then| {
+                    Some(Rc::new(Dropped {
+                        drop: s.clone(),
+                        then,
+                    }))
+                }),
+                K::StorageLive(_) | K::StorageDead(_) | K::Nop => after.clone(),
+                kind if super::sets_drop_flag(kind) => after.clone(),
+                K::Loop(inner) => {
+                    loops.push(after.clone());
+                    self.find_ways(inner, None, loops);
+                    loops.pop();
+                    None
+                }
+                K::Switch { branches, .. } => {
+                    for branch in branches {
+                        self.find_ways(branch, after.clone(), loops);
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if from.is_some() || after.is_some() {
+                self.ways.insert(s.id, (from.clone(), after));
+            }
+            after = from;
+        }
+    }
+
+    /// The drops on the way out of the function that starts with the
+    /// statement `from`, when it has one.
+    pub(super) fn way_from(&self, from: llbc::StatementId) -> Option<Vec<&llbc::Statement>> {
+        Some(Self::drops(self.ways.get(&from)?.0.as_ref()?))
+    }
+
+    /// The same for the way that follows the statement `after`.
+    pub(super) fn way_after(&self, after: llbc::StatementId) -> Option<Vec<&llbc::Statement>> {
+        Some(Self::drops(self.ways.get(&after)?.1.as_ref()?))
+    }
+
+    fn drops(way: &Way) -> Vec<&llbc::Statement> {
+        let mut out = vec![];
+        let mut at = way;
+        while let Some(dropped) = at {
+            out.push(&dropped.drop);
+            at = &dropped.then;
+        }
+        out
     }
 
     /// What is outside `taken`. The statements that are not outside are

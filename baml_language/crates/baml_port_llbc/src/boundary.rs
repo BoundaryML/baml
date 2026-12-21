@@ -2394,21 +2394,55 @@ fn outline_crosses(
             return Err(format!("parameter `{}` is in a handle", p.name));
         }
         let ty = p.param_ty();
-        gives_news |= matches!(ty.kind(), TyKind::Ref(_, inner, RefKind::Mut)
-            if !matches!(inner.kind(), TyKind::Adt(r) if is_handle(cx, bound_types, r)));
-        // What the statements write to a local of theirs that crosses by
-        // copy comes back as a new value of it, whatever its type.
-        if p.pass == Pass::Borrow(RefKind::Mut)
-            && let TyKind::Ref(_, inner, _) = ty.kind()
-            && plain_field(cx, inner, plain)
-            && !matches!(inner.kind(), TyKind::Adt(r) if is_handle(cx, bound_types, r))
-        {
-            sig.crosses(inner, Position::Nested)
-                .map_err(|why| format!("parameter `{}`: {why}", p.name))?;
+        let refused = |why| format!("parameter `{}`: {why}", p.name);
+        let TyKind::Ref(_, inner, kind) = ty.kind() else {
+            sig.crosses(&ty, Position::Param).map_err(refused)?;
+            continue;
+        };
+        if matches!(inner.kind(), TyKind::Adt(r) if is_handle(cx, bound_types, r)) {
+            sig.crosses(&ty, Position::Param).map_err(refused)?;
             continue;
         }
-        sig.crosses(&ty, Position::Param)
-            .map_err(|why| format!("parameter `{}`: {why}", p.name))?;
+        gives_news |= *kind == RefKind::Mut;
+        // What the statements write to a local of theirs that crosses by
+        // copy comes back as a new value of it, whatever its type.
+        let own = p.pass == Pass::Borrow(RefKind::Mut);
+        if own && plain_field(cx, inner, plain) {
+            sig.crosses(inner, Position::Nested).map_err(refused)?;
+            continue;
+        }
+        let needed = sig.needs.clone();
+        let crossed = sig.crosses(&ty, Position::Param);
+        if crossed.is_ok() && sig.needs.len() == needed.len() {
+            continue;
+        }
+        // What holds handles and is none is lent: it crosses as it does
+        // where it is moved, and comes back when the statements end.
+        let mut lent = Sig {
+            cx,
+            bound_types,
+            plain,
+            carried,
+            needs: BTreeSet::new(),
+            asks: None,
+            in_result: false,
+            lent: false,
+        };
+        let written = match kind {
+            RefKind::Shared => true,
+            RefKind::Mut => own || matches!(cx.pointee(inner), crate::writes::Pointee::Struct(_)),
+        };
+        if !written || lent.crosses(inner, Position::Nested).is_err() || !lent.needs.is_empty() {
+            crossed.map_err(refused)?;
+            continue;
+        }
+        if !p.whole {
+            return Err(refused("the function moves a part of it out".into()));
+        }
+        if *kind == RefKind::Shared && !p.apart {
+            return Err(refused("another parameter may reach it".into()));
+        }
+        sig.needs = needed;
     }
     sig.in_result = true;
     if let Some(e) = &o.throws {
@@ -2446,10 +2480,10 @@ fn outline_crosses(
     // A std handle of `rstd` is one whatever is bound.
     sig.needs.retain(|t| crate::os::handle(cx, t.id).is_none());
     if sig.needs.is_empty() {
-        Ok(())
-    } else {
-        Err("it needs types bound".into())
+        return Ok(());
     }
+    let names: Vec<String> = sig.needs.iter().map(|t| cx.item_key(t.id)).collect();
+    Err(format!("it needs types bound: {}", names.join(", ")))
 }
 
 /// The type of the field `f` (of variant `v`) of `r`, at its arguments.

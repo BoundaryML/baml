@@ -14,7 +14,35 @@ use proc_macro2::{Group, Ident, Spacing, TokenStream, TokenTree};
 use std::collections::BTreeMap;
 
 /// The fields that lead from a parameter to a part of it.
-type Path = Vec<(TypeDeclId, FieldId)>;
+pub(super) type Path = Vec<(TypeDeclId, FieldId)>;
+
+/// The local `p` is in, and the fields that lead from it to `p` or to what
+/// `p` is a part of: those of structs, up to the first step that is none.
+pub(super) fn path_in(cx: &Cx, p: &Place) -> Option<(usize, Path)> {
+    let mut elems = vec![];
+    let mut at = p;
+    let local = loop {
+        match &at.kind {
+            PlaceKind::Local(l) => break l.index(),
+            PlaceKind::Global(_) => return None,
+            PlaceKind::Projection(inner) => {
+                elems.push((&inner.0.ty, &inner.1));
+                at = &inner.0;
+            }
+        }
+    };
+    let mut fields = vec![];
+    for (of, elem) in elems.into_iter().rev() {
+        match (elem, cx.adt_of(of)) {
+            (ProjectionElem::Deref, _) if fields.is_empty() => {}
+            (ProjectionElem::Field(None, f), Some((Adt::Struct(_), r))) => {
+                fields.push((r.id, *f));
+            }
+            _ => break,
+        }
+    }
+    Some((local, fields))
+}
 
 /// `params` and `source` with each struct whose every use in `source` is of
 /// a field replaced by those fields; `None` when there is no such struct.
@@ -59,7 +87,7 @@ pub(super) fn split(
 
 /// Whether one of two paths leads to a part of what the other leads to, or
 /// to the same.
-fn overlap(a: &Path, b: &Path) -> bool {
+pub(super) fn overlap(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
@@ -72,32 +100,8 @@ struct Changed {
 impl Changed {
     /// `None` when `stmts` write `local` as a whole, or move any of it.
     fn of(cx: &Cx, stmts: &[&llbc::Statement], local: usize) -> Option<Self> {
-        // The struct fields that lead from `local` to `p`, if it is in it.
-        let path = |p: &Place| -> Option<Path> {
-            let mut elems = vec![];
-            let mut at = p;
-            loop {
-                match &at.kind {
-                    PlaceKind::Local(l) if l.index() == local => break,
-                    PlaceKind::Local(_) | PlaceKind::Global(_) => return None,
-                    PlaceKind::Projection(inner) => {
-                        elems.push((&inner.0.ty, &inner.1));
-                        at = &inner.0;
-                    }
-                }
-            }
-            let mut fields = vec![];
-            for (of, elem) in elems.into_iter().rev() {
-                match (elem, cx.adt_of(of)) {
-                    (ProjectionElem::Deref, _) if fields.is_empty() => {}
-                    (ProjectionElem::Field(None, f), Some((Adt::Struct(_), r))) => {
-                        fields.push((r.id, *f));
-                    }
-                    _ => break,
-                }
-            }
-            Some(fields)
-        };
+        let path =
+            |p: &Place| path_in(cx, p).and_then(|(l, fields)| (l == local).then_some(fields));
         let mut written = vec![];
         let mut moved = false;
         for s in stmts {
@@ -238,6 +242,8 @@ impl Paths<'_, '_, '_> {
             name: name.clone(),
             ty,
             pass,
+            whole: true,
+            apart: true,
         });
         (name, !by_value)
     }

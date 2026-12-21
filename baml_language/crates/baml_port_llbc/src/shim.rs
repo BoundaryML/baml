@@ -340,6 +340,8 @@ struct Body {
     n: usize,
     /// The new contents of each `&mut` parameter that crosses by copy.
     outs: Vec<String>,
+    /// Statements that follow the result: they give back what was lent.
+    after: Vec<String>,
 }
 
 impl Body {
@@ -353,7 +355,13 @@ impl Body {
     /// The whole body, which gives `result`.
     fn ending_in(self, result: String) -> String {
         let mut lines = self.lets;
-        lines.push(result);
+        if self.after.is_empty() {
+            lines.push(result);
+        } else {
+            lines.push(format!("let __out = {result};"));
+            lines.extend(self.after);
+            lines.push("__out".to_owned());
+        }
         if lines.iter().any(|l| l.contains("__arena")) {
             let arena = "let __arena = &crate::port_shim::Arena::default();";
             lines.insert(0, arena.to_owned());
@@ -814,7 +822,11 @@ impl<'c, 'a> Gen<'c, 'a> {
                 }
             };
             params.push(format!("{name}: {}", self.ty(&ty)?));
-            args.push(self.param(&mut b, &ty, &format!("__p{i}"))?);
+            let v = format!("__p{i}");
+            args.push(match self.lent_to(&ty) {
+                Some((inner, kind)) => self.lend(&mut b, inner, kind, &v)?,
+                None => self.param(&mut b, &ty, &v)?,
+            });
         }
         let call = format!("{module}::{}::{name}({})", outline::MODULE, args.join(", "));
         let set: Vec<String> = o.results.iter().map(outline::SetLocal::source).collect();
@@ -931,6 +943,138 @@ impl<'c, 'a> Gen<'c, 'a> {
             rest.unwrap_or_default()
         );
         Ok((item, b.ending_in(result)))
+    }
+
+    /// What `t` refers to and how, when it is a reference to what holds
+    /// handles and is none: a value BAML has, which the statements are lent.
+    fn lent_to<'t>(&self, t: &'t Ty) -> Option<(&'t Ty, RefKind)> {
+        let TyKind::Ref(_, inner, kind) = t.kind() else {
+            return None;
+        };
+        let handle = self.cx.static_ref(t).is_some()
+            || matches!(inner.kind(), TyKind::Adt(r) if self.handle(r).is_some());
+        (!handle && self.carries(inner)).then_some((inner, *kind))
+    }
+
+    /// Whether a value of `t` holds a handle that crossing takes what it
+    /// holds from: one of a value, not of a static reference.
+    fn carries(&self, t: &Ty) -> bool {
+        fn holds(g: &Gen, t: &Ty, seen: &mut BTreeSet<TypeDeclId>) -> bool {
+            if g.cx.static_ref(t).is_some() {
+                return false;
+            }
+            match t.kind() {
+                TyKind::Ref(_, t, _) | TyKind::Array(t, ..) | TyKind::Slice(t, _) => {
+                    holds(g, t, seen)
+                }
+                TyKind::Adt(r) => {
+                    g.cx.rust_type_name(r).is_some()
+                        || r.generics.types.iter().any(|t| holds(g, t, seen))
+                        || g.by_value.contains(&r.id)
+                            && seen.insert(r.id)
+                            && boundary::field_types(g.cx, r.id)
+                                .iter()
+                                .any(|t| holds(g, t, seen))
+                }
+                _ => false,
+            }
+        }
+        holds(self, t, &mut BTreeSet::new())
+    }
+
+    /// A reference to the Rust value of `t` built from the binding parameter
+    /// `v`, which takes what its handles hold. A `&mut` gives the binding of
+    /// what it has when the call ends as a new value; what a `&` has then
+    /// goes back in the same handles, which BAML may name elsewhere.
+    fn lend(&self, b: &mut Body, t: &Ty, kind: RefKind, v: &str) -> Result<String, String> {
+        match kind {
+            RefKind::Mut => {
+                let value = b.temp(&self.top(t, v)?);
+                b.outs.push(self.result(t, &value, true)?);
+                Ok(format!("&mut {value}"))
+            }
+            RefKind::Shared => {
+                let kept = b.temp(&format!("::core::clone::Clone::clone(&{v})"));
+                let value = b.temp(&self.top(t, v)?);
+                b.after
+                    .push(self.give_back(t, &format!("(&{kept})"), &value)?);
+                Ok(format!("&{value}"))
+            }
+        }
+    }
+
+    /// Statements that put what the handles of `new`, a Rust value of `t`,
+    /// hold in those of `old`, a reference to the binding it was built from.
+    fn give_back(&self, t: &Ty, old: &str, new: &str) -> Result<String, String> {
+        if !self.carries(t) {
+            return Ok(String::new());
+        }
+        let TyKind::Adt(r) = t.kind() else {
+            return Err(format!("lent type {}", self.cx.ty_str(t)));
+        };
+        if self.handle(r).is_some() {
+            return Ok(format!(
+                "*{old}.0.lock().expect(\"handle poisoned\") = ::core::option::Option::Some({new});"
+            ));
+        }
+        let arg = |i: usize| &r.generics.types[TypeVarId::new(i)];
+        let s = self.fresh();
+        let (o, n) = (format!("{s}_o"), format!("{s}_n"));
+        Ok(match self.cx.adt(r) {
+            Adt::Option => format!(
+                "if let (::core::option::Option::Some({o}), ::core::option::Option::Some({n})) = ({old}.as_ref(), {new}) {{ {} }}",
+                self.give_back(arg(0), &o, &n)?
+            ),
+            Adt::Vec => format!(
+                "for ({o}, {n}) in {old}.iter().zip({new}) {{ {} }}",
+                self.give_back(arg(0), &o, &n)?
+            ),
+            Adt::Box if !matches!(arg(0).kind(), TyKind::Slice(..)) => {
+                self.give_back(arg(0), old, &format!("(*{new})"))?
+            }
+            Adt::Tuple => {
+                let n = r.generics.types.iter().count();
+                let names: Vec<String> = (0..n).map(|i| format!("{s}_{i}")).collect();
+                let parts = (0..n)
+                    .map(|i| self.give_back(arg(i), &format!("(&{old}.{i})"), &names[i]))
+                    .collect::<Result<Vec<_>, _>>()?;
+                format!("let ({},) = {new}; {}", names.join(", "), parts.concat())
+            }
+            Adt::Struct(_) if self.by_value.contains(&r.id) && !self.has_lifetimes(r.id) => {
+                let given = self.conversion("give_back", r.id, &format!("{old}, {new}"), || {
+                    let TypeDeclKind::Struct(fs) = &self.cx.k.type_decls[r.id].kind else {
+                        return Err(format!("type {}", self.cx.item_key(r.id)));
+                    };
+                    let mut pat = vec![];
+                    let mut body = String::new();
+                    for (i, f) in fs.iter_enumerated() {
+                        if !self.carries(&f.ty) {
+                            pat.push(format!("{}: _", rust_field(f, i)));
+                            continue;
+                        }
+                        let local = format!("v_{}", i.index());
+                        pat.push(format!("{}: {local}", rust_field(f, i)));
+                        let name = binding_ident(&crate::cx::positional_or_named(f, i));
+                        let deref = if boxed(self.cx, r.id, &f.ty) { "*" } else { "" };
+                        body += &self.give_back(&f.ty, &format!("(&{deref}old.{name})"), &local)?;
+                    }
+                    Ok((
+                        format!(
+                            "(old: &{}, v: {})",
+                            self.binding_class(r.id, None),
+                            self.adt_ty(r)?
+                        ),
+                        format!(
+                            "let {} {{ {} }} = v; {body}",
+                            self.item_path(r.id)?,
+                            pat.join(", ")
+                        ),
+                    ))
+                })?;
+                format!("{given};")
+            }
+            other => return Err(format!("lent type {other:?}")),
+        })
     }
 
     /// The binding value of a local an outline sets, `v` of type `t`; see
