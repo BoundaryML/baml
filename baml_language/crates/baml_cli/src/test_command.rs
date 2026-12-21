@@ -707,18 +707,19 @@ impl Report for TestReport {
         Ok(())
     }
 
-    /// One object per test, then a terminal `{"summary": ...}` frame.
+    /// One object per test, optional `{"why": ...}` frame, then a terminal
+    /// `{"summary": ...}` frame (omitted for `--list`).
     fn jsonl(&self) -> Vec<serde_json::Value> {
         let mut lines: Vec<serde_json::Value> = self
             .tests
             .iter()
             .map(|test| serde_json::to_value(test).expect("a test result serializes"))
             .collect();
-        if let Some(summary) = &self.summary {
-            lines.push(serde_json::json!({ "summary": summary }));
-        }
         if !self.why.is_empty() {
             lines.push(serde_json::json!({ "why": self.why }));
+        }
+        if let Some(summary) = &self.summary {
+            lines.push(serde_json::json!({ "summary": summary }));
         }
         lines
     }
@@ -4919,5 +4920,47 @@ args = ["--color", "never", "--log", "warn"]
             "// Package.root()\nfunction f() -> int { 1 }"
         ));
         assert!(!source_mentions_reflection_api("let x = my_package.foo();"));
+    }
+
+    #[test]
+    fn jsonl_keeps_summary_as_terminal_frame_when_why_present() {
+        let with_summary = TestReport {
+            tests: vec![TestResult {
+                package: None,
+                id: "root::t".into(),
+                status: Some(TestStatus::Pass),
+                duration_ms: Some(1),
+                priority: None,
+            }],
+            summary: Some(TestSummary {
+                outcome: "pass".into(),
+                total: 1,
+                passed: 1,
+                ..TestSummary::default()
+            }),
+            why: vec![WhyPackage {
+                package: None,
+                since: "HEAD".into(),
+                fallback_reasons: vec![],
+                selected: vec![],
+                blockers: vec![],
+            }],
+        };
+        let frames = with_summary.jsonl();
+        assert_eq!(frames.len(), 3);
+        assert!(frames[1].get("why").is_some(), "why must precede summary");
+        assert!(
+            frames.last().unwrap().get("summary").is_some(),
+            "summary must remain the terminal JSONL frame"
+        );
+
+        let list_report = TestReport {
+            summary: None,
+            ..with_summary
+        };
+        let list_frames = list_report.jsonl();
+        assert_eq!(list_frames.len(), 2);
+        assert!(list_frames.iter().all(|f| f.get("summary").is_none()));
+        assert!(list_frames.last().unwrap().get("why").is_some());
     }
 }

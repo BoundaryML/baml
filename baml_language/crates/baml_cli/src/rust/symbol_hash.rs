@@ -37,7 +37,7 @@ use super::{RUST_VERSION, RustDirs};
 
 /// Schema version for on-disk symbol-hash snapshots. Bump whenever the hashing
 /// algorithm changes so stale snapshots are ignored safely.
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 
 /// On-disk snapshot persisted at
 /// `.baml/rust/target/<triple>/<profile>/symbol-hashes/<commit_sha>.json`.
@@ -284,7 +284,7 @@ pub(crate) fn hash_archive_bytes(
     }
 
     let index = ArchiveIndex::build(&members);
-    let (has_ctors, init_hash) = index.hash_constructors();
+    let (has_ctors, init_hash) = index.hash_constructors()?;
 
     let mut hashed = BTreeMap::new();
     for (item_path, c_symbol) in connectors {
@@ -292,7 +292,7 @@ pub(crate) fn hash_archive_bytes(
             bail!("connector symbol `{c_symbol}` for `{item_path}` not found in archive");
         };
         let (closure_hash, writable_statics) =
-            index.hash_root(GraphNode::Symbol(member_idx, sym_idx));
+            index.hash_root(GraphNode::Symbol(member_idx, sym_idx))?;
         hashed.insert(
             item_path.clone(),
             ConnectorHash {
@@ -459,7 +459,7 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
         }
     }
 
-    fn hash_constructors(&self) -> (bool, String) {
+    fn hash_constructors(&self) -> Result<(bool, String)> {
         let mut ctors: Vec<(String, String)> = Vec::new();
         for (m_idx, member) in self.members.iter().enumerate() {
             for section in member.file.sections() {
@@ -467,7 +467,8 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
                     continue;
                 };
                 if is_constructor_section(name) && section.size() > 0 {
-                    let (sec_hash, _) = self.hash_root(GraphNode::Section(m_idx, section.index()));
+                    let (sec_hash, _) =
+                        self.hash_root(GraphNode::Section(m_idx, section.index()))?;
                     // Hash `(section_name, closure_hash)` without `member.name`
                     // so recompiling an unrelated function in the same crate
                     // (which changes the CGU filename hash) does not perturb
@@ -477,7 +478,7 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
             }
         }
         if ctors.is_empty() {
-            return (false, String::new());
+            return Ok((false, String::new()));
         }
         ctors.sort();
         let mut hasher = Sha256::new();
@@ -488,12 +489,12 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
             hasher.update(sec_hash.as_bytes());
             hasher.update([0]);
         }
-        (true, hex::encode(hasher.finalize()))
+        Ok((true, hex::encode(hasher.finalize())))
     }
 
-    fn hash_root(&self, root: GraphNode) -> (String, BTreeSet<String>) {
+    fn hash_root(&self, root: GraphNode) -> Result<(String, BTreeSet<String>)> {
         let mut hasher = Sha256::new();
-        hasher.update(b"baml-sym-closure-v1\0");
+        hasher.update(b"baml-sym-closure-v2\0");
         let mut visited: HashMap<GraphNode, u64> = HashMap::new();
         let mut writable_statics: BTreeSet<String> = BTreeSet::new();
         let mut stack: Vec<GraphNode> = Vec::new();
@@ -554,7 +555,7 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
                         &mut hasher,
                         &mut visited,
                         &mut stack,
-                    );
+                    )?;
                 }
                 GraphNode::Section(m_idx, sec_idx) => {
                     let member = &self.members[m_idx];
@@ -574,12 +575,12 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
                         &mut hasher,
                         &mut visited,
                         &mut stack,
-                    );
+                    )?;
                 }
             }
         }
 
-        (hex::encode(hasher.finalize()), writable_statics)
+        Ok((hex::encode(hasher.finalize()), writable_statics))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -593,10 +594,10 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
         hasher: &mut Sha256,
         visited: &mut HashMap<GraphNode, u64>,
         stack: &mut Vec<GraphNode>,
-    ) {
+    ) -> Result<()> {
         let Ok(section) = member.file.section_by_index(sec_idx) else {
             hasher.update(b"ERR-SEC\0");
-            return;
+            return Ok(());
         };
         let kind = section.kind();
         hasher.update([section_kind_tag(kind)]);
@@ -658,68 +659,57 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
                             hasher.update(id.to_le_bytes());
                             hasher.update(eff_addend.to_le_bytes());
                         } else {
+                            let eff_addend =
+                                effective_symbol_addend(member, raw_bytes, off, &reloc)?;
                             let target_node = GraphNode::Symbol(m_idx, target_sym_idx);
                             let id = intern_node(target_node, visited, stack);
                             hasher.update(b"INT\0");
                             hasher.update(id.to_le_bytes());
-                            hasher.update(reloc.addend().to_le_bytes());
-                            // If a non-zero addend lands outside `target_sym`'s
-                            // inferred span (e.g. Mach-O local symbol + offset
-                            // into a merged constant section), also resolve the
-                            // target at the effective section offset.
-                            if reloc.addend() != 0
-                                && let Some((sym_start, sym_end)) =
-                                    member.symbol_span(target_sec_idx, target_sym_idx)
-                                && let Some(effective) =
-                                    sym_start.checked_add_signed(reloc.addend())
-                                && (effective < sym_start || effective >= sym_end)
-                            {
-                                let extra = resolve_section_target(
-                                    member,
-                                    m_idx,
-                                    target_sec_idx,
-                                    i64::try_from(effective).unwrap_or(i64::MAX),
-                                );
+                            hasher.update(eff_addend.to_le_bytes());
+                            if let Some(extra) = extra_symbol_span_target(
+                                member,
+                                m_idx,
+                                target_sec_idx,
+                                target_sym_idx,
+                                &reloc,
+                                eff_addend,
+                            ) {
                                 let extra_id = intern_node(extra, visited, stack);
                                 hasher.update(b"INT-OFF\0");
                                 hasher.update(extra_id.to_le_bytes());
                             }
                         }
                     } else if let Ok(raw_name) = target_sym.name() {
+                        let eff_addend = effective_symbol_addend(member, raw_bytes, off, &reloc)?;
                         let norm = normalize_symbol_name(member.format, raw_name);
                         if let Some(&(other_m, other_s)) = self.globals.get(&norm) {
                             let id =
                                 intern_node(GraphNode::Symbol(other_m, other_s), visited, stack);
                             hasher.update(b"ARC\0");
                             hasher.update(id.to_le_bytes());
-                            hasher.update(reloc.addend().to_le_bytes());
-                            if reloc.addend() != 0 {
-                                let other_member = &self.members[other_m];
-                                if let Ok(other_sym) = other_member.file.symbol_by_index(other_s)
-                                    && let Some(other_sec) = other_sym.section_index()
-                                    && let Some((sym_start, sym_end)) =
-                                        other_member.symbol_span(other_sec, other_s)
-                                    && let Some(effective) =
-                                        sym_start.checked_add_signed(reloc.addend())
-                                    && (effective < sym_start || effective >= sym_end)
-                                {
-                                    let extra = resolve_section_target(
-                                        other_member,
-                                        other_m,
-                                        other_sec,
-                                        i64::try_from(effective).unwrap_or(i64::MAX),
-                                    );
-                                    let extra_id = intern_node(extra, visited, stack);
-                                    hasher.update(b"ARC-OFF\0");
-                                    hasher.update(extra_id.to_le_bytes());
-                                }
+                            hasher.update(eff_addend.to_le_bytes());
+                            let other_member = &self.members[other_m];
+                            if let Ok(other_sym) = other_member.file.symbol_by_index(other_s)
+                                && let Some(other_sec) = other_sym.section_index()
+                                && let Some(extra) = extra_symbol_span_target(
+                                    other_member,
+                                    other_m,
+                                    other_sec,
+                                    other_s,
+                                    &reloc,
+                                    eff_addend,
+                                )
+                            {
+                                let extra_id = intern_node(extra, visited, stack);
+                                hasher.update(b"ARC-OFF\0");
+                                hasher.update(extra_id.to_le_bytes());
                             }
                         } else {
                             // External symbol (libc / BAML runtime / OS lib).
                             hasher.update(b"EXT\0");
                             hasher.update(norm.as_bytes());
                             hasher.update([0]);
-                            hasher.update(reloc.addend().to_le_bytes());
+                            hasher.update(eff_addend.to_le_bytes());
                         }
                     } else {
                         hasher.update(b"ANON-UNDEF\0");
@@ -740,15 +730,18 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
                     hasher.update(eff_addend.to_le_bytes());
                 }
                 RelocationTarget::Absolute => {
+                    let eff_addend = effective_symbol_addend(member, raw_bytes, off, &reloc)?;
                     hasher.update(b"ABS\0");
-                    hasher.update(reloc.addend().to_le_bytes());
+                    hasher.update(eff_addend.to_le_bytes());
                 }
                 _ => {
+                    let eff_addend = effective_symbol_addend(member, raw_bytes, off, &reloc)?;
                     hasher.update(b"OTHER-TGT\0");
-                    hasher.update(reloc.addend().to_le_bytes());
+                    hasher.update(eff_addend.to_le_bytes());
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -764,6 +757,165 @@ fn intern_node(
     visited.insert(node, id);
     stack.push(node);
     id
+}
+
+fn is_x86_64_elf_pcrel(arch: Architecture, reloc: &object::Relocation) -> bool {
+    matches!(
+        (arch, reloc.flags()),
+        (
+            Architecture::X86_64,
+            RelocationFlags::Elf { r_type }
+        ) if matches!(r_type.0, 2 | 4 | 9 | 24 | 41 | 42)
+    )
+}
+
+fn is_masked_relocation(arch: Architecture, reloc: &object::Relocation) -> bool {
+    match (arch, reloc.flags()) {
+        (Architecture::Aarch64, RelocationFlags::MachO { r_type, .. }) => {
+            matches!(r_type.0, 0 | 2 | 3 | 4 | 5 | 6 | 8 | 9)
+        }
+        (Architecture::Aarch64, RelocationFlags::Elf { r_type }) => r_type.0 == 257,
+        (Architecture::X86_64 | Architecture::I386, _) => matches!(reloc.size(), 32 | 64),
+        _ => false,
+    }
+}
+
+/// Decode the effective signed addend for a symbol-targeted relocation BEFORE
+/// `mask_relocation_bytes` zeroes the inline displacement slot.
+///
+/// Conservatively returns `Err` for any masked implicit-addend relocation form
+/// whose inline encoding is not explicitly supported, causing Tier 2 to fall
+/// back to Tier 1 `DirtyAll`.
+fn effective_symbol_addend(
+    member: &ParsedMember<'_>,
+    raw_bytes: Option<&[u8]>,
+    off: u64,
+    reloc: &object::Relocation,
+) -> Result<i64> {
+    if !reloc.has_implicit_addend() || !is_masked_relocation(member.arch, reloc) {
+        return Ok(reloc.addend());
+    }
+    let read_i32 = || -> Result<i64> {
+        let raw = raw_bytes.context("missing section bytes for implicit addend")?;
+        let off_usize = usize::try_from(off).context("relocation offset overflow")?;
+        let end = off_usize
+            .checked_add(4)
+            .context("relocation offset overflow")?;
+        if end > raw.len() {
+            bail!("relocation offset out of section bounds");
+        }
+        Ok(i64::from(i32::from_le_bytes([
+            raw[off_usize],
+            raw[off_usize + 1],
+            raw[off_usize + 2],
+            raw[off_usize + 3],
+        ])))
+    };
+    let read_i64 = || -> Result<i64> {
+        let raw = raw_bytes.context("missing section bytes for implicit addend")?;
+        let off_usize = usize::try_from(off).context("relocation offset overflow")?;
+        let end = off_usize
+            .checked_add(8)
+            .context("relocation offset overflow")?;
+        if end > raw.len() {
+            bail!("relocation offset out of section bounds");
+        }
+        Ok(i64::from_le_bytes([
+            raw[off_usize],
+            raw[off_usize + 1],
+            raw[off_usize + 2],
+            raw[off_usize + 3],
+            raw[off_usize + 4],
+            raw[off_usize + 5],
+            raw[off_usize + 6],
+            raw[off_usize + 7],
+        ]))
+    };
+    match (member.arch, reloc.flags()) {
+        // x86-64 COFF stores the symbol offset inline in the 4- or 8-byte slot
+        // (while `object` reports only the PC-relative bias in `reloc.addend()`).
+        (Architecture::X86_64, RelocationFlags::Coff { typ }) => match typ.0 {
+            // IMAGE_REL_AMD64_ADDR64
+            1 if reloc.size() == 64 => read_i64(),
+            // ADDR32 (2), ADDR32NB (3), REL32..REL32_5 (4..=9), SECREL (11)
+            2..=9 | 11 if reloc.size() == 32 => read_i32(),
+            other => bail!("unsupported x86_64 COFF implicit relocation type {other}"),
+        },
+        (Architecture::I386, RelocationFlags::Coff { typ }) => match typ.0 {
+            // DIR32 (6), DIR32NB (7), SECREL (11), REL32 (20)
+            6 | 7 | 11 | 20 if reloc.size() == 32 => read_i32(),
+            other => bail!("unsupported i386 COFF implicit relocation type {other}"),
+        },
+        // x86-64 Mach-O: symbol-targeted (`r_extern == 1`) relocations store
+        // the pure signed symbol offset inline in the 4- or 8-byte slot.
+        (Architecture::X86_64, RelocationFlags::MachO { r_type, .. }) => match r_type.0 {
+            // X86_64_RELOC_UNSIGNED
+            0 if reloc.size() == 64 => read_i64(),
+            0 if reloc.size() == 32 => read_i32(),
+            // SIGNED (1), BRANCH (2), GOT_LOAD (3), GOT (4),
+            // SIGNED_1 (6), SIGNED_2 (7), SIGNED_4 (8), TLV (9)
+            1..=4 | 6..=9 if reloc.size() == 32 => read_i32(),
+            other => bail!("unsupported x86_64 Mach-O implicit relocation type {other}"),
+        },
+        // AArch64 Mach-O: UNSIGNED pointer slots carry inline addends;
+        // instruction relocations carry explicit `ARM64_RELOC_ADDEND` folded
+        // into `reloc.addend()`.
+        (Architecture::Aarch64, RelocationFlags::MachO { r_type, .. }) => match r_type.0 {
+            0 if reloc.size() == 64 => read_i64(),
+            0 if reloc.size() == 32 => read_i32(),
+            2 | 3 | 4 | 5 | 6 | 8 | 9 => Ok(reloc.addend()),
+            other => bail!("unsupported aarch64 Mach-O implicit relocation type {other}"),
+        },
+        (arch, flags) => {
+            bail!("unsupported masked implicit-addend relocation: arch={arch:?}, flags={flags:?}")
+        }
+    }
+}
+
+/// If a symbol-targeted relocation's offset lands outside `target_sym`'s
+/// inferred `[sym_start, sym_end)` span (e.g. Mach-O local symbol + positive
+/// offset into a merged constant section), return the extra target node to
+/// intern so we never miss referenced bytes.
+fn extra_symbol_span_target(
+    member: &ParsedMember<'_>,
+    m_idx: usize,
+    target_sec_idx: SectionIndex,
+    target_sym_idx: SymbolIndex,
+    reloc: &object::Relocation,
+    eff_addend: i64,
+) -> Option<GraphNode> {
+    let (sym_start, sym_end) = member.symbol_span(target_sec_idx, target_sym_idx)?;
+    if is_x86_64_elf_pcrel(member.arch, reloc) {
+        // On ELF x86-64 PC-relative relocations (`R_X86_64_PC32`, etc.),
+        // `eff_addend = sym_offset - K` where `K >= 4` is the distance from the
+        // relocation slot to the next instruction. Negative/zero values (like
+        // `-4` for offset 0) stay at `target_sym` and must NOT be treated as
+        // stepping backward into a preceding symbol (e.g. an adjacent static).
+        let min_sym_off = eff_addend.checked_add(4)?;
+        if min_sym_off <= 0 {
+            return None;
+        }
+        let span_len = i64::try_from(sym_end.saturating_sub(sym_start)).ok()?;
+        if min_sym_off >= span_len {
+            // Since `K` can be 4..=8 depending on trailing immediates,
+            // conservatively intern the containing section when escaping the span.
+            return Some(GraphNode::Section(m_idx, target_sec_idx));
+        }
+        return None;
+    }
+    if eff_addend == 0 {
+        return None;
+    }
+    let effective = sym_start.checked_add_signed(eff_addend)?;
+    if effective < sym_start || effective >= sym_end {
+        return Some(resolve_section_target(
+            member,
+            m_idx,
+            target_sec_idx,
+            i64::try_from(effective).unwrap_or(i64::MAX),
+        ));
+    }
+    None
 }
 
 /// Resolve a section-targeted relocation, handling both explicit addends (ELF
@@ -782,6 +934,25 @@ fn resolve_section_reloc(
     reloc: &object::Relocation,
 ) -> (GraphNode, i64) {
     if !reloc.has_implicit_addend() {
+        if is_x86_64_elf_pcrel(member.arch, reloc) {
+            // For ELF x86-64 PC-relative relocations, `reloc.addend()` is
+            // `sec_offset - K` where `K` depends on the x86-64 instruction
+            // length after the displacement (4, 5, 6, or 8). If the target
+            // section holds a single symbol covering the entire section (such
+            // as rustc `-fdata-sections` `.bss._ZN...`), resolve that symbol
+            // cleanly; otherwise hash the whole section so we never mis-index
+            // into the wrong symbol (e.g. `.bss+0x4` landing on offset 0..8
+            // instead of offset 8..16).
+            if let Ok(sec) = member.file.section_by_index(target_sec_idx)
+                && let Some(syms) = member.section_symbols.get(&target_sec_idx)
+                && syms.len() == 1
+                && let Some((0, end)) = member.symbol_span(target_sec_idx, syms[0].1)
+                && end == sec.size()
+            {
+                return (GraphNode::Symbol(m_idx, syms[0].1), reloc.addend());
+            }
+            return (GraphNode::Section(m_idx, target_sec_idx), reloc.addend());
+        }
         let node = resolve_section_target(member, m_idx, target_sec_idx, reloc.addend());
         return (
             node,
@@ -988,6 +1159,15 @@ fn writable_static_key(
         .ok()
         .and_then(|s| s.name().ok())
         .unwrap_or("?");
+    // Per-item ELF sections (rustc `-fdata-sections`) carry the stable Rust
+    // mangled symbol name in the section name itself (e.g. `.bss._ZN...`).
+    for prefix in [".bss.", ".data.", ".tbss.", ".tdata."] {
+        if let Some(rest) = sec_name.strip_prefix(prefix)
+            && (rest.starts_with("_ZN") || rest.starts_with("_RN"))
+        {
+            return format!("local_sym:{rest}");
+        }
+    }
     format!("sec:{}:{sec_name}", member.name)
 }
 
@@ -1486,6 +1666,181 @@ pub extern "C" fn fn_b(x: i64) -> i64 {
         let h1 = hash_staticlib_connectors(&lib1, "prog", &connectors).unwrap();
         let h2 = hash_staticlib_connectors(&lib2, "prog", &connectors).unwrap();
 
+        assert_eq!(
+            diff_package_hashes(&h1, &h2),
+            PackageRustImpact::DirtyItems(BTreeSet::from(["root.fn_a".to_string()]))
+        );
+    }
+
+    fn pack_ar_archive(dir: &Path, archive_name: &str, members: &[(&str, &[u8])]) -> PathBuf {
+        let mut out = Vec::from(&b"!<arch>\n"[..]);
+        for (name, bytes) in members {
+            let mut header = format!(
+                "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                format!("{name}/"),
+                0,
+                0,
+                0,
+                "100644",
+                bytes.len(),
+            );
+            assert_eq!(header.len(), 60, "invalid ar header: {header:?}");
+            out.extend_from_slice(header.as_bytes());
+            header.clear();
+            out.extend_from_slice(bytes);
+            if !bytes.len().is_multiple_of(2) {
+                out.push(b'\n');
+            }
+        }
+        let lib_path = dir.join(archive_name);
+        std::fs::write(&lib_path, out).unwrap();
+        lib_path
+    }
+
+    fn build_clang_archive(
+        dir: &Path,
+        target: &str,
+        archive_name: &str,
+        units: &[(&str, &str)],
+    ) -> Option<PathBuf> {
+        let mut members: Vec<(String, Vec<u8>)> = Vec::new();
+        for (stem, src) in units {
+            let c_path = dir.join(format!("{stem}.c"));
+            let o_path = dir.join(format!("{stem}.o"));
+            std::fs::write(&c_path, src).unwrap();
+            let out = Command::new("clang")
+                .args(["-target", target, "-O2", "-c"])
+                .arg(&c_path)
+                .arg("-o")
+                .arg(&o_path)
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let bytes = std::fs::read(&o_path).ok()?;
+            members.push((format!("{stem}.o"), bytes));
+        }
+        let refs: Vec<(&str, &[u8])> = members
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+        Some(pack_ar_archive(dir, archive_name, &refs))
+    }
+
+    #[test]
+    fn cross_target_implicit_addends_detect_symbol_offset_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        for target in ["x86_64-pc-windows-msvc", "x86_64-apple-darwin"] {
+            let sub = tmp.path().join(target);
+            std::fs::create_dir_all(&sub).unwrap();
+            // Local-symbol target (`TABLE` defined in the same `.o`) AND
+            // archive-symbol target (`EXT_TABLE` defined in a separate `.o`).
+            let data_unit = "long long EXT_TABLE[2] = { 100, 200 };\n";
+            let v1 = r#"
+long long LOCAL_TABLE[2] = { 11, 22 };
+extern long long EXT_TABLE[2];
+long long read_local(void) { return LOCAL_TABLE[0]; }
+long long read_archive(void) { return EXT_TABLE[0]; }
+long long unchanged(long long x) { return x + 7; }
+"#;
+            let v2_local = v1.replace("LOCAL_TABLE[0]", "LOCAL_TABLE[1]");
+            let v2_archive = v1.replace("EXT_TABLE[0]", "EXT_TABLE[1]");
+
+            let Some(lib1) = build_clang_archive(
+                &sub,
+                target,
+                "libv1.a",
+                &[("data1", data_unit), ("code1", v1)],
+            ) else {
+                // Skip if `clang` / `ar` cannot cross-compile for this target.
+                continue;
+            };
+            let lib2_local = build_clang_archive(
+                &sub,
+                target,
+                "libv2_local.a",
+                &[("data2", data_unit), ("code2", &v2_local)],
+            )
+            .unwrap();
+            let lib2_archive = build_clang_archive(
+                &sub,
+                target,
+                "libv2_archive.a",
+                &[("data3", data_unit), ("code3", &v2_archive)],
+            )
+            .unwrap();
+
+            let connectors = vec![
+                ("root.read_local".to_string(), "read_local".to_string()),
+                ("root.read_archive".to_string(), "read_archive".to_string()),
+                ("root.unchanged".to_string(), "unchanged".to_string()),
+            ];
+            let h1 = hash_staticlib_connectors(&lib1, "prog", &connectors).unwrap();
+            let h2_local = hash_staticlib_connectors(&lib2_local, "prog", &connectors).unwrap();
+            let h2_archive = hash_staticlib_connectors(&lib2_archive, "prog", &connectors).unwrap();
+
+            assert_ne!(
+                h1.connectors["root.read_local"].closure_hash,
+                h2_local.connectors["root.read_local"].closure_hash,
+                "{target}: switching LOCAL_TABLE[0] -> LOCAL_TABLE[1] must change closure_hash"
+            );
+            assert_eq!(
+                diff_package_hashes(&h1, &h2_local),
+                PackageRustImpact::DirtyItems(BTreeSet::from(["root.read_local".to_string()])),
+                "{target}: local-symbol implicit addend edit must mark read_local dirty"
+            );
+            assert_ne!(
+                h1.connectors["root.read_archive"].closure_hash,
+                h2_archive.connectors["root.read_archive"].closure_hash,
+                "{target}: switching EXT_TABLE[0] -> EXT_TABLE[1] must change closure_hash"
+            );
+            assert_eq!(
+                diff_package_hashes(&h1, &h2_archive),
+                PackageRustImpact::DirtyItems(BTreeSet::from(["root.read_archive".to_string()])),
+                "{target}: archive-symbol implicit addend edit must mark read_archive dirty"
+            );
+        }
+    }
+
+    #[test]
+    fn cross_target_elf_x86_64_pcrel_does_not_couple_adjacent_statics() {
+        let tmp = tempfile::tempdir().unwrap();
+        let v1 = r#"
+long long A = 0;
+long long B = 0;
+long long fn_a(long long x) { A += x; return A; }
+long long fn_b(long long x) { B += x; return B; }
+"#;
+        let v2 = v1.replace("A += x;", "A += x * 3;");
+        let Some(lib1) = build_clang_archive(
+            tmp.path(),
+            "x86_64-unknown-linux-gnu",
+            "libelf1.a",
+            &[("e1", v1)],
+        ) else {
+            return;
+        };
+        let lib2 = build_clang_archive(
+            tmp.path(),
+            "x86_64-unknown-linux-gnu",
+            "libelf2.a",
+            &[("e2", &v2)],
+        )
+        .unwrap();
+
+        let connectors = vec![
+            ("root.fn_a".to_string(), "fn_a".to_string()),
+            ("root.fn_b".to_string(), "fn_b".to_string()),
+        ];
+        let h1 = hash_staticlib_connectors(&lib1, "prog", &connectors).unwrap();
+        let h2 = hash_staticlib_connectors(&lib2, "prog", &connectors).unwrap();
+
+        assert_eq!(
+            h1.connectors["root.fn_b"].writable_statics,
+            BTreeSet::from(["sym:B".to_string()]),
+            "R_X86_64_PC32 B-0x4 must NOT pull preceding static A into fn_b's writable_statics"
+        );
         assert_eq!(
             diff_package_hashes(&h1, &h2),
             PackageRustImpact::DirtyItems(BTreeSet::from(["root.fn_a".to_string()]))

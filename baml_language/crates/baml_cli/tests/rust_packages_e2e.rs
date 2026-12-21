@@ -2667,3 +2667,200 @@ impl impls::root::Namespace for Package {
         "comment-only Rust edit should keep pure BAML test pruned: {stdout}"
     );
 }
+
+#[test]
+fn incremental_rust_build_script_rerun_if_changed_outside_crate_dir() {
+    if cfg!(windows) {
+        return;
+    }
+    let project = Project::empty();
+    let dir = project.path("");
+    project.write(".gitignore", ".baml/\n");
+    project.write("ext_config.txt", "cfg-v1");
+    project.write(
+        "app/baml.toml",
+        "[package]\nname = \"build_rs_app\"\n\n[rust]\nprofile = \"dev\"\n",
+    );
+    project.write(
+        "app/baml_src/main.baml",
+        r#"
+//baml:effects none
+rust function ext_value() -> string
+
+test "calls rust" { assert.equal(ext_value(), "cfg-v1") }
+test "pure baml" { assert.equal(1 + 1, 2) }
+"#,
+    );
+    project.write(
+        "app/build.rs",
+        r#"
+fn main() {
+    println!("cargo:rerun-if-changed=../ext_config.txt");
+    let val = std::fs::read_to_string("../ext_config.txt").expect("ext_config.txt");
+    println!("cargo:rustc-env=BAML_EXT_VAL={}", val.trim());
+}
+"#,
+    );
+    project.write(
+        "app/baml_src/lib.rs",
+        r#"
+use baml_build_rs_app::{BamlStr, impls};
+
+baml_build_rs_app::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn ext_value() -> BamlStr {
+        env!("BAML_EXT_VAL").into()
+    }
+}
+"#,
+    );
+
+    let app_dir = dir.join("app");
+    let check = run_ci_cli(&app_dir, &["check", "--rust"]);
+    assert!(check.status.success(), "{}", text(&check));
+
+    common::git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    common::git(&dir, &["add", "."]);
+    common::git(&dir, &["commit", "--quiet", "-m", "base"]);
+
+    let warm = run_ci_cli(&app_dir, &["test", "--native", "--all"]);
+    assert!(warm.status.success(), "{}", text(&warm));
+    clear_symbol_hashes(&app_dir);
+
+    // Clean HEAD should select 0 tests.
+    let clean = run_ci_cli(
+        &app_dir,
+        &["test", "--native", "--list", "--since", "HEAD", "--why"],
+    );
+    assert!(clean.status.success(), "{}", text(&clean));
+    let clean_out = String::from_utf8_lossy(&clean.stdout);
+    let git_st = String::from_utf8_lossy(
+        &Command::new("git")
+            .current_dir(&dir)
+            .args(["status", "--short"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .into_owned();
+    assert!(
+        !clean_out.contains("root::calls rust"),
+        "clean HEAD should prune rust test:\nstdout={clean_out}\nstderr={}\ngit_status={git_st}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
+
+    // Edit `../ext_config.txt` read only by `build.rs` (tracked via `cargo:rerun-if-changed`).
+    project.write("ext_config.txt", "cfg-v2");
+
+    let out = run_ci_cli(&app_dir, &["test", "--native", "--list", "--since", "HEAD"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("root::calls rust"),
+        "editing build.rs rerun-if-changed external file must dirty Rust package: {stdout}"
+    );
+    assert!(
+        !stdout.contains("root::pure baml"),
+        "pure BAML test should stay pruned: {stdout}"
+    );
+}
+
+#[test]
+fn incremental_rust_sibling_comment_only_edit_invalidates_fs_read_test() {
+    if cfg!(windows) {
+        return;
+    }
+    let project = Project::empty();
+    let dir = project.path("");
+    project.write(".gitignore", ".baml/\n");
+    project.write(
+        "sibling/Cargo.toml",
+        "[package]\nname = \"sib_fs\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    let sib_src = "pub fn compute(x: i64) -> i64 { x.wrapping_mul(3) }\n";
+    project.write("sibling/src/lib.rs", sib_src);
+    project.write(
+        "app/baml.toml",
+        "[package]\nname = \"app_sib_fs\"\n\n[rust]\nprofile = \"dev\"\n",
+    );
+    project.write(
+        "app/baml_src/main.baml",
+        r#"
+//baml:effects none
+rust function calc(x: int) -> int
+
+test "calls calc" { assert.equal(calc(4), 12) }
+
+test "reads sibling rs" {
+    let f = baml.fs.open("../sibling/src/lib.rs", "r");
+    let text = f.text();
+    assert.is_true(text.length() > 0)
+}
+
+test "pure baml" { assert.equal(1 + 1, 2) }
+"#,
+    );
+    project.write(
+        "app/baml_src/lib.rs",
+        r#"
+use baml_app_sib_fs::impls;
+
+baml_app_sib_fs::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn calc(x: i64) -> i64 {
+        sib_fs::compute(x)
+    }
+}
+"#,
+    );
+
+    let app_dir = dir.join("app");
+    // Scaffold `app/Cargo.toml` first, then add sibling path dep `sib_fs`.
+    let _ = run_ci_cli(&app_dir, &["check"]);
+    let cargo_toml_path = app_dir.join("Cargo.toml");
+    let cargo_toml = fs::read_to_string(&cargo_toml_path).unwrap();
+    fs::write(
+        &cargo_toml_path,
+        cargo_toml.replace(
+            "[dependencies]\n",
+            "[dependencies]\nsib_fs = { path = \"../sibling\" }\n",
+        ),
+    )
+    .unwrap();
+
+    let check2 = run_ci_cli(&app_dir, &["check", "--rust"]);
+    assert!(check2.status.success(), "{}", text(&check2));
+
+    common::git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    common::git(&dir, &["add", "."]);
+    common::git(&dir, &["commit", "--quiet", "-m", "base"]);
+
+    // Warm Tier 2 snapshot on clean HEAD.
+    let warm = run_ci_cli(&app_dir, &["test", "--native", "--all"]);
+    assert!(warm.status.success(), "{}", text(&warm));
+
+    // Comment-only edit in the sibling path crate: Tier 2 narrows compiled Rust
+    // impact to Clean, but Tier 1 saw the sibling edit, so the FsRead test MUST run!
+    project.write(
+        "sibling/src/lib.rs",
+        &format!("// sibling comment edit\n{sib_src}"),
+    );
+
+    let out = run_ci_cli(&app_dir, &["test", "--native", "--list", "--since", "HEAD"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("root::reads sibling rs"),
+        "comment-only sibling crate edit must keep Tier 1 raw-file signal for FsRead tests: {stdout}"
+    );
+    assert!(
+        !stdout.contains("root::calls calc"),
+        "comment-only sibling edit should keep untouched annotated Rust caller pruned via Tier 2: {stdout}"
+    );
+    assert!(
+        !stdout.contains("root::pure baml"),
+        "pure BAML test should stay pruned: {stdout}"
+    );
+}

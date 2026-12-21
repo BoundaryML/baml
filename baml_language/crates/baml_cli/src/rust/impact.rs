@@ -187,13 +187,25 @@ pub(crate) fn tier1_package_impact(
     }
 
     // Check `.d` dep-info files in `.baml/rust/target/` for `include_str!` /
-    // `include_bytes!` / `cargo:rerun-if-changed` inputs outside the local
-    // crate directories. If dep-info is missing or unreadable, stay dirty.
+    // `include_bytes!` inputs outside the local crate directories, and check
+    // Cargo build-script (`build.rs`) `rerun-if-changed` / `rerun-if-env-changed`
+    // outputs. If either inventory is missing or unreadable, stay dirty.
     if dep_info_external_inputs_changed(
         &home_dir,
         top,
         base_commit,
         &closure.local_crate_names,
+        &closure.local_dirs,
+    )
+    .unwrap_or(true)
+    {
+        return PackageRustImpact::DirtyAll;
+    }
+    if build_script_external_inputs_changed(
+        &home_dir,
+        top,
+        base_commit,
+        &closure.local_build_scripts,
         &closure.local_dirs,
     )
     .unwrap_or(true)
@@ -411,6 +423,9 @@ pub(crate) fn record_clean_symbol_hashes(
 struct CargoClosure {
     local_dirs: BTreeSet<PathBuf>,
     local_crate_names: BTreeSet<String>,
+    /// Local user crates that declare a `custom-build` (`build.rs`) target:
+    /// `(package_name, canonical_manifest_dir)`.
+    local_build_scripts: Vec<(String, PathBuf)>,
     external_crates: BTreeSet<String>,
 }
 
@@ -461,10 +476,15 @@ fn read_cargo_closure(
             .args(extra);
         cmd.output().ok()
     };
-    let output = run_meta(&["--locked", "--offline"])
-        .filter(|o| o.status.success())
-        .or_else(|| run_meta(&["--offline"]).filter(|o| o.status.success()))
-        .or_else(|| run_meta(&[]).filter(|o| o.status.success()))?;
+    let output = run_meta(&["--locked", "--offline"]).filter(|o| o.status.success());
+    let output = match output {
+        Some(o) => o,
+        // With `--locked`, do not drop `--locked` and risk rewriting `Cargo.lock`.
+        None if rust_options.locked => return None,
+        None => run_meta(&["--offline"])
+            .filter(|o| o.status.success())
+            .or_else(|| run_meta(&[]).filter(|o| o.status.success()))?,
+    };
 
     let meta: CargoMetadata = serde_json::from_slice(&output.stdout).ok()?;
     let resolve = meta.resolve?;
@@ -491,6 +511,7 @@ fn read_cargo_closure(
     let mut stack: Vec<&str> = vec![root_pkg.id.as_str()];
     let mut local_dirs = BTreeSet::new();
     let mut local_crate_names = BTreeSet::new();
+    let mut local_build_scripts = Vec::new();
     let mut external_crates = BTreeSet::new();
 
     while let Some(id) = stack.pop() {
@@ -514,9 +535,13 @@ fn read_cargo_closure(
                     if is_generated || is_sdk {
                         continue;
                     }
-                    local_dirs.insert(canon);
+                    local_dirs.insert(canon.clone());
                     let mut added_target = false;
+                    let mut has_build_script = false;
                     for target in &pkg.targets {
+                        if target.kind.iter().any(|k| k == "custom-build") {
+                            has_build_script = true;
+                        }
                         if target.kind.iter().any(|k| {
                             matches!(
                                 k.as_str(),
@@ -526,6 +551,9 @@ fn read_cargo_closure(
                             local_crate_names.insert(target.name.replace('-', "_"));
                             added_target = true;
                         }
+                    }
+                    if has_build_script {
+                        local_build_scripts.push((pkg.name.clone(), canon));
                     }
                     if !added_target {
                         local_crate_names.insert(pkg.name.replace('-', "_"));
@@ -545,6 +573,7 @@ fn read_cargo_closure(
     Some(CargoClosure {
         local_dirs,
         local_crate_names,
+        local_build_scripts,
         external_crates,
     })
 }
@@ -765,6 +794,195 @@ fn dep_info_external_inputs_changed(
         }
     }
     Ok(false)
+}
+
+/// Inspect Cargo build-script output files (`<target>/**/build/<pkg>-*/output`)
+/// for local crates with a `custom-build` (`build.rs`) target to catch
+/// `cargo:rerun-if-changed` / `cargo::rerun-if-changed` inputs outside the
+/// local crate directories and `rerun-if-env-changed` dependencies.
+///
+/// Returns `Ok(true)` (conservatively dirty) whenever `.baml/rust/target/` is
+/// absent, any build-script crate has no readable `output` file, any
+/// `rerun-if-env-changed` directive is present, or any external watched path
+/// changed vs `base_commit` (or lives outside the git repo).
+fn build_script_external_inputs_changed(
+    home_dir: &Path,
+    top: &Path,
+    base_commit: &str,
+    local_build_scripts: &[(String, PathBuf)],
+    local_dirs: &BTreeSet<PathBuf>,
+) -> Result<bool> {
+    if local_build_scripts.is_empty() {
+        return Ok(false);
+    }
+    let target = RustDirs::of(home_dir).target();
+    if !target.is_dir() {
+        return Ok(true);
+    }
+
+    // Collect build-script stdout files across both Cargo target layouts:
+    // - Classic layout: `<target>/**/build/<pkg>-<hash>/output`
+    // - New layout (Cargo 1.95+): `<target>/**/build/<pkg>/<hash>/run/stdout`
+    // Stored as `(pkg_key, output_file)` where `pkg_key` is either `<pkg>-<hash>`
+    // (matched via `matches_cargo_hash_dir`) or exact `<pkg>`.
+    let mut build_outputs: Vec<(String, PathBuf, bool)> = Vec::new();
+    let mut stack = vec![target];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            if name == "incremental" || name == "symbol-hashes" || name == ".fingerprint" {
+                continue;
+            }
+            if name == "build" {
+                let Ok(build_entries) = std::fs::read_dir(&path) else {
+                    continue;
+                };
+                for b_entry in build_entries.flatten() {
+                    let b_path = b_entry.path();
+                    if !b_path.is_dir() {
+                        continue;
+                    }
+                    let Some(dir_name) = b_entry.file_name().to_str().map(str::to_owned) else {
+                        continue;
+                    };
+                    // Classic layout: `build/<pkg>-<hash>/output`
+                    let classic_output = b_path.join("output");
+                    if classic_output.is_file() {
+                        build_outputs.push((dir_name.clone(), classic_output, false));
+                    }
+                    // New layout: `build/<pkg>/<hash>/run/stdout`
+                    if let Ok(hash_entries) = std::fs::read_dir(&b_path) {
+                        for h_entry in hash_entries.flatten() {
+                            let h_path = h_entry.path();
+                            if !h_path.is_dir() {
+                                continue;
+                            }
+                            let new_stdout = h_path.join("run/stdout");
+                            if new_stdout.is_file() {
+                                build_outputs.push((dir_name.clone(), new_stdout, true));
+                            }
+                        }
+                    }
+                }
+            } else {
+                stack.push(path);
+            }
+        }
+    }
+
+    let mut extra_paths: BTreeSet<PathBuf> = BTreeSet::new();
+    for (pkg_name, manifest_dir) in local_build_scripts {
+        let underscored = pkg_name.replace('-', "_");
+        let mut found_output = false;
+        for (dir_name, output_file, exact_name) in &build_outputs {
+            let matched = if *exact_name {
+                dir_name == pkg_name || dir_name == &underscored
+            } else {
+                matches_cargo_hash_dir(dir_name, pkg_name)
+                    || matches_cargo_hash_dir(dir_name, &underscored)
+            };
+            if !matched {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(output_file) else {
+                return Ok(true);
+            };
+            found_output = true;
+            for line in text.lines() {
+                let Some(directive) = line
+                    .strip_prefix("cargo::")
+                    .or_else(|| line.strip_prefix("cargo:"))
+                else {
+                    continue;
+                };
+                if directive.starts_with("rerun-if-env-changed=") {
+                    // Environment variables are outside git history; stay dirty
+                    // (Tier 2 can still narrow if compiled objects match).
+                    return Ok(true);
+                }
+                if let Some(raw_path) = directive.strip_prefix("rerun-if-changed=") {
+                    let raw_path = raw_path.trim();
+                    if raw_path.is_empty() {
+                        continue;
+                    }
+                    let p = PathBuf::from(raw_path);
+                    let abs = if p.is_absolute() {
+                        p
+                    } else {
+                        manifest_dir.join(p)
+                    };
+                    let canon = dunce::canonicalize(&abs).unwrap_or(abs);
+                    if !local_dirs.iter().any(|d| canon.starts_with(d))
+                        && !canon.starts_with(home_dir.join(".baml"))
+                    {
+                        extra_paths.insert(canon);
+                    }
+                }
+            }
+        }
+        if !found_output {
+            return Ok(true);
+        }
+    }
+
+    for path in extra_paths {
+        if !path.starts_with(top) || path_changed_vs_commit(&path, top, base_commit)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn matches_cargo_hash_dir(dir_name: &str, pkg_name: &str) -> bool {
+    let Some(rest) = dir_name.strip_prefix(pkg_name) else {
+        return false;
+    };
+    let Some(hash) = rest.strip_prefix('-') else {
+        return false;
+    };
+    !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn path_changed_vs_commit(abs_path: &Path, top: &Path, base_commit: &str) -> Result<bool> {
+    match std::fs::symlink_metadata(abs_path) {
+        Ok(meta) if meta.is_dir() => {
+            let Ok(rel) = abs_path.strip_prefix(top) else {
+                return Ok(true);
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let diff = git_output(top, &["diff", "--name-only", base_commit, "--", &rel_str])?;
+            if !diff.is_empty() {
+                return Ok(true);
+            }
+            let untracked = git_output(
+                top,
+                &["ls-files", "--others", "--exclude-standard", "--", &rel_str],
+            )?;
+            Ok(!untracked.is_empty())
+        }
+        Ok(meta) if meta.is_file() => file_changed_vs_commit(abs_path, top, base_commit),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // Missing on disk now: check if either a file or directory existed
+            // at `base_commit`.
+            let Ok(rel) = abs_path.strip_prefix(top) else {
+                return Ok(true);
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let tree = git_output(
+                top,
+                &["ls-tree", "-r", "--name-only", base_commit, "--", &rel_str],
+            )?;
+            Ok(!tree.is_empty())
+        }
+        _ => Ok(true),
+    }
 }
 
 fn parse_dep_info_paths(text: &str) -> Vec<PathBuf> {
@@ -1024,6 +1242,132 @@ checksum = "bbb"
             impact,
             PackageRustImpact::DirtyAll,
             "when cargo metadata is unavailable, Tier 1 must stay DirtyAll even on clean HEAD"
+        );
+    }
+
+    #[test]
+    fn read_cargo_closure_respects_locked_flag_without_mutating_lockfile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let manifest = dir.join("Cargo.toml");
+        std::fs::write(
+            &manifest,
+            "[package]\nname = \"locked_probe\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "pub fn x() -> i64 { 1 }\n").unwrap();
+        // Deliberately omit `Cargo.lock` so `cargo metadata --locked --offline` fails.
+        let lockfile = dir.join("Cargo.lock");
+        assert!(!lockfile.exists());
+
+        let locked_opts = RustOptions {
+            locked: true,
+            ..RustOptions::default()
+        };
+        let closure = read_cargo_closure(&manifest, &dir, locked_opts);
+        assert!(
+            closure.is_none(),
+            "--locked must return None (DirtyAll) when Cargo.lock is missing/stale"
+        );
+        assert!(
+            !lockfile.exists(),
+            "--locked must NOT retry without --locked and create Cargo.lock"
+        );
+    }
+
+    #[test]
+    fn build_script_external_inputs_detects_rerun_if_changed_and_env() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let pkg_dir = dir.join("app");
+        let ext_file = dir.join("external.txt");
+        let ext_dir = dir.join("ext_dir");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        std::fs::write(&ext_file, "v1").unwrap();
+        std::fs::write(ext_dir.join("a.txt"), "one").unwrap();
+
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "base"]);
+
+        let scripts = vec![("my-app".to_string(), pkg_dir.clone())];
+        let local_dirs = BTreeSet::from([pkg_dir.clone()]);
+
+        // 1. Missing `.baml/rust/target/` => conservatively dirty.
+        assert!(
+            build_script_external_inputs_changed(&pkg_dir, &dir, "HEAD", &scripts, &local_dirs)
+                .unwrap()
+        );
+
+        // 2. Unrelated prefix (`my-app-extra-<hash>`) must NOT satisfy `my-app`.
+        let unrelated_dir = RustDirs::of(&pkg_dir)
+            .target()
+            .join("x86_64-unknown-linux-gnu/debug/build/my-app-extra-0123456789abcdef");
+        std::fs::create_dir_all(&unrelated_dir).unwrap();
+        std::fs::write(unrelated_dir.join("output"), "").unwrap();
+        assert!(
+            build_script_external_inputs_changed(&pkg_dir, &dir, "HEAD", &scripts, &local_dirs)
+                .unwrap()
+        );
+
+        // 3. Matching build output watching `../external.txt` and `../ext_dir` is clean on HEAD.
+        let build_out_dir = RustDirs::of(&pkg_dir)
+            .target()
+            .join("x86_64-unknown-linux-gnu/debug/build/my-app-0123456789abcdef");
+        std::fs::create_dir_all(&build_out_dir).unwrap();
+        let output_file = build_out_dir.join("output");
+        std::fs::write(
+            &output_file,
+            "cargo:rerun-if-changed=../external.txt\ncargo::rerun-if-changed=../ext_dir\n",
+        )
+        .unwrap();
+        assert!(
+            !build_script_external_inputs_changed(&pkg_dir, &dir, "HEAD", &scripts, &local_dirs)
+                .unwrap()
+        );
+
+        // 4. Editing `../external.txt` marks dirty.
+        std::fs::write(&ext_file, "v2").unwrap();
+        assert!(
+            build_script_external_inputs_changed(&pkg_dir, &dir, "HEAD", &scripts, &local_dirs)
+                .unwrap()
+        );
+        std::fs::write(&ext_file, "v1").unwrap();
+        assert!(
+            !build_script_external_inputs_changed(&pkg_dir, &dir, "HEAD", &scripts, &local_dirs)
+                .unwrap()
+        );
+
+        // 5. Adding an untracked file inside watched `../ext_dir` marks dirty.
+        std::fs::write(ext_dir.join("b.txt"), "two").unwrap();
+        assert!(
+            build_script_external_inputs_changed(&pkg_dir, &dir, "HEAD", &scripts, &local_dirs)
+                .unwrap()
+        );
+        std::fs::remove_file(ext_dir.join("b.txt")).unwrap();
+
+        // 6. `rerun-if-env-changed` stays conservatively dirty.
+        std::fs::write(&output_file, "cargo::rerun-if-env-changed=MY_SECRET\n").unwrap();
+        assert!(
+            build_script_external_inputs_changed(&pkg_dir, &dir, "HEAD", &scripts, &local_dirs)
+                .unwrap()
         );
     }
 }

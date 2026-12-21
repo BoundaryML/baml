@@ -490,19 +490,24 @@ fn analyze(
         }
     }
 
+    // Capture Tier 1 dirtiness BEFORE Tier 2 narrowing: a comment-only edit in
+    // a sibling path crate can be narrowed to `Clean` by Tier 2 while still
+    // modifying the raw file observed by BAML tests with `FsRead`.
+    let tier1_rust_dirty = !rust_impact.is_empty();
+
     // Tier 2: if a native test run has a cached baseline symbol-hash snapshot
     // for `commit`, narrow any Tier-1 `DirtyAll` packages to the exact BAML
     // items whose compiled machine-code / shared-static closure changed.
     if let Some(ctx) = rust_ctx
-        && !rust_impact.is_empty()
+        && tier1_rust_dirty
     {
         narrow_with_tier2(&db, package, top, commit, ctx, &mut rust_impact);
     }
 
     // Any raw edit to a Rust-managed file (even a comment-only edit where
-    // Tier 2 returns `Clean`) or any dirty Rust input can be observed by tests
-    // with `FsRead` (e.g. `baml.fs.read("baml_src/lib.rs")`).
-    let rust_sources_changed = any_rust_files_changed || !rust_impact.is_empty();
+    // Tier 2 returns `Clean`) or any dirty Tier-1 Rust input can be observed by
+    // tests with `FsRead` (e.g. `baml.fs.read("../sibling/src/lib.rs")`).
+    let rust_sources_changed = any_rust_files_changed || tier1_rust_dirty;
 
     // The graph walks every body on this thread; infer them in parallel first.
     // (The base revision's are inferred by the compile check below.)
