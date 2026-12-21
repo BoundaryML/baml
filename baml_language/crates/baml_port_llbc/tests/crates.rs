@@ -134,7 +134,9 @@ fn written() {
 
 /// Statements left in Rust are lent what holds handles and is none: a `&`
 /// gets what the handles hold back in them, a `&mut` gives new ones, and
-/// the function drops what it owns when the statements leave it.
+/// the function drops what it owns when the statements leave it. Those that
+/// move a part of a handle out run to the end of the function, where they
+/// drop the rest of it: after all that the function made later.
 #[test]
 fn lent() {
     let fns = [
@@ -149,6 +151,8 @@ fn lent() {
         "lent::rewritten",
         "lent::reached",
         "lent::parted",
+        "lent::ended",
+        "lent::ended_after",
     ];
     let mut in_baml = vec!["lent::main", "lent::failed", "lent::rewrites"];
     in_baml.extend(fns);
@@ -165,6 +169,9 @@ fn lent() {
         "\nlent::fields (config_options) := ",
         "\nlent::written (options) := let refit = refit (& mut (* options) ,",
         "\nlent::stamp_with := parameter `options`: another parameter may reach it\n",
+        "\nlent::Plan<Key> := holds keyring::Ring\n",
+        "\nlent::ended (plan) := let ring = plan . ring ;",
+        "\nlent::ended_after (id, plan) := let witness = Key :: new (id + 3) ;",
     ];
     for said in said {
         assert!(boundary.contains(said), "no {said:?} in:\n{boundary}");

@@ -568,8 +568,15 @@ impl<'c, 'a> Outliner<'c, 'a> {
     ) -> Result<Vec<Outline>, String> {
         let spans: Vec<(Loc, Loc)> = stmts.iter().map(|s| syn_span(s.span())).collect();
         let mut by_stmt: BTreeMap<usize, Vec<SpanData>> = BTreeMap::new();
+        // What the function does at its end, such as the drop of what is left
+        // of a value, is done with its last statement.
+        let ends = |site: &SpanData| {
+            let at = (site.beg.line as usize, site.beg.col as usize);
+            (tail && spans.last().is_some_and(|last| last.1 <= at)).then(|| spans.len() - 1)
+        };
         for site in sites {
             let at = spans.iter().position(|s| contains(*s, site));
+            let at = at.or_else(|| ends(site));
             let at = at.ok_or("no statements hold every call")?;
             by_stmt.entry(at).or_default().push(*site);
         }
@@ -1058,16 +1065,29 @@ impl<'c, 'a> Outliner<'c, 'a> {
                     || inside(&local.span.data(), span)
                     || params.iter().any(given)
             };
-            let mut own = |s: &&llbc::Statement| match &s.kind {
-                llbc::StatementKind::Drop { place, .. } => {
-                    place.local_id().is_some_and(|l| !theirs(l))
-                        && *dropping
-                            .entry(place.ty.clone())
-                            .or_insert_with(|| self.cx.drops(&place.ty))
+            // The statements drop what is theirs when they end: before the
+            // function drops what it still owns, as Rust must.
+            let mut kept: Vec<&llbc::Statement> = vec![];
+            for s in way {
+                let llbc::StatementKind::Drop { place, .. } = &s.kind else {
+                    continue;
+                };
+                let Some(l) = place.local_id() else {
+                    continue;
+                };
+                let drops = dropping
+                    .entry(place.ty.clone())
+                    .or_insert_with(|| self.cx.drops(&place.ty));
+                if !*drops {
+                    continue;
                 }
-                _ => false,
-            };
-            let way: Vec<&llbc::Statement> = way.into_iter().filter(&mut own).collect();
+                if !theirs(l) {
+                    kept.push(s);
+                } else if !kept.is_empty() {
+                    return Err("it would drop a value before one made after it".into());
+                }
+            }
+            let way = kept;
             let same = |a: &&llbc::Statement, b: &&llbc::Statement| match (&a.kind, &b.kind) {
                 (
                     llbc::StatementKind::Drop { place: a, .. },

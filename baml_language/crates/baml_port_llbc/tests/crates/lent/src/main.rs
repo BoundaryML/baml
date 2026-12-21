@@ -3,7 +3,7 @@
 //! its fields before and after. What the handles hold is there after the
 //! statements, however they ended, and is dropped once, where Rust drops it.
 
-use keyring::Key;
+use keyring::{Key, Ring};
 
 struct Options {
     name: String,
@@ -184,6 +184,46 @@ fn parted(id: u32) -> String {
     format!("{turned} {spare} {}", options.key.turns())
 }
 
+/// A handle: it has a parameter, and what makes one stays in Rust. Only
+/// statements left in Rust read its fields.
+struct Plan<T> {
+    ring: Ring<T>,
+    key: Key,
+    spare: Key,
+}
+
+/// Stays in Rust, and no binding calls it.
+fn plan(id: u32, by: &dyn Fn(u32) -> u32) -> Plan<Key> {
+    Plan {
+        ring: Ring::new(Key::new(id)),
+        key: Key::new(by(id)),
+        spare: Key::new(by(id) + 1),
+    }
+}
+
+/// The statements move a part of a plan out, to the end of the function:
+/// what they leave of it is dropped there, with them.
+fn ended(id: u32) -> u32 {
+    let plan = plan(id, &|n| n + 1);
+    println!("ended {id}");
+    let ring = plan.ring;
+    let turned = keyring::turn(&plan.key, &|n| n + ring.len() as u32);
+    println!("ended turned {turned} {}", plan.spare.id());
+    turned
+}
+
+/// The function owns a key made after the plan, which Rust drops before
+/// what is left of the plan.
+fn ended_after(id: u32) -> u32 {
+    let plan = plan(id, &|n| n + 1);
+    let witness = Key::new(id + 3);
+    println!("ended after {}", witness.id());
+    let ring = plan.ring;
+    let turned = keyring::turn(&plan.key, &|n| n + ring.len() as u32);
+    println!("ended turned {turned} {}", plan.spare.id());
+    turned
+}
+
 fn main() {
     println!("{}", whole(3));
     println!("{}", named_before(5));
@@ -200,4 +240,6 @@ fn main() {
     println!("{:?} {:?}", left_failing(1), left_failing(8));
     println!("{}", reached(9));
     println!("{}", parted(13));
+    println!("{}", ended(40));
+    println!("{}", ended_after(50));
 }

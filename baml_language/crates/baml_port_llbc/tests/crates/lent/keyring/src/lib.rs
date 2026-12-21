@@ -41,3 +41,18 @@ pub fn turn(key: &Key, by: &dyn Fn(u32) -> u32) -> u32 {
 pub fn recut(key: &mut Key, by: &dyn Fn(u32) -> u32) {
     key.id = by(key.id);
 }
+
+/// With a parameter, it is no handle: what holds one is.
+pub struct Ring<T> {
+    items: Vec<T>,
+}
+
+impl<T> Ring<T> {
+    pub fn new(item: T) -> Ring<T> {
+        Ring { items: vec![item] }
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+}
