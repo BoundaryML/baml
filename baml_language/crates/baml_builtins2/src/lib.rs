@@ -251,6 +251,8 @@ pub const ALL: &[BuiltinFile] = &[
     // Provider auth sys-ops (`ai.internal._gcp_*` / `ai.internal._aws_*`),
     // implemented in `crates/sys_auth`.
     builtin!("ai", "internal/auth.baml"),
+    // Pure-BAML AWS SigV4 signing and credential/region resolution.
+    builtin!("ai", "internal/auth_aws.baml"),
     // `ai.internal` is where the package's PRIVATE free functions live, so that
     // `baml describe ai` / `ai.wire` / `ai.errors` / `ai.clients` list only the
     // public surface. Each file backs the like-named public namespace.
