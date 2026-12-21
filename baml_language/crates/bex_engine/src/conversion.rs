@@ -620,19 +620,32 @@ impl BexEngine {
                                 },
                             )
                         }),
-                    // A rendered prompt and a host's value are rust
-                    // classes, whose instances are `RustInstance`s.
-                    crossing @ (ClassCrossing::Prompt | ClassCrossing::HostValue) => {
-                        Err(EngineError::VmInternalError(
-                            bex_vm::errors::VmInternalError::BridgeFailure {
-                                message: format!(
-                                    "`{}` crosses as {crossing:?} but is a plain instance, \
-                                 not a payload-backed one",
-                                    class.name()
-                                ),
-                            },
-                        ))
+                    // A rendered prompt crosses as its structured messages.
+                    ClassCrossing::Prompt => {
+                        bex_vm::package_baml::prompt::read_prompt(vm, instance)
+                            .map(|prompt| BexExternalValue::Adt(BexExternalAdt::PromptAst(prompt)))
+                            .ok_or_else(|| {
+                                EngineError::VmInternalError(
+                                    bex_vm::errors::VmInternalError::BridgeFailure {
+                                        message: format!(
+                                            "an instance of `{}` is not a prompt value",
+                                            class.name()
+                                        ),
+                                    },
+                                )
+                            })
                     }
+                    // A host's value is a rust class, whose instances are
+                    // `RustInstance`s.
+                    crossing @ ClassCrossing::HostValue => Err(EngineError::VmInternalError(
+                        bex_vm::errors::VmInternalError::BridgeFailure {
+                            message: format!(
+                                "`{}` crosses as {crossing:?} but is a plain instance, \
+                                 not a payload-backed one",
+                                class.name()
+                            ),
+                        },
+                    )),
                 }
             }
 

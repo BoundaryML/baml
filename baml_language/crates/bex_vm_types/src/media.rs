@@ -276,13 +276,17 @@ impl std::fmt::Display for MediaContent {
                 write!(f, "url({url}, loaded={})", base64_data.is_some())
             }
             MediaContent::Base64 { base64_data, .. } => {
-                // Show first 5, last 5, and total length for context
-                let len = base64_data.byte_len();
-                if len <= 10 {
-                    write!(f, "base64({base64_data}, len={len})")
+                // Show first 5, last 5, and total byte length for context
+                // without slicing mid-codepoint on non-ASCII inputs.
+                let s = base64_data.as_str();
+                let len = s.len();
+                if s.chars().take(11).count() <= 10 {
+                    write!(f, "base64({s}, len={len})")
                 } else {
-                    let start = &base64_data[..5];
-                    let end = &base64_data[len.saturating_sub(5)..];
+                    let start_end = s.char_indices().nth(5).map_or(len, |(i, _)| i);
+                    let end_start = s.char_indices().rev().nth(4).map_or(0, |(i, _)| i);
+                    let start = &s[..start_end];
+                    let end = &s[end_start..];
                     write!(f, "base64({start}...{end}, len={len})")
                 }
             }

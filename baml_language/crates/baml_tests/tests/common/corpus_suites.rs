@@ -782,6 +782,37 @@ macro_rules! for_each_corpus_suite {
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
+
+            // ================================================================
+            // `ai.Prompt` Assembly, Accessors, and Tagged Templates
+            // ================================================================
+            // Note: `promptast_accessors/promptast_accessors.baml` and
+            // `prompt_tag_runtime/prompt_tag_runtime.baml` still construct
+            // `ai.Context` via `ai.internal.build_output_format(...)`, which
+            // remains unimplemented on native/wasm until `ai.OutputFormat` is
+            // ported. `ai_prompt_assemble` mirrors all prompt-assembly and
+            // accessor coverage without calling `build_output_format`.
+
+            e2e_baml_suite_ai_prompt_assemble:
+                root = "baml_src",
+                suite = "ai_prompt_assemble",
+                files = ["ai_prompt_assemble/ai_prompt_assemble.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_tagged_template_runtime:
+                root = "baml_src",
+                suite = "tagged_template_runtime",
+                files = [
+                    "tagged_template_runtime/tagged_template_runtime.baml",
+                    "prompt_parameter/prompt_parameter.baml",
+                ],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
         }
     };
 }

@@ -403,7 +403,9 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                     type_tag: nominal_type_tag(mapped_tid),
                     type_args: u16::try_from(cls.generic_param_count)
                         .expect("generic_param_count fits u16"),
-                    is_rust: cls.rust.is_some() || cls.rust_type__vm_only.is_some(),
+                    is_rust: cls.rust.is_some()
+                        || cls.rust_type__vm_only.is_some()
+                        || cls.declared_crossing.runtime_owned(),
                     is_panic: cls.is_panic,
                     description: cls.description.clone(),
                     alias: cls.alias.clone(),

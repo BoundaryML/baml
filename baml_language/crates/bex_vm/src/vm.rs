@@ -7145,13 +7145,8 @@ impl BexVm {
     }
 
     /// A rendered prompt, as an `ai.Prompt`.
-    pub fn alloc_prompt(&mut self, prompt: bex_vm_types::payload::Prompt) -> Value {
-        let class = self.lang_object(crate::lang_items::AI_PROMPT);
-        self.alloc_rust_instance(
-            class,
-            bex_vm_types::ThinVec::new(),
-            bex_vm_types::RustPayload::Prompt(prompt),
-        )
+    pub fn alloc_prompt(&mut self, prompt: &bex_vm_types::PromptAst) -> Value {
+        crate::package_baml::prompt::alloc_prompt(self, prompt)
     }
 
     pub fn as_instance(&self, value: &Value) -> Result<InstanceRef, VmInternalError> {
