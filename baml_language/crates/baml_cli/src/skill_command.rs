@@ -21,43 +21,26 @@ use crate::{
     skill_guide::{self, SkillTopic},
 };
 
-/// What every agent is told first, in the skill and in `AGENTS.md`.
+/// What every agent is told first, in `AGENTS.md` and `CLAUDE.md`.
 const INTRO: &str = include_str!("../../../../skills/baml/intro.md");
-/// When agents load the skill.
-const SKILL_DESCRIPTION: &str =
-    "Use when writing, editing, reviewing or debugging BAML code, or running the baml CLI.";
+/// Written in every project. Most agents read it.
 const AGENTS_FILE: &str = "AGENTS.md";
-/// Where our part of `AGENTS.md` begins and ends. `baml skill add` replaces
-/// what is between them; the rest of the file is the user's.
+/// Claude Code reads it instead of `AGENTS.md`. Written only where the
+/// project already has one: a new one would hide `AGENTS.md` from Claude.
+const CLAUDE_FILE: &str = "CLAUDE.md";
+/// Where our part of a file begins and ends. `baml skill add` replaces what is
+/// between them; the rest of the file is the user's.
 const BLOCK_BEGIN: &str =
     "<!-- BEGIN BAML: written by `baml skill add`, which replaces everything up to END BAML -->";
 const BLOCK_END: &str = "<!-- END BAML -->";
-/// Skills that earlier toolchains installed. When the skill changes, its old
-/// text goes here, so projects that still have it are told to run
-/// `baml skill add`. A file that matches none of these was edited by someone,
-/// and is left alone.
-const PAST_POINTERS: &[&str] = &[
-    "---\nname: baml\ndescription: Use when writing, editing, reviewing or debugging BAML code, or running the baml CLI.\n---\n\nRun `baml skill show` and follow it before working with BAML.\nIt prints the guide for the BAML version installed here.\nFor one topic, run `baml skill show <topic>`.\n",
-];
-/// What earlier toolchains added to `AGENTS.md`, without markers.
-const PAST_AGENTS_LINES: &[&str] = &[
-    "## BAML\n\nBAML isn't TypeScript, and it has changed since AI models were trained on it.\nRun `baml skill show` before you write, edit or review `.baml` files.\n",
-];
 
-/// The skill `baml skill add` installs: only the intro, which points at the
-/// guide, so an installed copy can't hold guidance for another version.
-fn pointer_skill() -> String {
-    format!("---\nname: {SKILL_NAME}\ndescription: {SKILL_DESCRIPTION}\n---\n\n{INTRO}")
-}
-
-/// Our part of `AGENTS.md`.
-fn agents_block() -> String {
+/// Our part of `AGENTS.md` and `CLAUDE.md`.
+pub(crate) fn agents_block() -> String {
     format!("{BLOCK_BEGIN}\n{INTRO}{BLOCK_END}\n")
 }
-/// Claude Code reads `.claude/skills`, other agents `.agents/skills`.
+
+/// Where older toolchains installed their skill, with the whole guide in it.
 const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
-const SKILL_NAME: &str = "baml";
-/// The skill older toolchains installed, with the whole guide in it.
 const RETIRED_SKILL_NAME: &str = "baml-core";
 /// Where they kept the copy they replaced. Agents don't look for skills this
 /// deep.
@@ -65,7 +48,7 @@ const OLD_SKILLS_DIR: &str = "baml-old_skills";
 
 #[derive(clap::Subcommand, Clone, Debug)]
 pub(crate) enum SkillCommand {
-    #[command(about = "Add the BAML skill to this project, for coding agents")]
+    #[command(about = "Tell coding agents in this project about BAML")]
     Add(SkillAddArgs),
 
     #[command(about = "Print the BAML guide for coding agents")]
@@ -75,16 +58,18 @@ pub(crate) enum SkillCommand {
     Status(SkillStatusArgs),
 }
 
-/// Add the BAML skill to this project, for coding agents.
+/// Tell coding agents in this project about BAML.
 ///
-/// The skill tells them to read `baml skill show` before they work with BAML.
+/// Adds a short block to `AGENTS.md`, and to `CLAUDE.md` if there is one, that
+/// says what BAML is and to run `baml skill show`. Run it again to bring the
+/// block up to date: only the part between its markers is replaced.
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = "\
 Examples:
-  Add the skill:
+  Add or update the block:
     baml skill add
 
-  Add it in a specific project:
+  In a specific project:
     baml skill add --project-dir ./my-project")]
 pub(crate) struct SkillAddArgs {}
 
@@ -118,10 +103,8 @@ pub(crate) struct SkillStatusArgs {}
 #[derive(Debug, Serialize)]
 pub(crate) struct SkillAdded {
     pub root: PathBuf,
-    /// Skill files, relative to `root`.
-    pub skills: Vec<PathBuf>,
-    /// Whether lines were added to `AGENTS.md`, which may have had them.
-    pub agents_file_changed: bool,
+    /// Files whose block was added or brought up to date, relative to `root`.
+    pub changed: Vec<PathBuf>,
     /// Folders of older skills that were moved, relative to `root`.
     pub moved: Vec<MovedSkill>,
 }
@@ -134,16 +117,17 @@ pub(crate) struct MovedSkill {
 
 impl Report for SkillAdded {
     fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
-        writeln!(
-            out,
-            "Added the BAML skill in {}:",
-            dunce::simplified(&self.root).display()
-        )?;
-        for file in &self.skills {
-            writeln!(out, "  {}", file.display())?;
+        let root = dunce::simplified(&self.root).display();
+        if self.changed.is_empty() {
+            writeln!(
+                out,
+                "BAML's block for coding agents is up to date in {root}"
+            )?;
+        } else {
+            writeln!(out, "Added BAML's block for coding agents in {root}:")?;
         }
-        if self.agents_file_changed {
-            writeln!(out, "  {AGENTS_FILE}")?;
+        for file in &self.changed {
+            writeln!(out, "  {}", file.display())?;
         }
         for moved in &self.moved {
             writeln!(
@@ -195,7 +179,7 @@ impl Command for SkillShowArgs {
             let _ = SkillRecord::of(agent, cx.project_dir.as_deref()).save();
         }
         if cx.caller.agent().is_some() {
-            warn_if_pointer_outdated(cx.project_dir.as_deref());
+            warn_if_agent_files_outdated(cx.project_dir.as_deref());
         }
         Ok(Outcome::ok(Guide {
             version: baml_version::CANONICAL_VERSION,
@@ -213,7 +197,7 @@ pub(crate) struct AccessReport {
     version: &'static str,
     caller: &'static str,
     is_ci: bool,
-    outdated_skill_files: Vec<PathBuf>,
+    outdated_agent_files: Vec<PathBuf>,
     agent: Option<AgentReport>,
 }
 
@@ -229,15 +213,15 @@ struct AgentReport {
 impl Report for AccessReport {
     fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
         let mut fields = vec![("BAML".into(), self.version.to_owned())];
-        if !self.outdated_skill_files.is_empty() {
+        if !self.outdated_agent_files.is_empty() {
             let files = self
-                .outdated_skill_files
+                .outdated_agent_files
                 .iter()
                 .map(|file| dunce::simplified(file).display().to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
             fields.push((
-                "skill file".into(),
+                "agent files".into(),
                 format!("outdated ({files}): run `baml skill add`"),
             ));
         }
@@ -290,7 +274,7 @@ impl Command for SkillStatusArgs {
                 Caller::Agent(_) => "agent",
             },
             is_ci: cx.caller.is_ci(),
-            outdated_skill_files: outdated_pointers(cx.project_dir.as_deref()),
+            outdated_agent_files: outdated_agent_files(cx.project_dir.as_deref()),
             agent,
         }))
     }
@@ -308,7 +292,7 @@ pub(crate) fn add_to_new_package(package: &Path) {
     let has_skill = root
         .ancestors()
         .take_while(|folder| *folder == root || folder.starts_with(&top))
-        .any(has_pointer);
+        .any(has_block);
     if has_skill {
         return;
     }
@@ -316,60 +300,54 @@ pub(crate) fn add_to_new_package(package: &Path) {
         Ok(added) => crate::reporter::Reporter::new().status(
             "Added",
             format!(
-                "the BAML skill for coding agents, in {}",
+                "BAML's block for coding agents, in {}",
                 dunce::simplified(&added.root).display()
             ),
         ),
         Err(error) => crate::reporter::print_warning(format_args!(
-            "couldn't add the BAML skill for coding agents: {error:#}. Run `baml skill add` to \
-             try again."
+            "couldn't tell coding agents about BAML: {error:#}. Run `baml skill add` to try \
+             again."
         )),
     }
 }
 
-/// Pointer skills older than this toolchain's, in the folders from
+/// Agent files whose block is from another version, in the folders from
 /// `project_dir` up to the agent folder.
-pub(crate) fn outdated_pointers(project_dir: Option<&Path>) -> Vec<PathBuf> {
+pub(crate) fn outdated_agent_files(project_dir: Option<&Path>) -> Vec<PathBuf> {
     let top = agent_folder(project_dir);
     let start = project_dir
         .map(Path::to_path_buf)
         .or_else(|| std::env::current_dir().ok())
         .and_then(|start| start.canonicalize().ok())
         .unwrap_or_else(|| top.clone());
-    outdated_pointers_in(&start, &top, PAST_POINTERS)
+    outdated_agent_files_in(&start, &top)
 }
 
-fn outdated_pointers_in(start: &Path, top: &Path, past_pointers: &[&str]) -> Vec<PathBuf> {
-    let folders = start
+fn outdated_agent_files_in(start: &Path, top: &Path) -> Vec<PathBuf> {
+    folders_up_to(start, top)
+        .into_iter()
+        .flat_map(|folder| [folder.join(AGENTS_FILE), folder.join(CLAUDE_FILE)])
+        .filter(|file| {
+            fs::read_to_string(file)
+                .is_ok_and(|text| agents_file_state(&text) == AgentsFileState::Outdated)
+        })
+        .collect()
+}
+
+/// `start` and the folders above it, up to and including `top`.
+fn folders_up_to(start: &Path, top: &Path) -> std::collections::BTreeSet<PathBuf> {
+    start
         .ancestors()
         .take_while(|folder| folder.starts_with(top))
         .chain(std::iter::once(top))
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut outdated = Vec::new();
-    for folder in folders {
-        for dir in SKILLS_DIRS {
-            let file = folder.join(dir).join(SKILL_NAME).join("SKILL.md");
-            let is_old = fs::read_to_string(&file).is_ok_and(|installed| {
-                past_pointers.contains(&installed.replace("\r\n", "\n").as_str())
-            });
-            if is_old {
-                outdated.push(file);
-            }
-        }
-        let file = folder.join(AGENTS_FILE);
-        let is_old = fs::read_to_string(&file)
-            .is_ok_and(|text| agents_file_state(&text) == AgentsFileState::Outdated);
-        if is_old {
-            outdated.push(file);
-        }
-    }
-    outdated
+        .map(Path::to_path_buf)
+        .collect()
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum AgentsFileState {
     Current,
-    /// Our block from another version, or the lines older toolchains added.
+    /// Our block, from another version.
     Outdated,
     Missing,
     /// A begin marker without an end, which we can't safely replace.
@@ -382,9 +360,6 @@ fn agents_file_state(text: &str) -> AgentsFileState {
         Some(Ok(bounds)) if text[bounds.clone()] == agents_block() => AgentsFileState::Current,
         Some(Ok(_)) => AgentsFileState::Outdated,
         Some(Err(())) => AgentsFileState::Broken,
-        None if PAST_AGENTS_LINES.iter().any(|lines| text.contains(lines)) => {
-            AgentsFileState::Outdated
-        }
         None => AgentsFileState::Missing,
     }
 }
@@ -403,80 +378,90 @@ fn block_bounds(text: &str) -> Option<std::result::Result<std::ops::Range<usize>
     Some(Ok(start..end))
 }
 
-/// `AGENTS.md` with our block brought up to date: replaced where it is,
-/// put in place of the lines older toolchains added, or added at the end.
-/// None when nothing would change.
+/// The file with our block brought up to date: replaced where it is, or
+/// added at the end. None when nothing would change.
 fn updated_agents_file(text: &str) -> Result<Option<String>> {
     let text = text.replace("\r\n", "\n");
     let block = agents_block();
     let updated = match block_bounds(&text) {
         Some(Ok(bounds)) => format!("{}{block}{}", &text[..bounds.start], &text[bounds.end..]),
         Some(Err(())) => anyhow::bail!(
-            "{AGENTS_FILE} has a `{BLOCK_BEGIN}` line without `{BLOCK_END}`. Remove that line, \
-             or add the end line after it, then run `baml skill add` again."
+            "it has a `{BLOCK_BEGIN}` line without `{BLOCK_END}`. Remove that line, or add the \
+             end line after it, then run `baml skill add` again."
         ),
-        None => match PAST_AGENTS_LINES.iter().find(|lines| text.contains(*lines)) {
-            Some(lines) => text.replacen(lines, &block, 1),
-            None => {
-                let gap = match text.as_str() {
-                    "" => "",
-                    text if text.ends_with("\n\n") => "",
-                    text if text.ends_with('\n') => "\n",
-                    _ => "\n\n",
-                };
-                format!("{text}{gap}{block}")
-            }
-        },
+        None => {
+            let gap = match text.as_str() {
+                "" => "",
+                text if text.ends_with("\n\n") => "",
+                text if text.ends_with('\n') => "\n",
+                _ => "\n\n",
+            };
+            format!("{text}{gap}{block}")
+        }
     };
     Ok((updated != text).then_some(updated))
 }
 
-/// Tells whoever runs `command` that the project's pointer skill is older than
-/// this toolchain's.
-pub(crate) fn warn_if_pointer_outdated(project_dir: Option<&Path>) {
-    let outdated = outdated_pointers(project_dir);
+/// Tells whoever runs a command that the project's block is from another
+/// version.
+pub(crate) fn warn_if_agent_files_outdated(project_dir: Option<&Path>) {
+    let outdated = outdated_agent_files(project_dir);
     if let Some(file) = outdated.first() {
         crate::reporter::print_note(format_args!(
-            "the BAML skill in {} is older than this toolchain's. Run `baml skill add` to \
-             update it.",
+            "BAML's block in {} is from another version. Run `baml skill add` to update it.",
             dunce::simplified(file).display()
         ));
     }
 }
 
-/// Whether agents that work in `folder` are sent to the guide.
-fn has_pointer(folder: &Path) -> bool {
-    SKILLS_DIRS
-        .iter()
-        .any(|dir| folder.join(dir).join(SKILL_NAME).join("SKILL.md").is_file())
+/// Whether agents that work in `folder` are told about BAML.
+fn has_block(folder: &Path) -> bool {
+    [AGENTS_FILE, CLAUDE_FILE].iter().any(|name| {
+        fs::read_to_string(folder.join(name))
+            .is_ok_and(|text| agents_file_state(&text) != AgentsFileState::Missing)
+    })
 }
 
-/// Writes the skill into the project at `root`.
+/// The files at `root` that get our block: `AGENTS.md` always, `CLAUDE.md` if
+/// there is one, unless it is `AGENTS.md` under another name or imports it.
+fn agent_files(root: &Path) -> Vec<&'static str> {
+    let claude_file = root.join(CLAUDE_FILE);
+    let claude_file_needs_it = fs::read_to_string(&claude_file).is_ok_and(|text| {
+        let is_agents_file =
+            claude_file.canonicalize().ok() == root.join(AGENTS_FILE).canonicalize().ok();
+        !is_agents_file && !text.contains("@AGENTS.md")
+    });
+    let mut files = vec![AGENTS_FILE];
+    if claude_file_needs_it {
+        files.push(CLAUDE_FILE);
+    }
+    files
+}
+
+/// Tells the agents in the project at `root` about BAML.
 fn install(root: PathBuf) -> Result<SkillAdded> {
-    let mut skills = Vec::new();
     let mut moved = Vec::new();
     for skills_dir in SKILLS_DIRS.map(Path::new) {
-        let file = skills_dir.join(SKILL_NAME).join("SKILL.md");
-        write_atomic(&root.join(&file), &pointer_skill())?;
-        skills.push(file);
         moved.extend(retire_old_skill(&root, skills_dir)?);
     }
-    let agents_file_changed = add_to_agents_file(&root)?;
-    note_claude_file(&root);
+    let mut changed = Vec::new();
+    for name in agent_files(&root) {
+        if add_block(&root.join(name))? {
+            changed.push(PathBuf::from(name));
+        }
+    }
     Ok(SkillAdded {
         root,
-        skills,
-        agents_file_changed,
+        changed,
         moved,
     })
 }
 
-/// Adds our block to `AGENTS.md`, or brings it up to date. The rest of the
-/// file is the user's.
-fn add_to_agents_file(root: &Path) -> Result<bool> {
-    let path = root.join(AGENTS_FILE);
+/// Adds our block to the file, or brings it up to date. The rest of the file
+/// is the user's.
+fn add_block(path: &Path) -> Result<bool> {
     let context = || format!("failed to update {}", path.display());
-    let current = match fs::read_to_string(&path) {
+    let current = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error).with_context(context),
@@ -484,25 +469,8 @@ fn add_to_agents_file(root: &Path) -> Result<bool> {
     let Some(updated) = updated_agents_file(&current).with_context(context)? else {
         return Ok(false);
     };
-    write_atomic(&path, &updated).with_context(context)?;
+    write_atomic(path, &updated).with_context(context)?;
     Ok(true)
-}
-
-/// Claude Code skips `AGENTS.md` where there is a `CLAUDE.md`. That file is the
-/// user's, so only say what to add.
-fn note_claude_file(root: &Path) {
-    let claude_file = root.join("CLAUDE.md");
-    let Ok(text) = fs::read_to_string(&claude_file) else {
-        return;
-    };
-    let is_agents_file =
-        claude_file.canonicalize().ok() == root.join(AGENTS_FILE).canonicalize().ok();
-    if !is_agents_file && !text.contains("@AGENTS.md") && !text.contains(SHOW_SKILL) {
-        crate::reporter::print_note(
-            "note: this repo has a CLAUDE.md, so Claude Code may not read AGENTS.md.\n\
-             To fix that, add the line `@AGENTS.md` to CLAUDE.md.",
-        );
-    }
 }
 
 /// Moves the skill of an older toolchain out of the way of agents. Moved, not
@@ -653,37 +621,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_skill_and_agents_file_say_the_same_thing() {
-        let skill = pointer_skill();
-        assert!(skill.starts_with(&format!("---\nname: {SKILL_NAME}\n")));
-        assert!(skill.ends_with(INTRO) && agents_block().contains(INTRO));
+    fn the_block_only_points_at_the_guide() {
+        assert!(agents_block().contains(INTRO));
         assert!(INTRO.contains("`baml skill show`"));
         assert!(INTRO.len() < 1_000);
         assert!(!INTRO.contains(BLOCK_BEGIN) && !INTRO.contains(BLOCK_END));
     }
 
     #[test]
-    fn the_skill_wording_is_pinned() {
-        // Changing `intro.md` or the skill? Add the old `pointer_skill()` to
-        // `PAST_POINTERS` first, so projects that have it are told to update,
-        // then pin the new text's hash here.
-        use sha2::{Digest as _, Sha256};
-        let hash = Sha256::digest(pointer_skill().as_bytes());
-        let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-        assert_eq!(hash, PINNED_SKILL_HASH);
-        assert!(!PAST_POINTERS.contains(&pointer_skill().as_str()));
-    }
-
-    const PINNED_SKILL_HASH: &str =
-        "1e0ec39f092dca1a20e99eb13a7b849eea1e6192f7c059255fbd0108f9d1f73e";
-
-    #[test]
-    fn agents_file_block_is_added_replaced_and_kept() {
+    fn the_block_is_added_replaced_and_kept() {
         let block = agents_block();
         let added = updated_agents_file("# Ours\n").unwrap().unwrap();
         assert_eq!(added, format!("# Ours\n\n{block}"));
         assert_eq!(updated_agents_file(&added).unwrap(), None);
         assert_eq!(agents_file_state(&added), AgentsFileState::Current);
+        assert_eq!(updated_agents_file("").unwrap().unwrap(), block);
 
         // Another version's block is replaced, and only it.
         let old = format!("# Ours\n\n{BLOCK_BEGIN}\nold\n{BLOCK_END}\n\n# More of ours\n");
@@ -691,14 +643,6 @@ mod tests {
         assert_eq!(
             updated_agents_file(&old).unwrap().unwrap(),
             format!("# Ours\n\n{block}\n# More of ours\n")
-        );
-
-        // The lines older toolchains added, without markers.
-        let older = format!("# Ours\n\n{}\n# More\n", PAST_AGENTS_LINES[0]);
-        assert_eq!(agents_file_state(&older), AgentsFileState::Outdated);
-        assert_eq!(
-            updated_agents_file(&older).unwrap().unwrap(),
-            format!("# Ours\n\n{block}\n# More\n")
         );
 
         // Windows line ends.
@@ -714,32 +658,56 @@ mod tests {
     }
 
     #[test]
-    fn only_known_old_pointers_are_outdated() {
+    fn blocks_from_other_versions_are_outdated() {
         let project = tempfile::tempdir().unwrap();
         let root = project.path().canonicalize().unwrap();
         let package = root.join("app");
-        let old = "old pointer\n";
-        let write = |folder: &Path, dir: &str, text: &str| {
-            let file = folder.join(dir).join(SKILL_NAME).join("SKILL.md");
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, text).unwrap();
-        };
-        write(&root, ".claude/skills", "old pointer\r\n");
-        write(&root, ".agents/skills", "edited by hand\n");
-        write(&package, ".agents/skills", &pointer_skill());
+        fs::create_dir_all(&package).unwrap();
+        let old = format!("{BLOCK_BEGIN}\nold\n{BLOCK_END}\n");
+        fs::write(root.join(AGENTS_FILE), &old).unwrap();
+        fs::write(root.join(CLAUDE_FILE), "# Only ours\n").unwrap();
         fs::write(package.join(AGENTS_FILE), agents_block()).unwrap();
-        fs::write(root.join(AGENTS_FILE), PAST_AGENTS_LINES[0]).unwrap();
+        fs::write(package.join(CLAUDE_FILE), &old).unwrap();
         assert_eq!(
-            outdated_pointers_in(&package, &root, &[old]),
-            vec![
-                root.join(".claude/skills/baml/SKILL.md"),
-                root.join(AGENTS_FILE)
-            ]
+            outdated_agent_files_in(&package, &root),
+            vec![root.join(AGENTS_FILE), package.join(CLAUDE_FILE)]
         );
+    }
+
+    #[test]
+    fn claude_file_gets_the_block_only_if_there_is_one() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+
+        let added = install(root.to_path_buf()).unwrap();
+        assert_eq!(added.changed, [PathBuf::from(AGENTS_FILE)]);
+        assert!(!root.join(CLAUDE_FILE).exists());
+
+        fs::write(root.join(CLAUDE_FILE), "# Claude notes\n").unwrap();
+        let added = install(root.to_path_buf()).unwrap();
+        assert_eq!(added.changed, [PathBuf::from(CLAUDE_FILE)]);
         assert_eq!(
-            outdated_pointers_in(&package, &root, &[]),
-            vec![root.join(AGENTS_FILE)]
+            read(CLAUDE_FILE),
+            format!("# Claude notes\n\n{}", agents_block())
         );
+
+        // One that already reads `AGENTS.md` doesn't need it twice.
+        fs::write(root.join(CLAUDE_FILE), "@AGENTS.md\n").unwrap();
+        assert!(install(root.to_path_buf()).unwrap().changed.is_empty());
+        assert_eq!(read(CLAUDE_FILE), "@AGENTS.md\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_file_linked_to_the_agents_file_gets_one_block() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        fs::write(root.join(AGENTS_FILE), "# Ours\n").unwrap();
+        std::os::unix::fs::symlink(AGENTS_FILE, root.join(CLAUDE_FILE)).unwrap();
+        install(root.to_path_buf()).unwrap();
+        let text = fs::read_to_string(root.join(AGENTS_FILE)).unwrap();
+        assert_eq!(text.matches(BLOCK_BEGIN).count(), 1);
     }
 
     #[test]
@@ -758,12 +726,8 @@ mod tests {
 
         let added = install(project.path().to_path_buf()).unwrap();
         assert_eq!(added.moved.len(), 1);
-        for path in [
-            ".agents/skills/baml/SKILL.md",
-            ".claude/skills/baml/SKILL.md",
-        ] {
-            assert_eq!(fs::read_to_string(file(path)).unwrap(), pointer_skill());
-        }
+        assert!(!file(".agents/skills/baml").exists());
+        assert!(!file(".claude/skills/baml").exists());
         let read = |path: &str| fs::read_to_string(file(path)).unwrap();
         assert_eq!(read(".agents/skills/other/SKILL.md"), "other");
         assert_eq!(
@@ -771,12 +735,12 @@ mod tests {
             "edited"
         );
         assert!(!file(".claude/skills/baml-core").exists());
-        assert!(added.agents_file_changed);
+        assert_eq!(added.changed, [PathBuf::from(AGENTS_FILE)]);
         let agents_file = format!("# Ours\n\n{}", agents_block());
         assert_eq!(read("AGENTS.md"), agents_file);
 
         let again = install(project.path().to_path_buf()).unwrap();
-        assert!(again.moved.is_empty() && !again.agents_file_changed);
+        assert!(again.moved.is_empty() && again.changed.is_empty());
         assert_eq!(read("AGENTS.md"), agents_file);
     }
 

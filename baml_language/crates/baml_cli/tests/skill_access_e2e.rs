@@ -217,10 +217,9 @@ fn starting_a_project_says_to_read_the_skill() {
     assert!(created.status.success(), "{created:?}");
     let next = "Next: run `baml skill show` before writing BAML";
     assert!(stderr(&created).contains(next), "{created:?}");
-    for file in ["AGENTS.md", ".agents/skills/baml/SKILL.md"] {
-        let text = fs::read_to_string(folder.join("codex").join(file)).unwrap();
-        assert!(text.contains("`baml skill show`"), "{text}");
-    }
+    let text = fs::read_to_string(folder.join("codex/AGENTS.md")).unwrap();
+    assert!(text.contains("`baml skill show`"), "{text}");
+    assert!(!folder.join("codex/CLAUDE.md").exists());
 
     let created = machine.run_in(folder, &[], &["new", "person"]);
     assert!(created.status.success(), "{created:?}");
@@ -250,21 +249,18 @@ fn an_agent_without_an_id_can_follow_the_next_step() {
     assert_silent_success(&machine.run_in(Path::new(project), GEMINI, &["check"]));
 }
 
+/// Claude Code reads `CLAUDE.md` where there is one. The rest of it stays
+/// the user's.
 #[test]
-fn a_claude_file_is_left_alone_but_pointed_out() {
+fn a_claude_file_gets_the_block_too() {
     let machine = Machine::new();
     let claude_file = machine.project().join("CLAUDE.md");
     fs::write(&claude_file, "# Ours\n").unwrap();
     let added = machine.run(&[], &["skill", "add"]);
-    assert!(
-        stderr(&added).contains("add the line `@AGENTS.md`"),
-        "{added:?}"
-    );
-    assert_eq!(fs::read_to_string(&claude_file).unwrap(), "# Ours\n");
-
-    fs::write(&claude_file, "@AGENTS.md\n").unwrap();
-    let added = machine.run(&[], &["skill", "add"]);
-    assert!(!stderr(&added).contains("CLAUDE.md"), "{added:?}");
+    assert!(added.status.success(), "{added:?}");
+    let text = fs::read_to_string(&claude_file).unwrap();
+    assert!(text.starts_with("# Ours\n\n<!-- BEGIN BAML"), "{text}");
+    assert!(text.contains("`baml skill show`"), "{text}");
 }
 
 #[test]

@@ -4,9 +4,8 @@
 or removes the behavior they describe.
 
 - `baml/intro.md` is what every agent is told first. `baml skill add` writes
-  it as the project's skill (`.agents/skills/baml/SKILL.md` and
-  `.claude/skills/baml/SKILL.md`) and as a marked block in `AGENTS.md`, which
-  it replaces when the text changes. It only points at `baml skill show`, so
+  it as a marked block in the project's `AGENTS.md`, and in `CLAUDE.md` if
+  there is one, and replaces only that block when the text changes. It only points at `baml skill show`, so
   an installed copy never goes stale. Don't put guidance in it, and keep every
   claim in it true: it is the first thing an agent reads about BAML.
 - `baml/guide.md` is what `baml skill show` prints. Keep it under 18 KB: some

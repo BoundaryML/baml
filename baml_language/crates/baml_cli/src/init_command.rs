@@ -517,34 +517,25 @@ mod tests {
     }
 
     #[test]
-    fn a_new_project_tells_agents_about_the_skill() {
+    fn a_new_project_tells_agents_about_baml() {
         let folder = Folder::new(&[]);
         folder.init("", true).unwrap();
-        let for_agents = [
-            ".agents/skills/baml/SKILL.md",
-            ".claude/skills/baml/SKILL.md",
-            "AGENTS.md",
-        ];
-        for file in for_agents {
-            assert!(folder.path(file).is_file(), "{file}");
-        }
+        assert!(folder.read("AGENTS.md").contains("`baml skill show`"));
+        assert!(!folder.path("CLAUDE.md").exists());
+        assert!(!folder.path(".agents").exists() && !folder.path(".claude").exists());
 
         // A second package uses what is at the top.
         folder.add("packages/auth", false).unwrap();
         assert!(!folder.path("packages/auth/AGENTS.md").exists());
-        assert!(!folder.path("packages/auth/.agents").exists());
     }
 
     #[test]
-    fn a_project_in_a_repo_with_the_skill_gets_no_copy() {
-        let folder = Folder::new(&[
-            (".git/HEAD", ""),
-            (".agents/skills/baml/SKILL.md", "ours"),
-            (".claude/skills/baml/SKILL.md", "ours"),
-        ]);
+    fn a_project_in_a_repo_that_has_the_block_gets_no_copy() {
+        let ours = format!("# Ours\n\n{}", crate::skill_command::agents_block());
+        let folder = Folder::new(&[(".git/HEAD", ""), ("AGENTS.md", &ours)]);
         folder.init("services/shop", false).unwrap();
         assert!(!folder.path("services/shop/AGENTS.md").exists());
-        assert_eq!(folder.read(".agents/skills/baml/SKILL.md"), "ours");
+        assert_eq!(folder.read("AGENTS.md"), ours);
     }
 
     struct Folder(tempfile::TempDir);

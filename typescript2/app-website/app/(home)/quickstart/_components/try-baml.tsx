@@ -589,7 +589,7 @@ export function TryBaml({ compact = false }: { compact?: boolean } = {}) {
   const project: Line[] = [
     {
       cmd: 'baml skill add',
-      note: '# sets up skills for Claude Code, Codex, and more',
+      note: '# tells Claude Code, Codex, and more about BAML in AGENTS.md',
     },
     { cmd: 'baml init' },
     { cmd: 'baml run main' },
