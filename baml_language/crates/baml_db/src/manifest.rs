@@ -49,6 +49,14 @@ pub struct BamlToml {
     #[serde(default)]
     pub test: TestManifest,
 
+    /// `[toolchain]` — BAML toolchain selector (version, channel, or binary path).
+    #[serde(default)]
+    pub toolchain: Option<ToolchainManifest>,
+
+    /// `[rust]` — Rust build settings for standalone packages.
+    #[serde(default)]
+    pub rust: RustManifest,
+
     /// Stray top-level keys. Captured (not denied) so typos surface as
     /// warnings and forward-compatible manifests still load.
     #[serde(flatten)]
@@ -62,6 +70,56 @@ pub struct WorkspaceToml {
     /// Paths start from the folder holding this file.
     #[serde(default)]
     pub dependencies: IndexMap<String, DependencySpec>,
+
+    /// `[toolchain]` — BAML toolchain selector for the workspace.
+    #[serde(default)]
+    pub toolchain: Option<ToolchainManifest>,
+
+    /// `[rust]` — Rust build settings for the workspace.
+    #[serde(default)]
+    pub rust: RustManifest,
+
+    #[serde(flatten)]
+    pub unknown: IndexMap<String, toml::Value>,
+}
+
+/// `[toolchain]` — BAML toolchain selector (`version`, `channel`, or `path`).
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+pub struct ToolchainManifest {
+    pub version: Option<String>,
+    pub channel: Option<String>,
+    pub path: Option<String>,
+
+    #[serde(flatten)]
+    pub unknown: IndexMap<String, toml::Value>,
+}
+
+/// Cargo profile for compiling a project's Rust code (`[rust].profile`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RustProfile {
+    /// Optimized release profile (default across `check --rust`, `test`, `run`, `build`).
+    #[default]
+    Release,
+    /// Unoptimized debug profile (`dev` Cargo profile, with debug assertions and overflow checks).
+    Dev,
+}
+
+impl RustProfile {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Release => "release",
+            Self::Dev => "dev",
+        }
+    }
+}
+
+/// `[rust]` — Rust build settings for a workspace (`baml.workspace.toml`)
+/// or standalone package (`baml.toml`).
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+pub struct RustManifest {
+    /// Cargo profile used to compile Rust crates (`"release"` or `"dev"`).
+    pub profile: Option<RustProfile>,
 
     #[serde(flatten)]
     pub unknown: IndexMap<String, toml::Value>,
@@ -117,10 +175,9 @@ pub struct TestIncrementalManifest {
 
 /// Top-level keys owned outside the compiler's manifest model, preserved in
 /// [`BamlToml::unknown`].
-/// The wrapper reads `toolchain` to choose the executable; the CLI's cloud
-/// configuration reads `boundary`; `baml_exec` reads `build`; `btel_settings`
-/// reads `telemetry`.
-const KNOWN_UNHANDLED_TOP_LEVEL_KEYS: &[&str] = &["toolchain", "boundary", "build", "telemetry"];
+/// The CLI's cloud configuration reads `boundary`; `baml_exec` reads `build`;
+/// `btel_settings` reads `telemetry`.
+const KNOWN_UNHANDLED_TOP_LEVEL_KEYS: &[&str] = &["boundary", "build", "telemetry"];
 
 #[derive(Debug, Deserialize)]
 pub struct Package {
@@ -328,19 +385,34 @@ pub fn unknown_field_warnings(manifest: &BamlToml) -> Vec<String> {
             ));
         }
     }
+    if let Some(toolchain) = &manifest.toolchain {
+        for key in toolchain.unknown.keys() {
+            warnings.push(format!("ignoring unrecognized key `{key}` in [toolchain]"));
+        }
+    }
+    for key in manifest.rust.unknown.keys() {
+        warnings.push(format!("ignoring unrecognized key `{key}` in [rust]"));
+    }
     warnings
 }
 
 /// The same for `baml.workspace.toml`.
 pub fn unknown_workspace_field_warnings(workspace: &WorkspaceToml) -> Vec<String> {
-    workspace
+    let mut warnings: Vec<String> = workspace
         .unknown
         .keys()
-        // The wrapper reads `toolchain` to choose the executable.
-        .filter(|key| *key != "toolchain")
         .map(|key| format!("ignoring unrecognized top-level key `{key}` in baml.workspace.toml"))
         .chain(unknown_dependency_keys(&workspace.dependencies))
-        .collect()
+        .collect();
+    if let Some(toolchain) = &workspace.toolchain {
+        for key in toolchain.unknown.keys() {
+            warnings.push(format!("ignoring unrecognized key `{key}` in [toolchain]"));
+        }
+    }
+    for key in workspace.rust.unknown.keys() {
+        warnings.push(format!("ignoring unrecognized key `{key}` in [rust]"));
+    }
+    warnings
 }
 
 fn unknown_dependency_keys(
@@ -490,21 +562,45 @@ mod tests {
 
     #[test]
     fn toolchain_key_is_known_and_not_warned() {
-        // `[toolchain]` is consumed by the `baml` wrapper, not this binary, so
-        // it lands in `unknown` — but it's a legitimate key, not a typo, and
-        // must not produce a warning. This mirrors a real manifest: a
-        // `[toolchain]` table sitting alongside `[package]`. A genuine
-        // top-level typo (`nmae`, before any table header) still warns.
         let m = parse(
             "nmae = \"typo\"\n\n[package]\nname = \"a\"\n\n[toolchain]\nchannel = \"nightly\"\n",
         )
         .unwrap();
+        assert_eq!(
+            m.toolchain.as_ref().and_then(|t| t.channel.as_deref()),
+            Some("nightly")
+        );
         let warns = unknown_field_warnings(&m);
         assert!(
             !warns.iter().any(|w| w.contains("toolchain")),
             "toolchain must not warn, got: {warns:?}"
         );
         assert!(warns.iter().any(|w| w.contains("nmae")), "got: {warns:?}");
+
+        let typo = parse("[toolchain]\nchanel = \"nightly\"\n").unwrap();
+        assert_eq!(
+            unknown_field_warnings(&typo),
+            ["ignoring unrecognized key `chanel` in [toolchain]"]
+        );
+    }
+
+    #[test]
+    fn parses_rust_profile_in_package_and_workspace_manifests() {
+        let pkg = parse("[package]\nname = \"a\"\n[rust]\nprofile = \"dev\"\nextra = 1\n").unwrap();
+        assert_eq!(pkg.rust.profile, Some(RustProfile::Dev));
+        assert_eq!(
+            unknown_field_warnings(&pkg),
+            ["ignoring unrecognized key `extra` in [rust]"]
+        );
+
+        let ws = parse_workspace("[rust]\nprofile = \"release\"\nbad = true\n").unwrap();
+        assert_eq!(ws.rust.profile, Some(RustProfile::Release));
+        assert_eq!(
+            unknown_workspace_field_warnings(&ws),
+            ["ignoring unrecognized key `bad` in [rust]"]
+        );
+
+        assert!(parse("[rust]\nprofile = \"fast\"\n").is_err());
     }
 
     #[test]
