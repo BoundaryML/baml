@@ -1,5 +1,7 @@
 # BAML agent skill
 
+[FLOWS.md](FLOWS.md) is how BAML should treat people, CI and coding agents. Change it first when that changes.
+
 `baml-cli` compiles these files in. Update them with the code that introduces
 or removes the behavior they describe.
 
