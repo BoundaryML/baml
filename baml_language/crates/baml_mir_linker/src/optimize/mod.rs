@@ -269,6 +269,7 @@ fn optimize_body(o2: Option<&O2Env<'_>>, body: &mut MirFunctionBody, arity: usiz
         cleanup::merge_linear_blocks(body);
         let mut changed = false;
         if let Some(o2) = o2 {
+            changed |= values::thread_decided_type_tests(body);
             changed |= values::fold_constants(body, arity);
             cleanup::eliminate_dead_blocks(body);
             changed |= scalar_replace::run(&o2.types, body, arity);
