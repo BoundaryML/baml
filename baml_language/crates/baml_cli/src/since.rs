@@ -17,23 +17,29 @@
 //! `.baml` file the project does not load.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use baml_db::baml_compiler2_hir::package::visible_packages;
-use baml_test_impact::{
-    Assumptions, ImpactGraph, PackageRustImpact, RustImpact, Selection, USES_OTHER_PACKAGES,
+use baml_db::{
+    ProjectDatabase, SourceRoot, SourceRootKind, baml_compiler2_hir::package::visible_packages,
 };
+use baml_test_impact::{
+    Assumptions, ImpactGraph, PackageRustImpact, RustImpact, Selection, StaticTestFacts,
+    USES_OTHER_PACKAGES, WorkspaceImpactGraph,
+};
+use rayon::prelude::*;
 
 use crate::{
-    project_load::{ResolvedPackage, ResolvedProject, build_db_from_sources},
+    project_load::{
+        ResolvedPackage, ResolvedProject, build_db_from_packages, build_db_from_sources,
+    },
     rust::impact::{
         DiscoveryInputGuard, RustSinceContext, is_rust_managed_file, narrow_with_tier2,
-        tier1_package_impact_with_guard,
+        narrow_with_tier2_roots, tier1_package_impact,
     },
 };
 
@@ -67,6 +73,1255 @@ impl Impact {
         {
             self.selection = all("Rust inputs changed after discovery".to_owned());
             self.uses_others = false;
+        }
+    }
+}
+
+/// Request to analyze incremental test impact for one target package in a
+/// shared workspace [`ProjectDatabase`].
+pub(crate) struct PackageImpactRequest {
+    pub(crate) root: SourceRoot,
+    pub(crate) resolved: ResolvedProject,
+    pub(crate) rev: String,
+    pub(crate) assumptions: Assumptions,
+    pub(crate) rust_ctx: Option<RustSinceContext>,
+}
+
+/// Workspace-wide incremental impact result for `1..N` target packages.
+pub(crate) struct WorkspaceImpactResult {
+    pub(crate) per_package: HashMap<SourceRoot, Impact>,
+    pub(crate) static_facts: HashMap<SourceRoot, StaticTestFacts>,
+}
+
+/// One shared git pass per `(repo_top, baseline_commit)` scoped to all active
+/// package roots in that repository.
+struct RepoDiff {
+    top: PathBuf,
+    commit: String,
+    /// `git diff --name-status --no-renames -z <commit>` entries.
+    changes: BTreeMap<String, Change>,
+    /// Any unexpected git diff status codes (e.g. unmerged `U`), keyed by path.
+    bad_statuses: BTreeMap<String, String>,
+    /// `git ls-files --others --exclude-standard -z` entries.
+    untracked: Vec<String>,
+    /// `git ls-files -v -z` status byte per repo-relative path.
+    index_flags: BTreeMap<String, u8>,
+    /// Whether `core.autocrlf` normalizes text line endings.
+    normalizes_text: bool,
+    /// `git ls-tree -r -z --full-tree <commit>` entries for all package dirs.
+    tree: BTreeMap<String, TreeEntry>,
+    /// Cached `git check-attr` results across tracked files in this repo pass.
+    checked_attrs: HashMap<String, CheckedAttr>,
+}
+
+#[derive(Clone, Debug)]
+enum CheckedAttr {
+    FilterOrIdent(String),
+    Converted,
+}
+
+impl RepoDiff {
+    fn compute(top: &Path, commit: &str, pkg_rel_paths: &[String]) -> Result<Self> {
+        let whole_repo = pkg_rel_paths.is_empty() || pkg_rel_paths.iter().any(String::is_empty);
+
+        // 1. `git diff --name-status --no-renames -z <commit> [-- <pkgs...>]`
+        let mut diff_args: Vec<&str> = vec![
+            "--literal-pathspecs",
+            "diff",
+            "--name-status",
+            "--no-renames",
+            "-z",
+            commit,
+        ];
+        if !whole_repo {
+            diff_args.push("--");
+            diff_args.extend(pkg_rel_paths.iter().map(String::as_str));
+        }
+        let diff = git(top, &diff_args)?;
+        let mut changes = BTreeMap::new();
+        let mut bad_statuses = BTreeMap::new();
+        let mut fields = diff.split(|&b| b == 0).filter(|f| !f.is_empty());
+        while let Some(status) = fields.next() {
+            let path = fields
+                .next()
+                .ok_or_else(|| anyhow!("git diff printed a status without a path"))?;
+            let path = String::from_utf8(path.to_vec()).context("git printed a non-UTF-8 path")?;
+            match status.first() {
+                Some(b'A') => {
+                    changes.insert(path, Change::Added);
+                }
+                Some(b'M' | b'T') => {
+                    changes.insert(path, Change::Modified);
+                }
+                Some(b'D') => {
+                    changes.insert(path, Change::Deleted);
+                }
+                _ => {
+                    bad_statuses.insert(path, String::from_utf8_lossy(status).into_owned());
+                }
+            }
+        }
+
+        // 2. `git ls-files --others --exclude-standard -z [-- <pkgs...>]`
+        let mut untracked_args: Vec<&str> = vec![
+            "--literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ];
+        if !whole_repo {
+            untracked_args.push("--");
+            untracked_args.extend(pkg_rel_paths.iter().map(String::as_str));
+        }
+        let untracked_bytes = git(top, &untracked_args)?;
+        let untracked: Vec<String> = untracked_bytes
+            .split(|&b| b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8(p.to_vec()).context("git printed a non-UTF-8 path"))
+            .collect::<Result<_>>()?;
+
+        // 3. `git ls-files -v -z [-- <pkgs...>]`
+        let mut index_args: Vec<&str> = vec!["--literal-pathspecs", "ls-files", "-v", "-z"];
+        if !whole_repo {
+            index_args.push("--");
+            index_args.extend(pkg_rel_paths.iter().map(String::as_str));
+        }
+        let listing = git(top, &index_args)?;
+        let mut index_flags = BTreeMap::new();
+        for entry in listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+            let Some((&tag, rest)) = entry.split_first() else {
+                continue;
+            };
+            let path =
+                String::from_utf8_lossy(rest.strip_prefix(b" ").unwrap_or(rest)).into_owned();
+            index_flags.insert(path, tag);
+        }
+
+        // 4. `git config --get core.autocrlf`
+        let autocrlf = git_command(top)
+            .args(["config", "--get", "core.autocrlf"])
+            .output()?;
+        let normalizes_text = match autocrlf.status.code() {
+            Some(0) => matches!(
+                String::from_utf8_lossy(&autocrlf.stdout)
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "true" | "yes" | "on" | "1" | "input"
+            ),
+            Some(1) => false,
+            _ => bail!("`git config --get core.autocrlf` failed"),
+        };
+
+        // 5. `git ls-tree -r -z --full-tree <commit> [-- <pkgs...>]`
+        let mut tree_args: Vec<&str> = vec!["ls-tree", "-r", "-z", "--full-tree", commit];
+        if !whole_repo {
+            tree_args.push("--");
+            tree_args.extend(pkg_rel_paths.iter().map(String::as_str));
+        }
+        let tree_listing = git(top, &tree_args)?;
+        let mut tree = BTreeMap::new();
+        for entry in tree_listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+            let entry =
+                String::from_utf8(entry.to_vec()).context("git printed a non-UTF-8 path")?;
+            let (meta, path) = entry
+                .split_once('\t')
+                .ok_or_else(|| anyhow!("unexpected `git ls-tree` output: {entry}"))?;
+            let mut parts = meta.split(' ');
+            let (Some(mode), Some(kind)) = (parts.next(), parts.next()) else {
+                bail!("unexpected `git ls-tree` output: {entry}");
+            };
+            tree.insert(
+                path.to_string(),
+                TreeEntry {
+                    mode: mode.to_string(),
+                    kind: kind.to_string(),
+                },
+            );
+        }
+
+        // 6. Batch `git check-attr` once for all non-changed tracked files in the repo slice.
+        let check_paths: Vec<String> = index_flags
+            .iter()
+            .filter(|(p, tag)| {
+                !changes.contains_key(*p) && !tag.is_ascii_lowercase() && **tag != b'S'
+            })
+            .map(|(p, _)| p.clone())
+            .collect();
+        let checked_attrs = if check_paths.is_empty() {
+            HashMap::new()
+        } else {
+            batch_check_attrs(top, check_paths, normalizes_text)?
+        };
+
+        Ok(Self {
+            top: top.to_path_buf(),
+            commit: commit.to_string(),
+            changes,
+            bad_statuses,
+            untracked,
+            index_flags,
+            normalizes_text,
+            tree,
+            checked_attrs,
+        })
+    }
+}
+
+fn path_in_prefix(path: &str, prefix: &str) -> bool {
+    prefix.is_empty() || path.starts_with(prefix)
+}
+
+fn batch_check_attrs(
+    top: &Path,
+    paths: Vec<String>,
+    normalizes_text: bool,
+) -> Result<HashMap<String, CheckedAttr>> {
+    let mut child = git_command(top)
+        .args([
+            "check-attr",
+            "-z",
+            "--stdin",
+            "filter",
+            "ident",
+            "text",
+            "eol",
+            "working-tree-encoding",
+            "crlf",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("could not run git")?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let writer = std::thread::spawn(move || -> std::io::Result<()> {
+        for path in paths {
+            stdin.write_all(path.as_bytes())?;
+            stdin.write_all(&[0])?;
+        }
+        Ok(())
+    });
+    let mut output = Vec::new();
+    child
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .read_to_end(&mut output)?;
+    writer
+        .join()
+        .map_err(|_| anyhow!("the git writer thread panicked"))??;
+    if !child.wait()?.success() {
+        bail!("`git check-attr` failed");
+    }
+    let fields: Vec<&[u8]> = output.split(|&b| b == 0).collect();
+    let mut out: HashMap<String, CheckedAttr> = HashMap::new();
+    for triple in fields.chunks(3) {
+        let [path, attribute, value] = triple else {
+            continue;
+        };
+        let active = !matches!(*value, b"unspecified" | b"unset");
+        let path_str = std::str::from_utf8(path).context("git printed a non-UTF-8 path")?;
+        if active && matches!(*attribute, b"filter" | b"ident") {
+            out.insert(
+                path_str.to_string(),
+                CheckedAttr::FilterOrIdent(String::from_utf8_lossy(attribute).into_owned()),
+            );
+            continue;
+        }
+        if active || (*attribute == b"text" && *value == b"unspecified" && normalizes_text) {
+            out.entry(path_str.to_string())
+                .or_insert(CheckedAttr::Converted);
+        }
+    }
+    Ok(out)
+}
+
+/// Analyze incremental test impact for `1..N` target packages sharing `db`:
+/// - Runs git diff / ls-files / ls-tree / check-attr / cat-file ONCE per
+///   `(repo_top, baseline_commit)` group.
+/// - Diffs each unique package (including shared workspace dependencies) ONCE.
+/// - Runs Rust Tier 1 + Tier 2 impact ONCE per unique Rust package.
+/// - Builds ONE shared [`WorkspaceImpactGraph`] for `current`, and at most ONE
+///   shared [`WorkspaceImpactGraph`] for `baseline` per `(repo_top, baseline_commit)`
+///   group (only when at least one `.baml` file changed).
+pub(crate) fn analyze_workspace(
+    db: &ProjectDatabase,
+    requests: &[PackageImpactRequest],
+) -> Result<WorkspaceImpactResult> {
+    if requests.is_empty() {
+        return Ok(WorkspaceImpactResult {
+            per_package: HashMap::new(),
+            static_facts: HashMap::new(),
+        });
+    }
+
+    // Map canonical directory -> SourceRoot across all roots reachable from any target.
+    let mut root_by_dir: HashMap<PathBuf, SourceRoot> = HashMap::new();
+    for req in requests {
+        for &sr in visible_packages(db, req.root) {
+            if sr.kind(db) == SourceRootKind::Stdlib {
+                continue;
+            }
+            if let Ok(dir) = dunce_canonical(db.root_directory(sr)) {
+                root_by_dir.insert(dir, sr);
+            }
+        }
+    }
+
+    // 1. Resolve `(top, commit)` for each request and group by `(top, commit)`.
+    let mut resolve_cache: HashMap<(PathBuf, String), (PathBuf, String)> = HashMap::new();
+    let mut group_order: Vec<(PathBuf, String)> = Vec::new();
+    let mut groups: HashMap<(PathBuf, String), Vec<usize>> = HashMap::new();
+
+    for (idx, req) in requests.iter().enumerate() {
+        let pkg_root = dunce_canonical(&req.resolved.package.root)
+            .with_context(|| format!("could not select the tests changed since `{}`", req.rev))?;
+        let key = (pkg_root.clone(), req.rev.clone());
+        let (top, commit) = if let Some(cached) = resolve_cache.get(&key) {
+            cached.clone()
+        } else {
+            let resolved_git = resolve(&pkg_root, &req.rev).with_context(|| {
+                format!("could not select the tests changed since `{}`", req.rev)
+            })?;
+            resolve_cache.insert(key, resolved_git.clone());
+            resolved_git
+        };
+        let group_key = (top, commit);
+        if !groups.contains_key(&group_key) {
+            group_order.push(group_key.clone());
+        }
+        groups.entry(group_key).or_default().push(idx);
+    }
+
+    let mut per_package: HashMap<SourceRoot, Impact> = HashMap::new();
+    let mut rust_impact = RustImpact::default();
+    let mut tier2_guards_by_root: HashMap<SourceRoot, DiscoveryInputGuard> = HashMap::new();
+
+    struct PendingTarget {
+        req_idx: usize,
+        group_idx: usize,
+        any_baml_changed: bool,
+        rust_sources_changed: bool,
+        closure_roots: Vec<SourceRoot>,
+    }
+
+    struct GroupBaseState {
+        top: PathBuf,
+        commit: String,
+        changed_base_files: HashMap<SourceRoot, BTreeMap<PathBuf, String>>,
+    }
+
+    let mut pending_targets: Vec<PendingTarget> = Vec::new();
+    let mut group_states: Vec<GroupBaseState> = Vec::new();
+
+    for (group_idx, (top, commit)) in group_order.into_iter().enumerate() {
+        let req_indices = &groups[&(top.clone(), commit.clone())];
+        let failed =
+            |rev: &str, err: anyhow::Error| format!("could not compare with `{rev}`: {err:#}");
+
+        // Check workspace manifests ONCE per unique workspace path, and verify
+        // all dependencies live inside `top`.
+        let mut ws_manifest_cache: HashMap<PathBuf, Result<WorkspaceManifestDiff>> = HashMap::new();
+        let mut active_req_indices: Vec<usize> = Vec::new();
+
+        for &req_idx in req_indices {
+            let req = &requests[req_idx];
+            let meta_check = (|| -> Result<Option<(bool, String)>> {
+                if let Some(workspace) = &req.resolved.workspace {
+                    let ws_root = dunce_canonical(workspace)?;
+                    let diff = ws_manifest_cache
+                        .entry(ws_root.clone())
+                        .or_insert_with(|| diff_workspace_manifest(&ws_root, &top, &commit));
+                    match diff {
+                        Ok(ws_diff) => {
+                            if let Some(hit) =
+                                workspace_manifest_affects(&req.resolved, &ws_root, ws_diff)?
+                            {
+                                return Ok(Some(hit));
+                            }
+                        }
+                        Err(err) => {
+                            return Err(anyhow!("{err:#}"));
+                        }
+                    }
+                }
+                for dependency in &req.resolved.dependencies {
+                    let folder = dunce_canonical(&dependency.root)?;
+                    if !folder.starts_with(&top) {
+                        return Ok(Some((
+                            true,
+                            format!(
+                                "the dependency `{}` is outside the repository",
+                                dependency.name
+                            ),
+                        )));
+                    }
+                }
+                Ok(None)
+            })();
+
+            match meta_check.map_err(|err| failed(&req.rev, err)) {
+                Ok(Some((uses_others, reason))) => {
+                    per_package.insert(
+                        req.root,
+                        Impact {
+                            rev: req.rev.clone(),
+                            selection: all(reason),
+                            uses_others,
+                            assumptions: req.assumptions.clone(),
+                            tier2_guards: Vec::new(),
+                        },
+                    );
+                }
+                Err(reason) => {
+                    per_package.insert(
+                        req.root,
+                        Impact {
+                            rev: req.rev.clone(),
+                            selection: all(reason),
+                            uses_others: false,
+                            assumptions: req.assumptions.clone(),
+                            tier2_guards: Vec::new(),
+                        },
+                    );
+                }
+                Ok(None) => active_req_indices.push(req_idx),
+            }
+        }
+
+        if active_req_indices.is_empty() {
+            group_states.push(GroupBaseState {
+                top,
+                commit,
+                changed_base_files: HashMap::new(),
+            });
+            continue;
+        }
+
+        // Collect all unique packages (canonical dir -> (&ResolvedPackage, SourceRoot))
+        // needed by active requests in this `(top, commit)` group.
+        let mut unique_pkgs: BTreeMap<PathBuf, (&ResolvedPackage, Option<SourceRoot>)> =
+            BTreeMap::new();
+        for &req_idx in &active_req_indices {
+            let req = &requests[req_idx];
+            for pkg in
+                std::iter::once(&req.resolved.package).chain(req.resolved.dependencies.iter())
+            {
+                if let Ok(dir) = dunce_canonical(&pkg.root) {
+                    let sr = root_by_dir.get(&dir).copied();
+                    unique_pkgs.entry(dir).or_insert((pkg, sr));
+                }
+            }
+        }
+
+        let pkg_rel_paths: Vec<String> = unique_pkgs
+            .keys()
+            .filter_map(|dir| {
+                dir.strip_prefix(&top)
+                    .ok()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+            })
+            .collect();
+
+        // ONE git pass for this `(top, commit)` group.
+        let repo_diff = match RepoDiff::compute(&top, &commit, &pkg_rel_paths) {
+            Ok(rd) => rd,
+            Err(err) => {
+                let msg = format!("{err:#}");
+                for &req_idx in &active_req_indices {
+                    let req = &requests[req_idx];
+                    per_package.insert(
+                        req.root,
+                        Impact {
+                            rev: req.rev.clone(),
+                            selection: all(format!("could not compare with `{}`: {msg}", req.rev)),
+                            uses_others: false,
+                            assumptions: req.assumptions.clone(),
+                            tier2_guards: Vec::new(),
+                        },
+                    );
+                }
+                group_states.push(GroupBaseState {
+                    top,
+                    commit,
+                    changed_base_files: HashMap::new(),
+                });
+                continue;
+            }
+        };
+
+        // Diff each unique package once (using the shared RepoDiff), and collect
+        // all ancestor `.gitattributes` and `.baml` blobs needed across the group.
+        let sample_rev = requests[active_req_indices[0]].rev.as_str();
+        let mut pkg_diffs: HashMap<PathBuf, PackageDiff> = HashMap::new();
+        let mut ancestor_attr_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
+
+        for (pkg_root, &(pkg, sr_opt)) in &unique_pkgs {
+            let Some(sr) = sr_opt else {
+                pkg_diffs.insert(
+                    pkg_root.clone(),
+                    PackageDiff::Fallback(format!(
+                        "the package `{}` could not be matched to a loaded source root",
+                        pkg.name
+                    )),
+                );
+                continue;
+            };
+            let has_rust = crate::rust::has_rust(db, sr).unwrap_or(false);
+            let diff = diff_package_with_repo_diff(
+                pkg,
+                pkg_root,
+                has_rust,
+                &repo_diff,
+                sample_rev,
+                &mut ancestor_attr_cache,
+            )
+            .unwrap_or_else(|err| {
+                PackageDiff::Fallback(format!("could not compare with `{sample_rev}`: {err:#}"))
+            });
+            pkg_diffs.insert(pkg_root.clone(), diff);
+        }
+
+        // Run Tier 1 Rust impact ONCE per unique Rust package (in parallel via rayon).
+        let rust_opts = active_req_indices
+            .iter()
+            .find_map(|&idx| requests[idx].rust_ctx.as_ref().map(|c| c.rust))
+            .unwrap_or_default();
+        let rust_candidates: Vec<(ProjectDatabase, SourceRoot, PathBuf, PathBuf)> = unique_pkgs
+            .iter()
+            .filter_map(|(pkg_root, &(_, sr_opt))| {
+                let sr = sr_opt?;
+                if crate::rust::has_rust(db, sr).unwrap_or(false) {
+                    let home = crate::rust::home_of(db, sr);
+                    Some((db.clone(), sr, pkg_root.clone(), home.dir))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let tier1_results: Vec<(SourceRoot, PackageRustImpact)> = rust_candidates
+            .into_par_iter()
+            .map(|(db_snap, sr, pkg_root, home_dir)| {
+                let pkg_impact = tier1_package_impact(
+                    &db_snap, sr, &pkg_root, &home_dir, &top, &commit, rust_opts,
+                );
+                (sr, pkg_impact)
+            })
+            .collect();
+        let mut group_rust_impact = RustImpact::default();
+        for (sr, pkg_impact) in tier1_results {
+            if pkg_impact != PackageRustImpact::Clean {
+                group_rust_impact.packages.insert(sr, pkg_impact);
+            }
+        }
+
+        // Tier 2 narrowing ONCE for all active targets in this group.
+        if let Some(ctx) = active_req_indices
+            .iter()
+            .find_map(|&idx| requests[idx].rust_ctx.as_ref())
+            && !group_rust_impact.is_empty()
+        {
+            let target_roots: Vec<SourceRoot> = active_req_indices
+                .iter()
+                .map(|&i| requests[i].root)
+                .collect();
+            let guards = narrow_with_tier2_roots(
+                db,
+                &target_roots,
+                &top,
+                &commit,
+                ctx,
+                &mut group_rust_impact,
+            );
+            tier2_guards_by_root.extend(guards);
+        }
+        for (sr, pkg_impact) in group_rust_impact.packages {
+            rust_impact.packages.insert(sr, pkg_impact);
+        }
+
+        let mut changed_base_files: HashMap<SourceRoot, BTreeMap<PathBuf, String>> = HashMap::new();
+        for (pkg_root, &(_, sr_opt)) in &unique_pkgs {
+            if let Some(sr) = sr_opt
+                && let Some(PackageDiff::Analyzed {
+                    base_files,
+                    baml_changed: true,
+                    ..
+                }) = pkg_diffs.get(pkg_root)
+            {
+                changed_base_files.insert(sr, base_files.clone());
+            }
+        }
+
+        // Classify each active request in this group.
+        for &req_idx in &active_req_indices {
+            let req = &requests[req_idx];
+            let mut fallback_reason: Option<String> = None;
+            let mut any_baml_changed = false;
+            let mut any_rust_files_changed = false;
+            let mut any_rust_impact = false;
+            let mut closure_roots = Vec::new();
+
+            for pkg in
+                std::iter::once(&req.resolved.package).chain(req.resolved.dependencies.iter())
+            {
+                let Ok(pkg_root) = dunce_canonical(&pkg.root) else {
+                    fallback_reason = Some(format!(
+                        "could not resolve package `{}`",
+                        pkg.root.display()
+                    ));
+                    break;
+                };
+                if let Some(&sr) = root_by_dir.get(&pkg_root) {
+                    closure_roots.push(sr);
+                    if rust_impact
+                        .packages
+                        .get(&sr)
+                        .is_some_and(|imp| *imp != PackageRustImpact::Clean)
+                    {
+                        any_rust_impact = true;
+                    }
+                }
+                match pkg_diffs.get(&pkg_root) {
+                    Some(PackageDiff::Fallback(reason)) => {
+                        fallback_reason = Some(reason.clone());
+                        break;
+                    }
+                    Some(PackageDiff::Analyzed {
+                        baml_changed,
+                        rust_files_changed,
+                        ..
+                    }) => {
+                        any_baml_changed |= *baml_changed;
+                        any_rust_files_changed |= *rust_files_changed;
+                    }
+                    None => {
+                        fallback_reason =
+                            Some(format!("the package `{}` could not be diffed", pkg.name));
+                        break;
+                    }
+                }
+            }
+
+            if let Some(reason) = fallback_reason {
+                per_package.insert(
+                    req.root,
+                    Impact {
+                        rev: req.rev.clone(),
+                        selection: all(reason),
+                        uses_others: false,
+                        assumptions: req.assumptions.clone(),
+                        tier2_guards: Vec::new(),
+                    },
+                );
+            } else {
+                pending_targets.push(PendingTarget {
+                    req_idx,
+                    group_idx,
+                    any_baml_changed,
+                    rust_sources_changed: any_rust_files_changed || any_rust_impact,
+                    closure_roots,
+                });
+            }
+        }
+
+        group_states.push(GroupBaseState {
+            top,
+            commit,
+            changed_base_files,
+        });
+    }
+
+    // 2. Build ONE shared `WorkspaceImpactGraph` for `current` across ALL requests
+    //    (so we also get exact `StaticTestFacts` for every package, including fallbacks).
+    baml_db::prime_inference_parallel(db);
+    let all_target_roots: Vec<SourceRoot> = requests.iter().map(|r| r.root).collect();
+    let head_graph = WorkspaceImpactGraph::build(db, &all_target_roots, &rust_impact);
+    let mut static_facts: HashMap<SourceRoot, StaticTestFacts> = HashMap::new();
+    for &sr in &all_target_roots {
+        static_facts.insert(sr, head_graph.static_facts(sr));
+    }
+
+    // 3. Fast path: targets with NO BAML changes.
+    let rust_only_roots: Vec<SourceRoot> = pending_targets
+        .iter()
+        .filter(|t| !t.any_baml_changed && t.rust_sources_changed)
+        .map(|t| requests[t.req_idx].root)
+        .collect();
+    let clean_head_graph = (!rust_only_roots.is_empty())
+        .then(|| WorkspaceImpactGraph::build(db, &rust_only_roots, &RustImpact::default()));
+
+    let mut baml_changed_by_group: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (p_idx, target) in pending_targets.iter().enumerate() {
+        let req = &requests[target.req_idx];
+        if !target.any_baml_changed {
+            let mut head_snap = head_graph.snapshot_for(req.root);
+            let selection = if !target.rust_sources_changed {
+                baml_test_impact::select(&head_snap, &head_snap, &req.assumptions)
+            } else {
+                let base_snap = clean_head_graph
+                    .as_ref()
+                    .expect("built when rust_only_roots non-empty")
+                    .snapshot_for(req.root);
+                if head_snap.sources == base_snap.sources {
+                    head_snap.sources =
+                        baml_test_impact::Fingerprint(head_snap.sources.0.wrapping_add(1));
+                }
+                baml_test_impact::select(&base_snap, &head_snap, &req.assumptions)
+            };
+            let uses_others = matches!(&selection, Selection::All { reasons }
+                if reasons.iter().all(|reason| reason == USES_OTHER_PACKAGES));
+            let tier2_guards = target
+                .closure_roots
+                .iter()
+                .filter_map(|sr| tier2_guards_by_root.get(sr).cloned())
+                .collect();
+            per_package.insert(
+                req.root,
+                Impact {
+                    rev: req.rev.clone(),
+                    selection,
+                    uses_others,
+                    assumptions: req.assumptions.clone(),
+                    tier2_guards,
+                },
+            );
+        } else {
+            baml_changed_by_group
+                .entry(target.group_idx)
+                .or_default()
+                .push(p_idx);
+        }
+    }
+
+    // 4. Build AT MOST ONE `base_db` + `base_graph` per `(top, commit)` group
+    //    that has BAML-changed targets.
+    for (group_idx, p_indices) in baml_changed_by_group {
+        let state = &group_states[group_idx];
+        let _ = (&state.top, &state.commit);
+        let group_projects: Vec<ResolvedProject> = p_indices
+            .iter()
+            .map(|&p| requests[pending_targets[p].req_idx].resolved.clone())
+            .collect();
+        let (mut base_db, base_target_roots) = match build_db_from_packages(&group_projects) {
+            Ok(built) => built,
+            Err(err) => {
+                for &p_idx in &p_indices {
+                    let req = &requests[pending_targets[p_idx].req_idx];
+                    per_package.insert(
+                        req.root,
+                        Impact {
+                            rev: req.rev.clone(),
+                            selection: all(format!(
+                                "could not compare with `{}`: {err:#}",
+                                req.rev
+                            )),
+                            uses_others: false,
+                            assumptions: req.assumptions.clone(),
+                            tier2_guards: Vec::new(),
+                        },
+                    );
+                }
+                continue;
+            }
+        };
+
+        // Map canonical dir -> base SourceRoot in `base_db`.
+        let mut base_root_by_dir: HashMap<PathBuf, SourceRoot> = HashMap::new();
+        for &base_sr in &base_target_roots {
+            for &sr in visible_packages(&base_db, base_sr) {
+                if sr.kind(&base_db) == SourceRootKind::Stdlib {
+                    continue;
+                }
+                if let Ok(dir) = dunce_canonical(base_db.root_directory(sr)) {
+                    base_root_by_dir.insert(dir, sr);
+                }
+            }
+        }
+
+        // Apply base files for each changed SourceRoot; record any per-root load
+        // failures so one bad package does not poison unrelated targets.
+        let mut invalid_base_roots: HashMap<SourceRoot, String> = HashMap::new();
+        for (&head_sr, base_files) in &state.changed_base_files {
+            if let Ok(dir) = dunce_canonical(db.root_directory(head_sr))
+                && let Some(&base_sr) = base_root_by_dir.get(&dir)
+                && let Err(invalid) = base_db.set_root_files(
+                    base_sr,
+                    base_files
+                        .iter()
+                        .map(|(path, text)| (path.as_path(), text.as_str())),
+                )
+            {
+                invalid_base_roots.insert(head_sr, invalid.to_string());
+            }
+        }
+
+        baml_db::prime_inference_parallel(&base_db);
+
+        // Validate compilation per target root so one broken baseline package
+        // does not poison unrelated workspace targets.
+        let mut compilable: Vec<(usize, SourceRoot)> = Vec::new();
+        for (&p_idx, &base_sr) in p_indices.iter().zip(&base_target_roots) {
+            let target = &pending_targets[p_idx];
+            let req = &requests[target.req_idx];
+            if let Some(err) = target
+                .closure_roots
+                .iter()
+                .find_map(|sr| invalid_base_roots.get(sr))
+            {
+                per_package.insert(
+                    req.root,
+                    Impact {
+                        rev: req.rev.clone(),
+                        selection: all(format!("{err} at `{}`", req.rev)),
+                        uses_others: false,
+                        assumptions: req.assumptions.clone(),
+                        tier2_guards: Vec::new(),
+                    },
+                );
+                continue;
+            }
+            if baml_db::CheckedWorld::collect(&base_db, base_sr).is_err() {
+                per_package.insert(
+                    req.root,
+                    Impact {
+                        rev: req.rev.clone(),
+                        selection: all(format!("the project does not compile at `{}`", req.rev)),
+                        uses_others: false,
+                        assumptions: req.assumptions.clone(),
+                        tier2_guards: Vec::new(),
+                    },
+                );
+                continue;
+            }
+            compilable.push((p_idx, base_sr));
+        }
+
+        if compilable.is_empty() {
+            continue;
+        }
+        let valid_base_roots: Vec<SourceRoot> = compilable.iter().map(|&(_, sr)| sr).collect();
+        let base_graph =
+            WorkspaceImpactGraph::build(&base_db, &valid_base_roots, &RustImpact::default());
+
+        for (p_idx, base_sr) in compilable {
+            let target = &pending_targets[p_idx];
+            let req = &requests[target.req_idx];
+            let base_snap = base_graph.snapshot_for(base_sr);
+            let mut head_snap = head_graph.snapshot_for(req.root);
+            if target.rust_sources_changed && head_snap.sources == base_snap.sources {
+                head_snap.sources =
+                    baml_test_impact::Fingerprint(head_snap.sources.0.wrapping_add(1));
+            }
+            let selection = baml_test_impact::select(&base_snap, &head_snap, &req.assumptions);
+            let uses_others = matches!(&selection, Selection::All { reasons }
+                if reasons.iter().all(|reason| reason == USES_OTHER_PACKAGES));
+            let tier2_guards = target
+                .closure_roots
+                .iter()
+                .filter_map(|sr| tier2_guards_by_root.get(sr).cloned())
+                .collect();
+            per_package.insert(
+                req.root,
+                Impact {
+                    rev: req.rev.clone(),
+                    selection,
+                    uses_others,
+                    assumptions: req.assumptions.clone(),
+                    tier2_guards,
+                },
+            );
+        }
+    }
+
+    Ok(WorkspaceImpactResult {
+        per_package,
+        static_facts,
+    })
+}
+
+/// Diff one package against `repo_diff` without re-running `git diff`,
+/// `git ls-files`, `git ls-tree`, or `git check-attr`.
+fn diff_package_with_repo_diff(
+    pkg: &ResolvedPackage,
+    root: &Path,
+    has_rust: bool,
+    repo_diff: &RepoDiff,
+    rev: &str,
+    ancestor_attr_cache: &mut HashMap<PathBuf, Option<String>>,
+) -> Result<PackageDiff> {
+    let top = &repo_diff.top;
+    let commit = &repo_diff.commit;
+    let head: BTreeMap<PathBuf, &str> = pkg
+        .files
+        .iter()
+        .map(|(path, text)| Ok((dunce_canonical(path)?, text.as_str())))
+        .collect::<Result<_>>()?;
+
+    let project = root
+        .strip_prefix(top)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let prefix = if project.is_empty() {
+        String::new()
+    } else {
+        format!("{project}/")
+    };
+
+    if let Some((path, status)) = repo_diff
+        .bad_statuses
+        .iter()
+        .find(|(p, _)| path_in_prefix(p, &prefix))
+    {
+        return Ok(PackageDiff::Fallback(format!(
+            "`{path}` has status `{status}` in `git diff`"
+        )));
+    }
+
+    let mut changes: BTreeMap<String, Change> = repo_diff
+        .changes
+        .iter()
+        .filter(|(p, _)| path_in_prefix(p, &prefix))
+        .map(|(p, c)| (p.clone(), *c))
+        .collect();
+    for path in &repo_diff.untracked {
+        if !path_in_prefix(path, &prefix) {
+            continue;
+        }
+        let absolute = top.join(path);
+        if is_cli_output(root, &absolute) {
+            continue;
+        }
+        changes.insert(path.clone(), Change::Added);
+    }
+
+    let source_dir = baml_db::project_source_root(root);
+    let is_source = |path: &Path| {
+        path.extension()
+            .is_some_and(|extension| extension == "baml")
+            && path.starts_with(&source_dir)
+            && !path
+                .ancestors()
+                .skip(1)
+                .take_while(|dir| *dir != source_dir)
+                .any(|dir| dir.join(baml_db::BAML_TOML).is_file())
+    };
+    let mut rust_files_changed = false;
+    for (path, change) in &changes {
+        let absolute = top.join(path);
+        if head.contains_key(&absolute) || *change == Change::Deleted && is_source(&absolute) {
+            continue;
+        }
+        if has_rust && is_rust_managed_file(root, &absolute) {
+            rust_files_changed = true;
+            continue;
+        }
+        if path.ends_with(".baml") {
+            return Ok(PackageDiff::Fallback(format!(
+                "`{path}` changed, but the project does not load it"
+            )));
+        }
+        return Ok(PackageDiff::Fallback(format!(
+            "`{path}` changed and is not a `.baml` source"
+        )));
+    }
+
+    let ancestor_reason = if let Some(cached) = ancestor_attr_cache.get(root) {
+        cached.clone()
+    } else {
+        let computed = changed_ancestor_attributes(root, top, commit)?;
+        ancestor_attr_cache.insert(root.to_path_buf(), computed.clone());
+        computed
+    };
+    if let Some(reason) = ancestor_reason {
+        return Ok(PackageDiff::Fallback(reason));
+    }
+
+    // Hidden edits check using the already-computed `repo_diff.index_flags`
+    // and `repo_diff.checked_attrs`.
+    for (path, &tag) in &repo_diff.index_flags {
+        if !path_in_prefix(path, &prefix) {
+            continue;
+        }
+        let absolute = top.join(path);
+        if head.contains_key(&absolute) || changes.contains_key(path) {
+            continue;
+        }
+        if tag.is_ascii_lowercase() || tag == b'S' {
+            return Ok(PackageDiff::Fallback(format!(
+                "`{path}` is marked assume-unchanged or skip-worktree, so git does not report its edits"
+            )));
+        }
+        match repo_diff.checked_attrs.get(path) {
+            Some(CheckedAttr::FilterOrIdent(attr)) => {
+                return Ok(PackageDiff::Fallback(format!(
+                    "`{path}` has the git attribute `{attr}`, so git compares converted content"
+                )));
+            }
+            Some(CheckedAttr::Converted) if !matches_base_checkout(top, commit, path)? => {
+                return Ok(PackageDiff::Fallback(format!(
+                    "`{path}` differs byte for byte despite Git's text conversion"
+                )));
+            }
+            Some(CheckedAttr::Converted) | None => {}
+        }
+    }
+
+    // Tree slice for this package.
+    if let Some((path, _)) = repo_diff
+        .tree
+        .iter()
+        .find(|(p, entry)| path_in_prefix(p, &prefix) && entry.mode == "160000")
+    {
+        return Ok(PackageDiff::Fallback(format!(
+            "`{path}` is a submodule, whose changes git does not fully report"
+        )));
+    }
+    let source_prefix = format!("{prefix}{}/", baml_db::BAML_SRC_DIR);
+    if !repo_diff
+        .tree
+        .keys()
+        .any(|path| path.starts_with(&source_prefix))
+    {
+        return Ok(PackageDiff::Fallback(format!(
+            "`{}/` does not exist at `{rev}`",
+            baml_db::BAML_SRC_DIR
+        )));
+    }
+
+    let added: BTreeSet<&str> = changes
+        .iter()
+        .filter(|(_, change)| **change == Change::Added)
+        .map(|(path, _)| path.as_str())
+        .collect();
+    let mut base: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut baml_changed = false;
+    let mut wanted: Vec<(PathBuf, String, Option<&str>)> = Vec::new();
+    for (absolute, text) in &head {
+        let Ok(rel) = absolute.strip_prefix(top) else {
+            return Ok(PackageDiff::Fallback(format!(
+                "`{}` is loaded from outside the repository",
+                absolute.display()
+            )));
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        match repo_diff.tree.get(&rel) {
+            Some(entry) if entry.kind == "blob" && entry.mode != "120000" => {
+                wanted.push((absolute.clone(), rel, Some(*text)));
+            }
+            Some(_) => {
+                return Ok(PackageDiff::Fallback(format!(
+                    "`{rel}` is loaded but is not a file at `{rev}`"
+                )));
+            }
+            None if added.contains(rel.as_str()) => baml_changed = true,
+            None => {
+                return Ok(PackageDiff::Fallback(format!(
+                    "`{rel}` is loaded, but git does not track it or report it as new"
+                )));
+            }
+        }
+        base.insert(absolute.clone(), (*text).to_string());
+    }
+    for (rel, entry) in &repo_diff.tree {
+        if rel.ends_with(".baml") && rel.starts_with(&source_prefix) && entry.kind == "blob" {
+            let absolute = top.join(rel);
+            if std::fs::symlink_metadata(&absolute).is_err() {
+                wanted.push((absolute, rel.clone(), None));
+            }
+        }
+    }
+    if let Some((_, rel, _)) = wanted.iter().find(|(_, rel, _)| rel.contains('\n')) {
+        return Ok(PackageDiff::Fallback(format!(
+            "`{}` has a newline in its name",
+            rel.escape_debug()
+        )));
+    }
+    let blobs = git_blobs(top, commit, wanted.iter().map(|(_, rel, _)| rel.as_str()))?;
+    for ((absolute, rel, loaded), blob) in wanted.into_iter().zip(blobs) {
+        let Some(blob) = blob else {
+            return Ok(PackageDiff::Fallback(format!(
+                "`{rel}` is missing from `{rev}`"
+            )));
+        };
+        if loaded.is_some_and(|text| text.as_bytes() == blob.as_slice()) {
+            continue;
+        }
+        let Ok(text) = String::from_utf8(blob) else {
+            return Ok(PackageDiff::Fallback(format!(
+                "`{rel}` is not UTF-8 at `{rev}`"
+            )));
+        };
+        baml_changed = true;
+        base.insert(absolute, text);
+    }
+    for absolute in head.keys() {
+        if !base.contains_key(absolute) {
+            baml_changed = true;
+        }
+    }
+    base.retain(|absolute, _| {
+        absolute
+            .strip_prefix(top)
+            .map(|rel| !added.contains(rel.to_string_lossy().replace('\\', "/").as_str()))
+            .unwrap_or(true)
+    });
+
+    Ok(PackageDiff::Analyzed {
+        base_files: base,
+        baml_changed,
+        rust_files_changed,
+    })
+}
+
+enum WorkspaceManifestDiff {
+    Unchanged,
+    AllPackages(String),
+    DependenciesChanged {
+        rel: String,
+        changed_keys: BTreeSet<String>,
+    },
+}
+
+fn diff_workspace_manifest(
+    workspace_root: &Path,
+    top: &Path,
+    commit: &str,
+) -> Result<WorkspaceManifestDiff> {
+    let manifest = workspace_root.join(baml_db::BAML_WORKSPACE_TOML);
+    let Ok(rel) = manifest.strip_prefix(top) else {
+        return Ok(WorkspaceManifestDiff::AllPackages(format!(
+            "`{}` is outside the repository",
+            baml_db::BAML_WORKSPACE_TOML
+        )));
+    };
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    if rel.contains('\n') {
+        return Ok(WorkspaceManifestDiff::AllPackages(format!(
+            "`{}` has a newline in its name",
+            rel.escape_debug()
+        )));
+    }
+    let head_bytes = match std::fs::symlink_metadata(&manifest) {
+        Ok(meta) if meta.is_file() => std::fs::read(&manifest)?,
+        _ => {
+            return Ok(WorkspaceManifestDiff::AllPackages(format!(
+                "`{rel}` is not a regular file"
+            )));
+        }
+    };
+    let base_bytes = git_blobs(top, commit, std::iter::once(rel.as_str()))?
+        .into_iter()
+        .next()
+        .flatten();
+    let Some(base_bytes) = base_bytes else {
+        return Ok(WorkspaceManifestDiff::AllPackages(format!(
+            "`{rel}` did not exist at the base commit"
+        )));
+    };
+    if head_bytes == base_bytes {
+        return Ok(WorkspaceManifestDiff::Unchanged);
+    }
+    let (Ok(base_text), Ok(head_text)) = (
+        std::str::from_utf8(&base_bytes),
+        std::str::from_utf8(&head_bytes),
+    ) else {
+        return Ok(WorkspaceManifestDiff::AllPackages(format!(
+            "`{rel}` is not valid UTF-8"
+        )));
+    };
+    let (Ok(base), Ok(head)) = (
+        baml_db::manifest::parse_workspace(base_text),
+        baml_db::manifest::parse_workspace(head_text),
+    ) else {
+        return Ok(WorkspaceManifestDiff::AllPackages(format!(
+            "`{rel}` changed and could not be parsed at both revisions"
+        )));
+    };
+    if base.toolchain != head.toolchain {
+        return Ok(WorkspaceManifestDiff::AllPackages(format!(
+            "`[toolchain]` changed in `{rel}`"
+        )));
+    }
+    if base.rust != head.rust {
+        return Ok(WorkspaceManifestDiff::AllPackages(format!(
+            "`[rust]` changed in `{rel}`"
+        )));
+    }
+    if base.unknown != head.unknown {
+        return Ok(WorkspaceManifestDiff::AllPackages(format!(
+            "`{rel}` changed outside `[dependencies]`"
+        )));
+    }
+    let changed_keys: BTreeSet<String> = base
+        .dependencies
+        .keys()
+        .chain(head.dependencies.keys())
+        .filter(|key| {
+            match (
+                base.dependencies.get(key.as_str()),
+                head.dependencies.get(key.as_str()),
+            ) {
+                (Some(a), Some(b)) => !dependency_spec_equal(a, b),
+                _ => true,
+            }
+        })
+        .cloned()
+        .collect();
+    if changed_keys.is_empty() {
+        return Ok(WorkspaceManifestDiff::Unchanged);
+    }
+    Ok(WorkspaceManifestDiff::DependenciesChanged { rel, changed_keys })
+}
+
+fn workspace_manifest_affects(
+    resolved: &ResolvedProject,
+    workspace_root: &Path,
+    diff: &WorkspaceManifestDiff,
+) -> Result<Option<(bool, String)>> {
+    match diff {
+        WorkspaceManifestDiff::Unchanged => Ok(None),
+        WorkspaceManifestDiff::AllPackages(reason) => Ok(Some((false, reason.clone()))),
+        WorkspaceManifestDiff::DependenciesChanged { rel, changed_keys } => {
+            for package in std::iter::once(&resolved.package).chain(resolved.dependencies.iter()) {
+                let in_this_workspace =
+                    baml_db::workspace::locate(&baml_db::workspace::NativeFiles, &package.root)
+                        .workspace
+                        .and_then(|dir| dunce_canonical(&dir).ok())
+                        .is_some_and(|dir| dir == workspace_root);
+                if !in_this_workspace {
+                    continue;
+                }
+                let manifest_path = package.root.join(baml_db::BAML_TOML);
+                let Ok(text) = std::fs::read_to_string(&manifest_path) else {
+                    return Ok(Some((
+                        true,
+                        format!(
+                            "`{rel}` changed and `{}` could not be read",
+                            manifest_path.display()
+                        ),
+                    )));
+                };
+                let Ok(parsed) = baml_db::manifest::parse(&text) else {
+                    return Ok(Some((
+                        true,
+                        format!(
+                            "`{rel}` changed and `{}` could not be parsed",
+                            manifest_path.display()
+                        ),
+                    )));
+                };
+                for (key, spec) in &parsed.dependencies {
+                    if spec.workspace == Some(true) && changed_keys.contains(key.as_str()) {
+                        return Ok(Some((
+                            true,
+                            format!("workspace dependency `{key}` changed in `{rel}`"),
+                        )));
+                    }
+                }
+            }
+            Ok(None)
         }
     }
 }
@@ -489,10 +1744,10 @@ fn analyze(
         |ctx| ctx.rust,
     );
     let mut rust_impact = RustImpact::default();
+    let mut tier2_guards_by_root: HashMap<SourceRoot, DiscoveryInputGuard> = HashMap::new();
     let mut base_updates: Vec<(baml_db::SourceRoot, BTreeMap<PathBuf, String>)> = Vec::new();
     let mut any_baml_changed = false;
     let mut any_rust_files_changed = false;
-    let mut tier2_guards = Vec::new();
 
     for pkg in std::iter::once(&resolved.package).chain(resolved.dependencies.iter()) {
         let pkg_root = dunce_canonical(&pkg.root)?;
@@ -526,7 +1781,7 @@ fn analyze(
                 .map_or_else(crate::native_link::host_target_triple, |ctx| {
                     ctx.target_triple.clone()
                 });
-            let (pkg_impact, tier1_guard) = tier1_package_impact_with_guard(
+            let pkg_impact = tier1_package_impact(
                 &db,
                 sr,
                 &pkg_root,
@@ -538,8 +1793,6 @@ fn analyze(
             );
             if pkg_impact != PackageRustImpact::Clean {
                 rust_impact.packages.insert(sr, pkg_impact);
-            } else if let Some(guard) = tier1_guard {
-                tier2_guards.push(guard);
             }
         }
     }
@@ -552,18 +1805,13 @@ fn analyze(
     // Tier 2: if a native test run has a cached baseline symbol-hash snapshot
     // for `commit`, narrow any Tier-1 `DirtyAll` packages to the exact BAML
     // items whose compiled machine-code / shared-static closure changed.
-    if let Some(ctx) = rust_ctx
+    let tier2_guards = if let Some(ctx) = rust_ctx
         && tier1_rust_dirty
     {
-        tier2_guards.extend(narrow_with_tier2(
-            &db,
-            package,
-            top,
-            commit,
-            ctx,
-            &mut rust_impact,
-        ));
-    }
+        narrow_with_tier2(&db, package, top, commit, ctx, &mut rust_impact)
+    } else {
+        Vec::new()
+    };
 
     // Any raw edit to a Rust-managed file (even a comment-only edit where
     // Tier 2 returns `Clean`) or any dirty Tier-1 Rust input can be observed by

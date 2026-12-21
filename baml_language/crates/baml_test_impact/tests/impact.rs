@@ -1079,13 +1079,13 @@ test "plain" {
 #[test]
 fn a_testset_generator_change_selects_the_testset() {
     let head = edit(TESTSETS, "[\"a\", \"b\"]", "[\"a\", \"b\", \"c\"]");
-    assert_eq!(selected(TESTSETS, &head), ["generated"]);
+    assert_eq!(selected(TESTSETS, &head), ["title(c)"]);
 }
 
 #[test]
 fn a_test_name_expression_change_selects_the_testset() {
     let head = edit(TESTSETS, "\"case \" + x", "\"case: \" + x");
-    assert_eq!(selected(TESTSETS, &head), ["generated"]);
+    assert_eq!(selected(TESTSETS, &head), ["title(c)"]);
 }
 
 #[test]
@@ -1095,7 +1095,7 @@ fn a_nested_test_change_selects_its_top_level_testset() {
         "assert.equal(base, \"x\")",
         "assert.equal(base + \"\", \"x\")",
     );
-    assert_eq!(selected(TESTSETS, &head), ["with setup"]);
+    assert_eq!(selected(TESTSETS, &head), ["inner"]);
 }
 
 #[test]
@@ -1105,7 +1105,7 @@ fn a_runner_change_selects_the_testset() {
         "    testing.Sequential()\n",
         "    let r = testing.Sequential();\n    r\n",
     );
-    assert_eq!(selected(TESTSETS, &head), ["run in order"]);
+    assert_eq!(selected(TESTSETS, &head), ["one"]);
 }
 
 #[test]
@@ -2055,10 +2055,7 @@ fn reordering_testsets_that_write_shared_state_selects_its_readers() {
         "testset \"second\"",
         &format!("{first}testset \"second\""),
     );
-    assert_eq!(
-        selected(ORDERED_TESTSETS, &head),
-        ["first", "order", "second"]
-    );
+    assert_eq!(selected(ORDERED_TESTSETS, &head), ["order", "t1", "t2"]);
 }
 
 #[test]
@@ -2529,4 +2526,353 @@ test "calls pure" { assert.equal(local_pure(1), 1) }
         } => assert_eq!(unannotated_rust, &["dep.dep_mystery"]),
         other => panic!("unexpected reason: {other:?}"),
     }
+}
+
+#[test]
+fn workspace_impact_graph_matches_single_package_and_isolates_siblings() {
+    use baml_test_impact::{RustImpact, WorkspaceImpactGraph};
+
+    let shared_code = r#"
+function double(x: int) -> int { x * 2 }
+function triple(x: int) -> int { x * 3 }
+"#;
+    let app_a_code = r#"
+test "a_double" { assert.equal(shared.double(2), 4) }
+test "a_local" { assert.equal(1 + 1, 2) }
+"#;
+    let app_b_code = r#"
+test "b_triple" { assert.equal(shared.triple(2), 6) }
+test "b_local" { assert.equal(2 + 2, 4) }
+"#;
+    let app_c_code = r#"
+const C_STATE: int[] = [1];
+function mutate_c() -> int {
+    C_STATE.push(2);
+    C_STATE.length()
+}
+test "c_mutates" { assert.is_true(mutate_c() > 0) }
+"#;
+
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let shared = db
+        .add_source_root(
+            SourceRootSpec::new("/ws/packages/shared", SourceRootKind::Dependency)
+                .named(baml_base::Name::new("shared")),
+        )
+        .unwrap();
+    let app_a = db
+        .add_source_root(SourceRootSpec::new("/ws/apps/a", SourceRootKind::Workspace))
+        .unwrap();
+    let app_b = db
+        .add_source_root(SourceRootSpec::new("/ws/apps/b", SourceRootKind::Workspace))
+        .unwrap();
+    let app_c = db
+        .add_source_root(SourceRootSpec::new("/ws/apps/c", SourceRootKind::Workspace))
+        .unwrap();
+    db.add_dependency(
+        app_a,
+        baml_db::Dependency {
+            name: baml_base::Name::new("shared"),
+            root: shared,
+        },
+    )
+    .unwrap();
+    db.add_dependency(
+        app_b,
+        baml_db::Dependency {
+            name: baml_base::Name::new("shared"),
+            root: shared,
+        },
+    )
+    .unwrap();
+    db.set_root_files(
+        shared,
+        [(Path::new("/ws/packages/shared/lib.baml"), shared_code)],
+    )
+    .unwrap();
+    db.set_root_files(app_a, [(Path::new("/ws/apps/a/main.baml"), app_a_code)])
+        .unwrap();
+    db.set_root_files(app_b, [(Path::new("/ws/apps/b/main.baml"), app_b_code)])
+        .unwrap();
+    db.set_root_files(app_c, [(Path::new("/ws/apps/c/main.baml"), app_c_code)])
+        .unwrap();
+
+    let ws_graph = WorkspaceImpactGraph::build(&db, &[app_a, app_b, app_c], &RustImpact::default());
+    for root in [app_a, app_b, app_c] {
+        let single = ImpactGraph::build(&db, root).snapshot();
+        let projected = ws_graph.snapshot_for(root);
+        assert_eq!(projected, single, "snapshot mismatch for workspace root");
+    }
+
+    // Editing sibling `app_c` must not affect `app_a` or `app_b`.
+    let base_a = ws_graph.snapshot_for(app_a);
+    let base_b = ws_graph.snapshot_for(app_b);
+    let app_c_edited = edit(app_c_code, "C_STATE.push(2);", "C_STATE.push(3);");
+    db.set_root_files(
+        app_c,
+        [(Path::new("/ws/apps/c/main.baml"), app_c_edited.as_str())],
+    )
+    .unwrap();
+    let ws_after = WorkspaceImpactGraph::build(&db, &[app_a, app_b, app_c], &RustImpact::default());
+    assert_eq!(
+        names(&select(
+            &base_a,
+            &ws_after.snapshot_for(app_a),
+            &Assumptions::default()
+        )),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        names(&select(
+            &base_b,
+            &ws_after.snapshot_for(app_b),
+            &Assumptions::default()
+        )),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        names(&select(
+            &ws_graph.snapshot_for(app_c),
+            &ws_after.snapshot_for(app_c),
+            &Assumptions::default()
+        )),
+        ["c_mutates"]
+    );
+}
+
+#[test]
+fn nested_testset_three_levels_prunes_siblings_and_handles_dynamic_loops() {
+    use baml_test_impact::RunFilter;
+
+    let base = r#"
+function f1() -> int { 1 }
+function f2() -> int { 2 }
+function f3() -> int { 3 }
+function flag() -> bool { true }
+
+testset "outer" {
+    testset "mid_a" {
+        test "a1" { assert.equal(f1(), 1) }
+        test "a2" { assert.equal(f2(), 2) }
+    }
+    testset "mid_b" {
+        test "b1" { assert.equal(f3(), 3) }
+        for (let x in [10, 20]) {
+            test "dyn" { assert.is_true(x > 0) }
+        }
+    }
+}
+"#;
+    // 1. Editing f1 selects ONLY a1; outer -> [mid_a], mid_a -> [a1], mid_b is Skip.
+    let head = edit(
+        base,
+        "function f1() -> int { 1 }",
+        "function f1() -> int { 1 + 0 }",
+    );
+    let (before, after) = snapshots(&[("main.baml", base)], &[("main.baml", &head)]);
+    let Selection::Some(sel) = select(&before, &after, &Assumptions::default()) else {
+        panic!("expected narrowed selection");
+    };
+    assert_eq!(names(&Selection::Some(sel.clone())), ["a1"]);
+    assert_eq!(sel.sites.len(), 1, "only top-level `outer` site retained");
+    assert_eq!(
+        sel.nested_only.len(),
+        2,
+        "outer and mid_a should both have Only filters: {:?}",
+        sel.nested_only
+    );
+    assert!(
+        sel.site_filters.values().any(|f| *f == RunFilter::Skip),
+        "mid_b must be skipped: {:?}",
+        sel.site_filters
+    );
+
+    // 2. Adding a new test inside mid_a selects ONLY the added test, not a1/a2.
+    let head_add = edit(
+        base,
+        "test \"a2\" { assert.equal(f2(), 2) }",
+        "test \"a2\" { assert.equal(f2(), 2) }\n        test \"a3\" { assert.equal(3, 3) }",
+    );
+    assert_eq!(selected(base, &head_add), ["a3"]);
+
+    // 3. Editing the loop bound in mid_b marks mid_b dirty (All), selecting b1 + dyn, NOT a1/a2.
+    let head_loop = edit(base, "[10, 20]", "[10, 20, 30]");
+    assert_eq!(selected(base, &head_loop), ["b1", "dyn"]);
+
+    // 4. Wrapping a1 in an `if (flag())` edits `mid_a`'s collector -> selects mid_a's
+    //    children (`a1`, `a2`), while still pruning `mid_b` (`b1`, `dyn`).
+    let head_cf = edit(
+        base,
+        "test \"a1\" { assert.equal(f1(), 1) }",
+        "if (flag()) { test \"a1\" { assert.equal(f1(), 1) } }",
+    );
+    assert_eq!(selected(base, &head_cf), ["a1", "a2"]);
+}
+
+#[test]
+fn typed_ast_reads_vs_writes_on_mutable_globals() {
+    let base = r#"
+const CFG: int[] = [1, 2];
+
+function read_first() -> int { CFG[0] }
+function read_second() -> int { CFG[1] }
+function write_cfg() -> int {
+    CFG.push(3);
+    CFG.length()
+}
+
+test "reader_1" { assert.equal(read_first(), 1) }
+test "reader_2" { assert.equal(read_second(), 2) }
+test "writer" { assert.is_true(write_cfg() > 0) }
+test "pure" { assert.equal(1, 1) }
+"#;
+    // Editing reader_1 selects reader_1 + writer (RequiredWriter), pruning reader_2 and pure!
+    let edit_r1 = edit(
+        base,
+        "function read_first() -> int { CFG[0] }",
+        "function read_first() -> int { CFG[0] + 0 }",
+    );
+    let sel_r1 = reasons(base, &edit_r1);
+    let names_r1: Vec<&str> = sel_r1.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names_r1, ["reader_1", "writer"]);
+    assert!(matches!(sel_r1[1].1, Reason::RequiredWriter { .. }));
+
+    // Editing writer selects writer + reader_1 + reader_2 (forward W->R), pruning pure!
+    let edit_w = edit(base, "CFG.push(3);", "CFG.push(4);");
+    assert_eq!(selected(base, &edit_w), ["reader_1", "reader_2", "writer"]);
+
+    // Read-only mutable global (no writer anywhere): editing reader_1 prunes reader_2!
+    let ro_base = r#"
+const TABLE: int[] = [10, 20];
+test "r1" { assert.equal(TABLE[0], 10) }
+test "r2" { assert.equal(TABLE[1], 20) }
+"#;
+    let ro_edit = edit(ro_base, "TABLE[0], 10", "TABLE[0] + 0, 10");
+    assert_eq!(selected(ro_base, &ro_edit), ["r1"]);
+}
+
+#[test]
+fn captured_local_and_local_lambda_writes_couple_siblings_precisely() {
+    let base = r#"
+testset "box" {
+    let count = 0;
+    let bump = () -> { count += 1 };
+
+    test "w" {
+        bump();
+        assert.is_true(true)
+    }
+    test "r" {
+        assert.is_true(count >= 0)
+    }
+    test "indep" {
+        assert.equal(1, 1)
+    }
+}
+"#;
+    // Editing `w` couples `r` (shares captured local `count`), prunes `indep`.
+    let edit_w = edit(base, "assert.is_true(true)", "assert.is_true(1 == 1)");
+    assert_eq!(selected(base, &edit_w), ["r", "w"]);
+
+    // Editing `r` requires `w` (RequiredWriter for `count`), prunes `indep`.
+    let edit_r = edit(base, "count >= 0", "count >= -1");
+    assert_eq!(selected(base, &edit_r), ["r", "w"]);
+
+    // Editing `indep` selects ONLY `indep`.
+    let edit_indep = edit(base, "assert.equal(1, 1)", "assert.equal(2, 2)");
+    assert_eq!(selected(base, &edit_indep), ["indep"]);
+}
+
+#[test]
+fn global_writing_clean_testset_collector_drops_clean_children() {
+    use baml_test_impact::RunFilter;
+
+    let base = r#"
+const LOG: string[] = [];
+
+testset "setup" {
+    LOG.push("init");
+    test "clean_child" { assert.equal(1, 1) }
+}
+
+test "reader" { assert.equal(LOG.length(), 1) }
+"#;
+    let head = edit(base, "LOG.length(), 1", "LOG.length() + 0, 1");
+    let (before, after) = snapshots(&[("main.baml", base)], &[("main.baml", &head)]);
+    let Selection::Some(sel) = select(&before, &after, &Assumptions::default()) else {
+        panic!("expected narrowed selection");
+    };
+    // `clean_child` must NOT be selected, while `setup` collector runs with Only({}).
+    assert!(
+        !sel.reasons.keys().any(|k| k.contains("clean_child")),
+        "clean_child should be dropped: {:?}",
+        sel.reasons
+    );
+    assert!(
+        sel.reasons.keys().any(|k| k.contains("reader")),
+        "reader must be selected: {:?}",
+        sel.reasons
+    );
+    assert!(
+        sel.site_filters
+            .values()
+            .any(|f| matches!(f, RunFilter::Only(set) if set.is_empty())),
+        "clean global-writing collector should get RunFilter::Only({{}}): {:?}",
+        sel.site_filters
+    );
+}
+
+#[test]
+fn split_external_domains_decouple_fs_from_lock() {
+    let base = r#"
+//baml:effects FsWrite
+rust function write_file(p: string) -> int
+
+//baml:effects FsRead
+rust function read_file(p: string) -> int
+
+//baml:effects Lock
+rust function take_lock(k: string) -> int
+
+test "fs_writer" { assert.equal(write_file("a"), 1) }
+test "fs_reader" { assert.equal(read_file("a"), 1) }
+test "lock_user" { assert.equal(take_lock("k"), 1) }
+"#;
+    // Editing fs_writer selects fs_writer + fs_reader ($external-fs), pruning lock_user ($external-lock)!
+    let head = edit(base, "write_file(\"a\")", "write_file(\"b\")");
+    assert_eq!(selected(base, &head), ["fs_reader", "fs_writer"]);
+}
+
+#[test]
+fn custom_runner_testset_retains_all_children_when_dirty_and_skips_when_clean() {
+    use baml_test_impact::RunFilter;
+
+    let base = r#"
+testset "ordered" with testing.Sequential() {
+    test "t1" { assert.equal(1, 1) }
+    test "t2" { assert.equal(2, 2) }
+}
+test "other" { assert.equal(3, 3) }
+"#;
+    // Editing `other` skips `ordered`, `t1`, and `t2`.
+    let edit_other = edit(base, "equal(3, 3)", "equal(4, 4)");
+    assert_eq!(selected(base, &edit_other), ["other"]);
+
+    // Editing `t1` inside custom-runner `ordered` selects BOTH `t1` and `t2` (RunFilter::All).
+    let edit_t1 = edit(base, "equal(1, 1)", "equal(10, 10)");
+    let (before, after) = snapshots(&[("main.baml", base)], &[("main.baml", &edit_t1)]);
+    let Selection::Some(sel) = select(&before, &after, &Assumptions::default()) else {
+        panic!("expected narrowed selection");
+    };
+    assert_eq!(names(&Selection::Some(sel.clone())), ["t1", "t2"]);
+    assert!(
+        sel.site_filters.values().any(|f| *f == RunFilter::All),
+        "custom-runner container must get RunFilter::All: {:?}",
+        sel.site_filters
+    );
+
+    // Deleting `t1` inside custom-runner `ordered` still selects `t2`.
+    let del_t1 = edit(base, "    test \"t1\" { assert.equal(1, 1) }\n", "");
+    assert_eq!(selected(base, &del_t1), ["t2"]);
 }

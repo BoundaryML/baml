@@ -59,14 +59,18 @@ pub struct RootSnapshot {
     /// among declarations that share all three.
     pub key: String,
     pub kind: RootKind,
+    /// Enclosing `TestSet` collector key for nested `test`/`testset` roots;
+    /// `None` for top-level declarations and global initializers.
+    #[serde(default)]
+    pub parent: Option<String>,
     /// A human-readable label.
     pub display: String,
     /// A hash of everything the root can reach, and of how it reaches it.
     pub fingerprint: Fingerprint,
-    /// The keys of the mutable globals the root can reach, and
-    /// `$external-state` if it can read state outside the engine.
+    /// The keys of the mutable state resources (mutable globals, captured
+    /// locals, external resource domains) the root can read.
     pub reads_mutable: Vec<String>,
-    /// The part of `reads_mutable` the root can change.
+    /// The subset of mutable state resources the root can modify.
     #[serde(default)]
     pub writes_mutable: Vec<String>,
     /// The effects the root can reach, by name (`FsRead`, `Clock`, ...),
@@ -90,6 +94,7 @@ pub const UNKNOWN_EFFECTS: &str = "$unknown";
 
 /// What a root's effects mean for selection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Io {
     /// It can read state outside the engine that tests share: files,
     /// processes, the network, named locks.
@@ -100,6 +105,16 @@ pub struct Io {
     /// environment variables, the clock, randomness, standard input,
     /// processes or the network.
     pub reads_environment: bool,
+    /// Split external resource domains (`$external-fs`, `$external-net`,
+    /// `$external-lock`, `$external-process`).
+    pub reads_fs: bool,
+    pub writes_fs: bool,
+    pub reads_net: bool,
+    pub writes_net: bool,
+    pub reads_lock: bool,
+    pub writes_lock: bool,
+    pub reads_process: bool,
+    pub writes_process: bool,
 }
 
 impl RootSnapshot {
@@ -120,17 +135,51 @@ pub fn io_of_effects<'a>(effects: impl IntoIterator<Item = &'a str>) -> Io {
     let mut io = Io::default();
     for effect in effects {
         match effect {
-            "FsRead" => io.reads_external = true,
-            "FsWrite" | "Lock" => io.writes_external = true,
-            "Net" | "Process" => {
+            "FsRead" => {
+                io.reads_external = true;
+                io.reads_fs = true;
+            }
+            "FsWrite" => {
+                io.writes_external = true;
+                io.reads_fs = true;
+                io.writes_fs = true;
+            }
+            "Lock" => {
+                io.writes_external = true;
+                io.reads_lock = true;
+                io.writes_lock = true;
+            }
+            "Net" => {
                 io.writes_external = true;
                 io.reads_environment = true;
+                io.reads_net = true;
+                io.writes_net = true;
+            }
+            "Process" => {
+                io.writes_external = true;
+                io.reads_environment = true;
+                io.reads_fs = true;
+                io.writes_fs = true;
+                io.reads_net = true;
+                io.writes_net = true;
+                io.reads_lock = true;
+                io.writes_lock = true;
+                io.reads_process = true;
+                io.writes_process = true;
             }
             "Env" | "Clock" | "Random" => io.reads_environment = true,
             UNKNOWN_EFFECTS => {
                 io.reads_external = true;
                 io.writes_external = true;
                 io.reads_environment = true;
+                io.reads_fs = true;
+                io.writes_fs = true;
+                io.reads_net = true;
+                io.writes_net = true;
+                io.reads_lock = true;
+                io.writes_lock = true;
+                io.reads_process = true;
+                io.writes_process = true;
             }
             _ => {}
         }
@@ -141,9 +190,63 @@ pub fn io_of_effects<'a>(effects: impl IntoIterator<Item = &'a str>) -> Io {
 /// What kind of root.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RootKind {
-    /// A top-level `test` or `testset`; `site` is the static key it registers
-    /// under at run time (`TestRegistry.retain_sites`).
+    /// A top-level or nested `test` leaf; `site` is the static key it registers
+    /// under at run time (`TestRegistry.retain_site_tree`).
     Test { site: String },
+    /// A top-level or nested `testset` collector; `site` is its static key.
+    TestSet {
+        site: String,
+        /// A `with <runner>` clause is attached: any dirty/deleted child
+        /// taints all siblings so the aggregate runner sees its full input.
+        #[serde(default)]
+        custom_runner: bool,
+        /// The collector passes its `testset` parameter to a helper or invokes
+        /// `testing.registry()` directly: children cannot be filtered statically.
+        #[serde(default)]
+        collector_escapes: bool,
+    },
     /// A global variable's (or client's) initializer, run by `$init`.
     Initializer,
+}
+
+impl RootKind {
+    /// The runtime registration site for a `Test` or `TestSet` root.
+    pub fn site(&self) -> Option<&str> {
+        match self {
+            RootKind::Test { site } | RootKind::TestSet { site, .. } => Some(site.as_str()),
+            RootKind::Initializer => None,
+        }
+    }
+
+    /// True when two `RootKind`s have the same structural shape, ignoring
+    /// runtime `site` keys (which change when declarations reorder or byte
+    /// offsets shift above a nested test).
+    pub fn same_shape(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Initializer, Self::Initializer) | (Self::Test { .. }, Self::Test { .. }) => true,
+            (
+                Self::TestSet {
+                    custom_runner: a_cr,
+                    collector_escapes: a_ce,
+                    ..
+                },
+                Self::TestSet {
+                    custom_runner: b_cr,
+                    collector_escapes: b_ce,
+                    ..
+                },
+            ) => a_cr == b_cr && a_ce == b_ce,
+            _ => false,
+        }
+    }
+
+    /// Causal execution phase: `0` for global initializers, `1` for testset
+    /// collectors, `2` for leaf tests.
+    pub fn phase(&self) -> u8 {
+        match self {
+            RootKind::Initializer => 0,
+            RootKind::TestSet { .. } => 1,
+            RootKind::Test { .. } => 2,
+        }
+    }
 }

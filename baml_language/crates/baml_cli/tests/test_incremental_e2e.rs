@@ -87,6 +87,7 @@ fn run_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> std::process::Ou
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+        .env("CI", "1")
         .env("BAML_HOME", home)
         .envs(env.iter().copied())
         .output()
@@ -193,6 +194,40 @@ testset "many" {
     git(tmp.path(), &["commit", "--quiet", "-m", "repeated tests"]);
     edit(tmp.path(), "repeated.baml", "equal(4, 4)", "equal(5, 5)");
     for list in [false, true] {
+        // `--all --since HEAD` ranks every registration without pruning.
+        let mut all_args = vec![
+            "test",
+            "--all",
+            "--since",
+            "HEAD",
+            "--output-format",
+            "jsonl",
+        ];
+        if list {
+            all_args.push("--list");
+        }
+        let all_output = run(tmp.path(), &all_args);
+        assert!(all_output.status.success(), "{all_output:?}");
+        let all_report: std::collections::HashMap<String, f64> =
+            String::from_utf8_lossy(&all_output.stdout)
+                .lines()
+                .map(|line| {
+                    serde_json::from_str::<serde_json::Value>(line).expect("JSON report line")
+                })
+                .filter_map(|line| {
+                    Some((line["id"].as_str()?.to_owned(), line["priority"].as_f64()?))
+                })
+                .collect();
+        assert!(all_report["root::many::case#4"] > 0.99, "{all_report:?}");
+        for name in ["case", "case#2", "case#3"] {
+            assert!(
+                all_report[&format!("root::many::{name}")] < 1e-12,
+                "{all_report:?}"
+            );
+        }
+
+        // Default `--since HEAD` prunes the 3 unchanged loop iterations while
+        // keeping `case#4` with its disambiguated name and priority.
         let mut args = vec!["test", "--since", "HEAD", "--output-format", "jsonl"];
         if list {
             args.push("--list");
@@ -209,10 +244,8 @@ testset "many" {
                     Some((line["id"].as_str()?.to_owned(), line["priority"].as_f64()?))
                 })
                 .collect();
+        assert_eq!(report.len(), 1, "{report:?}");
         assert!(report["root::many::case#4"] > 0.99, "{report:?}");
-        for name in ["case", "case#2", "case#3"] {
-            assert!(report[&format!("root::many::{name}")] < 1e-12, "{report:?}");
-        }
     }
 }
 
@@ -1029,4 +1062,97 @@ test "pure math" {
     assert_eq!(blockers[0]["kind"], "effect");
     assert_eq!(blockers[0]["name"], "Env");
     assert_eq!(blockers[0]["tests"], 2);
+}
+
+#[test]
+fn nested_testset_pruning_runs_only_affected_leaf_in_vm_and_native() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("baml.toml"), "[package]\nname = \"nested_e2e\"\n").unwrap();
+    std::fs::write(dir.join(".gitignore"), ".baml-home/\n.baml/\n").unwrap();
+    std::fs::create_dir_all(dir.join("baml_src")).unwrap();
+    std::fs::write(
+        dir.join("baml_src/main.baml"),
+        r#"
+function f1() -> int { 1 }
+function f2() -> int { 2 }
+
+testset "outer" {
+    testset "mid_a" {
+        test "a1" { assert.equal(f1(), 1) }
+        test "a2" { assert.equal(f2(), 2) }
+    }
+    testset "mid_b" {
+        for (let x in [10, 20]) {
+            test "dyn" { assert.is_true(x > 0) }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    git(dir, &["init", "--quiet", "--initial-branch=main"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "--quiet", "-m", "base"]);
+
+    // Edit f1 -> only `root::outer::mid_a::a1` should run (in both VM and --native).
+    edit(
+        dir,
+        "main.baml",
+        "function f1() -> int { 1 }",
+        "function f1() -> int { 1 + 0 }",
+    );
+
+    for extra in [&[][..], &["--native"][..]] {
+        let mut args = vec!["test", "--since", "HEAD", "--output-format", "json"];
+        args.extend_from_slice(extra);
+        let output = run(dir, &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "args={args:?}\nstderr:\n{stderr}");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let ids: Vec<&str> = json["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["root::outer::mid_a::a1"], "args={args:?}\n{json}");
+    }
+
+    // Now edit f2 as well -> native cache key must include `nested_only` and run both a1 and a2.
+    edit(
+        dir,
+        "main.baml",
+        "function f2() -> int { 2 }",
+        "function f2() -> int { 2 + 0 }",
+    );
+    let output = run(
+        dir,
+        &[
+            "test",
+            "--native",
+            "--since",
+            "HEAD",
+            "--output-format",
+            "json",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut ids: Vec<&str> = json["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        vec!["root::outer::mid_a::a1", "root::outer::mid_a::a2"],
+        "{json}"
+    );
 }
