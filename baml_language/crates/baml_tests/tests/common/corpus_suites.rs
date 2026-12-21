@@ -531,6 +531,15 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_suite_virtual_call_layout:
+                root = "baml_src",
+                suite = "virtual_call_layout",
+                files = ["virtual_call_layout/virtual_call_layout.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             e2e_baml_suite_reflection:
                 root = "baml_src",
                 suite = "reflection",

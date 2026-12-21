@@ -193,12 +193,6 @@ impl<'a> FnCx<'_, 'a> {
                 target,
                 unwind,
             } => {
-                if layout.0.iter().any(Option::is_some) {
-                    return Err(self.unsupported(
-                        "Terminator::VirtualCall",
-                        "named/optional keyword CallLayout on virtual call not yet supported in AOT",
-                    ));
-                }
                 let eu = self.eff_unwind(*unwind)?;
                 self.with_unwind(eu, |s| {
                     let eff_len = args.len().saturating_sub(usize::from(*has_trace));
@@ -222,6 +216,14 @@ impl<'a> FnCx<'_, 'a> {
                             format!("self_arg {self_arg} out of bounds for {} args", vals.len()),
                         ));
                     };
+                    if layout.0.iter().any(Option::is_some) {
+                        let v = s.virtual_call_with_layout(
+                            *self_arg, &vals, &tas, &ias, iface.name, midx, layout,
+                        )?;
+                        s.write_place(destination, v)?;
+                        s.jump_mir(bb, target.0);
+                        return Ok(());
+                    }
                     let cases = if *self_arg == 0 && tas.is_empty() {
                         s.nominal_cases(iface.name, &iface.generics, method)
                     } else {
@@ -753,6 +755,43 @@ impl<'a> FnCx<'_, 'a> {
                 A::P(argv),
                 A::P(Operand::I32(len32(args.len()))),
                 A::P(addr),
+                A::P(Operand::I32(len32(encoded.len()))),
+            ],
+        )
+    }
+
+    /// `virtual_call_prepare` (named/optional `CallLayout`) and a trampoline call.
+    #[allow(clippy::too_many_arguments)]
+    fn virtual_call_with_layout(
+        &mut self,
+        self_arg: usize,
+        args: &[ValueLocal],
+        type_args: &[ValueLocal],
+        iface_args: &[ValueLocal],
+        iface: TypeDefId,
+        midx: u32,
+        layout: &baml_type::CallLayout,
+    ) -> R<ValueLocal> {
+        let ip = self.interface_ptr_operand(iface)?;
+        let ia = self.val_slice(iface_args);
+        let ta = self.val_slice(type_args);
+        let argv = self.val_slice(args);
+        let encoded = baml_native_plan::reach::encode_call_layout(layout);
+        let layout_addr = self.raw_bytes_operand(&encoded)?;
+        self.prepare_and_call_trampoline(
+            RtImport::VirtualCallPrepare,
+            &[
+                A::W,
+                A::P(ip),
+                A::P(ia),
+                A::P(Operand::I32(len32(iface_args.len()))),
+                A::I32(Operand::I32(midx.cast_signed())),
+                A::P(Operand::I32(len32(self_arg))),
+                A::P(ta),
+                A::P(Operand::I32(len32(type_args.len()))),
+                A::P(argv),
+                A::P(Operand::I32(len32(args.len()))),
+                A::P(layout_addr),
                 A::P(Operand::I32(len32(encoded.len()))),
             ],
         )
