@@ -25,6 +25,11 @@ use crate::{
 const AGENTS_FILE_LINES: &str = include_str!("../../../../skills/baml/AGENTS.md");
 const AGENTS_FILE: &str = "AGENTS.md";
 const POINTER_SKILL: &str = include_str!("../../../../skills/baml/SKILL.md");
+/// Pointers that earlier toolchains installed. When the pointer's wording
+/// changes, its old text goes here, so projects that still have it are told to
+/// run `baml skill add`. A file that matches none of these was edited by
+/// someone, and is left alone.
+const PAST_POINTERS: &[&str] = &[];
 /// Claude Code reads `.claude/skills`, other agents `.agents/skills`.
 const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
 const SKILL_NAME: &str = "baml";
@@ -165,6 +170,9 @@ impl Command for SkillShowArgs {
         if let (None, Some(agent)) = (self.topic, cx.caller.agent()) {
             let _ = SkillRecord::of(agent, cx.project_dir.as_deref()).save();
         }
+        if cx.caller.agent().is_some() {
+            warn_if_pointer_outdated(cx.project_dir.as_deref());
+        }
         Ok(Outcome::ok(Guide {
             version: baml_version::CANONICAL_VERSION,
             text: match self.topic {
@@ -181,6 +189,7 @@ pub(crate) struct AccessReport {
     version: &'static str,
     caller: &'static str,
     is_ci: bool,
+    outdated_skill_files: Vec<PathBuf>,
     agent: Option<AgentReport>,
 }
 
@@ -196,6 +205,18 @@ struct AgentReport {
 impl Report for AccessReport {
     fn text(&self, out: &mut dyn Write, style: &Style) -> io::Result<()> {
         let mut fields = vec![("BAML".into(), self.version.to_owned())];
+        if !self.outdated_skill_files.is_empty() {
+            let files = self
+                .outdated_skill_files
+                .iter()
+                .map(|file| dunce::simplified(file).display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            fields.push((
+                "skill file".into(),
+                format!("outdated ({files}): run `baml skill add`"),
+            ));
+        }
         let Some(agent) = &self.agent else {
             fields.push(("caller".into(), self.caller.to_owned()));
             fields.push(("skill".into(), "not needed".to_owned()));
@@ -246,6 +267,7 @@ impl Command for SkillStatusArgs {
                 Caller::Agent(_) => "agent",
             },
             is_ci: cx.caller.is_ci(),
+            outdated_skill_files: outdated_pointers(cx.project_dir.as_deref()),
             agent,
         }))
     }
@@ -279,6 +301,51 @@ pub(crate) fn add_to_new_package(package: &Path) {
             "couldn't add the BAML skill for coding agents: {error:#}. Run `baml skill add` to \
              try again."
         )),
+    }
+}
+
+/// Pointer skills older than this toolchain's, in the folders from
+/// `project_dir` up to the agent folder.
+pub(crate) fn outdated_pointers(project_dir: Option<&Path>) -> Vec<PathBuf> {
+    let top = agent_folder(project_dir);
+    let start = project_dir
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())
+        .and_then(|start| start.canonicalize().ok())
+        .unwrap_or_else(|| top.clone());
+    outdated_pointers_in(&start, &top, PAST_POINTERS)
+}
+
+fn outdated_pointers_in(start: &Path, top: &Path, past_pointers: &[&str]) -> Vec<PathBuf> {
+    let folders = start
+        .ancestors()
+        .take_while(|folder| folder.starts_with(top))
+        .chain(std::iter::once(top))
+        .collect::<std::collections::BTreeSet<_>>();
+    folders
+        .into_iter()
+        .flat_map(|folder| {
+            SKILLS_DIRS.map(|dir| folder.join(dir).join(SKILL_NAME).join("SKILL.md"))
+        })
+        .filter(|file| {
+            fs::read_to_string(file).is_ok_and(|installed| {
+                let installed = installed.replace("\r\n", "\n");
+                past_pointers.contains(&installed.as_str())
+            })
+        })
+        .collect()
+}
+
+/// Tells whoever runs `command` that the project's pointer skill is older than
+/// this toolchain's.
+pub(crate) fn warn_if_pointer_outdated(project_dir: Option<&Path>) {
+    let outdated = outdated_pointers(project_dir);
+    if let Some(file) = outdated.first() {
+        crate::reporter::print_note(format_args!(
+            "the BAML skill in {} is older than this toolchain's. Run `baml skill add` to \
+             update it.",
+            dunce::simplified(file).display()
+        ));
     }
 }
 
@@ -506,6 +573,41 @@ mod tests {
         assert!(POINTER_SKILL.starts_with(&format!("---\nname: {SKILL_NAME}\n")));
         assert!(POINTER_SKILL.contains("`baml skill show`"));
         assert!(POINTER_SKILL.len() < 500);
+    }
+
+    #[test]
+    fn the_pointer_wording_is_pinned() {
+        // Changing the pointer? Add the text below to `PAST_POINTERS` first, so
+        // projects that have it are told to update, then change both.
+        assert_eq!(
+            POINTER_SKILL,
+            "---\nname: baml\ndescription: Use when writing, editing, reviewing or debugging \
+             BAML code, or running the baml CLI.\n---\n\nRun `baml skill show` and follow it \
+             before working with BAML.\nIt prints the guide for the BAML version installed \
+             here.\nFor one topic, run `baml skill show <topic>`.\n"
+        );
+        assert!(!PAST_POINTERS.contains(&POINTER_SKILL));
+    }
+
+    #[test]
+    fn only_known_old_pointers_are_outdated() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let package = root.join("app");
+        let old = "old pointer\n";
+        let write = |folder: &Path, dir: &str, text: &str| {
+            let file = folder.join(dir).join(SKILL_NAME).join("SKILL.md");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        };
+        write(&root, ".claude/skills", "old pointer\r\n");
+        write(&root, ".agents/skills", "edited by hand\n");
+        write(&package, ".agents/skills", POINTER_SKILL);
+        assert_eq!(
+            outdated_pointers_in(&package, &root, &[old]),
+            vec![root.join(".claude/skills/baml/SKILL.md")]
+        );
+        assert!(outdated_pointers_in(&package, &root, &[]).is_empty());
     }
 
     #[test]

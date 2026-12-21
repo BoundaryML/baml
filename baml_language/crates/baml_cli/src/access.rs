@@ -116,6 +116,7 @@ impl<C: ?Sized> Pass<C> {
                     || SHOW_SKILL.to_owned(),
                     |record| record.scope.show_command(),
                 );
+                crate::skill_command::warn_if_pointer_outdated(cx.project_dir.as_deref());
                 anyhow::bail!(
                     "read the BAML skill before using BAML in this session\n  \
                      BAML {} differs from what you were trained on.\n  \
