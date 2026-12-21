@@ -1,18 +1,8 @@
-// Tests for `Object::Type` structural equality via `ai.internal.get_return_type`.
+// Tests for `Object::Type` structural equality via `reflect.Type.of`.
 //
 // Converted from crates/baml_tests/tests/type_reflection.rs.
 //
-// `ai.internal.get_return_type(name)` is a pure static lookup — it does NOT
-// make an actual LLM network call. The client value is used by the
-// compiler (LLM functions must declare a client) but no request is sent.
-//
 // The direct test-block comparisons below also guard the local-boxing fix.
-
-const TestClient = openai.ResponsesClient.new(
-    model = "gpt-4o-mini",
-    api_key = "test-key",
-    base_url = "http://localhost:1234",
-);
 
 class Foo {
     x: int,
@@ -22,21 +12,11 @@ class Bar {
     y: string,
 }
 
-function GetFoo() -> Foo {
-    client: TestClient
-    prompt: `hi`
-}
-
-function GetBar() -> Bar {
-    client: TestClient
-    prompt: `hi`
-}
-
 // ─── Equality / inequality tests ─────────────────────────────────────────────
 
 function eq_type_values_same_fn() -> bool {
-    let a = ai.internal.get_return_type("GetFoo");
-    let b = ai.internal.get_return_type("GetFoo");
+    let a = reflect.Type.of<Foo>();
+    let b = reflect.Type.of<Foo>();
     a == b
 }
 
@@ -45,8 +25,8 @@ test "eq_type_values_same" {
 }
 
 function eq_type_values_different_fn() -> bool {
-    let a = ai.internal.get_return_type("GetFoo");
-    let b = ai.internal.get_return_type("GetBar");
+    let a = reflect.Type.of<Foo>();
+    let b = reflect.Type.of<Bar>();
     a == b
 }
 
@@ -55,8 +35,8 @@ test "eq_type_values_different" {
 }
 
 function neq_type_values_same_fn() -> bool {
-    let a = ai.internal.get_return_type("GetFoo");
-    let b = ai.internal.get_return_type("GetFoo");
+    let a = reflect.Type.of<Foo>();
+    let b = reflect.Type.of<Foo>();
     a != b
 }
 
@@ -65,8 +45,8 @@ test "neq_type_values_same" {
 }
 
 function neq_type_values_different_fn() -> bool {
-    let a = ai.internal.get_return_type("GetFoo");
-    let b = ai.internal.get_return_type("GetBar");
+    let a = reflect.Type.of<Foo>();
+    let b = reflect.Type.of<Bar>();
     a != b
 }
 
