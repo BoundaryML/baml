@@ -135,5 +135,13 @@ class WrapperReleasePlatformTests(unittest.TestCase):
                     load_wrapper_targets(platforms)
 
 
+    def test_rejects_boolean_schema_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            contract = Path(tmpdir) / "platforms.json"
+            contract.write_text(json.dumps({"schema": True, "targets": []}), encoding="utf-8")
+            with self.assertRaises(SystemExit) as ctx:
+                load_wrapper_targets(contract)
+            self.assertIn("schema-1", str(ctx.exception))
+
 if __name__ == "__main__":
     unittest.main()
