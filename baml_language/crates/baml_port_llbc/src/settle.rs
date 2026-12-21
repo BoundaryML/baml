@@ -8,7 +8,7 @@ use crate::{conventions, conversions, cx, outline, patch, shim, specialize};
 use charon_lib::ast::{FunDeclId, PathElem, TranslatedCrate};
 use charon_lib::export::CrateData;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// What a port decides about the crates.
@@ -65,8 +65,7 @@ impl Choices {
             // What a caller had no BAML for was found in the body it had.
             for f in plan.callers() {
                 self.outlines.forget(f);
-                self.ov.holes.remove(&f);
-                self.ov.unported.remove(&f);
+                self.ov.forget(f);
             }
             self.scans.forget(plan.callers());
             self.mentions.forget(plan.callers());
@@ -123,8 +122,9 @@ impl Choices {
 /// which a copy of a generic function then takes, and what lowering a
 /// function finds it has no BAML for keeps it, or statements of it, in Rust.
 /// So this goes on until none does. Each boundary is lowered for what that
-/// finds, with the copies it calls for still to make, so that the next has
-/// both; only the last is built into a port.
+/// finds, in every function it has as BAML whether it runs or not, with the
+/// copies it calls for still to make, so that the next has both; only the
+/// last is built into a port.
 pub(crate) fn settle<R>(
     data: &mut CrateData,
     sources: &patch::Sources,
@@ -152,28 +152,40 @@ pub(crate) fn settle<R>(
             assert!(added > 0, "asked twice for {asked:?}");
             continue;
         }
-        let (callers, generic) = specialize::candidates(&cx, &boundary, &|krate| {
+        choices.ov.applied.clone_from(&boundary.overrides.applied);
+        let (callers, mut generic) = specialize::candidates(&cx, &boundary, &|krate| {
             sources.crates.get(krate).is_some_and(|k| k.member)
         });
-        let wanted = specialize::Wants {
-            generic,
-            handles: boundary.bound_types.keys().cloned().collect(),
+        let handles = boundary.bound_types.keys().cloned().collect();
+        // A generic function with a hole stays in Rust wherever it would
+        // run, and a copy may have none.
+        let holed = |ov: &Overrides| -> Vec<FunDeclId> {
+            let holed = ov.holes.keys().copied();
+            holed.filter(|f| boundary::is_generic(&cx, *f)).collect()
         };
-        let plan = choices.specializer.plan(&cx, callers, &wanted);
+        generic.extend(holed(&choices.ov));
+        let mut wanted = specialize::Wants { generic, handles };
+        let mut plan = choices
+            .specializer
+            .plan(&cx, callers.iter().copied(), &wanted);
         stages.part("plan");
+        // Without a check there is no native build to keep holes out of, and
+        // without a `main` or a test nothing that a hole would stop: such a
+        // boundary is lowered only for its port.
+        let runs = choices.binds && crate::emit::roots(&cx).is_some();
         // A function whose calls are to go to copies is lowered once they
         // do: it is another function then.
         let later = plan.callers().collect();
-        // Without a check there is no native build to keep holes out of,
-        // and nothing to lower a boundary for but its port.
-        let lowers = choices.binds || plan.is_empty();
-        let ran = boundary::reach(&cx, &boundary).map(|r| r.ported);
-        let ran = ran.unwrap_or_default();
-        // A boundary that calls for copies is no port: it is lowered for
-        // the holes of what would run.
-        let only = (!plan.is_empty()).then_some(&ran);
-        let items = lowers.then(|| crate::lower(&cx, &boundary, &later, only, stages));
-        let revised = choices.binds && revise(&cx, &boundary, &ran, &mut choices.ov);
+        let items = runs.then(|| crate::lower(&cx, &boundary, &later, stages));
+        let revised = runs && revise(&cx, &boundary, &mut choices.ov);
+        // The uses of a generic function just found to have a hole get
+        // their copies with the rest.
+        let known = wanted.generic.len();
+        wanted.generic.extend(holed(&choices.ov));
+        if wanted.generic.len() > known {
+            plan = choices.specializer.plan(&cx, callers, &wanted);
+            stages.part("plan");
+        }
         if !plan.is_empty() {
             drop(items);
             drop(cx);
@@ -184,31 +196,28 @@ pub(crate) fn settle<R>(
         if revised {
             continue;
         }
-        let items = items.expect("a boundary that calls for no copies is lowered");
+        let items = items.unwrap_or_else(|| crate::lower(&cx, &boundary, &later, stages));
         let port = crate::build(&cx, &boundary, items, sources, &choices.outlines, stages);
         return then(&cx, &boundary, port, stages);
     }
 }
 
-/// Keeps in Rust what the port of `b` shows can't run as BAML, and says
-/// whether `ov` changed: of `ran`, the functions `main` or a test runs as
-/// BAML, those with a hole, which would panic. They, or the statements that
-/// need it, stay in Rust instead, so the port always runs.
-fn revise(cx: &cx::Cx, b: &Boundary, ran: &BTreeSet<FunDeclId>, ov: &mut Overrides) -> bool {
-    let holed = cx.holed.borrow();
-    let holes = ran.iter().filter_map(|f| Some((*f, holed.get(f)?.clone())));
-    let mut holes: BTreeMap<FunDeclId, cx::Holes> = holes.collect();
-    // What a function has no BAML for can come of a callee's running as
-    // BAML: one that calls another found wanting waits to be ported beside
-    // it in Rust, unless they all wait for each other.
-    let waits = |f: &FunDeclId| b.callees(*f).any(|g| g != *f && holes.contains_key(&g));
-    let waiting: BTreeSet<FunDeclId> = holes.keys().copied().filter(waits).collect();
-    if waiting.len() < holes.len() {
-        holes.retain(|f, _| !waiting.contains(f));
+/// Notes what the functions lowered for `b` have no BAML for, and says
+/// whether the next boundary differs for it. One that `main` or a test runs
+/// as BAML would panic at a hole, so the next boundary keeps it, or the
+/// statements that need it, in Rust: the port always runs. What another has
+/// no BAML for counts once a boundary has it run (see `boundary::compute`),
+/// and changes nothing until then.
+fn revise(cx: &cx::Cx, b: &Boundary, ov: &mut Overrides) -> bool {
+    let mut revised = false;
+    for (f, holes) in cx.holed.borrow().iter() {
+        // Outlines held what was known of a function that ran as BAML.
+        let held = b.overrides.applied.contains(f) && !b.in_rust(*f);
+        let news = ov.add_holes(*f, holes.clone(), held);
+        revised |= news && ov.applied.contains(f);
     }
-    let changed = !holes.is_empty();
-    for (f, holes) in holes {
-        ov.add_holes(f, holes);
-    }
-    changed
+    let wanting = boundary::wanting(cx, b, ov, &ov.applied);
+    revised |= !wanting.is_empty();
+    ov.applied.extend(wanting);
+    revised
 }

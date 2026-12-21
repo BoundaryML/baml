@@ -303,17 +303,18 @@ fn takes_blanket_impl(cx: &Cx, args: &GenericArgs) -> bool {
     })
 }
 
-/// Whether one of `args` is a generic impl with a method among `generic`: a
-/// copy calls the copies of those instead.
+/// Whether one of `args` is a generic impl with a method among `generic`,
+/// or an impl that is given one: a copy calls the copies of those instead.
 fn takes_kept_impl(cx: &Cx, generic: &BTreeSet<FunDeclId>, args: &GenericArgs) -> bool {
     args.trait_refs.iter().any(|t| {
         let TraitRefKind::TraitImpl(r) = &t.0.skip_binder.kind else {
             return false;
         };
-        cx.k.trait_impls.get(r.id).is_some_and(|imp| {
+        let kept = cx.k.trait_impls.get(r.id).is_some_and(|imp| {
             imp.item_meta.is_local
                 && (imp.methods.iter()).any(|m| generic.contains(&m.skip_binder.id))
-        })
+        });
+        kept || takes_kept_impl(cx, generic, &r.generics)
     })
 }
 

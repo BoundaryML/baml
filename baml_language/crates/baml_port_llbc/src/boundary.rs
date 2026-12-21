@@ -15,7 +15,7 @@ use crate::noted::Noted;
 use crate::outline::{Exit, Outline, Pass};
 use crate::scans::{Key, Scans, Types};
 use crate::visit::VisitOnce;
-use charon_lib::ast::llbc_ast::StatementKind;
+use charon_lib::ast::llbc_ast::{Statement, StatementKind};
 use charon_lib::ast::{
     AggregateKind, AstVisitable, Body, BodyVisitable, BorrowKind, CastKind, FieldId, FunDecl,
     FunDeclId, FunSig, FunSource, GlobalDeclId, ItemId, Operand, Place, PlaceKind, ProjectionElem,
@@ -77,19 +77,22 @@ pub(crate) struct Overrides {
     pub leaves: BTreeSet<String>,
     /// Functions with more holes than outlines hold.
     pub unported: BTreeMap<FunDeclId, String>,
-    /// Functions `main` or a test reaches that have holes, which stay in
-    /// Rust where no outline holds them.
+    /// What each function has no BAML for, of every one that was lowered.
     pub holes: BTreeMap<FunDeclId, Holes>,
+    /// Those of them that `main` or a test would run as BAML, which stay in
+    /// Rust where no outline holds what they lack.
+    pub applied: BTreeSet<FunDeclId>,
 }
 
 impl Overrides {
-    /// Keeps the statements of `f` that have `holes` in Rust, or all of it
-    /// when outlines for them left those holes.
-    pub(crate) fn add_holes(&mut self, f: FunDeclId, holes: Holes) {
+    /// Notes that lowering `f` found `holes`, and says whether that is
+    /// news. `held` says that outlines held the holes known before: the
+    /// function then stays in Rust whole unless these are elsewhere.
+    pub(crate) fn add_holes(&mut self, f: FunDeclId, holes: Holes, held: bool) -> bool {
         let known = match self.holes.entry(f) {
             Entry::Vacant(e) => {
                 e.insert(holes);
-                return;
+                return true;
             }
             Entry::Occupied(e) => e.into_mut(),
         };
@@ -100,11 +103,22 @@ impl Overrides {
             .map(|(had, sites)| sites.into_iter().filter(|s| !had.contains(s)).collect());
         match (&mut known.sites, new) {
             (Some(had), Some(new)) if !new.is_empty() => had.extend(new),
+            (Some(_), Some(_)) | (None, _) if !held => return false,
+            // One of them is nowhere in particular, so no outline holds it.
+            (sites @ Some(_), None) if !held => *sites = None,
             _ => {
-                self.unported
-                    .insert(f, format!("not ported: {}", holes.what));
+                let why = format!("not ported: {}", holes.what);
+                return self.unported.insert(f, why).is_none();
             }
         }
+        true
+    }
+
+    /// Forgets what was found in the body `f` had.
+    pub(crate) fn forget(&mut self, f: FunDeclId) {
+        self.holes.remove(&f);
+        self.applied.remove(&f);
+        self.unported.remove(&f);
     }
 }
 
@@ -522,6 +536,8 @@ struct Program<'a, 'c> {
     statics: BTreeMap<GlobalDeclId, BTreeSet<FunDeclId>>,
     /// The binary's `main` and the tests, when the port is for them.
     entries: Option<Vec<FunDeclId>>,
+    /// The functions whose holes count (see [`Overrides::applied`]).
+    applied: RefCell<BTreeSet<FunDeclId>>,
     /// The functions that a caller only passes to others, with those.
     passed: OnceCell<Vec<(FunDeclId, &'a BTreeSet<FunDeclId>)>>,
     /// Each caller that only passes a function to others, with the function.
@@ -671,6 +687,7 @@ pub(crate) fn compute<'k>(
         roots: roots.filter(|f| is_root(*f)).collect(),
         statics: crate::statics::readers(cx, &local_fns, &mentioned.globals),
         entries: crate::emit::roots(cx),
+        applied: RefCell::new(ov.applied.clone()),
         passed: OnceCell::new(),
         passers: OnceCell::new(),
     };
@@ -784,19 +801,25 @@ pub(crate) fn compute<'k>(
             // is a handle for one: what calls it stays in Rust with it. The
             // handles so far may be for it, so they are sought again.
             let uncallable = uncallable(&at, &b);
-            if !uncallable.is_empty() {
+            let mut outlines = outlines.of;
+            outlines.retain(|id, _| !b.unportable.contains_key(id));
+            b.outlines = outlines;
+            // Nor does a function run as BAML that has a hole: it would
+            // panic. Which do is only known from the boundary, so they are
+            // kept, they or their statements, until none of them runs.
+            let holed = wanting(cx, &b, ov, &program.applied.borrow());
+            if !uncallable.is_empty() || !holed.is_empty() {
                 memo.opaque.borrow_mut().extend(uncallable);
+                program.applied.borrow_mut().extend(holed);
                 bound_types.clone_from(&fixed_types);
                 freed.clear();
                 bound_for.clear();
                 continue;
             }
-            let mut outlines = outlines.of;
-            outlines.retain(|id, _| !b.unportable.contains_key(id));
-            b.outlines = outlines;
             b.not_outlined = not_outlined;
             b.bound_for = bound_for;
             b.overrides = ov.clone();
+            b.overrides.applied = program.applied.take();
             b.opaque.clone_from(&memo.opaque.borrow());
             b.by_value.clone_from(&stage.carried);
             b.plain.clone_from(&stage.plain);
@@ -844,6 +867,50 @@ fn uncallable(at: &At, b: &Boundary) -> Vec<(FnInst, String)> {
     uses.into_iter()
         .filter_map(|u| Some((u.clone(), why(u)?)))
         .collect()
+}
+
+/// The functions `main` or a test runs as BAML in `b` whose holes are to
+/// count besides those of `applied`. What a function has no BAML for can be
+/// in statements that stay in Rust once a callee does, for a type that one
+/// makes a handle, so a function that calls another of them waits for it,
+/// unless they all wait for each other.
+pub(crate) fn wanting(
+    cx: &Cx,
+    b: &Boundary,
+    ov: &Overrides,
+    applied: &BTreeSet<FunDeclId>,
+) -> Vec<FunDeclId> {
+    let ran = reach(cx, b).map(|r| r.ported).unwrap_or_default();
+    let lacks = |f: &FunDeclId| ov.holes.get(f).is_some_and(|h| !outlined(cx, b, *f, h));
+    let wanting = ran.into_iter().filter(|f| !applied.contains(f));
+    let wanting: BTreeSet<FunDeclId> = wanting.filter(lacks).collect();
+    let waits = |f: &FunDeclId| b.callees(*f).any(|g| g != *f && wanting.contains(&g));
+    let first: Vec<FunDeclId> = wanting.iter().copied().filter(|f| !waits(f)).collect();
+    if first.is_empty() {
+        wanting.into_iter().collect()
+    } else {
+        first
+    }
+}
+
+/// Whether the statements of `f` that `b` keeps in Rust have all of
+/// `holes`, which BAML then has no need of.
+fn outlined(cx: &Cx, b: &Boundary, f: FunDeclId, holes: &Holes) -> bool {
+    let (Some(outlines), Some(sites)) = (b.outlines.get(&f), &holes.sites) else {
+        return false;
+    };
+    let mut kept = vec![];
+    cx.k.fun_decls[f].body.dyn_visit(|s: &Statement| {
+        if outlines.iter().any(|o| o.stmts.contains(&s.id)) {
+            kept.push(s.span.data());
+        }
+    });
+    let within = |site: &SpanData, s: &SpanData| {
+        s.file_id == site.file_id && s.beg <= site.beg && site.end <= s.end
+    };
+    sites
+        .iter()
+        .all(|site| kept.iter().any(|s| within(site, s)))
 }
 
 /// The outlines found so far for one set of handles.
@@ -1098,7 +1165,7 @@ impl<'a> At<'a, '_, '_> {
         if ov.unported.contains_key(&f) {
             blockers.push(Blocker::Unported);
         }
-        if ov.holes.contains_key(&f) && !outlined {
+        if !outlined && self.program.applied.borrow().contains(&f) {
             blockers.push(Blocker::Holed);
         }
         let leaf = self.program.mentioned.leaves.contains(&f) && !freed.contains(&f);
@@ -1216,7 +1283,8 @@ impl<'a> At<'a, '_, '_> {
             Blocker::Calls(f) => Some(*f),
             _ => None,
         });
-        let mut sites = match ov.holes.get(&id) {
+        let applied = self.program.applied.borrow().contains(&id);
+        let mut sites = match ov.holes.get(&id).filter(|_| applied) {
             Some(h) => h.sites.clone()?,
             None => vec![],
         };
@@ -3515,9 +3583,9 @@ pub(crate) fn report(cx: &Cx, b: &Boundary) -> String {
     section(
         "statements BAML has nothing for",
         b.overrides
-            .holes
+            .applied
             .iter()
-            .map(|(id, h)| format!("{} := {}", cx.item_key(*id), h.what))
+            .map(|id| format!("{} := {}", cx.item_key(*id), b.overrides.holes[id].what))
             .collect(),
     );
     section(

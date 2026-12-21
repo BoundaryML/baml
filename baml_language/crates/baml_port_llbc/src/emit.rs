@@ -419,13 +419,11 @@ fn should_panic(d: &FunDecl) -> bool {
 }
 
 /// Every local type, function and test of the crate, but the functions
-/// `later`, whose calls are yet to go to copies; of the functions, `only`
-/// those given when some are.
+/// `later`, whose calls are yet to go to copies.
 pub(crate) fn crate_items(
     cx: &Cx,
     boundary: &Boundary,
     later: &BTreeSet<FunDeclId>,
-    only: Option<&BTreeSet<FunDeclId>>,
 ) -> Vec<(Vec<String>, b::Item)> {
     let mut items: Vec<(Vec<String>, b::Item)> = vec![];
     let k = cx.k;
@@ -510,9 +508,6 @@ pub(crate) fn crate_items(
     let mut fns = vec![];
     for d in k.fun_decls.iter() {
         if !d.item_meta.is_local || closures.contains(&d.def_id) {
-            continue;
-        }
-        if only.is_some_and(|only| !only.contains(&d.def_id)) {
             continue;
         }
         // The port has nothing of one kept in Rust that nothing binds, and

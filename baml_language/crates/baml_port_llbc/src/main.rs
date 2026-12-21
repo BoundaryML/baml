@@ -490,13 +490,12 @@ struct Port {
 }
 
 /// What the functions that run as BAML for `boundary` are lowered to, but
-/// those of `later`, whose calls are yet to go to copies; `only` those
-/// given when some are. `cx` then has what they have no BAML for.
+/// those of `later`, whose calls are yet to go to copies. `cx` then has what
+/// they have no BAML for.
 fn lower(
     cx: &cx::Cx,
     boundary: &boundary::Boundary,
     later: &BTreeSet<charon_lib::ast::FunDeclId>,
-    only: Option<&BTreeSet<charon_lib::ast::FunDeclId>>,
     stages: &mut Stages,
 ) -> Vec<(Vec<String>, baml_codegen::Item)> {
     cx.bind_rust(boundary);
@@ -510,7 +509,7 @@ fn lower(
             cx.rust_initialized.borrow_mut().insert(g.def_id, *f);
         }
     }
-    let items = emit::crate_items(cx, boundary, later, only);
+    let items = emit::crate_items(cx, boundary, later);
     stages.done("lower");
     items
 }
