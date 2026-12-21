@@ -97,7 +97,7 @@ pub(crate) struct Lower<'a, 'b> {
     pub outlines: Vec<(&'b Outline, String)>,
 }
 
-/// Names std macros give their temporaries.
+/// Names the compiler and std macros give their temporaries.
 fn is_macro_temp(n: &str) -> bool {
     let base = n
         .trim_end_matches(|c: char| c.is_ascii_digit())
@@ -106,6 +106,40 @@ fn is_macro_temp(n: &str) -> bool {
         base,
         "left_val" | "right_val" | "kind" | "args" | "res" | "residual" | "val" | "iter"
     )
+}
+
+/// Whether the name of `l` is one the source gave it. A name the compiler
+/// also gives what it makes for a `?`, a `for` or a format is the source's
+/// where a binding such as `mut l` or `l @ Some(_)` declares it: the
+/// compiler's are declared by an expression, which can be that name alone
+/// only where a `for` says what it goes over.
+fn is_named_by_source(cx: &Cx, l: &charon_lib::ast::Local) -> bool {
+    let Some(name) = l.name.as_deref() else {
+        return false;
+    };
+    if !is_macro_temp(name) {
+        return true;
+    }
+    let Some((before, text)) = cx.source_at(&l.span.data()) else {
+        return false;
+    };
+    let mut rest = text.trim();
+    for modifier in ["ref", "mut"] {
+        if let Some(after) = rest.strip_prefix(modifier)
+            && after.starts_with(char::is_whitespace)
+        {
+            rest = after.trim_start();
+        }
+    }
+    let rest = rest.strip_prefix("r#").unwrap_or(rest);
+    let binds = rest
+        .strip_prefix(name)
+        .is_some_and(|after| after.is_empty() || after.trim_start().starts_with('@'));
+    let gone_over = before
+        .trim_end()
+        .strip_suffix("in")
+        .is_some_and(|b| b.ends_with(char::is_whitespace));
+    binds && !gone_over
 }
 
 /// The locals that `b` reads or borrows at one place, outside loops.
@@ -159,7 +193,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                 Origin::Return
             } else if i <= body.locals.arg_count {
                 Origin::Param
-            } else if !from_macro && l.name.as_deref().is_some_and(|n| !is_macro_temp(n)) {
+            } else if !from_macro && is_named_by_source(cx, l) {
                 Origin::User
             } else {
                 Origin::Temp

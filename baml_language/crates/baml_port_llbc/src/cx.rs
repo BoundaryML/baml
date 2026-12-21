@@ -11,11 +11,11 @@ use baml_codegen::Ty as B;
 use baml_parser::names;
 use charon_lib::ast::{
     AssocConstId, AssocTypeId, BuiltinAdt, BuiltinPathElem, DeBruijnVar, DynPredicate, Field,
-    FieldId, FnPtr, FnPtrKind, FunDecl, FunDeclId, FunSig, FunSource, GenericArgs, GenericParams,
-    GlobalDeclId, IntTy, IntegerTy, ItemId, Name, PathElem, RefKind, ScalarTy, SpanData,
-    TraitDeclId, TraitDeclRef, TraitImpl, TraitImplId, TraitMethodId, TraitParam, TraitRef,
-    TraitRefKind, TranslatedCrate, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef, TypeSource,
-    TypeVarId, UIntTy, VariantId,
+    FieldId, FileId, FnPtr, FnPtrKind, FunDecl, FunDeclId, FunSig, FunSource, GenericArgs,
+    GenericParams, GlobalDeclId, IntTy, IntegerTy, ItemId, Name, PathElem, RefKind, ScalarTy,
+    SpanData, TraitDeclId, TraitDeclRef, TraitImpl, TraitImplId, TraitMethodId, TraitParam,
+    TraitRef, TraitRefKind, TranslatedCrate, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
+    TypeSource, TypeVarId, UIntTy, VariantId,
 };
 use charon_lib::pretty::formatter::{FmtCtx, IntoFormatter};
 use charon_lib::pretty::print::Pretty;
@@ -150,6 +150,8 @@ pub(crate) struct Cx<'a> {
     /// Where the body of each function and global is, by name: items
     /// declared inside lie within it.
     bodies: std::cell::OnceCell<HashMap<Name, Vec<SpanData>>>,
+    /// Where each line starts in the text of each file asked about.
+    line_starts: RefCell<HashMap<FileId, Vec<usize>>>,
     /// Classes whose fields leave a type parameter open, so a literal of
     /// one spells its type arguments.
     pub explicit_construct: RefCell<BTreeSet<String>>,
@@ -624,6 +626,7 @@ impl<'a> Cx<'a> {
             value_names: std::cell::OnceCell::new(),
             explicit_construct: RefCell::default(),
             bodies: std::cell::OnceCell::new(),
+            line_starts: RefCell::default(),
             type_names: std::cell::OnceCell::new(),
             nullable_assoc_types: std::cell::OnceCell::new(),
             changed: std::cell::OnceCell::new(),
@@ -1002,6 +1005,29 @@ impl<'a> Cx<'a> {
     }
 
     /// [`Self::nameable`]; with `through_consts`, whether `id` is inside no
+    /// The source at `at` and what is before it on its line, when it is
+    /// within one line of a file that was read.
+    pub(crate) fn source_at(&self, at: &SpanData) -> Option<(&'a str, &'a str)> {
+        if at.beg.line != at.end.line {
+            return None;
+        }
+        let text = self.k.files.get(at.file_id)?.contents.as_deref()?;
+        let mut known = self.line_starts.borrow_mut();
+        let starts = known.entry(at.file_id).or_insert_with(|| {
+            let after = text.match_indices('\n').map(|(i, _)| i + 1);
+            std::iter::once(0).chain(after).collect()
+        });
+        let line = &text[*starts.get(at.beg.line.checked_sub(1)? as usize)?..];
+        let line = line.split('\n').next()?;
+        // Columns count characters.
+        let byte = |col: u32| {
+            let chars = line.char_indices().map(|(i, _)| i);
+            chars.chain([line.len()]).nth(col as usize)
+        };
+        let (from, to) = (byte(at.beg.col)?, byte(at.end.col)?);
+        Some((line.get(..from)?, line.get(from..to)?))
+    }
+
     /// function body, whatever anonymous `const _` blocks it is in.
     fn has_path(&self, id: ItemId, through_consts: bool) -> bool {
         let bodies = self.bodies.get_or_init(|| {
