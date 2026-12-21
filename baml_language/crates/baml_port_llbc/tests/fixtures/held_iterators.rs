@@ -170,3 +170,53 @@ fn an_iterator_a_function_gives_leaves_the_list_alone() {
     assert_eq!(t.take(), Some(4));
     assert_eq!(shelf.items, [4, 5, 6]);
 }
+
+/// Named as a `for` loop names its own.
+fn first_kept(label: &[u8]) -> Option<u8> {
+    let mut seen;
+    let mut iter = label.iter();
+    loop {
+        match iter.next() {
+            None => {
+                return None;
+            }
+            Some(byte) => match *byte {
+                1u8 | 2u8 => {
+                    continue;
+                }
+                b'A'..=b'Z' => {
+                    seen = *byte + 1;
+                    break;
+                }
+                _ => {
+                    return None;
+                }
+            },
+        }
+    }
+    loop {
+        match iter.next() {
+            None => {
+                break;
+            }
+            Some(byte) => match *byte {
+                1u8 => {
+                    continue;
+                }
+                _ => {
+                    seen += *byte;
+                }
+            },
+        }
+    }
+    Some(seen)
+}
+
+#[test]
+fn an_iterator_named_iter_is_advanced_apart_from_its_list() {
+    let label = [1, 2, 65, 1, 3];
+    assert_eq!(first_kept(&label), Some(69));
+    assert_eq!(first_kept(&label[..2]), None);
+    assert_eq!(first_kept(&[7]), None);
+    assert_eq!(label.len(), 5);
+}

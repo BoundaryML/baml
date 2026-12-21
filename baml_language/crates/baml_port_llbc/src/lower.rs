@@ -1491,6 +1491,14 @@ impl<'a, 'b> Lower<'a, 'b> {
                 && self.is_stable(p))
     }
 
+    /// Whether `l` is an iterator the source names that goes over the list
+    /// `p`: it is advanced apart from the list, whatever its name.
+    fn own_iterator(&self, l: LocalId, p: &Expr) -> bool {
+        self.locals[l].name.is_some()
+            && !crate::iter::is_collection(self, &self.rty[l])
+            && crate::iter::is_collection_place(self, p)
+    }
+
     /// What a std call does, with its writes to places made as `write` does.
     fn written(&mut self, stmts: Vec<Stmt>, out: &mut Block) {
         for s in stmts {
@@ -1676,7 +1684,10 @@ impl<'a, 'b> Lower<'a, 'b> {
                 }
             }
             Mapped::Alias(e) => match dest.kind {
-                PlaceKind::Local(id) if self.can_alias(id.index(), &dest.ty, &e) => {
+                PlaceKind::Local(id)
+                    if self.can_alias(id.index(), &dest.ty, &e)
+                        && !self.own_iterator(id.index(), &e) =>
+                {
                     self.aliases.insert(id.index(), e);
                 }
                 _ => self.set(dest, e, out),

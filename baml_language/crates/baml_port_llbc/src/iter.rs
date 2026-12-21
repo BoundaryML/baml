@@ -1043,7 +1043,7 @@ fn place_ty(l: &Lower, e: &Expr) -> Option<Ty> {
 }
 
 /// Whether `t` is a list rather than an iterator over one, both a list in BAML.
-fn is_collection(l: &Lower, t: &Ty) -> bool {
+pub(crate) fn is_collection(l: &Lower, t: &Ty) -> bool {
     match t.kind() {
         TyKind::Ref(_, t, _) => is_collection(l, t),
         TyKind::Array(..) | TyKind::Slice(..) => true,
