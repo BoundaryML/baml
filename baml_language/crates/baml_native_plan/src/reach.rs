@@ -137,6 +137,7 @@ pub struct CompiledFuncSpec {
     pub param_abis: Vec<CallValAbi>,
     pub ret_abi: CallValAbi,
     pub can_throw: bool,
+    pub is_stdlib: bool,
     pub block_count: usize,
     pub stmt_count: usize,
 }
@@ -2256,6 +2257,10 @@ impl<'a> ReachState<'a> {
                     };
                     let (type_arity, required_incoming_type_args, body_required_type_args) =
                         type_slots(func, body);
+                    let is_stdlib = matches!(
+                        program.package(program.func(key.root()).0).kind,
+                        PackageKind::Language(_)
+                    );
                     CompiledFuncSpec {
                         id: CompiledFuncId::new(idx),
                         key,
@@ -2267,6 +2272,7 @@ impl<'a> ReachState<'a> {
                         param_abis,
                         ret_abi,
                         can_throw,
+                        is_stdlib,
                         block_count: body.blocks.len(),
                         stmt_count: body.blocks.iter().map(|b| b.statements.len()).sum(),
                     }

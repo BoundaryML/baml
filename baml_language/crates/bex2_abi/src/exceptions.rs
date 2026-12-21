@@ -224,6 +224,24 @@ fn expand_debug_chain(
     true
 }
 
+fn innermost_debug_fn_name(
+    strings: &[String],
+    frames: &[DebugFrameEntry],
+    chains: &[DebugFrameChain],
+    chain_idx: u32,
+) -> Option<String> {
+    if chain_idx == u32::MAX {
+        return None;
+    }
+    let chain = chains.get(chain_idx as usize)?;
+    let start = chain.start as usize;
+    let end = start.saturating_add(chain.len as usize);
+    let slice = frames.get(start..end)?;
+    let last = slice.last()?;
+    let name = strings.get(last.function_name as usize)?;
+    (!name.is_empty()).then(|| name.clone())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn lookup_native_debug_frames(pc: usize, out: &mut Vec<(String, i64, String)>) -> bool {
     let Ok(modules) = NATIVE_DEBUG_MODULES.lock() else {
@@ -259,7 +277,73 @@ fn lookup_native_debug_frames(pc: usize, out: &mut Vec<(String, i64, String)>) -
     false
 }
 
-#[cfg(target_arch = "wasm32")]
+/// Resolves an innermost-first list of native return PCs into outermost-first
+/// `(file, line, function_name)` frames, omitting `<builtin>/...` stdlib frames.
+///
+/// When `include_unmapped_symbols` is `false` (for task introspection), frames
+/// without a non-empty user source file are omitted (matching VM `task_report`).
+/// When `true` (for exception tracebacks), unmapped PCs fall back to symbol names.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_native_return_pcs(
+    pcs: &[usize],
+    include_unmapped_symbols: bool,
+) -> Vec<(String, i64, String)> {
+    let mut frames = Vec::with_capacity(pcs.len());
+    for &pc in pcs.iter().rev() {
+        if !lookup_native_debug_frames(pc, &mut frames) && include_unmapped_symbols {
+            let name = resolve_symbol(pc).unwrap_or_else(|| format!("0x{pc:016x}"));
+            frames.push((String::new(), 0, name));
+        }
+    }
+    if !include_unmapped_symbols {
+        frames.retain(|(file, _, _)| !file.is_empty());
+    }
+    frames
+}
+
+/// Resolves a single native return PC (e.g., a spawn site) into its innermost
+/// BAML function name (including stdlib functions such as `baml.future.all_settled`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_native_pc_function_name(pc: usize) -> Option<String> {
+    if pc == 0 {
+        return None;
+    }
+    let lookup_pc = pc.saturating_sub(1);
+    if let Ok(modules) = NATIVE_DEBUG_MODULES.lock() {
+        for m in modules.iter().rev() {
+            let idx = m.funcs.partition_point(|(start, _, _)| *start <= lookup_pc);
+            if idx == 0 {
+                continue;
+            }
+            let (start, code_size, fn_dbg) = &m.funcs[idx - 1];
+            let Some(offset) = lookup_pc.checked_sub(*start) else {
+                continue;
+            };
+            if offset >= *code_size as usize {
+                continue;
+            }
+            let off32 = u32::try_from(offset).unwrap_or(u32::MAX);
+            let r_idx = fn_dbg.ranges.partition_point(|r| r.start_off <= off32);
+            let chain_idx = if r_idx > 0 && off32 < fn_dbg.ranges[r_idx - 1].end_off {
+                fn_dbg.ranges[r_idx - 1].chain_idx
+            } else {
+                fn_dbg.default_chain
+            };
+            if let Some(name) = innermost_debug_fn_name(&m.strings, &m.frames, &m.chains, chain_idx)
+            {
+                return Some(name);
+            }
+        }
+    }
+    if let Some((name_bytes, _)) = lookup_compiled_fn_symbol(lookup_pc) {
+        let name = String::from_utf8_lossy(name_bytes).into_owned();
+        if !name.is_empty() {
+            return Some(name);
+        }
+    }
+    None
+}
+
 fn lookup_wasm_debug_frames(site_id: u32, out: &mut Vec<(String, i64, String)>) {
     let Ok(modules) = WASM_DEBUG_MODULES.lock() else {
         return;
@@ -280,6 +364,47 @@ fn lookup_wasm_debug_frames(site_id: u32, out: &mut Vec<(String, i64, String)>) 
         );
         return;
     }
+}
+
+/// Resolves an innermost-first list of stackless Wasm global site IDs into
+/// outermost-first `(file, line, function_name)` frames, omitting `<builtin>/...`.
+pub fn resolve_wasm_site_ids(
+    site_ids: &[u32],
+    omit_empty_file: bool,
+) -> Vec<(String, i64, String)> {
+    let mut frames = Vec::with_capacity(site_ids.len());
+    for &site_id in site_ids.iter().rev() {
+        lookup_wasm_debug_frames(site_id, &mut frames);
+    }
+    if omit_empty_file {
+        frames.retain(|(file, _, _)| !file.is_empty());
+    }
+    frames
+}
+
+/// Resolves a single stackless Wasm global site ID (e.g., a spawn site) into its
+/// innermost BAML function name (including stdlib functions).
+pub fn resolve_wasm_site_function_name(site_id: u32) -> Option<String> {
+    if site_id == 0 {
+        return None;
+    }
+    let Ok(modules) = WASM_DEBUG_MODULES.lock() else {
+        return None;
+    };
+    for m in modules.iter().rev() {
+        let Some(local) = site_id.checked_sub(m.site_base) else {
+            continue;
+        };
+        let Some(&chain_idx) = m.info.site_chains.get(local as usize) else {
+            continue;
+        };
+        if let Some(name) =
+            innermost_debug_fn_name(&m.info.strings, &m.info.frames, &m.info.chains, chain_idx)
+        {
+            return Some(name);
+        }
+    }
+    None
 }
 
 /// Registers static `.rodata` [`CompiledFnSymbol`] entries (called at startup from
@@ -420,20 +545,58 @@ fn resolve_symbol(pc: usize) -> Option<String> {
     f(pc)
 }
 
-/// Walks the active compiled `AnchorSegment` chain (the same frame-pointer chain
-/// used by Stop-The-World GC root scanning) to collect up to `max_frames` return
-/// PCs ordered from innermost (throwing frame) to outermost caller.
+/// Walks a single contiguous chain of compiled BAML frames starting at `(pc, fp)`
+/// up to `stop_fp`, appending up to `max_frames` return PCs (innermost-first) to `pcs`.
+///
+/// # Safety
+/// The caller must guarantee that `fp..stop_fp` is a live or STW-paused compiled
+/// BAML frame-pointer chain preserving `[saved_fp, saved_lr]`.
 #[cfg(not(target_arch = "wasm32"))]
-fn collect_compiled_return_pcs(anchor_head: *const AnchorSegment, max_frames: usize) -> Vec<usize> {
+pub unsafe fn collect_compiled_segment_pcs(
+    mut pc: usize,
+    mut fp: usize,
+    stop_fp: usize,
+    max_frames: usize,
+    pcs: &mut Vec<usize>,
+) {
     const MAX_FRAME_STEP: usize = 16 * 1024 * 1024;
+    while fp != 0 && fp != stop_fp && pcs.len() < max_frames {
+        if (fp & (WORD_SIZE - 1)) != 0 || fp < 0x10000 {
+            break;
+        }
+        if pc != 0 {
+            pcs.push(pc);
+        }
+        // SAFETY: compiled BAML frames preserve frame pointers (`[saved_fp, saved_lr]`).
+        let next_fp = unsafe { *(fp as *const usize) };
+        let next_pc = unsafe { *((fp + WORD_SIZE) as *const usize) };
+        if next_fp == 0 || next_fp <= fp || next_fp.saturating_sub(fp) > MAX_FRAME_STEP {
+            break;
+        }
+        fp = next_fp;
+        pc = next_pc;
+    }
+}
+
+/// Walks an `AnchorSegment` chain (the same frame-pointer chain used by
+/// Stop-The-World GC root scanning) to collect up to `max_frames` return PCs
+/// ordered from innermost frame to outermost caller.
+///
+/// # Safety
+/// `anchor_head` must be null or point to a live (current-thread or STW-paused)
+/// chain of stack-allocated [`AnchorSegment`] records.
+#[cfg(not(target_arch = "wasm32"))]
+pub unsafe fn collect_compiled_return_pcs(
+    anchor_head: *const AnchorSegment,
+    max_frames: usize,
+) -> Vec<usize> {
     let mut pcs = Vec::new();
     let mut seg = anchor_head;
     let mut seg_guard = 0usize;
     while !seg.is_null() && pcs.len() < max_frames && seg_guard < 64 {
         seg_guard += 1;
-        // SAFETY: `anchor_head` links live stack-allocated `AnchorSegment` frames
-        // owned by the active `OSWorker` on the current thread.
-        let (stop_fp, mut pc, mut fp, prev) = unsafe {
+        // SAFETY: `anchor_head` links live stack-allocated `AnchorSegment` frames.
+        let (stop_fp, pc, fp, prev) = unsafe {
             (
                 (*seg).stop_fp.get(),
                 (*seg).anchor_pc.get(),
@@ -441,22 +604,7 @@ fn collect_compiled_return_pcs(anchor_head: *const AnchorSegment, max_frames: us
                 (*seg).prev.get().cast_const(),
             )
         };
-        while fp != 0 && fp != stop_fp && pcs.len() < max_frames {
-            if (fp & (WORD_SIZE - 1)) != 0 || fp < 0x10000 {
-                break;
-            }
-            if pc != 0 {
-                pcs.push(pc);
-            }
-            // SAFETY: compiled BAML frames preserve frame pointers (`[saved_fp, saved_lr]`).
-            let next_fp = unsafe { *(fp as *const usize) };
-            let next_pc = unsafe { *((fp + WORD_SIZE) as *const usize) };
-            if next_fp == 0 || next_fp <= fp || next_fp.saturating_sub(fp) > MAX_FRAME_STEP {
-                break;
-            }
-            fp = next_fp;
-            pc = next_pc;
-        }
+        unsafe { collect_compiled_segment_pcs(pc, fp, stop_fp, max_frames, &mut pcs) };
         seg = prev;
     }
     pcs
@@ -713,62 +861,10 @@ impl OSWorker {
         }
     }
 
-    /// Allocates `baml.errors.Context { error, stack_trace: StackTrace { frames }, cause }`,
-    /// capturing live compiled BAML stack frames (with source file, line, and
-    /// expanded inline frames) from `self.header.anchor_head` on native targets
-    /// and from the stackless shadow-frame chain on wasm32.
-    pub fn build_error_context(&mut self, error: Value, cause: Value) -> Value {
-        // Walk the live frame chain BEFORE allocating any GC objects so no
-        // collection can occur while reading raw frame pointers.
-        #[cfg(not(target_arch = "wasm32"))]
-        let captured_frames: Vec<(String, i64, String)> = {
-            let anchor_head = self.header.anchor_head.get().cast_const();
-            let has_symbols = !FN_SYMBOL_TABLE.load(Ordering::Acquire).is_null()
-                || !SYMBOL_RESOLVER.load(Ordering::Acquire).is_null();
-            if !anchor_head.is_null() && has_symbols {
-                let mut pcs = collect_compiled_return_pcs(anchor_head, 64);
-                // Reverse to outermost-first (most recent call last), matching VM `Traceback`.
-                pcs.reverse();
-                let mut frames = Vec::with_capacity(pcs.len());
-                for pc in pcs {
-                    if !lookup_native_debug_frames(pc, &mut frames) {
-                        let name = resolve_symbol(pc).unwrap_or_else(|| format!("0x{pc:016x}"));
-                        frames.push((String::new(), 0, name));
-                    }
-                }
-                frames
-            } else {
-                Vec::new()
-            }
-        };
-        #[cfg(target_arch = "wasm32")]
-        let captured_frames: Vec<(String, i64, String)> = {
-            let mut frames = Vec::new();
-            if let Some(get_stack) = bex2_heap::frames::running_stack_fn() {
-                let ext_ptr = (&raw mut self.ext).cast::<std::ffi::c_void>();
-                let stack = unsafe { get_stack(ext_ptr) };
-                if stack.top_fp != 0 && stack.top_fp < stack.stack_base {
-                    let mut site_ids = unsafe {
-                        bex2_heap::frames::collect_frame_site_ids(
-                            stack.top_fp,
-                            stack.stack_base,
-                            64,
-                        )
-                    };
-                    // Reverse to outermost-first (most recent call last), matching VM `Traceback`.
-                    site_ids.reverse();
-                    for site_id in site_ids {
-                        lookup_wasm_debug_frames(site_id, &mut frames);
-                    }
-                }
-            }
-            frames
-        };
-
+    /// Allocates a `baml.errors.StackTrace { frames: StackFrame[] }` from resolved
+    /// outermost-first `(file, line, function_name)` tuples with full GC rooting.
+    pub fn alloc_stack_trace_val(&mut self, captured_frames: &[(String, i64, String)]) -> Value {
         let mark = self.root_mark();
-        let r_err = self.push_root(error);
-        let r_cause = self.push_root(cause);
-
         let frames = if captured_frames.is_empty() {
             let frame_ty = if let Some(cls) = self
                 .ext
@@ -792,7 +888,7 @@ impl OSWorker {
             let frame_ty = self.alloc_type(None, RealizedTy::Class(head, Box::new([])));
 
             let mut frame_roots = Vec::with_capacity(captured_frames.len());
-            for (file, line, func_name) in &captured_frames {
+            for (file, line, func_name) in captured_frames {
                 let iter_mark = self.root_mark();
                 let file_val = self.alloc_string_val(file);
                 let r_file = self.push_root(file_val);
@@ -812,6 +908,56 @@ impl OSWorker {
         };
 
         let st = self.alloc_well_known_with_fields(WellKnownClass::StackTrace, &[frames]);
+        self.pop_roots_to(mark);
+        st
+    }
+
+    /// Allocates `baml.errors.Context { error, stack_trace: StackTrace { frames }, cause }`,
+    /// capturing live compiled BAML stack frames (with source file, line, and
+    /// expanded inline frames) from `self.header.anchor_head` on native targets
+    /// and from the stackless shadow-frame chain on wasm32.
+    pub fn build_error_context(&mut self, error: Value, cause: Value) -> Value {
+        // Walk the live frame chain BEFORE allocating any GC objects so no
+        // collection can occur while reading raw frame pointers.
+        #[cfg(not(target_arch = "wasm32"))]
+        let captured_frames: Vec<(String, i64, String)> = {
+            let anchor_head = self.header.anchor_head.get().cast_const();
+            let has_symbols = !FN_SYMBOL_TABLE.load(Ordering::Acquire).is_null()
+                || !SYMBOL_RESOLVER.load(Ordering::Acquire).is_null();
+            if !anchor_head.is_null() && has_symbols {
+                let pcs = unsafe { collect_compiled_return_pcs(anchor_head, 64) };
+                resolve_native_return_pcs(&pcs, true)
+            } else {
+                Vec::new()
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let captured_frames: Vec<(String, i64, String)> = {
+            if let Some(get_stack) = bex2_heap::frames::running_stack_fn() {
+                let ext_ptr = (&raw mut self.ext).cast::<std::ffi::c_void>();
+                let stack = unsafe { get_stack(ext_ptr) };
+                if stack.top_fp != 0 && stack.top_fp < stack.stack_base {
+                    let site_ids = unsafe {
+                        bex2_heap::frames::collect_frame_site_ids(
+                            stack.top_fp,
+                            stack.stack_base,
+                            64,
+                        )
+                    };
+                    resolve_wasm_site_ids(&site_ids, false)
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            }
+        };
+
+        let mark = self.root_mark();
+        let r_err = self.push_root(error);
+        let r_cause = self.push_root(cause);
+
+        let st = self.alloc_stack_trace_val(&captured_frames);
         let live_err = self.get_root(r_err);
         let live_cause = self.get_root(r_cause);
         let ctx = self.alloc_well_known_with_fields(

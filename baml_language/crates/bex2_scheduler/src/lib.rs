@@ -45,6 +45,7 @@ pub mod switch;
 pub mod sync;
 pub(crate) mod sync_primitives;
 pub mod task;
+pub mod task_report;
 #[cfg(stackless)]
 pub mod task_stack;
 
@@ -144,6 +145,7 @@ pub use task::{
     TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB,
     pack_state_gen, pack_task_handle, unpack_state_gen, unpack_task_handle,
 };
+pub use task_report::{StuckTask, TaskReport, Waiting, WaitsOn};
 #[cfg(stackless)]
 pub use task_stack::{
     BexStackArenaPool, BexTaskStack, DEFAULT_TASK_STACK_USABLE, LOCAL_STACK_CACHE_CAP,

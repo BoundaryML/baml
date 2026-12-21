@@ -169,8 +169,8 @@ macro_rules! heap_op_table {
             ///
             /// May also throw or observe cancellation. Always lives in [`super::Terminator::HeapCall`].
             Suspend(SuspendHeapOp) {
-                TaskReport = task_report(fut) => [task_report(M)];
-                TaskStack = task_stack(fut) => [task_stack(M)];
+                TaskReport = task_report(fut) => [task_report(M, I(0))];
+                TaskStack = task_stack(fut) => [task_stack(M, I(0))];
                 AwaitAny = await_any(futures) => [await_any(V(0), Shielded)];
                 SyncWait = sync_wait(ticket) => [sync_atomic_wait(V(0), Shielded)];
                 SyncWaitPermit = sync_wait_permit(permit) => [semaphore_wait_permit(V(0), Shielded)];

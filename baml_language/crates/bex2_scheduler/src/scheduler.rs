@@ -69,6 +69,38 @@ pub use backend::monotonic_now_ns;
 #[cfg(stackless)]
 pub use backend::{DriverStatus, RootTaskId, RootTaskOutcome};
 
+/// Captures the caller's return PC (native stackful) or global site ID
+/// (stackless) at an anchored `spawn` call site with zero allocation.
+#[inline]
+#[cfg(not(stackless))]
+fn capture_spawn_site(worker: &OSWorker) -> usize {
+    let seg = worker.header.anchor_head.get();
+    if seg.is_null() {
+        0
+    } else {
+        // SAFETY: `worker` is anchored at this `Anchored` runtime call.
+        unsafe { (*seg).anchor_pc.get() }
+    }
+}
+
+/// Captures the caller's global site ID on stackless targets with zero allocation.
+#[inline]
+#[cfg(stackless)]
+fn capture_spawn_site(worker: &OSWorker) -> usize {
+    let top_fp = worker.ext.top_fp.get();
+    let task = worker.ext.current_task.get().cast::<BexTask>();
+    if top_fp != 0
+        && !task.is_null()
+        && top_fp < unsafe { (*task).boot_fp }
+        && top_fp.is_multiple_of(bex2_heap::FRAME_ALIGN)
+    {
+        // SAFETY: `top_fp` points to the active compiled frame with a site ID at offset 0.
+        unsafe { ((top_fp + bex2_heap::FRAME_SITE_OFFSET) as *const u32).read() as usize }
+    } else {
+        0
+    }
+}
+
 /// Forces at least one complete Major GC cycle after entry, retrying if a peer
 /// concurrently won the STW race with a Minor GC.
 fn force_major_gc(worker: &mut OSWorker) {
@@ -2033,6 +2065,7 @@ impl BexScheduler {
     ) -> Value {
         let slot = self.current_worker_slot();
         let parent = worker.ext.current_task.cast::<BexTask>();
+        let spawn_pc = capture_spawn_site(worker);
 
         // Fast-path short-circuit when the spawning parent is already cancelled
         // (and not shielded inside `defer`): skip `BexTask` allocation, `StackPool`,
@@ -2092,6 +2125,8 @@ impl BexScheduler {
         // SAFETY: `child` is not yet enqueued, exclusive access.
         unsafe {
             (*child).future = future_val;
+            (*child).spawn_name = None;
+            (*child).spawn_pc = spawn_pc;
             install(worker, &mut *child);
             if !parent.is_null() && (*parent).in_finalizer_scope {
                 (*child).in_finalizer_scope = true;
@@ -2137,13 +2172,14 @@ impl BexScheduler {
             return Value::NULL;
         }
 
-        // Five 12-bit slot indices packed into 60 bits of `u64`:
-        // [body, semaphores, cancel_tokens, root, os_thread].
-        let body_slot = (packed_slots & 0xFFF) as usize;
-        let sem_slot = ((packed_slots >> 12) & 0xFFF) as usize;
-        let tok_slot = ((packed_slots >> 24) & 0xFFF) as usize;
-        let root_slot = ((packed_slots >> 36) & 0xFFF) as usize;
-        let os_thread_slot = ((packed_slots >> 48) & 0xFFF) as usize;
+        // Six 10-bit slot indices packed into 60 bits of `u64`:
+        // [body, semaphores, cancel_tokens, root, os_thread, name].
+        let body_slot = (packed_slots & 0x3FF) as usize;
+        let sem_slot = ((packed_slots >> 10) & 0x3FF) as usize;
+        let tok_slot = ((packed_slots >> 20) & 0x3FF) as usize;
+        let root_slot = ((packed_slots >> 30) & 0x3FF) as usize;
+        let os_thread_slot = ((packed_slots >> 40) & 0x3FF) as usize;
+        let name_slot = ((packed_slots >> 50) & 0x3FF) as usize;
 
         // SAFETY: Verified `ObjectLayout::Instance` above.
         let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(plan_val)) };
@@ -2151,7 +2187,19 @@ impl BexScheduler {
         let toks_val = unsafe { (*slots.add(tok_slot)).get_relaxed() };
         let root_val = unsafe { (*slots.add(root_slot)).get_relaxed() };
         let os_thread_val = unsafe { (*slots.add(os_thread_slot)).get_relaxed() };
+        let name_val = unsafe { (*slots.add(name_slot)).get_relaxed() };
         let is_root_spawn = root_val.as_boolean().unwrap_or(false);
+        let spawn_name: Option<Arc<str>> = if name_val.is_null() {
+            None
+        } else {
+            // SAFETY: `name_val` is read before any GC allocation in this call.
+            unsafe { bex2_heap::read_string_str(name_val) }.map(Arc::from)
+        };
+        let spawn_pc = if spawn_name.is_none() {
+            capture_spawn_site(worker)
+        } else {
+            0
+        };
 
         let semaphores = extract_semaphores(sems_val);
         let cancel_tokens = extract_cancel_tokens(toks_val);
@@ -2237,6 +2285,8 @@ impl BexScheduler {
         child_ref.future = future_val;
         child_ref.entry = body_val;
         child_ref.os_thread = os_thread;
+        child_ref.spawn_name = spawn_name;
+        child_ref.spawn_pc = spawn_pc;
         if !parent.is_null() && unsafe { (*parent).in_finalizer_scope } {
             child_ref.in_finalizer_scope = true;
         }
@@ -2726,6 +2776,7 @@ impl BexScheduler {
             ActiveWait::AwaitAny {
                 group,
                 nodes,
+                awaited_handles,
                 shielded,
             } => {
                 let shielded = shielded && !abandoned;
@@ -2762,6 +2813,7 @@ impl BexScheduler {
                 t.active_wait = ActiveWait::AwaitAny {
                     group,
                     nodes,
+                    awaited_handles,
                     shielded,
                 };
                 if unsafe { (*group).winner().is_some() }
@@ -3628,6 +3680,7 @@ impl BexScheduler {
 
         let group = AwaitAnyGroup::allocate(task, task_gen);
         let mut nodes = Vec::with_capacity(futs.len());
+        let mut awaited_handles = Vec::with_capacity(futs.len());
         for &(orig_idx, fut) in &futs {
             unsafe { (*group).add_ref() };
             let node = self.acquire_waiter_fast(
@@ -3642,6 +3695,7 @@ impl BexScheduler {
                 unsafe { self.discard_unregistered_waiter_fast(slot, node) };
                 break;
             }
+            awaited_handles.push(unsafe { (*fut).task.load(Ordering::Acquire) });
             nodes.push(node);
         }
 
@@ -3670,6 +3724,7 @@ impl BexScheduler {
         t.active_wait = ActiveWait::AwaitAny {
             group,
             nodes,
+            awaited_handles,
             shielded,
         };
         if !shielded && t.is_cancelled() {
