@@ -1042,6 +1042,8 @@ impl<'c, 'a> Outliner<'c, 'a> {
         let ends_body = body.body.statements.last().map(|s| s.id) == last_held;
         let ended = (is_tail && !ends_body).then(|| last_held.and_then(|l| flat.way_after(l)));
         let mut leaving: Option<Vec<&llbc::Statement>> = None;
+        // The ways share most of their drops.
+        let mut dropping: HashMap<Ty, bool> = HashMap::new();
         for way in returned.chain(ended) {
             let way = way.ok_or("what follows a `return` of it is more than drops")?;
             // The statements drop what they declare and what they are given.
@@ -1056,13 +1058,16 @@ impl<'c, 'a> Outliner<'c, 'a> {
                     || inside(&local.span.data(), span)
                     || params.iter().any(given)
             };
-            let own = |s: &&llbc::Statement| match &s.kind {
+            let mut own = |s: &&llbc::Statement| match &s.kind {
                 llbc::StatementKind::Drop { place, .. } => {
-                    self.cx.drops(&place.ty) && place.local_id().is_some_and(|l| !theirs(l))
+                    place.local_id().is_some_and(|l| !theirs(l))
+                        && *dropping
+                            .entry(place.ty.clone())
+                            .or_insert_with(|| self.cx.drops(&place.ty))
                 }
                 _ => false,
             };
-            let way: Vec<&llbc::Statement> = way.into_iter().filter(own).collect();
+            let way: Vec<&llbc::Statement> = way.into_iter().filter(&mut own).collect();
             let same = |a: &&llbc::Statement, b: &&llbc::Statement| match (&a.kind, &b.kind) {
                 (
                     llbc::StatementKind::Drop { place: a, .. },
