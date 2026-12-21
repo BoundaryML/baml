@@ -6214,6 +6214,9 @@ pub unsafe extern "C" fn baml_rt_trap(worker: *mut OSWorker, trap_code: u8, arg0
             index: arg0,
             length: arg1,
         }),
+        Some(RtTrap::Unreachable) => {
+            w.throw_panic(RtPanic::Unreachable("unreachable code executed"));
+        }
         None => w.throw_panic(RtPanic::Unreachable(&format!(
             "unknown runtime trap code {trap_code}"
         ))),

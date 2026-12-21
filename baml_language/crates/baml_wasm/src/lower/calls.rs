@@ -26,7 +26,7 @@ use bex2_abi::{
     OS_WORKER_ASYNC_FAST_RESULT_OFFSET, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET,
     PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
     PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
-    RAW_FUNCTION_ENTRY_OFFSET, VALUE_SIZE,
+    RAW_FUNCTION_ENTRY_OFFSET, RtTrap, VALUE_SIZE,
 };
 use bex2_heap_types::{ObjectLayout, TruncatedTypeTag};
 use wasm_encoder::{Instruction as I, ValType};
@@ -90,7 +90,18 @@ impl<'a> FnCx<'_, 'a> {
                 ..
             } => self.lower_switch(bb, discriminant, arms, otherwise.0)?,
             MirTerminator::Return => self.emit_return(),
-            MirTerminator::Unreachable => self.term(Terminator::Unreachable),
+            MirTerminator::Unreachable => {
+                let _ = self.rt_nocheck(
+                    RtImport::Trap,
+                    &[
+                        A::W,
+                        A::I32(Operand::I32(i32::from(RtTrap::Unreachable as u8))),
+                        A::I64(Operand::I64(0)),
+                        A::I64(Operand::I64(0)),
+                    ],
+                );
+                self.unwind_transfer();
+            }
             MirTerminator::Throw { value } => {
                 let v = self.lower_operand(value)?;
                 let _ = self.rt_nocheck(RtImport::Throw, &[A::W, A::V(v)]);

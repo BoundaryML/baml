@@ -4218,3 +4218,127 @@ function main_test() -> int {
     // boxes: (107+309+1+0) = 417
     assert_eq!(out, "3097");
 }
+
+#[test]
+fn e2e_terminator_unreachable_unwinds_and_runs_defers() {
+    use baml_bcu::mir::{MirFunctionKind, Terminator};
+
+    let src = r#"
+//baml:trust_me_bro
+function unreachable_leaf() -> int throws never {
+    `
+    bb0: {
+        unreachable;
+    }
+    `
+}
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+function color_code(c: Color) -> int throws never {
+    match (c) {
+        Color.Red => 1,
+        Color.Green => 2,
+        Color.Blue => 3,
+    }
+}
+
+function inner_with_defer(log: string[], hit: bool) -> int throws never {
+    defer {
+        log.push("inner_defer");
+    }
+    if (hit) {
+        let _ = unreachable_leaf();
+    }
+    10
+}
+
+function run_case(hit: bool) -> string throws never {
+    let log: string[] = [];
+    let outcome = {
+        defer {
+            log.push("outer_defer");
+        }
+        let v = inner_with_defer(log, hit);
+        `ok:${v}`
+    } catch_all_panics (e) {
+        baml.panics.Unreachable => `caught:${e.message}`,
+        _ => "caught_other",
+    };
+    `${outcome}|${log.join(",")}`
+}
+
+function main_test() -> string throws never {
+    let hit_res = run_case(true);
+    let ok_res = run_case(false);
+    let colors: Color[] = [Color.Red, Color.Green, Color.Blue];
+    let total = 0;
+    for (let c in colors) {
+        total += color_code(c);
+    }
+    `${hit_res}||${ok_res}||${total}`
+}
+
+function uncaught_unreachable() -> int throws never {
+    unreachable_leaf()
+}
+"#;
+
+    let expected = "caught:unreachable code executed|inner_defer,outer_defer||ok:10|inner_defer,outer_defer||6";
+
+    // Test at O0 (non-inlined leaf: exercises `can_throw` propagation across the
+    // call boundary from a `block_unwind = None` leaf) and O2 (inlined directly
+    // into `inner_with_defer`: exercises `block_unwind = Some(defer_pad)`).
+    for opt in [OptLevel::Zero, OptLevel::Two] {
+        let program = link_single_package(src, opt);
+
+        let f_leaf = find_root_func(&program, "unreachable_leaf");
+        let (_, leaf_lf) = program.func(f_leaf);
+        let MirFunctionKind::Bytecode(leaf_body) = &leaf_lf.body.kind else {
+            panic!("unreachable_leaf should be a Bytecode MIR function");
+        };
+        assert!(
+            leaf_body
+                .blocks
+                .iter()
+                .any(|bb| matches!(bb.terminator, Some(Terminator::Unreachable))),
+            "expected Terminator::Unreachable in unreachable_leaf at opt={opt:?}"
+        );
+
+        let pack = subcommands(
+            &program,
+            &[("main_test", "main"), ("uncaught_unreachable", "uncaught")],
+        );
+        let opts = CompileOptions {
+            opt_level: opt,
+            profile: RuntimeProfile::Release,
+            ..CompileOptions::default()
+        };
+        let obj = compile_root(&program, Some(&pack), &opts);
+        let exe = Exe::link(&format!("unreachable_unwind_{opt:?}"), &obj);
+
+        let out = exe.run_ok(&["main"], &[]);
+        assert_eq!(out, expected, "unexpected output at opt={opt:?}");
+
+        let uncaught = exe.run(&["uncaught"], &[]);
+        assert!(
+            !uncaught.status.success(),
+            "uncaught Terminator::Unreachable must exit non-zero at opt={opt:?}"
+        );
+        assert!(
+            uncaught.status.code().is_some(),
+            "uncaught Terminator::Unreachable must exit cleanly via panic, not crash with signal ({:?}) at opt={opt:?}\nstderr: {}",
+            uncaught.status,
+            String::from_utf8_lossy(&uncaught.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&uncaught.stderr);
+        assert!(
+            stderr.contains("Unreachable") && stderr.contains("unreachable code executed"),
+            "expected baml.panics.Unreachable message in stderr at opt={opt:?}, got: {stderr}"
+        );
+    }
+}

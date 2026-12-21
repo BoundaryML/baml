@@ -2207,4 +2207,77 @@ mod tests {
             "expected hot path up to `br_table` to emit zero `baml_rt_is_type` calls:\n{hot_path}"
         );
     }
+
+    #[test]
+    fn unreachable_terminator_lowers_to_rt_trap_and_unwinds() {
+        let mut bb0 = block(0, Vec::new(), Terminator::Unreachable);
+        bb0.unwind = Some(BlockId(1));
+        let mut bb1 = block(1, vec![assign(0, Rvalue::Use(int(7)))], Terminator::Return);
+        bb1.landing = Some(baml_bcu::mir::Landing {
+            error_local: Local(1),
+            context_local: Local(2),
+        });
+        let program = answer_program_with(
+            body(
+                vec![
+                    tmp(RuntimeTy::Int),
+                    tmp(RuntimeTy::Unknown),
+                    tmp(RuntimeTy::Unknown),
+                ],
+                vec![bb0, bb1],
+            ),
+            Vec::new(),
+            Vec::new(),
+        );
+
+        let reachable = reach::analyze(&program, &CompileRoots::root_package(&program));
+        assert!(
+            reachable.funcs[0].can_throw,
+            "a function containing Terminator::Unreachable must be marked `can_throw`"
+        );
+
+        let obj = compile_host(&program, with_clif()).expect("compile");
+        let clif = obj.clif.as_deref().expect("CLIF emitted");
+        let f = tail_fn(clif);
+        assert!(
+            !f.contains("trap user2"),
+            "Terminator::Unreachable must raise a catchable panic instead of emitting `trap user2`:\nfunction {f}"
+        );
+        assert!(
+            f.contains("call fn"),
+            "Terminator::Unreachable must call the runtime trap helper:\nfunction {f}"
+        );
+    }
+
+    #[test]
+    fn unreachable_branch_not_entered_compiles_cleanly() {
+        let bb0 = block(0, Vec::new(), branch(1, 1, 2));
+        let bb1 = block(1, vec![assign(0, Rvalue::Use(int(42)))], Terminator::Return);
+        let bb2 = block(2, Vec::new(), Terminator::Unreachable);
+        let mir = body(
+            vec![tmp(RuntimeTy::Int), tmp(RuntimeTy::Bool)],
+            vec![bb0, bb1, bb2],
+        );
+        let program = linked_program(
+            "test_pkg",
+            Vec::new(),
+            Vec::new(),
+            vec![unfiled(free("answer"), bytecode(1, mir))],
+        );
+
+        for triple in SHIPPED_TARGETS {
+            let obj = compile_for(&program, triple, o2(true, false))
+                .unwrap_or_else(|e| panic!("compile for {triple} failed: {e:?}"));
+            let clif = obj.clif.as_deref().expect("CLIF emitted");
+            let f = tail_fn(clif);
+            assert!(
+                !f.contains("trap user2"),
+                "Terminator::Unreachable fallback for {triple} must not emit `trap user2`:\nfunction {f}"
+            );
+            assert!(
+                f.contains("iconst.i64 42"),
+                "normal branch for {triple} should keep returning 42:\nfunction {f}"
+            );
+        }
+    }
 }

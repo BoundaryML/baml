@@ -2652,6 +2652,7 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
         match term {
             Terminator::Throw { .. }
             | Terminator::Rethrow { .. }
+            | Terminator::Unreachable
             | Terminator::CallValue { .. }
             | Terminator::VirtualCall { .. }
             | Terminator::Spawn { .. }
