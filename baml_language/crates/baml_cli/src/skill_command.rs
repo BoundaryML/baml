@@ -441,13 +441,52 @@ fn agent_files(root: &Path) -> Vec<&'static str> {
     let claude_file_needs_it = fs::read_to_string(&claude_file).is_ok_and(|text| {
         let is_agents_file =
             claude_file.canonicalize().ok() == root.join(AGENTS_FILE).canonicalize().ok();
-        !is_agents_file && !text.contains("@AGENTS.md")
+        !is_agents_file && !imports_agents_file(&text)
     });
     let mut files = vec![AGENTS_FILE];
     if claude_file_needs_it {
         files.push(CLAUDE_FILE);
     }
     files
+}
+
+/// Whether a `CLAUDE.md` imports `AGENTS.md` the way Claude Code reads it:
+/// `@AGENTS.md` as a word of its own, outside code.
+fn imports_agents_file(text: &str) -> bool {
+    let mut in_code_block = false;
+    text.lines().any(|line| {
+        if line.trim_start().starts_with("```") {
+            in_code_block = !in_code_block;
+            return false;
+        }
+        !in_code_block
+            && line
+                .split('`')
+                .step_by(2)
+                .flat_map(str::split_whitespace)
+                .any(|word| matches!(word, "@AGENTS.md" | "@./AGENTS.md"))
+    })
+}
+
+/// Whether `path` is in the project at `root`, after following links. Only
+/// files in the project are BAML's to change.
+fn is_inside(root: &Path, path: &Path) -> bool {
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    // The file, and even its folders, may not exist yet: the nearest one that
+    // does must be in the project, and nothing after it may step back out.
+    let Some(existing) = path.ancestors().find(|folder| folder.exists()) else {
+        return false;
+    };
+    let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
+    let steps_out = rest
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir));
+    !steps_out
+        && existing
+            .canonicalize()
+            .is_ok_and(|existing| existing.starts_with(&root))
 }
 
 /// Tells the agents in the project at `root` about BAML.
@@ -458,7 +497,16 @@ fn install(root: PathBuf) -> Result<SkillAdded> {
     }
     let mut changed = Vec::new();
     for name in agent_files(&root) {
-        if add_block(&root.join(name))? {
+        let path = root.join(name);
+        let inside = write_target(&path).is_ok_and(|target| is_inside(&root, &target));
+        if !inside {
+            crate::reporter::print_note(format_args!(
+                "{name} links outside {}, so BAML's block was not added to it",
+                dunce::simplified(&root).display()
+            ));
+            continue;
+        }
+        if add_block(&path)? {
             changed.push(PathBuf::from(name));
         }
     }
@@ -489,7 +537,14 @@ fn add_block(path: &Path) -> Result<bool> {
 /// deleted, since someone may have edited it.
 fn retire_old_skill(root: &Path, skills_dir: &Path) -> Result<Option<MovedSkill>> {
     let from = skills_dir.join(RETIRED_SKILL_NAME);
-    if !root.join(&from).is_dir() {
+    // A skill folder reached through a link outside the project is someone
+    // else's.
+    let is_ours = root.join(&from).is_dir()
+        && root.join(&from).canonicalize().is_ok_and(|folder| {
+            root.canonicalize()
+                .is_ok_and(|root| folder.starts_with(root))
+        });
+    if !is_ours {
         return Ok(None);
     }
     // An earlier move is someone's too, so it is kept, and this one gets a
@@ -538,8 +593,8 @@ fn write_atomic(path: &Path, content: &str) -> Result<()> {
 /// one that doesn't exist yet, so the link stays.
 fn write_target(path: &Path) -> io::Result<PathBuf> {
     let mut target = path.to_path_buf();
-    // Links to links, but not forever.
-    for _ in 0..40 {
+    // Links to links, but not forever: up to 40, like the system allows.
+    for _ in 0..=40 {
         match fs::symlink_metadata(&target) {
             Ok(metadata) if metadata.is_symlink() => {
                 let points_to = fs::read_link(&target)?;
@@ -823,6 +878,36 @@ mod tests {
         );
         let text = fs::read_to_string(root.join("docs/agents.md")).unwrap();
         assert_eq!(text.matches(BLOCK_BEGIN).count(), 1);
+    }
+
+    #[test]
+    fn only_a_real_import_counts() {
+        assert!(imports_agents_file("@AGENTS.md\n"));
+        assert!(imports_agents_file("Read @AGENTS.md first.\n"));
+        assert!(!imports_agents_file("We used to have `@AGENTS.md` here.\n"));
+        assert!(!imports_agents_file("```\n@AGENTS.md\n```\n"));
+        assert!(!imports_agents_file("email@AGENTS.md\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_outside_the_project_are_left_alone() {
+        let outside = tempfile::tempdir().unwrap();
+        let shared = outside.path().join("shared.md");
+        fs::write(&shared, "# Shared\n").unwrap();
+        let old_skill = outside.path().join("baml-core");
+        fs::create_dir(&old_skill).unwrap();
+
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::os::unix::fs::symlink(&shared, root.join(AGENTS_FILE)).unwrap();
+        fs::create_dir_all(root.join(".claude/skills")).unwrap();
+        std::os::unix::fs::symlink(&old_skill, root.join(".claude/skills/baml-core")).unwrap();
+
+        let added = install(root.to_path_buf()).unwrap();
+        assert!(added.changed.is_empty() && added.moved.is_empty());
+        assert_eq!(fs::read_to_string(&shared).unwrap(), "# Shared\n");
+        assert!(old_skill.is_dir());
     }
 
     #[test]

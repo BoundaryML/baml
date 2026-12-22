@@ -235,7 +235,7 @@ impl SkillRecord {
         for path in &self.paths {
             open_record(path, RecordOpen::Save)?.set_modified(now)?;
         }
-        delete_old_records(folder, now);
+        delete_old_records(folder, now, &self.paths);
         Ok(())
     }
 }
@@ -268,7 +268,9 @@ fn is_younger(time: SystemTime, now: SystemTime, age: Duration) -> bool {
     now.duration_since(time).is_ok_and(|elapsed| elapsed < age)
 }
 
-fn delete_old_records(folder: &Path, now: SystemTime) {
+/// Deletes records older than [`RECORDS_ARE_KEPT`], but never the ones just
+/// saved, even if their time says otherwise.
+fn delete_old_records(folder: &Path, now: SystemTime, just_saved: &[PathBuf]) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
@@ -277,7 +279,7 @@ fn delete_old_records(folder: &Path, now: SystemTime) {
             .metadata()
             .and_then(|metadata| metadata.modified())
             .is_ok_and(|time| !is_younger(time, now, RECORDS_ARE_KEPT) && time < now);
-        if is_old {
+        if is_old && !just_saved.contains(&entry.path()) {
             let _ = fs::remove_file(entry.path());
         }
     }
