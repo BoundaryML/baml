@@ -2033,14 +2033,6 @@ impl TestArgs {
                                 }
                                 continue;
                             }
-                            // Leave native/recipe packages in a mixed workspace
-                            // out of upfront VM planning so they run full
-                            // single-package analysis (including Tier 2 Rust
-                            // narrowing) at their turn via `RunOther` without
-                            // premature Cargo builds or overly-broad Tier 1 plans.
-                            if invocation.native || invocation.recipe.is_some() {
-                                continue;
-                            }
                             plan_items.push(WorkspacePlanInput {
                                 resolved_idx: *resolved_idx,
                                 root: roots[*resolved_idx],
