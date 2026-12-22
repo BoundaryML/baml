@@ -4172,11 +4172,13 @@ impl TestArgs {
                     };
 
                     let [priority_names, priority_values] = priority_arguments(&priorities);
-                    let call_ctx = FunctionCallContextBuilder::new(CallId::next())
-                        .with_cancel_token(cancel.clone())
-                        .build();
+                    let log_output = LogOutput::status(invocation.logs, "test");
+                    let (call_ctx, logger) = log_output.call_context(
+                        FunctionCallContextBuilder::new(CallId::next())
+                            .with_cancel_token(cancel.clone()),
+                    );
                     if invocation.list {
-                        let value = match engine
+                        let list_res = engine
                             .call_function(
                                 "testing.TestRegistry.list_filtered_ranked",
                                 vec![
@@ -4191,8 +4193,9 @@ impl TestArgs {
                                 call_ctx,
                                 true,
                             )
-                            .await
-                        {
+                            .await;
+                        log_output.print(logger.as_ref());
+                        let value = match list_res {
                             Ok(v) => v,
                             Err(e) => {
                                 return (
@@ -4232,7 +4235,7 @@ impl TestArgs {
                             .collect();
                         (pos, AsyncOutcome::Listed(results))
                     } else {
-                        match engine
+                        let run_res = engine
                             .call_function(
                                 "testing.TestRegistry.run_filtered",
                                 vec![
@@ -4251,8 +4254,9 @@ impl TestArgs {
                                 call_ctx,
                                 true,
                             )
-                            .await
-                        {
+                            .await;
+                        log_output.print(logger.as_ref());
+                        match run_res {
                             Ok(val) => (pos, AsyncOutcome::RunValue(Box::new(val))),
                             Err(e) => (
                                 pos,

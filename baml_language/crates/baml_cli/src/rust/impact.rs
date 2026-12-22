@@ -303,8 +303,9 @@ pub(crate) fn narrow_with_tier2(
         .collect()
 }
 
-/// Workspace-level Tier 2 narrowing: groups dirty Rust packages by their shared
-/// `Home` so `sync_all` + `build_program` runs at most once per workspace home.
+/// Workspace-level Tier 2 narrowing: groups consumer `roots` by their own
+/// `Home` so `sync_all` + `build_program` runs at most once per consumer home
+/// and outside path dependencies always remain read-only.
 ///
 /// Only narrows packages whose Rust inputs and watched files were verified
 /// unchanged across the discovery Cargo build, returning a [`DiscoveryInputGuard`]
@@ -318,7 +319,7 @@ pub(crate) fn narrow_with_tier2_roots(
     impact: &mut RustImpact,
 ) -> HashMap<SourceRoot, DiscoveryInputGuard> {
     let mut guards = HashMap::new();
-    let dirty_roots: Vec<SourceRoot> = impact
+    let dirty_roots: HashSet<SourceRoot> = impact
         .packages
         .iter()
         .filter_map(|(&sr, pkg_impact)| {
@@ -329,18 +330,41 @@ pub(crate) fn narrow_with_tier2_roots(
         return guards;
     }
 
-    // Group dirty roots by workspace home directory so each home builds at most once.
-    let mut by_home: BTreeMap<PathBuf, (Home, Vec<SourceRoot>)> = BTreeMap::new();
-    for sr in dirty_roots {
-        let home = home_of(db, sr);
-        by_home
+    // Group target consumer `roots` by their own workspace `Home` (NEVER by a
+    // foreign path dependency's `Home`), preserving read-only treatment of
+    // outside dependencies during planning.
+    let mut targets_by_home: BTreeMap<PathBuf, (Home, Vec<SourceRoot>)> = BTreeMap::new();
+    for &root in roots {
+        let home = home_of(db, root);
+        targets_by_home
             .entry(home.dir.clone())
             .or_insert_with(|| (home, Vec::new()))
             .1
-            .push(sr);
+            .push(root);
     }
 
-    for (home, home_dirty) in by_home.into_values() {
+    // Track which dirty roots are visible from each consumer home. If a dirty
+    // root is shared across multiple distinct consumer homes in the same group,
+    // keep it conservatively `DirtyAll` so one home's snapshot never narrows
+    // another home's build.
+    let mut dirty_per_home: Vec<(Home, Vec<SourceRoot>, Vec<SourceRoot>)> = Vec::new();
+    let mut dirty_home_count: HashMap<SourceRoot, usize> = HashMap::new();
+    for (_home_dir, (home, target_roots)) in targets_by_home {
+        let mut visible_dirty: Vec<SourceRoot> = Vec::new();
+        let mut seen = HashSet::new();
+        for &target in &target_roots {
+            for &sr in visible_packages(db, target) {
+                if dirty_roots.contains(&sr) && seen.insert(sr) {
+                    visible_dirty.push(sr);
+                    *dirty_home_count.entry(sr).or_default() += 1;
+                }
+            }
+        }
+        if !visible_dirty.is_empty() {
+            dirty_per_home.push((home, target_roots, visible_dirty));
+        }
+    }
+    for (home, target_roots, home_dirty) in dirty_per_home {
         let Ok(profile) = resolve_profile(&home, ctx.rust.rust_profile) else {
             continue;
         };
@@ -368,6 +392,9 @@ pub(crate) fn narrow_with_tier2_roots(
 
         let mut candidates: Vec<Tier2Candidate> = Vec::new();
         for sr in home_dirty {
+            if dirty_home_count.get(&sr).copied().unwrap_or(0) > 1 {
+                continue;
+            }
             let Ok(pkg_dir) = dunce::canonicalize(db.root_directory(sr)) else {
                 continue;
             };
@@ -393,7 +420,7 @@ pub(crate) fn narrow_with_tier2_roots(
         }
 
         let mut visible_by_key: HashMap<String, SourceRoot> = HashMap::new();
-        for &target in roots {
+        for &target in &target_roots {
             for &sr in visible_packages(db, target) {
                 if sr.kind(db) == SourceRootKind::Stdlib {
                     continue;

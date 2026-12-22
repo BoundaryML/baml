@@ -3638,17 +3638,17 @@ impl Route<'_> {
         if span.is_empty() {
             return Ok(None);
         }
-        // `tests` is sorted by start ascending (and outer before inner). Scan
-        // backward from the last entry starting at or before `span.start()`
-        // and pick the innermost (smallest-span) entry containing `span`.
+        // `tests` is sorted by start ascending, then end descending (outer
+        // strictly before inner) and ranges are nested or disjoint, so the
+        // first containing range in reverse order from `at` is already the
+        // innermost match.
         let at = tests.partition_point(|(range, _)| range.start() <= span.start());
-        let mut best: Option<(TextRange, usize)> = None;
         for &(range, node) in tests[..at].iter().rev() {
-            if range.contains_range(span) && best.is_none_or(|(prev, _)| range.len() < prev.len()) {
-                best = Some((range, node));
+            if range.contains_range(span) {
+                return Ok(Some(node));
             }
         }
-        best.map(|(_, node)| Some(node)).ok_or(span)
+        Err(span)
     }
 }
 
