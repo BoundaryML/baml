@@ -441,6 +441,51 @@ class TestRegistry {
         self.known_sites = analyzed;
         self.everything_analyzed = everything_analyzed;
         root._filter_collector_sites(self.collector, sites, analyzed, everything_analyzed);
+        self._filter_cached_expansions(nested_only, analyzed, everything_analyzed, known);
+        null
+    }
+
+    function _filter_cached_expansions(
+        self,
+        nested_only: map<string, string[]>,
+        analyzed: map<string, bool>,
+        everything_analyzed: bool,
+        known: string[]?,
+    ) -> null {
+        let kept: map<string, TestRegistry> = {};
+        for (let ts in self.collector.testsets) {
+            match (self.expansions.get(ts.name)) {
+                let sub: TestRegistry => {
+                    let filtered = false;
+                    match (ts.site) {
+                        let parent_site: string => {
+                            match (nested_only.get(parent_site)) {
+                                let child_sites: string[] => {
+                                    sub.retain_site_tree(child_sites, nested_only, known);
+                                    filtered = true;
+                                },
+                                null => {},
+                            }
+                        },
+                        null => {},
+                    }
+                    if (!filtered) {
+                        sub.nested_only = nested_only;
+                        sub.known_sites = analyzed;
+                        sub.everything_analyzed = everything_analyzed;
+                        sub._filter_cached_expansions(
+                            nested_only,
+                            analyzed,
+                            everything_analyzed,
+                            known,
+                        );
+                    }
+                    let _ = kept.set(ts.name, sub);
+                },
+                null => {},
+            }
+        }
+        self.expansions = kept;
         null
     }
 

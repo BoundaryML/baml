@@ -1587,9 +1587,11 @@ impl<'db, 'a> Builder<'db, 'a> {
                 );
                 continue;
             };
+            let parents = compute_enclosing_parents(&tests);
             let route = Route::Tests {
                 map: &map,
                 tests: &tests,
+                parents: &parents,
             };
             if let Err(span) = self.add_body_edges(
                 reg_root,
@@ -1602,7 +1604,7 @@ impl<'db, 'a> Builder<'db, 'a> {
                     format!("code at {span:?} in the tests of `{rel}` belongs to no test"),
                 );
             }
-            self.analyze_registrar_captures(file, registrar, &map, &tests);
+            self.analyze_registrar_captures(file, registrar, &map, &tests, &parents);
         }
         // The standard library the workspace reaches, as it is reached.
         let fallback_root = self.target_roots[0];
@@ -2547,6 +2549,7 @@ impl<'db, 'a> Builder<'db, 'a> {
         registrar: FunctionLoc<'db>,
         map: &AstSourceMap,
         tests: &[(TextRange, usize)],
+        parents: &[Option<usize>],
     ) {
         struct CollectorBindingInfo {
             owner_set: usize,
@@ -2570,7 +2573,11 @@ impl<'db, 'a> Builder<'db, 'a> {
         };
         let index = baml_compiler2_hir::file_semantic_index(db, file);
         let inference = baml_compiler2_hir_ty::infer::infer_body(db, owner);
-        let route = Route::Tests { map, tests };
+        let route = Route::Tests {
+            map,
+            tests,
+            parents,
+        };
 
         // Resolve local `Expr::Path` (single-segment `xs` OR dotted `xs.push(...)`
         // / `xs.length()`) -> `BindingId` via `FileSemanticIndex`.
@@ -2598,7 +2605,7 @@ impl<'db, 'a> Builder<'db, 'a> {
                 u32::try_from(scope_idx).expect("scope index fits in u32"),
             );
             for (b_idx, local) in sb.bindings.iter().enumerate() {
-                let Ok(Some(node)) = Route::test_at(tests, local.name_range) else {
+                let Ok(Some(node)) = Route::test_at(tests, parents, local.name_range) else {
                     continue;
                 };
                 if self.nodes[node].kind != NodeKind::TestSet {
@@ -3026,7 +3033,9 @@ impl<'db, 'a> Builder<'db, 'a> {
                             | Expr::OptionalIndex { .. }
                             | Expr::Binary {
                                 op: baml_compiler2_ast::BinaryOp::Div
-                                    | baml_compiler2_ast::BinaryOp::Mod,
+                                    | baml_compiler2_ast::BinaryOp::Mod
+                                    | baml_compiler2_ast::BinaryOp::Shl
+                                    | baml_compiler2_ast::BinaryOp::Shr,
                                 ..
                             }
                     )
@@ -3721,6 +3730,25 @@ fn rust_class_path(db: &dyn baml_compiler2_hir::Db, class: ClassLoc<'_>) -> Stri
         .join(".")
 }
 
+/// Precompute the index of the innermost enclosing range in `tests` for each
+/// entry. `tests` must be sorted by `(start asc, end desc)` with nested or
+/// disjoint ranges.
+fn compute_enclosing_parents(tests: &[(TextRange, usize)]) -> Vec<Option<usize>> {
+    let mut parents = vec![None; tests.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, &(range, _)) in tests.iter().enumerate() {
+        while let Some(&top) = stack.last() {
+            if tests[top].0.contains_range(range) {
+                break;
+            }
+            stack.pop();
+        }
+        parents[i] = stack.last().copied();
+        stack.push(i);
+    }
+    parents
+}
+
 /// Which node an expression or pattern of a body belongs to.
 enum Route<'a> {
     /// All of it belongs to one node.
@@ -3731,6 +3759,7 @@ enum Route<'a> {
     Tests {
         map: &'a AstSourceMap,
         tests: &'a [(TextRange, usize)],
+        parents: &'a [Option<usize>],
     },
 }
 
@@ -3738,30 +3767,48 @@ impl Route<'_> {
     fn expr(&self, expr: baml_compiler2_ast::ExprId) -> Result<Option<usize>, TextRange> {
         match self {
             Route::Node(node) => Ok(Some(*node)),
-            Route::Tests { map, tests } => Self::test_at(tests, map.expr_span(expr)),
+            Route::Tests {
+                map,
+                tests,
+                parents,
+            } => Self::test_at(tests, parents, map.expr_span(expr)),
         }
     }
 
     fn pat(&self, pat: baml_compiler2_ast::PatId) -> Result<Option<usize>, TextRange> {
         match self {
             Route::Node(node) => Ok(Some(*node)),
-            Route::Tests { map, tests } => Self::test_at(tests, map.pattern_span(pat)),
+            Route::Tests {
+                map,
+                tests,
+                parents,
+            } => Self::test_at(tests, parents, map.pattern_span(pat)),
         }
     }
 
-    fn test_at(tests: &[(TextRange, usize)], span: TextRange) -> Result<Option<usize>, TextRange> {
+    fn test_at(
+        tests: &[(TextRange, usize)],
+        parents: &[Option<usize>],
+        span: TextRange,
+    ) -> Result<Option<usize>, TextRange> {
         if span.is_empty() {
             return Ok(None);
         }
         // `tests` is sorted by start ascending, then end descending (outer
-        // strictly before inner) and ranges are nested or disjoint, so the
-        // first containing range in reverse order from `at` is already the
-        // innermost match.
+        // strictly before inner) and ranges are nested or disjoint, so any
+        // range containing `span` is either `tests[at - 1]` or one of its
+        // strict enclosing ancestors along `parents` (O(log N + depth)).
         let at = tests.partition_point(|(range, _)| range.start() <= span.start());
-        for &(range, node) in tests[..at].iter().rev() {
+        if at == 0 {
+            return Err(span);
+        }
+        let mut cur = Some(at - 1);
+        while let Some(idx) = cur {
+            let (range, node) = tests[idx];
             if range.contains_range(span) {
                 return Ok(Some(node));
             }
+            cur = parents[idx];
         }
         Err(span)
     }
