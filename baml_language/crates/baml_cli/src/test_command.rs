@@ -1851,11 +1851,15 @@ impl TestArgs {
     ) -> Result<ExitCode> {
         enum Slot {
             LoadError {
-                name: String,
-                immediate: bool,
-                list: bool,
+                selected: Selected,
+                invocation: Box<TestInvocation>,
+                error: anyhow::Error,
             },
-            Empty(String),
+            Empty {
+                path: String,
+                selected: Selected,
+                invocation: Box<TestInvocation>,
+            },
             Resolved {
                 selected: Selected,
                 invocation: Box<TestInvocation>,
@@ -1925,15 +1929,16 @@ impl TestArgs {
         let mut slots = Vec::with_capacity(runs.len());
         let mut resolved_projects: Vec<ResolvedProject> = Vec::new();
         for (selected, invocation) in runs {
-            let name = selected.name.clone();
-            let immediate = invocation.fail_fast == FailFast::Immediate;
-            let list = invocation.list;
             match resolve_package(&selected) {
                 Ok(resolved) => {
                     let is_empty = resolved.package.files.is_empty()
                         && resolved.dependencies.iter().all(|dep| dep.files.is_empty());
                     if is_empty {
-                        slots.push(Slot::Empty(resolved.package.root.display().to_string()));
+                        slots.push(Slot::Empty {
+                            path: resolved.package.root.display().to_string(),
+                            selected,
+                            invocation: Box::new(invocation),
+                        });
                     } else {
                         let resolved_idx = resolved_projects.len();
                         resolved_projects.push(resolved);
@@ -1945,11 +1950,10 @@ impl TestArgs {
                     }
                 }
                 Err(error) => {
-                    crate::reporter::print_anyhow_error(&error);
                     slots.push(Slot::LoadError {
-                        name,
-                        immediate,
-                        list,
+                        selected,
+                        invocation: Box::new(invocation),
+                        error,
                     });
                 }
             }
@@ -2008,9 +2012,9 @@ impl TestArgs {
                 let mut seen_immediate_runner = false;
                 for slot in &slots {
                     match slot {
-                        Slot::Empty(_) => {}
-                        Slot::LoadError { immediate, .. } => {
-                            if *immediate {
+                        Slot::Empty { .. } => {}
+                        Slot::LoadError { invocation, .. } => {
+                            if invocation.fail_fast == FailFast::Immediate {
                                 break;
                             }
                         }
@@ -2064,15 +2068,49 @@ impl TestArgs {
                 pkg_results.push(PkgResult::SkippedByImmediate);
                 continue;
             }
+            // Once an earlier impure package may write files on disk (during
+            // test execution OR `--list` collector evaluation), do not commit
+            // to cached `Empty`, `LoadError`, `CompileFailed`, `impact_errors`,
+            // `NoTests` short-circuits, or pre-run disk cache hits for later
+            // packages; reopen them fresh from disk after the earlier package
+            // finishes.
+            if seen_impure_executor {
+                let (selected, invocation) = match slot {
+                    Slot::Empty {
+                        selected,
+                        invocation,
+                        ..
+                    }
+                    | Slot::LoadError {
+                        selected,
+                        invocation,
+                        ..
+                    }
+                    | Slot::Resolved {
+                        selected,
+                        invocation,
+                        ..
+                    } => (selected, invocation),
+                };
+                pkg_results.push(PkgResult::Isolated {
+                    selected,
+                    invocation,
+                    precomputed: None,
+                });
+                continue;
+            }
             match slot {
-                Slot::Empty(path) => pkg_results.push(PkgResult::Empty(path)),
+                Slot::Empty { path, .. } => pkg_results.push(PkgResult::Empty(path)),
                 Slot::LoadError {
-                    name,
-                    immediate,
-                    list,
+                    selected,
+                    invocation,
+                    error,
                 } => {
+                    let immediate = invocation.fail_fast == FailFast::Immediate;
+                    let list = invocation.list;
+                    crate::reporter::print_anyhow_error(&error);
                     pkg_results.push(PkgResult::Done {
-                        name,
+                        name: selected.name.clone(),
                         label: None,
                         immediate,
                         list,
@@ -2147,19 +2185,6 @@ impl TestArgs {
                     let facts = static_facts_map.get(&resolved_idx).copied();
 
                     let is_pure = crate::test_cache::is_package_pure(db, root);
-                    // Once an earlier impure executing package may write files on
-                    // disk, do not pre-short-circuit, serve a pre-run disk cache
-                    // hit, or reuse a precomputed selection for later packages;
-                    // let them reopen and recompute impact after the earlier
-                    // package finishes.
-                    if seen_impure_executor {
-                        pkg_results.push(PkgResult::Isolated {
-                            selected,
-                            invocation,
-                            precomputed: None,
-                        });
-                        continue;
-                    }
 
                     // Safe short-circuit before cache/priorities/compile/link!
                     if let Some(facts) = facts
@@ -2194,7 +2219,7 @@ impl TestArgs {
                     let needs_isolated = has_throwing_init[resolved_idx]
                         || package_needs_isolated_native_runner(resolved);
                     if needs_isolated && !can_use_cache {
-                        if !list && !is_pure {
+                        if !is_pure {
                             seen_impure_executor = true;
                         }
                         pkg_results.push(PkgResult::Isolated {
@@ -2293,7 +2318,7 @@ impl TestArgs {
                     };
 
                     if needs_isolated {
-                        if !list && !is_pure {
+                        if !is_pure {
                             seen_impure_executor = true;
                         }
                         pkg_results.push(PkgResult::Isolated {
@@ -2307,7 +2332,7 @@ impl TestArgs {
                             })),
                         });
                     } else {
-                        if !list && !is_pure {
+                        if !is_pure {
                             seen_impure_executor = true;
                         }
                         let batch_idx = batched.len();
@@ -3069,23 +3094,37 @@ impl TestArgs {
                     listed |= invocation.list;
                     let (name, label) = (selected.name.clone(), invocation.package.clone());
                     let mut part = TestReport::default();
-                    let ran = ProjectSession::open_package(&selected).and_then(|session| {
-                        let mut errors = None;
-                        let ran = self.execute_package(
-                            session,
-                            *invocation,
-                            precomputed.map(|p| *p),
-                            reporter,
-                            &mut part,
-                            &mut errors,
-                        );
-                        if let Some(errs) = errors
-                            && refused_rendered.is_none()
-                        {
-                            refused_rendered = Some(errs);
+                    let resolved_fresh = match resolve_package(&selected) {
+                        Ok(resolved) => {
+                            let is_empty = resolved.package.files.is_empty()
+                                && resolved.dependencies.iter().all(|dep| dep.files.is_empty());
+                            if is_empty {
+                                empty.push(resolved.package.root.display().to_string());
+                                continue;
+                            }
+                            Ok(resolved)
                         }
-                        ran
-                    });
+                        Err(error) => Err(error),
+                    };
+                    let ran = resolved_fresh
+                        .and_then(ProjectSession::from_resolved)
+                        .and_then(|session| {
+                            let mut errors = None;
+                            let ran = self.execute_package(
+                                session,
+                                *invocation,
+                                precomputed.map(|p| *p),
+                                reporter,
+                                &mut part,
+                                &mut errors,
+                            );
+                            if let Some(errs) = errors
+                                && refused_rendered.is_none()
+                            {
+                                refused_rendered = Some(errs);
+                            }
+                            ran
+                        });
                     let ran = match ran {
                         Ok(ran) => ran,
                         Err(error) => {
@@ -3184,11 +3223,15 @@ impl TestArgs {
 
         enum Slot {
             LoadError {
-                name: String,
-                immediate: bool,
-                list: bool,
+                selected: Selected,
+                invocation: Box<TestInvocation>,
+                error: anyhow::Error,
             },
-            Empty(String),
+            Empty {
+                path: String,
+                selected: Selected,
+                invocation: Box<TestInvocation>,
+            },
             Resolved {
                 selected: Selected,
                 invocation: Box<TestInvocation>,
@@ -3234,15 +3277,16 @@ impl TestArgs {
         let mut slots = Vec::with_capacity(runs.len());
         let mut resolved_projects: Vec<ResolvedProject> = Vec::new();
         for (selected, invocation) in runs {
-            let name = selected.name.clone();
-            let immediate = invocation.fail_fast == FailFast::Immediate;
-            let list = invocation.list;
             match resolve_package(&selected) {
                 Ok(resolved) => {
                     let is_empty = resolved.package.files.is_empty()
                         && resolved.dependencies.iter().all(|dep| dep.files.is_empty());
                     if is_empty {
-                        slots.push(Slot::Empty(resolved.package.root.display().to_string()));
+                        slots.push(Slot::Empty {
+                            path: resolved.package.root.display().to_string(),
+                            selected,
+                            invocation: Box::new(invocation),
+                        });
                     } else {
                         let resolved_idx = resolved_projects.len();
                         resolved_projects.push(resolved);
@@ -3254,11 +3298,10 @@ impl TestArgs {
                     }
                 }
                 Err(error) => {
-                    crate::reporter::print_anyhow_error(&error);
                     slots.push(Slot::LoadError {
-                        name,
-                        immediate,
-                        list,
+                        selected,
+                        invocation: Box::new(invocation),
+                        error,
                     });
                 }
             }
@@ -3298,9 +3341,9 @@ impl TestArgs {
                 let mut seen_immediate_runner = false;
                 for slot in &slots {
                     match slot {
-                        Slot::Empty(_) => {}
-                        Slot::LoadError { immediate, .. } => {
-                            if *immediate {
+                        Slot::Empty { .. } => {}
+                        Slot::LoadError { invocation, .. } => {
+                            if invocation.fail_fast == FailFast::Immediate {
                                 break;
                             }
                         }
@@ -3357,15 +3400,48 @@ impl TestArgs {
                 actions.push(VmAction::SkippedByImmediate);
                 continue;
             }
+            // Once an earlier impure package may write files on disk (during
+            // test execution OR `--list` collector evaluation), do not commit
+            // to cached `Empty`, `LoadError`, `CompileFailed`, `impact_errors`,
+            // or `NoTests` short-circuits for later packages; reopen them fresh
+            // from disk after the earlier package finishes.
+            if seen_impure_executor {
+                let (selected, invocation) = match slot {
+                    Slot::Empty {
+                        selected,
+                        invocation,
+                        ..
+                    }
+                    | Slot::LoadError {
+                        selected,
+                        invocation,
+                        ..
+                    }
+                    | Slot::Resolved {
+                        selected,
+                        invocation,
+                        ..
+                    } => (selected, invocation),
+                };
+                actions.push(VmAction::RunOther {
+                    selected,
+                    invocation,
+                    precomputed: None,
+                });
+                continue;
+            }
             match slot {
-                Slot::Empty(path) => actions.push(VmAction::Empty(path)),
+                Slot::Empty { path, .. } => actions.push(VmAction::Empty(path)),
                 Slot::LoadError {
-                    name,
-                    immediate,
-                    list,
+                    selected,
+                    invocation,
+                    error,
                 } => {
+                    let immediate = invocation.fail_fast == FailFast::Immediate;
+                    let list = invocation.list;
+                    crate::reporter::print_anyhow_error(&error);
                     actions.push(VmAction::Done {
-                        name,
+                        name: selected.name.clone(),
                         label: None,
                         immediate,
                         list,
@@ -3446,14 +3522,6 @@ impl TestArgs {
                         .as_ref()
                         .expect("shared_db exists when resolved_projects is non-empty");
                     let is_pure = crate::test_cache::is_package_pure(db, roots[resolved_idx]);
-                    if seen_impure_executor {
-                        actions.push(VmAction::RunOther {
-                            selected,
-                            invocation,
-                            precomputed: None,
-                        });
-                        continue;
-                    }
                     if let Some(facts) = facts
                         && lib_overrides_ok
                         && can_short_circuit_package(
@@ -3478,7 +3546,7 @@ impl TestArgs {
                         continue;
                     }
 
-                    if !list && !is_pure {
+                    if !is_pure {
                         seen_impure_executor = true;
                     }
                     if invocation.native || invocation.recipe.is_some() {
@@ -3797,23 +3865,37 @@ impl TestArgs {
                     listed |= invocation.list;
                     let (name, label) = (selected.name.clone(), invocation.package.clone());
                     let mut part = TestReport::default();
-                    let ran = ProjectSession::open_package(&selected).and_then(|session| {
-                        let mut errors = None;
-                        let ran = self.execute_package(
-                            session,
-                            *invocation,
-                            precomputed.map(|p| *p),
-                            reporter,
-                            &mut part,
-                            &mut errors,
-                        );
-                        if let Some(errs) = errors
-                            && refused_rendered.is_none()
-                        {
-                            refused_rendered = Some(errs);
+                    let resolved_fresh = match resolve_package(&selected) {
+                        Ok(resolved) => {
+                            let is_empty = resolved.package.files.is_empty()
+                                && resolved.dependencies.iter().all(|dep| dep.files.is_empty());
+                            if is_empty {
+                                empty.push(resolved.package.root.display().to_string());
+                                continue;
+                            }
+                            Ok(resolved)
                         }
-                        ran
-                    });
+                        Err(error) => Err(error),
+                    };
+                    let ran = resolved_fresh
+                        .and_then(ProjectSession::from_resolved)
+                        .and_then(|session| {
+                            let mut errors = None;
+                            let ran = self.execute_package(
+                                session,
+                                *invocation,
+                                precomputed.map(|p| *p),
+                                reporter,
+                                &mut part,
+                                &mut errors,
+                            );
+                            if let Some(errs) = errors
+                                && refused_rendered.is_none()
+                            {
+                                refused_rendered = Some(errs);
+                            }
+                            ran
+                        });
                     let ran = match ran {
                         Ok(ran) => ran,
                         Err(error) => {

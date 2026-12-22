@@ -69,7 +69,7 @@ impl ProjectSession {
         Self::from_resolved(ResolvedProject::projectless(folder))
     }
 
-    fn from_resolved(resolved: ResolvedProject) -> Result<Self> {
+    pub(crate) fn from_resolved(resolved: ResolvedProject) -> Result<Self> {
         let (db, package) = build_db_from_sources(&resolved)?;
         Ok(Self {
             resolved,
