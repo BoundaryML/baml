@@ -47,6 +47,10 @@ pub(crate) struct BuiltRust {
     /// Rust inputs and watched files were verified identical to `HEAD` BOTH
     /// before Cargo started and after Cargo finished.
     pub(crate) verified_head: Option<(String, BTreeSet<PathBuf>)>,
+    /// Immutable snapshot of the primary staticlib archive bytes read BEFORE
+    /// post-build cleanliness verification, so `HEAD` Tier 2 symbol hashing
+    /// never re-opens a mutable archive path that another build could replace.
+    pub(crate) verified_archive_bytes: Option<Vec<u8>>,
 }
 
 /// Compiles `packages` for a program whose root package has its home at `home`.
@@ -200,6 +204,20 @@ fn build_program_inner(
         );
     }
     let compiled = Compiled::read(&output, &program.name)?;
+    // Capture an immutable in-memory copy of the compiled archive BEFORE
+    // running post-build cleanliness verification so a concurrent build
+    // replacing the archive path afterwards cannot tamper with HEAD snapshots.
+    let candidate_archive_bytes =
+        if pre_snapshot.is_some() && shared_features && output_kind == NativeOutputKind::Executable
+        {
+            compiled
+                .link
+                .archives
+                .first()
+                .and_then(|p| std::fs::read(p).ok())
+        } else {
+            None
+        };
     // Best-effort recording of content-addressed Tier 1 provenance for
     // workspace-unified executable builds (never blocks or fails builds and
     // never modifies mutable shared state).
@@ -221,6 +239,11 @@ fn build_program_inner(
     } else {
         None
     };
+    let verified_archive_bytes = if verified_head.is_some() {
+        candidate_archive_bytes
+    } else {
+        None
+    };
     if compiled.new_crates > 0 {
         config.reporter.spin(
             "Compiled",
@@ -235,9 +258,10 @@ fn build_program_inner(
     Ok(BuiltRust {
         link: compiled.link,
         linked_libs: compiled.linked_libs,
-        program_name: program.name,
+        program_name: program.logical_name,
         shared_features,
         verified_head,
+        verified_archive_bytes,
     })
 }
 
@@ -310,9 +334,12 @@ struct Program {
     dir: PathBuf,
     /// Its `[profile]`.
     profiles: toml::Table,
-    /// Has the id too, because Cargo puts the libraries of all programs in one
-    /// folder and other programs may be built at the same time.
+    /// Physical Cargo crate/archive name (includes discovery isolation suffix
+    /// so discovery builds never overwrite an ordinary build's archive path).
     name: String,
+    /// Logical package-set identity shared between ordinary builds and Tier 2
+    /// discovery builds for symbol-hash comparison.
+    logical_name: String,
 }
 
 impl Program {
@@ -348,6 +375,7 @@ impl Program {
             NativeOutputKind::Executable => "exe",
             NativeOutputKind::SharedLibrary => "cdylib",
         });
+        let logical_id = hex::encode(&id.clone().finalize()[..8]);
         if is_discovery {
             id.update(b"\0discovery");
         }
@@ -356,6 +384,7 @@ impl Program {
             profiles,
             dir: RustDirs::of(home).program(&id),
             name: format!("program_{id}"),
+            logical_name: format!("program_{logical_id}"),
         };
 
         let features = if strict { vec![STRICT_FEATURE] } else { vec![] };

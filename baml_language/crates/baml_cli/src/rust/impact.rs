@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     process::Command,
+    time::SystemTime,
 };
 
 use anyhow::Result;
@@ -383,7 +384,7 @@ pub(crate) fn record_clean_symbol_hashes(
     root: SourceRoot,
     home: &Home,
     packages: &[RustPackage],
-    archive_path: &Path,
+    archive_bytes: &[u8],
     link: &ExtraLinkInputs,
     linked_libs: &[String],
     program_name: &str,
@@ -392,7 +393,7 @@ pub(crate) fn record_clean_symbol_hashes(
     target_triple: &str,
     rust_options: RustOptions,
 ) {
-    if packages.is_empty() || !archive_path.is_file() {
+    if packages.is_empty() || archive_bytes.is_empty() {
         return;
     }
     let Some((verified_commit, verified_packages)) = verified_head else {
@@ -458,7 +459,7 @@ pub(crate) fn record_clean_symbol_hashes(
             continue;
         }
         if let Ok(hashed) =
-            symbol_hash::hash_staticlib_connectors(archive_path, program_name, &connectors)
+            symbol_hash::hash_archive_bytes(archive_bytes, program_name, &connectors)
         {
             clean_hashes.insert(
                 pkg_key,
@@ -1094,13 +1095,21 @@ fn compute_tier1_fingerprint(
             )?;
         }
     }
-    let cargo_home = baml_env::os_var("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            baml_env::os_var("HOME")
-                .or_else(|| baml_env::os_var("USERPROFILE"))
-                .map(|h| PathBuf::from(h).join(".cargo"))
-        })?;
+    // Resolve `CARGO_HOME`: Cargo interprets a relative `CARGO_HOME` against
+    // its own working directory (`program.dir`), which differs from the BAML
+    // process cwd. Refuse provenance when `CARGO_HOME` is relative so changes
+    // to `<program.dir>/<rel>/config.toml` can never be missed.
+    let cargo_home = if let Some(val) = baml_env::os_var("CARGO_HOME") {
+        let p = PathBuf::from(val);
+        if !p.is_absolute() {
+            return None;
+        }
+        p
+    } else {
+        baml_env::os_var("HOME")
+            .or_else(|| baml_env::os_var("USERPROFILE"))
+            .map(|h| PathBuf::from(h).join(".cargo"))?
+    };
     hash_optional_external_config(
         &mut hasher,
         "cargo_home:config.toml",
@@ -1346,14 +1355,175 @@ fn build_tier1_input_record(
     })
 }
 
+/// Write-sensitive filesystem stamp for detecting edit-and-revert races during
+/// a Cargo invocation even when file bytes return to `HEAD` before post-build
+/// verification runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileWriteStamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+fn file_write_stamp(path: &Path) -> Option<FileWriteStamp> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let modified = meta.modified().ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Some(FileWriteStamp {
+            len: meta.len(),
+            modified,
+            ino: meta.ino(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(FileWriteStamp {
+            len: meta.len(),
+            modified,
+        })
+    }
+}
+
+fn collect_input_stamps(
+    pkg_root: &Path,
+    home_dir: &Path,
+    closure: &CargoClosure,
+) -> Option<BTreeMap<PathBuf, Option<FileWriteStamp>>> {
+    let mut stamps = BTreeMap::new();
+    let baml_dir = home_dir.join(".baml");
+    let home_lock = home_dir.join(CARGO_LOCK);
+    for path in [
+        home_dir.join(CARGO_TOML),
+        home_lock.clone(),
+        home_dir.join("rust-toolchain.toml"),
+        home_dir.join("rust-toolchain"),
+    ] {
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {
+                stamps.insert(path.clone(), Some(file_write_stamp(&path)?));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                stamps.insert(path, None);
+            }
+            Err(_) => return None,
+        }
+    }
+    for local_dir in &closure.local_dirs {
+        let canon = dunce::canonicalize(local_dir).ok()?;
+        let is_pkg = canon == pkg_root;
+        let target_dir = canon.join("target");
+        let mut stack = vec![canon];
+        while let Some(dir) = stack.pop() {
+            let entries = std::fs::read_dir(&dir).ok()?;
+            for entry in entries {
+                let entry = entry.ok()?;
+                let path = entry.path();
+                if path == baml_dir || path == target_dir || path == home_lock {
+                    continue;
+                }
+                let ft = entry.file_type().ok()?;
+                if ft.is_symlink() {
+                    if !is_pkg || is_rust_managed_file(pkg_root, &path) || path.is_dir() {
+                        return None;
+                    }
+                    continue;
+                }
+                if ft.is_dir() {
+                    stack.push(path);
+                } else if ft.is_file() {
+                    if is_pkg && !is_rust_managed_file(pkg_root, &path) {
+                        continue;
+                    }
+                    stamps.insert(path.clone(), Some(file_write_stamp(&path)?));
+                }
+            }
+        }
+    }
+    Some(stamps)
+}
+
+/// Verify that `path` (file or directory) has no file modified strictly after
+/// `cutoff`, rejecting inputs edited and reverted during Cargo.
+fn watched_path_unmodified_since(path: &Path, home_dir: &Path, cutoff: SystemTime) -> bool {
+    let baml_dir = home_dir.join(".baml");
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let meta = match std::fs::symlink_metadata(&cur) {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return false,
+        };
+        if meta.file_type().is_symlink() {
+            return false;
+        }
+        if meta.is_dir() {
+            let target_dir = cur.join("target");
+            let Ok(entries) = std::fs::read_dir(&cur) else {
+                return false;
+            };
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    return false;
+                };
+                let p = entry.path();
+                if p == baml_dir || p == target_dir {
+                    continue;
+                }
+                stack.push(p);
+            }
+        } else if meta.is_file() {
+            let Ok(modified) = meta.modified() else {
+                return false;
+            };
+            if modified > cutoff {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                if let Ok(cutoff_epoch) = cutoff.duration_since(std::time::UNIX_EPOCH) {
+                    let c_sec = meta.ctime();
+                    let c_nsec = meta.ctime_nsec();
+                    if c_sec >= 0 && c_nsec >= 0 {
+                        let c_dur = std::time::Duration::new(
+                            c_sec.cast_unsigned(),
+                            u32::try_from(c_nsec).unwrap_or(u32::MAX),
+                        );
+                        if c_dur > cutoff_epoch {
+                            return false;
+                        }
+                    }
+                }
+            }
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 /// Pre-build snapshot captured BEFORE Cargo runs so post-build provenance and
 /// `HEAD` symbol-hash recording can reject any source or watched-file edit
-/// made before or during the Cargo invocation.
+/// (including edit-and-revert races) made before or during the Cargo invocation.
 pub(super) struct PreBuildTier1Snapshot {
     top: PathBuf,
     head_commit: String,
+    started_at: SystemTime,
     dirty_files: BTreeSet<PathBuf>,
     fingerprints: BTreeMap<PathBuf, String>,
+    input_stamps: BTreeMap<PathBuf, BTreeMap<PathBuf, Option<FileWriteStamp>>>,
 }
 
 fn collect_git_dirty_files(
@@ -1415,7 +1585,9 @@ pub(super) fn snapshot_pre_build_state(
     let home_dir = real_path(home_dir);
     let (top, head_commit) = resolve_git_head(&home_dir)?;
     let dirty_files = collect_git_dirty_files(&top, &home_dir, &head_commit)?;
+    let started_at = SystemTime::now();
     let mut fingerprints = BTreeMap::new();
+    let mut input_stamps = BTreeMap::new();
     for pkg in packages {
         let pkg_root = real_path(&pkg.dir);
         let manifest_path = pkg_root.join(CARGO_TOML);
@@ -1423,6 +1595,9 @@ pub(super) fn snapshot_pre_build_state(
             continue;
         }
         let Some(closure) = read_cargo_closure(&manifest_path, &home_dir, rust_options) else {
+            continue;
+        };
+        let Some(stamps) = collect_input_stamps(&pkg_root, &home_dir, &closure) else {
             continue;
         };
         if let Some(fp) = compute_tier1_fingerprint(
@@ -1434,14 +1609,17 @@ pub(super) fn snapshot_pre_build_state(
             rust_options.strict,
             &closure,
         ) {
-            fingerprints.insert(pkg_root, fp);
+            fingerprints.insert(pkg_root.clone(), fp);
+            input_stamps.insert(pkg_root, stamps);
         }
     }
     Some(PreBuildTier1Snapshot {
         top,
         head_commit,
+        started_at,
         dirty_files,
         fingerprints,
+        input_stamps,
     })
 }
 
@@ -1520,6 +1698,17 @@ pub(super) fn record_verified_tier1_inputs(
         if post_fp != *pre_fp {
             continue;
         }
+        // Reject edit-and-revert races during Cargo by confirming write-sensitive
+        // filesystem metadata (`len`, `mtime`, Unix `ino`/`ctime`) is unchanged.
+        let Some(pre_stamps) = pre.input_stamps.get(&pkg_root) else {
+            continue;
+        };
+        let Some(post_stamps) = collect_input_stamps(&pkg_root, &home_dir, &closure) else {
+            continue;
+        };
+        if post_stamps != *pre_stamps {
+            continue;
+        }
         let Some(post_dirty) = collect_git_dirty_files(&top, &home_dir, &post_head) else {
             continue;
         };
@@ -1530,29 +1719,33 @@ pub(super) fn record_verified_tier1_inputs(
             continue;
         }
         // Every watched path and default-tracked directory must have matched
-        // `HEAD` both before Cargo started and after recording finished.
+        // `HEAD` both before Cargo started and after recording finished, and
+        // must not have been written during the Cargo invocation.
         let watched_clean = record
             .watched_paths
             .keys()
             .chain(record.default_tracked_dirs.keys())
             .all(|p| {
-                !path_overlaps_dirty(p, &pre.dirty_files) && !path_overlaps_dirty(p, &post_dirty)
+                !path_overlaps_dirty(p, &pre.dirty_files)
+                    && !path_overlaps_dirty(p, &post_dirty)
+                    && watched_path_unmodified_since(p, &home_dir, pre.started_at)
             });
         if !watched_clean {
             continue;
         }
         // Every local crate dir must also have been clean relative to `HEAD`
-        // both before and after Cargo (excluding non-Rust files in `pkg_root`
-        // unless watched above, and excluding `home/Cargo.lock` which was
-        // checked scoped above).
+        // both before and after Cargo (excluding each crate's ordinary `target/`
+        // directory, non-Rust files in `pkg_root` unless watched above, and
+        // `home/Cargo.lock` which was checked scoped above).
         let local_clean = closure.local_dirs.iter().all(|local_dir| {
             let Ok(canon) = dunce::canonicalize(local_dir) else {
                 return false;
             };
             let is_pkg = canon == pkg_root;
+            let crate_target = canon.join("target");
             let check_set = |set: &BTreeSet<PathBuf>| {
                 !set.iter().any(|d| {
-                    if !d.starts_with(&canon) || *d == home_lock {
+                    if !d.starts_with(&canon) || *d == home_lock || d.starts_with(&crate_target) {
                         return false;
                     }
                     !is_pkg || is_rust_managed_file(&pkg_root, d)
