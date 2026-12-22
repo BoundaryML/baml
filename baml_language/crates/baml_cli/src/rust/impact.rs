@@ -37,7 +37,6 @@ use super::{
 };
 use crate::{
     native_build::{NativeBuildConfig, NativeBuildProfile},
-    native_link::ExtraLinkInputs,
     reporter::Reporter,
 };
 
@@ -372,9 +371,7 @@ pub(crate) fn narrow_with_tier2(
     let Some(archive_bytes) = built.archive_bytes.as_deref() else {
         return;
     };
-    let Ok(link_fingerprint) =
-        symbol_hash::compute_link_fingerprint(&built.link, &built.linked_libs)
-    else {
+    let Some(link_fingerprint) = built.link_fingerprint.as_deref() else {
         return;
     };
 
@@ -392,7 +389,8 @@ pub(crate) fn narrow_with_tier2(
         else {
             continue;
         };
-        let head_pkg = head_pkg.with_build_context(built.shared_features, link_fingerprint.clone());
+        let head_pkg =
+            head_pkg.with_build_context(built.shared_features, link_fingerprint.to_owned());
         let narrowed = symbol_hash::diff_package_hashes(base_pkg, &head_pkg);
         impact.packages.insert(sr, narrowed);
     }
@@ -410,8 +408,7 @@ pub(crate) fn record_clean_symbol_hashes(
     home: &Home,
     packages: &[RustPackage],
     archive_bytes: &[u8],
-    link: &ExtraLinkInputs,
-    linked_libs: &[String],
+    link_fingerprint: &str,
     program_name: &str,
     shared_features: bool,
     verified_head: Option<&(String, BTreeSet<PathBuf>)>,
@@ -437,9 +434,6 @@ pub(crate) fn record_clean_symbol_hashes(
         return;
     };
     let Some(cargo_config_fingerprint) = compute_cargo_config_fingerprint(&home.dir, &top) else {
-        return;
-    };
-    let Ok(link_fingerprint) = symbol_hash::compute_link_fingerprint(link, linked_libs) else {
         return;
     };
 
@@ -491,7 +485,7 @@ pub(crate) fn record_clean_symbol_hashes(
         {
             clean_hashes.insert(
                 pkg_key,
-                hashed.with_build_context(shared_features, link_fingerprint.clone()),
+                hashed.with_build_context(shared_features, link_fingerprint.to_owned()),
             );
         }
     }

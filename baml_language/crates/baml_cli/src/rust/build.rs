@@ -36,8 +36,11 @@ use crate::{
 /// Result of compiling a program's Rust crates into a staticlib.
 pub(crate) struct BuiltRust {
     pub(crate) link: ExtraLinkInputs,
-    /// Libraries declared via `cargo:rustc-link-lib` across executed build scripts.
-    pub(crate) linked_libs: Vec<String>,
+    /// SHA-256 fingerprint of separately linked native inputs computed while
+    /// holding the per-program build lock alongside `archive_bytes`, so neither
+    /// discovery nor baseline publication reads external library files after
+    /// releasing the lock.
+    pub(crate) link_fingerprint: Option<String>,
     pub(crate) program_name: String,
     /// Whether Cargo built this archive with workspace-wide feature sharing
     /// (`resolver.feature-unification="workspace"`), so every program in the
@@ -219,19 +222,23 @@ fn build_program_inner(
     // holding `program_lock` (and BEFORE post-build cleanliness verification)
     // so a concurrent build replacing the archive path afterwards cannot
     // tamper with either Tier 2 discovery or HEAD snapshot recording.
-    let candidate_archive_bytes = if program_lock.is_some()
+    let (candidate_archive_bytes, candidate_link_fingerprint) = if program_lock.is_some()
         && (is_discovery
             || (pre_snapshot.is_some()
                 && shared_features
                 && output_kind == NativeOutputKind::Executable))
     {
-        compiled
+        let bytes = compiled
             .link
             .archives
             .first()
-            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|p| std::fs::read(p).ok());
+        let link_fp = bytes.as_ref().and_then(|_| {
+            super::symbol_hash::compute_link_fingerprint(&compiled.link, &compiled.linked_libs).ok()
+        });
+        (bytes, link_fp)
     } else {
-        None
+        (None, None)
     };
     // Best-effort recording of content-addressed Tier 1 provenance for
     // workspace-unified executable builds (never blocks or fails builds and
@@ -255,10 +262,10 @@ fn build_program_inner(
         None
     };
     drop(program_lock);
-    let archive_bytes = if is_discovery || verified_head.is_some() {
-        candidate_archive_bytes
+    let (archive_bytes, link_fingerprint) = if is_discovery || verified_head.is_some() {
+        (candidate_archive_bytes, candidate_link_fingerprint)
     } else {
-        None
+        (None, None)
     };
     if compiled.new_crates > 0 {
         config.reporter.spin(
@@ -273,7 +280,7 @@ fn build_program_inner(
     }
     Ok(BuiltRust {
         link: compiled.link,
-        linked_libs: compiled.linked_libs,
+        link_fingerprint,
         program_name: program.logical_name,
         shared_features,
         verified_head,

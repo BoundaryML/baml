@@ -419,6 +419,27 @@ pub(crate) fn save_snapshot(
         return Ok(());
     }
     let path = snapshot_path(home, triple, profile, commit_sha);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    // Serialize concurrent snapshot read-modify-write updates for the same
+    // commit so two programs saving in parallel never lose each other's entries.
+    let lock_path = path.with_extension("lock");
+    let lock_file = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .with_context(|| format!("cannot open {}", lock_path.display()))?;
+    match lock_file.lock() {
+        // Proceed on lock-less network drives where atomic rename still keeps
+        // the file well-formed.
+        Err(err) if err.kind() != std::io::ErrorKind::Unsupported => {
+            return Err(err).with_context(|| format!("cannot lock {}", lock_path.display()));
+        }
+        _ => {}
+    }
     let mut snap = load_snapshot(
         home,
         triple,
@@ -445,12 +466,9 @@ pub(crate) fn save_snapshot(
             .insert(prog_name, hashes);
     }
     let json = serde_json::to_string_pretty(&snap)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
-    }
     baml_rust_workspace::write_file_if_changed_atomic(&path, &json)
         .with_context(|| format!("cannot write {}", path.display()))?;
+    drop(lock_file);
     Ok(())
 }
 
