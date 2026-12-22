@@ -3176,6 +3176,14 @@ fn potentially_failing_init_catches_div_assign_loops_and_operator_impl() {
             "while-loop",
             "const X: int = { let a = 0; while (a < 1) { a += 1; } a };\ntest \"t\" { assert.equal(1, 1) }\n",
         ),
+        (
+            "nested-reserved-separator-test",
+            "testset \"outer\" {\n    test \"bad::name\" { assert.equal(1, 1) }\n}\n",
+        ),
+        (
+            "nested-reserved-separator-testset",
+            "testset \"outer\" {\n    testset \"bad::inner\" {\n        test \"ok\" { assert.equal(1, 1) }\n    }\n}\n",
+        ),
     ] {
         let mut world = World::new();
         world.load(&[("main.baml", code)]);

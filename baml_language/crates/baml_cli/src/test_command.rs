@@ -2033,6 +2033,14 @@ impl TestArgs {
                                 }
                                 continue;
                             }
+                            // Leave native/recipe packages in a mixed workspace
+                            // out of upfront VM planning so they run full
+                            // single-package analysis (including Tier 2 Rust
+                            // narrowing) at their turn via `RunOther` without
+                            // premature Cargo builds or overly-broad Tier 1 plans.
+                            if invocation.native || invocation.recipe.is_some() {
+                                continue;
+                            }
                             plan_items.push(WorkspacePlanInput {
                                 resolved_idx: *resolved_idx,
                                 root: roots[*resolved_idx],
@@ -3270,7 +3278,6 @@ impl TestArgs {
             RunOther {
                 selected: Selected,
                 invocation: Box<TestInvocation>,
-                precomputed: Option<Box<PrecomputedImpact>>,
             },
             SkippedByImmediate,
         }
@@ -3364,6 +3371,14 @@ impl TestArgs {
                                 }
                                 continue;
                             }
+                            // Leave native/recipe packages in a mixed workspace
+                            // out of upfront VM planning so they run full
+                            // single-package analysis (including Tier 2 Rust
+                            // narrowing) at their turn via `RunOther` without
+                            // premature Cargo builds or overly-broad Tier 1 plans.
+                            if invocation.native || invocation.recipe.is_some() {
+                                continue;
+                            }
                             plan_items.push(WorkspacePlanInput {
                                 resolved_idx: *resolved_idx,
                                 root: roots[*resolved_idx],
@@ -3429,7 +3444,6 @@ impl TestArgs {
                 actions.push(VmAction::RunOther {
                     selected,
                     invocation,
-                    precomputed: None,
                 });
                 continue;
             }
@@ -3556,7 +3570,6 @@ impl TestArgs {
                         actions.push(VmAction::RunOther {
                             selected,
                             invocation,
-                            precomputed: Some(Box::new(precomputed)),
                         });
                     } else {
                         if let Some(rev) = &invocation.since
@@ -3862,7 +3875,6 @@ impl TestArgs {
                 VmAction::RunOther {
                     selected,
                     invocation,
-                    precomputed,
                 } => {
                     let immediate = invocation.fail_fast == FailFast::Immediate;
                     listed |= invocation.list;
@@ -3887,7 +3899,7 @@ impl TestArgs {
                             let ran = self.execute_package(
                                 session,
                                 *invocation,
-                                precomputed.map(|p| *p),
+                                None,
                                 reporter,
                                 &mut part,
                                 &mut errors,

@@ -1951,13 +1951,7 @@ impl<'db, 'a> Builder<'db, 'a> {
         {
             if is_target {
                 *self.test_decl_count_by_root.entry(root).or_insert(0) += 1;
-                let raw_name = text[decl.name_range].trim();
-                let decoded_name_has_sep = baml_compiler2_ast::parse_string_attr_value(raw_name)
-                    .map_or_else(|| raw_name.contains("::"), |s| s.contains("::"));
-                if decl.runner_range.is_some()
-                    || !is_single_string_literal(&tokens, decl.name_range)
-                    || decoded_name_has_sep
-                {
+                if registration_can_fail(&tokens, text, &decl) {
                     self.failing_registration_by_root.insert(root);
                 }
             }
@@ -3948,6 +3942,27 @@ fn segment(kind: NodeKind, name: String, span: TextRange) -> Segment {
 
 /// True iff `range` consists of a single string literal token (and no
 /// operators, calls, or interpolation expressions like `"a" + mk_name() + "b"`).
+/// Returns `true` if registering `decl` or any nested `test`/`testset`
+/// descendant could fail at registration time (custom `with` runner,
+/// non-literal name expression, or a name containing the reserved `::`
+/// separator).
+fn registration_can_fail(
+    tokens: &baml_syntax::token::Tokens,
+    text: &str,
+    decl: &baml_compiler2_ast::lower_tree::TestDecl,
+) -> bool {
+    let raw_name = text[decl.name_range].trim();
+    let decoded_name_has_sep = baml_compiler2_ast::parse_string_attr_value(raw_name)
+        .map_or_else(|| raw_name.contains("::"), |s| s.contains("::"));
+    decl.runner_range.is_some()
+        || !is_single_string_literal(tokens, decl.name_range)
+        || decoded_name_has_sep
+        || decl
+            .children
+            .iter()
+            .any(|child| registration_can_fail(tokens, text, child))
+}
+
 fn is_single_string_literal(tokens: &baml_syntax::token::Tokens, range: TextRange) -> bool {
     let first = match tokens.token_at_offset(range.start()) {
         baml_syntax::token::TokenAtOffset::Single(idx)
