@@ -183,7 +183,8 @@ pub(crate) fn tier1_package_impact(
             return PackageRustImpact::DirtyAll;
         }
         let is_pkg = dir == pkg_root;
-        if local_crate_dir_changed(&dir, &home_dir, top, base_commit, is_pkg).unwrap_or(true) {
+        if local_crate_dir_changed(&dir, &home_dir, top, base_commit, is_pkg, false).unwrap_or(true)
+        {
             return PackageRustImpact::DirtyAll;
         }
     }
@@ -305,12 +306,28 @@ pub(crate) fn narrow_with_tier2(
         return;
     }
 
-    // Sync & compile the head staticlib into the shared `.baml/rust/target/`
-    // directory (so the subsequent native test link reuses the fresh archive).
-    let Ok(all_packages) = sync_all(db, &[root], &home) else {
+    // Sync & compile ONLY the dirty candidate packages (which already appear in
+    // `base_snap.packages`, meaning the baseline native test runner linked them)
+    // and their Rust dependency closure, never unrelated workspace packages or
+    // build scripts outside the candidate closure.
+    let candidate_roots: Vec<SourceRoot> = candidates.iter().map(|c| c.root).collect();
+    let candidate_dirs: HashSet<PathBuf> = candidates
+        .iter()
+        .filter_map(|c| dunce::canonicalize(db.root_directory(c.root)).ok())
+        .collect();
+    let Ok(all_packages) = sync_all(db, &candidate_roots, &home) else {
         return;
     };
-    if all_packages.is_empty() {
+    let direct_packages: Vec<RustPackage> = all_packages
+        .iter()
+        .filter(|pkg| {
+            dunce::canonicalize(&pkg.dir)
+                .ok()
+                .is_some_and(|d| candidate_dirs.contains(&d))
+        })
+        .cloned()
+        .collect();
+    if direct_packages.is_empty() {
         return;
     }
     let quiet_reporter = Reporter::new();
@@ -324,7 +341,7 @@ pub(crate) fn narrow_with_tier2(
         reporter: &quiet_reporter,
     };
     let Ok(built) = build_program(
-        &all_packages,
+        &direct_packages,
         &all_packages,
         &home,
         NativeOutputKind::Executable,
@@ -333,11 +350,11 @@ pub(crate) fn narrow_with_tier2(
         return;
     };
     // When workspace-wide Cargo feature sharing is disabled and multiple Rust
-    // packages exist, compiling `&all_packages` here can unify a shared
-    // dependency feature that the reachability-scoped native test runner will
-    // not enable. Leave Tier 1 `DirtyAll` intact rather than narrowing against
-    // a potentially different feature configuration.
-    if !built.shared_features && all_packages.len() > 1 {
+    // packages exist, compiling only `&direct_packages` here can unify a
+    // different dependency feature set than the full native test runner. Leave
+    // Tier 1 `DirtyAll` intact rather than narrowing against a potentially
+    // different feature configuration.
+    if !built.shared_features && (base_snap.packages.len() > 1 || all_packages.len() > 1) {
         return;
     }
     let Some(archive_path) = built.link.archives.first() else {
@@ -667,6 +684,7 @@ fn local_crate_dir_changed(
     top: &Path,
     base_commit: &str,
     only_rust_managed: bool,
+    include_ignored: bool,
 ) -> Result<bool> {
     let pathspec = dir.to_string_lossy().into_owned();
     let baml_dir = home_dir.join(".baml");
@@ -690,18 +708,12 @@ fn local_crate_dir_changed(
             &pathspec,
         ],
     )?;
-    let untracked = git_output(
-        top,
-        &[
-            "--literal-pathspecs",
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-            &pathspec,
-        ],
-    )?;
+    let mut ls_args = vec!["--literal-pathspecs", "ls-files", "--others"];
+    if !include_ignored {
+        ls_args.push("--exclude-standard");
+    }
+    ls_args.extend(["-z", "--", &pathspec]);
+    let untracked = git_output(top, &ls_args)?;
 
     for raw in diff
         .split(|&b| b == 0)
@@ -838,45 +850,75 @@ struct ActiveBuildInputs {
 const ACTIVE_INPUTS_FILE: &str = "active-inputs.json";
 
 /// Write-ahead invalidation called BEFORE spawning Cargo into `(triple, profile)`:
-/// marks `pending_key` in-flight so that if Cargo is interrupted or fails after
-/// producing newer `.d` / `build/` outputs, Tier 1 refuses to trust the older
-/// inventory and runs the conservative fallback scan instead.
+/// if an existing `active-inputs.json` is present, marks `pending_key` in-flight
+/// so that if Cargo is interrupted or fails after producing newer `.d` / `build/`
+/// outputs, Tier 1 refuses to trust the older inventory and runs the conservative
+/// fallback scan instead. When no inventory exists yet, this is a no-op so cold
+/// builds never fail on cache bookkeeping.
 pub(super) fn mark_active_build_in_flight(
     home_dir: &Path,
     triple: &str,
     profile: baml_db::manifest::RustProfile,
     pending_key: &str,
-) -> Result<()> {
+) {
     let profile_dir = RustDirs::of(home_dir)
         .target()
         .join(triple)
         .join(cargo_profile_dir_name(profile));
     let path = profile_dir.join(ACTIVE_INPUTS_FILE);
-    let mut active = load_active_build_inputs_raw(&profile_dir).unwrap_or_default();
-    if active.pending_configs.insert(pending_key.to_owned()) || !path.is_file() {
-        let json = serde_json::to_string_pretty(&active)?;
-        std::fs::create_dir_all(&profile_dir)?;
-        baml_rust_workspace::write_file_if_changed_atomic(&path, &json)?;
+    let Some(mut active) = load_active_build_inputs_raw(&profile_dir) else {
+        return;
+    };
+    if active.pending_configs.insert(pending_key.to_owned()) {
+        let wrote = serde_json::to_string_pretty(&active)
+            .ok()
+            .is_some_and(|json| {
+                baml_rust_workspace::write_file_if_changed_atomic(&path, &json).is_ok()
+            });
+        if !wrote {
+            let _ = std::fs::remove_file(&path);
+        }
     }
-    Ok(())
 }
 
-/// Remove `active-inputs.json` before a non-recording Cargo command (such as
+/// Invalidate `active-inputs.json` before a non-recording Cargo command (such as
 /// `baml check --rust`) writes new dep-info artifacts into `(triple, profile)`.
+/// Retains every previously recorded configuration identity in `pending_configs`
+/// (while clearing stale paths) so rebuilding only one program never restores
+/// trust in the inventory before all remaining configurations are also refreshed.
 pub(super) fn invalidate_active_build_inputs(
     home_dir: &Path,
     triple: &str,
     profile: baml_db::manifest::RustProfile,
-) -> Result<()> {
-    let path = RustDirs::of(home_dir)
+) {
+    let profile_dir = RustDirs::of(home_dir)
         .target()
         .join(triple)
-        .join(cargo_profile_dir_name(profile))
-        .join(ACTIVE_INPUTS_FILE);
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err.into()),
+        .join(cargo_profile_dir_name(profile));
+    let path = profile_dir.join(ACTIVE_INPUTS_FILE);
+    let Some(mut active) = load_active_build_inputs_raw(&profile_dir) else {
+        return;
+    };
+    let mut changed = false;
+    for config_key in active.configs.keys() {
+        let pending_key = config_key.split(':').next().unwrap_or(config_key);
+        if active.pending_configs.insert(pending_key.to_owned()) {
+            changed = true;
+        }
+    }
+    if !active.configs.is_empty() {
+        active.configs.clear();
+        changed = true;
+    }
+    if changed {
+        let wrote = serde_json::to_string_pretty(&active)
+            .ok()
+            .is_some_and(|json| {
+                baml_rust_workspace::write_file_if_changed_atomic(&path, &json).is_ok()
+            });
+        if !wrote {
+            let _ = std::fs::remove_file(&path);
+        }
     }
 }
 
@@ -1178,7 +1220,7 @@ fn dep_info_external_inputs_changed_with_envs(
                                             && (prefix == name || prefix.replace('-', "_") == name)
                                     })
                             };
-                            for &krate in &fallback_crates {
+                            for &krate in &needed_fallback_build {
                                 let pkg_key = build_script_envs
                                     .get(krate)
                                     .map_or(krate, |(pkg, _)| pkg.as_str());
@@ -1203,7 +1245,7 @@ fn dep_info_external_inputs_changed_with_envs(
             }
         }
         if seen_fallback.len() < fallback_crates.len()
-            || seen_fallback_build.len() < needed_fallback_build.len()
+            || !needed_fallback_build.is_subset(&seen_fallback_build)
         {
             return Ok(true);
         }
@@ -1431,6 +1473,7 @@ fn inspect_build_script_external_inputs(
                 return Ok(None);
             };
             let mut file_envs: BTreeSet<String> = ["OUT_DIR".to_string()].into_iter().collect();
+            let mut saw_rerun_if_changed = false;
             for line in text.lines() {
                 let Some(directive) = line
                     .strip_prefix("cargo::")
@@ -1454,6 +1497,7 @@ fn inspect_build_script_external_inputs(
                     if raw_path.is_empty() {
                         continue;
                     }
+                    saw_rerun_if_changed = true;
                     let p = PathBuf::from(raw_path);
                     let abs = if p.is_absolute() {
                         p
@@ -1469,6 +1513,24 @@ fn inspect_build_script_external_inputs(
                     if !resolved.starts_with(&baml_dir) {
                         extra_paths.insert(resolved);
                     }
+                }
+            }
+            if !saw_rerun_if_changed {
+                // Without any `cargo:rerun-if-changed=` directive, Cargo uses
+                // default package-file tracking across all files in
+                // `manifest_dir` (including non-Rust data files skipped when
+                // `only_rust_managed = true`).
+                if !manifest_dir.starts_with(top)
+                    || local_crate_dir_changed(
+                        manifest_dir,
+                        home_dir,
+                        top,
+                        base_commit,
+                        false,
+                        true,
+                    )?
+                {
+                    return Ok(None);
                 }
             }
             common_envs = Some(match common_envs {
@@ -2766,8 +2828,7 @@ checksum = "bbbb"
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Release,
             "prog",
-        )
-        .unwrap();
+        );
         assert!(
             dep_info_external_inputs_changed_with_envs(
                 &dir,
@@ -2780,6 +2841,141 @@ checksum = "bbbb"
             )
             .unwrap(),
             "in-flight build marker must force fallback scan so newer .d files are inspected"
+        );
+
+        // `invalidate_active_build_inputs` (called by `baml check --rust`)
+        // preserves every previously recorded configuration identity in
+        // `pending_configs` so rebuilding only `prog_b` does not restore trust
+        // in the inventory before `prog_a` is also refreshed.
+        record_active_build_inputs(
+            &dir,
+            "x86_64-unknown-linux-gnu",
+            baml_db::manifest::RustProfile::Release,
+            "prog",
+            "prog_a:shared=false:strict=false",
+            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        record_active_build_inputs(
+            &dir,
+            "x86_64-unknown-linux-gnu",
+            baml_db::manifest::RustProfile::Release,
+            "prog_b",
+            "prog_b:shared=false:strict=false",
+            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        invalidate_active_build_inputs(
+            &dir,
+            "x86_64-unknown-linux-gnu",
+            baml_db::manifest::RustProfile::Release,
+        );
+        // Rebuilding only `prog_b` leaves `prog_a` still pending.
+        record_active_build_inputs(
+            &dir,
+            "x86_64-unknown-linux-gnu",
+            baml_db::manifest::RustProfile::Release,
+            "prog_b",
+            "prog_b:shared=false:strict=false",
+            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert!(
+            load_active_build_inputs(&profile_dir).is_none(),
+            "rebuilding only prog_b must not restore trust while prog_a remains invalidated"
+        );
+        // Rebuilding `prog_a` alone still leaves `prog` pending; rebuilding
+        // `prog` as well completes coverage and restores trust.
+        record_active_build_inputs(
+            &dir,
+            "x86_64-unknown-linux-gnu",
+            baml_db::manifest::RustProfile::Release,
+            "prog_a",
+            "prog_a:shared=false:strict=false",
+            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert!(
+            load_active_build_inputs(&profile_dir).is_none(),
+            "earlier `prog` must remain pending until refreshed too"
+        );
+        record_active_build_inputs(
+            &dir,
+            "x86_64-unknown-linux-gnu",
+            baml_db::manifest::RustProfile::Release,
+            "prog",
+            "prog:shared=true:strict=false",
+            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file]))]),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert!(
+            load_active_build_inputs(&profile_dir).is_some(),
+            "rebuilding all invalidated programs should restore inventory trust"
+        );
+    }
+
+    #[test]
+    fn build_script_without_rerun_if_changed_tracks_non_rust_package_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let run_git = |args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+
+        let pkg_dir = dir.join("app");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(pkg_dir.join("data.txt"), "v1\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-q", "-m", "init"]);
+
+        let profile_dir = pkg_dir.join(".baml/rust/target/x86_64-unknown-linux-gnu/debug");
+        let host_profile_dir = pkg_dir.join(".baml/rust/target/debug");
+        let out_dir = profile_dir.join("build/my-app-1234567890abcdef");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        // Build script emits `cargo:rustc-env=` WITHOUT any `rerun-if-changed=`.
+        std::fs::write(out_dir.join("output"), "cargo:rustc-env=VALUE=v1\n").unwrap();
+        let scripts = vec![("my-app".to_string(), pkg_dir.clone())];
+
+        assert!(
+            !build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap(),
+            "clean package with default build-script tracking should stay clean"
+        );
+
+        // Editing an in-package non-Rust data file must mark dirty when no
+        // `rerun-if-changed` directive was emitted.
+        std::fs::write(pkg_dir.join("data.txt"), "v2\n").unwrap();
+        assert!(
+            build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap(),
+            "editing in-package data.txt without rerun-if-changed must mark dirty"
         );
     }
 }

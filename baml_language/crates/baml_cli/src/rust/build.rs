@@ -139,7 +139,7 @@ pub(crate) fn build_program(
     // failed build never leaves a readable superseded inventory behind.
     {
         let _record_lock = lock(home)?;
-        super::impact::mark_active_build_in_flight(home, triple, profile_enum, &program.name)?;
+        super::impact::mark_active_build_in_flight(home, triple, profile_enum, &program.name);
     }
     let mut output = run(shared_features)?;
     // Some `build.rs` scripts run a nightly Cargo, which then also believes that
@@ -233,7 +233,7 @@ pub(crate) fn check(packages: &[RustPackage], home: &Home, options: RustOptions)
     };
     {
         let _record_lock = lock(&home.dir)?;
-        super::impact::invalidate_active_build_inputs(&home.dir, &host, profile)?;
+        super::impact::invalidate_active_build_inputs(&home.dir, &host, profile);
     }
     let output = cargo.run(command, |mut command| command.output())?;
     let messages = String::from_utf8_lossy(&output.stderr);
