@@ -55,6 +55,10 @@ pub(crate) struct BuiltRust {
     /// `HEAD` snapshot recording ever re-opens a mutable archive path that
     /// another build could replace concurrently.
     pub(crate) archive_bytes: Option<Vec<u8>>,
+    /// Verified `<crate>-<hash>` prefixes of pinned sysroot and BAML SDK
+    /// `.rlib`s for this build (`None` when toolchain provenance could not be
+    /// verified or collided with a non-SDK crate stem).
+    pub(crate) runtime_member_prefixes: Option<BTreeSet<String>>,
 }
 
 /// Compiles `packages` for a program whose root package has its home at `home`.
@@ -222,24 +226,34 @@ fn build_program_inner(
     // holding `program_lock` (and BEFORE post-build cleanliness verification)
     // so a concurrent build replacing the archive path afterwards cannot
     // tamper with either Tier 2 discovery or HEAD snapshot recording.
-    let (candidate_archive_bytes, candidate_link_fingerprint) = if program_lock.is_some()
-        && (is_discovery
-            || (pre_snapshot.is_some()
-                && shared_features
-                && output_kind == NativeOutputKind::Executable))
-    {
-        let bytes = compiled
-            .link
-            .archives
-            .first()
-            .and_then(|p| std::fs::read(p).ok());
-        let link_fp = bytes.as_ref().and_then(|_| {
-            super::symbol_hash::compute_link_fingerprint(&compiled.link, &compiled.linked_libs).ok()
-        });
-        (bytes, link_fp)
-    } else {
-        (None, None)
-    };
+    let (candidate_archive_bytes, candidate_link_fingerprint, candidate_runtime_prefixes) =
+        if program_lock.is_some()
+            && (is_discovery
+                || (pre_snapshot.is_some()
+                    && shared_features
+                    && output_kind == NativeOutputKind::Executable))
+        {
+            let bytes = compiled
+                .link
+                .archives
+                .first()
+                .and_then(|p| std::fs::read(p).ok());
+            let link_fp = bytes.as_ref().and_then(|_| {
+                super::symbol_hash::compute_link_fingerprint(&compiled.link, &compiled.linked_libs)
+                    .ok()
+            });
+            let runtime_prefixes = bytes.as_ref().and_then(|_| {
+                let target_libdir = cargo.target_libdir(triple)?;
+                super::symbol_hash::collect_verified_runtime_prefixes(
+                    &target_libdir,
+                    &compiled.sdk_rlib_stems,
+                    &compiled.non_sdk_rlib_stems,
+                )
+            });
+            (bytes, link_fp, runtime_prefixes)
+        } else {
+            (None, None, None)
+        };
     // Best-effort recording of content-addressed Tier 1 provenance for
     // workspace-unified executable builds (never blocks or fails builds and
     // never modifies mutable shared state).
@@ -262,11 +276,16 @@ fn build_program_inner(
         None
     };
     drop(program_lock);
-    let (archive_bytes, link_fingerprint) = if is_discovery || verified_head.is_some() {
-        (candidate_archive_bytes, candidate_link_fingerprint)
-    } else {
-        (None, None)
-    };
+    let (archive_bytes, link_fingerprint, runtime_member_prefixes) =
+        if is_discovery || verified_head.is_some() {
+            (
+                candidate_archive_bytes,
+                candidate_link_fingerprint,
+                candidate_runtime_prefixes,
+            )
+        } else {
+            (None, None, None)
+        };
     if compiled.new_crates > 0 {
         config.reporter.spin(
             "Compiled",
@@ -285,6 +304,7 @@ fn build_program_inner(
         shared_features,
         verified_head,
         archive_bytes,
+        runtime_member_prefixes,
     })
 }
 

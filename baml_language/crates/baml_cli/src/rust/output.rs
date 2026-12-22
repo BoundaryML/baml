@@ -209,6 +209,12 @@ pub(super) struct Compiled {
     /// Active `build.rs` stdout files (`output` or `run/stdout`) for each
     /// package name whose build script ran or was fresh in this Cargo invocation.
     pub(super) build_script_outputs: BTreeMap<String, BTreeSet<PathBuf>>,
+    /// Exact `<crate>-<hash>` `.rlib` stems built from the pinned BAML Rust SDK
+    /// (`baml_native_rt`), verified via Cargo `manifest_path` provenance.
+    pub(super) sdk_rlib_stems: BTreeSet<String>,
+    /// Exact `<crate>-<hash>` `.rlib` stems for every non-SDK crate compiled in
+    /// this Cargo invocation (user crates and third-party dependencies).
+    pub(super) non_sdk_rlib_stems: BTreeSet<String>,
 }
 
 impl Compiled {
@@ -222,16 +228,40 @@ impl Compiled {
         let mut dep_info_files: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
         let mut build_script_dep_info_files: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
         let mut build_script_outputs: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+        let mut sdk_rlib_stems: BTreeSet<String> = BTreeSet::new();
+        let mut non_sdk_rlib_stems: BTreeSet<String> = BTreeSet::new();
+        let sdk_dir = super::sdk::resolve_rust_sdk()
+            .ok()
+            .and_then(|p| dunce::canonicalize(p).ok());
         let stdout = String::from_utf8_lossy(&output.stdout);
         for message in stdout.lines().filter_map(Message::parse) {
             match message {
                 Message::Artifact {
                     package_id,
+                    manifest_path,
                     target,
                     filenames,
                     fresh,
                 } => {
+                    let is_sdk_artifact = sdk_dir.as_ref().is_some_and(|sdk| {
+                        manifest_path
+                            .as_deref()
+                            .and_then(|mp| dunce::canonicalize(mp).ok())
+                            .is_some_and(|canon| canon.starts_with(sdk))
+                    });
                     for file in &filenames {
+                        if file.extension().is_some_and(|ext| ext == "rlib")
+                            && let Some(stem) = file
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .and_then(|s| s.strip_prefix("lib"))
+                        {
+                            if is_sdk_artifact {
+                                sdk_rlib_stems.insert(stem.to_owned());
+                            } else {
+                                non_sdk_rlib_stems.insert(stem.to_owned());
+                            }
+                        }
                         // Cargo emits `<stem>.d` for top-level archives (`libprog.a` -> `libprog.d`)
                         // and strips the leading `lib` prefix for dependency rlibs/dylibs
                         // (`libhelper-<hash>.rlib` -> `helper-<hash>.d`).
@@ -331,6 +361,8 @@ impl Compiled {
             dep_info_files,
             build_script_dep_info_files,
             build_script_outputs,
+            sdk_rlib_stems,
+            non_sdk_rlib_stems,
         })
     }
 }
@@ -358,6 +390,8 @@ enum Message {
     Artifact {
         #[serde(default)]
         package_id: Option<String>,
+        #[serde(default)]
+        manifest_path: Option<PathBuf>,
         fresh: bool,
         target: Target,
         filenames: Vec<PathBuf>,

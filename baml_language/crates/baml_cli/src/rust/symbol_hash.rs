@@ -38,7 +38,7 @@ use crate::native_link::ExtraLinkInputs;
 
 /// Schema version for on-disk symbol-hash snapshots. Bump whenever the hashing
 /// algorithm changes so stale snapshots are ignored safely.
-const SCHEMA_VERSION: u32 = 9;
+const SCHEMA_VERSION: u32 = 10;
 
 /// On-disk snapshot persisted at
 /// `.baml/rust/target/<triple>/<profile>/symbol-hashes/<commit_sha>.json`.
@@ -425,6 +425,8 @@ pub(crate) fn save_snapshot(
     }
     // Serialize concurrent snapshot read-modify-write updates for the same
     // commit so two programs saving in parallel never lose each other's entries.
+    // Use bounded `try_lock` retries so a stalled writer never blocks linking,
+    // and skip the optional cache write rather than writing unlocked.
     let lock_path = path.with_extension("lock");
     let lock_file = std::fs::File::options()
         .write(true)
@@ -432,13 +434,34 @@ pub(crate) fn save_snapshot(
         .truncate(false)
         .open(&lock_path)
         .with_context(|| format!("cannot open {}", lock_path.display()))?;
-    match lock_file.lock() {
-        // Proceed on lock-less network drives where atomic rename still keeps
-        // the file well-formed.
-        Err(err) if err.kind() != std::io::ErrorKind::Unsupported => {
-            return Err(err).with_context(|| format!("cannot lock {}", lock_path.display()));
+    const MAX_LOCK_ATTEMPTS: usize = 50;
+    let mut locked = false;
+    for attempt in 0..MAX_LOCK_ATTEMPTS {
+        match lock_file.try_lock() {
+            Ok(()) => {
+                locked = true;
+                break;
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if attempt + 1 < MAX_LOCK_ATTEMPTS {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            Err(std::fs::TryLockError::Error(err))
+                if err.kind() == std::io::ErrorKind::Unsupported =>
+            {
+                // Proceed on lock-less network drives where atomic rename still
+                // keeps the file well-formed.
+                locked = true;
+                break;
+            }
+            Err(std::fs::TryLockError::Error(err)) => {
+                return Err(err).with_context(|| format!("cannot lock {}", lock_path.display()));
+            }
         }
-        _ => {}
+    }
+    if !locked {
+        return Ok(());
     }
     let mut snap = load_snapshot(
         home,
@@ -589,14 +612,55 @@ pub(crate) fn hash_staticlib_connectors(
 ) -> Result<PackageSymbolHashes> {
     let bytes = std::fs::read(archive_path)
         .with_context(|| format!("cannot read archive {}", archive_path.display()))?;
-    hash_archive_bytes(&bytes, program_name, connectors)
+    hash_archive_bytes(&bytes, program_name, connectors, &BTreeSet::new())
+}
+
+/// Collect exact `<crate>-<hash>` prefixes for verified Rust sysroot runtime
+/// `.rlib`s in `target_libdir` plus verified BAML SDK `.rlib` stems.
+///
+/// Returns `None` if `target_libdir` cannot be read, yields no sysroot runtime
+/// `.rlib`s, or collides with any non-SDK compiled `.rlib` stem so Tier 2
+/// conservatively retains `DirtyAll` rather than excluding a user crate.
+pub(crate) fn collect_verified_runtime_prefixes(
+    target_libdir: &Path,
+    sdk_rlib_stems: &BTreeSet<String>,
+    non_sdk_rlib_stems: &BTreeSet<String>,
+) -> Option<BTreeSet<String>> {
+    let mut prefixes = BTreeSet::new();
+    for entry in std::fs::read_dir(target_libdir).ok()? {
+        let path = entry.ok()?.path();
+        if path.extension().is_some_and(|ext| ext == "rlib")
+            && let Some(stem) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix("lib"))
+            && let Some((crate_name, hash)) = stem.split_once('-')
+            && !hash.is_empty()
+            && is_toolchain_runtime_crate_name(crate_name)
+        {
+            prefixes.insert(stem.to_owned());
+        }
+    }
+    if prefixes.is_empty() {
+        return None;
+    }
+    prefixes.extend(sdk_rlib_stems.iter().cloned());
+    if !prefixes.is_disjoint(non_sdk_rlib_stems) {
+        return None;
+    }
+    Some(prefixes)
 }
 
 /// Parse staticlib bytes in memory and hash the requested connectors.
+///
+/// `runtime_member_prefixes` must contain exact `<crate>-<hash>` stems from
+/// verified sysroot/SDK `.rlib` provenance so user crates with colliding names
+/// (e.g. `[lib] name = "unwind"`) are never excluded.
 pub(crate) fn hash_archive_bytes(
     bytes: &[u8],
     program_name: &str,
     connectors: &[(String, String)],
+    runtime_member_prefixes: &BTreeSet<String>,
 ) -> Result<PackageSymbolHashes> {
     let archive = ArchiveFile::parse(bytes).context("cannot parse staticlib archive")?;
     let mut members: Vec<ParsedMember<'_>> = Vec::new();
@@ -616,7 +680,7 @@ pub(crate) fn hash_archive_bytes(
         bail!("archive contains no object files");
     }
 
-    let index = ArchiveIndex::build(&members);
+    let index = ArchiveIndex::build(&members, runtime_member_prefixes);
     let (has_ctors, init_hash) = index.hash_constructors()?;
 
     let mut hashed = BTreeMap::new();
@@ -744,17 +808,22 @@ struct ArchiveIndex<'a, 'data> {
 }
 
 impl<'a, 'data> ArchiveIndex<'a, 'data> {
-    fn build(members: &'a [ParsedMember<'data>]) -> Self {
+    fn build(
+        members: &'a [ParsedMember<'data>],
+        runtime_member_prefixes: &BTreeSet<String>,
+    ) -> Self {
         let mut globals: HashMap<String, (usize, SymbolIndex, bool)> = HashMap::new();
         for (m_idx, member) in members.iter().enumerate() {
-            // Rust sysroot crates (`std`, `core`, `alloc`, `panic_unwind`, ...)
+            // Verified Rust sysroot crates (`std`, `core`, `alloc`, `unwind`, ...)
             // and BAML's own `baml_native_rt` runtime crate are pinned by
-            // `(baml_version, rust_version)` and are never edited by users.
-            // Treating them as opaque external symbols avoids traversing libstd
-            // internals and prevents `std::panicking::PANIC_COUNT` (reached by
-            // every connector's `catch_unwind` wrapper) from falsely coupling
-            // unrelated user functions via `writable_statics`.
-            if is_toolchain_runtime_member(&member.name) {
+            // `(baml_version, rust_version)` and identified by exact
+            // `<crate>-<hash>` `.rlib` provenance so user crates with colliding
+            // names (such as `[lib] name = "unwind"`) remain included in symbol
+            // hashing. Treating verified runtime members as opaque external
+            // symbols avoids traversing libstd internals and prevents
+            // `std::panicking::PANIC_COUNT` from falsely coupling unrelated user
+            // functions via `writable_statics`.
+            if is_verified_runtime_member(&member.name, runtime_member_prefixes) {
                 continue;
             }
             for sym in member.file.symbols() {
@@ -1422,10 +1491,7 @@ fn normalize_symbol_name(format: BinaryFormat, name: &str) -> String {
     }
 }
 
-fn is_toolchain_runtime_member(member_name: &str) -> bool {
-    let Some((crate_name, _)) = member_name.split_once('-') else {
-        return false;
-    };
+fn is_toolchain_runtime_crate_name(crate_name: &str) -> bool {
     matches!(
         crate_name,
         "std"
@@ -1442,6 +1508,16 @@ fn is_toolchain_runtime_member(member_name: &str) -> bool {
             | "rustc_std_workspace_std"
             | "baml_native_rt"
     )
+}
+
+fn is_verified_runtime_member(
+    member_name: &str,
+    runtime_member_prefixes: &BTreeSet<String>,
+) -> bool {
+    let Some((prefix, _)) = member_name.split_once('.') else {
+        return false;
+    };
+    runtime_member_prefixes.contains(prefix)
 }
 
 fn is_constructor_section(name: &str) -> bool {
@@ -2456,5 +2532,169 @@ pub extern "C" fn read_a() -> i64 {{ A.load(Ordering::SeqCst) }}
         std::fs::write(&fw_bin, b"fw-v2").unwrap();
         let fp4 = compute_link_fingerprint(&link, &["dylib=ext_native".to_string()]).unwrap();
         assert_ne!(fp3, fp4);
+    }
+
+    #[test]
+    fn user_crate_named_unwind_is_hashed_while_verified_sysroot_prefix_is_excluded() {
+        // 1. `collect_verified_runtime_prefixes` only trusts exact `<crate>-<hash>`
+        //    stems from `target_libdir` + SDK, and rejects any collision with a
+        //    non-SDK crate stem.
+        let libdir = tempfile::tempdir().unwrap();
+        std::fs::write(libdir.path().join("libunwind-aaaabbbbccccdddd.rlib"), b"").unwrap();
+        std::fs::write(libdir.path().join("libstd-1111222233334444.rlib"), b"").unwrap();
+        let sdk_stems = BTreeSet::from(["baml_native_rt-eeeeeeeeffffffff".to_string()]);
+        let user_stems = BTreeSet::from(["unwind-9999888877776666".to_string()]);
+
+        let prefixes =
+            collect_verified_runtime_prefixes(libdir.path(), &sdk_stems, &user_stems).unwrap();
+        assert!(prefixes.contains("unwind-aaaabbbbccccdddd"));
+        assert!(prefixes.contains("baml_native_rt-eeeeeeeeffffffff"));
+        assert!(!prefixes.contains("unwind-9999888877776666"));
+
+        // Exact stem collision with a non-SDK crate must return None (`DirtyAll`).
+        let colliding = BTreeSet::from(["unwind-aaaabbbbccccdddd".to_string()]);
+        assert!(collect_verified_runtime_prefixes(libdir.path(), &sdk_stems, &colliding).is_none());
+
+        // 2. Build two real archives where a connector calls a helper compiled
+        //    into an archive member named `unwind-9999888877776666.unwind.cgu.0.rcgu.o`
+        //    (matching a user crate with `[lib] name = "unwind"`).
+        let tmp = tempfile::tempdir().unwrap();
+        let compile_obj = |name: &str, src: &str| -> Vec<u8> {
+            let rs = tmp.path().join(format!("{name}.rs"));
+            let obj = tmp.path().join(format!("{name}.o"));
+            std::fs::write(&rs, src).unwrap();
+            let out = Command::new("rustc")
+                .args([
+                    "--crate-type=lib",
+                    "--edition=2024",
+                    "-C",
+                    "opt-level=2",
+                    "--emit=obj",
+                    "-o",
+                ])
+                .arg(&obj)
+                .arg(&rs)
+                .output()
+                .expect("rustc must run");
+            assert!(
+                out.status.success(),
+                "rustc obj failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            std::fs::read(&obj).unwrap()
+        };
+        let build_ar = |members: &[(&str, &[u8])]| -> Vec<u8> {
+            let mut ar = b"!<arch>\n".to_vec();
+            for (name, data) in members {
+                let name_bytes = name.as_bytes();
+                let (header_name, payload_len, prefix) = if name_bytes.len() <= 16 {
+                    let mut field = [b' '; 16];
+                    field[..name_bytes.len()].copy_from_slice(name_bytes);
+                    (field, data.len(), Vec::new())
+                } else {
+                    let tag = format!("#1/{}", name_bytes.len());
+                    let mut field = [b' '; 16];
+                    field[..tag.len()].copy_from_slice(tag.as_bytes());
+                    (field, data.len() + name_bytes.len(), name_bytes.to_vec())
+                };
+                ar.extend_from_slice(&header_name);
+                ar.extend_from_slice(format!("{:<12}", 0).as_bytes());
+                ar.extend_from_slice(format!("{:<6}", 0).as_bytes());
+                ar.extend_from_slice(format!("{:<6}", 0).as_bytes());
+                ar.extend_from_slice(format!("{:<8}", 100644).as_bytes());
+                ar.extend_from_slice(format!("{:<10}", payload_len).as_bytes());
+                ar.extend_from_slice(b"`\n");
+                ar.extend_from_slice(&prefix);
+                ar.extend_from_slice(data);
+                if payload_len % 2 == 1 {
+                    ar.push(b'\n');
+                }
+            }
+            ar
+        };
+
+        let conn_obj = compile_obj(
+            "conn",
+            r#"
+            unsafe extern "C" { fn user_unwind_val() -> i64; }
+            #[unsafe(no_mangle)]
+            pub extern "C" fn conn_a() -> i64 { unsafe { user_unwind_val() } }
+            "#,
+        );
+        let unwind_v1 = compile_obj(
+            "u1",
+            r#"#[unsafe(no_mangle)] pub extern "C" fn user_unwind_val() -> i64 { 11 }"#,
+        );
+        let unwind_v2 = compile_obj(
+            "u2",
+            r#"#[unsafe(no_mangle)] pub extern "C" fn user_unwind_val() -> i64 { 22 }"#,
+        );
+
+        let user_member = "unwind-9999888877776666.unwind.cgu.0.rcgu.o";
+        let ar_v1 = build_ar(&[("conn.o", &conn_obj), (user_member, &unwind_v1)]);
+        let ar_v2 = build_ar(&[("conn.o", &conn_obj), (user_member, &unwind_v2)]);
+        let connectors = vec![("root.a".to_string(), "conn_a".to_string())];
+
+        let h1 = hash_archive_bytes(&ar_v1, "prog", &connectors, &prefixes).unwrap();
+        let h2 = hash_archive_bytes(&ar_v2, "prog", &connectors, &prefixes).unwrap();
+        assert_ne!(
+            h1.connectors["root.a"].closure_hash, h2.connectors["root.a"].closure_hash,
+            "user crate named `unwind` must NOT be excluded by sysroot prefix filtering"
+        );
+
+        // Conversely, when the exact member prefix IS in `runtime_member_prefixes`,
+        // it is treated as an opaque verified runtime member.
+        let matching_prefixes = BTreeSet::from(["unwind-9999888877776666".to_string()]);
+        let r1 = hash_archive_bytes(&ar_v1, "prog", &connectors, &matching_prefixes).unwrap();
+        let r2 = hash_archive_bytes(&ar_v2, "prog", &connectors, &matching_prefixes).unwrap();
+        assert_eq!(
+            r1.connectors["root.a"].closure_hash, r2.connectors["root.a"].closure_hash,
+            "verified sysroot member prefix must be excluded as opaque external symbol"
+        );
+    }
+
+    #[test]
+    fn save_snapshot_skips_cleanly_when_lock_is_held() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = snapshot_path(tmp.path(), "aarch64-apple-darwin", "release", "deadbeef");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lock_path = path.with_extension("lock");
+        let holder = std::fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        if holder.try_lock().is_err() {
+            return;
+        }
+        let mut pkgs = BTreeMap::new();
+        pkgs.insert(
+            "pkg".to_string(),
+            PackageSymbolHashes {
+                program_name: "program_a".to_string(),
+                shared_features: true,
+                link_fingerprint: "fp".to_string(),
+                has_ctors: false,
+                init_hash: String::new(),
+                connectors: BTreeMap::new(),
+            },
+        );
+        // Must return Ok(()) promptly without writing while another handle holds the lock.
+        save_snapshot(
+            tmp.path(),
+            "aarch64-apple-darwin",
+            "release",
+            false,
+            "cfg",
+            "deadbeef",
+            pkgs,
+        )
+        .unwrap();
+        assert!(
+            !path.exists(),
+            "save_snapshot must not write unlocked when lock acquisition times out"
+        );
+        drop(holder);
     }
 }

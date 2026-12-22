@@ -146,9 +146,10 @@ pub(crate) fn build_native_artifact(
             (baml, rust)
         });
         let built = built?;
-        if let (Some(archive_bytes), Some(link_fingerprint)) = (
+        if let (Some(archive_bytes), Some(link_fingerprint), Some(runtime_member_prefixes)) = (
             built.archive_bytes.as_deref(),
             built.link_fingerprint.as_deref(),
+            built.runtime_member_prefixes.as_ref(),
         ) {
             rust::impact::record_clean_symbol_hashes(
                 db,
@@ -157,6 +158,7 @@ pub(crate) fn build_native_artifact(
                 &packages,
                 archive_bytes,
                 link_fingerprint,
+                runtime_member_prefixes,
                 &built.program_name,
                 built.shared_features,
                 built.verified_head.as_ref(),

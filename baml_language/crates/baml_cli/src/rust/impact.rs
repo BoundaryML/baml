@@ -374,6 +374,9 @@ pub(crate) fn narrow_with_tier2(
     let Some(link_fingerprint) = built.link_fingerprint.as_deref() else {
         return;
     };
+    let Some(runtime_member_prefixes) = built.runtime_member_prefixes.as_ref() else {
+        return;
+    };
 
     for Tier2Candidate {
         root: sr,
@@ -384,9 +387,12 @@ pub(crate) fn narrow_with_tier2(
         let Some(base_pkg) = base_snap.package_hashes_for(&pkg_key, &built.program_name) else {
             continue;
         };
-        let Ok(head_pkg) =
-            symbol_hash::hash_archive_bytes(archive_bytes, &built.program_name, &connectors)
-        else {
+        let Ok(head_pkg) = symbol_hash::hash_archive_bytes(
+            archive_bytes,
+            &built.program_name,
+            &connectors,
+            runtime_member_prefixes,
+        ) else {
             continue;
         };
         let head_pkg =
@@ -409,6 +415,7 @@ pub(crate) fn record_clean_symbol_hashes(
     packages: &[RustPackage],
     archive_bytes: &[u8],
     link_fingerprint: &str,
+    runtime_member_prefixes: &BTreeSet<String>,
     program_name: &str,
     shared_features: bool,
     verified_head: Option<&(String, BTreeSet<PathBuf>)>,
@@ -480,9 +487,12 @@ pub(crate) fn record_clean_symbol_hashes(
         if connectors.is_empty() {
             continue;
         }
-        if let Ok(hashed) =
-            symbol_hash::hash_archive_bytes(archive_bytes, program_name, &connectors)
-        {
+        if let Ok(hashed) = symbol_hash::hash_archive_bytes(
+            archive_bytes,
+            program_name,
+            &connectors,
+            runtime_member_prefixes,
+        ) {
             clean_hashes.insert(
                 pkg_key,
                 hashed.with_build_context(shared_features, link_fingerprint.to_owned()),
@@ -548,9 +558,45 @@ struct CargoResolve {
 #[derive(Deserialize)]
 struct CargoResolveNode {
     id: String,
+    #[serde(default)]
     dependencies: Vec<String>,
     #[serde(default)]
+    deps: Vec<CargoResolveDep>,
+    #[serde(default)]
     features: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct CargoResolveDep {
+    pkg: String,
+    #[serde(default)]
+    dep_kinds: Vec<CargoDepKind>,
+}
+
+#[derive(Deserialize)]
+struct CargoDepKind {
+    kind: Option<String>,
+}
+
+impl CargoResolveNode {
+    /// Returns dependency package IDs active for `cargo rustc --lib` (normal
+    /// and build dependencies, excluding dev-only edges).
+    fn non_dev_dependencies(&self) -> Vec<&str> {
+        if self.deps.is_empty() {
+            return self.dependencies.iter().map(String::as_str).collect();
+        }
+        self.deps
+            .iter()
+            .filter(|dep| {
+                dep.dep_kinds.is_empty()
+                    || dep
+                        .dep_kinds
+                        .iter()
+                        .any(|dk| dk.kind.as_deref() != Some("dev"))
+            })
+            .map(|dep| dep.pkg.as_str())
+            .collect()
+    }
 }
 
 fn read_cargo_closure(
@@ -630,10 +676,10 @@ fn read_cargo_closure_for_platform(
     let resolve = meta.resolve?;
     let pkg_by_id: HashMap<&str, &CargoPackage> =
         meta.packages.iter().map(|p| (p.id.as_str(), p)).collect();
-    let deps_by_id: HashMap<&str, &[String]> = resolve
+    let deps_by_id: HashMap<&str, Vec<&str>> = resolve
         .nodes
         .iter()
-        .map(|n| (n.id.as_str(), n.dependencies.as_slice()))
+        .map(|n| (n.id.as_str(), n.non_dev_dependencies()))
         .collect();
     let features_by_id: HashMap<&str, &[String]> = resolve
         .nodes
@@ -726,8 +772,8 @@ fn read_cargo_closure_for_platform(
             }
         }
         if let Some(deps) = deps_by_id.get(id) {
-            for dep in *deps {
-                stack.push(dep.as_str());
+            for &dep in deps {
+                stack.push(dep);
             }
         }
     }
@@ -2666,6 +2712,72 @@ checksum = "bbb"
         assert!(
             !closure.lockfile_packages.contains("other_os_dep"),
             "non-matching target_os dependency must not appear in lockfile_packages: {:?}",
+            closure.lockfile_packages
+        );
+    }
+
+    #[test]
+    fn read_cargo_closure_excludes_dev_only_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        for (name, body) in [
+            ("normal_helper", "pub fn n() -> i64 { 1 }\n"),
+            ("build_helper", "pub fn b() -> i64 { 2 }\n"),
+            ("dev_only_helper", "pub fn d() -> i64 { 3 }\n"),
+        ] {
+            let sub = dir.join(name);
+            std::fs::create_dir_all(sub.join("src")).unwrap();
+            std::fs::write(
+                sub.join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+            )
+            .unwrap();
+            std::fs::write(sub.join("src/lib.rs"), body).unwrap();
+        }
+
+        let app = dir.join("app");
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [dependencies]\nnormal_helper = { path = \"../normal_helper\" }\n\n\
+             [build-dependencies]\nbuild_helper = { path = \"../build_helper\" }\n\n\
+             [dev-dependencies]\ndev_only_helper = { path = \"../dev_only_helper\" }\n",
+        )
+        .unwrap();
+        std::fs::write(app.join("src/lib.rs"), "pub fn x() -> i64 { 1 }\n").unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\"app\", \"normal_helper\", \"build_helper\", \"dev_only_helper\"]\n",
+        )
+        .unwrap();
+
+        let cargo = Cargo::find(RustOptions::default()).unwrap();
+        let status = cargo
+            .command(&dir)
+            .args(["generate-lockfile", "--offline"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "cargo generate-lockfile failed");
+
+        let closure = read_cargo_closure(
+            &app.join("Cargo.toml"),
+            &dir,
+            &crate::native_link::host_target_triple(),
+            RustOptions::default(),
+        )
+        .expect("read_cargo_closure should succeed offline");
+        assert!(closure.local_crate_names.contains("app"));
+        assert!(closure.local_crate_names.contains("normal_helper"));
+        assert!(closure.local_crate_names.contains("build_helper"));
+        assert!(
+            !closure.local_crate_names.contains("dev_only_helper"),
+            "dev-only dependency must be excluded from local_crate_names: {:?}",
+            closure.local_crate_names
+        );
+        assert!(
+            !closure.lockfile_packages.contains("dev_only_helper"),
+            "dev-only dependency must be excluded from lockfile_packages: {:?}",
             closure.lockfile_packages
         );
     }
