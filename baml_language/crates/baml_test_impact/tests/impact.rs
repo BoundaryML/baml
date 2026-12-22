@@ -3282,6 +3282,7 @@ fn workspace_projection_recomputes_positional_fingerprint_for_projected_dep_labe
     use baml_test_impact::{Assumptions, WorkspaceImpactGraph, select};
 
     let mut db = baml_db::ProjectDatabase::new();
+    db.ensure_stdlib_sources();
     let lib_dir = PathBuf::from("/ws/lib");
     let app_dir = PathBuf::from("/ws/app");
     let lib_root = db
@@ -3326,6 +3327,11 @@ test "unrelated" {
     )
     .unwrap();
 
+    assert!(
+        CheckedWorld::collect(&db, app_root).is_ok(),
+        "fixture must compile cleanly with stdlib installed"
+    );
+
     // Baseline built with only `[app_root]` (so `lib_root` is analyzed only as a
     // dependency with `dep_label = Some("lib")`), while head is built with both
     // `[app_root, lib_root]` (so `lib_root` starts as a target with
@@ -3345,6 +3351,21 @@ test "unrelated" {
             panic!("unexpected Selection::All: {reasons:?}")
         }
     }
+
+    // Confirm positional fingerprints are genuinely active on `settled`: shifting
+    // `lib.boom()` down by one blank line must select `settled` (and not `unrelated`).
+    db.add_or_update_file_in(
+        lib_root,
+        &lib_dir.join("baml_src/lib.baml"),
+        "\nfunction boom() -> int {\n    [][0]\n}\n",
+    )
+    .unwrap();
+    let shifted_snap =
+        WorkspaceImpactGraph::build(&db, &[app_root, lib_root], &no_rust).snapshot_for(app_root);
+    assert_eq!(
+        names(&select(&base_snap, &shifted_snap, &Assumptions::default())),
+        ["settled"]
+    );
 }
 
 #[test]
@@ -3399,4 +3420,35 @@ test "pure" { assert.equal(1, 1) }
         "BOXES[\"k\"].push(1); BOXES[\"k\"].push(2);",
     );
     assert_eq!(selected(base, &edited), ["publish", "reader", "writer"]);
+}
+
+#[test]
+fn nested_testset_lambda_writing_outer_binding_couples_writer_and_reader() {
+    let base_scalar = r#"
+testset "outer" {
+    let count = 0;
+    testset "inner" {
+        let bump = () -> { count += 1; };
+        test "writer" { bump(); }
+        test "reader" { assert.equal(count, 1) }
+        test "pure" { assert.equal(1, 1) }
+    }
+}
+"#;
+    let edited_scalar = edit(base_scalar, "bump();", "bump(); bump();");
+    assert_eq!(selected(base_scalar, &edited_scalar), ["reader", "writer"]);
+
+    let base_mut = r#"
+testset "outer" {
+    let xs: int[] = [];
+    testset "inner" {
+        let add = () -> { xs.push(1); };
+        test "writer" { add(); }
+        test "reader" { assert.equal(xs.length(), 1) }
+        test "pure" { assert.equal(1, 1) }
+    }
+}
+"#;
+    let edited_mut = edit(base_mut, "add();", "add(); add();");
+    assert_eq!(selected(base_mut, &edited_mut), ["reader", "writer"]);
 }

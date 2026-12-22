@@ -2741,6 +2741,12 @@ impl<'db, 'a> Builder<'db, 'a> {
                     for cap_key in &info.keys {
                         self.nodes[node].captured_reads.insert(cap_key.clone());
                         self.nodes[node].captured_writes.insert(cap_key.clone());
+                        if self.nodes[node].kind == NodeKind::TestSet {
+                            collector_lambda_writes
+                                .entry(node)
+                                .or_default()
+                                .insert(cap_key.clone());
+                        }
                     }
                 } else {
                     for cap_key in &info.keys {
@@ -2806,6 +2812,21 @@ impl<'db, 'a> Builder<'db, 'a> {
                             .entry(cap_key.clone())
                             .or_default()
                             .extend(info.mut_kinds.iter().cloned());
+                    }
+                }
+                if self.nodes[node].kind == NodeKind::TestSet && !info.mut_kinds.is_empty() {
+                    let node_mutated = &self.nodes[node].mutated;
+                    for cap_key in &info.keys {
+                        if mut_kinds_intersect(node_mutated, &info.mut_kinds) {
+                            collector_lambda_writes
+                                .entry(node)
+                                .or_default()
+                                .insert(cap_key.clone());
+                        }
+                        collector_lambda_mutable_caps
+                            .entry(node)
+                            .or_default()
+                            .push((cap_key.clone(), info.mut_kinds.clone()));
                     }
                 }
                 if info.may_hold_callable {
