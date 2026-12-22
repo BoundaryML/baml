@@ -2876,3 +2876,252 @@ test "other" { assert.equal(3, 3) }
     let del_t1 = edit(base, "    test \"t1\" { assert.equal(1, 1) }\n", "");
     assert_eq!(selected(base, &del_t1), ["t2"]);
 }
+
+#[test]
+fn nested_custom_runner_propagates_dirty_deletion_and_backward_writers() {
+    use baml_test_impact::RunFilter;
+
+    // Bug 1a & 1b: Outer custom runner wraps ordinary inner testset.
+    let base = r#"
+testset "outer" with testing.Sequential() {
+    testset "inner" {
+        test "t1" { assert.equal(1, 1) }
+        test "t2" { assert.equal(2, 2) }
+    }
+}
+"#;
+    // Editing `t1` must mark BOTH `outer` and `inner` RunFilter::All and select `t2`.
+    let edit_t1 = edit(base, "equal(1, 1)", "equal(10, 10)");
+    let (before, after) = snapshots(&[("main.baml", base)], &[("main.baml", &edit_t1)]);
+    let Selection::Some(sel) = select(&before, &after, &Assumptions::default()) else {
+        panic!("expected narrowed selection");
+    };
+    assert_eq!(names(&Selection::Some(sel.clone())), ["t1", "t2"]);
+    assert!(
+        sel.nested_only.is_empty(),
+        "ordinary inner testset under custom runner must NOT be filtered to Only: {:?}",
+        sel.nested_only
+    );
+    assert!(
+        sel.site_filters.values().all(|f| *f == RunFilter::All),
+        "both outer and inner must get RunFilter::All: {:?}",
+        sel.site_filters
+    );
+
+    // Deleting `t1` must still select `t2`!
+    let del_t1 = edit(base, "        test \"t1\" { assert.equal(1, 1) }\n", "");
+    assert_eq!(selected(base, &del_t1), ["t2"]);
+
+    // Bug 1c: Clean custom-runner testset pulled in by a backward writer for `G`
+    // also executes sibling `r_H`, so `w_H` must be pulled in as a backward writer!
+    let bug1c = r#"
+const G: int[] = [];
+const H: int[] = [];
+
+test "w_H" { H.push(1); }
+
+testset "outer" with testing.Sequential() {
+    testset "inner" {
+        test "w_G" { G.push(1); }
+        test "r_H" { assert.equal(H.length(), 1) }
+    }
+}
+
+test "r_G" { assert.equal(G.length(), 1) }
+"#;
+    let edit_rg = edit(bug1c, "G.length(), 1", "G.length() + 0, 1");
+    assert_eq!(selected(bug1c, &edit_rg), ["r_G", "r_H", "w_G", "w_H"]);
+}
+
+#[test]
+fn captured_local_dotted_path_and_transitive_helper_mutation() {
+    // Dotted path `xs.push(...)` / `xs.length()` AND transitive helper `push_one(xs)`.
+    let base = r#"
+function push_one(arr: int[]) -> void {
+    arr.push(1);
+}
+
+testset "cap_methods" {
+    let xs: int[] = [];
+    test "direct_push" { xs.push(1); }
+    test "reader" { assert.equal(xs.length(), 1) }
+    test "unrelated" { assert.equal(1, 1) }
+}
+
+testset "cap_helper" {
+    let ys: int[] = [];
+    test "helper_push" { push_one(ys); }
+    test "helper_reader" { assert.equal(ys.length(), 1) }
+}
+"#;
+    // Editing `direct_push` selects `reader` (not `unrelated`).
+    let edit_direct = edit(base, "xs.push(1);", "xs.push(2);");
+    assert_eq!(selected(base, &edit_direct), ["direct_push", "reader"]);
+
+    // Editing `push_one` selects BOTH `helper_push` AND `helper_reader`!
+    let edit_helper = edit(base, "arr.push(1);", "arr.push(99);");
+    assert_eq!(
+        selected(base, &edit_helper),
+        ["helper_push", "helper_reader"]
+    );
+
+    // Editing `helper_reader` pulls in `helper_push` via backward closure!
+    let edit_hreader = edit(base, "ys.length(), 1", "ys.length() + 0, 1");
+    assert_eq!(
+        selected(base, &edit_hreader),
+        ["helper_push", "helper_reader"]
+    );
+}
+
+#[test]
+fn captured_local_aliases_for_loop_and_collector_lambda_methods() {
+    let base = r#"
+testset "aliases" {
+    let xs: int[] = [0];
+    let ys = xs;
+    test "write_alias" { ys[0] = 1; }
+    test "read_orig" { assert.equal(xs[0], 1) }
+}
+
+testset "for_loop" {
+    for (let zs in [[0]]) {
+        test "loop_write" { zs[0] = 1; }
+        test "loop_read" { assert.equal(zs[0], 1) }
+    }
+}
+
+testset "lambda_method" {
+    let items: int[] = [];
+    let add = () -> void { items.push(1); };
+    test "call_add" { add(); }
+    test "check_items" { assert.equal(items.length(), 1) }
+}
+"#;
+    let edit_alias = edit(base, "ys[0] = 1;", "ys[0] = 2;");
+    assert_eq!(selected(base, &edit_alias), ["read_orig", "write_alias"]);
+
+    let edit_loop = edit(base, "zs[0] = 1;", "zs[0] = 2;");
+    assert_eq!(selected(base, &edit_loop), ["loop_read", "loop_write"]);
+
+    let edit_lambda = edit(base, "add();", "add(); add();");
+    assert_eq!(selected(base, &edit_lambda), ["call_add", "check_items"]);
+}
+
+#[test]
+fn phase_ordering_for_escaping_collector_and_dynamic_test_name() {
+    // Bug 3a: imperative/escaping testset registers a Phase-2 test reading `G`,
+    // written by a Phase-2 test `writer`.
+    let esc_base = r#"
+const G: int[] = [];
+
+testset "imperative" {
+    let reg = testing.registry();
+    reg.collector.register_test("dyn", () -> void { assert.equal(G.length(), 1) }, null);
+}
+
+test "writer" { G.push(1); }
+"#;
+    let edit_writer = edit(esc_base, "G.push(1);", "G.push(2);");
+    let (before, after) = snapshots(&[("main.baml", esc_base)], &[("main.baml", &edit_writer)]);
+    let Selection::Some(sel) = select(&before, &after, &Assumptions::default()) else {
+        panic!("expected narrowed selection");
+    };
+    assert!(
+        sel.reasons.keys().any(|k| k.contains("imperative")),
+        "editing Phase-2 writer must taint escaping Phase-1/2 testset: {:?}",
+        sel.reasons
+    );
+    assert!(
+        sel.reasons.keys().any(|k| k.contains("writer")),
+        "writer must be selected: {:?}",
+        sel.reasons
+    );
+
+    // Bug 3c: dynamic test name expression mutates `G` during Phase 1 registration,
+    // observed by collector `outer`'s Phase 1 setup!
+    let dyn_name_base = r#"
+const G: int[] = [];
+function mk_name() -> string { G.push(1); "t1" }
+
+testset "outer" {
+    test mk_name() { assert.equal(1, 1) }
+    let n = G.length();
+    test "check" { assert.equal(n, 1) }
+}
+"#;
+    let edit_mk = edit(dyn_name_base, "G.push(1);", "G.push(2);");
+    let sel = selected(dyn_name_base, &edit_mk);
+    assert!(
+        sel.iter().any(|s| s.contains("check")),
+        "editing Phase-1 dynamic test name expression must taint enclosing testset and its children: {sel:?}"
+    );
+}
+
+#[test]
+fn reordered_nested_siblings_are_detected() {
+    let base = r#"
+const G: int[] = [];
+
+testset "outer" {
+    testset "first" {
+        G.push(1);
+        test "a1" { assert.equal(1, 1) }
+    }
+    testset "second" {
+        let n = G.length();
+        test "b1" { assert.equal(n, 1) }
+    }
+}
+"#;
+    let swapped = r#"
+const G: int[] = [];
+
+testset "outer" {
+    testset "second" {
+        let n = G.length();
+        test "b1" { assert.equal(n, 1) }
+    }
+    testset "first" {
+        G.push(1);
+        test "a1" { assert.equal(1, 1) }
+    }
+}
+"#;
+    assert_eq!(selected(base, swapped), ["a1", "b1"]);
+}
+
+#[test]
+fn optional_chaining_mutation_on_nullable_global_container() {
+    let base = r#"
+const G: int[]? = [];
+
+test "writer" { G?.push(1); }
+test "reader" { assert.equal(G?.length(), 1) }
+test "pure" { assert.equal(1, 1) }
+"#;
+    let edit_w = edit(base, "G?.push(1);", "G?.push(2);");
+    assert_eq!(selected(base, &edit_w), ["reader", "writer"]);
+}
+
+#[test]
+fn potentially_failing_init_catches_div_assign_loops_and_operator_impl() {
+    for (label, code) in [
+        (
+            "div-assign",
+            "const X: int = { let a = 1; a /= 0; a };\ntest \"t\" { assert.equal(1, 1) }\n",
+        ),
+        (
+            "while-loop",
+            "const X: int = { let a = 0; while (a < 1) { a += 1; } a };\ntest \"t\" { assert.equal(1, 1) }\n",
+        ),
+    ] {
+        let mut world = World::new();
+        world.load(&[("main.baml", code)]);
+        assert!(world.compiles(), "{label}: {}", world.errors());
+        let g = ImpactGraph::build(&world.db, world.root);
+        assert!(
+            g.static_facts().has_potentially_failing_init,
+            "{label} must mark has_potentially_failing_init = true"
+        );
+    }
+}

@@ -420,19 +420,29 @@ pub fn select(
         head.roots.iter().map(|r| (r.key.as_str(), r)).collect();
     let init_order_changed = base.init_order != head.init_order;
 
-    // Parent -> children map across both sides (so deleted children still link
-    // to their enclosing custom-runner testset!).
+    // Parent -> children map across both sides (so deleted/re-parented children
+    // still link to every enclosing custom-runner/escaping-collector testset).
     let mut all_children: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut head_children: BTreeMap<&str, Vec<&RootSnapshot>> = BTreeMap::new();
-    let mut parent_of: BTreeMap<&str, &str> = BTreeMap::new();
-    let mut phase_of: BTreeMap<&str, u8> = BTreeMap::new();
+    let mut parents_of: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut min_write_phase: BTreeMap<&str, u8> = BTreeMap::new();
+    let mut max_read_phase: BTreeMap<&str, u8> = BTreeMap::new();
     let mut custom_runner_sets: BTreeSet<&str> = BTreeSet::new();
     for root in base.roots.iter().chain(&head.roots) {
         let key = root.key.as_str();
-        phase_of.insert(key, root.kind.phase());
+        let wp = root.kind.min_write_phase();
+        min_write_phase
+            .entry(key)
+            .and_modify(|p| *p = (*p).min(wp))
+            .or_insert(wp);
+        let rp = root.kind.max_read_phase();
+        max_read_phase
+            .entry(key)
+            .and_modify(|p| *p = (*p).max(rp))
+            .or_insert(rp);
         if let Some(parent) = root.parent.as_deref() {
             all_children.entry(parent).or_default().insert(key);
-            parent_of.insert(key, parent);
+            parents_of.entry(key).or_default().insert(parent);
         }
         if matches!(
             root.kind,
@@ -452,6 +462,27 @@ pub fn select(
             head_children.entry(parent).or_default().push(root);
         }
     }
+    let has_custom_ancestor = |start: &str| -> bool {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut stack: Vec<&str> = parents_of
+            .get(start)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        while let Some(anc) = stack.pop() {
+            if !seen.insert(anc) {
+                continue;
+            }
+            if custom_runner_sets.contains(anc) {
+                return true;
+            }
+            if let Some(ps) = parents_of.get(anc) {
+                stack.extend(ps.iter().copied());
+            }
+        }
+        false
+    };
 
     // Direct changed roots, by key, on either side.
     let mut changed: BTreeSet<&str> = BTreeSet::new();
@@ -485,7 +516,9 @@ pub fn select(
         }
     }
 
-    // Reordered stateful tests (top-level or siblings in the same file).
+    // Reordered stateful tests (top-level or nested siblings inside a testset),
+    // and any reordered sibling under a custom-runner / escaping-collector
+    // testset (whose runner can observe child registration order even for pure tests).
     let stateful: BTreeSet<&str> = base
         .roots
         .iter()
@@ -496,7 +529,7 @@ pub fn select(
         .map(|root| root.key.as_str())
         .collect();
     for (key, _) in reordered_tests(base, head) {
-        if stateful.contains(key) {
+        if stateful.contains(key) || has_custom_ancestor(key) {
             changed.insert(key);
         }
     }
@@ -561,7 +594,7 @@ pub fn select(
     let mut expanded_custom: BTreeSet<&str> = BTreeSet::new();
     while let Some(key) = queue.pop() {
         let origin = dirty_origin[key];
-        let w_phase = phase_of.get(key).copied().unwrap_or(0);
+        let w_phase = min_write_phase.get(key).copied().unwrap_or(0);
 
         // (a) Down: if a `TestSet` collector is dirty, every nested child is dirty.
         if let Some(children) = all_children.get(key) {
@@ -574,10 +607,11 @@ pub fn select(
             }
         }
 
-        // (b) Forward (causal `phase(w) <= phase(r)`): dirty writer taints readers.
+        // (b) Forward (causal `min_write_phase(w) <= max_read_phase(r)`):
+        //     dirty writer taints readers.
         for &state in writes_both.get(key).into_iter().flatten() {
             for &reader in readers_both.get(state).into_iter().flatten() {
-                let r_phase = phase_of.get(reader).copied().unwrap_or(2);
+                let r_phase = max_read_phase.get(reader).copied().unwrap_or(2);
                 if w_phase <= r_phase && !is_dirty.contains_key(reader) {
                     is_dirty.insert(reader, DirtyCause::SharedState { via: origin, state });
                     dirty_origin.insert(reader, origin);
@@ -586,30 +620,54 @@ pub fn select(
             }
         }
 
-        // (c) Custom aggregate runner: a dirty (or deleted) child taints all siblings.
-        if let Some(&parent) = parent_of.get(key)
-            && custom_runner_sets.contains(parent)
-            && expanded_custom.insert(parent)
-        {
-            for &sibling in all_children.get(parent).into_iter().flatten() {
-                if !is_dirty.contains_key(sibling) {
+        // (c) Custom aggregate runner / escaping collector: a dirty (or deleted)
+        //     descendant taints EVERY enclosing custom-runner ancestor itself,
+        //     which in turn marks that ancestor's full subtree dirty via (a).
+        let mut anc_seen: BTreeSet<&str> = BTreeSet::new();
+        let mut anc_stack: Vec<&str> = parents_of.get(key).into_iter().flatten().copied().collect();
+        while let Some(anc) = anc_stack.pop() {
+            if !anc_seen.insert(anc) {
+                continue;
+            }
+            if custom_runner_sets.contains(anc) && expanded_custom.insert(anc) {
+                if !is_dirty.contains_key(anc) {
                     is_dirty.insert(
-                        sibling,
+                        anc,
                         DirtyCause::CustomRunner {
-                            testset: parent,
+                            testset: anc,
                             via: origin,
                         },
                     );
-                    dirty_origin.insert(sibling, origin);
-                    queue.push(sibling);
+                    dirty_origin.insert(anc, origin);
+                    queue.push(anc);
                 }
+                for &child in all_children.get(anc).into_iter().flatten() {
+                    if !is_dirty.contains_key(child) {
+                        is_dirty.insert(
+                            child,
+                            DirtyCause::CustomRunner {
+                                testset: anc,
+                                via: origin,
+                            },
+                        );
+                        dirty_origin.insert(child, origin);
+                        queue.push(child);
+                    }
+                }
+            }
+            if let Some(ps) = parents_of.get(anc) {
+                anc_stack.extend(ps.iter().copied());
             }
         }
     }
 
-    // ── Step 2: `should_run` backward search over `head` (Up + Backward R->W) ──
+    // ── Step 2: `should_run` backward search over `head` (Up + Backward R->W + CustomDown) ──
     // Clean helpers pulled in here do NOT enter `is_dirty`.
     let mut should_run: BTreeSet<&str> = BTreeSet::new();
+    // Clean `TestSet`s in `head` that must run with `RunFilter::All` (either
+    // they have `custom_runner || collector_escapes`, or they sit under one
+    // that entered `should_run`).
+    let mut force_all_sets: BTreeSet<&str> = BTreeSet::new();
     // For clean writers pulled in by backward faithfulness: `writer -> (for_reader, state)`.
     let mut required_writer: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
     let mut run_queue: Vec<&str> = Vec::new();
@@ -621,17 +679,47 @@ pub fn select(
         }
     }
     while let Some(key) = run_queue.pop() {
-        let r_phase = phase_of.get(key).copied().unwrap_or(2);
+        let r_phase = max_read_phase.get(key).copied().unwrap_or(2);
         // (a) Up: child in `should_run` requires enclosing parent `testset` to collect.
         if let Some(parent) = head_by_key.get(key).and_then(|r| r.parent.as_deref())
             && should_run.insert(parent)
         {
             run_queue.push(parent);
         }
-        // (b) Backward (causal `phase(w) <= phase(r)`): reader requires clean writers.
+        // (b) CustomDown: if a `head` `TestSet` with `custom_runner || collector_escapes`
+        //     (or a `TestSet` inside one) enters `should_run`, runtime executes its
+        //     entire subtree (`RunFilter::All`), so every descendant MUST enter
+        //     `should_run` to pull in its backward R->W writers as well!
+        if matches!(
+            head_by_key.get(key).map(|r| &r.kind),
+            Some(
+                RootKind::TestSet {
+                    custom_runner: true,
+                    ..
+                } | RootKind::TestSet {
+                    collector_escapes: true,
+                    ..
+                }
+            )
+        ) {
+            force_all_sets.insert(key);
+        }
+        if force_all_sets.contains(key) {
+            for child in head_children.get(key).into_iter().flatten() {
+                let child_key = child.key.as_str();
+                let child_is_set = matches!(child.kind, RootKind::TestSet { .. });
+                let newly_forced = child_is_set && force_all_sets.insert(child_key);
+                let newly_run = should_run.insert(child_key);
+                if newly_run || newly_forced {
+                    run_queue.push(child_key);
+                }
+            }
+        }
+        // (c) Backward (causal `min_write_phase(w) <= max_read_phase(r)`):
+        //     reader requires clean writers.
         for &state in reads_head.get(key).into_iter().flatten() {
             for &writer in writers_head.get(state).into_iter().flatten() {
-                let w_phase = phase_of.get(writer).copied().unwrap_or(0);
+                let w_phase = min_write_phase.get(writer).copied().unwrap_or(0);
                 if w_phase <= r_phase && should_run.insert(writer) {
                     required_writer.entry(writer).or_insert((key, state));
                     run_queue.push(writer);
@@ -647,7 +735,7 @@ pub fn select(
         let key = root.key.as_str();
         match &root.kind {
             RootKind::Initializer => continue,
-            RootKind::Test { site } => {
+            RootKind::Test { site, .. } => {
                 known.push(site.clone());
                 selected.total += 1;
                 if should_run.contains(key) {
@@ -680,7 +768,11 @@ pub fn select(
                 }
                 let filter = if !should_run.contains(key) {
                     RunFilter::Skip
-                } else if is_dirty.contains_key(key) || *collector_escapes || *custom_runner {
+                } else if is_dirty.contains_key(key)
+                    || *collector_escapes
+                    || *custom_runner
+                    || force_all_sets.contains(key)
+                {
                     RunFilter::All
                 } else {
                     let keep: BTreeSet<String> = direct_children
@@ -799,37 +891,48 @@ fn external(io: Io) -> bool {
     io.reads_external || io.writes_external
 }
 
-/// The tests on both sides of every file whose tests, among those in both
-/// revisions, come in a different order. A test's site is `<file>#<index>`,
-/// its position among the file's test declarations.
+/// The tests/testsets on both sides of every container (top-level file or
+/// enclosing `testset`) whose common children come in a different order.
+///
+/// Top-level sites use `<file>#<index>`; nested sites use `<parent>@<offset>`.
 fn reordered_tests<'a>(
     base: &'a ImpactSnapshot,
     head: &'a ImpactSnapshot,
 ) -> Vec<(&'a str, &'a str)> {
-    fn order(snapshot: &ImpactSnapshot) -> BTreeMap<&str, Vec<(usize, &str)>> {
-        let mut files: BTreeMap<&str, Vec<(usize, &str)>> = BTreeMap::new();
+    fn order(snapshot: &ImpactSnapshot) -> BTreeMap<(bool, &str), Vec<(usize, &str)>> {
+        let mut groups: BTreeMap<(bool, &str), Vec<(usize, &str)>> = BTreeMap::new();
         for root in &snapshot.roots {
-            if root.parent.is_none()
-                && let Some(site) = root.kind.site()
-                && let Some((file, index)) = site.rsplit_once('#')
+            let Some(site) = root.kind.site() else {
+                continue;
+            };
+            if let Some(parent) = root.parent.as_deref() {
+                if let Some((_, offset)) = site.rsplit_once('@')
+                    && let Ok(offset) = offset.parse::<usize>()
+                {
+                    groups
+                        .entry((true, parent))
+                        .or_default()
+                        .push((offset, root.key.as_str()));
+                }
+            } else if let Some((file, index)) = site.rsplit_once('#')
                 && let Ok(index) = index.parse::<usize>()
             {
-                files
-                    .entry(file)
+                groups
+                    .entry((false, file))
                     .or_default()
                     .push((index, root.key.as_str()));
             }
         }
-        for tests in files.values_mut() {
+        for tests in groups.values_mut() {
             tests.sort_unstable();
         }
-        files
+        groups
     }
     let before = order(base);
     let after = order(head);
     let mut out = Vec::new();
-    for (file, old) in &before {
-        let Some(new) = after.get(file) else {
+    for (group_key, old) in &before {
+        let Some(new) = after.get(group_key) else {
             continue;
         };
         let in_new: BTreeSet<&str> = new.iter().map(|&(_, key)| key).collect();
@@ -844,7 +947,7 @@ fn reordered_tests<'a>(
             .filter(|key| in_old.contains(key));
         if !old_common.eq(new_common) {
             for &(_, key) in old.iter().chain(new) {
-                out.push((key, *file));
+                out.push((key, group_key.1));
             }
         }
     }
@@ -861,6 +964,7 @@ mod tests {
             key: key.to_string(),
             kind: RootKind::Test {
                 site: format!("site:{key}"),
+                dynamic_registration: false,
             },
             parent: None,
             display: key.to_string(),
@@ -990,6 +1094,7 @@ mod tests {
         y.key = "y".into();
         y.kind = RootKind::Test {
             site: "site:y".into(),
+            dynamic_registration: false,
         };
         y.fingerprint = Fingerprint(4);
         let base = snap(vec![test("w", 1, &["G"]), test("r", 2, &["G"]), x, y]);

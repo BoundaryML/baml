@@ -600,6 +600,14 @@ impl TestSummary {
         }
     }
 
+    /// For a package short-circuited with zero selected tests.
+    fn no_tests_selected() -> Self {
+        Self {
+            outcome: "pass".to_owned(),
+            ..Self::default()
+        }
+    }
+
     fn nothing_selected(&self) -> bool {
         self.total == 0 && self.skipped == 0 && !self.skipped_unknown
     }
@@ -1032,7 +1040,7 @@ impl TestArgs {
             && can_short_circuit_package(has_throwing_init, facts, precomputed.selected.as_ref())
         {
             if !invocation.list {
-                report.summary = Some(TestSummary::default());
+                report.summary = Some(TestSummary::no_tests_selected());
             }
             return Ok(ExitCode::Success);
         }
@@ -2109,7 +2117,7 @@ impl TestArgs {
                     {
                         let part = TestReport {
                             tests: Vec::new(),
-                            summary: (!list).then(TestSummary::default),
+                            summary: (!list).then(TestSummary::no_tests_selected),
                             why: precomputed.why,
                         };
                         pkg_results.push(PkgResult::Done {
@@ -2405,6 +2413,19 @@ impl TestArgs {
                         && let Some((db, _)) = shared_db.as_mut()
                     {
                         let batch_all_pure = run.iter().all(|(_, _, _, bi)| batched[*bi].is_pure);
+                        let no_immediate = run.iter().all(|(_, _, _, bi)| {
+                            batched[*bi].invocation.fail_fast != FailFast::Immediate
+                        });
+                        let total_conc = usize::try_from(max_concurrency).unwrap_or(1).max(1);
+                        let active_pkgs = if batch_all_pure && no_immediate && run.len() >= 2 {
+                            total_conc.min(run.len()).max(1)
+                        } else {
+                            1
+                        };
+                        // Split concurrency budget across active package drivers so
+                        // `active_pkgs * pkg_max_concurrency <= total_conc`.
+                        let pkg_max_concurrency =
+                            i64::try_from((total_conc / active_pkgs).max(1)).unwrap_or(1);
                         let unified_attempt: Result<Option<Vec<BatchedOutcome>>> = (|| {
                             let mut harness_entries = Vec::with_capacity(run.len());
                             for (_, _, _, bi) in &run {
@@ -2418,7 +2439,7 @@ impl TestArgs {
                                         (s.sites.as_slice(), &s.nested_only, s.known.as_deref())
                                     }),
                                     &item.priorities,
-                                    max_concurrency,
+                                    pkg_max_concurrency,
                                     test_timeout_ms,
                                     item.fail_fast,
                                     true,
@@ -2471,7 +2492,7 @@ impl TestArgs {
                                 })?;
                             }
                             let harness_source =
-                                render_workspace_native_harness(&harness_entries, batch_all_pure);
+                                render_workspace_native_harness(&harness_entries, active_pkgs);
                             let harness_file =
                                 harness_dir.join("__baml_workspace_test_driver__.baml");
                             db.add_test_driver(harness_root, &harness_file, &harness_source)?;
@@ -3323,7 +3344,7 @@ impl TestArgs {
                     {
                         let part = TestReport {
                             tests: Vec::new(),
-                            summary: (!list).then(TestSummary::default),
+                            summary: (!list).then(TestSummary::no_tests_selected),
                             why: precomputed.why,
                         };
                         actions.push(VmAction::Done {
@@ -3946,8 +3967,13 @@ impl TestArgs {
         rt: &tokio::runtime::Runtime,
         reporter: &Reporter,
     ) -> Vec<(String, Option<String>, bool, ExitCode, TestReport)> {
-        let total_conc = resolved_max_concurrency(self.max_concurrency);
-        let per_pkg_conc = (total_conc / i64::try_from(batch.len()).unwrap_or(1)).max(1);
+        let total_conc = usize::try_from(resolved_max_concurrency(self.max_concurrency))
+            .unwrap_or(1)
+            .max(1);
+        let active_pkgs = total_conc.min(batch.len()).max(1);
+        // Bound concurrent package runners to `active_pkgs` and divide slots so
+        // `active_pkgs * per_pkg_conc <= total_conc` always holds (including `--max-concurrency 1`).
+        let per_pkg_conc = i64::try_from((total_conc / active_pkgs).max(1)).unwrap_or(1);
         let test_timeout_ms = resolved_test_timeout_ms(self.test_timeout);
 
         struct PreparedVm {
@@ -4035,17 +4061,23 @@ impl TestArgs {
             (0..prepared.len()).map(|_| None).collect();
 
         rt.block_on(async {
+            let sem = Arc::new(tokio::sync::Semaphore::new(active_pkgs));
             let mut join_set = tokio::task::JoinSet::new();
             for (pos, item) in prepared.iter().enumerate() {
                 let Ok(engine) = &item.engine else {
                     continue;
                 };
                 let engine = Arc::clone(engine);
+                let sem = Arc::clone(&sem);
                 let invocation = item.invocation.clone();
                 let selected = item.precomputed.selected.clone();
                 let fail_fast = item.precomputed.fail_fast;
                 let priorities = item.priorities.clone();
                 join_set.spawn(async move {
+                    let _permit = sem
+                        .acquire_owned()
+                        .await
+                        .expect("concurrency semaphore is never closed");
                     let cancel = CancellationToken::new();
                     let registry = match engine
                         .call_function_bound_args(
@@ -5034,25 +5066,39 @@ fn unique_harness_dir(base: &Path, occupied: &[PathBuf]) -> PathBuf {
     }
 }
 
-fn render_workspace_native_harness(entries: &[(&str, &str, bool)], parallel: bool) -> String {
+fn render_workspace_native_harness(
+    entries: &[(&str, &str, bool)],
+    max_parallel_pkgs: usize,
+) -> String {
     use std::fmt::Write as _;
 
-    if parallel && entries.len() >= 2 && entries.iter().all(|&(_, _, stop)| !stop) {
-        let mut spawns = String::new();
-        for &(edge_name, fn_name, _) in entries {
-            let _ = writeln!(spawns, "        spawn {{ {edge_name}.{fn_name}() }},");
+    if max_parallel_pkgs >= 2 && entries.len() >= 2 && entries.iter().all(|&(_, _, stop)| !stop) {
+        let mut body = String::new();
+        for (wave_idx, chunk) in entries.chunks(max_parallel_pkgs).enumerate() {
+            if chunk.len() == 1 {
+                let (edge_name, fn_name, _) = chunk[0];
+                let _ = writeln!(body, "    let __w_{wave_idx} = {edge_name}.{fn_name}();");
+                let _ = writeln!(body, "    __parts.push(__w_{wave_idx}.0);");
+            } else {
+                let _ = writeln!(body, "    let __futs_{wave_idx} = [");
+                for &(edge_name, fn_name, _) in chunk {
+                    let _ = writeln!(body, "        spawn {{ {edge_name}.{fn_name}() }},");
+                }
+                let _ = writeln!(body, "    ];");
+                let _ = writeln!(
+                    body,
+                    "    let __res_{wave_idx} = await baml.future.all(__futs_{wave_idx});"
+                );
+                let _ = writeln!(body, "    for (let __r in __res_{wave_idx}) {{");
+                let _ = writeln!(body, "        __parts.push(__r.0);");
+                let _ = writeln!(body, "    }}");
+            }
         }
         return format!(
             "\
 function {WORKSPACE_NATIVE_TEST_DRIVER_FN}() -> string {{
-    let __futs = [
-{spawns}    ];
-    let __results = await baml.future.all(__futs);
     let __parts: string[] = [];
-    for (let __r in __results) {{
-        __parts.push(__r.0);
-    }}
-    __parts.join(\"\\n\")
+{body}    __parts.join(\"\\n\")
 }}
 "
         );
@@ -7042,7 +7088,7 @@ args = ["--color", "never", "--log", "warn"]
                 ("__baml_ws_pkg_0", "__baml_native_test_driver__", true),
                 ("__baml_ws_pkg_1", "__baml_native_test_driver__", false),
             ],
-            false,
+            1,
         );
         assert!(src.contains("function __baml_workspace_test_driver__() -> string"));
         assert!(src.contains("__baml_ws_pkg_0.__baml_native_test_driver__()"));
@@ -7052,17 +7098,44 @@ args = ["--color", "never", "--log", "warn"]
     }
 
     #[test]
-    fn workspace_native_harness_runs_pure_packages_concurrently() {
+    fn workspace_native_harness_runs_pure_packages_in_concurrency_bounded_waves() {
         let src = render_workspace_native_harness(
             &[
                 ("__baml_ws_pkg_0", "__baml_native_test_driver__", false),
                 ("__baml_ws_pkg_1", "__baml_native_test_driver__", false),
+                ("__baml_ws_pkg_2", "__baml_native_test_driver__", false),
             ],
-            true,
+            2,
         );
         assert!(src.contains("spawn { __baml_ws_pkg_0.__baml_native_test_driver__() }"));
         assert!(src.contains("spawn { __baml_ws_pkg_1.__baml_native_test_driver__() }"));
-        assert!(src.contains("await baml.future.all(__futs)"));
+        assert!(src.contains("await baml.future.all(__futs_0)"));
+        // Third package runs in wave 1 (sequential singleton wave) so at most 2 run concurrently.
+        assert!(src.contains("let __w_1 = __baml_ws_pkg_2.__baml_native_test_driver__();"));
+
+        // `max_parallel_pkgs == 1` falls back to sequential execution (no `spawn`).
+        let seq = render_workspace_native_harness(
+            &[
+                ("__baml_ws_pkg_0", "__baml_native_test_driver__", false),
+                ("__baml_ws_pkg_1", "__baml_native_test_driver__", false),
+            ],
+            1,
+        );
+        assert!(!seq.contains("spawn {"));
+    }
+
+    #[test]
+    fn short_circuit_summary_preserves_pass_outcome_when_merged() {
+        let mut combined = TestSummary {
+            outcome: "pass".into(),
+            passed: 2,
+            total: 2,
+            ..TestSummary::default()
+        };
+        combined.merge(TestSummary::no_tests_selected());
+        assert_eq!(combined.outcome, "pass");
+        assert_eq!(combined.passed, 2);
+        assert_eq!(combined.total, 2);
     }
 
     #[test]

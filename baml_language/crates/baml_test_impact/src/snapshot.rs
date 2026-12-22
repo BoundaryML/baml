@@ -192,7 +192,14 @@ pub fn io_of_effects<'a>(effects: impl IntoIterator<Item = &'a str>) -> Io {
 pub enum RootKind {
     /// A top-level or nested `test` leaf; `site` is the static key it registers
     /// under at run time (`TestRegistry.retain_site_tree`).
-    Test { site: String },
+    Test {
+        site: String,
+        /// True when the test's name expression is non-literal or a `with <runner>`
+        /// expression is attached — both evaluate during Phase 1 registration,
+        /// so writes from this root can be observed by Phase 1 `testset` collectors.
+        #[serde(default)]
+        dynamic_registration: bool,
+    },
     /// A top-level or nested `testset` collector; `site` is its static key.
     TestSet {
         site: String,
@@ -213,7 +220,7 @@ impl RootKind {
     /// The runtime registration site for a `Test` or `TestSet` root.
     pub fn site(&self) -> Option<&str> {
         match self {
-            RootKind::Test { site } | RootKind::TestSet { site, .. } => Some(site.as_str()),
+            RootKind::Test { site, .. } | RootKind::TestSet { site, .. } => Some(site.as_str()),
             RootKind::Initializer => None,
         }
     }
@@ -223,7 +230,17 @@ impl RootKind {
     /// offsets shift above a nested test).
     pub fn same_shape(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Initializer, Self::Initializer) | (Self::Test { .. }, Self::Test { .. }) => true,
+            (Self::Initializer, Self::Initializer) => true,
+            (
+                Self::Test {
+                    dynamic_registration: a_dyn,
+                    ..
+                },
+                Self::Test {
+                    dynamic_registration: b_dyn,
+                    ..
+                },
+            ) => a_dyn == b_dyn,
             (
                 Self::TestSet {
                     custom_runner: a_cr,
@@ -240,13 +257,38 @@ impl RootKind {
         }
     }
 
-    /// Causal execution phase: `0` for global initializers, `1` for testset
-    /// collectors, `2` for leaf tests.
-    pub fn phase(&self) -> u8 {
+    /// Earliest causal execution phase in which this root can perform a write:
+    /// `0` for global initializers, `1` for testset collectors and tests whose
+    /// `name`/`runner` registration expression executes in Phase 1, `2` for
+    /// ordinary leaf tests.
+    pub fn min_write_phase(&self) -> u8 {
         match self {
             RootKind::Initializer => 0,
-            RootKind::TestSet { .. } => 1,
-            RootKind::Test { .. } => 2,
+            RootKind::TestSet { .. }
+            | RootKind::Test {
+                dynamic_registration: true,
+                ..
+            } => 1,
+            RootKind::Test {
+                dynamic_registration: false,
+                ..
+            } => 2,
+        }
+    }
+
+    /// Latest causal execution phase in which this root can observe a write:
+    /// `0` for global initializers, `1` for ordinary testset collectors, `2`
+    /// for leaf tests and for testsets with custom runners or escaping
+    /// collectors (which execute code in Phase 2).
+    pub fn max_read_phase(&self) -> u8 {
+        match self {
+            RootKind::Initializer => 0,
+            RootKind::TestSet {
+                custom_runner: false,
+                collector_escapes: false,
+                ..
+            } => 1,
+            RootKind::TestSet { .. } | RootKind::Test { .. } => 2,
         }
     }
 }

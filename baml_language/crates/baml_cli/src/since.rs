@@ -396,7 +396,6 @@ pub(crate) fn analyze_workspace(
     }
 
     let mut per_package: HashMap<SourceRoot, Impact> = HashMap::new();
-    let mut rust_impact = RustImpact::default();
     let mut tier2_guards_by_root: HashMap<SourceRoot, DiscoveryInputGuard> = HashMap::new();
 
     struct PendingTarget {
@@ -411,6 +410,11 @@ pub(crate) fn analyze_workspace(
         top: PathBuf,
         commit: String,
         changed_base_files: HashMap<SourceRoot, BTreeMap<PathBuf, String>>,
+        /// Per-baseline-group Rust impact (kept strictly isolated across
+        /// distinct `(top, commit)` groups so different `--since` revisions
+        /// sharing a Rust dependency never overwrite each other's dirty items).
+        rust_impact: RustImpact,
+        target_roots: Vec<SourceRoot>,
     }
 
     let mut pending_targets: Vec<PendingTarget> = Vec::new();
@@ -496,6 +500,8 @@ pub(crate) fn analyze_workspace(
                 top,
                 commit,
                 changed_base_files: HashMap::new(),
+                rust_impact: RustImpact::default(),
+                target_roots: Vec::new(),
             });
             continue;
         }
@@ -547,6 +553,8 @@ pub(crate) fn analyze_workspace(
                     top,
                     commit,
                     changed_base_files: HashMap::new(),
+                    rust_impact: RustImpact::default(),
+                    target_roots: Vec::new(),
                 });
                 continue;
             }
@@ -611,34 +619,36 @@ pub(crate) fn analyze_workspace(
             })
             .collect();
         let mut group_rust_impact = RustImpact::default();
+        // Capture Tier 1 dirtiness BEFORE Tier 2 narrowing so comment-only edits
+        // in sibling path crates still invalidate tests with `FsRead`.
+        let mut group_tier1_dirty: std::collections::HashSet<SourceRoot> =
+            std::collections::HashSet::new();
         for (sr, pkg_impact) in tier1_results {
             if pkg_impact != PackageRustImpact::Clean {
+                group_tier1_dirty.insert(sr);
                 group_rust_impact.packages.insert(sr, pkg_impact);
             }
         }
 
         // Tier 2 narrowing ONCE for all active targets in this group.
+        let group_target_roots: Vec<SourceRoot> = active_req_indices
+            .iter()
+            .map(|&i| requests[i].root)
+            .collect();
         if let Some(ctx) = active_req_indices
             .iter()
             .find_map(|&idx| requests[idx].rust_ctx.as_ref())
             && !group_rust_impact.is_empty()
         {
-            let target_roots: Vec<SourceRoot> = active_req_indices
-                .iter()
-                .map(|&i| requests[i].root)
-                .collect();
             let guards = narrow_with_tier2_roots(
                 db,
-                &target_roots,
+                &group_target_roots,
                 &top,
                 &commit,
                 ctx,
                 &mut group_rust_impact,
             );
             tier2_guards_by_root.extend(guards);
-        }
-        for (sr, pkg_impact) in group_rust_impact.packages {
-            rust_impact.packages.insert(sr, pkg_impact);
         }
 
         let mut changed_base_files: HashMap<SourceRoot, BTreeMap<PathBuf, String>> = HashMap::new();
@@ -675,10 +685,11 @@ pub(crate) fn analyze_workspace(
                 };
                 if let Some(&sr) = root_by_dir.get(&pkg_root) {
                     closure_roots.push(sr);
-                    if rust_impact
-                        .packages
-                        .get(&sr)
-                        .is_some_and(|imp| *imp != PackageRustImpact::Clean)
+                    if group_tier1_dirty.contains(&sr)
+                        || group_rust_impact
+                            .packages
+                            .get(&sr)
+                            .is_some_and(|imp| *imp != PackageRustImpact::Clean)
                     {
                         any_rust_impact = true;
                     }
@@ -730,40 +741,49 @@ pub(crate) fn analyze_workspace(
             top,
             commit,
             changed_base_files,
+            rust_impact: group_rust_impact,
+            target_roots: group_target_roots,
         });
     }
 
-    // 2. Build ONE shared `WorkspaceImpactGraph` for `current` across ALL requests
-    //    (so we also get exact `StaticTestFacts` for every package, including fallbacks).
+    // 2. Build ONE clean `WorkspaceImpactGraph` for `current` across ALL requests
+    //    (gives exact `StaticTestFacts`, serves all Rust-clean groups, and serves
+    //    as `base_snap` for Rust-only changes). For any baseline group with
+    //    non-empty `rust_impact`, build a group-isolated salted `WorkspaceImpactGraph`
+    //    so distinct `--since` baselines sharing a Rust dependency never overwrite
+    //    each other's dirty items.
     baml_db::prime_inference_parallel(db);
     let all_target_roots: Vec<SourceRoot> = requests.iter().map(|r| r.root).collect();
-    let head_graph = WorkspaceImpactGraph::build(db, &all_target_roots, &rust_impact);
+    let clean_head_graph =
+        WorkspaceImpactGraph::build(db, &all_target_roots, &RustImpact::default());
     let mut static_facts: HashMap<SourceRoot, StaticTestFacts> = HashMap::new();
     for &sr in &all_target_roots {
-        static_facts.insert(sr, head_graph.static_facts(sr));
+        static_facts.insert(sr, clean_head_graph.static_facts(sr));
     }
 
-    // 3. Fast path: targets with NO BAML changes.
-    let rust_only_roots: Vec<SourceRoot> = pending_targets
+    let group_head_graphs: Vec<Option<WorkspaceImpactGraph>> = group_states
         .iter()
-        .filter(|t| !t.any_baml_changed && t.rust_sources_changed)
-        .map(|t| requests[t.req_idx].root)
+        .map(|state| {
+            (!state.rust_impact.is_empty() && !state.target_roots.is_empty())
+                .then(|| WorkspaceImpactGraph::build(db, &state.target_roots, &state.rust_impact))
+        })
         .collect();
-    let clean_head_graph = (!rust_only_roots.is_empty())
-        .then(|| WorkspaceImpactGraph::build(db, &rust_only_roots, &RustImpact::default()));
+    let head_graph_for = |group_idx: usize| -> &WorkspaceImpactGraph {
+        group_head_graphs[group_idx]
+            .as_ref()
+            .unwrap_or(&clean_head_graph)
+    };
 
+    // 3. Fast path: targets with NO BAML changes.
     let mut baml_changed_by_group: HashMap<usize, Vec<usize>> = HashMap::new();
     for (p_idx, target) in pending_targets.iter().enumerate() {
         let req = &requests[target.req_idx];
         if !target.any_baml_changed {
-            let mut head_snap = head_graph.snapshot_for(req.root);
+            let mut head_snap = head_graph_for(target.group_idx).snapshot_for(req.root);
             let selection = if !target.rust_sources_changed {
                 baml_test_impact::select(&head_snap, &head_snap, &req.assumptions)
             } else {
-                let base_snap = clean_head_graph
-                    .as_ref()
-                    .expect("built when rust_only_roots non-empty")
-                    .snapshot_for(req.root);
+                let base_snap = clean_head_graph.snapshot_for(req.root);
                 if head_snap.sources == base_snap.sources {
                     head_snap.sources =
                         baml_test_impact::Fingerprint(head_snap.sources.0.wrapping_add(1));
@@ -909,7 +929,7 @@ pub(crate) fn analyze_workspace(
             let target = &pending_targets[p_idx];
             let req = &requests[target.req_idx];
             let base_snap = base_graph.snapshot_for(base_sr);
-            let mut head_snap = head_graph.snapshot_for(req.root);
+            let mut head_snap = head_graph_for(target.group_idx).snapshot_for(req.root);
             if target.rust_sources_changed && head_snap.sources == base_snap.sources {
                 head_snap.sources =
                     baml_test_impact::Fingerprint(head_snap.sources.0.wrapping_add(1));

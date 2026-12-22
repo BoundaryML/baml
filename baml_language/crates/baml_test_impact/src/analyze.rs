@@ -58,7 +58,7 @@
 //!   fingerprint also covers the exact text and position of every node it
 //!   reaches: a blank line above a function changes a stack frame's line.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use baml_base::{LangPackage, Name, SourceFile, SourceRoot, SourceRootKind, line_index::LineIndex};
 use baml_compiler2_ast::{
@@ -269,8 +269,11 @@ struct Node {
     direct_global_writes: BTreeSet<usize>,
     /// Captured-local keys (`"$capture:..."`) read by this nested test/testset.
     captured_reads: BTreeSet<String>,
-    /// Captured-local keys (`"$capture:..."`) written by this nested test/testset.
+    /// Captured-local keys (`"$capture:..."`) directly written by this nested test/testset.
     captured_writes: BTreeSet<String>,
+    /// Mutable type families associated with each captured-local key read by
+    /// this node, checked against transitive `reach_mutated` in `compute_reach_facts`.
+    captured_read_kinds: BTreeMap<String, BTreeSet<MutatedKind>>,
     /// For a class or enum: its index among the package's classes (or enums)
     /// in declaration order. The engine numbers them this way, and the
     /// number can show, as in a value's structural hash.
@@ -284,6 +287,9 @@ struct Node {
     /// For a testset: whether its collector parameter escapes or calls
     /// `testing.registry()` directly.
     collector_escapes: bool,
+    /// For a test: whether its name expression is non-literal or a `with <runner>`
+    /// clause is attached (evaluated during Phase 1 registration).
+    dynamic_registration: bool,
     /// The declaration's span in its file; empty for the unowned node.
     span: TextRange,
     /// Its file, for a package node.
@@ -362,6 +368,9 @@ struct Segment {
     excluded_spans: Vec<TextRange>,
     /// For a `TestSet`: whether a `with <runner>` clause is attached.
     custom_runner: bool,
+    /// For a `Test`: whether its name expression is non-literal or a `with <runner>`
+    /// clause is attached (evaluated in Phase 1 registration).
+    dynamic_registration: bool,
     /// For a `Test`/`TestSet`: the full `TestDecl` tree when splitting nested
     /// testsets recursively.
     test_decl: Option<baml_compiler2_ast::lower_tree::TestDecl>,
@@ -658,12 +667,17 @@ fn compute_reach_facts(
     }
 
     // Captured locals (`$capture:...`) owned by enclosing `testset` collectors.
+    // Check transitive `reach_mutated` against each captured local's mutable
+    // type families so helper calls (e.g. `push_one(shared)`) mark writes too.
     if let Some(r_idx) = root_idx {
         let root_node = &nodes[r_idx];
         reads_mutable.extend(root_node.captured_reads.iter().cloned());
         writes_mutable.extend(root_node.captured_writes.iter().cloned());
-        // If this root reaches any mutation compatible with a captured local's
-        // type, conservatively mark that captured local as written too.
+        for (cap_key, cap_kinds) in &root_node.captured_read_kinds {
+            if mut_kinds_intersect(&reach_mutated, cap_kinds) {
+                writes_mutable.insert(cap_key.clone());
+            }
+        }
         if reach_mutated.contains(&MutatedKind::Any) {
             writes_mutable.extend(root_node.captured_reads.iter().cloned());
         }
@@ -775,7 +789,10 @@ fn snapshot_from_graph(
     let mut roots = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
         let kind = match (node.kind, &node.site) {
-            (NodeKind::Test, Some(site)) => RootKind::Test { site: site.clone() },
+            (NodeKind::Test, Some(site)) => RootKind::Test {
+                site: site.clone(),
+                dynamic_registration: node.dynamic_registration,
+            },
             (NodeKind::TestSet, Some(site)) => RootKind::TestSet {
                 site: site.clone(),
                 custom_runner: node.custom_runner,
@@ -794,6 +811,21 @@ fn snapshot_from_graph(
             local = compute_reach_facts(nodes, Some(index), &node.effects, &closure, &position);
             &local
         };
+        let mut reads_mutable = facts.reads_mutable.clone();
+        let mut writes_mutable = facts.writes_mutable.clone();
+        // `whole` has `root_idx = None`, so merge this root's own captured
+        // locals (conservatively marking captured reads as written too since
+        // reflection can reach arbitrary package functions).
+        if current_package && (!node.captured_reads.is_empty() || !node.captured_writes.is_empty())
+        {
+            let mut r: BTreeSet<String> = reads_mutable.into_iter().collect();
+            let mut w: BTreeSet<String> = writes_mutable.into_iter().collect();
+            r.extend(node.captured_reads.iter().cloned());
+            w.extend(node.captured_writes.iter().cloned());
+            w.extend(node.captured_reads.iter().cloned());
+            reads_mutable = r.into_iter().collect();
+            writes_mutable = w.into_iter().collect();
+        }
         let mut h = Xxh3::new();
         h.update(&condensed.hash[condensed.scc_of[index]].0.to_le_bytes());
         h.update(&ambient_hash.to_le_bytes());
@@ -812,8 +844,8 @@ fn snapshot_from_graph(
             parent,
             display: node.display.clone(),
             fingerprint: Fingerprint(h.digest128()),
-            reads_mutable: facts.reads_mutable.clone(),
-            writes_mutable: facts.writes_mutable.clone(),
+            reads_mutable,
+            writes_mutable,
             effects: facts.effects.clone(),
             unannotated_rust: facts.unannotated_rust.clone(),
         });
@@ -905,7 +937,7 @@ impl WorkspaceImpactGraph {
                     || node
                         .edges
                         .iter()
-                        .any(|&e| self.nodes[e].kind == NodeKind::Function)
+                        .any(|&e| matches!(self.nodes[e].kind, NodeKind::Function | NodeKind::Impl))
                 {
                     has_potentially_failing_init = true;
                 }
@@ -1616,7 +1648,7 @@ impl<'db, 'a> Builder<'db, 'a> {
                     || node
                         .edges
                         .iter()
-                        .any(|&e| self.nodes[e].kind == NodeKind::Function)
+                        .any(|&e| matches!(self.nodes[e].kind, NodeKind::Function | NodeKind::Impl))
                 {
                     has_potentially_failing_init = true;
                 }
@@ -1800,8 +1832,12 @@ impl<'db, 'a> Builder<'db, 'a> {
             } else {
                 NodeKind::Test
             };
-            let mut seg = segment(kind, name, decl.range);
+            let mut seg = segment(kind, name.clone(), decl.range);
             seg.custom_runner = decl.runner_range.is_some();
+            if kind == NodeKind::Test {
+                seg.dynamic_registration =
+                    decl.runner_range.is_some() || !is_plain_string_literal(&name);
+            }
             if is_target {
                 seg.site = Some(baml_compiler2_ast::test_site_key(Some(&file_key), index));
                 seg.excluded_spans = decl.children.iter().map(|c| c.range).collect();
@@ -1942,6 +1978,7 @@ impl<'db, 'a> Builder<'db, 'a> {
                 site: None,
                 excluded_spans: Vec::new(),
                 custom_runner: false,
+                dynamic_registration: false,
                 test_decl: None,
             };
             let node = self.push_node(
@@ -2103,9 +2140,13 @@ impl<'db, 'a> Builder<'db, 'a> {
             };
             // Matches `lower_tree/body.rs:326` + `TestCollector._nested_site`.
             let site = format!("{parent_site}@{}", u32::from(child.range.start()));
-            let mut seg = segment(kind, name, child.range);
+            let mut seg = segment(kind, name.clone(), child.range);
             seg.site = Some(site.clone());
             seg.custom_runner = child.runner_range.is_some();
+            if kind == NodeKind::Test {
+                seg.dynamic_registration =
+                    child.runner_range.is_some() || !is_plain_string_literal(&name);
+            }
             seg.excluded_spans = child.children.iter().map(|c| c.range).collect();
             let line = lines.line(child.range.start().into()) as usize;
             let node = self.push_node(
@@ -2229,11 +2270,13 @@ impl<'db, 'a> Builder<'db, 'a> {
             direct_global_writes: BTreeSet::new(),
             captured_reads: BTreeSet::new(),
             captured_writes: BTreeSet::new(),
+            captured_read_kinds: BTreeMap::new(),
             ordinal: 0,
             site: seg.site.clone(),
             parent,
             custom_runner: seg.custom_runner,
             collector_escapes: false,
+            dynamic_registration: seg.dynamic_registration,
             span: seg.span,
             stdlib: false,
             file: None,
@@ -2331,13 +2374,17 @@ impl<'db, 'a> Builder<'db, 'a> {
             }
             Ty::Class(name, _) => {
                 out.insert(MutatedKind::Class(name.clone()));
-                if visited.insert(name.clone())
-                    && let Some(&class_loc) = self.class_locs.get(name)
-                {
-                    let fields =
-                        baml_compiler2_hir_ty::lower::resolve_class_fields(self.db, class_loc);
-                    for (_fname, field_ty, _attrs) in fields {
-                        self.collect_mutable_kinds(field_ty, out, visited);
+                if visited.insert(name.clone()) {
+                    if let Some(&class_loc) = self.class_locs.get(name) {
+                        let fields =
+                            baml_compiler2_hir_ty::lower::resolve_class_fields(self.db, class_loc);
+                        for (_fname, field_ty, _attrs) in fields {
+                            self.collect_mutable_kinds(field_ty, out, visited);
+                        }
+                    } else {
+                        // Stdlib or external class whose fields are not indexed in
+                        // `class_locs`: conservatively allow nested mutations of any kind.
+                        out.insert(MutatedKind::Any);
                     }
                 }
             }
@@ -2361,7 +2408,20 @@ impl<'db, 'a> Builder<'db, 'a> {
         map: &AstSourceMap,
         tests: &[(TextRange, usize)],
     ) {
-        type CapturedBinding = (usize, String, Option<Ty<DeclName>>);
+        struct CollectorBindingInfo {
+            owner_set: usize,
+            /// State keys for this binding: its own `$capture:<owner>::<name>#<ord>`
+            /// plus collector-scoped mutable-family keys (`$capture:<owner>::@kind::<k>`)
+            /// so aliases (`let ys = xs; ys[0] = 1; xs[0]`) and collector lambdas
+            /// mutating shared mutable objects are always coupled soundly.
+            keys: Vec<String>,
+            /// Mutable type families reachable from this binding's type (empty for
+            /// purely immutable primitives).
+            mut_kinds: BTreeSet<MutatedKind>,
+            /// True when this binding's type can hold a closure/callable (including
+            /// `Ty::Function`, structs containing lambdas, `Unknown`, `TypeVar`).
+            may_hold_callable: bool,
+        }
         let db = self.db;
         let owner = BodyOwnerId::Function(registrar);
         let owner_body = baml_compiler2_hir::body::body(db, owner);
@@ -2372,63 +2432,94 @@ impl<'db, 'a> Builder<'db, 'a> {
         let inference = baml_compiler2_hir_ty::infer::infer_body(db, owner);
         let route = Route::Tests { map, tests };
 
-        // Resolve local `Expr::Path` -> `BindingId` via `FileSemanticIndex`.
+        // Resolve local `Expr::Path` (single-segment `xs` OR dotted `xs.push(...)`
+        // / `xs.length()`) -> `BindingId` via `FileSemanticIndex`.
         let resolve_local = |expr_id: baml_compiler2_ast::ExprId| -> Option<BindingId> {
             let Expr::Path(path) = &expr_body.exprs[expr_id] else {
                 return None;
             };
-            if path.segments().len() != 1 {
-                return None;
-            }
+            let first = path.segments().first()?;
             let span = map.expr_span(expr_id);
             if span.is_empty() {
                 return None;
             }
             let scope = index.scope_at_offset(span.start(), None);
-            index.visible_binding_at(scope, span.start(), &path.segments()[0])
+            index.visible_binding_at(scope, span.start(), first)
         };
 
-        // 1. Identify bindings declared directly in each `TestSet` collector node
-        //    (and detect `collector_escapes` if the `testset` parameter is used
-        //    outside `_register_test` / `_register_test_set`).
-        let mut binding_owner: FxHashMap<BindingId, (usize, String, Option<Ty<DeclName>>)> =
-            FxHashMap::default();
+        // 1. Identify ALL bindings declared directly in each `TestSet` collector
+        //    scope (covers `Stmt::Let` including destructuring, `Stmt::For`,
+        //    `Stmt::WhileLet`, `match` arms, etc. via `FileSemanticIndex::scope_bindings`).
+        let mut binding_owner: FxHashMap<BindingId, CollectorBindingInfo> = FxHashMap::default();
+        let mut bindings_by_owner: FxHashMap<usize, Vec<BindingId>> = FxHashMap::default();
         let mut name_ordinals: FxHashMap<(usize, Name), usize> = FxHashMap::default();
-        for (stmt_id, stmt) in expr_body.stmts.iter() {
-            if let Stmt::Let {
-                pattern,
-                initializer,
-                ..
-            } = stmt
-            {
-                let pat_span = map.pattern_span(*pattern);
-                let stmt_span = map.stmt_span(stmt_id);
-                if let Ok(Some(node)) = Route::test_at(tests, pat_span)
-                    && self.nodes[node].kind == NodeKind::TestSet
-                    && let baml_compiler2_ast::Pattern::Bind { name, .. } =
-                        &expr_body.patterns[*pattern]
-                {
-                    let scope = index.scope_at_offset(pat_span.start(), None);
-                    if let Some(bid) = index.visible_binding_at(scope, stmt_span.end(), name) {
-                        let ty = inference
-                            .type_of_pat
-                            .get(pattern)
-                            .or_else(|| {
-                                initializer.and_then(|init| inference.type_of_expr.get(&init))
-                            })
-                            .cloned();
-                        let ord = name_ordinals.entry((node, name.clone())).or_insert(0);
-                        let cap_key = format!(
-                            "{}{}::{}#{}",
+        for (scope_idx, sb) in index.scope_bindings.iter().enumerate() {
+            let scope_id = baml_compiler2_hir::scope::FileScopeId::new(
+                u32::try_from(scope_idx).expect("scope index fits in u32"),
+            );
+            for (b_idx, local) in sb.bindings.iter().enumerate() {
+                let Ok(Some(node)) = Route::test_at(tests, local.name_range) else {
+                    continue;
+                };
+                if self.nodes[node].kind != NodeKind::TestSet {
+                    continue;
+                }
+                let bid = BindingId::local(scope_id, b_idx);
+                let ty = inference
+                    .type_of_pat
+                    .get(&local.bind_pattern)
+                    .or_else(|| inference.type_of_pat.get(&local.pattern))
+                    .cloned();
+                let ord = name_ordinals.entry((node, local.name.clone())).or_insert(0);
+                let per_binding_key = format!(
+                    "{}{}::{}#{}",
+                    crate::select::CAPTURED_LOCAL_PREFIX,
+                    self.nodes[node].key,
+                    local.name,
+                    *ord
+                );
+                *ord += 1;
+
+                let mut mut_kinds = BTreeSet::new();
+                let mut keys = vec![per_binding_key];
+                let may_hold_callable = match &ty {
+                    Some(ty) if !is_immutable(ty) => {
+                        let mut visited = FxHashSet::default();
+                        self.collect_mutable_kinds(ty, &mut mut_kinds, &mut visited);
+                        if mut_kinds.is_empty() {
+                            mut_kinds.insert(MutatedKind::Any);
+                        }
+                        for kind in &mut_kinds {
+                            keys.push(format!(
+                                "{}{}::@kind::{}",
+                                crate::select::CAPTURED_LOCAL_PREFIX,
+                                self.nodes[node].key,
+                                mutated_kind_key(kind),
+                            ));
+                        }
+                        mut_kinds.contains(&MutatedKind::Any)
+                    }
+                    Some(_) => false,
+                    None => {
+                        mut_kinds.insert(MutatedKind::Any);
+                        keys.push(format!(
+                            "{}{}::@kind::any",
                             crate::select::CAPTURED_LOCAL_PREFIX,
                             self.nodes[node].key,
-                            name,
-                            *ord
-                        );
-                        *ord += 1;
-                        binding_owner.insert(bid, (node, cap_key, ty));
+                        ));
+                        true
                     }
-                }
+                };
+                binding_owner.insert(
+                    bid,
+                    CollectorBindingInfo {
+                        owner_set: node,
+                        keys,
+                        mut_kinds,
+                        may_hold_callable,
+                    },
+                );
+                bindings_by_owner.entry(node).or_default().push(bid);
             }
         }
 
@@ -2455,9 +2546,14 @@ impl<'db, 'a> Builder<'db, 'a> {
                 self.nodes[node].collector_escapes = true;
             }
             if let Expr::Path(path) = expr
-                && path.segments().len() == 1
-                && path.segments()[0].as_str() == "testset"
+                && let Some(first) = path.segments().first()
+                && first.as_str() == "testset"
                 && !synth_register_receivers.contains(&expr_id)
+                && !(path.segments().len() == 2
+                    && matches!(
+                        path.segments()[1].as_str(),
+                        "_register_test" | "_register_test_set"
+                    ))
                 && resolve_local(expr_id).is_some_and(|bid| !binding_owner.contains_key(&bid))
             {
                 self.nodes[node].collector_escapes = true;
@@ -2469,8 +2565,8 @@ impl<'db, 'a> Builder<'db, 'a> {
         }
 
         // 2. Find direct assignments to collector-owned bindings across the registrar.
-        //    Track BOTH writes inside nested tests AND writes inside local lambdas
-        //    declared in the collector (e.g. `let bump = () -> { count += 1 }`).
+        //    Track BOTH writes inside nested tests AND writes inside collector code
+        //    / local lambdas (e.g. `let bump = () -> { count += 1 }`).
         let mut collector_lambda_writes: FxHashMap<usize, BTreeSet<String>> = FxHashMap::default();
         for (_stmt_id, stmt) in expr_body.stmts.iter() {
             let target = match stmt {
@@ -2482,75 +2578,106 @@ impl<'db, 'a> Builder<'db, 'a> {
             };
             let root_target = peel_place_base(expr_body, target);
             if let Some(bid) = resolve_local(root_target)
-                && let Some((owner_set, cap_key, _)) = binding_owner.get(&bid)
+                && let Some(info) = binding_owner.get(&bid)
             {
-                if node != *owner_set {
-                    self.nodes[node].captured_reads.insert(cap_key.clone());
-                    self.nodes[node].captured_writes.insert(cap_key.clone());
+                if node != info.owner_set {
+                    for cap_key in &info.keys {
+                        self.nodes[node].captured_reads.insert(cap_key.clone());
+                        self.nodes[node].captured_writes.insert(cap_key.clone());
+                    }
                 } else {
-                    // Assignment inside the collector itself (e.g. inside a local
-                    // lambda `let bump = () -> { count += 1 }` or collector loop).
-                    // Check if it sits inside a `Expr::Lambda` in the collector:
-                    // if so, any nested child calling a captured lambda/indirect
-                    // call inside this collector may invoke that write!
-                    collector_lambda_writes
-                        .entry(*owner_set)
+                    for cap_key in &info.keys {
+                        collector_lambda_writes
+                            .entry(info.owner_set)
+                            .or_default()
+                            .insert(cap_key.clone());
+                    }
+                }
+            }
+        }
+        // Also record mutable collector bindings that can be mutated by a local
+        // lambda in the collector (e.g. `let add = () -> { xs.push(1) }` or
+        // `let add = () -> { push_one(xs) }`). Any binding captured by a lambda
+        // inside `owner_set` (outside child tests) whose type is mutable is
+        // recorded so calling that lambda from a child test couples cleanly.
+        let mut collector_lambda_mutable_caps: FxHashMap<
+            usize,
+            Vec<(String, BTreeSet<MutatedKind>)>,
+        > = FxHashMap::default();
+        for (&owner_set, bids) in &bindings_by_owner {
+            let owner_mutated = self.nodes[owner_set].mutated.clone();
+            for bid in bids {
+                let info = &binding_owner[bid];
+                if info.mut_kinds.is_empty() {
+                    continue;
+                }
+                if mut_kinds_intersect(&owner_mutated, &info.mut_kinds) {
+                    for cap_key in &info.keys {
+                        collector_lambda_writes
+                            .entry(owner_set)
+                            .or_default()
+                            .insert(cap_key.clone());
+                    }
+                }
+                for cap_key in &info.keys {
+                    collector_lambda_mutable_caps
+                        .entry(owner_set)
                         .or_default()
-                        .insert(cap_key.clone());
+                        .push((cap_key.clone(), info.mut_kinds.clone()));
                 }
             }
         }
 
         // 3. Find every read of a collector-owned binding inside a descendant
-        //    `Test`/`TestSet` node, and check `MutatedKind` compatibility.
-        let mut node_captured_bindings: FxHashMap<usize, Vec<CapturedBinding>> =
-            FxHashMap::default();
+        //    `Test`/`TestSet` node, recording its mutable type families so
+        //    `compute_reach_facts` checks transitive helper mutations too.
+        let mut node_callable_owners: FxHashMap<usize, BTreeSet<usize>> = FxHashMap::default();
         for (expr_id, _) in expr_body.exprs.iter() {
             let Ok(Some(node)) = route.expr(expr_id) else {
                 continue;
             };
             if let Some(bid) = resolve_local(expr_id)
-                && let Some((owner_set, cap_key, ty)) = binding_owner.get(&bid)
-                && node != *owner_set
-                && is_descendant(&self.nodes, node, *owner_set)
+                && let Some(info) = binding_owner.get(&bid)
+                && node != info.owner_set
+                && is_descendant(&self.nodes, node, info.owner_set)
             {
-                self.nodes[node].captured_reads.insert(cap_key.clone());
-                node_captured_bindings.entry(node).or_default().push((
-                    *owner_set,
-                    cap_key.clone(),
-                    ty.clone(),
-                ));
+                for cap_key in &info.keys {
+                    self.nodes[node].captured_reads.insert(cap_key.clone());
+                    if !info.mut_kinds.is_empty() {
+                        self.nodes[node]
+                            .captured_read_kinds
+                            .entry(cap_key.clone())
+                            .or_default()
+                            .extend(info.mut_kinds.iter().cloned());
+                    }
+                }
+                if info.may_hold_callable {
+                    node_callable_owners
+                        .entry(node)
+                        .or_default()
+                        .insert(info.owner_set);
+                }
             }
         }
-        // Propagate `collector_lambda_writes` conservatively to any descendant
-        // that reads a local (like `bump`) or has `effects.indirect` inside the
-        // same collector, AND check `MutatedKind` on captured mutable types.
-        for (node, caps) in node_captured_bindings {
-            let node_mutated = self.nodes[node].mutated.clone();
-            for (owner_set, cap_key, ty) in caps {
-                if let Some(ty) = ty
-                    && !is_immutable(&ty)
-                {
-                    let mut kinds = BTreeSet::new();
-                    let mut visited = FxHashSet::default();
-                    self.collect_mutable_kinds(&ty, &mut kinds, &mut visited);
-                    if kinds.is_empty() {
-                        kinds.insert(MutatedKind::Any);
+        // Any descendant reading a captured callable (or struct/container that
+        // may hold a collector lambda) inherits collector lambda writes and
+        // mutable capture kinds from that collector.
+        for (node, owners) in node_callable_owners {
+            for owner_set in owners {
+                if let Some(lwrites) = collector_lambda_writes.get(&owner_set) {
+                    for lw in lwrites {
+                        self.nodes[node].captured_reads.insert(lw.clone());
+                        self.nodes[node].captured_writes.insert(lw.clone());
                     }
-                    if mut_kinds_intersect(&node_mutated, &kinds) {
-                        self.nodes[node].captured_writes.insert(cap_key);
-                    }
-                    // If the captured local is a callable/closure (e.g. `bump`)
-                    // or an opaque container that could hold one, and the
-                    // enclosing collector has lambdas writing other captured
-                    // locals, inherit those writes soundly!
-                    if matches!(ty, Ty::Function { .. } | Ty::Unknown | Ty::TypeVar(_))
-                        && let Some(lwrites) = collector_lambda_writes.get(&owner_set)
-                    {
-                        for lw in lwrites {
-                            self.nodes[node].captured_reads.insert(lw.clone());
-                            self.nodes[node].captured_writes.insert(lw.clone());
-                        }
+                }
+                if let Some(mcaps) = collector_lambda_mutable_caps.get(&owner_set) {
+                    for (cap_key, cap_kinds) in mcaps {
+                        self.nodes[node].captured_reads.insert(cap_key.clone());
+                        self.nodes[node]
+                            .captured_read_kinds
+                            .entry(cap_key.clone())
+                            .or_default()
+                            .extend(cap_kinds.iter().cloned());
                     }
                 }
             }
@@ -2687,24 +2814,33 @@ impl<'db, 'a> Builder<'db, 'a> {
         };
         if let Some(expr_body) = owner_body.expr_body() {
             if matches!(owner, BodyOwnerId::Let(_)) {
-                let can_fail = expr_body
-                    .stmts
-                    .iter()
-                    .any(|(_, s)| matches!(s, Stmt::Throw { .. }))
-                    || expr_body.exprs.iter().any(|(_, e)| {
-                        matches!(
-                            e,
-                            Expr::Call { .. }
-                                | Expr::OptionalCall { .. }
-                                | Expr::Index { .. }
-                                | Expr::OptionalIndex { .. }
-                                | Expr::Binary {
-                                    op: baml_compiler2_ast::BinaryOp::Div
-                                        | baml_compiler2_ast::BinaryOp::Mod,
-                                    ..
-                                }
-                        )
-                    });
+                let can_fail = expr_body.stmts.iter().any(|(_, s)| {
+                    matches!(
+                        s,
+                        Stmt::Throw { .. }
+                            | Stmt::While { .. }
+                            | Stmt::WhileLet { .. }
+                            | Stmt::For { .. }
+                            | Stmt::AssignOp {
+                                op: baml_compiler2_ast::AssignOp::Div
+                                    | baml_compiler2_ast::AssignOp::Mod,
+                                ..
+                            }
+                    )
+                }) || expr_body.exprs.iter().any(|(_, e)| {
+                    matches!(
+                        e,
+                        Expr::Call { .. }
+                            | Expr::OptionalCall { .. }
+                            | Expr::Index { .. }
+                            | Expr::OptionalIndex { .. }
+                            | Expr::Binary {
+                                op: baml_compiler2_ast::BinaryOp::Div
+                                    | baml_compiler2_ast::BinaryOp::Mod,
+                                ..
+                            }
+                    )
+                });
                 if can_fail && let Route::Node(node) = route {
                     self.nodes[*node].flags.can_fail_init = true;
                 }
@@ -2840,12 +2976,10 @@ impl<'db, 'a> Builder<'db, 'a> {
                                     recv_ty.is_none_or(|ty| !is_immutable(ty))
                                 } else {
                                     // `//baml:trust_me_bro` marks inline-MIR stdlib
-                                    // ops; only treat them as mutating when called
-                                    // on a concrete mutable container/class.
-                                    matches!(
-                                        recv_ty,
-                                        Some(Ty::List(_) | Ty::Map { .. } | Ty::Class(..))
-                                    )
+                                    // ops; treat them as mutating when called on a
+                                    // mutable container/class (including nullable
+                                    // unions like `arr?.push(1)`).
+                                    recv_ty.is_some_and(ty_may_be_mutable_receiver)
                                 };
                                 if receiver_can_mutate {
                                     let kind = recv_ty.map_or(MutatedKind::Any, mutated_kind_of_ty);
@@ -3200,11 +3334,13 @@ impl<'db, 'a> Builder<'db, 'a> {
             direct_global_writes: BTreeSet::new(),
             captured_reads: BTreeSet::new(),
             captured_writes: BTreeSet::new(),
+            captured_read_kinds: BTreeMap::new(),
             ordinal: 0,
             site: None,
             parent: None,
             custom_runner: false,
             collector_escapes: false,
+            dynamic_registration: false,
             span: TextRange::default(),
             stdlib: true,
             file: None,
@@ -3547,7 +3683,33 @@ fn segment(kind: NodeKind, name: String, span: TextRange) -> Segment {
         site: None,
         excluded_spans: Vec::new(),
         custom_runner: false,
+        dynamic_registration: false,
         test_decl: None,
+    }
+}
+
+fn is_plain_string_literal(trimmed_name: &str) -> bool {
+    (trimmed_name.starts_with('"') && trimmed_name.ends_with('"') && trimmed_name.len() >= 2)
+        || (trimmed_name.starts_with("#\"") && trimmed_name.ends_with("\"#"))
+}
+
+fn ty_may_be_mutable_receiver(ty: &Ty<DeclName>) -> bool {
+    match ty {
+        Ty::List(_) | Ty::Map { .. } | Ty::Class(..) => true,
+        Ty::Union(members) => members.iter().any(ty_may_be_mutable_receiver),
+        _ => false,
+    }
+}
+
+fn mutated_kind_key(kind: &MutatedKind) -> String {
+    match kind {
+        MutatedKind::Array => "array".to_owned(),
+        MutatedKind::Map => "map".to_owned(),
+        MutatedKind::Class(name) => {
+            let ns: Vec<&str> = name.namespace().iter().map(Name::as_str).collect();
+            format!("class:{}:{}", ns.join("."), name.name())
+        }
+        MutatedKind::Any => "any".to_owned(),
     }
 }
 
