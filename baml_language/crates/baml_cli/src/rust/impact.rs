@@ -22,7 +22,7 @@ use baml_db::{
     outside_suffix,
 };
 use baml_test_impact::{PackageRustImpact, RustImpact};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::{
     CARGO_LOCK, CARGO_TOML, RustDirs, RustOptions,
@@ -528,38 +528,22 @@ fn read_cargo_closure(
     home_dir: &Path,
     rust_options: RustOptions,
 ) -> Option<CargoClosure> {
-    // When `locked` is set (including all VM-mode discovery), keep Cargo
-    // discovery strictly read-only (`offline: true`, `--locked --offline`):
-    // never install toolchains via rustup, never mutate `Cargo.lock`, and
-    // never hit the network.
-    let find_opts = if rust_options.locked {
-        RustOptions {
-            offline: true,
-            ..rust_options
-        }
-    } else {
-        rust_options
+    // Always keep Cargo discovery strictly read-only (`offline: true`,
+    // `locked: true`, `--locked --offline`): never install toolchains via
+    // rustup, never mutate `Cargo.lock`, and never hit the network during
+    // incremental discovery. If metadata cannot be read cleanly, return `None`
+    // so Tier 1 stays conservatively `DirtyAll`.
+    let find_opts = RustOptions {
+        offline: true,
+        locked: true,
+        ..rust_options
     };
     let cargo = Cargo::find(find_opts).ok()?;
-    let run_meta = |extra: &[&str]| {
-        let mut cmd = cargo.command(home_dir);
-        cmd.args(["metadata", "--format-version", "1", "--manifest-path"])
-            .arg(manifest_path)
-            .args(extra);
-        cmd.output().ok()
-    };
-    let output = run_meta(&["--locked", "--offline"]).filter(|o| o.status.success());
-    let output = match output {
-        Some(o) => o,
-        // With `--locked` (including VM mode), do not drop `--locked` or `--offline`.
-        None if rust_options.locked => return None,
-        // With `--offline`, retry without `--locked` while keeping `--offline`
-        // so Cargo never attempts network fetches.
-        None if rust_options.offline => run_meta(&["--offline"]).filter(|o| o.status.success())?,
-        None => run_meta(&["--offline"])
-            .filter(|o| o.status.success())
-            .or_else(|| run_meta(&[]).filter(|o| o.status.success()))?,
-    };
+    let mut cmd = cargo.command(home_dir);
+    cmd.args(["metadata", "--format-version", "1", "--manifest-path"])
+        .arg(manifest_path)
+        .args(["--locked", "--offline"]);
+    let output = cmd.output().ok().filter(|o| o.status.success())?;
 
     let meta: CargoMetadata = serde_json::from_slice(&output.stdout).ok()?;
     let resolve = meta.resolve?;
@@ -816,211 +800,21 @@ pub(super) fn cargo_profile_dir_name(profile: baml_db::manifest::RustProfile) ->
     }
 }
 
-/// Exact `.d` dep-info and `build.rs` stdout files emitted by Cargo for one
-/// verified build configuration (`program_name:shared=...:strict=...`).
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct ProgramBuildInputs {
-    #[serde(default)]
-    dep_info: BTreeMap<String, Vec<PathBuf>>,
-    #[serde(default)]
-    build_script_dep_info: BTreeMap<String, Vec<PathBuf>>,
-    #[serde(default)]
-    build_outputs: BTreeMap<String, Vec<PathBuf>>,
-}
-
-/// Per-build-configuration active input inventory persisted at
-/// `target/<triple>/<profile_dir>/active-inputs.json`.
-///
-/// Keying by build configuration prevents one program (e.g. without a Cargo
-/// feature when workspace-wide feature sharing is disabled) from overwriting
-/// another program's active dep-info or build-script outputs, while rebuilding
-/// the same configuration cleanly replaces its own superseded artifact hashes.
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct ActiveBuildInputs {
-    #[serde(default)]
-    configs: BTreeMap<String, ProgramBuildInputs>,
-    /// Program names whose Cargo build started writing to `profile_dir` and has
-    /// not yet finished recording its new inputs. Non-empty means the inventory
-    /// may be superseded by a newer interrupted Cargo generation, so readers
-    /// refuse to trust it and fall back to scanning `profile_dir`.
-    #[serde(default)]
-    pending_configs: BTreeSet<String>,
-}
-
-const ACTIVE_INPUTS_FILE: &str = "active-inputs.json";
-
-fn persist_invalidation(profile_dir: &Path, path: &Path, active: &ActiveBuildInputs) -> Result<()> {
-    let write_res = (|| -> Result<()> {
-        let json = serde_json::to_string_pretty(active)?;
-        std::fs::create_dir_all(profile_dir)?;
-        baml_rust_workspace::write_file_if_changed_atomic(path, &json)?;
-        Ok(())
-    })();
-    if let Err(write_err) = write_res {
-        match std::fs::remove_file(path) {
-            Ok(()) => return Ok(()),
-            Err(remove_err) if remove_err.kind() == std::io::ErrorKind::NotFound => {
-                return Err(write_err);
-            }
-            Err(remove_err) => {
-                return Err(write_err.context(format!(
-                    "also failed to remove stale `{}`: {remove_err}",
-                    path.display()
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Write-ahead invalidation called BEFORE spawning Cargo into `(triple, profile)`:
-/// records `config_key` in `pending_configs` (creating a pending-only inventory
-/// if the file does not yet exist) so that if Cargo is interrupted or fails
-/// after producing newer `.d` / `build/` outputs, Tier 1 refuses to trust an
-/// incomplete inventory until every pending configuration records successfully.
-pub(super) fn mark_active_build_in_flight(
-    home_dir: &Path,
-    triple: &str,
-    profile: baml_db::manifest::RustProfile,
-    config_key: &str,
-) -> Result<()> {
-    let profile_dir = RustDirs::of(home_dir)
-        .target()
-        .join(triple)
-        .join(cargo_profile_dir_name(profile));
-    let path = profile_dir.join(ACTIVE_INPUTS_FILE);
-    let mut active = load_active_build_inputs_raw(&profile_dir).unwrap_or_default();
-    if active.pending_configs.insert(config_key.to_owned()) || !path.is_file() {
-        persist_invalidation(&profile_dir, &path, &active)?;
-    }
-    Ok(())
-}
-
-/// Invalidate `active-inputs.json` before a non-recording Cargo command (such as
-/// `baml check --rust`) writes new dep-info artifacts into `(triple, profile)`.
-/// Retains every previously recorded full configuration key in `pending_configs`
-/// (while clearing stale paths) so rebuilding only one configuration never
-/// restores trust in the inventory before all remaining configurations are also
-/// refreshed.
-pub(super) fn invalidate_active_build_inputs(
-    home_dir: &Path,
-    triple: &str,
-    profile: baml_db::manifest::RustProfile,
-) -> Result<()> {
-    let profile_dir = RustDirs::of(home_dir)
-        .target()
-        .join(triple)
-        .join(cargo_profile_dir_name(profile));
-    let path = profile_dir.join(ACTIVE_INPUTS_FILE);
-    let Some(mut active) = load_active_build_inputs_raw(&profile_dir) else {
-        return Ok(());
-    };
-    let mut changed = false;
-    for config_key in active.configs.keys() {
-        if active.pending_configs.insert(config_key.clone()) {
-            changed = true;
-        }
-    }
-    if !active.configs.is_empty() {
-        active.configs.clear();
-        changed = true;
-    }
-    if changed {
-        persist_invalidation(&profile_dir, &path, &active)?;
-    }
-    Ok(())
-}
-
-/// Atomically persist the active `.d` and `build.rs` stdout paths emitted by
-/// Cargo for `(triple, profile, config_key)`, replacing any older records for
-/// that exact build configuration (including removed build scripts) while
-/// keeping other configurations intact, and clearing `config_key` from
-/// `pending_configs`.
-pub(super) fn record_active_build_inputs(
-    home_dir: &Path,
-    triple: &str,
-    profile: baml_db::manifest::RustProfile,
-    config_key: &str,
-    dep_info: &BTreeMap<String, BTreeSet<PathBuf>>,
-    build_script_dep_info: &BTreeMap<String, BTreeSet<PathBuf>>,
-    build_outputs: &BTreeMap<String, BTreeSet<PathBuf>>,
-) {
-    let profile_dir = RustDirs::of(home_dir)
-        .target()
-        .join(triple)
-        .join(cargo_profile_dir_name(profile));
-    let path = profile_dir.join(ACTIVE_INPUTS_FILE);
-    let mut active = load_active_build_inputs_raw(&profile_dir).unwrap_or_default();
-    if dep_info.is_empty() && build_script_dep_info.is_empty() && build_outputs.is_empty() {
-        return;
-    }
-    active.configs.insert(
-        config_key.to_owned(),
-        ProgramBuildInputs {
-            dep_info: dep_info
-                .iter()
-                .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
-                .collect(),
-            build_script_dep_info: build_script_dep_info
-                .iter()
-                .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
-                .collect(),
-            build_outputs: build_outputs
-                .iter()
-                .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
-                .collect(),
-        },
-    );
-    active.pending_configs.remove(config_key);
-    if let Ok(json) = serde_json::to_string_pretty(&active) {
-        let _ = std::fs::create_dir_all(&profile_dir);
-        let _ = baml_rust_workspace::write_file_if_changed_atomic(&path, &json);
-    }
-}
-
-fn load_active_build_inputs_raw(profile_dir: &Path) -> Option<ActiveBuildInputs> {
-    let text = std::fs::read_to_string(profile_dir.join(ACTIVE_INPUTS_FILE)).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-fn load_active_build_inputs(profile_dir: &Path) -> Option<ActiveBuildInputs> {
-    let active = load_active_build_inputs_raw(profile_dir)?;
-    active.pending_configs.is_empty().then_some(active)
-}
-
 /// Whether `path` has Cargo's custom-build dep-info filename prefix
 /// (`build_script_*.d` or `build-script-*.d`). Note that under Cargo's
 /// `build-dir` layout, regular library `.d` files also live under
 /// `<profile>/build/<pkg>/<hash>/out/<crate>-<hash>.d`, so we must check the
-/// filename stem (in addition to Cargo's authoritative `target.kind` recorded
-/// in `active-inputs.json`) rather than the `build/` directory component.
+/// filename stem rather than the `build/` directory component.
 fn is_build_script_dep_filename(path: &Path) -> bool {
     path.file_stem()
         .and_then(|s| s.to_str())
         .is_some_and(|stem| stem.starts_with("build_script_") || stem.starts_with("build-script-"))
 }
 
-fn is_in_active_profiles(
-    path: &Path,
-    canonical_target_profile: &Path,
-    canonical_host_profile: Option<&Path>,
-) -> bool {
-    path.is_file()
-        && dunce::canonicalize(path).is_ok_and(|c| {
-            c.starts_with(canonical_target_profile)
-                || canonical_host_profile.is_some_and(|h| c.starts_with(h))
-        })
-}
-
 /// Inspect Cargo `.d` dep-info files in the active target and host profile
 /// directories (`target/<triple>/<profile_dir>/` and `target/<profile_dir>/`
 /// for proc-macros / build-dependencies) for local crates to catch
-/// `include_str!` / `include_bytes!` / `include!` inputs.
-///
-/// Uses the exact active `.d` paths recorded per build configuration from
-/// Cargo's `compiler-artifact` JSON output when available (excluding superseded
-/// hashes and unrelated profiles), falling back to scanning only the active
-/// target/host profile directories for crates not yet recorded.
+/// `include_str!` / `include_bytes!` / `include!` and `# env-dep:` inputs.
 ///
 /// Env vars unconditionally synthesized by Cargo for every compiled crate from
 /// `Cargo.toml` and the manifest path (which are already checked by Tier 1).
@@ -1096,166 +890,97 @@ fn dep_info_external_inputs_changed_with_envs(
     let canonical_host = host_profile_dir.is_dir().then(|| {
         dunce::canonicalize(host_profile_dir).unwrap_or_else(|_| host_profile_dir.to_path_buf())
     });
-    let active = load_active_build_inputs(profile_dir);
+
     // `(crate_name, dep_info_path, is_custom_build_script)`
     let mut active_files: BTreeSet<(String, PathBuf, bool)> = BTreeSet::new();
-    let mut fallback_crates: BTreeSet<&str> = BTreeSet::new();
-
-    for krate in local_crate_names {
-        // Collect verified active `.d` paths across ALL recorded configurations
-        // that include `krate` (so distinct programs with different features
-        // never drop each other's inputs, while superseded hashes within each
-        // configuration remain excluded).
-        let mut matched_paths: Vec<(PathBuf, bool)> = Vec::new();
-        let mut has_target_dep = false;
-        let mut has_build_dep = false;
-        let mut all_valid = true;
-        let build_pkg_key = build_script_envs.get(krate).map(|(pkg, _)| pkg.as_str());
-        if let Some(active) = active.as_ref() {
-            for cfg in active.configs.values() {
-                if let Some(paths) = cfg.dep_info.get(krate) {
-                    if paths.is_empty()
-                        || !paths.iter().all(|p| {
-                            is_in_active_profiles(p, &canonical_profile, canonical_host.as_deref())
-                        })
-                    {
-                        all_valid = false;
-                        break;
-                    }
-                    has_target_dep = true;
-                    matched_paths.extend(paths.iter().cloned().map(|p| (p, false)));
-                }
-                if let Some(pkg_key) = build_pkg_key {
-                    let bs_keys = if pkg_key == krate.as_str() {
-                        [Some(pkg_key), None]
-                    } else {
-                        [Some(pkg_key), Some(krate.as_str())]
-                    };
-                    for key in bs_keys.into_iter().flatten() {
-                        if let Some(paths) = cfg.build_script_dep_info.get(key) {
-                            if paths.is_empty()
-                                || !paths.iter().all(|p| {
-                                    is_in_active_profiles(
-                                        p,
-                                        &canonical_profile,
-                                        canonical_host.as_deref(),
-                                    )
-                                })
-                            {
-                                all_valid = false;
-                                break;
-                            }
-                            has_build_dep = true;
-                            matched_paths.extend(paths.iter().cloned().map(|p| (p, true)));
-                        }
-                    }
-                }
-                if !all_valid {
-                    break;
-                }
-            }
-        }
-        let needs_build_dep = build_pkg_key.is_some() && !has_build_dep;
-        if all_valid && has_target_dep && !needs_build_dep {
-            for (path, is_build_script) in matched_paths {
-                active_files.insert((krate.clone(), path, is_build_script));
-            }
-        } else {
-            fallback_crates.insert(krate.as_str());
-        }
-    }
-
-    let mut seen_fallback: HashSet<&str> = HashSet::new();
-    let mut seen_fallback_build: HashSet<&str> = HashSet::new();
-    let needed_fallback_build: HashSet<&str> = fallback_crates
+    let mut seen_crates: HashSet<&str> = HashSet::new();
+    let mut seen_build: HashSet<&str> = HashSet::new();
+    let needed_build: HashSet<&str> = local_crate_names
         .iter()
-        .copied()
+        .map(String::as_str)
         .filter(|&krate| build_script_envs.contains_key(krate))
         .collect();
-    if !fallback_crates.is_empty() {
-        let mut stack: Vec<PathBuf> = Vec::new();
-        if profile_dir.is_dir() {
-            stack.push(profile_dir.to_path_buf());
-        }
-        if host_profile_dir.is_dir() && host_profile_dir != profile_dir {
-            stack.push(host_profile_dir.to_path_buf());
-        }
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+
+    let mut stack: Vec<PathBuf> = Vec::new();
+    if profile_dir.is_dir() {
+        stack.push(profile_dir.to_path_buf());
+    }
+    if host_profile_dir.is_dir() && host_profile_dir != profile_dir {
+        stack.push(host_profile_dir.to_path_buf());
+    }
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Ok(true);
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
                 return Ok(true);
             };
-            for entry in entries {
-                let Ok(entry) = entry else {
-                    return Ok(true);
-                };
-                let Ok(ft) = entry.file_type() else {
-                    return Ok(true);
-                };
-                if ft.is_symlink() {
+            let Ok(ft) = entry.file_type() else {
+                return Ok(true);
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                let name = entry.file_name();
+                if name == "incremental" || name == "symbol-hashes" || name == ".fingerprint" {
                     continue;
                 }
-                let path = entry.path();
-                if ft.is_dir() {
-                    let name = entry.file_name();
-                    if name == "incremental" || name == "symbol-hashes" || name == ".fingerprint" {
-                        continue;
-                    }
-                    stack.push(path);
-                } else if ft.is_file() && path.extension().is_some_and(|e| e == "d") {
-                    if is_build_script_dep_filename(&path) {
-                        // Match `build/<pkg>-<hash>/build_script_*.d` or
-                        // `build/<pkg>/<hash>/out/build_script_*.d` to its crate
-                        // name and mark `is_build_script = true`.
-                        let canon = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                        let pkg_dir_name = std::iter::once(canonical_profile.as_path())
-                            .chain(canonical_host.as_deref())
-                            .find_map(|root| {
-                                let rel = canon.strip_prefix(root).ok()?;
-                                let mut comps = rel.components();
-                                if comps.next()?.as_os_str() != "build" {
-                                    return None;
-                                }
-                                comps.next()?.as_os_str().to_str().map(str::to_owned)
-                            });
-                        if let Some(dir_name) = pkg_dir_name {
-                            let matches_build_dir = |name: &str| {
-                                dir_name == name
-                                    || dir_name.replace('-', "_") == name
-                                    || dir_name.rsplit_once('-').is_some_and(|(prefix, hash)| {
-                                        !hash.is_empty()
-                                            && hash.bytes().all(|b| b.is_ascii_hexdigit())
-                                            && (prefix == name || prefix.replace('-', "_") == name)
-                                    })
-                            };
-                            for &krate in &needed_fallback_build {
-                                let pkg_key = build_script_envs
-                                    .get(krate)
-                                    .map_or(krate, |(pkg, _)| pkg.as_str());
-                                if matches_build_dir(krate) || matches_build_dir(pkg_key) {
-                                    seen_fallback_build.insert(krate);
-                                    active_files.insert((krate.to_owned(), path.clone(), true));
-                                }
+                stack.push(path);
+            } else if ft.is_file() && path.extension().is_some_and(|e| e == "d") {
+                if is_build_script_dep_filename(&path) {
+                    // Match `build/<pkg>-<hash>/build_script_*.d` or
+                    // `build/<pkg>/<hash>/out/build_script_*.d` to its crate
+                    // name and mark `is_build_script = true`.
+                    let canon = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                    let pkg_dir_name = std::iter::once(canonical_profile.as_path())
+                        .chain(canonical_host.as_deref())
+                        .find_map(|root| {
+                            let rel = canon.strip_prefix(root).ok()?;
+                            let mut comps = rel.components();
+                            if comps.next()?.as_os_str() != "build" {
+                                return None;
+                            }
+                            comps.next()?.as_os_str().to_str().map(str::to_owned)
+                        });
+                    if let Some(dir_name) = pkg_dir_name {
+                        let matches_build_dir = |name: &str| {
+                            dir_name == name
+                                || dir_name.replace('-', "_") == name
+                                || dir_name.rsplit_once('-').is_some_and(|(prefix, hash)| {
+                                    !hash.is_empty()
+                                        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                                        && (prefix == name || prefix.replace('-', "_") == name)
+                                })
+                        };
+                        for &krate in &needed_build {
+                            let pkg_key = build_script_envs
+                                .get(krate)
+                                .map_or(krate, |(pkg, _)| pkg.as_str());
+                            if matches_build_dir(krate) || matches_build_dir(pkg_key) {
+                                seen_build.insert(krate);
+                                active_files.insert((krate.to_owned(), path.clone(), true));
                             }
                         }
-                    } else if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                        && let Some(&matched_crate) = fallback_crates.iter().find(|&&krate| {
-                            stem == krate
-                                || stem == format!("lib{krate}")
-                                || stem.starts_with(&format!("{krate}-"))
-                                || stem.starts_with(&format!("lib{krate}-"))
-                        })
-                    {
-                        seen_fallback.insert(matched_crate);
-                        active_files.insert((matched_crate.to_owned(), path, false));
                     }
+                } else if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                    && let Some(matched_crate) = local_crate_names.iter().find(|krate| {
+                        stem == krate.as_str()
+                            || stem == format!("lib{krate}")
+                            || stem.starts_with(&format!("{krate}-"))
+                            || stem.starts_with(&format!("lib{krate}-"))
+                    })
+                {
+                    seen_crates.insert(matched_crate.as_str());
+                    active_files.insert((matched_crate.clone(), path, false));
                 }
             }
         }
-        if seen_fallback.len() < fallback_crates.len()
-            || !needed_fallback_build.is_subset(&seen_fallback_build)
-        {
-            return Ok(true);
-        }
+    }
+    if seen_crates.len() < local_crate_names.len() || !needed_build.is_subset(&seen_build) {
+        return Ok(true);
     }
 
     let baml_dir = home_dir.join(".baml");
@@ -1338,11 +1063,6 @@ fn build_script_external_inputs_changed(
 /// (`build.rs`) target to catch `cargo:rerun-if-changed` /
 /// `cargo::rerun-if-changed` inputs and `rerun-if-env-changed` dependencies.
 ///
-/// Uses the exact active build-script stdout files recorded per build
-/// configuration from Cargo's `build-script-executed` JSON output when
-/// available (excluding superseded hashes and unrelated profiles), falling back
-/// to scanning only `profile_dir/build/` and `host_profile_dir/build/`.
-///
 /// Returns `Ok(None)` when any build-script input changed or could not be
 /// verified; returns `Ok(Some(map))` when all build scripts are clean, where
 /// `map` records per crate the env-var keys unconditionally set by Cargo or its
@@ -1362,114 +1082,78 @@ fn inspect_build_script_external_inputs(
     if !profile_dir.is_dir() && !host_profile_dir.is_dir() {
         return Ok(None);
     }
-    let canonical_profile =
-        dunce::canonicalize(profile_dir).unwrap_or_else(|_| profile_dir.to_path_buf());
-    let canonical_host = host_profile_dir.is_dir().then(|| {
-        dunce::canonicalize(host_profile_dir).unwrap_or_else(|_| host_profile_dir.to_path_buf())
-    });
-    let active = load_active_build_inputs(profile_dir);
 
-    // Lazily scan active target + host `build/` dirs only if some build script
-    // was not covered by `active-inputs.json`.
-    let mut scanned_outputs: Option<Vec<(String, PathBuf, bool)>> = None;
+    let mut build_outputs = Vec::new();
+    let mut dirs = vec![profile_dir.join("build")];
+    if host_profile_dir != profile_dir {
+        dirs.push(host_profile_dir.join("build"));
+    }
+    for build_dir in dirs {
+        if !build_dir.exists() {
+            continue;
+        }
+        let Ok(build_entries) = std::fs::read_dir(&build_dir) else {
+            return Ok(None);
+        };
+        for b_entry in build_entries {
+            let Ok(b_entry) = b_entry else {
+                return Ok(None);
+            };
+            let Ok(b_ft) = b_entry.file_type() else {
+                return Ok(None);
+            };
+            if b_ft.is_symlink() || !b_ft.is_dir() {
+                continue;
+            }
+            let b_path = b_entry.path();
+            let Some(dir_name) = b_entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            // Classic layout: `build/<pkg>-<hash>/output`
+            let classic_output = b_path.join("output");
+            if classic_output.is_file() {
+                build_outputs.push((dir_name.clone(), classic_output, false));
+            }
+            // New layout: `build/<pkg>/<hash>/run/stdout`
+            let Ok(hash_entries) = std::fs::read_dir(&b_path) else {
+                return Ok(None);
+            };
+            for h_entry in hash_entries {
+                let Ok(h_entry) = h_entry else {
+                    return Ok(None);
+                };
+                let Ok(h_ft) = h_entry.file_type() else {
+                    return Ok(None);
+                };
+                if h_ft.is_symlink() || !h_ft.is_dir() {
+                    continue;
+                }
+                let new_stdout = h_entry.path().join("run/stdout");
+                if new_stdout.is_file() {
+                    build_outputs.push((dir_name.clone(), new_stdout, true));
+                }
+            }
+        }
+    }
+
     let baml_dir = home_dir.join(".baml");
     let mut extra_paths: BTreeSet<PathBuf> = BTreeSet::new();
     let mut crate_rustc_envs: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
 
     for (pkg_name, crate_names, manifest_dir) in local_build_scripts {
         let underscored = pkg_name.replace('-', "_");
-        let mut recorded_outputs: BTreeSet<PathBuf> = BTreeSet::new();
-        let mut all_valid = true;
-        if let Some(active) = active.as_ref() {
-            for cfg in active.configs.values() {
-                if let Some(paths) = cfg.build_outputs.get(&underscored) {
-                    if paths.is_empty()
-                        || !paths.iter().all(|p| {
-                            is_in_active_profiles(p, &canonical_profile, canonical_host.as_deref())
-                        })
-                    {
-                        all_valid = false;
-                        break;
-                    }
-                    recorded_outputs.extend(paths.iter().cloned());
-                }
-            }
-        }
-        let output_files: Vec<PathBuf> = if all_valid && !recorded_outputs.is_empty() {
-            recorded_outputs.into_iter().collect()
-        } else {
-            let build_outputs = match scanned_outputs.as_ref() {
-                Some(cached) => cached,
-                None => {
-                    let mut found = Vec::new();
-                    let mut dirs = vec![profile_dir.join("build")];
-                    if host_profile_dir != profile_dir {
-                        dirs.push(host_profile_dir.join("build"));
-                    }
-                    for build_dir in dirs {
-                        if !build_dir.exists() {
-                            continue;
-                        }
-                        let Ok(build_entries) = std::fs::read_dir(&build_dir) else {
-                            return Ok(None);
-                        };
-                        for b_entry in build_entries {
-                            let Ok(b_entry) = b_entry else {
-                                return Ok(None);
-                            };
-                            let Ok(b_ft) = b_entry.file_type() else {
-                                return Ok(None);
-                            };
-                            if b_ft.is_symlink() || !b_ft.is_dir() {
-                                continue;
-                            }
-                            let b_path = b_entry.path();
-                            let Some(dir_name) = b_entry.file_name().to_str().map(str::to_owned)
-                            else {
-                                continue;
-                            };
-                            // Classic layout: `build/<pkg>-<hash>/output`
-                            let classic_output = b_path.join("output");
-                            if classic_output.is_file() {
-                                found.push((dir_name.clone(), classic_output, false));
-                            }
-                            // New layout: `build/<pkg>/<hash>/run/stdout`
-                            let Ok(hash_entries) = std::fs::read_dir(&b_path) else {
-                                return Ok(None);
-                            };
-                            for h_entry in hash_entries {
-                                let Ok(h_entry) = h_entry else {
-                                    return Ok(None);
-                                };
-                                let Ok(h_ft) = h_entry.file_type() else {
-                                    return Ok(None);
-                                };
-                                if h_ft.is_symlink() || !h_ft.is_dir() {
-                                    continue;
-                                }
-                                let new_stdout = h_entry.path().join("run/stdout");
-                                if new_stdout.is_file() {
-                                    found.push((dir_name.clone(), new_stdout, true));
-                                }
-                            }
-                        }
-                    }
-                    scanned_outputs.insert(found)
-                }
-            };
-            build_outputs
-                .iter()
-                .filter_map(|(dir_name, output_file, exact_name)| {
-                    let matched = if *exact_name {
-                        dir_name == pkg_name || dir_name == &underscored
-                    } else {
-                        matches_cargo_hash_dir(dir_name, pkg_name)
-                            || matches_cargo_hash_dir(dir_name, &underscored)
-                    };
-                    matched.then(|| output_file.clone())
-                })
-                .collect()
-        };
+        let output_files: Vec<PathBuf> = build_outputs
+            .iter()
+            .filter_map(|(dir_name, output_file, exact_name)| {
+                let matched = if *exact_name {
+                    dir_name == pkg_name || dir_name == &underscored
+                } else {
+                    matches_cargo_hash_dir(dir_name, pkg_name)
+                        || matches_cargo_hash_dir(dir_name, &underscored)
+                };
+                matched.then(|| output_file.clone())
+            })
+            .collect();
 
         if output_files.is_empty() {
             return Ok(None);
@@ -1997,14 +1681,9 @@ checksum = "bbb"
             "host-profile dep-info for local proc-macro/build-dep must be accepted"
         );
 
-        // 3b. Superseded `.d` files (older hash with unresolvable `old_dir/../x.txt`
-        //     and another profile's `.d`) must be ignored once `active-inputs.json`
-        //     records the active `.d` file for `my_pkg` and `my_macro`.
-        std::fs::write(
-            deps_dir.join("libmy_pkg-0000.d"),
-            "out: removed_dir/../stale.txt\n",
-        )
-        .unwrap();
+        // 3b. Unrelated profile `.d` files (e.g. `release/deps/` when checking
+        //     `debug/`) are ignored because scanning is scoped to the active
+        //     target and host profile directories.
         let other_profile_deps = RustDirs::of(&home)
             .target()
             .join("x86_64-unknown-linux-gnu/release/deps");
@@ -2014,21 +1693,6 @@ checksum = "bbb"
             "out: /outside/repo/stale.txt\n",
         )
         .unwrap();
-        record_active_build_inputs(
-            &home,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Dev,
-            "program_a:shared=true:strict=false",
-            &BTreeMap::from([
-                ("my_pkg".to_string(), BTreeSet::from([active_d.clone()])),
-                (
-                    "my_macro".to_string(),
-                    BTreeSet::from([host_macro_d.clone()]),
-                ),
-            ]),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
         assert!(
             !dep_info_external_inputs_changed(
                 &home,
@@ -2039,7 +1703,7 @@ checksum = "bbb"
                 &crates_with_macro
             )
             .unwrap(),
-            "superseded dep-info files must be excluded when active-inputs.json identifies active target+host .d files"
+            "other profile dep-info files must not pollute the active profile scan"
         );
 
         // 4. A gitignored `generated.rs` listed in active `.d` (e.g. `include!("generated.rs")`)
@@ -2168,7 +1832,7 @@ checksum = "bbb"
     }
 
     #[test]
-    fn read_cargo_closure_respects_locked_flag_without_mutating_lockfile() {
+    fn read_cargo_closure_is_always_read_only_without_mutating_lockfile() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = dunce::canonicalize(tmp.path()).unwrap();
         let manifest = dir.join("Cargo.toml");
@@ -2183,18 +1847,17 @@ checksum = "bbb"
         let lockfile = dir.join("Cargo.lock");
         assert!(!lockfile.exists());
 
-        let locked_opts = RustOptions {
-            locked: true,
-            ..RustOptions::default()
-        };
-        let closure = read_cargo_closure(&manifest, &dir, locked_opts);
+        // Even with default RustOptions (neither `--locked` nor `--offline`),
+        // incremental discovery must remain strictly read-only and never create
+        // `Cargo.lock` or hit the network.
+        let closure = read_cargo_closure(&manifest, &dir, RustOptions::default());
         assert!(
             closure.is_none(),
-            "--locked must return None (DirtyAll) when Cargo.lock is missing/stale"
+            "read_cargo_closure must return None (DirtyAll) when Cargo.lock is missing/stale"
         );
         assert!(
             !lockfile.exists(),
-            "--locked must NOT retry without --locked and create Cargo.lock"
+            "read_cargo_closure must NOT retry without --locked and create Cargo.lock"
         );
     }
 
@@ -2311,34 +1974,13 @@ checksum = "bbb"
             .unwrap()
         );
 
-        // 4b. Multi-program configurations keep distinct active build-script outputs:
-        //     recording program B (`../ext_dir`) must NOT discard program A's
-        //     recorded output (`../external.txt`).
+        // 4b. Multiple active build-script outputs under the same profile
+        //     directory are all inspected (editing a file watched by either
+        //     output marks dirty).
         let build_out_dir_b = profile_dir.join("build/my-app-fedcba9876543210");
         std::fs::create_dir_all(&build_out_dir_b).unwrap();
         let output_file_b = build_out_dir_b.join("output");
         std::fs::write(&output_file_b, "cargo:rerun-if-changed=../ext_dir\n").unwrap();
-        record_active_build_inputs(
-            &pkg_dir,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Dev,
-            "program_a:shared=false:strict=false",
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &BTreeMap::from([("my_app".to_string(), BTreeSet::from([output_file.clone()]))]),
-        );
-        record_active_build_inputs(
-            &pkg_dir,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Dev,
-            "program_b:shared=false:strict=false",
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &BTreeMap::from([(
-                "my_app".to_string(),
-                BTreeSet::from([output_file_b.clone()]),
-            )]),
-        );
         std::fs::write(&ext_file, "v2").unwrap();
         assert!(
             build_script_external_inputs_changed(
@@ -2350,10 +1992,9 @@ checksum = "bbb"
                 &scripts
             )
             .unwrap(),
-            "program B's active-inputs entry must not overwrite program A's watched ../external.txt"
+            "all matching build-script outputs in profile_dir must be inspected"
         );
         std::fs::write(&ext_file, "v1").unwrap();
-        std::fs::remove_file(profile_dir.join(ACTIVE_INPUTS_FILE)).unwrap();
         std::fs::remove_dir_all(&build_out_dir_b).unwrap();
 
         // 5. Adding an untracked (or even gitignored!) file inside watched `../ext_dir` marks dirty.
@@ -2754,37 +2395,12 @@ checksum = "bbbb"
                 &build_script_envs,
             )
             .unwrap(),
-            "build.rs's own `# env-dep:` must NOT inherit the library's rustc-env exemption (fallback scan)"
-        );
-        record_active_build_inputs(
-            &dir,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Release,
-            "prog:shared=true:strict=false",
-            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
-            &BTreeMap::from([(
-                "my_pkg".to_string(),
-                BTreeSet::from([build_script_d.clone()]),
-            )]),
-            &BTreeMap::new(),
-        );
-        assert!(
-            dep_info_external_inputs_changed_with_envs(
-                &dir,
-                &profile_dir,
-                &host_profile_dir,
-                &dir,
-                "HEAD",
-                &crates,
-                &build_script_envs,
-            )
-            .unwrap(),
-            "build.rs's own `# env-dep:` must NOT inherit the library's rustc-env exemption (active-inputs.json)"
+            "build.rs's own `# env-dep:` must NOT inherit the library's rustc-env exemption"
         );
 
         // If the package later removes its build script (`build_script_envs`
-        // empty), stale `build_script_dep_info` records in `active-inputs.json`
-        // must be ignored instead of keeping the package permanently dirty.
+        // empty), leftover `build-script-*.d` files in `build/` are ignored
+        // instead of keeping the package permanently dirty.
         std::fs::write(
             &dep_file,
             format!(
@@ -2804,132 +2420,7 @@ checksum = "bbbb"
                 &BTreeMap::new(),
             )
             .unwrap(),
-            "stale custom-build records must be ignored once a package removes its build script"
-        );
-
-        // An interrupted build (`mark_active_build_in_flight` without a
-        // subsequent `record_active_build_inputs`) invalidates `active-inputs.json`
-        // so Tier 1 refuses to trust the superseded inventory and falls back to
-        // scanning all `.d` files (catching a newly generated `.d` file).
-        let newer_d = profile_dir.join("libmy_pkg-newgen.d");
-        std::fs::write(&newer_d, "libmy_pkg.rlib: /outside/repo/new.txt\n").unwrap();
-        // While inventory is trusted, `newer_d` is ignored.
-        assert!(
-            !dep_info_external_inputs_changed_with_envs(
-                &dir,
-                &profile_dir,
-                &host_profile_dir,
-                &dir,
-                "HEAD",
-                &crates,
-                &BTreeMap::new(),
-            )
-            .unwrap()
-        );
-        mark_active_build_in_flight(
-            &dir,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Release,
-            "prog:shared=true:strict=false",
-        )
-        .unwrap();
-        assert!(
-            dep_info_external_inputs_changed_with_envs(
-                &dir,
-                &profile_dir,
-                &host_profile_dir,
-                &dir,
-                "HEAD",
-                &crates,
-                &BTreeMap::new(),
-            )
-            .unwrap(),
-            "in-flight build marker must force fallback scan so newer .d files are inspected"
-        );
-
-        // `invalidate_active_build_inputs` (called by `baml check --rust`)
-        // preserves every full configuration key (including distinct modes of
-        // the SAME program name, such as `shared=true` vs `shared=false`) in
-        // `pending_configs` so rebuilding only one mode does not restore trust
-        // in the inventory before all remaining configurations are refreshed.
-        record_active_build_inputs(
-            &dir,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Release,
-            "prog:shared=true:strict=false",
-            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
-        record_active_build_inputs(
-            &dir,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Release,
-            "prog:shared=false:strict=false",
-            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
-        invalidate_active_build_inputs(
-            &dir,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Release,
-        )
-        .unwrap();
-        // Rebuilding only `prog:shared=true:strict=false` must leave
-        // `prog:shared=false:strict=false` pending (inventory untrusted).
-        record_active_build_inputs(
-            &dir,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Release,
-            "prog:shared=true:strict=false",
-            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
-        assert!(
-            load_active_build_inputs(&profile_dir).is_none(),
-            "rebuilding only shared=true must not restore trust while shared=false remains invalidated"
-        );
-        // Rebuilding `prog:shared=false:strict=false` completes coverage and
-        // restores trust.
-        record_active_build_inputs(
-            &dir,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Release,
-            "prog:shared=false:strict=false",
-            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
-        assert!(
-            load_active_build_inputs(&profile_dir).is_some(),
-            "rebuilding all invalidated configurations should restore inventory trust"
-        );
-
-        // Cold-start `mark_active_build_in_flight` creates a pending-only
-        // inventory even when no `active-inputs.json` existed yet, so an
-        // interrupted build of A cannot be masked by a later build of B.
-        std::fs::remove_file(profile_dir.join(ACTIVE_INPUTS_FILE)).unwrap();
-        mark_active_build_in_flight(
-            &dir,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Release,
-            "prog_a:shared=false:strict=false",
-        )
-        .unwrap();
-        record_active_build_inputs(
-            &dir,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Release,
-            "prog_b:shared=false:strict=false",
-            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file]))]),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
-        assert!(
-            load_active_build_inputs(&profile_dir).is_none(),
-            "interrupted cold-start build of prog_a must keep inventory untrusted after prog_b builds"
+            "leftover custom-build .d files must be ignored once a package removes its build script"
         );
     }
 

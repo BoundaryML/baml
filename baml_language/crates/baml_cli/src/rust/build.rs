@@ -134,31 +134,11 @@ pub(crate) fn build_program(
         )
     };
     let mut shared_features = can_share;
-    let make_config_key = |shared: bool| {
-        format!(
-            "{}:shared={shared}:strict={}",
-            program.name, config.rust.strict
-        )
-    };
-    let mut config_key = make_config_key(shared_features);
-    // Write-ahead invalidation: mark this build configuration in-flight in
-    // `active-inputs.json` BEFORE Cargo can modify any `.d` or `build/`
-    // outputs, so an interrupted or failed build never leaves a readable
-    // superseded inventory behind.
-    {
-        let _record_lock = lock(home)?;
-        super::impact::mark_active_build_in_flight(home, triple, profile_enum, &config_key)?;
-    }
     let mut output = run(shared_features)?;
     // Some `build.rs` scripts run a nightly Cargo, which then also believes that
     // it is another one.
     if shared_features && !output.status.success() && output::build_script_failed(&output.stderr) {
         shared_features = false;
-        config_key = make_config_key(false);
-        {
-            let _record_lock = lock(home)?;
-            super::impact::mark_active_build_in_flight(home, triple, profile_enum, &config_key)?;
-        }
         output = run(false)?;
     }
     if !output.status.success() {
@@ -175,20 +155,6 @@ pub(crate) fn build_program(
         );
     }
     let compiled = Compiled::read(&output, &program.name)?;
-    // Best-effort recording: if the home lock is unavailable after Cargo
-    // succeeded, `config_key` stays in `pending_configs` (fail-closed) without
-    // discarding the caller's compiled archive.
-    if let Ok(_record_lock) = lock(home) {
-        super::impact::record_active_build_inputs(
-            home,
-            triple,
-            profile_enum,
-            &config_key,
-            &compiled.dep_info_files,
-            &compiled.build_script_dep_info_files,
-            &compiled.build_script_outputs,
-        );
-    }
     if compiled.new_crates > 0 {
         config.reporter.spin(
             "Compiled",
@@ -241,10 +207,6 @@ pub(crate) fn check(packages: &[RustPackage], home: &Home, options: RustOptions)
         }
         command
     };
-    {
-        let _record_lock = lock(&home.dir)?;
-        super::impact::invalidate_active_build_inputs(&home.dir, &host, profile)?;
-    }
     let output = cargo.run(command, |mut command| command.output())?;
     let messages = String::from_utf8_lossy(&output.stderr);
     if !messages.trim().is_empty() {

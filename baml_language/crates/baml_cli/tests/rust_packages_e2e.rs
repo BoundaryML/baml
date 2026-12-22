@@ -2280,13 +2280,14 @@ fn incremental_rust_scoped_cargo_lock_ignores_unrelated_crate_bump() {
     }
     let project = Project::empty();
     let dir = project.path("");
-    project.write(
-        "baml.toml",
-        "[package]\nname = \"lock_scope\"\n\n[rust]\nprofile = \"dev\"\n",
-    );
     project.write(".gitignore", ".baml/\n");
+    project.write("baml.workspace.toml", "[rust]\nprofile = \"dev\"\n");
     project.write(
-        "baml_src/main.baml",
+        "packages/lock_scope/baml.toml",
+        "[package]\nname = \"lock_scope\"\n",
+    );
+    project.write(
+        "packages/lock_scope/baml_src/main.baml",
         r#"
 //baml:effects none
 rust function fmt_num(n: int) -> string
@@ -2296,7 +2297,7 @@ test "pure baml" { assert.equal(1 + 1, 2) }
 "#,
     );
     project.write(
-        "baml_src/lib.rs",
+        "packages/lock_scope/baml_src/lib.rs",
         r#"
 use baml_lock_scope::{BamlStr, impls};
 
@@ -2310,38 +2311,87 @@ impl impls::root::Namespace for Package {
 }
 "#,
     );
+    project.write(
+        "packages/other_crate/baml.toml",
+        "[package]\nname = \"other_crate\"\n",
+    );
+    project.write(
+        "packages/other_crate/baml_src/main.baml",
+        r#"
+//baml:effects none
+rust function ping() -> int
+"#,
+    );
+    project.write(
+        "packages/other_crate/baml_src/lib.rs",
+        r#"
+use baml_other_crate::impls;
 
+baml_other_crate::link!(pub struct Package);
+
+impl impls::root::Namespace for Package {
+    fn ping() -> i64 { 1 }
+}
+"#,
+    );
+
+    let lock_scope_dir = dir.join("packages/lock_scope");
+    let other_dir = dir.join("packages/other_crate");
     let _ = run_ci_cli(&dir, &["check"]);
-    let cargo_toml_path = dir.join("Cargo.toml");
-    let cargo_toml = fs::read_to_string(&cargo_toml_path).unwrap();
+    let root_cargo_toml = dir.join("Cargo.toml");
+    let root_toml = fs::read_to_string(&root_cargo_toml).unwrap();
     fs::write(
-        &cargo_toml_path,
-        cargo_toml.replace("[dependencies]\n", "[dependencies]\nitoa = \"1\"\n"),
+        &root_cargo_toml,
+        root_toml.replace(
+            "[workspace.dependencies]\n",
+            "[workspace.dependencies]\nitoa = \"1\"\n",
+        ),
+    )
+    .unwrap();
+    let app_cargo_toml = lock_scope_dir.join("Cargo.toml");
+    let cargo_toml = fs::read_to_string(&app_cargo_toml).unwrap();
+    fs::write(
+        &app_cargo_toml,
+        cargo_toml.replace(
+            "[dependencies]\n",
+            "[dependencies]\nitoa = { workspace = true }\n",
+        ),
     )
     .unwrap();
     let check = run_ci_cli(&dir, &["check", "--rust", "--offline"]);
     assert!(check.status.success(), "{}", text(&check));
 
-    // Append an unrelated crate entry to `Cargo.lock` before committing `base`.
     let lock_path = dir.join("Cargo.lock");
     let orig_lock = fs::read_to_string(&lock_path).unwrap();
-    let lock_with_unrelated = format!(
-        "{orig_lock}\n[[package]]\nname = \"unrelated_dummy_crate\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n"
-    );
-    fs::write(&lock_path, &lock_with_unrelated).unwrap();
+    let other_cargo_toml_path = other_dir.join("Cargo.toml");
+    let orig_other_cargo_toml = fs::read_to_string(&other_cargo_toml_path).unwrap();
 
     common::git(&dir, &["init", "--quiet", "--initial-branch=main"]);
     common::git(&dir, &["add", "."]);
     common::git(&dir, &["commit", "--quiet", "-m", "base"]);
 
-    // 1. Bump ONLY `unrelated_dummy_crate` in `Cargo.lock` -> 0 tests selected!
-    let bumped_unrelated = lock_with_unrelated.replace(
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    // 1. Bump ONLY unrelated workspace member `other_crate` in `Cargo.lock`
+    //    (keeping `Cargo.lock` valid under `cargo metadata --locked --offline`)
+    //    -> 0 tests selected for `lock_scope`!
+    assert!(
+        orig_other_cargo_toml.contains("version = \"0.0.0\""),
+        "unexpected other_crate Cargo.toml: {orig_other_cargo_toml}"
     );
-    fs::write(&lock_path, &bumped_unrelated).unwrap();
+    fs::write(
+        &other_cargo_toml_path,
+        orig_other_cargo_toml.replacen("version = \"0.0.0\"", "version = \"0.1.0\"", 1),
+    )
+    .unwrap();
+    let recheck = run_ci_cli(&dir, &["check", "--rust", "--offline"]);
+    assert!(recheck.status.success(), "{}", text(&recheck));
+    assert_ne!(
+        fs::read_to_string(&lock_path).unwrap(),
+        orig_lock,
+        "bumping other_crate version must update Cargo.lock"
+    );
+
     let out_unrelated = run_ci_cli(
-        &dir,
+        &lock_scope_dir,
         &["test", "--native", "--offline", "--list", "--since", "HEAD"],
     );
     assert!(out_unrelated.status.success(), "{}", text(&out_unrelated));
@@ -2352,11 +2402,16 @@ impl impls::root::Namespace for Package {
         "unrelated Cargo.lock bump must select 0 tests: {unrelated_stdout}"
     );
 
-    // 2. Commit a base where `itoa` (in this package's Cargo closure) had a
+    // Restore clean `other_crate` manifest & lockfile before step 2.
+    fs::write(&other_cargo_toml_path, &orig_other_cargo_toml).unwrap();
+    fs::write(&lock_path, &orig_lock).unwrap();
+
+    // 2. Commit a base where `itoa` (in `lock_scope`'s Cargo closure) had a
     //    different checksum, then restore the real valid `Cargo.lock` in the
-    //    working tree so Cargo compiles cleanly while `--since HEAD` sees
-    //    `itoa` changed -> selects "calls rust" and still prunes "pure baml"!
-    let mut lock_table: toml::Table = lock_with_unrelated.parse().unwrap();
+    //    working tree so `cargo metadata --locked --offline` succeeds cleanly
+    //    while `--since HEAD` sees `itoa` changed -> selects "calls rust" and
+    //    still prunes "pure baml"!
+    let mut lock_table: toml::Table = orig_lock.parse().unwrap();
     let pkgs = lock_table["package"].as_array_mut().unwrap();
     let mut touched_itoa = false;
     for pkg in pkgs {
@@ -2375,10 +2430,10 @@ impl impls::root::Namespace for Package {
     common::git(&dir, &["add", "Cargo.lock"]);
     common::git(&dir, &["commit", "--quiet", "-m", "old itoa checksum"]);
     // Restore the real valid `Cargo.lock` in the working tree.
-    fs::write(&lock_path, &lock_with_unrelated).unwrap();
+    fs::write(&lock_path, &orig_lock).unwrap();
 
     let out_itoa = run_ci_cli(
-        &dir,
+        &lock_scope_dir,
         &["test", "--native", "--offline", "--list", "--since", "HEAD"],
     );
     assert!(out_itoa.status.success(), "{}", text(&out_itoa));
