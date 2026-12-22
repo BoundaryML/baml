@@ -481,6 +481,9 @@ fn read_cargo_closure(
         Some(o) => o,
         // With `--locked`, do not drop `--locked` and risk rewriting `Cargo.lock`.
         None if rust_options.locked => return None,
+        // With `--offline`, retry without `--locked` while keeping `--offline`
+        // so Cargo never attempts network fetches.
+        None if rust_options.offline => run_meta(&["--offline"]).filter(|o| o.status.success())?,
         None => run_meta(&["--offline"])
             .filter(|o| o.status.success())
             .or_else(|| run_meta(&[]).filter(|o| o.status.success()))?,
@@ -775,11 +778,15 @@ fn dep_info_external_inputs_changed(
                     } else {
                         home_dir.join(dep)
                     };
-                    let canon = dunce::canonicalize(&abs).unwrap_or(abs);
-                    if !local_dirs.iter().any(|d| canon.starts_with(d))
-                        && !canon.starts_with(home_dir.join(".baml"))
-                    {
-                        extra_paths.insert(canon);
+                    let Some(resolved) = canonicalize_or_resolve_missing(&abs) else {
+                        return Ok(true);
+                    };
+                    let already_checked_local = local_dirs
+                        .iter()
+                        .find(|d| resolved.starts_with(d))
+                        .is_some_and(|d| is_rust_managed_file(d, &resolved));
+                    if !resolved.starts_with(home_dir.join(".baml")) && !already_checked_local {
+                        extra_paths.insert(resolved);
                     }
                 }
             }
@@ -877,6 +884,7 @@ fn build_script_external_inputs_changed(
         }
     }
 
+    let baml_dir = home_dir.join(".baml");
     let mut extra_paths: BTreeSet<PathBuf> = BTreeSet::new();
     for (pkg_name, manifest_dir) in local_build_scripts {
         let underscored = pkg_name.replace('-', "_");
@@ -918,11 +926,18 @@ fn build_script_external_inputs_changed(
                     } else {
                         manifest_dir.join(p)
                     };
-                    let canon = dunce::canonicalize(&abs).unwrap_or(abs);
-                    if !local_dirs.iter().any(|d| canon.starts_with(d))
-                        && !canon.starts_with(home_dir.join(".baml"))
-                    {
-                        extra_paths.insert(canon);
+                    let Some(resolved) = canonicalize_or_resolve_missing(&abs) else {
+                        return Ok(true);
+                    };
+                    // Check EVERY watched path outside `.baml/`, including deleted
+                    // external paths and in-crate non-Rust data files (which
+                    // `local_crate_dir_changed` skips for the package itself).
+                    let already_checked_local = local_dirs
+                        .iter()
+                        .find(|d| resolved.starts_with(d))
+                        .is_some_and(|d| is_rust_managed_file(d, &resolved));
+                    if !resolved.starts_with(&baml_dir) && !already_checked_local {
+                        extra_paths.insert(resolved);
                     }
                 }
             }
@@ -950,6 +965,46 @@ fn matches_cargo_hash_dir(dir_name: &str, pkg_name: &str) -> bool {
     !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Canonicalize `path` when it exists, or lexically normalize `.` / `..` and
+/// canonicalize the deepest existing ancestor when `path` was deleted so that
+/// deleted paths like `/repo/app/../external.txt` resolve to `/repo/external.txt`
+/// rather than falsely matching `starts_with("/repo/app")`.
+fn canonicalize_or_resolve_missing(path: &Path) -> Option<PathBuf> {
+    if let Ok(canon) = dunce::canonicalize(path) {
+        return Some(canon);
+    }
+    let normalized = lexically_normalize(path);
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = normalized.as_path();
+    while !cur.exists() {
+        let name = cur.file_name()?;
+        suffix.push(name.to_os_string());
+        cur = cur.parent()?;
+    }
+    let mut base = dunce::canonicalize(cur).ok()?;
+    for part in suffix.into_iter().rev() {
+        base.push(part);
+    }
+    Some(base)
+}
+
+fn lexically_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 fn path_changed_vs_commit(abs_path: &Path, top: &Path, base_commit: &str) -> Result<bool> {
     match std::fs::symlink_metadata(abs_path) {
         Ok(meta) if meta.is_dir() => {
@@ -961,10 +1016,9 @@ fn path_changed_vs_commit(abs_path: &Path, top: &Path, base_commit: &str) -> Res
             if !diff.is_empty() {
                 return Ok(true);
             }
-            let untracked = git_output(
-                top,
-                &["ls-files", "--others", "--exclude-standard", "--", &rel_str],
-            )?;
+            // Omit `--exclude-standard` so even gitignored files inside a
+            // watched directory conservatively mark the package dirty.
+            let untracked = git_output(top, &["ls-files", "--others", "--", &rel_str])?;
             Ok(!untracked.is_empty())
         }
         Ok(meta) if meta.is_file() => file_changed_vs_commit(abs_path, top, base_commit),
@@ -1355,13 +1409,42 @@ checksum = "bbb"
                 .unwrap()
         );
 
-        // 5. Adding an untracked file inside watched `../ext_dir` marks dirty.
-        std::fs::write(ext_dir.join("b.txt"), "two").unwrap();
+        // 5. Adding an untracked (or even gitignored!) file inside watched `../ext_dir` marks dirty.
+        std::fs::write(dir.join(".gitignore"), "ext_dir/ignored.txt\n").unwrap();
+        std::fs::write(ext_dir.join("ignored.txt"), "secret").unwrap();
         assert!(
             build_script_external_inputs_changed(&pkg_dir, &dir, "HEAD", &scripts, &local_dirs)
+                .unwrap(),
+            "gitignored file inside watched directory must mark dirty"
+        );
+        std::fs::remove_file(ext_dir.join("ignored.txt")).unwrap();
+        std::fs::remove_file(dir.join(".gitignore")).unwrap();
+
+        // 5b. Deleting watched `../external.txt` must resolve `..` cleanly and mark dirty!
+        std::fs::remove_file(&ext_file).unwrap();
+        assert!(
+            build_script_external_inputs_changed(&pkg_dir, &dir, "HEAD", &scripts, &local_dirs)
+                .unwrap(),
+            "deleting watched ../external.txt must mark dirty"
+        );
+        std::fs::write(&ext_file, "v1").unwrap();
+
+        // 5c. Editing an in-crate non-Rust data file watched by build.rs must mark dirty!
+        let local_data = pkg_dir.join("data.txt");
+        std::fs::write(&local_data, "local-v1").unwrap();
+        git(&["add", "app/data.txt"]);
+        git(&["commit", "--quiet", "-m", "add local data"]);
+        std::fs::write(&output_file, "cargo:rerun-if-changed=data.txt\n").unwrap();
+        assert!(
+            !build_script_external_inputs_changed(&pkg_dir, &dir, "HEAD", &scripts, &local_dirs)
                 .unwrap()
         );
-        std::fs::remove_file(ext_dir.join("b.txt")).unwrap();
+        std::fs::write(&local_data, "local-v2").unwrap();
+        assert!(
+            build_script_external_inputs_changed(&pkg_dir, &dir, "HEAD", &scripts, &local_dirs)
+                .unwrap(),
+            "editing watched in-crate data.txt must mark dirty"
+        );
 
         // 6. `rerun-if-env-changed` stays conservatively dirty.
         std::fs::write(&output_file, "cargo::rerun-if-env-changed=MY_SECRET\n").unwrap();

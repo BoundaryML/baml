@@ -37,7 +37,7 @@ use super::{RUST_VERSION, RustDirs};
 
 /// Schema version for on-disk symbol-hash snapshots. Bump whenever the hashing
 /// algorithm changes so stale snapshots are ignored safely.
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 
 /// On-disk snapshot persisted at
 /// `.baml/rust/target/<triple>/<profile>/symbol-hashes/<commit_sha>.json`.
@@ -460,20 +460,21 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
     }
 
     fn hash_constructors(&self) -> Result<(bool, String)> {
-        let mut ctors: Vec<(String, String)> = Vec::new();
+        let mut ctors: Vec<(String, String, BTreeSet<String>)> = Vec::new();
         for (m_idx, member) in self.members.iter().enumerate() {
             for section in member.file.sections() {
                 let Ok(name) = section.name() else {
                     continue;
                 };
                 if is_constructor_section(name) && section.size() > 0 {
-                    let (sec_hash, _) =
+                    let (sec_hash, sec_statics) =
                         self.hash_root(GraphNode::Section(m_idx, section.index()))?;
-                    // Hash `(section_name, closure_hash)` without `member.name`
-                    // so recompiling an unrelated function in the same crate
-                    // (which changes the CGU filename hash) does not perturb
-                    // `init_hash` when the constructor itself did not change.
-                    ctors.push((name.to_owned(), sec_hash));
+                    // Hash `(section_name, closure_hash, writable_statics)` without
+                    // `member.name` so recompiling an unrelated function does not
+                    // perturb `init_hash`, while switching a ctor from storing into
+                    // zero-initialized static `A` to identical static `B` DOES
+                    // change `init_hash`.
+                    ctors.push((name.to_owned(), sec_hash, sec_statics));
                 }
             }
         }
@@ -482,12 +483,17 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
         }
         ctors.sort();
         let mut hasher = Sha256::new();
-        hasher.update(b"baml-ctors-v1\0");
-        for (sec_name, sec_hash) in ctors {
+        hasher.update(b"baml-ctors-v2\0");
+        for (sec_name, sec_hash, sec_statics) in ctors {
             hasher.update(sec_name.as_bytes());
             hasher.update([0]);
             hasher.update(sec_hash.as_bytes());
             hasher.update([0]);
+            hasher.update((sec_statics.len() as u64).to_le_bytes());
+            for stat in sec_statics {
+                hasher.update(stat.as_bytes());
+                hasher.update([0]);
+            }
         }
         Ok((true, hex::encode(hasher.finalize())))
     }
@@ -565,6 +571,20 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
                     };
                     if is_writable_static(&section) {
                         writable_statics.insert(writable_static_key(member, sec_idx, None));
+                        // Also record every defined symbol living inside this
+                        // writable section so a section-targeted reference (e.g.
+                        // `movq $1, .bss(%rip)`) overlaps with symbol-targeted
+                        // references (e.g. `movq A(%rip), %rax`) during fixpoint
+                        // propagation.
+                        if let Some(syms) = member.section_symbols.get(&sec_idx) {
+                            for &(off, sym_idx) in syms {
+                                writable_statics.insert(writable_static_key(
+                                    member,
+                                    sec_idx,
+                                    Some((sym_idx, off)),
+                                ));
+                            }
+                        }
                     }
                     self.hash_section_range(
                         member,
@@ -633,6 +653,13 @@ impl<'a, 'data> ArchiveIndex<'a, 'data> {
         hasher.update(b"RELOCS\0");
         hasher.update((relocs.len() as u64).to_le_bytes());
         for (off, reloc) in relocs {
+            // Paired Mach-O `SUBTRACTOR` + `UNSIGNED` relocations encode a
+            // two-symbol difference (`target - subtractor`). Conservatively
+            // reject them so Tier 2 falls back to Tier 1 `DirtyAll` until both
+            // operands are modeled.
+            if reloc.subtractor().is_some() {
+                bail!("unsupported paired subtractor relocation");
+            }
             let rel_off = off - start;
             hasher.update(rel_off.to_le_bytes());
             hash_relocation_meta(&reloc, hasher);
@@ -1104,6 +1131,7 @@ fn is_writable_static(section: &object::Section<'_, '_>) -> bool {
         || name == "__la_symbol_ptr"
         || name == ".data.rel.ro"
         || name.starts_with(".data.rel.ro.")
+        || is_constructor_section(name)
     {
         return false;
     }
@@ -1844,6 +1872,91 @@ long long fn_b(long long x) { B += x; return B; }
         assert_eq!(
             diff_package_hashes(&h1, &h2),
             PackageRustImpact::DirtyItems(BTreeSet::from(["root.fn_a".to_string()]))
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn ctor_switching_between_zero_init_statics_changes_init_hash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let section = if cfg!(target_os = "macos") {
+            "__DATA,__mod_init_func"
+        } else {
+            ".init_array"
+        };
+        let make_src = |target_static: &str| {
+            format!(
+                r#"
+use std::sync::atomic::{{AtomicI64, Ordering}};
+
+#[unsafe(no_mangle)]
+pub static A: AtomicI64 = AtomicI64::new(0);
+
+#[unsafe(no_mangle)]
+pub static B: AtomicI64 = AtomicI64::new(0);
+
+extern "C" fn my_ctor() {{
+    {target_static}.store(1, Ordering::SeqCst);
+}}
+
+#[used]
+#[unsafe(link_section = "{section}")]
+static INIT_FN: extern "C" fn() = my_ctor;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn read_a() -> i64 {{ A.load(Ordering::SeqCst) }}
+"#
+            )
+        };
+        let connectors = vec![("root.read_a".to_string(), "read_a".to_string())];
+        let lib1 = compile_named_rust_staticlib(tmp.path(), "cs1", "ctor_sw", &make_src("A"));
+        let lib2 = compile_named_rust_staticlib(tmp.path(), "cs2", "ctor_sw", &make_src("B"));
+        let h1 = hash_staticlib_connectors(&lib1, "prog", &connectors).unwrap();
+        let h2 = hash_staticlib_connectors(&lib2, "prog", &connectors).unwrap();
+        assert_ne!(
+            h1.init_hash, h2.init_hash,
+            "switching ctor target from static A to identical static B must change init_hash"
+        );
+        assert_eq!(diff_package_hashes(&h1, &h2), PackageRustImpact::DirtyAll);
+    }
+
+    #[test]
+    fn macho_subtractor_relocation_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        // `_ext_end` is external so the assembler cannot fold `_ext_end - _begin_sym`
+        // and must emit a paired Mach-O `SUBTRACTOR` + `UNSIGNED` relocation.
+        let asm = r#"
+.text
+.globl _begin_sym
+_begin_sym:
+    ret
+.section __DATA,__const
+.globl _diff_slot
+_diff_slot:
+    .quad _ext_end - _begin_sym
+"#;
+        let s_path = tmp.path().join("sub.s");
+        let o_path = tmp.path().join("sub.o");
+        std::fs::write(&s_path, asm).unwrap();
+        let out = Command::new("clang")
+            .args(["-target", "arm64-apple-darwin", "-c"])
+            .arg(&s_path)
+            .arg("-o")
+            .arg(&o_path)
+            .output();
+        let Ok(out) = out else {
+            return;
+        };
+        if !out.status.success() {
+            return;
+        }
+        let bytes = std::fs::read(&o_path).unwrap();
+        let lib = pack_ar_archive(tmp.path(), "libsub.a", &[("sub.o", &bytes)]);
+        let connectors = vec![("root.diff_slot".to_string(), "diff_slot".to_string())];
+        let res = hash_staticlib_connectors(&lib, "prog", &connectors);
+        assert!(
+            res.is_err(),
+            "paired Mach-O SUBTRACTOR relocation must be conservatively rejected"
         );
     }
 }
