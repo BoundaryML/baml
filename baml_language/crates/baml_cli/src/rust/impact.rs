@@ -827,56 +827,116 @@ struct ProgramBuildInputs {
 struct ActiveBuildInputs {
     #[serde(default)]
     configs: BTreeMap<String, ProgramBuildInputs>,
+    /// Program names whose Cargo build started writing to `profile_dir` and has
+    /// not yet finished recording its new inputs. Non-empty means the inventory
+    /// may be superseded by a newer interrupted Cargo generation, so readers
+    /// refuse to trust it and fall back to scanning `profile_dir`.
+    #[serde(default)]
+    pending_configs: BTreeSet<String>,
 }
 
 const ACTIVE_INPUTS_FILE: &str = "active-inputs.json";
 
-/// Atomically persist the active `.d` and `build.rs` stdout paths emitted by
-/// Cargo for `(triple, profile, config_key)`, superseding any older hashes for
-/// that exact build configuration while keeping other configurations intact.
-pub(super) fn record_active_build_inputs(
+/// Write-ahead invalidation called BEFORE spawning Cargo into `(triple, profile)`:
+/// marks `pending_key` in-flight so that if Cargo is interrupted or fails after
+/// producing newer `.d` / `build/` outputs, Tier 1 refuses to trust the older
+/// inventory and runs the conservative fallback scan instead.
+pub(super) fn mark_active_build_in_flight(
     home_dir: &Path,
     triple: &str,
     profile: baml_db::manifest::RustProfile,
-    config_key: &str,
-    dep_info: &BTreeMap<String, BTreeSet<PathBuf>>,
-    build_script_dep_info: &BTreeMap<String, BTreeSet<PathBuf>>,
-    build_outputs: &BTreeMap<String, BTreeSet<PathBuf>>,
-) {
-    if dep_info.is_empty() && build_script_dep_info.is_empty() && build_outputs.is_empty() {
-        return;
-    }
+    pending_key: &str,
+) -> Result<()> {
     let profile_dir = RustDirs::of(home_dir)
         .target()
         .join(triple)
         .join(cargo_profile_dir_name(profile));
     let path = profile_dir.join(ACTIVE_INPUTS_FILE);
-    let mut active = load_active_build_inputs(&profile_dir).unwrap_or_default();
-    let entry = active.configs.entry(config_key.to_owned()).or_default();
-    for (krate, paths) in dep_info {
-        entry
-            .dep_info
-            .insert(krate.clone(), paths.iter().cloned().collect());
+    let mut active = load_active_build_inputs_raw(&profile_dir).unwrap_or_default();
+    if active.pending_configs.insert(pending_key.to_owned()) || !path.is_file() {
+        let json = serde_json::to_string_pretty(&active)?;
+        std::fs::create_dir_all(&profile_dir)?;
+        baml_rust_workspace::write_file_if_changed_atomic(&path, &json)?;
     }
-    for (pkg, paths) in build_script_dep_info {
-        entry
-            .build_script_dep_info
-            .insert(pkg.clone(), paths.iter().cloned().collect());
+    Ok(())
+}
+
+/// Remove `active-inputs.json` before a non-recording Cargo command (such as
+/// `baml check --rust`) writes new dep-info artifacts into `(triple, profile)`.
+pub(super) fn invalidate_active_build_inputs(
+    home_dir: &Path,
+    triple: &str,
+    profile: baml_db::manifest::RustProfile,
+) -> Result<()> {
+    let path = RustDirs::of(home_dir)
+        .target()
+        .join(triple)
+        .join(cargo_profile_dir_name(profile))
+        .join(ACTIVE_INPUTS_FILE);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
     }
-    for (pkg, paths) in build_outputs {
-        entry
-            .build_outputs
-            .insert(pkg.clone(), paths.iter().cloned().collect());
+}
+
+/// Atomically persist the active `.d` and `build.rs` stdout paths emitted by
+/// Cargo for `(triple, profile, config_key)`, replacing any older records for
+/// that exact build configuration (including removed build scripts) while
+/// keeping other configurations intact, and clearing `pending_key` from
+/// `pending_configs`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_active_build_inputs(
+    home_dir: &Path,
+    triple: &str,
+    profile: baml_db::manifest::RustProfile,
+    pending_key: &str,
+    config_key: &str,
+    dep_info: &BTreeMap<String, BTreeSet<PathBuf>>,
+    build_script_dep_info: &BTreeMap<String, BTreeSet<PathBuf>>,
+    build_outputs: &BTreeMap<String, BTreeSet<PathBuf>>,
+) {
+    let profile_dir = RustDirs::of(home_dir)
+        .target()
+        .join(triple)
+        .join(cargo_profile_dir_name(profile));
+    let path = profile_dir.join(ACTIVE_INPUTS_FILE);
+    let mut active = load_active_build_inputs_raw(&profile_dir).unwrap_or_default();
+    if dep_info.is_empty() && build_script_dep_info.is_empty() && build_outputs.is_empty() {
+        return;
     }
+    active.configs.insert(
+        config_key.to_owned(),
+        ProgramBuildInputs {
+            dep_info: dep_info
+                .iter()
+                .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
+                .collect(),
+            build_script_dep_info: build_script_dep_info
+                .iter()
+                .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
+                .collect(),
+            build_outputs: build_outputs
+                .iter()
+                .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
+                .collect(),
+        },
+    );
+    active.pending_configs.remove(pending_key);
     if let Ok(json) = serde_json::to_string_pretty(&active) {
         let _ = std::fs::create_dir_all(&profile_dir);
         let _ = baml_rust_workspace::write_file_if_changed_atomic(&path, &json);
     }
 }
 
-fn load_active_build_inputs(profile_dir: &Path) -> Option<ActiveBuildInputs> {
+fn load_active_build_inputs_raw(profile_dir: &Path) -> Option<ActiveBuildInputs> {
     let text = std::fs::read_to_string(profile_dir.join(ACTIVE_INPUTS_FILE)).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+fn load_active_build_inputs(profile_dir: &Path) -> Option<ActiveBuildInputs> {
+    let active = load_active_build_inputs_raw(profile_dir)?;
+    active.pending_configs.is_empty().then_some(active)
 }
 
 /// Whether `path` has Cargo's custom-build dep-info filename prefix
@@ -1016,23 +1076,29 @@ fn dep_info_external_inputs_changed_with_envs(
                     has_target_dep = true;
                     matched_paths.extend(paths.iter().cloned().map(|p| (p, false)));
                 }
-                let bs_keys = [Some(krate.as_str()), build_pkg_key];
-                for key in bs_keys.into_iter().flatten() {
-                    if let Some(paths) = cfg.build_script_dep_info.get(key) {
-                        if paths.is_empty()
-                            || !paths.iter().all(|p| {
-                                is_in_active_profiles(
-                                    p,
-                                    &canonical_profile,
-                                    canonical_host.as_deref(),
-                                )
-                            })
-                        {
-                            all_valid = false;
-                            break;
+                if let Some(pkg_key) = build_pkg_key {
+                    let bs_keys = if pkg_key == krate.as_str() {
+                        [Some(pkg_key), None]
+                    } else {
+                        [Some(pkg_key), Some(krate.as_str())]
+                    };
+                    for key in bs_keys.into_iter().flatten() {
+                        if let Some(paths) = cfg.build_script_dep_info.get(key) {
+                            if paths.is_empty()
+                                || !paths.iter().all(|p| {
+                                    is_in_active_profiles(
+                                        p,
+                                        &canonical_profile,
+                                        canonical_host.as_deref(),
+                                    )
+                                })
+                            {
+                                all_valid = false;
+                                break;
+                            }
+                            has_build_dep = true;
+                            matched_paths.extend(paths.iter().cloned().map(|p| (p, true)));
                         }
-                        has_build_dep = true;
-                        matched_paths.extend(paths.iter().cloned().map(|p| (p, true)));
                     }
                 }
                 if !all_valid {
@@ -1051,6 +1117,12 @@ fn dep_info_external_inputs_changed_with_envs(
     }
 
     let mut seen_fallback: HashSet<&str> = HashSet::new();
+    let mut seen_fallback_build: HashSet<&str> = HashSet::new();
+    let needed_fallback_build: HashSet<&str> = fallback_crates
+        .iter()
+        .copied()
+        .filter(|&krate| build_script_envs.contains_key(krate))
+        .collect();
     if !fallback_crates.is_empty() {
         let mut stack: Vec<PathBuf> = Vec::new();
         if profile_dir.is_dir() {
@@ -1111,6 +1183,7 @@ fn dep_info_external_inputs_changed_with_envs(
                                     .get(krate)
                                     .map_or(krate, |(pkg, _)| pkg.as_str());
                                 if matches_build_dir(krate) || matches_build_dir(pkg_key) {
+                                    seen_fallback_build.insert(krate);
                                     active_files.insert((krate.to_owned(), path.clone(), true));
                                 }
                             }
@@ -1129,7 +1202,9 @@ fn dep_info_external_inputs_changed_with_envs(
                 }
             }
         }
-        if seen_fallback.len() < fallback_crates.len() {
+        if seen_fallback.len() < fallback_crates.len()
+            || seen_fallback_build.len() < needed_fallback_build.len()
+        {
             return Ok(true);
         }
     }
@@ -1874,6 +1949,7 @@ checksum = "bbb"
             &home,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Dev,
+            "program_a",
             "program_a:shared=true:strict=false",
             &BTreeMap::from([
                 ("my_pkg".to_string(), BTreeSet::from([active_d.clone()])),
@@ -2178,6 +2254,7 @@ checksum = "bbb"
             &pkg_dir,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Dev,
+            "program_a",
             "program_a:shared=false:strict=false",
             &BTreeMap::new(),
             &BTreeMap::new(),
@@ -2187,6 +2264,7 @@ checksum = "bbb"
             &pkg_dir,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Dev,
+            "program_b",
             "program_b:shared=false:strict=false",
             &BTreeMap::new(),
             &BTreeMap::new(),
@@ -2547,6 +2625,33 @@ checksum = "bbbb"
         )]
         .into_iter()
         .collect();
+        // If a declared `build.rs` has no `.d` file in the fallback scan,
+        // Tier 1 must stay conservatively dirty even when the library `.d`
+        // exists.
+        assert!(
+            dep_info_external_inputs_changed_with_envs(
+                &dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &crates,
+                &build_script_envs,
+            )
+            .unwrap(),
+            "missing custom-build .d file must stay dirty during fallback scan"
+        );
+
+        // Once a clean `build-script-build.d` exists, Cargo manifest metadata
+        // and verified build.rs `rustc-env` vars stay clean.
+        let build_script_dir = host_profile_dir.join("build/my-pkg-1234567890abcdef");
+        std::fs::create_dir_all(&build_script_dir).unwrap();
+        let build_script_d = build_script_dir.join("build-script-build.d");
+        std::fs::write(
+            &build_script_d,
+            format!("build-script-build: {}\n", src_dir.join("lib.rs").display()),
+        )
+        .unwrap();
         assert!(
             !dep_info_external_inputs_changed_with_envs(
                 &dir,
@@ -2564,9 +2669,6 @@ checksum = "bbbb"
         // However, if `build.rs` itself has `# env-dep:MY_VAR=...` (e.g.
         // `build.rs` reads ambient `env!("MY_VAR")` to emit `cargo:rustc-env=MY_VAR`),
         // `build.rs` must NOT inherit the library's `rustc-env` exemption.
-        let build_script_dir = host_profile_dir.join("build/my-pkg-1234567890abcdef");
-        std::fs::create_dir_all(&build_script_dir).unwrap();
-        let build_script_d = build_script_dir.join("build-script-build.d");
         std::fs::write(
             &build_script_d,
             format!(
@@ -2592,6 +2694,7 @@ checksum = "bbbb"
             &dir,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Release,
+            "prog",
             "prog:shared=true:strict=false",
             &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
             &BTreeMap::from([(
@@ -2612,6 +2715,71 @@ checksum = "bbbb"
             )
             .unwrap(),
             "build.rs's own `# env-dep:` must NOT inherit the library's rustc-env exemption (active-inputs.json)"
+        );
+
+        // If the package later removes its build script (`build_script_envs`
+        // empty), stale `build_script_dep_info` records in `active-inputs.json`
+        // must be ignored instead of keeping the package permanently dirty.
+        std::fs::write(
+            &dep_file,
+            format!(
+                "libmy_pkg.rlib: {}\n# env-dep:CARGO_PKG_VERSION=0.1.0\n",
+                src_dir.join("lib.rs").display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            !dep_info_external_inputs_changed_with_envs(
+                &dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &crates,
+                &BTreeMap::new(),
+            )
+            .unwrap(),
+            "stale custom-build records must be ignored once a package removes its build script"
+        );
+
+        // An interrupted build (`mark_active_build_in_flight` without a
+        // subsequent `record_active_build_inputs`) invalidates `active-inputs.json`
+        // so Tier 1 refuses to trust the superseded inventory and falls back to
+        // scanning all `.d` files (catching a newly generated `.d` file).
+        let newer_d = profile_dir.join("libmy_pkg-newgen.d");
+        std::fs::write(&newer_d, "libmy_pkg.rlib: /outside/repo/new.txt\n").unwrap();
+        // While inventory is trusted, `newer_d` is ignored.
+        assert!(
+            !dep_info_external_inputs_changed_with_envs(
+                &dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &crates,
+                &BTreeMap::new(),
+            )
+            .unwrap()
+        );
+        mark_active_build_in_flight(
+            &dir,
+            "x86_64-unknown-linux-gnu",
+            baml_db::manifest::RustProfile::Release,
+            "prog",
+        )
+        .unwrap();
+        assert!(
+            dep_info_external_inputs_changed_with_envs(
+                &dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &crates,
+                &BTreeMap::new(),
+            )
+            .unwrap(),
+            "in-flight build marker must force fallback scan so newer .d files are inspected"
         );
     }
 }

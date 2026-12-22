@@ -134,6 +134,13 @@ pub(crate) fn build_program(
         )
     };
     let mut shared_features = can_share;
+    // Write-ahead invalidation: mark this build in-flight in `active-inputs.json`
+    // BEFORE Cargo can modify any `.d` or `build/` outputs, so an interrupted or
+    // failed build never leaves a readable superseded inventory behind.
+    {
+        let _record_lock = lock(home)?;
+        super::impact::mark_active_build_in_flight(home, triple, profile_enum, &program.name)?;
+    }
     let mut output = run(shared_features)?;
     // Some `build.rs` scripts run a nightly Cargo, which then also believes that
     // it is another one.
@@ -165,6 +172,7 @@ pub(crate) fn build_program(
             home,
             triple,
             profile_enum,
+            &program.name,
             &config_key,
             &compiled.dep_info_files,
             &compiled.build_script_dep_info_files,
@@ -223,6 +231,10 @@ pub(crate) fn check(packages: &[RustPackage], home: &Home, options: RustOptions)
         }
         command
     };
+    {
+        let _record_lock = lock(&home.dir)?;
+        super::impact::invalidate_active_build_inputs(&home.dir, &host, profile)?;
+    }
     let output = cargo.run(command, |mut command| command.output())?;
     let messages = String::from_utf8_lossy(&output.stderr);
     if !messages.trim().is_empty() {
