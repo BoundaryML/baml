@@ -108,6 +108,13 @@ implement root.ToString for reflect.Tuple {
     }
 }
 
+/// Renders a `reflect.TypeAlias` as the type it wraps, like `reflect.Type`.
+implement root.ToString for reflect.TypeAlias {
+    function to_string(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
+}
+
 /// (internal) The structural rendering used by the default `baml.ToString` body.
 ///
 /// Primitives render naturally (`5`, `true`, `null`); containers and class

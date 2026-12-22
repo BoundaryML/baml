@@ -83,6 +83,14 @@ class Plain {
 class IntSeq {
     cur: int,
 
+    implements baml.iter.Iterable {
+        type Item = int;
+
+        function iter(self) -> baml.iter.Iterator<Item = int> throws never {
+            self
+        }
+    }
+
     implements baml.iter.Iterator {
         type Item = int;
 
@@ -91,6 +99,8 @@ class IntSeq {
         }
     }
 }
+
+type SampleFn = (x: int) -> string throws CustomErr;
 
 function classify_all(t: reflect.Type) -> string throws never {
     match (t.kind()) {
@@ -304,7 +314,7 @@ test "Type.associated_type resolves unpinned and generic interface associated ty
     assert.equal(IntSeq.type().associated_type(any_iter, "Error"), reflect.Type.of<never>());
 
     // Builtin `reflect.AnyFunction` associated types (`Returns`, `Throws`).
-    let fn_ty = reflect.Type.of<(x: int) -> string throws CustomErr>();
+    let fn_ty = reflect.Type.of<SampleFn>();
     assert.equal(
         fn_ty.associated_type(reflect.Type.of<reflect.AnyFunction>(), "Returns"),
         string.type(),

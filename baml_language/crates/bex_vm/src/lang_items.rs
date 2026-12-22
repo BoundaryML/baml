@@ -60,6 +60,7 @@ pub const BAML_TO_STRING: LangItem = lang_item!(Baml: ToString);
 pub const BAML_YAML_PARSE_ERROR: LangItem = lang_item!(Baml: yaml.ParseError);
 pub const REFLECT_ARG: LangItem = lang_item!(Reflect: Arg);
 pub const REFLECT_CLASS_BUILDER: LangItem = lang_item!(Reflect: class.Builder);
+pub const REFLECT_CLASS_KIND: LangItem = lang_item!(Reflect: class.Kind);
 pub const REFLECT_CLASS_PENDING_TYPE: LangItem = lang_item!(Reflect: class.PendingType);
 pub const REFLECT_CLASS_PENDING_OP: LangItem = lang_item!(Reflect: class._PendingOp);
 pub const REFLECT_COMPILE_ARTIFACT: LangItem = lang_item!(Reflect: CompileArtifact);
@@ -132,6 +133,7 @@ pub const ALL: &[LangItem] = &[
     BAML_YAML_PARSE_ERROR,
     REFLECT_ARG,
     REFLECT_CLASS_BUILDER,
+    REFLECT_CLASS_KIND,
     REFLECT_CLASS_PENDING_TYPE,
     REFLECT_CLASS_PENDING_OP,
     REFLECT_COMPILE_ARTIFACT,

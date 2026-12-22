@@ -143,6 +143,22 @@ class Class {
     function name(self) -> string throws never {
         self.as_type()._to_string_impl()
     }
+    /// Whether this class's state is BAML-managed fields (`Kind.Baml`) or
+    /// Rust-owned native state (`Kind.Rust`).
+    //rust:allow_object_writes
+    rust function class_kind(self) -> root.class.Kind throws never
+    /// The class's realized generic type arguments, in declaration order
+    /// (empty for non-generic classes).
+    //rust:allow_object_writes
+    rust function type_args(self) -> root.Type[] throws never
+    /// True iff `self` and `other` instantiate the same nominal class
+    /// declaration, regardless of their generic type arguments.
+    //rust:allow_object_writes
+    rust function same_declaration(self, other: root.Class) -> bool throws never
+    /// The unparameterized declaration name of this class (e.g. `Box` or
+    /// `shape.Box` for `shape.Box<int>`).
+    //rust:allow_object_writes
+    rust function declaration_name(self) -> string throws never
 }
 
 /// An enum-kind view of a `type` value. Users never construct this class.
@@ -447,4 +463,30 @@ class Tuple {
     }
     //rust:allow_object_writes
     rust function element_types(self) -> root.Type[] throws never
+}
+
+/// A type-alias-kind view of a `type` value. Users never construct this class.
+class TypeAlias {
+    /// The wrapped `type` value. Private by invariant: reflection natives are
+    /// its only readers, and each kind method panics if the held type no longer
+    /// classifies as this view's kind.
+    _ty: root.Type,
+
+    /// (internal) The Rust implementation of `as_type`.
+    //rust:allow_object_writes
+    rust function _as_type(self) -> root.Type throws never
+
+    implements root.TypeView {
+        function as_type(self) -> root.Type throws never {
+            self._as_type()
+        }
+    }
+    /// The type alias's underlying target type (one step; recursive aliases
+    /// reference themselves inside their target).
+    //rust:allow_object_writes
+    rust function target(self) -> root.Type throws never
+    /// The type alias's name, rendered like `to_string`.
+    function name(self) -> string throws never {
+        self.as_type()._to_string_impl()
+    }
 }

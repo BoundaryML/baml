@@ -472,6 +472,7 @@ const REFLECT_NATIVE_CLASSES: &[&str] = &[
     "Primitive",
     "Function",
     "Tuple",
+    "TypeAlias",
 ];
 
 /// Further `reflect` declarations the runtime constructs, by namespace.
@@ -490,7 +491,7 @@ const REFLECT_RUNTIME_TYPES: &[(&[&str], &[&str])] = &[
             "InvalidArgumentError",
         ],
     ),
-    (&["class"], &["Field"]),
+    (&["class"], &["Field", "Kind"]),
     (&["enum"], &["Value"]),
     (&["function"], &["Parameter"]),
     (

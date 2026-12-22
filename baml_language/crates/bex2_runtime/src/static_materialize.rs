@@ -324,6 +324,18 @@ impl MaterializedProgram {
             .map(|MapEntry { value: cls, .. }| *cls)
     }
 
+    /// Looks up an enum declared in the `reflect` language package by `(namespace, name)`.
+    pub fn find_reflect_enum(&self, namespace: &str, name: &str) -> Option<ThinPtr<EnumObject>> {
+        let pkg = unsafe { self.reflect_package?.as_ref() };
+        let entries = unsafe { pkg.enums.as_slice_unchecked() };
+        entries
+            .iter()
+            .find(|MapEntry { key: local, .. }| {
+                &*local.namespace == namespace && &*local.name == name
+            })
+            .map(|MapEntry { value: enm, .. }| *enm)
+    }
+
     /// Looks up an interface declared in the `reflect` language package by `(namespace, name)`.
     pub fn find_reflect_interface(
         &self,

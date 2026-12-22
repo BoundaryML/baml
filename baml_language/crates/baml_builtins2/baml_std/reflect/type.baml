@@ -128,6 +128,14 @@ class Type {
             _ => null,
         }
     }
+    /// The type-alias view of this type, or `null` when it does not describe
+    /// a type alias.
+    function as_type_alias(self) -> root.TypeAlias? throws never {
+        match (self.kind()) {
+            let view: root.TypeAlias => view,
+            _ => null,
+        }
+    }
 
     /// (internal) Internal shared-render-boundary guard for BEP-066 R-1 and R-3.
     //rust:allow_object_writes
@@ -191,4 +199,22 @@ class Type {
     /// both sides are `type` values.
     //rust:allow_object_writes
     rust function _implements(self, other: root.Type) -> bool throws never
+
+    /// The realized associated type named `name` on this type's implementation
+    /// of interface `iface`, or `null` if this type does not implement `iface`,
+    /// `iface` is not an interface, or `iface` declares no associated type
+    /// named `name`.
+    ///
+    /// Unlike `implements`, any associated-type pins on `iface` are ignored:
+    /// both unpinned interface views (such as `pkg.find_interface(...)`) and
+    /// pinned interface types (such as `reflect.Type.of<I<Assoc = unknown>>()`)
+    /// resolve this type's concrete binding for `name`.
+    function associated_type(self, iface: root.TypeView, name: string) -> root.Type? throws never {
+        self._associated_type(iface.as_type(), name)
+    }
+
+    /// (internal) Internal native backing `associated_type`; both types are
+    /// `type` values.
+    //rust:allow_object_writes
+    rust function _associated_type(self, iface: root.Type, name: string) -> root.Type? throws never
 }

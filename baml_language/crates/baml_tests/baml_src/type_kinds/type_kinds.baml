@@ -52,6 +52,7 @@ function classify(t: reflect.Type) -> string {
         reflect.Primitive => "primitive",
         reflect.Function => "function",
         reflect.Tuple => "tuple",
+        reflect.TypeAlias => "type_alias",
     }
 }
 
@@ -79,6 +80,7 @@ function walk(t: reflect.Type) -> int {
             }
             count
         },
+        let alias_view: reflect.TypeAlias => 1,
     }
 }
 

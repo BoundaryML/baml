@@ -158,6 +158,13 @@ interface TypeView {
     function implemented_by(self, other: root.TypeView) -> bool throws never {
         self.as_type().implemented_by(other)
     }
+
+    /// The realized associated type named `name` on this type's implementation
+    /// of `iface`, or `null` if this type does not implement `iface` or `iface`
+    /// declares no such associated type.
+    function associated_type(self, iface: root.TypeView, name: string) -> root.Type? throws never {
+        self.as_type().associated_type(iface, name)
+    }
 }
 
 /// (internal) `types` with each view replaced by the `type` value it views.
@@ -218,7 +225,8 @@ type TypeKind = root.Class
     | root.Interface
     | root.Primitive
     | root.Function
-    | root.Tuple;
+    | root.Tuple
+    | root.TypeAlias;
 
 /// Implemented automatically by every function value, with its parameter
 /// list erased. `Returns` pins the held function's return type and `Throws`

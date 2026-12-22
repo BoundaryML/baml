@@ -183,6 +183,61 @@ impl BamlClassType for PackageReflectImpl {
             ),
         )
     }
+
+    fn _associated_type(
+        vm: &mut BexVm,
+        self_value: &Value,
+        iface: &Value,
+        name: &bex_str::BexStr,
+    ) -> Result<Option<Value>, VmRustFnError> {
+        let Some(self_ty) = type_value_ty(vm, *self_value) else {
+            return Ok(None);
+        };
+        if matches!(
+            self_ty,
+            bex_vm_types::RealizedTy::Interface(..) | bex_vm_types::RealizedTy::Unknown
+        ) {
+            return Ok(None);
+        }
+        let Some((iface_head, iface_args, _iface_assoc)) = reflected_interface(vm, *iface) else {
+            return Ok(None);
+        };
+        if vm
+            .lang_head(baml_type::normalize::WellKnownHead::AnyFunction.item())
+            .is_some_and(|head| head == iface_head)
+        {
+            if !iface_args.is_empty() {
+                return Ok(None);
+            }
+            let bex_vm_types::RealizedTy::Function { ret, throws, .. } = &self_ty else {
+                return Ok(None);
+            };
+            let assoc = match name.as_str() {
+                "Returns" => Some((**ret).clone()),
+                "Throws" => Some((**throws).clone()),
+                _ => None,
+            };
+            return Ok(assoc.map(|ty| Value::object(vm.tlab.alloc_type(TypeValue::new(ty)))));
+        }
+        let Some((rule, bound_args)) = resolve::ImplResolver::for_value(vm, *self_value)
+            .resolve_implements_rule(&self_ty, iface_head, &iface_args)
+        else {
+            return Ok(None);
+        };
+        let Some((_, template)) = rule
+            .interface_assoc
+            .iter()
+            .find(|(assoc_name, _)| assoc_name.as_str() == name.as_str())
+        else {
+            return Ok(None);
+        };
+        let Ok(realized) = template.substitute(&bound_args, vm) else {
+            return Ok(None);
+        };
+        Ok(Some(Value::object(
+            vm.tlab.alloc_type(TypeValue::new(realized)),
+        )))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
