@@ -849,60 +849,75 @@ struct ActiveBuildInputs {
 
 const ACTIVE_INPUTS_FILE: &str = "active-inputs.json";
 
+fn persist_invalidation(profile_dir: &Path, path: &Path, active: &ActiveBuildInputs) -> Result<()> {
+    let write_res = (|| -> Result<()> {
+        let json = serde_json::to_string_pretty(active)?;
+        std::fs::create_dir_all(profile_dir)?;
+        baml_rust_workspace::write_file_if_changed_atomic(path, &json)?;
+        Ok(())
+    })();
+    if let Err(write_err) = write_res {
+        match std::fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(remove_err) if remove_err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(write_err);
+            }
+            Err(remove_err) => {
+                return Err(write_err.context(format!(
+                    "also failed to remove stale `{}`: {remove_err}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Write-ahead invalidation called BEFORE spawning Cargo into `(triple, profile)`:
-/// if an existing `active-inputs.json` is present, marks `pending_key` in-flight
-/// so that if Cargo is interrupted or fails after producing newer `.d` / `build/`
-/// outputs, Tier 1 refuses to trust the older inventory and runs the conservative
-/// fallback scan instead. When no inventory exists yet, this is a no-op so cold
-/// builds never fail on cache bookkeeping.
+/// records `config_key` in `pending_configs` (creating a pending-only inventory
+/// if the file does not yet exist) so that if Cargo is interrupted or fails
+/// after producing newer `.d` / `build/` outputs, Tier 1 refuses to trust an
+/// incomplete inventory until every pending configuration records successfully.
 pub(super) fn mark_active_build_in_flight(
     home_dir: &Path,
     triple: &str,
     profile: baml_db::manifest::RustProfile,
-    pending_key: &str,
-) {
+    config_key: &str,
+) -> Result<()> {
     let profile_dir = RustDirs::of(home_dir)
         .target()
         .join(triple)
         .join(cargo_profile_dir_name(profile));
     let path = profile_dir.join(ACTIVE_INPUTS_FILE);
-    let Some(mut active) = load_active_build_inputs_raw(&profile_dir) else {
-        return;
-    };
-    if active.pending_configs.insert(pending_key.to_owned()) {
-        let wrote = serde_json::to_string_pretty(&active)
-            .ok()
-            .is_some_and(|json| {
-                baml_rust_workspace::write_file_if_changed_atomic(&path, &json).is_ok()
-            });
-        if !wrote {
-            let _ = std::fs::remove_file(&path);
-        }
+    let mut active = load_active_build_inputs_raw(&profile_dir).unwrap_or_default();
+    if active.pending_configs.insert(config_key.to_owned()) || !path.is_file() {
+        persist_invalidation(&profile_dir, &path, &active)?;
     }
+    Ok(())
 }
 
 /// Invalidate `active-inputs.json` before a non-recording Cargo command (such as
 /// `baml check --rust`) writes new dep-info artifacts into `(triple, profile)`.
-/// Retains every previously recorded configuration identity in `pending_configs`
-/// (while clearing stale paths) so rebuilding only one program never restores
-/// trust in the inventory before all remaining configurations are also refreshed.
+/// Retains every previously recorded full configuration key in `pending_configs`
+/// (while clearing stale paths) so rebuilding only one configuration never
+/// restores trust in the inventory before all remaining configurations are also
+/// refreshed.
 pub(super) fn invalidate_active_build_inputs(
     home_dir: &Path,
     triple: &str,
     profile: baml_db::manifest::RustProfile,
-) {
+) -> Result<()> {
     let profile_dir = RustDirs::of(home_dir)
         .target()
         .join(triple)
         .join(cargo_profile_dir_name(profile));
     let path = profile_dir.join(ACTIVE_INPUTS_FILE);
     let Some(mut active) = load_active_build_inputs_raw(&profile_dir) else {
-        return;
+        return Ok(());
     };
     let mut changed = false;
     for config_key in active.configs.keys() {
-        let pending_key = config_key.split(':').next().unwrap_or(config_key);
-        if active.pending_configs.insert(pending_key.to_owned()) {
+        if active.pending_configs.insert(config_key.clone()) {
             changed = true;
         }
     }
@@ -911,28 +926,20 @@ pub(super) fn invalidate_active_build_inputs(
         changed = true;
     }
     if changed {
-        let wrote = serde_json::to_string_pretty(&active)
-            .ok()
-            .is_some_and(|json| {
-                baml_rust_workspace::write_file_if_changed_atomic(&path, &json).is_ok()
-            });
-        if !wrote {
-            let _ = std::fs::remove_file(&path);
-        }
+        persist_invalidation(&profile_dir, &path, &active)?;
     }
+    Ok(())
 }
 
 /// Atomically persist the active `.d` and `build.rs` stdout paths emitted by
 /// Cargo for `(triple, profile, config_key)`, replacing any older records for
 /// that exact build configuration (including removed build scripts) while
-/// keeping other configurations intact, and clearing `pending_key` from
+/// keeping other configurations intact, and clearing `config_key` from
 /// `pending_configs`.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn record_active_build_inputs(
     home_dir: &Path,
     triple: &str,
     profile: baml_db::manifest::RustProfile,
-    pending_key: &str,
     config_key: &str,
     dep_info: &BTreeMap<String, BTreeSet<PathBuf>>,
     build_script_dep_info: &BTreeMap<String, BTreeSet<PathBuf>>,
@@ -964,7 +971,7 @@ pub(super) fn record_active_build_inputs(
                 .collect(),
         },
     );
-    active.pending_configs.remove(pending_key);
+    active.pending_configs.remove(config_key);
     if let Ok(json) = serde_json::to_string_pretty(&active) {
         let _ = std::fs::create_dir_all(&profile_dir);
         let _ = baml_rust_workspace::write_file_if_changed_atomic(&path, &json);
@@ -2011,7 +2018,6 @@ checksum = "bbb"
             &home,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Dev,
-            "program_a",
             "program_a:shared=true:strict=false",
             &BTreeMap::from([
                 ("my_pkg".to_string(), BTreeSet::from([active_d.clone()])),
@@ -2316,7 +2322,6 @@ checksum = "bbb"
             &pkg_dir,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Dev,
-            "program_a",
             "program_a:shared=false:strict=false",
             &BTreeMap::new(),
             &BTreeMap::new(),
@@ -2326,7 +2331,6 @@ checksum = "bbb"
             &pkg_dir,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Dev,
-            "program_b",
             "program_b:shared=false:strict=false",
             &BTreeMap::new(),
             &BTreeMap::new(),
@@ -2756,7 +2760,6 @@ checksum = "bbbb"
             &dir,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Release,
-            "prog",
             "prog:shared=true:strict=false",
             &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
             &BTreeMap::from([(
@@ -2827,8 +2830,9 @@ checksum = "bbbb"
             &dir,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Release,
-            "prog",
-        );
+            "prog:shared=true:strict=false",
+        )
+        .unwrap();
         assert!(
             dep_info_external_inputs_changed_with_envs(
                 &dir,
@@ -2844,15 +2848,15 @@ checksum = "bbbb"
         );
 
         // `invalidate_active_build_inputs` (called by `baml check --rust`)
-        // preserves every previously recorded configuration identity in
-        // `pending_configs` so rebuilding only `prog_b` does not restore trust
-        // in the inventory before `prog_a` is also refreshed.
+        // preserves every full configuration key (including distinct modes of
+        // the SAME program name, such as `shared=true` vs `shared=false`) in
+        // `pending_configs` so rebuilding only one mode does not restore trust
+        // in the inventory before all remaining configurations are refreshed.
         record_active_build_inputs(
             &dir,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Release,
-            "prog",
-            "prog_a:shared=false:strict=false",
+            "prog:shared=true:strict=false",
             &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
             &BTreeMap::new(),
             &BTreeMap::new(),
@@ -2861,8 +2865,7 @@ checksum = "bbbb"
             &dir,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Release,
-            "prog_b",
-            "prog_b:shared=false:strict=false",
+            "prog:shared=false:strict=false",
             &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
             &BTreeMap::new(),
             &BTreeMap::new(),
@@ -2871,51 +2874,62 @@ checksum = "bbbb"
             &dir,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Release,
-        );
-        // Rebuilding only `prog_b` leaves `prog_a` still pending.
+        )
+        .unwrap();
+        // Rebuilding only `prog:shared=true:strict=false` must leave
+        // `prog:shared=false:strict=false` pending (inventory untrusted).
         record_active_build_inputs(
             &dir,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Release,
-            "prog_b",
-            "prog_b:shared=false:strict=false",
-            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
-        assert!(
-            load_active_build_inputs(&profile_dir).is_none(),
-            "rebuilding only prog_b must not restore trust while prog_a remains invalidated"
-        );
-        // Rebuilding `prog_a` alone still leaves `prog` pending; rebuilding
-        // `prog` as well completes coverage and restores trust.
-        record_active_build_inputs(
-            &dir,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Release,
-            "prog_a",
-            "prog_a:shared=false:strict=false",
-            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
-        assert!(
-            load_active_build_inputs(&profile_dir).is_none(),
-            "earlier `prog` must remain pending until refreshed too"
-        );
-        record_active_build_inputs(
-            &dir,
-            "x86_64-unknown-linux-gnu",
-            baml_db::manifest::RustProfile::Release,
-            "prog",
             "prog:shared=true:strict=false",
-            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file]))]),
+            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert!(
+            load_active_build_inputs(&profile_dir).is_none(),
+            "rebuilding only shared=true must not restore trust while shared=false remains invalidated"
+        );
+        // Rebuilding `prog:shared=false:strict=false` completes coverage and
+        // restores trust.
+        record_active_build_inputs(
+            &dir,
+            "x86_64-unknown-linux-gnu",
+            baml_db::manifest::RustProfile::Release,
+            "prog:shared=false:strict=false",
+            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
             &BTreeMap::new(),
             &BTreeMap::new(),
         );
         assert!(
             load_active_build_inputs(&profile_dir).is_some(),
-            "rebuilding all invalidated programs should restore inventory trust"
+            "rebuilding all invalidated configurations should restore inventory trust"
+        );
+
+        // Cold-start `mark_active_build_in_flight` creates a pending-only
+        // inventory even when no `active-inputs.json` existed yet, so an
+        // interrupted build of A cannot be masked by a later build of B.
+        std::fs::remove_file(profile_dir.join(ACTIVE_INPUTS_FILE)).unwrap();
+        mark_active_build_in_flight(
+            &dir,
+            "x86_64-unknown-linux-gnu",
+            baml_db::manifest::RustProfile::Release,
+            "prog_a:shared=false:strict=false",
+        )
+        .unwrap();
+        record_active_build_inputs(
+            &dir,
+            "x86_64-unknown-linux-gnu",
+            baml_db::manifest::RustProfile::Release,
+            "prog_b:shared=false:strict=false",
+            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file]))]),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert!(
+            load_active_build_inputs(&profile_dir).is_none(),
+            "interrupted cold-start build of prog_a must keep inventory untrusted after prog_b builds"
         );
     }
 
