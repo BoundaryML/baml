@@ -3020,7 +3020,9 @@ impl<'db, 'a> Builder<'db, 'a> {
                             | Stmt::For { .. }
                             | Stmt::AssignOp {
                                 op: baml_compiler2_ast::AssignOp::Div
-                                    | baml_compiler2_ast::AssignOp::Mod,
+                                    | baml_compiler2_ast::AssignOp::Mod
+                                    | baml_compiler2_ast::AssignOp::Shl
+                                    | baml_compiler2_ast::AssignOp::Shr,
                                 ..
                             }
                     )

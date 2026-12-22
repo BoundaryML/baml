@@ -3161,6 +3161,18 @@ fn potentially_failing_init_catches_div_assign_loops_and_operator_impl() {
             "const X: int = { let a = 1; a /= 0; a };\ntest \"t\" { assert.equal(1, 1) }\n",
         ),
         (
+            "shl-assign",
+            "const X: int = { let a = 1; a <<= -1; a };\ntest \"t\" { assert.equal(1, 1) }\n",
+        ),
+        (
+            "shr-assign",
+            "const X: int = { let a = 1; a >>= -1; a };\ntest \"t\" { assert.equal(1, 1) }\n",
+        ),
+        (
+            "binary-shl",
+            "const X: int = 1 << -1;\ntest \"t\" { assert.equal(1, 1) }\n",
+        ),
+        (
             "while-loop",
             "const X: int = { let a = 0; while (a < 1) { a += 1; } a };\ntest \"t\" { assert.equal(1, 1) }\n",
         ),
