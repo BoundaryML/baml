@@ -662,6 +662,10 @@ fn local_crate_dir_changed(
     let home_lock = home_dir.join(CARGO_LOCK);
     let target_dir = dir.join("target");
 
+    if has_hidden_index_flags(top, &pathspec)? {
+        return Ok(true);
+    }
+
     let diff = git_output(
         top,
         &[
@@ -749,7 +753,7 @@ fn scoped_cargo_lock_changed(
 fn parse_lock_entries(
     lockfile: &str,
     filter_names: &BTreeSet<String>,
-) -> Result<BTreeSet<[String; 4]>> {
+) -> Result<BTreeSet<([String; 4], Vec<String>)>> {
     let table: toml::Table = lockfile.parse()?;
     let mut out = BTreeSet::new();
     for pkg in table
@@ -766,7 +770,16 @@ fn parse_lock_entries(
         };
         let name = get("name");
         if filter_names.contains(&name) {
-            out.insert([name, get("version"), get("source"), get("checksum")]);
+            let mut deps: Vec<String> = pkg
+                .get("dependencies")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(toml::Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            deps.sort();
+            out.insert(([name, get("version"), get("source"), get("checksum")], deps));
         }
     }
     Ok(out)
@@ -1256,6 +1269,31 @@ fn canonicalize_or_resolve_missing(path: &Path, top: &Path) -> Option<PathBuf> {
     Some(cur)
 }
 
+/// Whether any tracked file under `pathspec` carries a git index flag
+/// (`assume-unchanged` = lowercase tag, or `skip-worktree` = `S`) that can hide
+/// working-tree edits from `git diff`.
+fn has_hidden_index_flags(top: &Path, pathspec: &str) -> Result<bool> {
+    let listing = git_output(
+        top,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "-v",
+            "-z",
+            "--",
+            pathspec,
+        ],
+    )?;
+    for entry in listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        if let Some(&tag) = entry.first()
+            && (tag.is_ascii_lowercase() || tag == b'S')
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn path_changed_vs_commit(abs_path: &Path, top: &Path, base_commit: &str) -> Result<bool> {
     match std::fs::symlink_metadata(abs_path) {
         Ok(meta) if meta.is_dir() => {
@@ -1263,13 +1301,35 @@ fn path_changed_vs_commit(abs_path: &Path, top: &Path, base_commit: &str) -> Res
                 return Ok(true);
             };
             let rel_str = rel.to_string_lossy().replace('\\', "/");
-            let diff = git_output(top, &["diff", "--name-only", base_commit, "--", &rel_str])?;
+            if has_hidden_index_flags(top, &rel_str)? {
+                return Ok(true);
+            }
+            let diff = git_output(
+                top,
+                &[
+                    "--literal-pathspecs",
+                    "diff",
+                    "--name-only",
+                    base_commit,
+                    "--",
+                    &rel_str,
+                ],
+            )?;
             if !diff.is_empty() {
                 return Ok(true);
             }
             // Omit `--exclude-standard` so even gitignored files inside a
             // watched directory conservatively mark the package dirty.
-            let untracked = git_output(top, &["ls-files", "--others", "--", &rel_str])?;
+            let untracked = git_output(
+                top,
+                &[
+                    "--literal-pathspecs",
+                    "ls-files",
+                    "--others",
+                    "--",
+                    &rel_str,
+                ],
+            )?;
             Ok(!untracked.is_empty())
         }
         Ok(meta) if meta.is_file() => file_changed_vs_commit(abs_path, top, base_commit),
@@ -1443,6 +1503,15 @@ checksum = "bbb"
         assert_ne!(
             parse_lock_entries(lock, &pdf_crates).unwrap(),
             parse_lock_entries(&lock_pdf_bumped, &pdf_crates).unwrap()
+        );
+        // Dependency-edge changes within a requested crate must also be detected.
+        let lock_serde_dep_added = lock.replace(
+            "checksum = \"aaa\"\n",
+            "checksum = \"aaa\"\ndependencies = [\"serde_derive\"]\n",
+        );
+        assert_ne!(
+            parse_lock_entries(lock, &crypto_crates).unwrap(),
+            parse_lock_entries(&lock_serde_dep_added, &crypto_crates).unwrap()
         );
     }
 
@@ -1934,6 +2003,24 @@ checksum = "bbb"
         );
         std::fs::remove_file(ext_dir.join("ignored.txt")).unwrap();
         std::fs::remove_file(dir.join(".gitignore")).unwrap();
+
+        // 5a. Tracked edits hidden by `assume-unchanged` in a watched directory must mark dirty.
+        git(&["update-index", "--assume-unchanged", "ext_dir/a.txt"]);
+        std::fs::write(ext_dir.join("a.txt"), "edited-hidden").unwrap();
+        assert!(
+            build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap(),
+            "assume-unchanged tracked edit in watched directory must mark dirty"
+        );
+        git(&["update-index", "--no-assume-unchanged", "ext_dir/a.txt"]);
+        std::fs::write(ext_dir.join("a.txt"), "one").unwrap();
 
         // 5b. Deleting watched `../external.txt` must resolve `..` cleanly and mark dirty!
         std::fs::remove_file(&ext_file).unwrap();
