@@ -95,6 +95,10 @@ pub(crate) trait Report: Serialize {
     fn jsonl(&self) -> Vec<serde_json::Value> {
         unreachable!("jsonl requested from a report without JSONL")
     }
+
+    /// Runs once the report has reached stdout, so it can act on having been
+    /// delivered. Not run if writing it failed.
+    fn after_written(&self) {}
 }
 
 /// Nothing to report, in any format.
@@ -154,6 +158,7 @@ pub(crate) fn run_command<C: Command>(
     let pass = Pass::for_command(cx)?;
     let outcome = command.run(cx, pass)?;
     write(cx.format, &outcome.value)?;
+    outcome.value.after_written();
     Ok(outcome.status)
 }
 

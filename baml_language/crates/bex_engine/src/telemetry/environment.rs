@@ -83,8 +83,7 @@ mod tests {
     fn is_agent_variable(name: &str) -> bool {
         baml_env::caller::KnownAgent::ALL.iter().any(|agent| {
             let spec = agent.spec();
-            spec.detected_by.contains(&name)
-                || spec.work_id == Some(name)
+            spec.detected_by.contains(&name) || spec.work_id == Some(name)
         })
     }
 

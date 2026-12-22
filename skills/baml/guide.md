@@ -35,7 +35,7 @@ baml describe Array --limit 120  #   (Array, String, Map, assert, match, pattern
                                  #   ends with "N more lines"? re-run with `--limit <N>`
 baml check                       # compile-check the project
 baml run -e 'expr'               # eval an expression; fast feedback + syntax check
-baml test --list && baml test    # run every test/testset block
+baml test --list && baml test --all --no-profile    # run every test/testset block
 baml fmt baml_src/main.baml      # canonicalize the project's formatting
 baml codequality --functions     # complexity per function, worst first
 baml <command> --output-format json  # one JSON document on stdout, status on stderr
@@ -189,7 +189,7 @@ test "lang" {
 ## Before you say you're done
 
 1. `baml check` is clean; with Rust functions, `baml check --rust --strict`.
-2. Every new piece of logic has a test that would fail without it, and `baml test --all` passes (with `--native` if a package has Rust functions). "It compiles" and "it ran once" are not tests.
+2. Every new piece of logic has a test that would fail without it, and `baml test --all --no-profile` passes (with `--native` if a package has Rust functions). "It compiles" and "it ran once" are not tests.
 3. No `catch` hides an error you didn't expect: name the error types, not `_`.
 4. `baml codequality --functions` shows no function far worse than the rest.
 5. `baml fmt` has run.

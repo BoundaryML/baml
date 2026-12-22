@@ -159,11 +159,22 @@ impl Command for SkillAddArgs {
 pub(crate) struct Guide {
     version: &'static str,
     text: String,
+    /// Saved once the agent has the guide, not before.
+    #[serde(skip)]
+    record_when_delivered: Option<SkillRecord>,
 }
 
 impl Report for Guide {
     fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
         out.write_all(self.text.as_bytes())
+    }
+
+    /// Nowhere to save this is fine: the agent then gets reminders instead of
+    /// being blocked.
+    fn after_written(&self) {
+        if let Some(record) = &self.record_when_delivered {
+            let _ = record.save();
+        }
     }
 }
 
@@ -173,11 +184,11 @@ impl Command for SkillShowArgs {
 
     fn run(&self, cx: &CommandContext, _pass: Pass<Self>) -> Result<Outcome<Guide>> {
         // Only the core lets an agent use BAML: a topic doesn't say how to
-        // work with it. Nowhere to save this is fine: the agent then gets
-        // reminders instead of being blocked.
-        if let (None, Some(agent)) = (self.topic, cx.caller.agent()) {
-            let _ = SkillRecord::of(agent, cx.project_dir.as_deref()).save();
-        }
+        // work with it.
+        let record_when_delivered = match (self.topic, cx.caller.agent()) {
+            (None, Some(agent)) => Some(SkillRecord::of(agent, cx.project_dir.as_deref())),
+            _ => None,
+        };
         if cx.caller.agent().is_some() {
             warn_if_agent_files_outdated(cx.project_dir.as_deref());
         }
@@ -187,6 +198,7 @@ impl Command for SkillShowArgs {
                 Some(topic) => topic.text().to_owned(),
                 None => skill_guide::core(),
             },
+            record_when_delivered,
         }))
     }
 }
@@ -414,12 +426,12 @@ pub(crate) fn warn_if_agent_files_outdated(project_dir: Option<&Path>) {
     }
 }
 
-/// Whether agents that work in `folder` are told about BAML.
+/// Whether every agent that works in `folder` is told about BAML. Only
+/// `AGENTS.md` counts: Claude Code reads it, but other agents don't read
+/// `CLAUDE.md`.
 fn has_block(folder: &Path) -> bool {
-    [AGENTS_FILE, CLAUDE_FILE].iter().any(|name| {
-        fs::read_to_string(folder.join(name))
-            .is_ok_and(|text| agents_file_state(&text) != AgentsFileState::Missing)
-    })
+    fs::read_to_string(folder.join(AGENTS_FILE))
+        .is_ok_and(|text| agents_file_state(&text) != AgentsFileState::Missing)
 }
 
 /// The files at `root` that get our block: `AGENTS.md` always, `CLAUDE.md` if
@@ -491,22 +503,43 @@ fn retire_old_skill(root: &Path, skills_dir: &Path) -> Result<Option<MovedSkill>
     Ok(Some(MovedSkill { from, to }))
 }
 
-/// Creates or replaces `path`, so a reader never sees half of it.
+/// Creates or replaces `path`, so a reader never sees half of it. A link is
+/// kept, and the file it points to is replaced. A replaced file keeps its
+/// permissions.
 fn write_atomic(path: &Path, content: &str) -> Result<()> {
     let context = || format!("failed to write {}", path.display());
-    let parent = path.parent().with_context(context)?;
+    let target = match fs::canonicalize(path) {
+        Ok(target) => target,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(error) => return Err(error).with_context(context),
+    };
+    let parent = target.parent().with_context(context)?;
     fs::create_dir_all(parent).with_context(context)?;
     let mut file = tempfile::NamedTempFile::new_in(parent).with_context(context)?;
     file.write_all(content.as_bytes()).with_context(context)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
+    let permissions = match fs::metadata(&target) {
+        Ok(existing) => Some(existing.permissions()),
+        Err(_) => new_file_permissions(),
+    };
+    if let Some(permissions) = permissions {
         file.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o644))
+            .set_permissions(permissions)
             .with_context(context)?;
     }
-    file.persist(path).with_context(context)?;
+    file.persist(&target).with_context(context)?;
     Ok(())
+}
+
+/// What a new file gets. A temporary file starts readable only by its owner.
+#[cfg(unix)]
+fn new_file_permissions() -> Option<fs::Permissions> {
+    use std::os::unix::fs::PermissionsExt as _;
+    Some(fs::Permissions::from_mode(0o644))
+}
+
+#[cfg(not(unix))]
+fn new_file_permissions() -> Option<fs::Permissions> {
+    None
 }
 
 fn explicit_install_root(dir: &Path) -> Result<PathBuf> {
@@ -708,6 +741,57 @@ mod tests {
         install(root.to_path_buf()).unwrap();
         let text = fs::read_to_string(root.join(AGENTS_FILE)).unwrap();
         assert_eq!(text.matches(BLOCK_BEGIN).count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agents_file_linked_to_the_claude_file_stays_a_link() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        fs::write(root.join(CLAUDE_FILE), "# Ours\n").unwrap();
+        std::os::unix::fs::symlink(CLAUDE_FILE, root.join(AGENTS_FILE)).unwrap();
+        install(root.to_path_buf()).unwrap();
+        assert!(
+            fs::symlink_metadata(root.join(AGENTS_FILE))
+                .unwrap()
+                .is_symlink()
+        );
+        let text = fs::read_to_string(root.join(CLAUDE_FILE)).unwrap();
+        assert!(text.starts_with("# Ours\n"));
+        assert_eq!(text.matches(BLOCK_BEGIN).count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_updated_file_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        fs::write(root.join(AGENTS_FILE), "# Private\n").unwrap();
+        fs::set_permissions(root.join(AGENTS_FILE), fs::Permissions::from_mode(0o600)).unwrap();
+        install(root.to_path_buf()).unwrap();
+        let mode = |name| fs::metadata(root.join(name)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(AGENTS_FILE), 0o600);
+
+        let fresh = tempfile::tempdir().unwrap();
+        install(fresh.path().to_path_buf()).unwrap();
+        assert_eq!(
+            fs::metadata(fresh.path().join(AGENTS_FILE))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o644
+        );
+    }
+
+    #[test]
+    fn only_the_agents_file_tells_every_agent() {
+        let project = tempfile::tempdir().unwrap();
+        fs::write(project.path().join(CLAUDE_FILE), agents_block()).unwrap();
+        assert!(!has_block(project.path()));
+        fs::write(project.path().join(AGENTS_FILE), agents_block()).unwrap();
+        assert!(has_block(project.path()));
     }
 
     #[test]

@@ -37,9 +37,12 @@ baml local recordings query "SELECT span_id, input_args, error_value FROM spans
 # 2. Its types as BAML code, classes and enums built at run time included.
 #    baml_code also takes an instance or enum value: input_args['row'].
 baml local recordings query "SELECT baml_code(type_args['T']) FROM spans WHERE span_id = '<span_id>'"
-# 3. The model's raw HTTP response, from the request under the call.
-baml local recordings query "SELECT network_event_values FROM spans
-  WHERE span_type = 'network_span' AND parent_span_id = '<span_id>' ORDER BY start_time"
+# 3. The model's raw HTTP responses, from the requests anywhere under the call
+#    (a retrying client puts them under one span per attempt).
+baml local recordings query "WITH RECURSIVE under(id) AS (SELECT '<span_id>'
+    UNION ALL SELECT spans.span_id FROM spans JOIN under ON spans.parent_span_id = under.id)
+  SELECT network_event_values FROM spans JOIN under ON spans.span_id = under.id
+  WHERE span_type = 'network_span' ORDER BY start_time"
 ```
 
 `baml_code` returns a block whose value is the recorded type: bind it with `let type`. Replay the model's reply with `F@parse`, so the test never calls the model:

@@ -299,8 +299,12 @@ fn an_unnamed_agent_is_only_reminded() {
 #[cfg(unix)]
 #[test]
 fn an_agent_that_can_write_nowhere_is_only_reminded() {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     let machine = Machine::new();
+    // Root can write anywhere, so there is no folder it can't save in.
+    if fs::metadata(machine.temp()).unwrap().uid() == 0 {
+        return;
+    }
     fs::set_permissions(machine.temp(), fs::Permissions::from_mode(0o500)).unwrap();
     let shown = machine.run(CODEX, &["skill", "show"]);
     let checked = machine.run(CODEX, &["check"]);

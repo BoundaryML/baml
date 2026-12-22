@@ -144,7 +144,8 @@ fn quoted(path: &str) -> String {
     if is_plain {
         path.to_owned()
     } else if cfg!(windows) {
-        format!("\"{path}\"")
+        // PowerShell expands `$` in double quotes, never in single quotes.
+        format!("'{}'", path.replace('\'', "''"))
     } else {
         format!("'{}'", path.replace('\'', r"'\''"))
     }
@@ -207,10 +208,20 @@ impl SkillRecord {
         any_current && self.folder().is_some_and(is_private)
     }
 
-    /// Only asked when the command is about to be blocked.
+    /// Whether `save` would work: the folder is ours and every record file
+    /// can be written. Only asked when the command is about to be blocked,
+    /// so anything in the way leads to reminders, never to a block.
     fn can_save(&self) -> bool {
         self.folder().is_some_and(|folder| {
-            create_private(folder).is_ok() && tempfile::NamedTempFile::new_in(folder).is_ok()
+            create_private(folder).is_ok()
+                && tempfile::NamedTempFile::new_in(folder).is_ok()
+                && self
+                    .paths
+                    .iter()
+                    .all(|path| match fs::symlink_metadata(path) {
+                        Ok(_) => open_record(path).is_ok(),
+                        Err(error) => error.kind() == io::ErrorKind::NotFound,
+                    })
         })
     }
 
@@ -222,11 +233,23 @@ impl SkillRecord {
         create_private(folder)?;
         let now = SystemTime::now();
         for path in &self.paths {
-            fs::File::create(path)?.set_modified(now)?;
+            open_record(path)?.set_modified(now)?;
         }
         delete_old_records(folder, now);
         Ok(())
     }
+}
+
+/// Opens a record for writing, never through a link.
+fn open_record(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
 }
 
 fn is_younger(time: SystemTime, now: SystemTime, age: Duration) -> bool {
@@ -287,17 +310,22 @@ fn create_private(folder: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether the folder and the one around it are this user's. Anyone can put a
-/// folder or a link with our name in a shared temp folder.
+/// Whether the folder and the one around it are this user's, and only this
+/// user can change them. Anyone can put a folder or a link with our name in a
+/// shared temp folder.
 #[cfg(unix)]
 fn is_private(folder: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
+    const WRITABLE_BY_OTHERS: u32 = 0o022;
     [Some(folder), folder.parent()]
         .into_iter()
         .flatten()
         .all(|folder| {
-            fs::symlink_metadata(folder)
-                .is_ok_and(|metadata| metadata.is_dir() && metadata.uid() == user_id())
+            fs::symlink_metadata(folder).is_ok_and(|metadata| {
+                metadata.is_dir()
+                    && metadata.uid() == user_id()
+                    && metadata.mode() & WRITABLE_BY_OTHERS == 0
+            })
         })
 }
 
@@ -531,6 +559,28 @@ mod tests {
         assert_eq!(linked.status(), SkillStatus::CannotSave);
         assert!(linked.save().is_err());
 
+        // A folder other users can change, where they could swap a record
+        // for a link.
+        let shared = temp.path().join("shared/skill");
+        fs::create_dir_all(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(record(&shared).status(), SkillStatus::CannotSave);
+        assert!(record(&shared).save().is_err());
+
+        // A record that is a link is never written through.
+        let linked_record = record(&temp.path().join("own/skill"));
+        fs::create_dir_all(linked_record.folder().unwrap()).unwrap();
+        fs::set_permissions(
+            linked_record.folder().unwrap(),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let elsewhere = temp.path().join("elsewhere");
+        fs::write(&elsewhere, "keep").unwrap();
+        symlink(&elsewhere, linked_record.path()).unwrap();
+        assert!(linked_record.save().is_err());
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "keep");
+
         let locked = temp.path().join("locked");
         fs::create_dir(&locked).unwrap();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
@@ -540,6 +590,12 @@ mod tests {
                 record(&locked.join("user/skill")).status(),
                 SkillStatus::CannotSave
             );
+
+            // A record that is there but can't be written.
+            let read_only = record(&temp.path().join("read_only/skill"));
+            read_only.save().unwrap();
+            fs::set_permissions(read_only.path(), fs::Permissions::from_mode(0o400)).unwrap();
+            assert!(!read_only.can_save());
         }
     }
 
