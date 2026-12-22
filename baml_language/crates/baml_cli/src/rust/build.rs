@@ -36,6 +36,8 @@ use crate::{
 /// Result of compiling a program's Rust crates into a staticlib.
 pub(crate) struct BuiltRust {
     pub(crate) link: ExtraLinkInputs,
+    /// Libraries declared via `cargo:rustc-link-lib` across executed build scripts.
+    pub(crate) linked_libs: Vec<String>,
     pub(crate) program_name: String,
     /// Whether Cargo built this archive with workspace-wide feature sharing
     /// (`resolver.feature-unification="workspace"`), so every program in the
@@ -153,10 +155,15 @@ pub(crate) fn build_program(
         );
     }
     let compiled = Compiled::read(&output, &program.name)?;
+    let config_key = format!(
+        "{}:shared={}:strict={}",
+        program.name, shared_features, config.rust.strict
+    );
     super::impact::record_active_build_inputs(
         home,
         triple,
         profile_enum,
+        &config_key,
         &compiled.dep_info_files,
         &compiled.build_script_outputs,
     );
@@ -173,6 +180,7 @@ pub(crate) fn build_program(
     }
     Ok(BuiltRust {
         link: compiled.link,
+        linked_libs: compiled.linked_libs,
         program_name: program.name,
         shared_features,
     })

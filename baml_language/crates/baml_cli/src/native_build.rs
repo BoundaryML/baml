@@ -153,6 +153,8 @@ pub(crate) fn build_native_artifact(
                 &home,
                 &packages,
                 archive,
+                &built.link,
+                &built.linked_libs,
                 &built.program_name,
                 built.shared_features,
                 config.target_triple,

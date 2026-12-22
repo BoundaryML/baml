@@ -35,7 +35,7 @@ use super::{
 };
 use crate::{
     native_build::{NativeBuildConfig, NativeBuildProfile},
-    native_link::NativeOutputKind,
+    native_link::{ExtraLinkInputs, NativeOutputKind},
     reporter::Reporter,
 };
 
@@ -152,10 +152,10 @@ pub(crate) fn tier1_package_impact(
     let Ok(profile) = resolve_profile(&home, rust_options.rust_profile) else {
         return PackageRustImpact::DirtyAll;
     };
-    let profile_dir = RustDirs::of(&home_dir)
-        .target()
-        .join(target_triple)
-        .join(cargo_profile_dir_name(profile));
+    let target_dir = RustDirs::of(&home_dir).target();
+    let profile_name = cargo_profile_dir_name(profile);
+    let profile_dir = target_dir.join(target_triple).join(profile_name);
+    let host_profile_dir = target_dir.join(profile_name);
 
     // 1. Check home-level Cargo workspace / toolchain / config files.
     if home_cargo_config_changed(&home_dir, top, base_commit).unwrap_or(true) {
@@ -203,6 +203,7 @@ pub(crate) fn tier1_package_impact(
     if dep_info_external_inputs_changed(
         &home_dir,
         &profile_dir,
+        &host_profile_dir,
         top,
         base_commit,
         &closure.local_crate_names,
@@ -214,6 +215,7 @@ pub(crate) fn tier1_package_impact(
     if build_script_external_inputs_changed(
         &home_dir,
         &profile_dir,
+        &host_profile_dir,
         top,
         base_commit,
         &closure.local_build_scripts,
@@ -336,6 +338,11 @@ pub(crate) fn narrow_with_tier2(
     let Some(archive_path) = built.link.archives.first() else {
         return;
     };
+    let Ok(link_fingerprint) =
+        symbol_hash::compute_link_fingerprint(&built.link, &built.linked_libs)
+    else {
+        return;
+    };
 
     for Tier2Candidate {
         root: sr,
@@ -351,7 +358,7 @@ pub(crate) fn narrow_with_tier2(
         else {
             continue;
         };
-        let head_pkg = head_pkg.with_shared_features(built.shared_features);
+        let head_pkg = head_pkg.with_build_context(built.shared_features, link_fingerprint.clone());
         let narrowed = symbol_hash::diff_package_hashes(base_pkg, &head_pkg);
         impact.packages.insert(sr, narrowed);
     }
@@ -367,6 +374,8 @@ pub(crate) fn record_clean_symbol_hashes(
     home: &Home,
     packages: &[RustPackage],
     archive_path: &Path,
+    link: &ExtraLinkInputs,
+    linked_libs: &[String],
     program_name: &str,
     shared_features: bool,
     target_triple: &str,
@@ -379,6 +388,9 @@ pub(crate) fn record_clean_symbol_hashes(
         return;
     };
     let Ok(profile) = resolve_profile(home, rust_options.rust_profile) else {
+        return;
+    };
+    let Ok(link_fingerprint) = symbol_hash::compute_link_fingerprint(link, linked_libs) else {
         return;
     };
 
@@ -425,7 +437,10 @@ pub(crate) fn record_clean_symbol_hashes(
         if let Ok(hashed) =
             symbol_hash::hash_staticlib_connectors(archive_path, program_name, &connectors)
         {
-            clean_hashes.insert(pkg_key, hashed.with_shared_features(shared_features));
+            clean_hashes.insert(
+                pkg_key,
+                hashed.with_build_context(shared_features, link_fingerprint.clone()),
+            );
         }
     }
 
@@ -753,25 +768,39 @@ pub(super) fn cargo_profile_dir_name(profile: baml_db::manifest::RustProfile) ->
     }
 }
 
-/// Exact `.d` dep-info and `build.rs` stdout files emitted by Cargo for the
-/// most recent active build of each crate in `target/<triple>/<profile_dir>/`.
+/// Exact `.d` dep-info and `build.rs` stdout files emitted by Cargo for one
+/// verified build configuration (`program_name:shared=...:strict=...`).
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct ActiveBuildInputs {
+struct ProgramBuildInputs {
     #[serde(default)]
     dep_info: BTreeMap<String, Vec<PathBuf>>,
     #[serde(default)]
     build_outputs: BTreeMap<String, Vec<PathBuf>>,
 }
 
+/// Per-build-configuration active input inventory persisted at
+/// `target/<triple>/<profile_dir>/active-inputs.json`.
+///
+/// Keying by build configuration prevents one program (e.g. without a Cargo
+/// feature when workspace-wide feature sharing is disabled) from overwriting
+/// another program's active dep-info or build-script outputs, while rebuilding
+/// the same configuration cleanly replaces its own superseded artifact hashes.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct ActiveBuildInputs {
+    #[serde(default)]
+    configs: BTreeMap<String, ProgramBuildInputs>,
+}
+
 const ACTIVE_INPUTS_FILE: &str = "active-inputs.json";
 
 /// Atomically persist the active `.d` and `build.rs` stdout paths emitted by
-/// Cargo for `triple`/`profile`, superseding any older hashes for the crates
-/// that appeared in this build while preserving other crates in the same profile.
+/// Cargo for `(triple, profile, config_key)`, superseding any older hashes for
+/// that exact build configuration while keeping other configurations intact.
 pub(super) fn record_active_build_inputs(
     home_dir: &Path,
     triple: &str,
     profile: baml_db::manifest::RustProfile,
+    config_key: &str,
     dep_info: &BTreeMap<String, BTreeSet<PathBuf>>,
     build_outputs: &BTreeMap<String, BTreeSet<PathBuf>>,
 ) {
@@ -784,13 +813,14 @@ pub(super) fn record_active_build_inputs(
         .join(cargo_profile_dir_name(profile));
     let path = profile_dir.join(ACTIVE_INPUTS_FILE);
     let mut active = load_active_build_inputs(&profile_dir).unwrap_or_default();
+    let entry = active.configs.entry(config_key.to_owned()).or_default();
     for (krate, paths) in dep_info {
-        active
+        entry
             .dep_info
             .insert(krate.clone(), paths.iter().cloned().collect());
     }
     for (pkg, paths) in build_outputs {
-        active
+        entry
             .build_outputs
             .insert(pkg.clone(), paths.iter().cloned().collect());
     }
@@ -805,19 +835,34 @@ fn load_active_build_inputs(profile_dir: &Path) -> Option<ActiveBuildInputs> {
     serde_json::from_str(&text).ok()
 }
 
-/// Inspect Cargo `.d` dep-info files in the active `profile_dir`
-/// (`target/<triple>/<profile_dir>/`) for local crates to catch
+fn is_in_active_profiles(
+    path: &Path,
+    canonical_target_profile: &Path,
+    canonical_host_profile: Option<&Path>,
+) -> bool {
+    path.is_file()
+        && dunce::canonicalize(path).is_ok_and(|c| {
+            c.starts_with(canonical_target_profile)
+                || canonical_host_profile.is_some_and(|h| c.starts_with(h))
+        })
+}
+
+/// Inspect Cargo `.d` dep-info files in the active target and host profile
+/// directories (`target/<triple>/<profile_dir>/` and `target/<profile_dir>/`
+/// for proc-macros / build-dependencies) for local crates to catch
 /// `include_str!` / `include_bytes!` / `include!` inputs.
 ///
-/// Uses the exact active `.d` paths recorded from Cargo's `compiler-artifact`
-/// JSON output when available (excluding superseded hashes and other profiles),
-/// falling back to scanning `profile_dir` only for crates not yet recorded.
+/// Uses the exact active `.d` paths recorded per build configuration from
+/// Cargo's `compiler-artifact` JSON output when available (excluding superseded
+/// hashes and unrelated profiles), falling back to scanning only the active
+/// target/host profile directories for crates not yet recorded.
 ///
-/// Returns `Ok(true)` (conservatively dirty) whenever `profile_dir` is absent
-/// or any local crate lacks a readable `.d` file.
+/// Returns `Ok(true)` (conservatively dirty) whenever neither active profile
+/// directory exists or any local crate lacks a readable `.d` file.
 fn dep_info_external_inputs_changed(
     home_dir: &Path,
     profile_dir: &Path,
+    host_profile_dir: &Path,
     top: &Path,
     base_commit: &str,
     local_crate_names: &BTreeSet<String>,
@@ -825,29 +870,42 @@ fn dep_info_external_inputs_changed(
     if local_crate_names.is_empty() {
         return Ok(false);
     }
-    if !profile_dir.is_dir() {
+    if !profile_dir.is_dir() && !host_profile_dir.is_dir() {
         return Ok(true);
     }
     let canonical_profile =
         dunce::canonicalize(profile_dir).unwrap_or_else(|_| profile_dir.to_path_buf());
+    let canonical_host = host_profile_dir.is_dir().then(|| {
+        dunce::canonicalize(host_profile_dir).unwrap_or_else(|_| host_profile_dir.to_path_buf())
+    });
     let active = load_active_build_inputs(profile_dir);
-    let mut active_files: Vec<PathBuf> = Vec::new();
+    let mut active_files: BTreeSet<PathBuf> = BTreeSet::new();
     let mut fallback_crates: BTreeSet<&str> = BTreeSet::new();
 
     for krate in local_crate_names {
-        let recorded = active
-            .as_ref()
-            .and_then(|a| a.dep_info.get(krate))
-            .filter(|paths| {
-                !paths.is_empty()
-                    && paths.iter().all(|p| {
-                        p.is_file()
-                            && dunce::canonicalize(p)
-                                .is_ok_and(|c| c.starts_with(&canonical_profile))
-                    })
-            });
-        if let Some(paths) = recorded {
-            active_files.extend(paths.iter().cloned());
+        // Collect verified active `.d` paths across ALL recorded configurations
+        // that include `krate` (so distinct programs with different features
+        // never drop each other's inputs, while superseded hashes within each
+        // configuration remain excluded).
+        let mut matched_paths: Vec<PathBuf> = Vec::new();
+        let mut all_valid = true;
+        if let Some(active) = active.as_ref() {
+            for cfg in active.configs.values() {
+                if let Some(paths) = cfg.dep_info.get(krate) {
+                    if paths.is_empty()
+                        || !paths.iter().all(|p| {
+                            is_in_active_profiles(p, &canonical_profile, canonical_host.as_deref())
+                        })
+                    {
+                        all_valid = false;
+                        break;
+                    }
+                    matched_paths.extend(paths.iter().cloned());
+                }
+            }
+        }
+        if all_valid && !matched_paths.is_empty() {
+            active_files.extend(matched_paths);
         } else {
             fallback_crates.insert(krate.as_str());
         }
@@ -855,7 +913,13 @@ fn dep_info_external_inputs_changed(
 
     let mut seen_fallback: HashSet<&str> = HashSet::new();
     if !fallback_crates.is_empty() {
-        let mut stack = vec![profile_dir.to_path_buf()];
+        let mut stack: Vec<PathBuf> = Vec::new();
+        if profile_dir.is_dir() {
+            stack.push(profile_dir.to_path_buf());
+        }
+        if host_profile_dir.is_dir() && host_profile_dir != profile_dir {
+            stack.push(host_profile_dir.to_path_buf());
+        }
         while let Some(dir) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
@@ -878,7 +942,7 @@ fn dep_info_external_inputs_changed(
                     })
                 {
                     seen_fallback.insert(matched_crate);
-                    active_files.push(path);
+                    active_files.insert(path);
                 }
             }
         }
@@ -919,17 +983,19 @@ fn dep_info_external_inputs_changed(
     Ok(false)
 }
 
-/// Inspect Cargo build-script output files in `profile_dir/build/` for local
-/// crates with a `custom-build` (`build.rs`) target to catch
-/// `cargo:rerun-if-changed` / `cargo::rerun-if-changed` inputs and
-/// `rerun-if-env-changed` dependencies.
+/// Inspect Cargo build-script output files in the active target and host
+/// profile `build/` directories for local crates with a `custom-build`
+/// (`build.rs`) target to catch `cargo:rerun-if-changed` /
+/// `cargo::rerun-if-changed` inputs and `rerun-if-env-changed` dependencies.
 ///
-/// Uses the exact active build-script stdout files recorded from Cargo's
-/// `build-script-executed` JSON output when available (excluding superseded
-/// hashes and other profiles), falling back to scanning `profile_dir/build/`.
+/// Uses the exact active build-script stdout files recorded per build
+/// configuration from Cargo's `build-script-executed` JSON output when
+/// available (excluding superseded hashes and unrelated profiles), falling back
+/// to scanning only `profile_dir/build/` and `host_profile_dir/build/`.
 fn build_script_external_inputs_changed(
     home_dir: &Path,
     profile_dir: &Path,
+    host_profile_dir: &Path,
     top: &Path,
     base_commit: &str,
     local_build_scripts: &[(String, PathBuf)],
@@ -937,62 +1003,78 @@ fn build_script_external_inputs_changed(
     if local_build_scripts.is_empty() {
         return Ok(false);
     }
-    if !profile_dir.is_dir() {
+    if !profile_dir.is_dir() && !host_profile_dir.is_dir() {
         return Ok(true);
     }
     let canonical_profile =
         dunce::canonicalize(profile_dir).unwrap_or_else(|_| profile_dir.to_path_buf());
+    let canonical_host = host_profile_dir.is_dir().then(|| {
+        dunce::canonicalize(host_profile_dir).unwrap_or_else(|_| host_profile_dir.to_path_buf())
+    });
     let active = load_active_build_inputs(profile_dir);
 
-    // Lazily scan `profile_dir/build/` only if some build script was not in `active-inputs.json`.
+    // Lazily scan active target + host `build/` dirs only if some build script
+    // was not covered by `active-inputs.json`.
     let mut scanned_outputs: Option<Vec<(String, PathBuf, bool)>> = None;
     let baml_dir = home_dir.join(".baml");
     let mut extra_paths: BTreeSet<PathBuf> = BTreeSet::new();
 
     for (pkg_name, manifest_dir) in local_build_scripts {
         let underscored = pkg_name.replace('-', "_");
-        let output_files: Vec<PathBuf> = if let Some(paths) = active
-            .as_ref()
-            .and_then(|a| a.build_outputs.get(&underscored))
-            .filter(|paths| {
-                !paths.is_empty()
-                    && paths.iter().all(|p| {
-                        p.is_file()
-                            && dunce::canonicalize(p)
-                                .is_ok_and(|c| c.starts_with(&canonical_profile))
-                    })
-            }) {
-            paths.clone()
+        let mut recorded_outputs: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut all_valid = true;
+        if let Some(active) = active.as_ref() {
+            for cfg in active.configs.values() {
+                if let Some(paths) = cfg.build_outputs.get(&underscored) {
+                    if paths.is_empty()
+                        || !paths.iter().all(|p| {
+                            is_in_active_profiles(p, &canonical_profile, canonical_host.as_deref())
+                        })
+                    {
+                        all_valid = false;
+                        break;
+                    }
+                    recorded_outputs.extend(paths.iter().cloned());
+                }
+            }
+        }
+        let output_files: Vec<PathBuf> = if all_valid && !recorded_outputs.is_empty() {
+            recorded_outputs.into_iter().collect()
         } else {
             let build_outputs = scanned_outputs.get_or_insert_with(|| {
                 let mut found = Vec::new();
-                let build_dir = profile_dir.join("build");
-                let Ok(build_entries) = std::fs::read_dir(&build_dir) else {
-                    return found;
-                };
-                for b_entry in build_entries.flatten() {
-                    let b_path = b_entry.path();
-                    if !b_path.is_dir() {
-                        continue;
-                    }
-                    let Some(dir_name) = b_entry.file_name().to_str().map(str::to_owned) else {
+                let mut dirs = vec![profile_dir.join("build")];
+                if host_profile_dir != profile_dir {
+                    dirs.push(host_profile_dir.join("build"));
+                }
+                for build_dir in dirs {
+                    let Ok(build_entries) = std::fs::read_dir(&build_dir) else {
                         continue;
                     };
-                    // Classic layout: `build/<pkg>-<hash>/output`
-                    let classic_output = b_path.join("output");
-                    if classic_output.is_file() {
-                        found.push((dir_name.clone(), classic_output, false));
-                    }
-                    // New layout: `build/<pkg>/<hash>/run/stdout`
-                    if let Ok(hash_entries) = std::fs::read_dir(&b_path) {
-                        for h_entry in hash_entries.flatten() {
-                            let h_path = h_entry.path();
-                            if !h_path.is_dir() {
-                                continue;
-                            }
-                            let new_stdout = h_path.join("run/stdout");
-                            if new_stdout.is_file() {
-                                found.push((dir_name.clone(), new_stdout, true));
+                    for b_entry in build_entries.flatten() {
+                        let b_path = b_entry.path();
+                        if !b_path.is_dir() {
+                            continue;
+                        }
+                        let Some(dir_name) = b_entry.file_name().to_str().map(str::to_owned) else {
+                            continue;
+                        };
+                        // Classic layout: `build/<pkg>-<hash>/output`
+                        let classic_output = b_path.join("output");
+                        if classic_output.is_file() {
+                            found.push((dir_name.clone(), classic_output, false));
+                        }
+                        // New layout: `build/<pkg>/<hash>/run/stdout`
+                        if let Ok(hash_entries) = std::fs::read_dir(&b_path) {
+                            for h_entry in hash_entries.flatten() {
+                                let h_path = h_entry.path();
+                                if !h_path.is_dir() {
+                                    continue;
+                                }
+                                let new_stdout = h_path.join("run/stdout");
+                                if new_stdout.is_file() {
+                                    found.push((dir_name.clone(), new_stdout, true));
+                                }
                             }
                         }
                     }
@@ -1109,11 +1191,12 @@ fn canonicalize_or_resolve_missing(path: &Path, top: &Path) -> Option<PathBuf> {
                     match std::fs::symlink_metadata(&cur) {
                         Ok(meta) if meta.file_type().is_symlink() => {
                             let canon = dunce::canonicalize(&cur).ok()?;
-                            // Permit only OS ancestor symlinks that lead to `top`
-                            // (e.g. `/var -> /private/var` on macOS). Any symlink
-                            // component at or below the watched path returns `None`
-                            // (dirty) so symlink retargeting is never missed.
-                            if top.starts_with(&canon) {
+                            // Permit only strict OS ancestor symlinks above `top`
+                            // (e.g. `/var -> /private/var` on macOS). Reject any
+                            // symlink resolving to `top` itself or below `top` so
+                            // package-internal symlinks targeting the repo root
+                            // (`app/root -> ..`) or another file are always dirty.
+                            if canon != *top && top.starts_with(&canon) {
                                 cur = canon;
                             } else {
                                 return None;
@@ -1368,10 +1451,19 @@ checksum = "bbb"
         let profile_dir = RustDirs::of(&home)
             .target()
             .join("x86_64-unknown-linux-gnu/debug");
+        let host_profile_dir = RustDirs::of(&home).target().join("debug");
 
         // 1. Absent active profile dir must report dirty (`Ok(true)`).
         assert!(
-            dep_info_external_inputs_changed(&home, &profile_dir, &home, "HEAD", &crates).unwrap(),
+            dep_info_external_inputs_changed(
+                &home,
+                &profile_dir,
+                &host_profile_dir,
+                &home,
+                "HEAD",
+                &crates
+            )
+            .unwrap(),
             "missing .baml/rust/target profile dir must be conservatively dirty"
         );
 
@@ -1380,7 +1472,15 @@ checksum = "bbb"
         std::fs::create_dir_all(&deps_dir).unwrap();
         std::fs::write(deps_dir.join("libother_crate-1234.d"), "out: src/lib.rs\n").unwrap();
         assert!(
-            dep_info_external_inputs_changed(&home, &profile_dir, &home, "HEAD", &crates).unwrap(),
+            dep_info_external_inputs_changed(
+                &home,
+                &profile_dir,
+                &host_profile_dir,
+                &home,
+                "HEAD",
+                &crates
+            )
+            .unwrap(),
             "missing .d for local crate must be conservatively dirty"
         );
 
@@ -1388,13 +1488,41 @@ checksum = "bbb"
         let active_d = deps_dir.join("libmy_pkg-abcd.d");
         std::fs::write(&active_d, format!("out: {}\n", lib_rs.display())).unwrap();
         assert!(
-            !dep_info_external_inputs_changed(&home, &profile_dir, &home, "HEAD", &crates).unwrap(),
+            !dep_info_external_inputs_changed(
+                &home,
+                &profile_dir,
+                &host_profile_dir,
+                &home,
+                "HEAD",
+                &crates
+            )
+            .unwrap(),
             "complete dep-info with only clean committed paths should be clean"
+        );
+
+        // 3a. Host-compiled proc-macro / build-dependency crates living under
+        //     `target/debug/deps/` (active host profile) are also recognized cleanly.
+        let host_deps = host_profile_dir.join("deps");
+        std::fs::create_dir_all(&host_deps).unwrap();
+        let host_macro_d = host_deps.join("libmy_macro-7777.d");
+        std::fs::write(&host_macro_d, format!("out: {}\n", lib_rs.display())).unwrap();
+        let crates_with_macro = BTreeSet::from(["my_pkg".to_string(), "my_macro".to_string()]);
+        assert!(
+            !dep_info_external_inputs_changed(
+                &home,
+                &profile_dir,
+                &host_profile_dir,
+                &home,
+                "HEAD",
+                &crates_with_macro
+            )
+            .unwrap(),
+            "host-profile dep-info for local proc-macro/build-dep must be accepted"
         );
 
         // 3b. Superseded `.d` files (older hash with unresolvable `old_dir/../x.txt`
         //     and another profile's `.d`) must be ignored once `active-inputs.json`
-        //     records the active `.d` file for `my_pkg`.
+        //     records the active `.d` file for `my_pkg` and `my_macro`.
         std::fs::write(
             deps_dir.join("libmy_pkg-0000.d"),
             "out: removed_dir/../stale.txt\n",
@@ -1413,12 +1541,27 @@ checksum = "bbb"
             &home,
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Dev,
-            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([active_d.clone()]))]),
+            "program_a:shared=true:strict=false",
+            &BTreeMap::from([
+                ("my_pkg".to_string(), BTreeSet::from([active_d.clone()])),
+                (
+                    "my_macro".to_string(),
+                    BTreeSet::from([host_macro_d.clone()]),
+                ),
+            ]),
             &BTreeMap::new(),
         );
         assert!(
-            !dep_info_external_inputs_changed(&home, &profile_dir, &home, "HEAD", &crates).unwrap(),
-            "superseded dep-info files must be excluded when active-inputs.json identifies the active .d"
+            !dep_info_external_inputs_changed(
+                &home,
+                &profile_dir,
+                &host_profile_dir,
+                &home,
+                "HEAD",
+                &crates_with_macro
+            )
+            .unwrap(),
+            "superseded dep-info files must be excluded when active-inputs.json identifies active target+host .d files"
         );
 
         // 4. A gitignored `generated.rs` listed in active `.d` (e.g. `include!("generated.rs")`)
@@ -1431,7 +1574,15 @@ checksum = "bbb"
         )
         .unwrap();
         assert!(
-            dep_info_external_inputs_changed(&home, &profile_dir, &home, "HEAD", &crates).unwrap(),
+            dep_info_external_inputs_changed(
+                &home,
+                &profile_dir,
+                &host_profile_dir,
+                &home,
+                "HEAD",
+                &crates
+            )
+            .unwrap(),
             "gitignored generated.rs in dep-info must mark dirty"
         );
 
@@ -1463,8 +1614,15 @@ checksum = "bbb"
             )
             .unwrap();
             assert!(
-                dep_info_external_inputs_changed(&home, &profile_dir, &home, "HEAD", &crates)
-                    .unwrap(),
+                dep_info_external_inputs_changed(
+                    &home,
+                    &profile_dir,
+                    &host_profile_dir,
+                    &home,
+                    "HEAD",
+                    &crates
+                )
+                .unwrap(),
                 "watched path traversing a symlink must conservatively mark dirty"
             );
         }
@@ -1597,11 +1755,19 @@ checksum = "bbb"
         let profile_dir = RustDirs::of(&pkg_dir)
             .target()
             .join("x86_64-unknown-linux-gnu/debug");
+        let host_profile_dir = RustDirs::of(&pkg_dir).target().join("debug");
 
         // 1. Missing active profile dir => conservatively dirty.
         assert!(
-            build_script_external_inputs_changed(&pkg_dir, &profile_dir, &dir, "HEAD", &scripts)
-                .unwrap()
+            build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap()
         );
 
         // 2. Unrelated prefix (`my-app-extra-<hash>`) must NOT satisfy `my-app`.
@@ -1609,8 +1775,15 @@ checksum = "bbb"
         std::fs::create_dir_all(&unrelated_dir).unwrap();
         std::fs::write(unrelated_dir.join("output"), "").unwrap();
         assert!(
-            build_script_external_inputs_changed(&pkg_dir, &profile_dir, &dir, "HEAD", &scripts)
-                .unwrap()
+            build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap()
         );
 
         // 3. Matching build output watching `../external.txt` and `../ext_dir` is clean on HEAD.
@@ -1623,28 +1796,99 @@ checksum = "bbb"
         )
         .unwrap();
         assert!(
-            !build_script_external_inputs_changed(&pkg_dir, &profile_dir, &dir, "HEAD", &scripts)
-                .unwrap()
+            !build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap()
         );
 
         // 4. Editing `../external.txt` marks dirty.
         std::fs::write(&ext_file, "v2").unwrap();
         assert!(
-            build_script_external_inputs_changed(&pkg_dir, &profile_dir, &dir, "HEAD", &scripts)
-                .unwrap()
+            build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap()
         );
         std::fs::write(&ext_file, "v1").unwrap();
         assert!(
-            !build_script_external_inputs_changed(&pkg_dir, &profile_dir, &dir, "HEAD", &scripts)
-                .unwrap()
+            !build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap()
         );
+
+        // 4b. Multi-program configurations keep distinct active build-script outputs:
+        //     recording program B (`../ext_dir`) must NOT discard program A's
+        //     recorded output (`../external.txt`).
+        let build_out_dir_b = profile_dir.join("build/my-app-fedcba9876543210");
+        std::fs::create_dir_all(&build_out_dir_b).unwrap();
+        let output_file_b = build_out_dir_b.join("output");
+        std::fs::write(&output_file_b, "cargo:rerun-if-changed=../ext_dir\n").unwrap();
+        record_active_build_inputs(
+            &pkg_dir,
+            "x86_64-unknown-linux-gnu",
+            baml_db::manifest::RustProfile::Dev,
+            "program_a:shared=false:strict=false",
+            &BTreeMap::new(),
+            &BTreeMap::from([("my_app".to_string(), BTreeSet::from([output_file.clone()]))]),
+        );
+        record_active_build_inputs(
+            &pkg_dir,
+            "x86_64-unknown-linux-gnu",
+            baml_db::manifest::RustProfile::Dev,
+            "program_b:shared=false:strict=false",
+            &BTreeMap::new(),
+            &BTreeMap::from([(
+                "my_app".to_string(),
+                BTreeSet::from([output_file_b.clone()]),
+            )]),
+        );
+        std::fs::write(&ext_file, "v2").unwrap();
+        assert!(
+            build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap(),
+            "program B's active-inputs entry must not overwrite program A's watched ../external.txt"
+        );
+        std::fs::write(&ext_file, "v1").unwrap();
+        std::fs::remove_file(profile_dir.join(ACTIVE_INPUTS_FILE)).unwrap();
+        std::fs::remove_dir_all(&build_out_dir_b).unwrap();
 
         // 5. Adding an untracked (or even gitignored!) file inside watched `../ext_dir` marks dirty.
         std::fs::write(dir.join(".gitignore"), "ext_dir/ignored.txt\n").unwrap();
         std::fs::write(ext_dir.join("ignored.txt"), "secret").unwrap();
         assert!(
-            build_script_external_inputs_changed(&pkg_dir, &profile_dir, &dir, "HEAD", &scripts)
-                .unwrap(),
+            build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap(),
             "gitignored file inside watched directory must mark dirty"
         );
         std::fs::remove_file(ext_dir.join("ignored.txt")).unwrap();
@@ -1653,8 +1897,15 @@ checksum = "bbb"
         // 5b. Deleting watched `../external.txt` must resolve `..` cleanly and mark dirty!
         std::fs::remove_file(&ext_file).unwrap();
         assert!(
-            build_script_external_inputs_changed(&pkg_dir, &profile_dir, &dir, "HEAD", &scripts)
-                .unwrap(),
+            build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap(),
             "deleting watched ../external.txt must mark dirty"
         );
         std::fs::write(&ext_file, "v1").unwrap();
@@ -1666,18 +1917,34 @@ checksum = "bbb"
         git(&["commit", "--quiet", "-m", "add local data"]);
         std::fs::write(&output_file, "cargo:rerun-if-changed=data.txt\n").unwrap();
         assert!(
-            !build_script_external_inputs_changed(&pkg_dir, &profile_dir, &dir, "HEAD", &scripts)
-                .unwrap()
+            !build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap()
         );
         std::fs::write(&local_data, "local-v2").unwrap();
         assert!(
-            build_script_external_inputs_changed(&pkg_dir, &profile_dir, &dir, "HEAD", &scripts)
-                .unwrap(),
+            build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap(),
             "editing watched in-crate data.txt must mark dirty"
         );
+        std::fs::write(&local_data, "local-v1").unwrap();
 
         // 5d. Any build.rs watch traversing a symlink (including retargeting `app/link`
-        //     between two unchanged committed files) must conservatively mark dirty!
+        //     between two unchanged committed files OR targeting the repo root `..`)
+        //     must conservatively mark dirty!
         #[cfg(unix)]
         {
             let outside_a = dir.join("outside_a");
@@ -1688,13 +1955,16 @@ checksum = "bbb"
             std::fs::write(outside_b.join("data.txt"), "b").unwrap();
             let link = pkg_dir.join("link");
             std::os::unix::fs::symlink("../outside_a/data.txt", &link).unwrap();
+            let root_link = pkg_dir.join("root_link");
+            std::os::unix::fs::symlink("..", &root_link).unwrap();
             git(&[
                 "add",
                 "outside_a/data.txt",
                 "outside_b/data.txt",
                 "app/link",
+                "app/root_link",
             ]);
-            git(&["commit", "--quiet", "-m", "add symlinked watch"]);
+            git(&["commit", "--quiet", "-m", "add symlinked watches"]);
             std::fs::remove_file(&link).unwrap();
             std::os::unix::fs::symlink("../outside_b/data.txt", &link).unwrap();
             std::fs::write(&output_file, "cargo:rerun-if-changed=link\n").unwrap();
@@ -1702,6 +1972,7 @@ checksum = "bbb"
                 build_script_external_inputs_changed(
                     &pkg_dir,
                     &profile_dir,
+                    &host_profile_dir,
                     &dir,
                     "HEAD",
                     &scripts
@@ -1709,13 +1980,38 @@ checksum = "bbb"
                 .unwrap(),
                 "build.rs watch through a symlink must conservatively mark dirty"
             );
+            // Symlink resolving directly to repository root (`..`) must ALSO mark dirty!
+            std::fs::write(
+                &output_file,
+                "cargo:rerun-if-changed=root_link/app/data.txt\n",
+            )
+            .unwrap();
+            assert!(
+                build_script_external_inputs_changed(
+                    &pkg_dir,
+                    &profile_dir,
+                    &host_profile_dir,
+                    &dir,
+                    "HEAD",
+                    &scripts
+                )
+                .unwrap(),
+                "symlink resolving to repository root must conservatively mark dirty"
+            );
         }
 
         // 6. `rerun-if-env-changed` stays conservatively dirty.
         std::fs::write(&output_file, "cargo::rerun-if-env-changed=MY_SECRET\n").unwrap();
         assert!(
-            build_script_external_inputs_changed(&pkg_dir, &profile_dir, &dir, "HEAD", &scripts)
-                .unwrap()
+            build_script_external_inputs_changed(
+                &pkg_dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &scripts
+            )
+            .unwrap()
         );
     }
 }

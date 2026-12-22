@@ -34,10 +34,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::{RUST_VERSION, RustDirs};
+use crate::native_link::ExtraLinkInputs;
 
 /// Schema version for on-disk symbol-hash snapshots. Bump whenever the hashing
 /// algorithm changes so stale snapshots are ignored safely.
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 
 /// On-disk snapshot persisted at
 /// `.baml/rust/target/<triple>/<profile>/symbol-hashes/<commit_sha>.json`.
@@ -64,6 +65,12 @@ pub(crate) struct PackageSymbolHashes {
     /// features for a shared dependency, so comparisons require identical
     /// `program_name`s (and multi-package Tier 2 narrowing is skipped).
     pub(crate) shared_features: bool,
+    /// SHA-256 fingerprint of all separately linked native inputs (`lib_dirs`,
+    /// `framework_dirs`, `native_static_libs`, build-script `linked_libs`,
+    /// extra archives, and resolved library files inside `lib_dirs`) so a
+    /// `build.rs` change selecting a different external native library never
+    /// slips past symbol-closure hashing.
+    pub(crate) link_fingerprint: String,
     /// Whether the archive contained any non-empty global constructor sections.
     pub(crate) has_ctors: bool,
     /// SHA-256 hex digest of all global constructor closures in the archive.
@@ -74,10 +81,140 @@ pub(crate) struct PackageSymbolHashes {
 }
 
 impl PackageSymbolHashes {
-    pub(crate) fn with_shared_features(mut self, shared_features: bool) -> Self {
+    pub(crate) fn with_build_context(
+        mut self,
+        shared_features: bool,
+        link_fingerprint: String,
+    ) -> Self {
         self.shared_features = shared_features;
+        self.link_fingerprint = link_fingerprint;
         self
     }
+}
+
+/// Compute a deterministic SHA-256 fingerprint of every separately linked
+/// native input that accompanies `link.archives[0]` (`extra` archives,
+/// `lib_dirs`, `framework_dirs`, `native_static_libs`, build-script
+/// `linked_libs`, and any resolved library files inside `lib_dirs`).
+pub(crate) fn compute_link_fingerprint(
+    link: &ExtraLinkInputs,
+    linked_libs: &[String],
+) -> Result<String> {
+    let mut hasher = Sha256::new();
+    for extra_archive in link.archives.iter().skip(1) {
+        hasher.update(b"extra-archive:");
+        hasher.update(extra_archive.to_string_lossy().as_bytes());
+        hasher.update(b"\0");
+        let bytes = std::fs::read(extra_archive)
+            .with_context(|| format!("cannot read extra archive {}", extra_archive.display()))?;
+        hasher.update(Sha256::digest(&bytes));
+    }
+    let mut resolved_dirs = Vec::with_capacity(link.lib_dirs.len());
+    for dir in &link.lib_dirs {
+        let p = dunce::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+        hasher.update(b"lib-dir:");
+        hasher.update(p.to_string_lossy().as_bytes());
+        hasher.update(b"\0");
+        resolved_dirs.push(p);
+    }
+    for dir in &link.framework_dirs {
+        let p = dunce::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+        hasher.update(b"framework-dir:");
+        hasher.update(p.to_string_lossy().as_bytes());
+        hasher.update(b"\0");
+    }
+    let mut lib_names: Vec<String> = Vec::new();
+    for flag in &link.native_static_libs {
+        hasher.update(b"native-lib:");
+        hasher.update(flag.as_bytes());
+        hasher.update(b"\0");
+        if let Some(name) = extract_native_lib_name(flag) {
+            lib_names.push(name);
+        } else {
+            let candidate = Path::new(flag);
+            if candidate.is_file() {
+                let bytes = std::fs::read(candidate).with_context(|| {
+                    format!("cannot read native library {}", candidate.display())
+                })?;
+                hasher.update(b"direct-file:");
+                hasher.update(Sha256::digest(&bytes));
+            }
+        }
+    }
+    for spec in linked_libs {
+        hasher.update(b"bs-lib:");
+        hasher.update(spec.as_bytes());
+        hasher.update(b"\0");
+        if let Some(name) = extract_build_script_lib_name(spec) {
+            lib_names.push(name);
+        }
+    }
+    // Hash the first matching library file in linker search order for each
+    // referenced native library name inside `link.lib_dirs` (catches in-place
+    // rebuilds of bundled C staticlibs/dylibs in OUT_DIR or custom search dirs).
+    let mut seen_names = BTreeSet::new();
+    for name in lib_names {
+        if !seen_names.insert(name.clone()) {
+            continue;
+        }
+        let candidates = [
+            format!("lib{name}.a"),
+            format!("lib{name}.dylib"),
+            format!("lib{name}.so"),
+            format!("{name}.lib"),
+            format!("{name}.dll.lib"),
+        ];
+        'dir_loop: for dir in &resolved_dirs {
+            for filename in &candidates {
+                let path = dir.join(filename);
+                if path.is_file() {
+                    let bytes = std::fs::read(&path).with_context(|| {
+                        format!("cannot read linked native library {}", path.display())
+                    })?;
+                    hasher.update(b"resolved-lib:");
+                    hasher.update(name.as_bytes());
+                    hasher.update(b"=");
+                    hasher.update(path.to_string_lossy().as_bytes());
+                    hasher.update(b"\0");
+                    hasher.update(Sha256::digest(&bytes));
+                    break 'dir_loop;
+                }
+            }
+        }
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn extract_native_lib_name(flag: &str) -> Option<String> {
+    if let Some(rest) = flag.strip_prefix("-l") {
+        let name = rest
+            .rsplit_once('=')
+            .map(|(_, n)| n)
+            .unwrap_or(rest)
+            .split(':')
+            .next()
+            .unwrap_or("");
+        return (!name.is_empty()).then(|| name.to_owned());
+    }
+    if let Some(stem) = flag.strip_suffix(".lib")
+        && !stem.contains(['/', '\\'])
+        && !stem.is_empty()
+    {
+        return Some(stem.to_owned());
+    }
+    None
+}
+
+fn extract_build_script_lib_name(spec: &str) -> Option<String> {
+    if let Some((kind, rest)) = spec.split_once('=') {
+        if kind.starts_with("framework") {
+            return None;
+        }
+        let name = rest.split(':').next().unwrap_or("");
+        return (!name.is_empty()).then(|| name.to_owned());
+    }
+    let name = spec.split(':').next().unwrap_or("");
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// Deterministic closure fingerprint for one `extern "C"` BAML Rust connector.
@@ -173,12 +310,13 @@ pub(crate) fn diff_package_hashes(
     base: &PackageSymbolHashes,
     head: &PackageSymbolHashes,
 ) -> PackageRustImpact {
-    // Feature-sharing mode must match between baseline and head. When
-    // workspace-wide feature sharing is disabled, a different `program_<id>`
-    // can unify different Cargo features on a shared dependency, so require
-    // an exact program match.
+    // Feature-sharing mode and separately linked native library inputs must
+    // match between baseline and head. When workspace-wide feature sharing is
+    // disabled, a different `program_<id>` can unify different Cargo features
+    // on a shared dependency, so require an exact program match.
     if base.shared_features != head.shared_features
         || (!base.shared_features && base.program_name != head.program_name)
+        || base.link_fingerprint != head.link_fingerprint
     {
         return PackageRustImpact::DirtyAll;
     }
@@ -328,6 +466,7 @@ pub(crate) fn hash_archive_bytes(
     Ok(PackageSymbolHashes {
         program_name: program_name.to_owned(),
         shared_features: true,
+        link_fingerprint: String::new(),
         has_ctors,
         init_hash,
         connectors: hashed,
@@ -1474,6 +1613,7 @@ pub extern "C" fn independent(x: i64) -> i64 {
         let base = PackageSymbolHashes {
             program_name: "prog".into(),
             shared_features: true,
+            link_fingerprint: String::new(),
             has_ctors: true,
             init_hash: "aaa".into(),
             connectors: BTreeMap::from([(
@@ -2067,6 +2207,7 @@ pub extern "C" fn read_a() -> i64 {{ A.load(Ordering::SeqCst) }}
         let shared_a = PackageSymbolHashes {
             program_name: "program_a".to_string(),
             shared_features: true,
+            link_fingerprint: "fp1".to_string(),
             has_ctors: false,
             init_hash: "0".to_string(),
             connectors: connectors.clone(),
@@ -2080,8 +2221,18 @@ pub extern "C" fn read_a() -> i64 {{ A.load(Ordering::SeqCst) }}
             PackageRustImpact::Clean
         );
 
-        let unshared_a = shared_a.clone().with_shared_features(false);
-        let unshared_b = shared_b.clone().with_shared_features(false);
+        let diff_link = shared_a.clone().with_build_context(true, "fp2".to_string());
+        assert_eq!(
+            diff_package_hashes(&shared_a, &diff_link),
+            PackageRustImpact::DirtyAll
+        );
+
+        let unshared_a = shared_a
+            .clone()
+            .with_build_context(false, "fp1".to_string());
+        let unshared_b = shared_b
+            .clone()
+            .with_build_context(false, "fp1".to_string());
         // Mixing shared and unshared snapshots must fall back to DirtyAll.
         assert_eq!(
             diff_package_hashes(&shared_a, &unshared_a),
@@ -2097,5 +2248,21 @@ pub extern "C" fn read_a() -> i64 {{ A.load(Ordering::SeqCst) }}
             diff_package_hashes(&unshared_a, &unshared_a),
             PackageRustImpact::Clean
         );
+
+        // Changing a separately linked native library file inside `lib_dirs`
+        // must change `compute_link_fingerprint`.
+        let tmp = tempfile::tempdir().unwrap();
+        let lib_file = tmp.path().join("libext_native.a");
+        std::fs::write(&lib_file, b"v1-bytes").unwrap();
+        let link = ExtraLinkInputs {
+            archives: vec![tmp.path().join("libprog.a")],
+            lib_dirs: vec![tmp.path().to_path_buf()],
+            framework_dirs: vec![],
+            native_static_libs: vec!["-lext_native".to_string()],
+        };
+        let fp1 = compute_link_fingerprint(&link, &["static=ext_native".to_string()]).unwrap();
+        std::fs::write(&lib_file, b"v2-bytes").unwrap();
+        let fp2 = compute_link_fingerprint(&link, &["static=ext_native".to_string()]).unwrap();
+        assert_ne!(fp1, fp2);
     }
 }

@@ -193,6 +193,9 @@ pub(super) fn without_progress(stderr: &str) -> String {
 /// The result of a successful build.
 pub(super) struct Compiled {
     pub(super) link: ExtraLinkInputs,
+    /// Libraries declared via `cargo:rustc-link-lib` across all executed build
+    /// scripts (captured from Cargo's `build-script-executed` JSON messages).
+    pub(super) linked_libs: Vec<String>,
     /// How many crates were compiled now and not before.
     pub(super) new_crates: usize,
     /// Active `.d` dep-info files emitted for each compiled crate name
@@ -208,6 +211,7 @@ impl Compiled {
     /// static library `program`.
     pub(super) fn read(output: &Output, program: &str) -> Result<Self> {
         let mut link = ExtraLinkInputs::default();
+        let mut linked_libs = Vec::new();
         let mut new_crates = 0;
         let mut seen = HashSet::new();
         let mut dep_info_files: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
@@ -250,9 +254,11 @@ impl Compiled {
                 }
                 Message::BuildScript {
                     package_id,
+                    linked_libs: bs_libs,
                     linked_paths,
                     out_dir,
                 } => {
+                    linked_libs.extend(bs_libs);
                     if let Some(out_dir) = out_dir
                         && let Some(parent) = out_dir.parent()
                     {
@@ -298,6 +304,7 @@ impl Compiled {
         }
         Ok(Self {
             link,
+            linked_libs,
             new_crates,
             dep_info_files,
             build_script_outputs,
@@ -336,6 +343,8 @@ enum Message {
     BuildScript {
         #[serde(default)]
         package_id: Option<String>,
+        #[serde(default)]
+        linked_libs: Vec<String>,
         linked_paths: Vec<String>,
         #[serde(default)]
         out_dir: Option<PathBuf>,
