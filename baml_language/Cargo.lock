@@ -1728,7 +1728,6 @@ dependencies = [
  "btel_types",
  "chacha20poly1305",
  "console",
- "forked_google_cloud_auth",
  "getrandom 0.2.17",
  "hmac",
  "indexmap",
@@ -3375,47 +3374,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
 
 [[package]]
-name = "forked_aws_config"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "forked_aws_sigv4",
- "hex",
- "serde_json",
- "sha1",
- "tokio",
-]
-
-[[package]]
-name = "forked_aws_sigv4"
-version = "0.1.0"
-dependencies = [
- "hex",
- "hmac",
- "percent-encoding",
- "sha2 0.10.9",
- "web-time",
-]
-
-[[package]]
 name = "forked_aws_smithy_eventstream"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
-]
-
-[[package]]
-name = "forked_google_cloud_auth"
-version = "0.2.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "percent-encoding",
- "rsa",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "web-time",
 ]
 
 [[package]]
@@ -8455,23 +8417,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sys_auth"
-version = "0.0.0-beta"
-dependencies = [
- "async-trait",
- "baml_env",
- "forked_aws_config",
- "forked_aws_sigv4",
- "forked_google_cloud_auth",
- "indexmap",
- "num-bigint",
- "serde_json",
- "sys_types",
- "tokio",
- "web-time",
-]
-
-[[package]]
 name = "sys_glob"
 version = "0.0.0-beta"
 dependencies = [
@@ -8508,7 +8453,6 @@ dependencies = [
  "rustls",
  "rustls-pemfile",
  "serde_json",
- "sys_auth",
  "sys_glob",
  "sys_ops",
  "sys_types",

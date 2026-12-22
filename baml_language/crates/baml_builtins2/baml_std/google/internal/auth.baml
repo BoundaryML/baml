@@ -1,11 +1,9 @@
 // Google Cloud authentication for the Vertex AI client.
 //
-// Minting an OAuth2 token needs RS256 JWT signing, which the stdlib has no
-// primitive for, so it is one of the two Rust seams that survive the
-// sys_llm-native migration (`crates/sys_auth`, exposed as `ai.internal.*`).
-// Everything else — reading a credentials file, `GOOGLE_APPLICATION_CREDENTIALS`
-// / `GOOGLE_APPLICATION_CREDENTIALS_CONTENT`, location and project options — is
-// ordinary IO and stays in BAML, in the client.
+// Thin facade over the pure-BAML Google Cloud OAuth2 / ADC resolver in
+// `ai.internal` (`ai/internal/auth_gcp.baml`). Reading a credentials file,
+// `GOOGLE_APPLICATION_CREDENTIALS` / `GOOGLE_APPLICATION_CREDENTIALS_CONTENT`,
+// and location and project options live in the Vertex AI client.
 
 /// Mints a Google Cloud OAuth2 access token for `scope`, returning the bare
 /// token (build `Bearer ${token}` yourself). Raises if no usable credential is

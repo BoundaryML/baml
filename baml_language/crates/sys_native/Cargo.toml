@@ -44,7 +44,6 @@ bex_heap = { workspace = true }
 bex_resource_types = { workspace = true }
 bridge_ctypes = { workspace = true, default-features = false }
 btel_settings = { workspace = true }
-sys_auth = { workspace = true }
 sys_glob = { workspace = true }
 sys_ops = { workspace = true }
 sys_types = { workspace = true }
