@@ -147,6 +147,9 @@ struct Node {
     flags: Flags,
     /// What the calls in the node's code do outside the engine.
     effects: NodeEffects,
+    /// Effects of non-stdlib external-package functions referenced as values
+    /// (not direct calls) by this node; joined when resolving `Hole::Indirect`.
+    external_values: NodeEffects,
     /// The interface methods the node implements, by name: the node's code
     /// answers a virtual call to one.
     implements: BTreeSet<String>,
@@ -376,7 +379,8 @@ impl ImpactGraph {
             .map(|n| n.key.clone())
             .collect();
         let mut writes_mutable = reads_mutable.clone();
-        let effects = effect_names(&self.resolve(own, reach));
+        let resolved = self.resolve(own, reach);
+        let effects = effect_names(&resolved);
         let io = io_of_effects(effects.iter().map(String::as_str));
         let (external_read, external_write) = (io.reads_external, io.writes_external);
         if external_write || external_read {
@@ -408,6 +412,7 @@ impl ImpactGraph {
                 filled_indirect = true;
                 for &n in reach {
                     out.join(&self.nodes[n].effects);
+                    out.join(&self.nodes[n].external_values);
                 }
             }
             let calls: Vec<String> = out.calls.difference(&filled_calls).cloned().collect();
@@ -1122,6 +1127,7 @@ impl<'db> Builder<'db> {
             edges: Vec::new(),
             flags: Flags::default(),
             effects: NodeEffects::default(),
+            external_values: NodeEffects::default(),
             implements: BTreeSet::new(),
             mutable_global: false,
             ordinal: 0,
@@ -1232,6 +1238,9 @@ impl<'db> Builder<'db> {
                     &mut edges[node][kind],
                     flags.entry(node).or_default(),
                 );
+                if kind == EdgeKind::Value as usize {
+                    self.record_external_value_resolution(node, resolution);
+                }
             }
         }
         for (&expr, path) in &inference.path_resolutions {
@@ -1242,6 +1251,9 @@ impl<'db> Builder<'db> {
                     self.add_type(&segment.ty, &mut edges[node][TYPE], node_flags);
                     if let Some(resolution) = &segment.resolution {
                         self.add_resolution(resolution, &mut edges[node][kind], node_flags);
+                        if kind == EdgeKind::Value as usize {
+                            self.record_external_value_resolution(node, resolution);
+                        }
                     }
                 }
             }
@@ -1367,6 +1379,31 @@ impl<'db> Builder<'db> {
         }
     }
 
+    fn record_external_value_resolution(
+        &mut self,
+        node: usize,
+        resolution: &MemberResolution<'db>,
+    ) {
+        let func = match resolution {
+            MemberResolution::Free { func } => Some(*func),
+            MemberResolution::Method { callee, .. } => match callee {
+                MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. } => Some(*func),
+                MethodCallee::Virtual { .. } => None,
+            },
+            _ => None,
+        };
+        let Some(func) = func else { return };
+        let root = match func {
+            DeclRef::Source(src) => src.file(self.db).source_root(self.db),
+            DeclRef::External(ext) => ext.package(self.db),
+        };
+        if root == self.package || root.kind(self.db) == SourceRootKind::Stdlib {
+            return;
+        }
+        let eff = baml_compiler2_hir_ty::effects::function_ref_value_effects(self.db, func);
+        self.nodes[node].external_values.absorb(&eff);
+    }
+
     /// The methods of every standard-library `implements` block for the
     /// class or enum `name`. A virtual call lands in one of them only on a
     /// value of that type, and whatever produced the value names the type,
@@ -1474,6 +1511,7 @@ impl<'db> Builder<'db> {
             edges: Vec::new(),
             flags: Flags::default(),
             effects: NodeEffects::default(),
+            external_values: NodeEffects::default(),
             implements: BTreeSet::new(),
             mutable_global: false,
             ordinal: 0,

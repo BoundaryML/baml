@@ -877,9 +877,27 @@ impl TestArgs {
         };
 
         if invocation.native || invocation.recipe.is_some() {
+            let world_file_ids: std::collections::HashSet<_> =
+                baml_db::baml_compiler2_hir::package::world_files(db, package)
+                    .iter()
+                    .map(|f| f.file_id(db))
+                    .collect();
+            let has_throwing_init = diagnostics.iter().any(|d| {
+                d.id == baml_db::baml_compiler_diagnostics::DiagnosticId::InitThrowNotHandled
+                    && d.primary_span()
+                        .is_none_or(|span| world_file_ids.contains(&span.file_id))
+            });
             drop(world);
             drop(diagnostics);
-            return self.execute_native(session, invocation, impact, ranking, reporter, report);
+            return self.execute_native(
+                session,
+                invocation,
+                has_throwing_init,
+                impact,
+                ranking,
+                reporter,
+                report,
+            );
         }
 
         // 3. Compile + engine + runtime
@@ -1307,6 +1325,7 @@ impl TestArgs {
         &self,
         mut session: ProjectSession,
         invocation: TestInvocation,
+        has_throwing_init: bool,
         impact: Option<std::thread::JoinHandle<Result<crate::since::Impact>>>,
         ranking: Option<std::thread::JoinHandle<Result<Vec<(String, f64)>>>>,
         reporter: &Reporter,
@@ -1340,65 +1359,66 @@ impl TestArgs {
             TestOptLevel::to_mir_opt_level,
         );
 
-        // 1b. Check compiler-stamped BEP-91 pure-test cache BEFORE synthesizing
+        // 1b. Check Tier-1 (whole-package) and Tier-2 (per-test SCC Merkle +
+        //     per-test BEP-91 effects) native test caches BEFORE synthesizing
         //     the driver or lowering MIR / running Cranelift.
-        let cache_slot = if !invocation.list
+        let cache_enabled = !invocation.list
             && invocation.recipe.is_none()
             && !invocation.no_cache
-            && !crate::test_cache::env_disables_cache()
-            && crate::test_cache::is_package_pure(&session.db, session.package)
-        {
-            let target_triple = crate::native_link::host_target_triple();
-            if crate::test_cache::native_lib_overrides_valid(
+            && !crate::test_cache::env_disables_cache();
+        let target_triple = crate::native_link::host_target_triple();
+        let lib_overrides_valid = cache_enabled
+            && crate::test_cache::native_lib_overrides_valid(
                 invocation.native_flags.runtime_lib.as_deref(),
                 invocation.native_flags.std_lib_dir.as_deref(),
                 &target_triple,
-            ) {
-                let retain_ref = selected_impact
-                    .as_ref()
-                    .map(|s| (s.sites.as_slice(), s.known.as_deref()));
-                if let Some(key) = crate::test_cache::compute_cache_key(
-                    &session.db,
-                    session.package,
-                    &crate::test_cache::CacheKeyInputs {
-                        target_triple: &target_triple,
-                        opt_level,
-                        runtime_lib: invocation.native_flags.runtime_lib.as_deref(),
-                        std_lib_dir: invocation.native_flags.std_lib_dir.as_deref(),
-                        profile_include: &invocation.profile_include,
-                        profile_exclude: &invocation.profile_exclude,
-                        cli_include: &invocation.cli_include,
-                        cli_exclude: &invocation.cli_exclude,
-                        retain_sites: retain_ref,
-                        priorities: &priorities,
-                        max_concurrency,
-                        fail_fast: fail_fast.as_str(),
-                        fail_fast_ratio: invocation.fail_fast_ratio,
-                        test_timeout_ms,
-                    },
-                ) {
-                    let dir = crate::test_cache::cache_dir(session.root());
-                    if let Some(mut cached) = crate::test_cache::read_cached_report(&dir, &key) {
-                        // Recompute priorities from the current `--since REV`
-                        // ranking and clear cached timings so stale durations
-                        // are not presented as fresh measurements.
-                        cached.priorities.clear();
-                        cached.passed_ms.clear();
-                        cached.failed_ms.clear();
-                        cached.tolerated_ms.clear();
-                        let mut summary = TestSummary::default();
-                        let command_failed = consume_flat_report(cached, report, &mut summary);
-                        return Ok(finalize_test_report(
-                            summary,
-                            command_failed,
-                            &priorities,
-                            report,
-                        ));
-                    }
-                    Some((dir, key))
-                } else {
-                    None
+            );
+        let env_fingerprint = std::cell::OnceCell::new();
+        let retain_ref = selected_impact
+            .as_ref()
+            .map(|s| (s.sites.as_slice(), s.known.as_deref()));
+        let cache_inputs = crate::test_cache::CacheKeyInputs {
+            target_triple: &target_triple,
+            opt_level,
+            runtime_lib: invocation.native_flags.runtime_lib.as_deref(),
+            std_lib_dir: invocation.native_flags.std_lib_dir.as_deref(),
+            env_fingerprint: Some(&env_fingerprint),
+            profile_include: &invocation.profile_include,
+            profile_exclude: &invocation.profile_exclude,
+            cli_include: &invocation.cli_include,
+            cli_exclude: &invocation.cli_exclude,
+            retain_sites: retain_ref,
+            priorities: &priorities,
+            max_concurrency,
+            fail_fast: fail_fast.as_str(),
+            fail_fast_ratio: invocation.fail_fast_ratio,
+            test_timeout_ms,
+        };
+        let cache_dir = crate::test_cache::cache_dir(session.root());
+        let cache_slot = if lib_overrides_valid
+            && crate::test_cache::is_package_pure(&session.db, session.package)
+        {
+            if let Some(key) =
+                crate::test_cache::compute_cache_key(&session.db, session.package, &cache_inputs)
+            {
+                if let Some(mut cached) = crate::test_cache::read_cached_report(&cache_dir, &key) {
+                    // Recompute priorities from the current `--since REV`
+                    // ranking and clear cached timings so stale durations
+                    // are not presented as fresh measurements.
+                    cached.priorities.clear();
+                    cached.passed_ms.clear();
+                    cached.failed_ms.clear();
+                    cached.tolerated_ms.clear();
+                    let mut summary = TestSummary::default();
+                    let command_failed = consume_flat_report(cached, report, &mut summary);
+                    return Ok(finalize_test_report(
+                        summary,
+                        command_failed,
+                        &priorities,
+                        report,
+                    ));
                 }
+                Some((cache_dir.clone(), key))
             } else {
                 None
             }
@@ -1406,17 +1426,50 @@ impl TestArgs {
             None
         };
 
+        // Tier-2 per-test SCC Merkle cache (handles edited files in pure
+        // packages as well as pure tests inside mixed/impure packages).
+        let site_plan = if lib_overrides_valid {
+            crate::test_cache::plan_site_cache(
+                &session.db,
+                session.package,
+                cache_dir,
+                &cache_inputs,
+                has_throwing_init,
+                package_needs_isolated_native_runner(&session.resolved),
+            )
+        } else {
+            None
+        };
+        if let Some(cached_flat) = site_plan
+            .as_ref()
+            .and_then(crate::test_cache::SiteCachePlan::all_cached_report)
+        {
+            if let Some((dir, key)) = &cache_slot {
+                crate::test_cache::write_cached_report(dir, key, &cached_flat);
+            }
+            let mut summary = TestSummary::default();
+            let command_failed = consume_flat_report(cached_flat, report, &mut summary);
+            return Ok(finalize_test_report(
+                summary,
+                command_failed,
+                &priorities,
+                report,
+            ));
+        }
+
         // 2. Synthesize pure-delimiter-framed native test driver (never uses
         //    `baml.string.replace`, so pure-BAML tests never pull in `std_regex`).
         let framing = NativeTestFraming::fresh();
         let driver_fn_name = synthetic_test_driver_fn_name(&session.resolved.package.files);
+        let effective_retain_sites = site_plan
+            .as_ref()
+            .and_then(crate::test_cache::SiteCachePlan::narrowed_retain_sites)
+            .or(retain_ref);
         let driver_source = render_native_test_driver(
             &driver_fn_name,
             &framing,
             &invocation,
-            selected_impact
-                .as_ref()
-                .map(|s| (s.sites.as_slice(), s.known.as_deref())),
+            effective_retain_sites,
             &priorities,
             max_concurrency,
             test_timeout_ms,
@@ -1614,7 +1667,10 @@ impl TestArgs {
             return Ok(status);
         }
 
-        let flat = parse_native_flat_report_payload(&payload, &framing)?;
+        let (mut flat, site_map) = parse_native_flat_report_payload(&payload, &framing)?;
+        if let Some(plan) = &site_plan {
+            plan.merge_and_persist(&mut flat, &site_map, fail_fast != FailFast::Off);
+        }
         let cache_copy = (cache_slot.is_some() && flat.failed == 0).then(|| flat.clone());
         let mut summary = TestSummary::default();
         let command_failed = consume_flat_report(flat, report, &mut summary);
@@ -1698,6 +1754,7 @@ impl TestArgs {
             priorities: Vec<(String, f64)>,
             is_pure: bool,
             cache_slot: Option<(PathBuf, String)>,
+            site_plan: Option<crate::test_cache::SiteCachePlan>,
             framing: NativeTestFraming,
             driver_fn_name: String,
             edge_name: String,
@@ -1794,6 +1851,7 @@ impl TestArgs {
             &target_triple,
         );
         let env_no_cache = crate::test_cache::env_disables_cache();
+        let shared_env_fingerprint = std::cell::OnceCell::new();
 
         let mut pkg_results: Vec<PkgResult> = Vec::with_capacity(slots.len());
         let mut batched: Vec<BatchedPkg> = Vec::new();
@@ -1891,36 +1949,33 @@ impl TestArgs {
                     };
 
                     let is_pure = crate::test_cache::is_package_pure(db, root);
-                    let cache_slot = if !list
-                        && !invocation.no_cache
-                        && !env_no_cache
-                        && lib_overrides_valid
-                        && is_pure
-                    {
-                        let retain_ref = selected_impact
-                            .as_ref()
-                            .map(|s| (s.sites.as_slice(), s.known.as_deref()));
-                        if let Some(key) = crate::test_cache::compute_cache_key(
-                            db,
-                            root,
-                            &crate::test_cache::CacheKeyInputs {
-                                target_triple: &target_triple,
-                                opt_level,
-                                runtime_lib: native_flags.runtime_lib.as_deref(),
-                                std_lib_dir: native_flags.std_lib_dir.as_deref(),
-                                profile_include: &invocation.profile_include,
-                                profile_exclude: &invocation.profile_exclude,
-                                cli_include: &invocation.cli_include,
-                                cli_exclude: &invocation.cli_exclude,
-                                retain_sites: retain_ref,
-                                priorities: &priorities,
-                                max_concurrency,
-                                fail_fast: fail_fast.as_str(),
-                                fail_fast_ratio: invocation.fail_fast_ratio,
-                                test_timeout_ms,
-                            },
-                        ) {
-                            let dir = crate::test_cache::cache_dir(&resolved.package.root);
+                    let retain_ref = selected_impact
+                        .as_ref()
+                        .map(|s| (s.sites.as_slice(), s.known.as_deref()));
+                    let cache_enabled =
+                        !list && !invocation.no_cache && !env_no_cache && lib_overrides_valid;
+                    let cache_inputs = crate::test_cache::CacheKeyInputs {
+                        target_triple: &target_triple,
+                        opt_level,
+                        runtime_lib: native_flags.runtime_lib.as_deref(),
+                        std_lib_dir: native_flags.std_lib_dir.as_deref(),
+                        env_fingerprint: Some(&shared_env_fingerprint),
+                        profile_include: &invocation.profile_include,
+                        profile_exclude: &invocation.profile_exclude,
+                        cli_include: &invocation.cli_include,
+                        cli_exclude: &invocation.cli_exclude,
+                        retain_sites: retain_ref,
+                        priorities: &priorities,
+                        max_concurrency,
+                        fail_fast: fail_fast.as_str(),
+                        fail_fast_ratio: invocation.fail_fast_ratio,
+                        test_timeout_ms,
+                    };
+                    let dir = crate::test_cache::cache_dir(&resolved.package.root);
+                    let cache_slot = if cache_enabled && is_pure {
+                        if let Some(key) =
+                            crate::test_cache::compute_cache_key(db, root, &cache_inputs)
+                        {
                             if let Some(mut cached) =
                                 crate::test_cache::read_cached_report(&dir, &key)
                             {
@@ -1951,7 +2006,7 @@ impl TestArgs {
                                 }
                                 continue;
                             }
-                            Some((dir, key))
+                            Some((dir.clone(), key))
                         } else {
                             None
                         }
@@ -1959,9 +2014,48 @@ impl TestArgs {
                         None
                     };
 
-                    if has_throwing_init[resolved_idx]
-                        || package_needs_isolated_native_runner(resolved)
+                    let needs_isolated = has_throwing_init[resolved_idx]
+                        || package_needs_isolated_native_runner(resolved);
+                    let site_plan = if cache_enabled {
+                        crate::test_cache::plan_site_cache(
+                            db,
+                            root,
+                            dir,
+                            &cache_inputs,
+                            has_throwing_init[resolved_idx],
+                            package_needs_isolated_native_runner(resolved),
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(cached_flat) = site_plan
+                        .as_ref()
+                        .and_then(crate::test_cache::SiteCachePlan::all_cached_report)
                     {
+                        if let Some((cdir, ckey)) = &cache_slot {
+                            crate::test_cache::write_cached_report(cdir, ckey, &cached_flat);
+                        }
+                        let mut part = TestReport::default();
+                        let mut summary = TestSummary::default();
+                        let command_failed =
+                            consume_flat_report(cached_flat, &mut part, &mut summary);
+                        let exit =
+                            finalize_test_report(summary, command_failed, &priorities, &mut part);
+                        pkg_results.push(PkgResult::Done {
+                            name,
+                            label,
+                            immediate,
+                            list,
+                            exit,
+                            part,
+                        });
+                        if immediate && exit != ExitCode::Success {
+                            stopped_early = true;
+                        }
+                        continue;
+                    }
+
+                    if needs_isolated {
                         pkg_results.push(PkgResult::Isolated {
                             selected,
                             invocation,
@@ -1979,6 +2073,7 @@ impl TestArgs {
                             priorities,
                             is_pure,
                             cache_slot,
+                            site_plan,
                             framing: NativeTestFraming::fresh(),
                             driver_fn_name,
                             edge_name: format!("__baml_ws_pkg_{batch_idx}"),
@@ -2118,13 +2213,22 @@ impl TestArgs {
                             for (_, _, _, bi) in &run {
                                 let item = &batched[*bi];
                                 let resolved = &resolved_projects[item.resolved_idx];
+                                let effective_retain = item
+                                    .site_plan
+                                    .as_ref()
+                                    .and_then(
+                                        crate::test_cache::SiteCachePlan::narrowed_retain_sites,
+                                    )
+                                    .or_else(|| {
+                                        item.selected_impact
+                                            .as_ref()
+                                            .map(|s| (s.sites.as_slice(), s.known.as_deref()))
+                                    });
                                 let driver_source = render_native_test_driver_with_mode(
                                     &item.driver_fn_name,
                                     &item.framing,
                                     &item.invocation,
-                                    item.selected_impact
-                                        .as_ref()
-                                        .map(|s| (s.sites.as_slice(), s.known.as_deref())),
+                                    effective_retain,
                                     &item.priorities,
                                     max_concurrency,
                                     test_timeout_ms,
@@ -2325,8 +2429,15 @@ impl TestArgs {
                                     attach_priorities(&mut part, &item.priorities);
                                     st
                                 } else {
-                                    let flat =
+                                    let (mut flat, site_map) =
                                         parse_native_flat_report_payload(&payload, &item.framing)?;
+                                    if let Some(plan) = &item.site_plan {
+                                        plan.merge_and_persist(
+                                            &mut flat,
+                                            &site_map,
+                                            item.fail_fast != FailFast::Off,
+                                        );
+                                    }
                                     let cache_copy = (item.cache_slot.is_some()
                                         && flat.failed == 0)
                                         .then(|| flat.clone());
@@ -2382,13 +2493,22 @@ impl TestArgs {
                             let item = &batched[batch_idx];
                             let resolved = &resolved_projects[item.resolved_idx];
                             let run_single = (|| -> Result<(ExitCode, TestReport)> {
+                                let effective_retain = item
+                                    .site_plan
+                                    .as_ref()
+                                    .and_then(
+                                        crate::test_cache::SiteCachePlan::narrowed_retain_sites,
+                                    )
+                                    .or_else(|| {
+                                        item.selected_impact
+                                            .as_ref()
+                                            .map(|s| (s.sites.as_slice(), s.known.as_deref()))
+                                    });
                                 let driver_source = render_native_test_driver(
                                     &item.driver_fn_name,
                                     &item.framing,
                                     &item.invocation,
-                                    item.selected_impact
-                                        .as_ref()
-                                        .map(|s| (s.sites.as_slice(), s.known.as_deref())),
+                                    effective_retain,
                                     &item.priorities,
                                     max_concurrency,
                                     test_timeout_ms,
@@ -2528,10 +2648,18 @@ impl TestArgs {
                                         st
                                     }
                                     Some(payload) => {
-                                        let flat = parse_native_flat_report_payload(
-                                            &payload,
-                                            &item.framing,
-                                        )?;
+                                        let (mut flat, site_map) =
+                                            parse_native_flat_report_payload(
+                                                &payload,
+                                                &item.framing,
+                                            )?;
+                                        if let Some(plan) = &item.site_plan {
+                                            plan.merge_and_persist(
+                                                &mut flat,
+                                                &site_map,
+                                                item.fail_fast != FailFast::Off,
+                                            );
+                                        }
                                         let cache_copy = (item.cache_slot.is_some()
                                             && flat.failed == 0)
                                             .then(|| flat.clone());
@@ -3163,6 +3291,18 @@ fn render_native_test_driver_with_mode(
         }
         format!(
             "\
+    for (let __t in reg.collector.tests) {{
+        match (__t.site) {{
+            let __s: string => {{ let _ = __out.push(`X${{__fsep}}t${{__fsep}}${{__t.name}}${{__fsep}}${{__s}}`); null }},
+            null => null,
+        }};
+    }}
+    for (let __ts in reg.collector.testsets) {{
+        match (__ts.site) {{
+            let __s: string => {{ let _ = __out.push(`X${{__fsep}}s${{__fsep}}${{__ts.name}}${{__fsep}}${{__s}}`); null }},
+            null => null,
+        }};
+    }}
     let __flat = reg.run_filtered(__p_inc, __p_exc, __c_inc, __c_exc, {max_concurrency}, {test_timeout_ms}, __prio_names, __prio_vals, {}, {});
     __out.push(`S${{__fsep}}${{__flat.outcome}}${{__fsep}}${{__flat.passed}}${{__fsep}}${{__flat.failed}}${{__fsep}}${{__flat.tolerated}}${{__fsep}}${{__flat.total}}${{__fsep}}${{__flat.skipped_names_known}}`);
 {loops}    for (let __sk in __flat.skipped_names) {{
@@ -3262,7 +3402,7 @@ fn parse_native_list_payload(
 fn parse_native_flat_report_payload(
     payload: &str,
     framing: &NativeTestFraming,
-) -> Result<FlatReport> {
+) -> Result<(FlatReport, crate::test_cache::TestSiteMap)> {
     let mut outcome: Option<String> = None;
     let mut passed = 0usize;
     let mut failed = 0usize;
@@ -3278,6 +3418,7 @@ fn parse_native_flat_report_payload(
     let mut tolerated_ms = Vec::new();
     let mut messages = Vec::new();
     let mut priorities = std::collections::HashMap::new();
+    let mut site_map = crate::test_cache::TestSiteMap::default();
 
     for record in payload.split(&framing.record_sep) {
         if record.is_empty() {
@@ -3317,28 +3458,44 @@ fn parse_native_flat_report_payload(
                     priorities.insert(fields[1].to_string(), v);
                 }
             }
+            Some("X") if fields.len() >= 4 => match fields[1] {
+                "t" => {
+                    site_map
+                        .tests
+                        .insert(fields[2].to_string(), fields[3].to_string());
+                }
+                "s" => {
+                    site_map
+                        .testsets
+                        .insert(fields[2].to_string(), fields[3].to_string());
+                }
+                _ => anyhow::bail!("malformed native test site mapping kind"),
+            },
             _ => anyhow::bail!("malformed native test report record"),
         }
     }
 
     let outcome = outcome.ok_or_else(|| anyhow!("missing summary record in native test report"))?;
-    Ok(FlatReport {
-        outcome,
-        skipped_names,
-        skipped_unknown,
-        passed,
-        failed,
-        tolerated,
-        total,
-        passed_names,
-        failed_names,
-        tolerated_names,
-        passed_ms,
-        failed_ms,
-        tolerated_ms,
-        messages,
-        priorities,
-    })
+    Ok((
+        FlatReport {
+            outcome,
+            skipped_names,
+            skipped_unknown,
+            passed,
+            failed,
+            tolerated,
+            total,
+            passed_names,
+            failed_names,
+            tolerated_names,
+            passed_ms,
+            failed_ms,
+            tolerated_ms,
+            messages,
+            priorities,
+        },
+        site_map,
+    ))
 }
 
 /// Record each test's `--since` priority in the report, for tools that replay
@@ -4507,11 +4664,18 @@ args = ["--color", "never", "--log", "warn"]
         let f = &framing.field_sep;
         let stdout = format!(
             "unstructured print: {{\"hello\": \"world\"}}\n\
-             {}{r}S{f}fail{f}1{f}1{f}0{f}2{f}true{r}P{f}root::a{f}5{r}F{f}root::b{f}12{r}M{f}line1\n\"quoted\"\tline2{r}R{f}root::b{f}0.75{r}{}",
+             {}{r}X{f}s{f}root::suite{f}a.baml#0{r}X{f}t{f}root::a{f}a.baml#1{r}X{f}t{f}root.ns::solo{f}b.baml#0{r}S{f}fail{f}1{f}1{f}0{f}2{f}true{r}P{f}root::a{f}5{r}F{f}root::b{f}12{r}M{f}line1\n\"quoted\"\tline2{r}R{f}root::b{f}0.75{r}{}",
             framing.begin_tag, framing.end_tag
         );
         let payload = framing.extract_payload(&stdout).expect("framed payload");
-        let flat = parse_native_flat_report_payload(payload, &framing).unwrap();
+        let (flat, site_map) = parse_native_flat_report_payload(payload, &framing).unwrap();
+        assert_eq!(site_map.site_for_leaf("root::a"), Some("a.baml#1"));
+        assert_eq!(site_map.site_for_leaf("root.ns::solo"), Some("b.baml#0"));
+        assert_eq!(
+            site_map.site_for_leaf("root::suite::nested::leaf"),
+            Some("a.baml#0")
+        );
+        assert_eq!(site_map.site_for_leaf("missing"), None);
         assert_eq!(flat.outcome, "fail");
         assert_eq!(flat.passed, 1);
         assert_eq!(flat.failed, 1);
