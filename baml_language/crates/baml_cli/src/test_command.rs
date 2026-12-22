@@ -2009,8 +2009,11 @@ impl TestArgs {
         let (mut precomputed_map, static_facts_map, mut impact_errors) =
             if let Some((db, roots)) = &shared_db {
                 let mut plan_items: Vec<WorkspacePlanInput<'_>> = Vec::new();
-                let mut seen_immediate_runner = false;
-                let mut seen_impure_pkg = false;
+                // Keep multi-package upfront planning strictly read-only: only
+                // allow Tier 2 speculative Cargo builds when planning a single
+                // package so planning can never run build scripts or mutate
+                // files before another package's turn.
+                let allow_tier2_build = slots.len() == 1;
                 for slot in &slots {
                     match slot {
                         Slot::Empty { .. } => {}
@@ -2036,14 +2039,8 @@ impl TestArgs {
                                 name: &selected.name,
                                 resolved: &resolved_projects[*resolved_idx],
                                 invocation,
-                                allow_tier2_build: !seen_immediate_runner && !seen_impure_pkg,
+                                allow_tier2_build,
                             });
-                            if invocation.fail_fast == FailFast::Immediate {
-                                seen_immediate_runner = true;
-                            }
-                            if !crate::test_cache::is_package_pure(db, roots[*resolved_idx]) {
-                                seen_impure_pkg = true;
-                            }
                         }
                     }
                 }
@@ -3343,8 +3340,11 @@ impl TestArgs {
         let (mut precomputed_map, static_facts_map, mut impact_errors) =
             if let Some((db, roots)) = &shared_db {
                 let mut plan_items: Vec<WorkspacePlanInput<'_>> = Vec::new();
-                let mut seen_immediate_runner = false;
-                let mut seen_impure_pkg = false;
+                // Keep multi-package upfront planning strictly read-only: only
+                // allow Tier 2 speculative Cargo builds when planning a single
+                // package so planning can never run build scripts or mutate
+                // files before another package's turn.
+                let allow_tier2_build = slots.len() == 1;
                 for slot in &slots {
                     match slot {
                         Slot::Empty { .. } => {}
@@ -3370,14 +3370,8 @@ impl TestArgs {
                                 name: &selected.name,
                                 resolved: &resolved_projects[*resolved_idx],
                                 invocation,
-                                allow_tier2_build: !seen_immediate_runner && !seen_impure_pkg,
+                                allow_tier2_build,
                             });
-                            if invocation.fail_fast == FailFast::Immediate {
-                                seen_immediate_runner = true;
-                            }
-                            if !crate::test_cache::is_package_pure(db, roots[*resolved_idx]) {
-                                seen_impure_pkg = true;
-                            }
                         }
                     }
                 }

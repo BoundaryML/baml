@@ -3378,3 +3378,25 @@ test "pure" { assert.equal(1, 1) }
     );
     assert_eq!(selected(base, &edit_other), ["unrelated_reader"]);
 }
+
+#[test]
+fn publishing_captured_alias_of_ancestor_global_into_container_preserves_reader_dependency() {
+    let base = r#"
+const ITEMS: int[] = [];
+const BOXES: map<string, int[]> = {};
+
+testset "s" {
+    let a = ITEMS;
+    test "publish" { BOXES["k"] = a; }
+}
+test "writer" { BOXES["k"].push(1); }
+test "reader" { assert.equal(ITEMS.length(), 1) }
+test "pure" { assert.equal(1, 1) }
+"#;
+    let edited = edit(
+        base,
+        "BOXES[\"k\"].push(1);",
+        "BOXES[\"k\"].push(1); BOXES[\"k\"].push(2);",
+    );
+    assert_eq!(selected(base, &edited), ["publish", "reader", "writer"]);
+}

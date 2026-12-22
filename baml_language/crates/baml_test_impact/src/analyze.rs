@@ -686,6 +686,7 @@ fn compute_reach_facts(
     // enclosing `testset` collectors (e.g. `const G: int[] = [0]; testset {
     // let a = G; test { a[0] = 1; } }`) so writers/readers through an alias
     // couple with top-level readers/writers of `G`.
+    let mut ancestor_linked_globals: Vec<usize> = Vec::new();
     if let Some(r_idx) = root_idx {
         let root_node = &nodes[r_idx];
         reads_mutable.extend(root_node.captured_reads.iter().cloned());
@@ -713,6 +714,7 @@ fn compute_reach_facts(
                     for &g_idx in globals {
                         let g = &nodes[g_idx];
                         if mut_kinds_intersect(&all_cap_kinds, &g.global_mut_kinds) {
+                            ancestor_linked_globals.push(g_idx);
                             reads_mutable.insert(g.key.clone());
                             if mut_kinds_intersect(&written_cap_kinds, &g.global_mut_kinds)
                                 || mut_kinds_intersect(&reach_mutated, &g.global_mut_kinds)
@@ -730,15 +732,18 @@ fn compute_reach_facts(
 
     // Alias-publication bridge: if this reach mutates a mutable container
     // (global or captured local) whose reachable mutable type families overlap
-    // another reached mutable global or captured local (e.g. `BOXES["k"] = ITEMS`,
-    // where `BOXES` has `{Map, Array}` and `ITEMS` has `{Array}`), this reach can
-    // publish an alias into that container so a later writer mutates the aliased
-    // value. Propagate write marks to fixed point while keeping ordinary
-    // non-escaping readers read-only.
+    // another reached mutable global, ancestor-collector-linked global, or
+    // captured local (e.g. `BOXES["k"] = ITEMS` or `let a = ITEMS; BOXES["k"] = a`),
+    // this reach can publish an alias into that container so a later writer
+    // mutates the aliased value. Propagate write marks to fixed point while
+    // keeping ordinary non-escaping readers read-only.
     if !written_container_kinds.is_empty() {
         loop {
             let mut grew = false;
-            for &n in &reached_mut_globals {
+            for &n in reached_mut_globals
+                .iter()
+                .chain(ancestor_linked_globals.iter())
+            {
                 let node = &nodes[n];
                 if !writes_mutable.contains(&node.key)
                     && mut_kinds_intersect(&written_container_kinds, &node.global_mut_kinds)
@@ -2679,10 +2684,12 @@ impl<'db, 'a> Builder<'db, 'a> {
             let Ok(Some(node)) = route.expr(expr_id) else {
                 continue;
             };
-            if self.nodes[node].kind != NodeKind::TestSet {
+            let is_testset = self.nodes[node].kind == NodeKind::TestSet;
+            let is_test = self.nodes[node].kind == NodeKind::Test;
+            if !is_testset && !is_test {
                 continue;
             }
-            if self.nodes[node].flags.testing_registry {
+            if is_testset && self.nodes[node].flags.testing_registry {
                 self.nodes[node].collector_escapes = true;
             }
             if let Expr::Path(path) = expr
@@ -2696,7 +2703,17 @@ impl<'db, 'a> Builder<'db, 'a> {
                     ))
                 && resolve_local(expr_id).is_some_and(|bid| !binding_owner.contains_key(&bid))
             {
-                self.nodes[node].collector_escapes = true;
+                if is_testset {
+                    self.nodes[node].collector_escapes = true;
+                } else {
+                    let mut anc = self.nodes[node].parent;
+                    while let Some(a) = anc {
+                        if self.nodes[a].kind == NodeKind::TestSet {
+                            self.nodes[a].collector_escapes = true;
+                        }
+                        anc = self.nodes[a].parent;
+                    }
+                }
             }
         }
 
