@@ -983,10 +983,9 @@ impl TestArgs {
                     let impact = ws_res.per_package.remove(&package);
                     let mut fail_fast = invocation.fail_fast;
                     let mut why = Vec::new();
-                    let (selected, tier2_guards) = match impact {
+                    let selected = match impact {
                         Some(imp) => apply_single_impact_selection(
                             imp,
-                            &invocation,
                             &mut fail_fast,
                             invocation.fail_fast_explicit,
                             reporter,
@@ -994,14 +993,13 @@ impl TestArgs {
                             invocation.since_explicit,
                             invocation.why.then_some(&mut why),
                         ),
-                        None => (None, Vec::new()),
+                        None => None,
                     };
                     (
                         PrecomputedImpact {
                             selected,
                             fail_fast,
                             why,
-                            tier2_guards,
                         },
                         facts,
                     )
@@ -1011,20 +1009,12 @@ impl TestArgs {
                             selected: None,
                             fail_fast: invocation.fail_fast,
                             why: Vec::new(),
-                            tier2_guards: Vec::new(),
                         },
                         None,
                     )
                 }
             }
         };
-        let mut precomputed = precomputed;
-        if precomputed.selected.is_some() && !tier2_guards_fresh(&precomputed.tier2_guards) {
-            precomputed.selected = None;
-            if !invocation.fail_fast_explicit {
-                precomputed.fail_fast = FailFast::Off;
-            }
-        }
         report.why.extend(precomputed.why);
 
         // Safe short-circuit for single-package runs when 0 test sites are
@@ -1062,7 +1052,6 @@ impl TestArgs {
                 session,
                 invocation,
                 precomputed.selected,
-                precomputed.tier2_guards,
                 precomputed.fail_fast,
                 ranking,
                 reporter,
@@ -1473,9 +1462,8 @@ impl TestArgs {
         &self,
         mut session: ProjectSession,
         invocation: TestInvocation,
-        mut selected_impact: Option<baml_test_impact::SelectedTests>,
-        tier2_guards: Vec<crate::rust::impact::DiscoveryInputGuard>,
-        mut fail_fast: FailFast,
+        selected_impact: Option<baml_test_impact::SelectedTests>,
+        fail_fast: FailFast,
         ranking: Option<std::thread::JoinHandle<Result<Vec<(String, f64)>>>>,
         reporter: &Reporter,
         report: &mut TestReport,
@@ -1496,15 +1484,7 @@ impl TestArgs {
 
         // 1b. Check compiler-stamped BEP-91 pure-test cache BEFORE synthesizing
         //     the driver or lowering MIR / running Cranelift.
-        if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
-            selected_impact = None;
-            replace_why_with_stale_fallback(&mut report.why);
-            if !invocation.fail_fast_explicit {
-                fail_fast = FailFast::Off;
-            }
-            reporter.warning(STALE_TIER2_FALLBACK_WARNING);
-        }
-        let mut cache_slot = if !invocation.list
+        let cache_slot = if !invocation.list
             && invocation.recipe.is_none()
             && !invocation.no_cache
             && !crate::test_cache::env_disables_cache()
@@ -1565,13 +1545,22 @@ impl TestArgs {
             None
         };
 
-        // 2-4. Synthesize, compile, and build the test runner, re-verifying
-        //      Tier 2 discovery input guards BOTH before driver synthesis and
-        //      immediately after compilation finishes so any Rust source or
-        //      manifest edit made before or during the build falls back to
-        //      running every test rather than executing a stale pruned driver.
+        // 2. Synthesize pure-delimiter-framed native test driver (never uses
+        //    `baml.string.replace`, so pure-BAML tests never pull in `std_regex`).
         let framing = NativeTestFraming::fresh();
         let driver_fn_name = synthetic_test_driver_fn_name(&session.resolved.package.files);
+        let driver_source = render_native_test_driver(
+            &driver_fn_name,
+            &framing,
+            &invocation,
+            selected_impact
+                .as_ref()
+                .map(|s| (s.sites.as_slice(), &s.nested_only, s.known.as_deref())),
+            &priorities,
+            max_concurrency,
+            test_timeout_ms,
+            fail_fast,
+        );
         let occupied: Vec<PathBuf> = session
             .resolved
             .package
@@ -1580,111 +1569,121 @@ impl TestArgs {
             .map(|(p, _)| p.clone())
             .collect();
         let driver_path = synthetic_test_driver_path(session.root(), &occupied);
-        let (mut child, _temp_guard, exe_display) = loop {
-            if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
-                selected_impact = None;
-                cache_slot = None;
-                replace_why_with_stale_fallback(&mut report.why);
-                if !invocation.fail_fast_explicit {
-                    fail_fast = FailFast::Off;
+        session
+            .db
+            .add_test_driver(session.package, &driver_path, &driver_source)?;
+
+        // 3. Re-check with synthetic driver and lower to linked MIR.
+        reporter.spin("Checking", "BAML sources");
+        let mut linked = {
+            let diagnostics = baml_db::ProjectDiagnostics::collect(&session.db);
+            let world = match baml_db::CheckedWorld::check(&diagnostics, session.package) {
+                Ok(world) => world,
+                Err(refused) => {
+                    let rendered = crate::check_command::render_project_diagnostics(
+                        &session.db,
+                        refused.errors(),
+                    );
+                    eprintln!("{rendered}");
+                    return Ok(ExitCode::Failure);
                 }
-                reporter.warning(STALE_TIER2_FALLBACK_WARNING);
-            }
-            let driver_source = render_native_test_driver(
-                &driver_fn_name,
-                &framing,
-                &invocation,
-                selected_impact
-                    .as_ref()
-                    .map(|s| (s.sites.as_slice(), &s.nested_only, s.known.as_deref())),
-                &priorities,
-                max_concurrency,
-                test_timeout_ms,
-                fail_fast,
-            );
-            session
-                .db
-                .add_test_driver(session.package, &driver_path, &driver_source)?;
-
-            // 3. Re-check with synthetic driver and lower to linked MIR.
-            reporter.spin("Checking", "BAML sources");
-            let mut linked = {
-                let diagnostics = baml_db::ProjectDiagnostics::collect(&session.db);
-                let world = match baml_db::CheckedWorld::check(&diagnostics, session.package) {
-                    Ok(world) => world,
-                    Err(refused) => {
-                        let rendered = crate::check_command::render_project_diagnostics(
-                            &session.db,
-                            refused.errors(),
-                        );
-                        eprintln!("{rendered}");
-                        return Ok(ExitCode::Failure);
-                    }
-                };
-                world
-                    .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
-                    .map_err(|e| anyhow!("compilation failed: {e}"))?
             };
+            world
+                .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+                .map_err(|e| anyhow!("compilation failed: {e}"))?
+        };
 
-            let callables = crate::pack_command::collect_native_callables(&linked);
-            let driver_target =
-                crate::pack_command::find_native_callable(&callables, &driver_fn_name)?
-                    .ok_or_else(|| {
-                        anyhow!("synthetic native test driver `{driver_fn_name}` not found")
+        let callables = crate::pack_command::collect_native_callables(&linked);
+        let driver_target = crate::pack_command::find_native_callable(&callables, &driver_fn_name)?
+            .ok_or_else(|| anyhow!("synthetic native test driver `{driver_fn_name}` not found"))?;
+
+        // 4. Build native test runner executable into a tempdir (Dev profile).
+        let roots = baml_cranelift::CompileRoots {
+            funcs: vec![driver_target.func_id],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        crate::native_build::optimize_for_roots(&mut linked, &roots, opt_level);
+        let pack_mode = baml_cranelift::PackMode::Single {
+            func: driver_target.func_id,
+            display_name: driver_target.display_name.clone(),
+        };
+        // 4-5. Build and run child test runner (native binary or recipe runtime).
+        let (mut child, _temp_guard, exe_display) = match invocation.recipe {
+            Some(crate::recipe::Recipe::NodeWasm) => {
+                let runner = crate::wasm_build::compile_temp_wasm_runner(
+                    "baml-test-node-wasm-",
+                    "baml_test_node_wasm",
+                    &session.db,
+                    session.package,
+                    &linked,
+                    &roots,
+                    &pack_mode,
+                    &invocation.native_flags,
+                    &crate::wasm_build::TempWasmRunOptions {
+                        opt_level: Some(opt_level),
+                        ..Default::default()
+                    },
+                    reporter,
+                )?;
+                reporter.spin(
+                    if invocation.list {
+                        "Discovering"
+                    } else {
+                        "Running"
+                    },
+                    "tests (node-wasm)",
+                );
+                let display = runner.entry_mjs.display().to_string();
+                let child = std::process::Command::new("node")
+                    .arg(&runner.entry_mjs)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::inherit())
+                    .spawn()
+                    .with_context(|| {
+                        format!("failed to execute node-wasm test runner {display}")
                     })?;
-
-            // 4. Build native test runner executable into a tempdir (Dev profile).
-            let roots = baml_cranelift::CompileRoots {
-                funcs: vec![driver_target.func_id],
-                types: Vec::new(),
-                globals: Vec::new(),
-            };
-            crate::native_build::optimize_for_roots(&mut linked, &roots, opt_level);
-            let pack_mode = baml_cranelift::PackMode::Single {
-                func: driver_target.func_id,
-                display_name: driver_target.display_name.clone(),
-            };
-            // 4-5. Build and run child test runner (native binary or recipe runtime).
-            enum BuiltRunner {
-                NodeWasm(crate::wasm_build::TempWasmRun),
-                CloudflareWorkers(crate::recipe::TempWorkersRun),
-                Native(crate::pack_command::TempNativeExe),
+                (child, Box::new(runner) as Box<dyn std::any::Any>, display)
             }
-            let built_runner = match invocation.recipe {
-                Some(crate::recipe::Recipe::NodeWasm) => {
-                    BuiltRunner::NodeWasm(crate::wasm_build::compile_temp_wasm_runner(
-                        "baml-test-node-wasm-",
-                        "baml_test_node_wasm",
-                        &session.db,
-                        session.package,
-                        &linked,
-                        &roots,
-                        &pack_mode,
-                        &invocation.native_flags,
-                        &crate::wasm_build::TempWasmRunOptions {
-                            opt_level: Some(opt_level),
-                            ..Default::default()
-                        },
-                        reporter,
-                    )?)
-                }
-                Some(crate::recipe::Recipe::CloudflareWorkers) => BuiltRunner::CloudflareWorkers(
-                    crate::recipe::compile_temp_cloudflare_workers_runner(
-                        "baml-test-cf-worker-",
-                        &session.db,
-                        session.package,
-                        &linked,
-                        &roots,
-                        &driver_target.display_name,
-                        &serde_json::json!({}),
-                        None,
-                        false,
-                        Some(opt_level),
-                        &invocation.native_flags,
-                        reporter,
-                    )?,
-                ),
-                None => BuiltRunner::Native(crate::pack_command::compile_temp_native_exe(
+            Some(crate::recipe::Recipe::CloudflareWorkers) => {
+                let runner = crate::recipe::compile_temp_cloudflare_workers_runner(
+                    "baml-test-cf-worker-",
+                    &session.db,
+                    session.package,
+                    &linked,
+                    &roots,
+                    &driver_target.display_name,
+                    &serde_json::json!({}),
+                    None,
+                    false,
+                    Some(opt_level),
+                    &invocation.native_flags,
+                    reporter,
+                )?;
+                reporter.spin(
+                    if invocation.list {
+                        "Discovering"
+                    } else {
+                        "Running"
+                    },
+                    "tests (cloudflare-workers)",
+                );
+                let display = runner.runner_mjs.display().to_string();
+                let child = std::process::Command::new("node")
+                    .args(["--experimental-vm-modules", "--no-warnings"])
+                    .arg(&runner.runner_mjs)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::inherit())
+                    .spawn()
+                    .with_context(|| {
+                        format!("failed to execute cloudflare-workers test runner {display}")
+                    })?;
+                (child, Box::new(runner) as Box<dyn std::any::Any>, display)
+            }
+            None => {
+                let exe = crate::pack_command::compile_temp_native_exe(
                     "baml-test-native-",
                     "baml_test_native",
                     &session.db,
@@ -1695,88 +1694,24 @@ impl TestArgs {
                     &invocation.native_flags,
                     opt_level,
                     reporter,
-                )?),
-            };
-            // Re-verify Tier 2 discovery guards AFTER compiling the test binary:
-            // if any Rust source, manifest profile, or watched file changed while
-            // rendering or compiling the pruned driver, discard it and rebuild
-            // once with every test selected.
-            if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
-                selected_impact = None;
-                cache_slot = None;
-                replace_why_with_stale_fallback(&mut report.why);
-                if !invocation.fail_fast_explicit {
-                    fail_fast = FailFast::Off;
-                }
-                reporter
-                    .warning("Rust inputs changed after discovery; rebuilding to run every test");
-                continue;
+                )?;
+                reporter.spin(
+                    if invocation.list {
+                        "Discovering"
+                    } else {
+                        "Running"
+                    },
+                    "tests",
+                );
+                let display = exe.path.display().to_string();
+                let child = std::process::Command::new(&exe.path)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::inherit())
+                    .spawn()
+                    .with_context(|| format!("failed to execute native test binary {display}"))?;
+                (child, Box::new(exe) as Box<dyn std::any::Any>, display)
             }
-            break match built_runner {
-                BuiltRunner::NodeWasm(runner) => {
-                    reporter.spin(
-                        if invocation.list {
-                            "Discovering"
-                        } else {
-                            "Running"
-                        },
-                        "tests (node-wasm)",
-                    );
-                    let display = runner.entry_mjs.display().to_string();
-                    let child = std::process::Command::new("node")
-                        .arg(&runner.entry_mjs)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::piped())
-                        .stderr(std::process::Stdio::inherit())
-                        .spawn()
-                        .with_context(|| {
-                            format!("failed to execute node-wasm test runner {display}")
-                        })?;
-                    (child, Box::new(runner) as Box<dyn std::any::Any>, display)
-                }
-                BuiltRunner::CloudflareWorkers(runner) => {
-                    reporter.spin(
-                        if invocation.list {
-                            "Discovering"
-                        } else {
-                            "Running"
-                        },
-                        "tests (cloudflare-workers)",
-                    );
-                    let display = runner.runner_mjs.display().to_string();
-                    let child = std::process::Command::new("node")
-                        .args(["--experimental-vm-modules", "--no-warnings"])
-                        .arg(&runner.runner_mjs)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::piped())
-                        .stderr(std::process::Stdio::inherit())
-                        .spawn()
-                        .with_context(|| {
-                            format!("failed to execute cloudflare-workers test runner {display}")
-                        })?;
-                    (child, Box::new(runner) as Box<dyn std::any::Any>, display)
-                }
-                BuiltRunner::Native(exe) => {
-                    reporter.spin(
-                        if invocation.list {
-                            "Discovering"
-                        } else {
-                            "Running"
-                        },
-                        "tests",
-                    );
-                    let display = exe.path.display().to_string();
-                    let child = std::process::Command::new(&exe.path)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::piped())
-                        .stderr(std::process::Stdio::inherit())
-                        .spawn()
-                        .with_context(|| {
-                            format!("failed to execute native test binary {display}")
-                        })?;
-                    (child, Box::new(exe) as Box<dyn std::any::Any>, display)
-                }
-            };
         };
         let stdout = child.stdout.take().expect("piped test stdout");
         let mut reader = std::io::BufReader::new(stdout);
@@ -1904,7 +1839,6 @@ impl TestArgs {
             invocation: TestInvocation,
             fail_fast: FailFast,
             selected_impact: Option<baml_test_impact::SelectedTests>,
-            tier2_guards: Vec<crate::rust::impact::DiscoveryInputGuard>,
             priorities: Vec<(String, f64)>,
             why: Vec<WhyPackage>,
             is_pure: bool,
@@ -1925,79 +1859,6 @@ impl TestArgs {
             .map(|(_, inv)| inv.native_flags.clone())
             .unwrap_or_default();
 
-        // 1. Resolve every selected package once.
-        let mut slots = Vec::with_capacity(runs.len());
-        let mut resolved_projects: Vec<ResolvedProject> = Vec::new();
-        for (selected, invocation) in runs {
-            match resolve_package(&selected) {
-                Ok(resolved) => {
-                    let is_empty = resolved.package.files.is_empty()
-                        && resolved.dependencies.iter().all(|dep| dep.files.is_empty());
-                    if is_empty {
-                        slots.push(Slot::Empty {
-                            path: resolved.package.root.display().to_string(),
-                            selected,
-                            invocation: Box::new(invocation),
-                        });
-                    } else {
-                        let resolved_idx = resolved_projects.len();
-                        resolved_projects.push(resolved);
-                        slots.push(Slot::Resolved {
-                            selected,
-                            invocation: Box::new(invocation),
-                            resolved_idx,
-                        });
-                    }
-                }
-                Err(error) => {
-                    slots.push(Slot::LoadError {
-                        selected,
-                        invocation: Box::new(invocation),
-                        error,
-                    });
-                }
-            }
-        }
-
-        // 2. Build ONE shared Salsa database and collect diagnostics ONCE.
-        let mut shared_db = if resolved_projects.is_empty() {
-            None
-        } else {
-            Some(build_db_from_packages(&resolved_projects)?)
-        };
-
-        let mut refused_rendered: Vec<String> = Vec::new();
-        let mut refused_errors: Vec<Vec<baml_db::baml_compiler_diagnostics::Diagnostic>> =
-            vec![Vec::new(); resolved_projects.len()];
-        let mut valid_worlds: Vec<bool> = vec![false; resolved_projects.len()];
-        let mut has_throwing_init: Vec<bool> = vec![false; resolved_projects.len()];
-        if let Some((db, roots)) = &shared_db {
-            let diagnostics = baml_db::ProjectDiagnostics::collect(db);
-            for (idx, &root) in roots.iter().enumerate() {
-                match baml_db::CheckedWorld::check(&diagnostics, root) {
-                    Ok(_) => {
-                        valid_worlds[idx] = true;
-                        let world_file_ids: std::collections::HashSet<_> =
-                            baml_db::baml_compiler2_hir::package::world_files(db, root)
-                                .iter()
-                                .map(|f| f.file_id(db))
-                                .collect();
-                        has_throwing_init[idx] = diagnostics.iter().any(|d| {
-                            d.id
-                                == baml_db::baml_compiler_diagnostics::DiagnosticId::InitThrowNotHandled
-                                && d.primary_span()
-                                    .is_none_or(|span| world_file_ids.contains(&span.file_id))
-                        });
-                    }
-                    Err(refused) => {
-                        refused_errors[idx] = refused.errors().to_vec();
-                    }
-                }
-            }
-        }
-
-        // 3. Run ONE shared workspace impact analysis across all valid packages
-        //    and emit ONE deduplicated selection summary before compiling anything.
         let target_triple = crate::native_link::host_target_triple();
         let lib_overrides_valid = crate::test_cache::native_lib_overrides_valid(
             native_flags.runtime_lib.as_deref(),
@@ -2006,18 +1867,102 @@ impl TestArgs {
         );
         let env_no_cache = crate::test_cache::env_disables_cache();
 
-        let (mut precomputed_map, static_facts_map, mut impact_errors) =
+        let mut status = ExitCode::Success;
+        let mut listed = false;
+        let mut empty = Vec::new();
+        let mut unfinished = Vec::new();
+        let mut refused_rendered: Vec<String> = Vec::new();
+        let mut remaining_runs = runs;
+
+        'waves: while !remaining_runs.is_empty() {
+            // 1. Resolve this wave's packages once.
+            let mut slots = Vec::with_capacity(remaining_runs.len());
+            let mut resolved_projects: Vec<ResolvedProject> = Vec::new();
+            for (selected, invocation) in remaining_runs {
+                match resolve_package(&selected) {
+                    Ok(resolved) => {
+                        let is_empty = resolved.package.files.is_empty()
+                            && resolved.dependencies.iter().all(|dep| dep.files.is_empty());
+                        if is_empty {
+                            slots.push(Slot::Empty {
+                                path: resolved.package.root.display().to_string(),
+                                selected,
+                                invocation: Box::new(invocation),
+                            });
+                        } else {
+                            let resolved_idx = resolved_projects.len();
+                            resolved_projects.push(resolved);
+                            slots.push(Slot::Resolved {
+                                selected,
+                                invocation: Box::new(invocation),
+                                resolved_idx,
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        slots.push(Slot::LoadError {
+                            selected,
+                            invocation: Box::new(invocation),
+                            error,
+                        });
+                    }
+                }
+            }
+
+            // 2. Build ONE shared Salsa database and collect diagnostics ONCE for this wave.
+            let mut shared_db = if resolved_projects.is_empty() {
+                None
+            } else {
+                Some(build_db_from_packages(&resolved_projects)?)
+            };
+
+            let mut refused_errors: Vec<Vec<baml_db::baml_compiler_diagnostics::Diagnostic>> =
+                vec![Vec::new(); resolved_projects.len()];
+            let mut valid_worlds: Vec<bool> = vec![false; resolved_projects.len()];
+            let mut has_throwing_init: Vec<bool> = vec![false; resolved_projects.len()];
             if let Some((db, roots)) = &shared_db {
+                let diagnostics = baml_db::ProjectDiagnostics::collect(db);
+                for (idx, &root) in roots.iter().enumerate() {
+                    match baml_db::CheckedWorld::check(&diagnostics, root) {
+                        Ok(_) => {
+                            valid_worlds[idx] = true;
+                            let world_file_ids: std::collections::HashSet<_> =
+                                baml_db::baml_compiler2_hir::package::world_files(db, root)
+                                    .iter()
+                                    .map(|f| f.file_id(db))
+                                    .collect();
+                            has_throwing_init[idx] = diagnostics.iter().any(|d| {
+                                d.id
+                                    == baml_db::baml_compiler_diagnostics::DiagnosticId::InitThrowNotHandled
+                                    && d.primary_span()
+                                        .is_none_or(|span| world_file_ids.contains(&span.file_id))
+                            });
+                        }
+                        Err(refused) => {
+                            refused_errors[idx] = refused.errors().to_vec();
+                        }
+                    }
+                }
+            }
+
+            // 3. Run ONE shared workspace impact analysis across this wave's valid
+            //    packages (deferring summary emission until wave boundaries are
+            //    fixed so deferred packages are never printed twice).
+            //
+            //    Allow Tier 2 speculative Cargo builds for slot 0 and for any
+            //    subsequent slot preceded only by valid, pure, non-`Immediate`
+            //    packages (which cannot fail-fast or mutate files before this
+            //    slot's turn).
+            let mut tier2_planned: std::collections::HashSet<usize> =
+                std::collections::HashSet::new();
+            let mut computed_plan = if let Some((db, roots)) = &shared_db {
                 let mut plan_items: Vec<WorkspacePlanInput<'_>> = Vec::new();
-                // Keep multi-package upfront planning strictly read-only: only
-                // allow Tier 2 speculative Cargo builds when planning a single
-                // package so planning can never run build scripts or mutate
-                // files before another package's turn.
-                let allow_tier2_build = slots.len() == 1;
+                let mut can_run_tier2_ahead = true;
                 for slot in &slots {
                     match slot {
                         Slot::Empty { .. } => {}
                         Slot::LoadError { invocation, .. } => {
+                            can_run_tier2_ahead = false;
                             if invocation.fail_fast == FailFast::Immediate {
                                 break;
                             }
@@ -2028,10 +1973,15 @@ impl TestArgs {
                             resolved_idx,
                         } => {
                             if !valid_worlds[*resolved_idx] {
+                                can_run_tier2_ahead = false;
                                 if invocation.fail_fast == FailFast::Immediate {
                                     break;
                                 }
                                 continue;
+                            }
+                            let allow_tier2_build = can_run_tier2_ahead;
+                            if allow_tier2_build {
+                                tier2_planned.insert(*resolved_idx);
                             }
                             plan_items.push(WorkspacePlanInput {
                                 resolved_idx: *resolved_idx,
@@ -2041,10 +1991,15 @@ impl TestArgs {
                                 invocation,
                                 allow_tier2_build,
                             });
+                            if invocation.fail_fast == FailFast::Immediate
+                                || !crate::test_cache::is_package_pure(db, roots[*resolved_idx])
+                            {
+                                can_run_tier2_ahead = false;
+                            }
                         }
                     }
                 }
-                match plan_workspace_impacts(db, &plan_items, reporter) {
+                match compute_workspace_impacts(db, &plan_items) {
                     Ok(planned) => planned,
                     Err(e) => {
                         crate::reporter::print_anyhow_error(&e);
@@ -2052,102 +2007,62 @@ impl TestArgs {
                     }
                 }
             } else {
-                (
-                    std::collections::HashMap::new(),
-                    std::collections::HashMap::new(),
-                    std::collections::HashMap::new(),
-                )
+                ComputedWorkspacePlan::default()
             };
 
-        let mut pkg_results: Vec<PkgResult> = Vec::with_capacity(slots.len());
-        let mut batched: Vec<BatchedPkg> = Vec::new();
-        let mut stopped_early = false;
-        let mut seen_impure_executor = false;
+            let mut pkg_results: Vec<PkgResult> = Vec::with_capacity(slots.len());
+            let mut batched: Vec<BatchedPkg> = Vec::new();
+            let mut stopped_early = false;
+            let mut seen_impure_executor = false;
+            let mut tier2_blocked_by_earlier = false;
+            let mut next_wave_runs: Vec<(Selected, TestInvocation)> = Vec::new();
+            let mut planned_in_wave: std::collections::HashSet<usize> =
+                std::collections::HashSet::new();
 
-        for slot in slots {
-            if stopped_early {
-                pkg_results.push(PkgResult::SkippedByImmediate);
-                continue;
-            }
-            // Once an earlier impure package may write files on disk (during
-            // test execution OR `--list` collector evaluation), do not commit
-            // to cached `Empty`, `LoadError`, `CompileFailed`, `impact_errors`,
-            // `NoTests` short-circuits, or pre-run disk cache hits for later
-            // packages; reopen them fresh from disk after the earlier package
-            // finishes.
-            if seen_impure_executor {
-                let (selected, invocation) = match slot {
-                    Slot::Empty {
-                        selected,
-                        invocation,
-                        ..
-                    }
-                    | Slot::LoadError {
-                        selected,
-                        invocation,
-                        ..
-                    }
-                    | Slot::Resolved {
-                        selected,
-                        invocation,
-                        ..
-                    } => (selected, invocation),
-                };
-                pkg_results.push(PkgResult::Isolated {
-                    selected,
-                    invocation,
-                    precomputed: None,
-                });
-                continue;
-            }
-            match slot {
-                Slot::Empty { path, .. } => pkg_results.push(PkgResult::Empty(path)),
-                Slot::LoadError {
-                    selected,
-                    invocation,
-                    error,
-                } => {
-                    let immediate = invocation.fail_fast == FailFast::Immediate;
-                    let list = invocation.list;
-                    crate::reporter::print_anyhow_error(&error);
-                    pkg_results.push(PkgResult::Done {
-                        name: selected.name.clone(),
-                        label: None,
-                        immediate,
-                        list,
-                        exit: ExitCode::Failure,
-                        part: TestReport::default(),
-                    });
-                    if immediate {
-                        stopped_early = true;
-                    }
+            for slot in slots {
+                if stopped_early {
+                    pkg_results.push(PkgResult::SkippedByImmediate);
+                    continue;
                 }
-                Slot::Resolved {
-                    selected,
-                    invocation,
-                    resolved_idx,
-                } => {
-                    let name = selected.name.clone();
-                    let label = invocation.package.clone();
-                    let immediate = invocation.fail_fast == FailFast::Immediate;
-                    let list = invocation.list;
-                    if !valid_worlds[resolved_idx] {
-                        pkg_results.push(PkgResult::CompileFailed {
-                            name,
-                            immediate,
-                            list,
-                            resolved_idx,
-                        });
-                        if immediate {
-                            stopped_early = true;
+                // Once an earlier impure package may write files on disk (during
+                // test execution OR impure `--list` collector evaluation), defer
+                // all remaining packages to the next wave so they are reopened
+                // fresh from disk TOGETHER in ONE shared Salsa DB instead of one
+                // DB per package, and without printing duplicate summaries.
+                if seen_impure_executor {
+                    let (selected, invocation) = match slot {
+                        Slot::Empty {
+                            selected,
+                            invocation,
+                            ..
                         }
-                        continue;
-                    }
-
-                    if let Some(err) = impact_errors.remove(&resolved_idx) {
-                        crate::reporter::print_anyhow_error(&err);
+                        | Slot::LoadError {
+                            selected,
+                            invocation,
+                            ..
+                        }
+                        | Slot::Resolved {
+                            selected,
+                            invocation,
+                            ..
+                        } => (selected, *invocation),
+                    };
+                    next_wave_runs.push((selected, invocation));
+                    continue;
+                }
+                match slot {
+                    Slot::Empty { path, .. } => pkg_results.push(PkgResult::Empty(path)),
+                    Slot::LoadError {
+                        selected,
+                        invocation,
+                        error,
+                    } => {
+                        let immediate = invocation.fail_fast == FailFast::Immediate;
+                        let list = invocation.list;
+                        tier2_blocked_by_earlier = true;
+                        crate::reporter::print_anyhow_error(&error);
                         pkg_results.push(PkgResult::Done {
-                            name,
+                            name: selected.name.clone(),
                             label: None,
                             immediate,
                             list,
@@ -2157,438 +2072,501 @@ impl TestArgs {
                         if immediate {
                             stopped_early = true;
                         }
-                        continue;
                     }
+                    Slot::Resolved {
+                        selected,
+                        invocation,
+                        resolved_idx,
+                    } => {
+                        let name = selected.name.clone();
+                        let label = invocation.package.clone();
+                        let immediate = invocation.fail_fast == FailFast::Immediate;
+                        let list = invocation.list;
+                        if !valid_worlds[resolved_idx] {
+                            tier2_blocked_by_earlier = true;
+                            pkg_results.push(PkgResult::CompileFailed {
+                                name,
+                                immediate,
+                                list,
+                                resolved_idx,
+                            });
+                            if immediate {
+                                stopped_early = true;
+                            }
+                            continue;
+                        }
 
-                    let (db, roots) = shared_db
-                        .as_ref()
-                        .expect("shared_db exists when resolved_projects is non-empty");
-                    let root = roots[resolved_idx];
-                    let resolved = &resolved_projects[resolved_idx];
+                        planned_in_wave.insert(resolved_idx);
 
-                    let mut precomputed =
-                        precomputed_map
+                        if let Some(err) = computed_plan.errors.remove(&resolved_idx) {
+                            tier2_blocked_by_earlier = true;
+                            crate::reporter::print_anyhow_error(&err);
+                            pkg_results.push(PkgResult::Done {
+                                name,
+                                label: None,
+                                immediate,
+                                list,
+                                exit: ExitCode::Failure,
+                                part: TestReport::default(),
+                            });
+                            if immediate {
+                                stopped_early = true;
+                            }
+                            continue;
+                        }
+
+                        let (db, roots) = shared_db
+                            .as_ref()
+                            .expect("shared_db exists when resolved_projects is non-empty");
+                        let root = roots[resolved_idx];
+                        let resolved = &resolved_projects[resolved_idx];
+
+                        let mut precomputed = computed_plan
+                            .precomputed
                             .remove(&resolved_idx)
                             .unwrap_or(PrecomputedImpact {
                                 selected: None,
                                 fail_fast: invocation.fail_fast,
                                 why: Vec::new(),
-                                tier2_guards: Vec::new(),
                             });
-                    if precomputed.selected.is_some()
-                        && !tier2_guards_fresh(&precomputed.tier2_guards)
-                    {
-                        precomputed.selected = None;
-                        if !invocation.fail_fast_explicit {
-                            precomputed.fail_fast = FailFast::Off;
-                        }
-                    }
-                    let facts = static_facts_map.get(&resolved_idx).copied();
+                        let mut facts = computed_plan.static_facts.get(&resolved_idx).copied();
 
-                    let is_pure = crate::test_cache::is_package_pure(db, root);
+                        let is_pure = crate::test_cache::is_package_pure(db, root);
 
-                    // Safe short-circuit before cache/priorities/compile/link!
-                    if let Some(facts) = facts
-                        && lib_overrides_valid
-                        && can_short_circuit_package(
-                            has_throwing_init[resolved_idx],
-                            facts,
-                            precomputed.selected.as_ref(),
-                        )
-                    {
-                        let part = TestReport {
-                            tests: Vec::new(),
-                            summary: (!list).then(TestSummary::no_tests_selected),
-                            why: precomputed.why,
-                        };
-                        pkg_results.push(PkgResult::Done {
-                            name,
-                            label,
-                            immediate,
-                            list,
-                            exit: ExitCode::Success,
-                            part,
-                        });
-                        continue;
-                    }
-
-                    let can_use_cache = !list
-                        && !invocation.no_cache
-                        && !env_no_cache
-                        && lib_overrides_valid
-                        && is_pure;
-                    let needs_isolated = has_throwing_init[resolved_idx]
-                        || package_needs_isolated_native_runner(resolved);
-                    if needs_isolated && !can_use_cache {
-                        if !is_pure {
-                            seen_impure_executor = true;
-                        }
-                        pkg_results.push(PkgResult::Isolated {
-                            selected,
-                            invocation,
-                            precomputed: Some(Box::new(precomputed)),
-                        });
-                        continue;
-                    }
-
-                    let ranking = match &invocation.since {
-                        Some(rev) if !invocation.no_prioritization => Some(
-                            spawn_change_priorities_for_root(db, root, &resolved.package.root, rev),
-                        ),
-                        _ => None,
-                    };
-                    let priorities = join_priorities(ranking, reporter);
-                    let mut fail_fast = precomputed.fail_fast;
-                    let pkg_why = precomputed.why;
-                    let mut selected_impact = precomputed.selected;
-                    let tier2_guards = precomputed.tier2_guards;
-
-                    if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
-                        selected_impact = None;
-                        replace_why_with_stale_fallback(&mut pkg_why);
-                        if !invocation.fail_fast_explicit {
-                            fail_fast = FailFast::Off;
-                        }
-                        reporter.warning(STALE_TIER2_FALLBACK_WARNING);
-                    }
-
-                    let cache_slot = if can_use_cache {
-                        let retain_ref = selected_impact
+                        // If Tier 2 was deferred in upfront planning because an
+                        // earlier slot was conservatively non-pure, but every
+                        // earlier slot turned out to short-circuit or have pure
+                        // discovery (so no earlier slot can fail-fast or mutate
+                        // disk before this slot's turn), upgrade this slot with
+                        // Tier 2 narrowing BEFORE short-circuiting or emitting
+                        // the wave summary.
+                        let has_selected_or_all = precomputed
+                            .selected
                             .as_ref()
-                            .map(|s| (s.sites.as_slice(), &s.nested_only, s.known.as_deref()));
-                        if let Some(key) = crate::test_cache::compute_cache_key(
-                            db,
-                            root,
-                            &crate::test_cache::CacheKeyInputs {
-                                target_triple: &target_triple,
-                                opt_level,
-                                runtime_lib: native_flags.runtime_lib.as_deref(),
-                                std_lib_dir: native_flags.std_lib_dir.as_deref(),
-                                profile_include: &invocation.profile_include,
-                                profile_exclude: &invocation.profile_exclude,
-                                cli_include: &invocation.cli_include,
-                                cli_exclude: &invocation.cli_exclude,
-                                retain_sites: retain_ref,
-                                priorities: &priorities,
-                                max_concurrency,
-                                fail_fast: fail_fast.as_str(),
-                                fail_fast_ratio: invocation.fail_fast_ratio,
-                                test_timeout_ms,
-                            },
-                        ) {
-                            let dir = crate::test_cache::cache_dir(&resolved.package.root);
-                            if let Some(mut cached) =
-                                crate::test_cache::read_cached_report(&dir, &key)
+                            .is_none_or(|s| s.selected_count() > 0);
+                        if !is_pure
+                            && !tier2_planned.contains(&resolved_idx)
+                            && !tier2_blocked_by_earlier
+                            && has_selected_or_all
+                            && invocation.since.is_some()
+                            && invocation.narrow
+                        {
+                            let upgrade_item = WorkspacePlanInput {
+                                resolved_idx,
+                                root,
+                                name: &selected.name,
+                                resolved,
+                                invocation: &invocation,
+                                allow_tier2_build: true,
+                            };
+                            if let Ok(mut upgraded) = compute_workspace_impacts(db, &[upgrade_item])
                             {
-                                cached.priorities.clear();
-                                cached.passed_ms.clear();
-                                cached.failed_ms.clear();
-                                cached.tolerated_ms.clear();
-                                let mut part = TestReport {
-                                    why: pkg_why,
-                                    ..Default::default()
-                                };
-                                let mut summary = TestSummary::default();
-                                let command_failed =
-                                    consume_flat_report(cached, &mut part, &mut summary);
-                                let exit = finalize_test_report(
-                                    summary,
-                                    command_failed,
-                                    &priorities,
-                                    &mut part,
-                                );
-                                pkg_results.push(PkgResult::Done {
-                                    name,
-                                    label,
-                                    immediate,
-                                    list,
-                                    exit,
-                                    part,
-                                });
-                                if immediate && exit != ExitCode::Success {
-                                    stopped_early = true;
+                                if let Some(new_pre) = upgraded.precomputed.remove(&resolved_idx) {
+                                    precomputed = new_pre;
                                 }
-                                continue;
+                                if let Some(new_facts) =
+                                    upgraded.static_facts.get(&resolved_idx).copied()
+                                {
+                                    facts = Some(new_facts);
+                                }
+                                computed_plan.replace_slot_summary(resolved_idx, upgraded);
                             }
-                            Some((dir, key))
+                        }
+
+                        let may_mutate_disk = if list {
+                            !is_pure && facts.is_none_or(|f| f.has_impure_discovery)
+                        } else {
+                            !is_pure
+                        };
+
+                        // Safe short-circuit before cache/priorities/compile/link!
+                        if let Some(facts) = facts
+                            && lib_overrides_valid
+                            && can_short_circuit_package(
+                                has_throwing_init[resolved_idx],
+                                facts,
+                                precomputed.selected.as_ref(),
+                            )
+                        {
+                            let part = TestReport {
+                                tests: Vec::new(),
+                                summary: (!list).then(TestSummary::no_tests_selected),
+                                why: precomputed.why,
+                            };
+                            pkg_results.push(PkgResult::Done {
+                                name,
+                                label,
+                                immediate,
+                                list,
+                                exit: ExitCode::Success,
+                                part,
+                            });
+                            continue;
+                        }
+
+                        if immediate || may_mutate_disk {
+                            tier2_blocked_by_earlier = true;
+                        }
+
+                        let can_use_cache = !list
+                            && !invocation.no_cache
+                            && !env_no_cache
+                            && lib_overrides_valid
+                            && is_pure;
+                        let needs_isolated = has_throwing_init[resolved_idx]
+                            || package_needs_isolated_native_runner(resolved);
+                        if needs_isolated && !can_use_cache {
+                            if may_mutate_disk {
+                                seen_impure_executor = true;
+                            }
+                            pkg_results.push(PkgResult::Isolated {
+                                selected,
+                                invocation,
+                                precomputed: Some(Box::new(precomputed)),
+                            });
+                            continue;
+                        }
+
+                        let ranking = match &invocation.since {
+                            Some(rev) if !invocation.no_prioritization => {
+                                Some(spawn_change_priorities_for_root(
+                                    db,
+                                    root,
+                                    &resolved.package.root,
+                                    rev,
+                                ))
+                            }
+                            _ => None,
+                        };
+                        let priorities = join_priorities(ranking, reporter);
+                        let fail_fast = precomputed.fail_fast;
+                        let pkg_why = precomputed.why;
+                        let selected_impact = precomputed.selected;
+
+                        let cache_slot = if can_use_cache {
+                            let retain_ref = selected_impact
+                                .as_ref()
+                                .map(|s| (s.sites.as_slice(), &s.nested_only, s.known.as_deref()));
+                            if let Some(key) = crate::test_cache::compute_cache_key(
+                                db,
+                                root,
+                                &crate::test_cache::CacheKeyInputs {
+                                    target_triple: &target_triple,
+                                    opt_level,
+                                    runtime_lib: native_flags.runtime_lib.as_deref(),
+                                    std_lib_dir: native_flags.std_lib_dir.as_deref(),
+                                    profile_include: &invocation.profile_include,
+                                    profile_exclude: &invocation.profile_exclude,
+                                    cli_include: &invocation.cli_include,
+                                    cli_exclude: &invocation.cli_exclude,
+                                    retain_sites: retain_ref,
+                                    priorities: &priorities,
+                                    max_concurrency,
+                                    fail_fast: fail_fast.as_str(),
+                                    fail_fast_ratio: invocation.fail_fast_ratio,
+                                    test_timeout_ms,
+                                },
+                            ) {
+                                let dir = crate::test_cache::cache_dir(&resolved.package.root);
+                                if let Some(mut cached) =
+                                    crate::test_cache::read_cached_report(&dir, &key)
+                                {
+                                    cached.priorities.clear();
+                                    cached.passed_ms.clear();
+                                    cached.failed_ms.clear();
+                                    cached.tolerated_ms.clear();
+                                    let mut part = TestReport {
+                                        why: pkg_why,
+                                        ..Default::default()
+                                    };
+                                    let mut summary = TestSummary::default();
+                                    let command_failed =
+                                        consume_flat_report(cached, &mut part, &mut summary);
+                                    let exit = finalize_test_report(
+                                        summary,
+                                        command_failed,
+                                        &priorities,
+                                        &mut part,
+                                    );
+                                    pkg_results.push(PkgResult::Done {
+                                        name,
+                                        label,
+                                        immediate,
+                                        list,
+                                        exit,
+                                        part,
+                                    });
+                                    if immediate && exit != ExitCode::Success {
+                                        stopped_early = true;
+                                    }
+                                    continue;
+                                }
+                                Some((dir, key))
+                            } else {
+                                None
+                            }
                         } else {
                             None
-                        }
-                    } else {
-                        None
-                    };
+                        };
 
-                    if needs_isolated {
-                        if !is_pure {
-                            seen_impure_executor = true;
-                        }
-                        pkg_results.push(PkgResult::Isolated {
-                            selected,
-                            invocation,
-                            precomputed: Some(Box::new(PrecomputedImpact {
-                                selected: selected_impact,
+                        if needs_isolated {
+                            if may_mutate_disk {
+                                seen_impure_executor = true;
+                            }
+                            pkg_results.push(PkgResult::Isolated {
+                                selected,
+                                invocation,
+                                precomputed: Some(Box::new(PrecomputedImpact {
+                                    selected: selected_impact,
+                                    fail_fast,
+                                    why: pkg_why,
+                                })),
+                            });
+                        } else {
+                            if may_mutate_disk {
+                                seen_impure_executor = true;
+                            }
+                            let batch_idx = batched.len();
+                            let driver_fn_name =
+                                synthetic_test_driver_fn_name(&resolved.package.files);
+                            batched.push(BatchedPkg {
+                                selected,
+                                root,
+                                resolved_idx,
+                                invocation: *invocation,
                                 fail_fast,
+                                selected_impact,
+                                priorities,
                                 why: pkg_why,
-                                tier2_guards,
-                            })),
-                        });
-                    } else {
-                        if !is_pure {
-                            seen_impure_executor = true;
+                                is_pure,
+                                cache_slot,
+                                framing: NativeTestFraming::fresh(),
+                                driver_fn_name,
+                                edge_name: format!("__baml_ws_pkg_{batch_idx}"),
+                            });
+                            pkg_results.push(PkgResult::Batched {
+                                name,
+                                label,
+                                immediate,
+                                batch_idx,
+                            });
                         }
-                        let batch_idx = batched.len();
-                        let driver_fn_name = synthetic_test_driver_fn_name(&resolved.package.files);
-                        batched.push(BatchedPkg {
-                            selected,
-                            root,
-                            resolved_idx,
-                            invocation: *invocation,
-                            fail_fast,
-                            selected_impact,
-                            tier2_guards,
-                            priorities,
-                            why: pkg_why,
-                            is_pure,
-                            cache_slot,
-                            framing: NativeTestFraming::fresh(),
-                            driver_fn_name,
-                            edge_name: format!("__baml_ws_pkg_{batch_idx}"),
-                        });
-                        pkg_results.push(PkgResult::Batched {
-                            name,
-                            label,
-                            immediate,
-                            batch_idx,
-                        });
                     }
                 }
             }
-        }
 
-        // 4. Execute and merge packages in exact selection order. Contiguous
-        //    runs of >= 2 uncached, eligible packages are compiled and run in
-        //    ONE unified native binary at their exact position in selection
-        //    order (never crossing an isolated package). Pre-launch build/link
-        //    errors fall back to clean per-package sessions. Post-launch
-        //    abnormal exits or unexpected missing frames fall back only when
-        //    every package in the batch is compiler-proven pure; impure
-        //    batches record the runner crash without repeating started side
-        //    effects.
-        let mut status = ExitCode::Success;
-        let mut listed = false;
-        let mut empty = Vec::new();
-        let mut unfinished = Vec::new();
-        let mut reached_refused_errors: Vec<baml_db::baml_compiler_diagnostics::Diagnostic> =
-            Vec::new();
-        let mut shared_db_poisoned = false;
-        let mut occupied_harness_roots: Vec<PathBuf> = resolved_projects
-            .iter()
-            .flat_map(|proj| {
-                std::iter::once(proj.package.root.clone())
-                    .chain(proj.dependencies.iter().map(|d| d.root.clone()))
-            })
-            .collect();
+            // Emit ONE deduplicated summary for ONLY the packages in this wave.
+            computed_plan.emit_summary(&planned_in_wave, reporter);
 
-        let mut iter = pkg_results.into_iter().peekable();
-        'merge: while let Some(entry) = iter.next() {
-            match entry {
-                PkgResult::Empty(path) => empty.push(path),
-                PkgResult::SkippedByImmediate => break,
-                PkgResult::CompileFailed {
-                    name,
-                    immediate,
-                    list,
-                    resolved_idx,
-                } => {
-                    listed |= list;
-                    for diag in &refused_errors[resolved_idx] {
-                        if !reached_refused_errors.contains(diag) {
-                            reached_refused_errors.push(diag.clone());
-                        }
-                    }
-                    let mut part = TestReport::default();
-                    unfinished.push(format!("`{name}`"));
-                    if !listed {
-                        part.summary = Some(TestSummary::could_not_run(&name));
-                    }
-                    if status == ExitCode::Success {
-                        status = ExitCode::Failure;
-                    }
-                    report.merge(part);
-                    if immediate {
-                        if let Some(summary) = &mut report.summary
-                            && iter.peek().is_some()
-                        {
-                            summary.skipped_unknown = true;
-                        }
+            // 4. Execute and merge this wave's packages in exact selection order.
+            let mut reached_refused_errors: Vec<baml_db::baml_compiler_diagnostics::Diagnostic> =
+                Vec::new();
+            let mut shared_db_poisoned = false;
+            let mut stopped_by_immediate = false;
+            let mut occupied_harness_roots: Vec<PathBuf> = resolved_projects
+                .iter()
+                .flat_map(|proj| {
+                    std::iter::once(proj.package.root.clone())
+                        .chain(proj.dependencies.iter().map(|d| d.root.clone()))
+                })
+                .collect();
+
+            let mut iter = pkg_results.into_iter().peekable();
+            'merge: while let Some(entry) = iter.next() {
+                match entry {
+                    PkgResult::Empty(path) => empty.push(path),
+                    PkgResult::SkippedByImmediate => {
+                        stopped_by_immediate = true;
                         break;
                     }
-                }
-                PkgResult::Done {
-                    name,
-                    label,
-                    immediate,
-                    list,
-                    exit,
-                    mut part,
-                } => {
-                    listed |= list;
-                    if exit != ExitCode::Success {
-                        if part.summary.is_none() {
-                            unfinished.push(format!("`{name}`"));
-                            if !listed {
-                                part.summary = Some(TestSummary::could_not_run(&name));
+                    PkgResult::CompileFailed {
+                        name,
+                        immediate,
+                        list,
+                        resolved_idx,
+                    } => {
+                        listed |= list;
+                        for diag in &refused_errors[resolved_idx] {
+                            if !reached_refused_errors.contains(diag) {
+                                reached_refused_errors.push(diag.clone());
                             }
+                        }
+                        let mut part = TestReport::default();
+                        unfinished.push(format!("`{name}`"));
+                        if !listed {
+                            part.summary = Some(TestSummary::could_not_run(&name));
                         }
                         if status == ExitCode::Success {
-                            status = exit;
+                            status = ExitCode::Failure;
                         }
-                    }
-                    for test in &mut part.tests {
-                        test.package.clone_from(&label);
-                    }
-                    report.merge(part);
-                    if immediate && exit != ExitCode::Success {
-                        if let Some(summary) = &mut report.summary
-                            && iter.peek().is_some()
-                        {
-                            summary.skipped_unknown = true;
-                        }
-                        break;
-                    }
-                }
-                PkgResult::Batched {
-                    name,
-                    label,
-                    immediate,
-                    batch_idx,
-                } => {
-                    let mut run = vec![(name, label, immediate, batch_idx)];
-                    while matches!(iter.peek(), Some(PkgResult::Batched { .. })) {
-                        if let Some(PkgResult::Batched {
-                            name,
-                            label,
-                            immediate,
-                            batch_idx,
-                        }) = iter.next()
-                        {
-                            run.push((name, label, immediate, batch_idx));
-                        }
-                    }
-
-                    // Re-verify Tier 2 discovery input guards for this batch right
-                    // before driver rendering (after any earlier isolated packages
-                    // have finished executing) so an earlier package mutating a
-                    // later package's Rust source falls back to running every test.
-                    for (_, _, _, bi) in &run {
-                        let item = &mut batched[*bi];
-                        if item.selected_impact.is_some() && !tier2_guards_fresh(&item.tier2_guards)
-                        {
-                            item.selected_impact = None;
-                            item.cache_slot = None;
-                            replace_why_with_stale_fallback(&mut item.why);
-                            if !item.invocation.fail_fast_explicit {
-                                item.fail_fast = FailFast::Off;
+                        report.merge(part);
+                        if immediate {
+                            if let Some(summary) = &mut report.summary
+                                && (iter.peek().is_some() || !next_wave_runs.is_empty())
+                            {
+                                summary.skipped_unknown = true;
                             }
-                            reporter.warning(STALE_TIER2_FALLBACK_WARNING);
+                            stopped_by_immediate = true;
+                            break;
                         }
                     }
-
-                    // Try ONE unified binary for this contiguous batch of >= 2 packages.
-                    type BatchedOutcome = Option<(ExitCode, TestReport)>;
-                    let mut unified_outputs: Option<Vec<BatchedOutcome>> = None;
-                    if run.len() >= 2
-                        && !shared_db_poisoned
-                        && let Some((db, _)) = shared_db.as_mut()
-                    {
-                        let batch_all_pure = run.iter().all(|(_, _, _, bi)| batched[*bi].is_pure);
-                        let no_immediate = run.iter().all(|(_, _, _, bi)| {
-                            batched[*bi].invocation.fail_fast != FailFast::Immediate
-                        });
-                        let total_conc = usize::try_from(max_concurrency).unwrap_or(1).max(1);
-                        let active_pkgs = if batch_all_pure && no_immediate && run.len() >= 2 {
-                            total_conc.min(run.len()).max(1)
-                        } else {
-                            1
-                        };
-                        // Split concurrency budget across active package drivers so
-                        // `active_pkgs * pkg_max_concurrency <= total_conc`.
-                        let pkg_max_concurrency =
-                            i64::try_from((total_conc / active_pkgs).max(1)).unwrap_or(1);
-                        let unified_attempt: Result<Option<Vec<BatchedOutcome>>> = (|| {
-                            let mut harness_entries = Vec::with_capacity(run.len());
-                            for (_, _, _, bi) in &run {
-                                let item = &batched[*bi];
-                                let resolved = &resolved_projects[item.resolved_idx];
-                                let driver_source = render_native_test_driver_with_mode(
-                                    &item.driver_fn_name,
-                                    &item.framing,
-                                    &item.invocation,
-                                    item.selected_impact.as_ref().map(|s| {
-                                        (s.sites.as_slice(), &s.nested_only, s.known.as_deref())
-                                    }),
-                                    &item.priorities,
-                                    pkg_max_concurrency,
-                                    test_timeout_ms,
-                                    item.fail_fast,
-                                    true,
-                                    true,
-                                );
-                                let occupied: Vec<PathBuf> = resolved
-                                    .package
-                                    .files
-                                    .iter()
-                                    .map(|(p, _)| p.clone())
-                                    .collect();
-                                let driver_path =
-                                    synthetic_test_driver_path(&resolved.package.root, &occupied);
-                                db.add_or_update_file_in(item.root, &driver_path, &driver_source)?;
-                                harness_entries.push((
-                                    item.edge_name.as_str(),
-                                    item.driver_fn_name.as_str(),
-                                    item.invocation.fail_fast == FailFast::Immediate,
-                                ));
+                    PkgResult::Done {
+                        name,
+                        label,
+                        immediate,
+                        list,
+                        exit,
+                        mut part,
+                    } => {
+                        listed |= list;
+                        if exit != ExitCode::Success {
+                            if part.summary.is_none() {
+                                unfinished.push(format!("`{name}`"));
+                                if !listed {
+                                    part.summary = Some(TestSummary::could_not_run(&name));
+                                }
                             }
+                            if status == ExitCode::Success {
+                                status = exit;
+                            }
+                        }
+                        for test in &mut part.tests {
+                            test.package.clone_from(&label);
+                        }
+                        report.merge(part);
+                        if immediate && exit != ExitCode::Success {
+                            if let Some(summary) = &mut report.summary
+                                && (iter.peek().is_some() || !next_wave_runs.is_empty())
+                            {
+                                summary.skipped_unknown = true;
+                            }
+                            stopped_by_immediate = true;
+                            break;
+                        }
+                    }
+                    PkgResult::Batched {
+                        name,
+                        label,
+                        immediate,
+                        batch_idx,
+                    } => {
+                        let mut run = vec![(name, label, immediate, batch_idx)];
+                        while matches!(iter.peek(), Some(PkgResult::Batched { .. })) {
+                            if let Some(PkgResult::Batched {
+                                name,
+                                label,
+                                immediate,
+                                batch_idx,
+                            }) = iter.next()
+                            {
+                                run.push((name, label, immediate, batch_idx));
+                            }
+                        }
 
-                            let harness_base = workspace_root.unwrap_or_else(|| {
-                                resolved_projects[batched[run[0].3].resolved_idx]
-                                    .package
-                                    .root
-                                    .as_path()
+                        // Try ONE unified binary for this contiguous batch of >= 2 packages.
+                        type BatchedOutcome = Option<(ExitCode, TestReport)>;
+                        let mut unified_outputs: Option<Vec<BatchedOutcome>> = None;
+                        if run.len() >= 2
+                            && !shared_db_poisoned
+                            && let Some((db, _)) = shared_db.as_mut()
+                        {
+                            let batch_all_pure =
+                                run.iter().all(|(_, _, _, bi)| batched[*bi].is_pure);
+                            let no_immediate = run.iter().all(|(_, _, _, bi)| {
+                                batched[*bi].invocation.fail_fast != FailFast::Immediate
                             });
-                            let harness_dir =
-                                unique_harness_dir(harness_base, &occupied_harness_roots);
-                            occupied_harness_roots.push(harness_dir.clone());
-                            let harness_root = db
-                                .add_source_root(baml_db::SourceRootSpec::new(
-                                    &harness_dir,
-                                    baml_db::SourceRootKind::Workspace,
-                                ))
-                                .map_err(|e| {
-                                    anyhow!("failed to register unified test harness root: {e}")
-                                })?;
-                            for (_, _, _, bi) in &run {
-                                let item = &batched[*bi];
-                                db.add_dependency(
-                                    harness_root,
-                                    baml_db::Dependency {
-                                        name: baml_db::Name::new(&item.edge_name),
-                                        root: item.root,
-                                    },
-                                )
-                                .map_err(|e| {
-                                    anyhow!("failed to wire unified test harness dependency: {e}")
-                                })?;
-                            }
-                            let harness_source =
-                                render_workspace_native_harness(&harness_entries, active_pkgs);
-                            let harness_file =
-                                harness_dir.join("__baml_workspace_test_driver__.baml");
-                            db.add_test_driver(harness_root, &harness_file, &harness_source)?;
+                            let total_conc = usize::try_from(max_concurrency).unwrap_or(1).max(1);
+                            let active_pkgs = if batch_all_pure && no_immediate && run.len() >= 2 {
+                                total_conc.min(run.len()).max(1)
+                            } else {
+                                1
+                            };
+                            // Split concurrency budget across active package drivers so
+                            // `active_pkgs * pkg_max_concurrency <= total_conc`.
+                            let pkg_max_concurrency =
+                                i64::try_from((total_conc / active_pkgs).max(1)).unwrap_or(1);
+                            let unified_attempt: Result<Option<Vec<BatchedOutcome>>> = (|| {
+                                let mut harness_entries = Vec::with_capacity(run.len());
+                                for (_, _, _, bi) in &run {
+                                    let item = &batched[*bi];
+                                    let resolved = &resolved_projects[item.resolved_idx];
+                                    let driver_source = render_native_test_driver_with_mode(
+                                        &item.driver_fn_name,
+                                        &item.framing,
+                                        &item.invocation,
+                                        item.selected_impact.as_ref().map(|s| {
+                                            (s.sites.as_slice(), &s.nested_only, s.known.as_deref())
+                                        }),
+                                        &item.priorities,
+                                        pkg_max_concurrency,
+                                        test_timeout_ms,
+                                        item.fail_fast,
+                                        true,
+                                        true,
+                                    );
+                                    let occupied: Vec<PathBuf> = resolved
+                                        .package
+                                        .files
+                                        .iter()
+                                        .map(|(p, _)| p.clone())
+                                        .collect();
+                                    let driver_path = synthetic_test_driver_path(
+                                        &resolved.package.root,
+                                        &occupied,
+                                    );
+                                    db.add_or_update_file_in(
+                                        item.root,
+                                        &driver_path,
+                                        &driver_source,
+                                    )?;
+                                    harness_entries.push((
+                                        item.edge_name.as_str(),
+                                        item.driver_fn_name.as_str(),
+                                        item.invocation.fail_fast == FailFast::Immediate,
+                                    ));
+                                }
 
-                            reporter.spin("Checking", format!("{} workspace packages", run.len()));
-                            let mut linked =
-                                {
+                                let harness_base = workspace_root.unwrap_or_else(|| {
+                                    resolved_projects[batched[run[0].3].resolved_idx]
+                                        .package
+                                        .root
+                                        .as_path()
+                                });
+                                let harness_dir =
+                                    unique_harness_dir(harness_base, &occupied_harness_roots);
+                                occupied_harness_roots.push(harness_dir.clone());
+                                let harness_root = db
+                                    .add_source_root(baml_db::SourceRootSpec::new(
+                                        &harness_dir,
+                                        baml_db::SourceRootKind::Workspace,
+                                    ))
+                                    .map_err(|e| {
+                                        anyhow!("failed to register unified test harness root: {e}")
+                                    })?;
+                                for (_, _, _, bi) in &run {
+                                    let item = &batched[*bi];
+                                    db.add_dependency(
+                                        harness_root,
+                                        baml_db::Dependency {
+                                            name: baml_db::Name::new(&item.edge_name),
+                                            root: item.root,
+                                        },
+                                    )
+                                    .map_err(|e| {
+                                        anyhow!(
+                                            "failed to wire unified test harness dependency: {e}"
+                                        )
+                                    })?;
+                                }
+                                let harness_source =
+                                    render_workspace_native_harness(&harness_entries, active_pkgs);
+                                let harness_file =
+                                    harness_dir.join("__baml_workspace_test_driver__.baml");
+                                db.add_test_driver(harness_root, &harness_file, &harness_source)?;
+
+                                reporter
+                                    .spin("Checking", format!("{} workspace packages", run.len()));
+                                let mut linked = {
                                     let diagnostics = baml_db::ProjectDiagnostics::collect(db);
                                     let world =
                                         baml_db::CheckedWorld::check(&diagnostics, harness_root)
@@ -2606,8 +2584,9 @@ impl TestArgs {
                                         .map_err(|e| anyhow!("compilation failed: {e}"))?
                                 };
 
-                            let callables = crate::pack_command::collect_native_callables(&linked);
-                            let driver_target = crate::pack_command::find_native_callable(
+                                let callables =
+                                    crate::pack_command::collect_native_callables(&linked);
+                                let driver_target = crate::pack_command::find_native_callable(
                                 &callables,
                                 WORKSPACE_NATIVE_TEST_DRIVER_FN,
                             )?
@@ -2617,50 +2596,40 @@ impl TestArgs {
                                 )
                             })?;
 
-                            let roots = baml_cranelift::CompileRoots {
-                                funcs: vec![driver_target.func_id],
-                                types: Vec::new(),
-                                globals: Vec::new(),
-                            };
-                            crate::native_build::optimize_for_roots(&mut linked, &roots, opt_level);
-                            let pack_mode = baml_cranelift::PackMode::Single {
-                                func: driver_target.func_id,
-                                display_name: driver_target.display_name.clone(),
-                            };
-                            let exe = crate::pack_command::compile_temp_native_exe(
-                                "baml-test-ws-native-",
-                                "baml_test_ws_native",
-                                db,
-                                harness_root,
-                                &linked,
-                                &roots,
-                                &pack_mode,
-                                &native_flags,
-                                opt_level,
-                                reporter,
-                            )?;
-                            // Re-verify Tier 2 discovery guards AFTER compiling
-                            // the unified binary: if any guarded Rust input
-                            // changed during driver synthesis or Cargo build,
-                            // fall back to fresh per-package execution so every
-                            // test runs.
-                            let all_guards_fresh = run.iter().all(|(_, _, _, bi)| {
-                                let item = &batched[*bi];
-                                item.selected_impact.is_none()
-                                    || tier2_guards_fresh(&item.tier2_guards)
-                            });
-                            if !all_guards_fresh {
-                                reporter.warning(STALE_TIER2_RECOMPUTE_WARNING);
-                                return Ok(None);
-                            }
-                            let any_list =
-                                run.iter().all(|(_, _, _, bi)| batched[*bi].invocation.list);
-                            reporter.spin(
-                                if any_list { "Discovering" } else { "Running" },
-                                format!("tests ({} packages)", run.len()),
-                            );
-                            let exe_display = exe.path.display().to_string();
-                            let mut child = std::process::Command::new(&exe.path)
+                                let roots = baml_cranelift::CompileRoots {
+                                    funcs: vec![driver_target.func_id],
+                                    types: Vec::new(),
+                                    globals: Vec::new(),
+                                };
+                                crate::native_build::optimize_for_roots(
+                                    &mut linked,
+                                    &roots,
+                                    opt_level,
+                                );
+                                let pack_mode = baml_cranelift::PackMode::Single {
+                                    func: driver_target.func_id,
+                                    display_name: driver_target.display_name.clone(),
+                                };
+                                let exe = crate::pack_command::compile_temp_native_exe(
+                                    "baml-test-ws-native-",
+                                    "baml_test_ws_native",
+                                    db,
+                                    harness_root,
+                                    &linked,
+                                    &roots,
+                                    &pack_mode,
+                                    &native_flags,
+                                    opt_level,
+                                    reporter,
+                                )?;
+                                let any_list =
+                                    run.iter().all(|(_, _, _, bi)| batched[*bi].invocation.list);
+                                reporter.spin(
+                                    if any_list { "Discovering" } else { "Running" },
+                                    format!("tests ({} packages)", run.len()),
+                                );
+                                let exe_display = exe.path.display().to_string();
+                                let mut child = std::process::Command::new(&exe.path)
                                 .stdin(std::process::Stdio::null())
                                 .stdout(std::process::Stdio::piped())
                                 .stderr(std::process::Stdio::inherit())
@@ -2670,165 +2639,153 @@ impl TestArgs {
                                         "failed to execute unified native test binary {exe_display}"
                                     )
                                 })?;
-                            let stdout = child.stdout.take().expect("piped test stdout");
-                            let mut reader = std::io::BufReader::new(stdout);
-                            let framings: Vec<NativeTestFraming> = run
-                                .iter()
-                                .map(|(_, _, _, bi)| batched[*bi].framing.clone())
-                                .collect();
-                            let read_res =
-                                NativeTestFraming::read_multi_payloads_from(&framings, &mut reader);
-                            drop(reader);
-                            let child_status = child.wait().with_context(|| {
-                                format!("failed waiting for unified test runner {exe_display}")
-                            })?;
-                            drop(exe);
-                            if !child_status.success() {
-                                if batch_all_pure {
-                                    // Pure packages have no side effects, so isolated
-                                    // per-package fallback is safe and preserves healthy
-                                    // packages' results.
-                                    return Ok(None);
-                                }
-                                // Impure batch: do not re-run started side-effecting tests;
-                                // record the runner crash across the batch.
-                                let reason = format!(
-                                    "native test runner crashed or exited abnormally ({child_status}) without emitting a test report"
+                                let stdout = child.stdout.take().expect("piped test stdout");
+                                let mut reader = std::io::BufReader::new(stdout);
+                                let framings: Vec<NativeTestFraming> = run
+                                    .iter()
+                                    .map(|(_, _, _, bi)| batched[*bi].framing.clone())
+                                    .collect();
+                                let read_res = NativeTestFraming::read_multi_payloads_from(
+                                    &framings,
+                                    &mut reader,
                                 );
-                                crate::reporter::print_error(&reason);
-                                let mut outputs = Vec::with_capacity(run.len());
-                                for _ in &run {
-                                    let mut part = TestReport::default();
-                                    record_runner_crash(&mut part, reason.clone());
-                                    outputs.push(Some((ExitCode::Failure, part)));
+                                drop(reader);
+                                let child_status = child.wait().with_context(|| {
+                                    format!("failed waiting for unified test runner {exe_display}")
+                                })?;
+                                drop(exe);
+                                if !child_status.success() {
+                                    if batch_all_pure {
+                                        // Pure packages have no side effects, so isolated
+                                        // per-package fallback is safe and preserves healthy
+                                        // packages' results.
+                                        return Ok(None);
+                                    }
+                                    // Impure batch: do not re-run started side-effecting tests;
+                                    // record the runner crash across the batch.
+                                    let reason = format!(
+                                        "native test runner crashed or exited abnormally ({child_status}) without emitting a test report"
+                                    );
+                                    crate::reporter::print_error(&reason);
+                                    let mut outputs = Vec::with_capacity(run.len());
+                                    for _ in &run {
+                                        let mut part = TestReport::default();
+                                        record_runner_crash(&mut part, reason.clone());
+                                        outputs.push(Some((ExitCode::Failure, part)));
+                                    }
+                                    return Ok(Some(outputs));
                                 }
-                                return Ok(Some(outputs));
-                            }
-                            let payloads = read_res.with_context(|| {
+                                let payloads = read_res.with_context(|| {
                                 format!(
                                     "failed to read output from unified native test binary {exe_display}"
                                 )
                             })?;
 
-                            let mut outputs: Vec<BatchedOutcome> =
-                                (0..run.len()).map(|_| None).collect();
-                            let mut immediate_failed = false;
-                            for (pos, ((_, _, _, bi), maybe_payload)) in
-                                run.iter().zip(payloads).enumerate()
-                            {
-                                if immediate_failed {
-                                    break;
-                                }
-                                let item = &batched[*bi];
-                                let Some(payload) = maybe_payload else {
-                                    if batch_all_pure {
-                                        // Unexpected missing frame (e.g. early exit(0));
-                                        // pure batch can safely fall back per package.
-                                        return Ok(None);
+                                let mut outputs: Vec<BatchedOutcome> =
+                                    (0..run.len()).map(|_| None).collect();
+                                let mut immediate_failed = false;
+                                for (pos, ((_, _, _, bi), maybe_payload)) in
+                                    run.iter().zip(payloads).enumerate()
+                                {
+                                    if immediate_failed {
+                                        break;
                                     }
-                                    let mut part = TestReport::default();
-                                    let reason =
+                                    let item = &batched[*bi];
+                                    let Some(payload) = maybe_payload else {
+                                        if batch_all_pure {
+                                            // Unexpected missing frame (e.g. early exit(0));
+                                            // pure batch can safely fall back per package.
+                                            return Ok(None);
+                                        }
+                                        let mut part = TestReport::default();
+                                        let reason =
                                         "native test runner exited without emitting a test report"
                                             .to_string();
-                                    crate::reporter::print_error(&reason);
-                                    record_runner_crash(&mut part, reason);
-                                    outputs[pos] = Some((ExitCode::Failure, part));
-                                    continue;
-                                };
-                                let mut part = TestReport::default();
-                                let exit = if item.invocation.list {
-                                    let tests = parse_native_list_payload(&payload, &item.framing)?;
-                                    let st = list_tests(tests, &mut part);
-                                    attach_priorities(&mut part, &item.priorities);
-                                    st
-                                } else {
-                                    let flat =
-                                        parse_native_flat_report_payload(&payload, &item.framing)?;
-                                    // Passing pure-package runs are compiler-proven
-                                    // deterministic and independent of
-                                    // `pkg_max_concurrency` vs `max_concurrency`,
-                                    // so caching their passing report under
-                                    // `item.cache_slot` is sound even when the
-                                    // concurrency budget is split across parallel
-                                    // pure packages.
-                                    let cache_copy = ((batch_all_pure
-                                        || pkg_max_concurrency == max_concurrency)
-                                        && item.cache_slot.is_some()
-                                        && flat.failed == 0)
-                                        .then(|| flat.clone());
-                                    let mut summary = TestSummary::default();
-                                    let command_failed =
-                                        consume_flat_report(flat, &mut part, &mut summary);
-                                    if !command_failed
-                                        && let (Some((dir, key)), Some(cached_flat)) =
-                                            (&item.cache_slot, cache_copy)
+                                        crate::reporter::print_error(&reason);
+                                        record_runner_crash(&mut part, reason);
+                                        outputs[pos] = Some((ExitCode::Failure, part));
+                                        continue;
+                                    };
+                                    let mut part = TestReport::default();
+                                    let exit = if item.invocation.list {
+                                        let tests =
+                                            parse_native_list_payload(&payload, &item.framing)?;
+                                        let st = list_tests(tests, &mut part);
+                                        attach_priorities(&mut part, &item.priorities);
+                                        st
+                                    } else {
+                                        let flat = parse_native_flat_report_payload(
+                                            &payload,
+                                            &item.framing,
+                                        )?;
+                                        // Passing pure-package runs are compiler-proven
+                                        // deterministic and independent of
+                                        // `pkg_max_concurrency` vs `max_concurrency`,
+                                        // so caching their passing report under
+                                        // `item.cache_slot` is sound even when the
+                                        // concurrency budget is split across parallel
+                                        // pure packages.
+                                        let cache_copy = ((batch_all_pure
+                                            || pkg_max_concurrency == max_concurrency)
+                                            && item.cache_slot.is_some()
+                                            && flat.failed == 0)
+                                            .then(|| flat.clone());
+                                        let mut summary = TestSummary::default();
+                                        let command_failed =
+                                            consume_flat_report(flat, &mut part, &mut summary);
+                                        if !command_failed
+                                            && let (Some((dir, key)), Some(cached_flat)) =
+                                                (&item.cache_slot, cache_copy)
+                                        {
+                                            crate::test_cache::write_cached_report(
+                                                dir,
+                                                key,
+                                                &cached_flat,
+                                            );
+                                        }
+                                        finalize_test_report(
+                                            summary,
+                                            command_failed,
+                                            &item.priorities,
+                                            &mut part,
+                                        )
+                                    };
+                                    if item.invocation.fail_fast == FailFast::Immediate
+                                        && exit != ExitCode::Success
                                     {
-                                        crate::test_cache::write_cached_report(
-                                            dir,
-                                            key,
-                                            &cached_flat,
-                                        );
+                                        immediate_failed = true;
                                     }
-                                    finalize_test_report(
-                                        summary,
-                                        command_failed,
-                                        &item.priorities,
-                                        &mut part,
-                                    )
-                                };
-                                if item.invocation.fail_fast == FailFast::Immediate
-                                    && exit != ExitCode::Success
-                                {
-                                    immediate_failed = true;
+                                    outputs[pos] = Some((exit, part));
                                 }
-                                outputs[pos] = Some((exit, part));
-                            }
-                            Ok(Some(outputs))
-                        })(
-                        );
-                        match unified_attempt {
-                            Ok(Some(outputs)) => {
-                                unified_outputs = Some(outputs);
-                            }
-                            Ok(None) | Err(_) => {
-                                shared_db_poisoned = true;
+                                Ok(Some(outputs))
+                            })(
+                            );
+                            match unified_attempt {
+                                Ok(Some(outputs)) => {
+                                    unified_outputs = Some(outputs);
+                                }
+                                Ok(None) | Err(_) => {
+                                    shared_db_poisoned = true;
+                                }
                             }
                         }
-                    }
 
-                    let run_len = run.len();
-                    for (pos, (name, label, immediate, batch_idx)) in run.into_iter().enumerate() {
-                        listed |= batched[batch_idx].invocation.list;
-                        let (exit, mut part) = if let Some(outputs) = unified_outputs.as_mut() {
-                            let Some((exit, mut part)) = outputs[pos].take() else {
-                                break 'merge;
-                            };
-                            part.why = std::mem::take(&mut batched[batch_idx].why);
-                            (exit, part)
-                        } else if !shared_db_poisoned && let Some((db, _)) = shared_db.as_mut() {
-                            let item = &mut batched[batch_idx];
-                            let resolved = &resolved_projects[item.resolved_idx];
-                            let run_single = (|| -> Result<(ExitCode, TestReport)> {
-                                let occupied: Vec<PathBuf> = resolved
-                                    .package
-                                    .files
-                                    .iter()
-                                    .map(|(p, _)| p.clone())
-                                    .collect();
-                                let driver_path =
-                                    synthetic_test_driver_path(&resolved.package.root, &occupied);
-                                let exe = loop {
-                                    if item.selected_impact.is_some()
-                                        && !tier2_guards_fresh(&item.tier2_guards)
-                                    {
-                                        item.selected_impact = None;
-                                        item.cache_slot = None;
-                                        replace_why_with_stale_fallback(&mut item.why);
-                                        if !item.invocation.fail_fast_explicit {
-                                            item.fail_fast = FailFast::Off;
-                                        }
-                                        reporter.warning(STALE_TIER2_FALLBACK_WARNING);
-                                    }
+                        let run_len = run.len();
+                        for (pos, (name, label, immediate, batch_idx)) in
+                            run.into_iter().enumerate()
+                        {
+                            listed |= batched[batch_idx].invocation.list;
+                            let (exit, mut part) = if let Some(outputs) = unified_outputs.as_mut() {
+                                let Some((exit, mut part)) = outputs[pos].take() else {
+                                    break 'merge;
+                                };
+                                part.why = std::mem::take(&mut batched[batch_idx].why);
+                                (exit, part)
+                            } else if !shared_db_poisoned && let Some((db, _)) = shared_db.as_mut()
+                            {
+                                let item = &batched[batch_idx];
+                                let resolved = &resolved_projects[item.resolved_idx];
+                                let run_single = (|| -> Result<(ExitCode, TestReport)> {
                                     let driver_source = render_native_test_driver(
                                         &item.driver_fn_name,
                                         &item.framing,
@@ -2840,6 +2797,16 @@ impl TestArgs {
                                         max_concurrency,
                                         test_timeout_ms,
                                         item.fail_fast,
+                                    );
+                                    let occupied: Vec<PathBuf> = resolved
+                                        .package
+                                        .files
+                                        .iter()
+                                        .map(|(p, _)| p.clone())
+                                        .collect();
+                                    let driver_path = synthetic_test_driver_path(
+                                        &resolved.package.root,
+                                        &occupied,
                                     );
                                     db.add_test_driver(item.root, &driver_path, &driver_source)?;
 
@@ -2905,163 +2872,222 @@ impl TestArgs {
                                         opt_level,
                                         reporter,
                                     )?;
-                                    if item.selected_impact.is_some()
-                                        && !tier2_guards_fresh(&item.tier2_guards)
-                                    {
-                                        item.selected_impact = None;
-                                        item.cache_slot = None;
-                                        replace_why_with_stale_fallback(&mut item.why);
-                                        if !item.invocation.fail_fast_explicit {
-                                            item.fail_fast = FailFast::Off;
-                                        }
-                                        reporter.warning(
-                                            "Rust inputs changed after discovery; rebuilding to run every test",
-                                        );
-                                        continue;
-                                    }
-                                    break exe;
-                                };
-                                reporter.spin(
-                                    if item.invocation.list {
-                                        "Discovering"
-                                    } else {
-                                        "Running"
-                                    },
-                                    "tests",
-                                );
-                                let exe_display = exe.path.display().to_string();
-                                let mut child = std::process::Command::new(&exe.path)
-                                    .stdin(std::process::Stdio::null())
-                                    .stdout(std::process::Stdio::piped())
-                                    .stderr(std::process::Stdio::inherit())
-                                    .spawn()
-                                    .with_context(|| {
-                                        format!(
-                                            "failed to execute native test binary {exe_display}"
-                                        )
+                                    reporter.spin(
+                                        if item.invocation.list {
+                                            "Discovering"
+                                        } else {
+                                            "Running"
+                                        },
+                                        "tests",
+                                    );
+                                    let exe_display = exe.path.display().to_string();
+                                    let mut child = std::process::Command::new(&exe.path)
+                                        .stdin(std::process::Stdio::null())
+                                        .stdout(std::process::Stdio::piped())
+                                        .stderr(std::process::Stdio::inherit())
+                                        .spawn()
+                                        .with_context(|| {
+                                            format!(
+                                                "failed to execute native test binary {exe_display}"
+                                            )
+                                        })?;
+                                    let stdout = child.stdout.take().expect("piped test stdout");
+                                    let mut reader = std::io::BufReader::new(stdout);
+                                    let read_res = item.framing.read_payload_from(&mut reader);
+                                    drop(reader);
+                                    let child_status = child.wait().with_context(|| {
+                                        format!("failed waiting for test runner {exe_display}")
                                     })?;
-                                let stdout = child.stdout.take().expect("piped test stdout");
-                                let mut reader = std::io::BufReader::new(stdout);
-                                let read_res = item.framing.read_payload_from(&mut reader);
-                                drop(reader);
-                                let child_status = child.wait().with_context(|| {
-                                    format!("failed waiting for test runner {exe_display}")
-                                })?;
-                                drop(exe);
-                                let framed = read_res.with_context(|| {
+                                    drop(exe);
+                                    let framed = read_res.with_context(|| {
                                     format!(
                                         "failed to read output from native test binary {exe_display}"
                                     )
                                 })?;
-                                let mut part = TestReport::default();
-                                let exit = match framed {
-                                    None => {
-                                        let reason = if child_status.success() {
-                                            "native test runner exited without emitting a test report"
+                                    let mut part = TestReport::default();
+                                    let exit = match framed {
+                                        None => {
+                                            let reason = if child_status.success() {
+                                                "native test runner exited without emitting a test report"
                                                 .to_string()
-                                        } else {
-                                            format!(
-                                                "native test runner crashed or exited abnormally ({child_status}) without emitting a test report"
-                                            )
-                                        };
-                                        crate::reporter::print_error(&reason);
-                                        record_runner_crash(&mut part, reason);
-                                        ExitCode::Failure
-                                    }
-                                    Some(_) if !child_status.success() => {
-                                        let reason = format!(
-                                            "native test runner exited with status {child_status} after emitting output"
-                                        );
-                                        crate::reporter::print_error(&reason);
-                                        record_runner_crash(&mut part, reason);
-                                        ExitCode::Failure
-                                    }
-                                    Some(payload) if item.invocation.list => {
-                                        let tests =
-                                            parse_native_list_payload(&payload, &item.framing)?;
-                                        let st = list_tests(tests, &mut part);
-                                        attach_priorities(&mut part, &item.priorities);
-                                        st
-                                    }
-                                    Some(payload) => {
-                                        let flat = parse_native_flat_report_payload(
-                                            &payload,
-                                            &item.framing,
-                                        )?;
-                                        let cache_copy = (item.cache_slot.is_some()
-                                            && flat.failed == 0)
-                                            .then(|| flat.clone());
-                                        let mut summary = TestSummary::default();
-                                        let command_failed =
-                                            consume_flat_report(flat, &mut part, &mut summary);
-                                        if !command_failed
-                                            && let (Some((dir, key)), Some(cached_flat)) =
-                                                (&item.cache_slot, cache_copy)
-                                        {
-                                            crate::test_cache::write_cached_report(
-                                                dir,
-                                                key,
-                                                &cached_flat,
-                                            );
+                                            } else {
+                                                format!(
+                                                    "native test runner crashed or exited abnormally ({child_status}) without emitting a test report"
+                                                )
+                                            };
+                                            crate::reporter::print_error(&reason);
+                                            record_runner_crash(&mut part, reason);
+                                            ExitCode::Failure
                                         }
-                                        finalize_test_report(
-                                            summary,
-                                            command_failed,
-                                            &item.priorities,
-                                            &mut part,
-                                        )
+                                        Some(_) if !child_status.success() => {
+                                            let reason = format!(
+                                                "native test runner exited with status {child_status} after emitting output"
+                                            );
+                                            crate::reporter::print_error(&reason);
+                                            record_runner_crash(&mut part, reason);
+                                            ExitCode::Failure
+                                        }
+                                        Some(payload) if item.invocation.list => {
+                                            let tests =
+                                                parse_native_list_payload(&payload, &item.framing)?;
+                                            let st = list_tests(tests, &mut part);
+                                            attach_priorities(&mut part, &item.priorities);
+                                            st
+                                        }
+                                        Some(payload) => {
+                                            let flat = parse_native_flat_report_payload(
+                                                &payload,
+                                                &item.framing,
+                                            )?;
+                                            let cache_copy = (item.cache_slot.is_some()
+                                                && flat.failed == 0)
+                                                .then(|| flat.clone());
+                                            let mut summary = TestSummary::default();
+                                            let command_failed =
+                                                consume_flat_report(flat, &mut part, &mut summary);
+                                            if !command_failed
+                                                && let (Some((dir, key)), Some(cached_flat)) =
+                                                    (&item.cache_slot, cache_copy)
+                                            {
+                                                crate::test_cache::write_cached_report(
+                                                    dir,
+                                                    key,
+                                                    &cached_flat,
+                                                );
+                                            }
+                                            finalize_test_report(
+                                                summary,
+                                                command_failed,
+                                                &item.priorities,
+                                                &mut part,
+                                            )
+                                        }
+                                    };
+                                    Ok((exit, part))
+                                })();
+                                let (exit, mut part) = match run_single {
+                                    Ok(res) => res,
+                                    Err(error) => {
+                                        crate::reporter::print_anyhow_error(&error);
+                                        (ExitCode::Failure, TestReport::default())
                                     }
                                 };
-                                Ok((exit, part))
-                            })();
-                            let (exit, mut part) = match run_single {
-                                Ok(res) => res,
-                                Err(error) => {
-                                    crate::reporter::print_anyhow_error(&error);
-                                    (ExitCode::Failure, TestReport::default())
-                                }
-                            };
-                            part.why = std::mem::take(&mut batched[batch_idx].why);
-                            (exit, part)
-                        } else {
-                            // Unified build/run failed (mutating `shared_db`), so
-                            // open a clean per-package session to isolate errors.
-                            let item = &batched[batch_idx];
-                            let mut part = TestReport::default();
-                            let pre = PrecomputedImpact {
-                                selected: item.selected_impact.clone(),
-                                fail_fast: item.fail_fast,
-                                why: item.why.clone(),
-                                tier2_guards: item.tier2_guards.clone(),
-                            };
-                            let ran =
-                                ProjectSession::open_package(&item.selected).and_then(|session| {
-                                    let mut errors = None;
-                                    let ran = self.execute_package(
-                                        session,
-                                        item.invocation.clone(),
-                                        Some(pre),
-                                        reporter,
-                                        &mut part,
-                                        &mut errors,
-                                    );
-                                    if let Some(errs) = errors
-                                        && !refused_rendered.contains(&errs)
-                                    {
-                                        refused_rendered.push(errs);
+                                part.why = std::mem::take(&mut batched[batch_idx].why);
+                                (exit, part)
+                            } else {
+                                // Unified build/run failed (mutating `shared_db`), so
+                                // open a clean per-package session to isolate errors.
+                                let item = &batched[batch_idx];
+                                let mut part = TestReport::default();
+                                let pre = PrecomputedImpact {
+                                    selected: item.selected_impact.clone(),
+                                    fail_fast: item.fail_fast,
+                                    why: item.why.clone(),
+                                };
+                                let ran = ProjectSession::open_package(&item.selected).and_then(
+                                    |session| {
+                                        let mut errors = None;
+                                        let ran = self.execute_package(
+                                            session,
+                                            item.invocation.clone(),
+                                            Some(pre),
+                                            reporter,
+                                            &mut part,
+                                            &mut errors,
+                                        );
+                                        if let Some(errs) = errors
+                                            && !refused_rendered.contains(&errs)
+                                        {
+                                            refused_rendered.push(errs);
+                                        }
+                                        ran
+                                    },
+                                );
+                                let exit = match ran {
+                                    Ok(ran) => ran,
+                                    Err(error) => {
+                                        crate::reporter::print_anyhow_error(&error);
+                                        ExitCode::Failure
                                     }
-                                    ran
-                                });
-                            let exit = match ran {
-                                Ok(ran) => ran,
-                                Err(error) => {
-                                    crate::reporter::print_anyhow_error(&error);
-                                    ExitCode::Failure
-                                }
+                                };
+                                (exit, part)
                             };
-                            (exit, part)
+                            if exit != ExitCode::Success {
+                                if part.summary.is_none() {
+                                    unfinished.push(format!("`{name}`"));
+                                    if !listed {
+                                        part.summary = Some(TestSummary::could_not_run(&name));
+                                    }
+                                }
+                                if status == ExitCode::Success {
+                                    status = exit;
+                                }
+                            }
+                            for test in &mut part.tests {
+                                test.package.clone_from(&label);
+                            }
+                            report.merge(part);
+                            if immediate && exit != ExitCode::Success {
+                                if let Some(summary) = &mut report.summary
+                                    && (pos + 1 < run_len
+                                        || iter.peek().is_some()
+                                        || !next_wave_runs.is_empty())
+                                {
+                                    summary.skipped_unknown = true;
+                                }
+                                stopped_by_immediate = true;
+                                break 'merge;
+                            }
+                        }
+                    }
+                    PkgResult::Isolated {
+                        selected,
+                        invocation,
+                        precomputed,
+                    } => {
+                        let immediate = invocation.fail_fast == FailFast::Immediate;
+                        listed |= invocation.list;
+                        let (name, label) = (selected.name.clone(), invocation.package.clone());
+                        let mut part = TestReport::default();
+                        let resolved_fresh = match resolve_package(&selected) {
+                            Ok(resolved) => {
+                                let is_empty = resolved.package.files.is_empty()
+                                    && resolved.dependencies.iter().all(|dep| dep.files.is_empty());
+                                if is_empty {
+                                    empty.push(resolved.package.root.display().to_string());
+                                    continue;
+                                }
+                                Ok(resolved)
+                            }
+                            Err(error) => Err(error),
                         };
-                        if exit != ExitCode::Success {
+                        let ran = resolved_fresh
+                            .and_then(ProjectSession::from_resolved)
+                            .and_then(|session| {
+                                let mut errors = None;
+                                let ran = self.execute_package(
+                                    session,
+                                    *invocation,
+                                    precomputed.map(|p| *p),
+                                    reporter,
+                                    &mut part,
+                                    &mut errors,
+                                );
+                                if let Some(errs) = errors
+                                    && !refused_rendered.contains(&errs)
+                                {
+                                    refused_rendered.push(errs);
+                                }
+                                ran
+                            });
+                        let ran = match ran {
+                            Ok(ran) => ran,
+                            Err(error) => {
+                                crate::reporter::print_anyhow_error(&error);
+                                ExitCode::Failure
+                            }
+                        };
+                        if ran != ExitCode::Success {
                             if part.summary.is_none() {
                                 unfinished.push(format!("`{name}`"));
                                 if !listed {
@@ -3069,95 +3095,40 @@ impl TestArgs {
                                 }
                             }
                             if status == ExitCode::Success {
-                                status = exit;
+                                status = ran;
                             }
                         }
                         for test in &mut part.tests {
                             test.package.clone_from(&label);
                         }
                         report.merge(part);
-                        if immediate && exit != ExitCode::Success {
+                        if immediate && ran != ExitCode::Success {
                             if let Some(summary) = &mut report.summary
-                                && (pos + 1 < run_len || iter.peek().is_some())
+                                && (iter.peek().is_some() || !next_wave_runs.is_empty())
                             {
                                 summary.skipped_unknown = true;
                             }
-                            break 'merge;
+                            stopped_by_immediate = true;
+                            break;
                         }
-                    }
-                }
-                PkgResult::Isolated {
-                    selected,
-                    invocation,
-                    precomputed,
-                } => {
-                    let immediate = invocation.fail_fast == FailFast::Immediate;
-                    listed |= invocation.list;
-                    let (name, label) = (selected.name.clone(), invocation.package.clone());
-                    let mut part = TestReport::default();
-                    let resolved_fresh = match resolve_package(&selected) {
-                        Ok(resolved) => {
-                            let is_empty = resolved.package.files.is_empty()
-                                && resolved.dependencies.iter().all(|dep| dep.files.is_empty());
-                            if is_empty {
-                                empty.push(resolved.package.root.display().to_string());
-                                continue;
-                            }
-                            Ok(resolved)
-                        }
-                        Err(error) => Err(error),
-                    };
-                    let ran = resolved_fresh
-                        .and_then(ProjectSession::from_resolved)
-                        .and_then(|session| {
-                            let mut errors = None;
-                            let ran = self.execute_package(
-                                session,
-                                *invocation,
-                                precomputed.map(|p| *p),
-                                reporter,
-                                &mut part,
-                                &mut errors,
-                            );
-                            if let Some(errs) = errors
-                                && !refused_rendered.contains(&errs)
-                            {
-                                refused_rendered.push(errs);
-                            }
-                            ran
-                        });
-                    let ran = match ran {
-                        Ok(ran) => ran,
-                        Err(error) => {
-                            crate::reporter::print_anyhow_error(&error);
-                            ExitCode::Failure
-                        }
-                    };
-                    if ran != ExitCode::Success {
-                        if part.summary.is_none() {
-                            unfinished.push(format!("`{name}`"));
-                            if !listed {
-                                part.summary = Some(TestSummary::could_not_run(&name));
-                            }
-                        }
-                        if status == ExitCode::Success {
-                            status = ran;
-                        }
-                    }
-                    for test in &mut part.tests {
-                        test.package.clone_from(&label);
-                    }
-                    report.merge(part);
-                    if immediate && ran != ExitCode::Success {
-                        if let Some(summary) = &mut report.summary
-                            && iter.peek().is_some()
-                        {
-                            summary.skipped_unknown = true;
-                        }
-                        break;
                     }
                 }
             }
+
+            if !reached_refused_errors.is_empty()
+                && let Some((db, _)) = &shared_db
+            {
+                let shared_rendered =
+                    crate::check_command::render_project_diagnostics(db, &reached_refused_errors);
+                if !refused_rendered.contains(&shared_rendered) {
+                    refused_rendered.push(shared_rendered);
+                }
+            }
+
+            if stopped_by_immediate {
+                break 'waves;
+            }
+            remaining_runs = next_wave_runs;
         }
 
         if report.tests.is_empty()
@@ -3170,16 +3141,6 @@ impl TestArgs {
                 empty.join(", ")
             ));
             return Ok(crate::ExitCode::Failure);
-        }
-
-        if !reached_refused_errors.is_empty()
-            && let Some((db, _)) = &shared_db
-        {
-            let shared_rendered =
-                crate::check_command::render_project_diagnostics(db, &reached_refused_errors);
-            if !refused_rendered.contains(&shared_rendered) {
-                refused_rendered.insert(0, shared_rendered);
-            }
         }
 
         for rendered in &refused_rendered {
@@ -3274,76 +3235,79 @@ impl TestArgs {
             SkippedByImmediate,
         }
 
-        // 1. Resolve all packages once.
-        let mut slots = Vec::with_capacity(runs.len());
-        let mut resolved_projects: Vec<ResolvedProject> = Vec::new();
-        for (selected, invocation) in runs {
-            match resolve_package(&selected) {
-                Ok(resolved) => {
-                    let is_empty = resolved.package.files.is_empty()
-                        && resolved.dependencies.iter().all(|dep| dep.files.is_empty());
-                    if is_empty {
-                        slots.push(Slot::Empty {
-                            path: resolved.package.root.display().to_string(),
-                            selected,
-                            invocation: Box::new(invocation),
-                        });
-                    } else {
-                        let resolved_idx = resolved_projects.len();
-                        resolved_projects.push(resolved);
-                        slots.push(Slot::Resolved {
-                            selected,
-                            invocation: Box::new(invocation),
-                            resolved_idx,
-                        });
-                    }
-                }
-                Err(error) => {
-                    slots.push(Slot::LoadError {
-                        selected,
-                        invocation: Box::new(invocation),
-                        error,
-                    });
-                }
-            }
-        }
+        let mut status = ExitCode::Success;
+        let mut listed = false;
+        let mut empty = Vec::new();
+        let mut unfinished = Vec::new();
+        let mut refused_rendered: Vec<String> = Vec::new();
+        let mut remaining_runs = runs;
 
-        // 2. ONE shared Salsa DB + ONE diagnostics pass.
-        let shared_db = if resolved_projects.is_empty() {
-            None
-        } else {
-            Some(build_db_from_packages(&resolved_projects)?)
-        };
-        let mut refused_errors: Vec<Vec<baml_db::baml_compiler_diagnostics::Diagnostic>> =
-            vec![Vec::new(); resolved_projects.len()];
-        let mut valid_worlds: Vec<bool> = vec![false; resolved_projects.len()];
-        let mut has_throwing_init: Vec<bool> = vec![false; resolved_projects.len()];
-        let diagnostics = shared_db
-            .as_ref()
-            .map(|(db, _)| baml_db::ProjectDiagnostics::collect(db));
-        if let (Some((db, roots)), Some(diags)) = (&shared_db, &diagnostics) {
-            for (idx, &root) in roots.iter().enumerate() {
-                match baml_db::CheckedWorld::check(diags, root) {
-                    Ok(_) => {
-                        valid_worlds[idx] = true;
-                        has_throwing_init[idx] = world_has_throwing_init(diags, db, root);
+        'waves: while !remaining_runs.is_empty() {
+            // 1. Resolve this wave's packages once.
+            let mut slots = Vec::with_capacity(remaining_runs.len());
+            let mut resolved_projects: Vec<ResolvedProject> = Vec::new();
+            for (selected, invocation) in remaining_runs {
+                match resolve_package(&selected) {
+                    Ok(resolved) => {
+                        let is_empty = resolved.package.files.is_empty()
+                            && resolved.dependencies.iter().all(|dep| dep.files.is_empty());
+                        if is_empty {
+                            slots.push(Slot::Empty {
+                                path: resolved.package.root.display().to_string(),
+                                selected,
+                                invocation: Box::new(invocation),
+                            });
+                        } else {
+                            let resolved_idx = resolved_projects.len();
+                            resolved_projects.push(resolved);
+                            slots.push(Slot::Resolved {
+                                selected,
+                                invocation: Box::new(invocation),
+                                resolved_idx,
+                            });
+                        }
                     }
-                    Err(refused) => {
-                        refused_errors[idx] = refused.errors().to_vec();
+                    Err(error) => {
+                        slots.push(Slot::LoadError {
+                            selected,
+                            invocation: Box::new(invocation),
+                            error,
+                        });
                     }
                 }
             }
-        }
 
-        // 3. ONE workspace impact analysis + ONE deduplicated selection summary.
-        let (mut precomputed_map, static_facts_map, mut impact_errors) =
-            if let Some((db, roots)) = &shared_db {
+            // 2. ONE shared Salsa DB + ONE diagnostics pass for this wave.
+            let shared_db = if resolved_projects.is_empty() {
+                None
+            } else {
+                Some(build_db_from_packages(&resolved_projects)?)
+            };
+            let mut refused_errors: Vec<Vec<baml_db::baml_compiler_diagnostics::Diagnostic>> =
+                vec![Vec::new(); resolved_projects.len()];
+            let mut valid_worlds: Vec<bool> = vec![false; resolved_projects.len()];
+            let mut has_throwing_init: Vec<bool> = vec![false; resolved_projects.len()];
+            let diagnostics = shared_db
+                .as_ref()
+                .map(|(db, _)| baml_db::ProjectDiagnostics::collect(db));
+            if let (Some((db, roots)), Some(diags)) = (&shared_db, &diagnostics) {
+                for (idx, &root) in roots.iter().enumerate() {
+                    match baml_db::CheckedWorld::check(diags, root) {
+                        Ok(_) => {
+                            valid_worlds[idx] = true;
+                            has_throwing_init[idx] = world_has_throwing_init(diags, db, root);
+                        }
+                        Err(refused) => {
+                            refused_errors[idx] = refused.errors().to_vec();
+                        }
+                    }
+                }
+            }
+
+            // 3. ONE workspace impact analysis (summary deferred until wave
+            //    boundaries are fixed so deferred packages are never printed twice).
+            let mut computed_plan = if let Some((db, roots)) = &shared_db {
                 let mut plan_items: Vec<WorkspacePlanInput<'_>> = Vec::new();
-                // Keep multi-package upfront planning strictly read-only: only
-                // allow Tier 2 speculative Cargo builds when planning a single
-                // package so planning can never run build scripts or mutate
-                // files before another package's turn.
-                let allow_tier2_build = slots.len() == 1;
                 for slot in &slots {
                     match slot {
                         Slot::Empty { .. } => {}
@@ -3377,12 +3341,12 @@ impl TestArgs {
                                 name: &selected.name,
                                 resolved: &resolved_projects[*resolved_idx],
                                 invocation,
-                                allow_tier2_build,
+                                allow_tier2_build: false,
                             });
                         }
                     }
                 }
-                match plan_workspace_impacts(db, &plan_items, reporter) {
+                match compute_workspace_impacts(db, &plan_items) {
                     Ok(planned) => planned,
                     Err(e) => {
                         crate::reporter::print_anyhow_error(&e);
@@ -3390,103 +3354,63 @@ impl TestArgs {
                     }
                 }
             } else {
-                (
-                    std::collections::HashMap::new(),
-                    std::collections::HashMap::new(),
-                    std::collections::HashMap::new(),
-                )
+                ComputedWorkspacePlan::default()
             };
 
-        // 4. Plan actions + safe short-circuiting.
-        let mut actions: Vec<VmAction> = Vec::with_capacity(slots.len());
-        let mut stopped_early = false;
-        let mut seen_impure_executor = false;
-        let mut active_vm_indices: Vec<(usize, String)> = Vec::new();
-        let mut active_vm_count = 0usize;
-        let mut active_vm_all_list = true;
+            // 4. Plan actions + safe short-circuiting.
+            let mut actions: Vec<VmAction> = Vec::with_capacity(slots.len());
+            let mut stopped_early = false;
+            let mut seen_impure_executor = false;
+            let mut next_wave_runs: Vec<(Selected, TestInvocation)> = Vec::new();
+            let mut planned_in_wave: std::collections::HashSet<usize> =
+                std::collections::HashSet::new();
+            let mut active_vm_indices: Vec<(usize, String)> = Vec::new();
+            let mut active_vm_count = 0usize;
+            let mut active_vm_all_list = true;
 
-        for slot in slots {
-            if stopped_early {
-                actions.push(VmAction::SkippedByImmediate);
-                continue;
-            }
-            // Once an earlier impure package may write files on disk (during
-            // test execution OR `--list` collector evaluation), do not commit
-            // to cached `Empty`, `LoadError`, `CompileFailed`, `impact_errors`,
-            // or `NoTests` short-circuits for later packages; reopen them fresh
-            // from disk after the earlier package finishes.
-            if seen_impure_executor {
-                let (selected, invocation) = match slot {
-                    Slot::Empty {
-                        selected,
-                        invocation,
-                        ..
-                    }
-                    | Slot::LoadError {
-                        selected,
-                        invocation,
-                        ..
-                    }
-                    | Slot::Resolved {
-                        selected,
-                        invocation,
-                        ..
-                    } => (selected, invocation),
-                };
-                actions.push(VmAction::RunOther {
-                    selected,
-                    invocation,
-                });
-                continue;
-            }
-            match slot {
-                Slot::Empty { path, .. } => actions.push(VmAction::Empty(path)),
-                Slot::LoadError {
-                    selected,
-                    invocation,
-                    error,
-                } => {
-                    let immediate = invocation.fail_fast == FailFast::Immediate;
-                    let list = invocation.list;
-                    crate::reporter::print_anyhow_error(&error);
-                    actions.push(VmAction::Done {
-                        name: selected.name.clone(),
-                        label: None,
-                        immediate,
-                        list,
-                        exit: ExitCode::Failure,
-                        part: TestReport::default(),
-                    });
-                    if immediate {
-                        stopped_early = true;
-                    }
+            for slot in slots {
+                if stopped_early {
+                    actions.push(VmAction::SkippedByImmediate);
+                    continue;
                 }
-                Slot::Resolved {
-                    selected,
-                    invocation,
-                    resolved_idx,
-                } => {
-                    let name = selected.name.clone();
-                    let label = invocation.package.clone();
-                    let immediate = invocation.fail_fast == FailFast::Immediate;
-                    let list = invocation.list;
-                    if !valid_worlds[resolved_idx] {
-                        actions.push(VmAction::CompileFailed {
-                            name,
-                            immediate,
-                            list,
-                            resolved_idx,
-                        });
-                        if immediate {
-                            stopped_early = true;
+                // Once an earlier impure package may write files on disk (during
+                // test execution OR impure `--list` collector evaluation), defer
+                // remaining packages to the next wave so they reopen fresh from
+                // disk TOGETHER in ONE shared Salsa DB instead of one DB per
+                // package.
+                if seen_impure_executor {
+                    let (selected, invocation) = match slot {
+                        Slot::Empty {
+                            selected,
+                            invocation,
+                            ..
                         }
-                        continue;
-                    }
-
-                    if let Some(err) = impact_errors.remove(&resolved_idx) {
-                        crate::reporter::print_anyhow_error(&err);
+                        | Slot::LoadError {
+                            selected,
+                            invocation,
+                            ..
+                        }
+                        | Slot::Resolved {
+                            selected,
+                            invocation,
+                            ..
+                        } => (selected, *invocation),
+                    };
+                    next_wave_runs.push((selected, invocation));
+                    continue;
+                }
+                match slot {
+                    Slot::Empty { path, .. } => actions.push(VmAction::Empty(path)),
+                    Slot::LoadError {
+                        selected,
+                        invocation,
+                        error,
+                    } => {
+                        let immediate = invocation.fail_fast == FailFast::Immediate;
+                        let list = invocation.list;
+                        crate::reporter::print_anyhow_error(&error);
                         actions.push(VmAction::Done {
-                            name,
+                            name: selected.name.clone(),
                             label: None,
                             immediate,
                             list,
@@ -3496,349 +3420,250 @@ impl TestArgs {
                         if immediate {
                             stopped_early = true;
                         }
-                        continue;
                     }
+                    Slot::Resolved {
+                        selected,
+                        invocation,
+                        resolved_idx,
+                    } => {
+                        let name = selected.name.clone();
+                        let label = invocation.package.clone();
+                        let immediate = invocation.fail_fast == FailFast::Immediate;
+                        let list = invocation.list;
+                        if !valid_worlds[resolved_idx] {
+                            actions.push(VmAction::CompileFailed {
+                                name,
+                                immediate,
+                                list,
+                                resolved_idx,
+                            });
+                            if immediate {
+                                stopped_early = true;
+                            }
+                            continue;
+                        }
 
-                    let mut precomputed =
-                        precomputed_map
+                        planned_in_wave.insert(resolved_idx);
+
+                        if let Some(err) = computed_plan.errors.remove(&resolved_idx) {
+                            crate::reporter::print_anyhow_error(&err);
+                            actions.push(VmAction::Done {
+                                name,
+                                label: None,
+                                immediate,
+                                list,
+                                exit: ExitCode::Failure,
+                                part: TestReport::default(),
+                            });
+                            if immediate {
+                                stopped_early = true;
+                            }
+                            continue;
+                        }
+
+                        let precomputed = computed_plan
+                            .precomputed
                             .remove(&resolved_idx)
                             .unwrap_or(PrecomputedImpact {
                                 selected: None,
                                 fail_fast: invocation.fail_fast,
                                 why: Vec::new(),
-                                tier2_guards: Vec::new(),
                             });
-                    if precomputed.selected.is_some()
-                        && !tier2_guards_fresh(&precomputed.tier2_guards)
-                    {
-                        precomputed.selected = None;
-                        if !invocation.fail_fast_explicit {
-                            precomputed.fail_fast = FailFast::Off;
-                        }
-                    }
-                    let facts = static_facts_map.get(&resolved_idx).copied();
-                    let lib_overrides_ok = if invocation.native && invocation.recipe.is_none() {
-                        let target_triple = crate::native_link::host_target_triple();
-                        crate::test_cache::native_lib_overrides_valid(
-                            invocation.native_flags.runtime_lib.as_deref(),
-                            invocation.native_flags.std_lib_dir.as_deref(),
-                            &target_triple,
-                        )
-                    } else {
-                        invocation.recipe.is_none()
-                    };
-                    let (db, roots) = shared_db
-                        .as_ref()
-                        .expect("shared_db exists when resolved_projects is non-empty");
-                    let is_pure = crate::test_cache::is_package_pure(db, roots[resolved_idx]);
-                    if let Some(facts) = facts
-                        && lib_overrides_ok
-                        && can_short_circuit_package(
-                            has_throwing_init[resolved_idx],
-                            facts,
-                            precomputed.selected.as_ref(),
-                        )
-                    {
-                        let part = TestReport {
-                            tests: Vec::new(),
-                            summary: (!list).then(TestSummary::no_tests_selected),
-                            why: precomputed.why,
+                        let facts = computed_plan.static_facts.get(&resolved_idx).copied();
+                        let lib_overrides_ok = if invocation.native && invocation.recipe.is_none() {
+                            let target_triple = crate::native_link::host_target_triple();
+                            crate::test_cache::native_lib_overrides_valid(
+                                invocation.native_flags.runtime_lib.as_deref(),
+                                invocation.native_flags.std_lib_dir.as_deref(),
+                                &target_triple,
+                            )
+                        } else {
+                            invocation.recipe.is_none()
                         };
-                        actions.push(VmAction::Done {
-                            name,
-                            label,
-                            immediate,
-                            list,
-                            exit: ExitCode::Success,
-                            part,
-                        });
-                        continue;
-                    }
-
-                    if !is_pure {
-                        seen_impure_executor = true;
-                    }
-                    if invocation.native || invocation.recipe.is_some() {
-                        actions.push(VmAction::RunOther {
-                            selected,
-                            invocation,
-                        });
-                    } else {
-                        if let Some(rev) = &invocation.since
-                            && !invocation.no_prioritization
+                        let (db, roots) = shared_db
+                            .as_ref()
+                            .expect("shared_db exists when resolved_projects is non-empty");
+                        let is_pure = crate::test_cache::is_package_pure(db, roots[resolved_idx]);
+                        let may_mutate_disk = if list {
+                            !is_pure && facts.is_none_or(|f| f.has_impure_discovery)
+                        } else {
+                            !is_pure
+                        };
+                        if let Some(facts) = facts
+                            && lib_overrides_ok
+                            && can_short_circuit_package(
+                                has_throwing_init[resolved_idx],
+                                facts,
+                                precomputed.selected.as_ref(),
+                            )
                         {
-                            active_vm_indices.push((resolved_idx, rev.clone()));
-                        }
-                        active_vm_count += 1;
-                        active_vm_all_list &= list;
-                        actions.push(VmAction::RunVm {
-                            name,
-                            label,
-                            immediate,
-                            list,
-                            is_pure,
-                            resolved_idx,
-                            invocation,
-                            precomputed: Box::new(precomputed),
-                        });
-                    }
-                }
-            }
-        }
-
-        // 5. Compute change priorities ONLY for active VM packages (in parallel).
-        let mut priorities_by_idx: std::collections::HashMap<usize, Vec<(String, f64)>> =
-            std::collections::HashMap::new();
-        if let Some((db, roots)) = &shared_db
-            && !active_vm_indices.is_empty()
-        {
-            baml_db::prime_inference_parallel(db);
-            let prio_jobs: Vec<(
-                usize,
-                baml_db::ProjectDatabase,
-                baml_db::SourceRoot,
-                PathBuf,
-                String,
-            )> = active_vm_indices
-                .into_iter()
-                .map(|(resolved_idx, rev)| {
-                    (
-                        resolved_idx,
-                        db.clone(),
-                        roots[resolved_idx],
-                        resolved_projects[resolved_idx].package.root.clone(),
-                        rev,
-                    )
-                })
-                .collect();
-            let computed: Vec<_> = prio_jobs
-                .into_par_iter()
-                .map(|(resolved_idx, db_snap, root, pkg_root, rev)| {
-                    let res = change_priorities(&db_snap, root, &pkg_root, &rev);
-                    (resolved_idx, res)
-                })
-                .collect();
-            for (idx, res) in computed {
-                match res {
-                    Ok(p) => {
-                        priorities_by_idx.insert(idx, p);
-                    }
-                    Err(e) => {
-                        reporter.warning(format_args!(
-                            "test prioritization failed: {e:#}; running tests in registration order"
-                        ));
-                    }
-                }
-            }
-        }
-
-        // 6. Execute active packages with ONE shared `tokio::Runtime` and ONE phase line.
-        let shared_rt = if active_vm_count > 0 {
-            reporter.spin(
-                if active_vm_all_list {
-                    "Discovering"
-                } else {
-                    "Running"
-                },
-                if active_vm_count > 1 {
-                    format!("tests ({active_vm_count} packages)")
-                } else {
-                    "tests".to_string()
-                },
-            );
-            Some(tokio::runtime::Runtime::new().context("failed to create tokio runtime")?)
-        } else {
-            None
-        };
-
-        let mut status = ExitCode::Success;
-        let mut listed = false;
-        let mut empty = Vec::new();
-        let mut unfinished = Vec::new();
-        let mut reached_refused_errors: Vec<baml_db::baml_compiler_diagnostics::Diagnostic> =
-            Vec::new();
-        let mut refused_rendered: Vec<String> = Vec::new();
-
-        let mut iter = actions.into_iter().peekable();
-        'merge: while let Some(action) = iter.next() {
-            match action {
-                VmAction::Empty(path) => empty.push(path),
-                VmAction::SkippedByImmediate => break,
-                VmAction::CompileFailed {
-                    name,
-                    immediate,
-                    list,
-                    resolved_idx,
-                } => {
-                    listed |= list;
-                    for diag in &refused_errors[resolved_idx] {
-                        if !reached_refused_errors.contains(diag) {
-                            reached_refused_errors.push(diag.clone());
-                        }
-                    }
-                    let mut part = TestReport::default();
-                    unfinished.push(format!("`{name}`"));
-                    if !listed {
-                        part.summary = Some(TestSummary::could_not_run(&name));
-                    }
-                    if status == ExitCode::Success {
-                        status = ExitCode::Failure;
-                    }
-                    report.merge(part);
-                    if immediate {
-                        if let Some(summary) = &mut report.summary
-                            && iter.peek().is_some()
-                        {
-                            summary.skipped_unknown = true;
-                        }
-                        break;
-                    }
-                }
-                VmAction::Done {
-                    name,
-                    label,
-                    immediate,
-                    list,
-                    exit,
-                    mut part,
-                } => {
-                    listed |= list;
-                    if exit != ExitCode::Success {
-                        if part.summary.is_none() {
-                            unfinished.push(format!("`{name}`"));
-                            if !listed {
-                                part.summary = Some(TestSummary::could_not_run(&name));
-                            }
-                        }
-                        if status == ExitCode::Success {
-                            status = exit;
-                        }
-                    }
-                    for test in &mut part.tests {
-                        test.package.clone_from(&label);
-                    }
-                    report.merge(part);
-                    if immediate && exit != ExitCode::Success {
-                        if let Some(summary) = &mut report.summary
-                            && iter.peek().is_some()
-                        {
-                            summary.skipped_unknown = true;
-                        }
-                        break;
-                    }
-                }
-                VmAction::RunVm {
-                    name,
-                    label,
-                    immediate,
-                    list,
-                    is_pure,
-                    resolved_idx,
-                    invocation,
-                    precomputed,
-                } => {
-                    // Collect contiguous pure non-fail-fast-immediate VM packages
-                    // to execute concurrently on the shared `tokio::Runtime`.
-                    let mut pure_batch = vec![(
-                        name,
-                        label,
-                        immediate,
-                        list,
-                        resolved_idx,
-                        invocation,
-                        precomputed,
-                    )];
-                    if is_pure && !immediate {
-                        while matches!(
-                            iter.peek(),
-                            Some(VmAction::RunVm {
-                                is_pure: true,
-                                immediate: false,
-                                ..
-                            })
-                        ) {
-                            if let Some(VmAction::RunVm {
+                            let part = TestReport {
+                                tests: Vec::new(),
+                                summary: (!list).then(TestSummary::no_tests_selected),
+                                why: precomputed.why,
+                            };
+                            actions.push(VmAction::Done {
                                 name,
                                 label,
                                 immediate,
                                 list,
+                                exit: ExitCode::Success,
+                                part,
+                            });
+                            continue;
+                        }
+
+                        if may_mutate_disk {
+                            seen_impure_executor = true;
+                        }
+                        if invocation.native || invocation.recipe.is_some() {
+                            actions.push(VmAction::RunOther {
+                                selected,
+                                invocation,
+                            });
+                        } else {
+                            if let Some(rev) = &invocation.since
+                                && !invocation.no_prioritization
+                            {
+                                active_vm_indices.push((resolved_idx, rev.clone()));
+                            }
+                            active_vm_count += 1;
+                            active_vm_all_list &= list;
+                            actions.push(VmAction::RunVm {
+                                name,
+                                label,
+                                immediate,
+                                list,
+                                is_pure,
                                 resolved_idx,
                                 invocation,
-                                precomputed,
-                                ..
-                            }) = iter.next()
-                            {
-                                pure_batch.push((
-                                    name,
-                                    label,
-                                    immediate,
-                                    list,
-                                    resolved_idx,
-                                    invocation,
-                                    precomputed,
-                                ));
-                            }
+                                precomputed: Box::new(precomputed),
+                            });
                         }
                     }
+                }
+            }
 
-                    let (db, roots) = shared_db
-                        .as_ref()
-                        .expect("shared_db exists for active VM package");
-                    let diags = diagnostics
-                        .as_ref()
-                        .expect("diagnostics exist for active VM package");
-                    let rt = shared_rt
-                        .as_ref()
-                        .expect("shared_rt exists for active VM package");
+            // Emit ONE deduplicated summary for ONLY this wave's planned VM packages.
+            computed_plan.emit_summary(&planned_in_wave, reporter);
 
-                    let batch_len = pure_batch.len();
-                    if batch_len >= 2 {
-                        let results = self.run_pure_vm_batch(
-                            db,
-                            roots,
-                            diags,
-                            &resolved_projects,
-                            &mut priorities_by_idx,
-                            pure_batch,
-                            rt,
-                            reporter,
-                        );
-                        for (name, label, list, exit, mut part) in results {
-                            listed |= list;
-                            if exit != ExitCode::Success {
-                                if part.summary.is_none() {
-                                    unfinished.push(format!("`{name}`"));
-                                    if !listed {
-                                        part.summary = Some(TestSummary::could_not_run(&name));
-                                    }
-                                }
-                                if status == ExitCode::Success {
-                                    status = exit;
-                                }
-                            }
-                            for test in &mut part.tests {
-                                test.package.clone_from(&label);
-                            }
-                            report.merge(part);
-                        }
-                    } else {
-                        let (name, label, immediate, list, resolved_idx, invocation, precomputed) =
-                            pure_batch.into_iter().next().expect("non-empty batch");
-                        listed |= list;
-                        let priorities =
-                            priorities_by_idx.remove(&resolved_idx).unwrap_or_default();
-                        let (exit, mut part) = self.run_single_vm_package(
-                            db,
+            // 5. Compute change priorities ONLY for active VM packages (in parallel).
+            let mut priorities_by_idx: std::collections::HashMap<usize, Vec<(String, f64)>> =
+                std::collections::HashMap::new();
+            if let Some((db, roots)) = &shared_db
+                && !active_vm_indices.is_empty()
+            {
+                baml_db::prime_inference_parallel(db);
+                let prio_jobs: Vec<(
+                    usize,
+                    baml_db::ProjectDatabase,
+                    baml_db::SourceRoot,
+                    PathBuf,
+                    String,
+                )> = active_vm_indices
+                    .into_iter()
+                    .map(|(resolved_idx, rev)| {
+                        (
+                            resolved_idx,
+                            db.clone(),
                             roots[resolved_idx],
-                            diags,
-                            &resolved_projects[resolved_idx],
-                            *invocation,
-                            *precomputed,
-                            priorities,
-                            self.max_concurrency,
-                            rt,
-                            reporter,
-                        );
+                            resolved_projects[resolved_idx].package.root.clone(),
+                            rev,
+                        )
+                    })
+                    .collect();
+                let computed: Vec<_> = prio_jobs
+                    .into_par_iter()
+                    .map(|(resolved_idx, db_snap, root, pkg_root, rev)| {
+                        let res = change_priorities(&db_snap, root, &pkg_root, &rev);
+                        (resolved_idx, res)
+                    })
+                    .collect();
+                for (idx, res) in computed {
+                    match res {
+                        Ok(p) => {
+                            priorities_by_idx.insert(idx, p);
+                        }
+                        Err(e) => {
+                            reporter.warning(format_args!(
+                            "test prioritization failed: {e:#}; running tests in registration order"
+                        ));
+                        }
+                    }
+                }
+            }
+
+            // 6. Execute active packages with ONE shared `tokio::Runtime` and ONE phase line.
+            let shared_rt = if active_vm_count > 0 {
+                reporter.spin(
+                    if active_vm_all_list {
+                        "Discovering"
+                    } else {
+                        "Running"
+                    },
+                    if active_vm_count > 1 {
+                        format!("tests ({active_vm_count} packages)")
+                    } else {
+                        "tests".to_string()
+                    },
+                );
+                Some(tokio::runtime::Runtime::new().context("failed to create tokio runtime")?)
+            } else {
+                None
+            };
+
+            let mut reached_refused_errors: Vec<baml_db::baml_compiler_diagnostics::Diagnostic> =
+                Vec::new();
+            let mut stopped_by_immediate = false;
+
+            let mut iter = actions.into_iter().peekable();
+            'merge: while let Some(action) = iter.next() {
+                match action {
+                    VmAction::Empty(path) => empty.push(path),
+                    VmAction::SkippedByImmediate => {
+                        stopped_by_immediate = true;
+                        break;
+                    }
+                    VmAction::CompileFailed {
+                        name,
+                        immediate,
+                        list,
+                        resolved_idx,
+                    } => {
+                        listed |= list;
+                        for diag in &refused_errors[resolved_idx] {
+                            if !reached_refused_errors.contains(diag) {
+                                reached_refused_errors.push(diag.clone());
+                            }
+                        }
+                        let mut part = TestReport::default();
+                        unfinished.push(format!("`{name}`"));
+                        if !listed {
+                            part.summary = Some(TestSummary::could_not_run(&name));
+                        }
+                        if status == ExitCode::Success {
+                            status = ExitCode::Failure;
+                        }
+                        report.merge(part);
+                        if immediate {
+                            if let Some(summary) = &mut report.summary
+                                && (iter.peek().is_some() || !next_wave_runs.is_empty())
+                            {
+                                summary.skipped_unknown = true;
+                            }
+                            stopped_by_immediate = true;
+                            break;
+                        }
+                    }
+                    VmAction::Done {
+                        name,
+                        label,
+                        immediate,
+                        list,
+                        exit,
+                        mut part,
+                    } => {
+                        listed |= list;
                         if exit != ExitCode::Success {
                             if part.summary.is_none() {
                                 unfinished.push(format!("`{name}`"));
@@ -3856,85 +3681,247 @@ impl TestArgs {
                         report.merge(part);
                         if immediate && exit != ExitCode::Success {
                             if let Some(summary) = &mut report.summary
-                                && iter.peek().is_some()
+                                && (iter.peek().is_some() || !next_wave_runs.is_empty())
                             {
                                 summary.skipped_unknown = true;
                             }
-                            break 'merge;
+                            stopped_by_immediate = true;
+                            break;
                         }
                     }
-                }
-                VmAction::RunOther {
-                    selected,
-                    invocation,
-                } => {
-                    let immediate = invocation.fail_fast == FailFast::Immediate;
-                    listed |= invocation.list;
-                    let (name, label) = (selected.name.clone(), invocation.package.clone());
-                    let mut part = TestReport::default();
-                    let resolved_fresh = match resolve_package(&selected) {
-                        Ok(resolved) => {
-                            let is_empty = resolved.package.files.is_empty()
-                                && resolved.dependencies.iter().all(|dep| dep.files.is_empty());
-                            if is_empty {
-                                empty.push(resolved.package.root.display().to_string());
-                                continue;
+                    VmAction::RunVm {
+                        name,
+                        label,
+                        immediate,
+                        list,
+                        is_pure,
+                        resolved_idx,
+                        invocation,
+                        precomputed,
+                    } => {
+                        // Collect contiguous pure non-fail-fast-immediate VM packages
+                        // to execute concurrently on the shared `tokio::Runtime`.
+                        let mut pure_batch = vec![(
+                            name,
+                            label,
+                            immediate,
+                            list,
+                            resolved_idx,
+                            invocation,
+                            precomputed,
+                        )];
+                        if is_pure && !immediate {
+                            while matches!(
+                                iter.peek(),
+                                Some(VmAction::RunVm {
+                                    is_pure: true,
+                                    immediate: false,
+                                    ..
+                                })
+                            ) {
+                                if let Some(VmAction::RunVm {
+                                    name,
+                                    label,
+                                    immediate,
+                                    list,
+                                    resolved_idx,
+                                    invocation,
+                                    precomputed,
+                                    ..
+                                }) = iter.next()
+                                {
+                                    pure_batch.push((
+                                        name,
+                                        label,
+                                        immediate,
+                                        list,
+                                        resolved_idx,
+                                        invocation,
+                                        precomputed,
+                                    ));
+                                }
                             }
-                            Ok(resolved)
                         }
-                        Err(error) => Err(error),
-                    };
-                    let ran = resolved_fresh
-                        .and_then(ProjectSession::from_resolved)
-                        .and_then(|session| {
-                            let mut errors = None;
-                            let ran = self.execute_package(
-                                session,
-                                *invocation,
-                                None,
+
+                        let (db, roots) = shared_db
+                            .as_ref()
+                            .expect("shared_db exists for active VM package");
+                        let diags = diagnostics
+                            .as_ref()
+                            .expect("diagnostics exist for active VM package");
+                        let rt = shared_rt
+                            .as_ref()
+                            .expect("shared_rt exists for active VM package");
+
+                        let batch_len = pure_batch.len();
+                        if batch_len >= 2 {
+                            let results = self.run_pure_vm_batch(
+                                db,
+                                roots,
+                                diags,
+                                &resolved_projects,
+                                &mut priorities_by_idx,
+                                pure_batch,
+                                rt,
                                 reporter,
-                                &mut part,
-                                &mut errors,
                             );
-                            if let Some(errs) = errors
-                                && !refused_rendered.contains(&errs)
+                            for (name, label, list, exit, mut part) in results {
+                                listed |= list;
+                                if exit != ExitCode::Success {
+                                    if part.summary.is_none() {
+                                        unfinished.push(format!("`{name}`"));
+                                        if !listed {
+                                            part.summary = Some(TestSummary::could_not_run(&name));
+                                        }
+                                    }
+                                    if status == ExitCode::Success {
+                                        status = exit;
+                                    }
+                                }
+                                for test in &mut part.tests {
+                                    test.package.clone_from(&label);
+                                }
+                                report.merge(part);
+                            }
+                        } else {
+                            let (
+                                name,
+                                label,
+                                immediate,
+                                list,
+                                resolved_idx,
+                                invocation,
+                                precomputed,
+                            ) = pure_batch.into_iter().next().expect("non-empty batch");
+                            listed |= list;
+                            let priorities =
+                                priorities_by_idx.remove(&resolved_idx).unwrap_or_default();
+                            let (exit, mut part) = self.run_single_vm_package(
+                                db,
+                                roots[resolved_idx],
+                                diags,
+                                &resolved_projects[resolved_idx],
+                                *invocation,
+                                *precomputed,
+                                priorities,
+                                self.max_concurrency,
+                                rt,
+                                reporter,
+                            );
+                            if exit != ExitCode::Success {
+                                if part.summary.is_none() {
+                                    unfinished.push(format!("`{name}`"));
+                                    if !listed {
+                                        part.summary = Some(TestSummary::could_not_run(&name));
+                                    }
+                                }
+                                if status == ExitCode::Success {
+                                    status = exit;
+                                }
+                            }
+                            for test in &mut part.tests {
+                                test.package.clone_from(&label);
+                            }
+                            report.merge(part);
+                            if immediate && exit != ExitCode::Success {
+                                if let Some(summary) = &mut report.summary
+                                    && (iter.peek().is_some() || !next_wave_runs.is_empty())
+                                {
+                                    summary.skipped_unknown = true;
+                                }
+                                stopped_by_immediate = true;
+                                break 'merge;
+                            }
+                        }
+                    }
+                    VmAction::RunOther {
+                        selected,
+                        invocation,
+                    } => {
+                        let immediate = invocation.fail_fast == FailFast::Immediate;
+                        listed |= invocation.list;
+                        let (name, label) = (selected.name.clone(), invocation.package.clone());
+                        let mut part = TestReport::default();
+                        let resolved_fresh = match resolve_package(&selected) {
+                            Ok(resolved) => {
+                                let is_empty = resolved.package.files.is_empty()
+                                    && resolved.dependencies.iter().all(|dep| dep.files.is_empty());
+                                if is_empty {
+                                    empty.push(resolved.package.root.display().to_string());
+                                    continue;
+                                }
+                                Ok(resolved)
+                            }
+                            Err(error) => Err(error),
+                        };
+                        let ran = resolved_fresh
+                            .and_then(ProjectSession::from_resolved)
+                            .and_then(|session| {
+                                let mut errors = None;
+                                let ran = self.execute_package(
+                                    session,
+                                    *invocation,
+                                    None,
+                                    reporter,
+                                    &mut part,
+                                    &mut errors,
+                                );
+                                if let Some(errs) = errors
+                                    && !refused_rendered.contains(&errs)
+                                {
+                                    refused_rendered.push(errs);
+                                }
+                                ran
+                            });
+                        let ran = match ran {
+                            Ok(ran) => ran,
+                            Err(error) => {
+                                crate::reporter::print_anyhow_error(&error);
+                                ExitCode::Failure
+                            }
+                        };
+                        if ran != ExitCode::Success {
+                            if part.summary.is_none() {
+                                unfinished.push(format!("`{name}`"));
+                                if !listed {
+                                    part.summary = Some(TestSummary::could_not_run(&name));
+                                }
+                            }
+                            if status == ExitCode::Success {
+                                status = ran;
+                            }
+                        }
+                        for test in &mut part.tests {
+                            test.package.clone_from(&label);
+                        }
+                        report.merge(part);
+                        if immediate && ran != ExitCode::Success {
+                            if let Some(summary) = &mut report.summary
+                                && (iter.peek().is_some() || !next_wave_runs.is_empty())
                             {
-                                refused_rendered.push(errs);
+                                summary.skipped_unknown = true;
                             }
-                            ran
-                        });
-                    let ran = match ran {
-                        Ok(ran) => ran,
-                        Err(error) => {
-                            crate::reporter::print_anyhow_error(&error);
-                            ExitCode::Failure
+                            stopped_by_immediate = true;
+                            break;
                         }
-                    };
-                    if ran != ExitCode::Success {
-                        if part.summary.is_none() {
-                            unfinished.push(format!("`{name}`"));
-                            if !listed {
-                                part.summary = Some(TestSummary::could_not_run(&name));
-                            }
-                        }
-                        if status == ExitCode::Success {
-                            status = ran;
-                        }
-                    }
-                    for test in &mut part.tests {
-                        test.package.clone_from(&label);
-                    }
-                    report.merge(part);
-                    if immediate && ran != ExitCode::Success {
-                        if let Some(summary) = &mut report.summary
-                            && iter.peek().is_some()
-                        {
-                            summary.skipped_unknown = true;
-                        }
-                        break;
                     }
                 }
             }
+
+            if !reached_refused_errors.is_empty()
+                && let Some((db, _)) = &shared_db
+            {
+                let shared_rendered =
+                    crate::check_command::render_project_diagnostics(db, &reached_refused_errors);
+                if !refused_rendered.contains(&shared_rendered) {
+                    refused_rendered.push(shared_rendered);
+                }
+            }
+
+            if stopped_by_immediate {
+                break 'waves;
+            }
+            remaining_runs = next_wave_runs;
         }
 
         if report.tests.is_empty()
@@ -3949,15 +3936,6 @@ impl TestArgs {
             return Ok(crate::ExitCode::Failure);
         }
 
-        if !reached_refused_errors.is_empty()
-            && let Some((db, _)) = &shared_db
-        {
-            let shared_rendered =
-                crate::check_command::render_project_diagnostics(db, &reached_refused_errors);
-            if !refused_rendered.contains(&shared_rendered) {
-                refused_rendered.insert(0, shared_rendered);
-            }
-        }
         for rendered in &refused_rendered {
             eprintln!("{rendered}");
         }
@@ -4594,7 +4572,6 @@ struct PrecomputedImpact {
     selected: Option<baml_test_impact::SelectedTests>,
     fail_fast: FailFast,
     why: Vec<WhyPackage>,
-    tier2_guards: Vec<crate::rust::impact::DiscoveryInputGuard>,
 }
 
 struct WorkspacePlanInput<'a> {
@@ -4680,19 +4657,14 @@ fn resolved_sources(resolved: &ResolvedProject) -> Vec<(String, String)> {
 
 /// Emit single-package selection output and return the narrowed `SelectedTests`.
 fn apply_single_impact_selection(
-    mut impact: crate::since::Impact,
-    invocation: &TestInvocation,
+    impact: crate::since::Impact,
     fail_fast: &mut FailFast,
     fail_fast_explicit: bool,
     reporter: &Reporter,
     package: Option<&str>,
     since_explicit: bool,
     why_out: Option<&mut Vec<WhyPackage>>,
-) -> (
-    Option<baml_test_impact::SelectedTests>,
-    Vec<crate::rust::impact::DiscoveryInputGuard>,
-) {
-    impact.verify_tier2_freshness();
+) -> Option<baml_test_impact::SelectedTests> {
     let in_package = package.map_or_else(String::new, |name| format!(" of `{name}`"));
     match impact.selection {
         baml_test_impact::Selection::All { reasons } => {
@@ -4720,7 +4692,7 @@ fn apply_single_impact_selection(
             if !fail_fast_explicit {
                 *fail_fast = FailFast::Off;
             }
-            (None, Vec::new())
+            None
         }
         baml_test_impact::Selection::Some(selected) => {
             if let Some(why) = why_out {
@@ -4729,41 +4701,165 @@ fn apply_single_impact_selection(
                     &impact.rev,
                     &selected,
                     &impact.assumptions,
-                    invocation,
                 ));
             }
-            crate::reporter::print_note(format_args!(
-                "Selected {} of {} test declarations{in_package} affected by changes since `{}`{}{}; `baml test --all` runs every test",
-                selected.selected_count(),
-                selected.total,
-                impact.rev,
-                reason_breakdown(&selected.reasons),
-                impact
-                    .assumptions
-                    .describe()
-                    .map_or_else(String::new, |note| format!(", {note}")),
-            ));
+            if package.is_none() || selected.total > 0 || !selected.sites.is_empty() {
+                crate::reporter::print_note(format_args!(
+                    "Selected {} of {} test declarations{in_package} affected by changes since `{}`{}{}; `baml test --all` runs every test",
+                    selected.selected_count(),
+                    selected.total,
+                    impact.rev,
+                    reason_breakdown(&selected.reasons),
+                    impact
+                        .assumptions
+                        .describe()
+                        .map_or_else(String::new, |note| format!(", {note}")),
+                ));
+            }
             if let Some(warning) = avoidable_selection(&selected, &impact.assumptions) {
                 reporter.warning(warning);
             }
-            (Some(selected), impact.tier2_guards)
+            Some(selected)
+        }
+    }
+}
+
+struct WorkspaceFallbackEntry {
+    resolved_idx: usize,
+    name: String,
+    implicit_others: bool,
+    rev: String,
+    reason: String,
+}
+
+struct WorkspaceNarrowedEntry {
+    resolved_idx: usize,
+    name: String,
+    rev: String,
+    selected: baml_test_impact::SelectedTests,
+    assumptions: baml_test_impact::Assumptions,
+}
+
+#[derive(Default)]
+struct ComputedWorkspacePlan {
+    precomputed: std::collections::HashMap<usize, PrecomputedImpact>,
+    static_facts: std::collections::HashMap<usize, baml_test_impact::StaticTestFacts>,
+    errors: std::collections::HashMap<usize, anyhow::Error>,
+    fallbacks: Vec<WorkspaceFallbackEntry>,
+    narrowed: Vec<WorkspaceNarrowedEntry>,
+}
+
+impl ComputedWorkspacePlan {
+    /// Replace any previously stored summary entries for `resolved_idx` with
+    /// those from an upgraded single-slot Tier 2 plan.
+    fn replace_slot_summary(&mut self, resolved_idx: usize, upgraded: Self) {
+        self.fallbacks.retain(|fb| fb.resolved_idx != resolved_idx);
+        self.narrowed.retain(|n| n.resolved_idx != resolved_idx);
+        self.fallbacks.extend(upgraded.fallbacks);
+        self.narrowed.extend(upgraded.narrowed);
+    }
+
+    /// Emit deduplicated fallback warnings and ONE aggregated selection summary
+    /// restricted to packages in `included_resolved_indices` (so packages
+    /// deferred to a later wave are never printed twice).
+    fn emit_summary(
+        &self,
+        included_resolved_indices: &std::collections::HashSet<usize>,
+        reporter: &Reporter,
+    ) {
+        let mut grouped_fallbacks: std::collections::BTreeMap<(bool, String, String), Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for fb in &self.fallbacks {
+            if included_resolved_indices.contains(&fb.resolved_idx) {
+                grouped_fallbacks
+                    .entry((fb.implicit_others, fb.rev.clone(), fb.reason.clone()))
+                    .or_default()
+                    .push(fb.name.as_str());
+            }
+        }
+        for ((implicit_others, rev, reason), pkgs) in grouped_fallbacks {
+            let pkg_list = pkgs
+                .iter()
+                .map(|p| format!("`{p}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if implicit_others {
+                crate::reporter::print_note(format_args!(
+                    "Selected every test of {pkg_list}, because they use code of other packages"
+                ));
+            } else {
+                reporter.warning(format_args!(
+                    "running every test of {pkg_list}, since changes since `{rev}` cannot be narrowed: {reason}"
+                ));
+            }
+        }
+
+        let narrowed_entries: Vec<&WorkspaceNarrowedEntry> = self
+            .narrowed
+            .iter()
+            .filter(|e| included_resolved_indices.contains(&e.resolved_idx))
+            .collect();
+        if !narrowed_entries.is_empty() {
+            let mut rev_order: Vec<&str> = Vec::new();
+            let mut by_rev: std::collections::HashMap<&str, Vec<&WorkspaceNarrowedEntry>> =
+                std::collections::HashMap::new();
+            for &entry in &narrowed_entries {
+                if !by_rev.contains_key(entry.rev.as_str()) {
+                    rev_order.push(entry.rev.as_str());
+                }
+                by_rev.entry(entry.rev.as_str()).or_default().push(entry);
+            }
+            for rev in rev_order {
+                let entries = &by_rev[rev];
+                let sel_total: usize = entries.iter().map(|e| e.selected.selected_count()).sum();
+                let decl_total: usize = entries.iter().map(|e| e.selected.total).sum();
+                let scope_label = if entries.len() == 1 {
+                    format!(" of `{}`", entries[0].name)
+                } else {
+                    format!(" across {} packages", entries.len())
+                };
+                let breakdown =
+                    reason_breakdown_iter(entries.iter().flat_map(|e| e.selected.reasons.values()));
+                let assumptions_note = {
+                    let mut notes: Vec<String> = entries
+                        .iter()
+                        .filter_map(|e| e.assumptions.describe())
+                        .collect();
+                    notes.sort();
+                    notes.dedup();
+                    if notes.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {}", notes.join("; "))
+                    }
+                };
+                crate::reporter::print_note(format_args!(
+                    "Selected {sel_total} of {decl_total} test declarations{scope_label} affected by changes since `{rev}`{breakdown}{assumptions_note}; `baml test --all` runs every test"
+                ));
+            }
+
+            let avoid_refs: Vec<(
+                &baml_test_impact::SelectedTests,
+                &baml_test_impact::Assumptions,
+            )> = narrowed_entries
+                .iter()
+                .map(|e| (&e.selected, &e.assumptions))
+                .collect();
+            if let Some(warning) = avoidable_selection_many(&avoid_refs) {
+                reporter.warning(warning);
+            }
         }
     }
 }
 
 /// Run ONE [`crate::since::analyze_workspace`] pass across all valid workspace
-/// packages, compute `StaticTestFacts` for non-`--since` packages too, and emit
-/// ONE deduplicated selection summary for the workspace.
-#[allow(clippy::type_complexity)]
-fn plan_workspace_impacts(
+/// packages and compute `StaticTestFacts` for non-`--since` packages too,
+/// returning raw summary entries for wave-scoped emission via
+/// [`ComputedWorkspacePlan::emit_summary`].
+fn compute_workspace_impacts(
     db: &baml_db::ProjectDatabase,
     items: &[WorkspacePlanInput<'_>],
-    reporter: &Reporter,
-) -> Result<(
-    std::collections::HashMap<usize, PrecomputedImpact>,
-    std::collections::HashMap<usize, baml_test_impact::StaticTestFacts>,
-    std::collections::HashMap<usize, anyhow::Error>,
-)> {
+) -> Result<ComputedWorkspacePlan> {
     let mut requests = Vec::new();
     let mut non_since_roots = Vec::new();
     for item in items {
@@ -4808,46 +4904,28 @@ fn plan_workspace_impacts(
         }
     }
 
-    let mut precomputed_map = std::collections::HashMap::new();
-    let mut static_facts_map = std::collections::HashMap::new();
-    let mut error_map = std::collections::HashMap::new();
-
-    // Aggregated multi-package selection output accumulators.
-    // Group fallback warnings by `(uses_others_implicit, rev, reason)` so
-    // identical reasons across multiple packages print ONCE.
-    let mut grouped_fallbacks: std::collections::BTreeMap<(bool, String, String), Vec<String>> =
-        std::collections::BTreeMap::new();
-    // Narrowed packages that actually have test declarations (omit 0-decl libraries).
-    struct NarrowedEntry {
-        name: String,
-        rev: String,
-        selected: baml_test_impact::SelectedTests,
-        assumptions: baml_test_impact::Assumptions,
-    }
-    let mut narrowed_entries: Vec<NarrowedEntry> = Vec::new();
+    let mut plan = ComputedWorkspacePlan::default();
 
     for item in items {
         let facts = ws_result.static_facts.get(&item.root).copied();
         if let Some(f) = facts {
-            static_facts_map.insert(item.resolved_idx, f);
+            plan.static_facts.insert(item.resolved_idx, f);
         }
         if let Some(err) = ws_result.per_package_errors.remove(&item.root) {
-            error_map.insert(item.resolved_idx, err);
+            plan.errors.insert(item.resolved_idx, err);
             continue;
         }
-        let Some(mut impact) = ws_result.per_package.remove(&item.root) else {
-            precomputed_map.insert(
+        let Some(impact) = ws_result.per_package.remove(&item.root) else {
+            plan.precomputed.insert(
                 item.resolved_idx,
                 PrecomputedImpact {
                     selected: None,
                     fail_fast: item.invocation.fail_fast,
                     why: Vec::new(),
-                    tier2_guards: Vec::new(),
                 },
             );
             continue;
         };
-        impact.verify_tier2_freshness();
 
         let mut fail_fast = item.invocation.fail_fast;
         let mut why = Vec::new();
@@ -4870,29 +4948,34 @@ fn plan_workspace_impacts(
                 if has_tests {
                     let implicit_others = impact.uses_others && !item.invocation.since_explicit;
                     if implicit_others {
-                        grouped_fallbacks
-                            .entry((true, impact.rev.clone(), String::new()))
-                            .or_default()
-                            .push(item.name.to_string());
+                        plan.fallbacks.push(WorkspaceFallbackEntry {
+                            resolved_idx: item.resolved_idx,
+                            name: item.name.to_string(),
+                            implicit_others: true,
+                            rev: impact.rev.clone(),
+                            reason: String::new(),
+                        });
                     } else {
                         for reason in reasons {
-                            grouped_fallbacks
-                                .entry((false, impact.rev.clone(), reason))
-                                .or_default()
-                                .push(item.name.to_string());
+                            plan.fallbacks.push(WorkspaceFallbackEntry {
+                                resolved_idx: item.resolved_idx,
+                                name: item.name.to_string(),
+                                implicit_others: false,
+                                rev: impact.rev.clone(),
+                                reason,
+                            });
                         }
                     }
                 }
                 if !item.invocation.fail_fast_explicit {
                     fail_fast = FailFast::Off;
                 }
-                precomputed_map.insert(
+                plan.precomputed.insert(
                     item.resolved_idx,
                     PrecomputedImpact {
                         selected: None,
                         fail_fast,
                         why,
-                        tier2_guards: Vec::new(),
                     },
                 );
             }
@@ -4903,103 +4986,30 @@ fn plan_workspace_impacts(
                         &impact.rev,
                         &selected,
                         &impact.assumptions,
-                        item.invocation,
                     ));
                 }
                 if selected.total > 0 || !selected.sites.is_empty() {
-                    narrowed_entries.push(NarrowedEntry {
+                    plan.narrowed.push(WorkspaceNarrowedEntry {
+                        resolved_idx: item.resolved_idx,
                         name: item.name.to_string(),
                         rev: impact.rev,
                         selected: selected.clone(),
                         assumptions: impact.assumptions,
                     });
                 }
-                precomputed_map.insert(
+                plan.precomputed.insert(
                     item.resolved_idx,
                     PrecomputedImpact {
                         selected: Some(selected),
                         fail_fast,
                         why,
-                        tier2_guards: impact.tier2_guards,
                     },
                 );
             }
         }
     }
 
-    // Emit deduplicated fallback warnings.
-    for ((implicit_others, rev, reason), pkgs) in grouped_fallbacks {
-        let pkg_list = pkgs
-            .iter()
-            .map(|p| format!("`{p}`"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        if implicit_others {
-            crate::reporter::print_note(format_args!(
-                "Selected every test of {pkg_list}, because they use code of other packages"
-            ));
-        } else {
-            reporter.warning(format_args!(
-                "running every test of {pkg_list}, since changes since `{rev}` cannot be narrowed: {reason}"
-            ));
-        }
-    }
-
-    // Emit ONE aggregated selection summary line per distinct baseline revision
-    // (1 line when all packages share one `--since` revision, or 1 per baseline
-    // when profiles specify mixed revisions) + ONE deduplicated avoidable warning.
-    if !narrowed_entries.is_empty() {
-        let mut rev_order: Vec<&str> = Vec::new();
-        let mut by_rev: std::collections::HashMap<&str, Vec<&NarrowedEntry>> =
-            std::collections::HashMap::new();
-        for entry in &narrowed_entries {
-            if !by_rev.contains_key(entry.rev.as_str()) {
-                rev_order.push(entry.rev.as_str());
-            }
-            by_rev.entry(entry.rev.as_str()).or_default().push(entry);
-        }
-        for rev in rev_order {
-            let entries = &by_rev[rev];
-            let sel_total: usize = entries.iter().map(|e| e.selected.selected_count()).sum();
-            let decl_total: usize = entries.iter().map(|e| e.selected.total).sum();
-            let scope_label = if entries.len() == 1 {
-                format!(" of `{}`", entries[0].name)
-            } else {
-                format!(" across {} packages", entries.len())
-            };
-            let breakdown =
-                reason_breakdown_iter(entries.iter().flat_map(|e| e.selected.reasons.values()));
-            let assumptions_note = {
-                let mut notes: Vec<String> = entries
-                    .iter()
-                    .filter_map(|e| e.assumptions.describe())
-                    .collect();
-                notes.sort();
-                notes.dedup();
-                if notes.is_empty() {
-                    String::new()
-                } else {
-                    format!(", {}", notes.join("; "))
-                }
-            };
-            crate::reporter::print_note(format_args!(
-                "Selected {sel_total} of {decl_total} test declarations{scope_label} affected by changes since `{rev}`{breakdown}{assumptions_note}; `baml test --all` runs every test"
-            ));
-        }
-
-        let avoid_refs: Vec<(
-            &baml_test_impact::SelectedTests,
-            &baml_test_impact::Assumptions,
-        )> = narrowed_entries
-            .iter()
-            .map(|e| (&e.selected, &e.assumptions))
-            .collect();
-        if let Some(warning) = avoidable_selection_many(&avoid_refs) {
-            reporter.warning(warning);
-        }
-    }
-
-    Ok((precomputed_map, static_facts_map, error_map))
+    Ok(plan)
 }
 
 const NATIVE_TEST_DRIVER_FN: &str = "__baml_native_test_driver__";
@@ -5835,35 +5845,12 @@ fn rust_since_context(
     })
 }
 
-fn tier2_guards_fresh(guards: &[crate::rust::impact::DiscoveryInputGuard]) -> bool {
-    guards
-        .iter()
-        .all(crate::rust::impact::DiscoveryInputGuard::still_matches)
-}
-
-const STALE_TIER2_FALLBACK_REASON: &str =
-    "Rust sources or build configuration changed after discovery";
-const STALE_TIER2_FALLBACK_WARNING: &str =
-    "Rust inputs changed after discovery; running every test";
-const STALE_TIER2_RECOMPUTE_WARNING: &str =
-    "Rust inputs changed after discovery; recomputing test selection in fresh package sessions";
-
-fn replace_why_with_stale_fallback(why: &mut [WhyPackage]) {
-    for entry in why {
-        entry.selected.clear();
-        entry.blockers.clear();
-        entry.fallback_reasons = vec![STALE_TIER2_FALLBACK_REASON.to_owned()];
-    }
-}
-
 /// Join the background impact-analysis thread, render its selection note or
 /// fallback warnings, adjust `fail_fast` on fallback, and return the narrowed
-/// selection together with any Tier 2 discovery input guards (or `Err(())` when
-/// impact analysis itself failed).
+/// selection (or `Err(())` when impact analysis itself failed).
 #[allow(clippy::too_many_arguments)]
 fn resolve_impact_selection(
     impact: Option<std::thread::JoinHandle<Result<crate::since::Impact>>>,
-    invocation: &TestInvocation,
     fail_fast: &mut FailFast,
     fail_fast_explicit: bool,
     reporter: &Reporter,
@@ -5871,15 +5858,9 @@ fn resolve_impact_selection(
     package: Option<&str>,
     since_explicit: bool,
     why_out: Option<&mut Vec<WhyPackage>>,
-) -> std::result::Result<
-    (
-        Option<baml_test_impact::SelectedTests>,
-        Vec<crate::rust::impact::DiscoveryInputGuard>,
-    ),
-    (),
-> {
+) -> std::result::Result<Option<baml_test_impact::SelectedTests>, ()> {
     let Some(thread) = impact else {
-        return Ok((None, Vec::new()));
+        return Ok(None);
     };
     let mut impact = match thread.join() {
         Ok(Ok(impact)) => impact,
@@ -5889,28 +5870,17 @@ fn resolve_impact_selection(
         }
         Err(_) => {
             warn_analysis_panicked(reporter, "test impact analysis", "running every test");
-            if let Some(why) = why_out {
-                why.push(WhyPackage {
-                    package: package.map(str::to_owned),
-                    since: invocation.since.clone().unwrap_or_default(),
-                    fallback_reasons: vec![
-                        "test impact analysis panicked; running every test".to_owned(),
-                    ],
-                    selected: Vec::new(),
-                    blockers: Vec::new(),
-                });
-            }
             // The fallback promises every test, so the default cutoff
             // must not skip any.
             if !fail_fast_explicit {
                 *fail_fast = FailFast::Off;
             }
-            return Ok((None, Vec::new()));
+            return Ok(None);
         }
     };
     impact.verify_tier2_freshness();
     if !emit_selection {
-        return Ok((None, Vec::new()));
+        return Ok(None);
     }
     let in_package = package.map_or_else(String::new, |name| format!(" of `{name}`"));
     match impact.selection {
@@ -5940,7 +5910,7 @@ fn resolve_impact_selection(
             if !fail_fast_explicit {
                 *fail_fast = FailFast::Off;
             }
-            Ok((None, Vec::new()))
+            Ok(None)
         }
         baml_test_impact::Selection::Some(selected) => {
             if let Some(why) = why_out {
@@ -5949,24 +5919,25 @@ fn resolve_impact_selection(
                     &impact.rev,
                     &selected,
                     &impact.assumptions,
-                    invocation,
                 ));
             }
-            crate::reporter::print_note(format_args!(
-                "Selected {} of {} test declarations{in_package} affected by changes since `{}`{}{}; `baml test --all` runs every test",
-                selected.selected_count(),
-                selected.total,
-                impact.rev,
-                reason_breakdown(&selected.reasons),
-                impact
-                    .assumptions
-                    .describe()
-                    .map_or_else(String::new, |note| format!(", {note}")),
-            ));
-            if let Some(warning) = avoidable_selection(&selected, &impact.assumptions, invocation) {
+            if package.is_none() || selected.total > 0 || !selected.sites.is_empty() {
+                crate::reporter::print_note(format_args!(
+                    "Selected {} of {} test declarations{in_package} affected by changes since `{}`{}{}; `baml test --all` runs every test",
+                    selected.selected_count(),
+                    selected.total,
+                    impact.rev,
+                    reason_breakdown(&selected.reasons),
+                    impact
+                        .assumptions
+                        .describe()
+                        .map_or_else(String::new, |note| format!(", {note}")),
+                ));
+            }
+            if let Some(warning) = avoidable_selection(&selected, &impact.assumptions) {
                 reporter.warning(warning);
             }
-            Ok((Some(selected), impact.tier2_guards))
+            Ok(Some(selected))
         }
     }
 }
@@ -6172,150 +6143,23 @@ fn reason_breakdown_iter<'a>(
     }
 }
 
-/// Glob matcher mirroring `testing/registry.baml`'s `_glob_match`.
-fn test_selector_matches(subject: &str, pattern: &str) -> bool {
-    let parts: Vec<&str> = pattern.split('*').collect();
-    if parts.len() == 1 {
-        return subject.contains(pattern);
-    }
-    let first = parts[0];
-    let last = parts[parts.len() - 1];
-    if !subject.starts_with(first) || !subject.ends_with(last) {
-        return false;
-    }
-    let start = first.len();
-    let Some(end_limit) = subject.len().checked_sub(last.len()) else {
-        return false;
-    };
-    if start > end_limit {
-        return false;
-    }
-    let mut pos = start;
-    for part in &parts[1..parts.len() - 1] {
-        if !part.is_empty() {
-            let Some(idx) = subject[pos..end_limit].find(part) else {
-                return false;
-            };
-            pos += idx + part.len();
-        }
-    }
-    true
-}
-
-fn decl_canonical_id(decl: &str) -> Option<String> {
-    let (rel, rest) = decl.split_once("::test:")?;
-    // The analyzer numbers same-file duplicates from `#1`; the runtime registry
-    // numbers them from `#2` (`name`, `name#2`, `name#3`, ...).
-    let (raw, runtime_n) = match rest.rsplit_once('#') {
-        Some((head, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
-            (head, n.parse::<usize>().ok()?.checked_add(1)?)
-        }
-        _ => (rest, 1),
-    };
-    let raw = raw.trim();
-    let name: String = serde_json::from_str(raw).ok()?;
-    let owner = baml_db::namespace::namespace_path(std::path::Path::new(rel))
-        .iter()
-        .fold("root".to_string(), |owner, seg| format!("{owner}.{seg}"));
-    let id = format!("{owner}::{name}");
-    Some(if runtime_n == 1 {
-        id
-    } else {
-        format!("{id}#{runtime_n}")
-    })
-}
-
-fn decl_layer_matches(id: &str, is_testset: bool, include: &[String], exclude: &[String]) -> bool {
-    if is_testset {
-        let descendant_prefix = format!("{id}::");
-        // Mirrors `_subtree_excluded` in `testing/registry.baml`:
-        // only exclude a testset when the pattern provably excludes every
-        // descendant below `id::` (never from a container-only glob like `*suite`).
-        for pat in exclude {
-            if (!pat.contains('*') && descendant_prefix.contains(pat.as_str()))
-                || (pat.ends_with('*') && test_selector_matches(&descendant_prefix, pat))
-            {
-                return false;
-            }
-        }
-        if include.is_empty() {
-            return true;
-        }
-        // Mirrors `_pattern_may_match_descendant` in `testing/registry.baml`:
-        // plain substring selectors can match any future child name, and globs
-        // must have a literal prefix compatible with `id::`.
-        return include.iter().any(|pat| match pat.find('*') {
-            None => true,
-            Some(star) => {
-                let literal = &pat[..star];
-                descendant_prefix.starts_with(literal) || literal.starts_with(&descendant_prefix)
-            }
-        });
-    }
-    // Mirrors `_leaf_selected` in `testing/registry.baml`.
-    for pat in exclude {
-        if test_selector_matches(id, pat) {
-            return false;
-        }
-    }
-    if include.is_empty() {
-        return true;
-    }
-    include.iter().any(|pat| test_selector_matches(id, pat))
-}
-
-fn why_decl_passes_filters(decl: &str, is_testset: bool, invocation: &TestInvocation) -> bool {
-    if invocation.profile_include.is_empty()
-        && invocation.profile_exclude.is_empty()
-        && invocation.cli_include.is_empty()
-        && invocation.cli_exclude.is_empty()
-    {
-        return true;
-    }
-    let Some(id) = decl_canonical_id(decl) else {
-        // Dynamic test names cannot be resolved statically; keep conservatively.
-        return true;
-    };
-    decl_layer_matches(
-        &id,
-        is_testset,
-        &invocation.profile_include,
-        &invocation.profile_exclude,
-    ) && decl_layer_matches(
-        &id,
-        is_testset,
-        &invocation.cli_include,
-        &invocation.cli_exclude,
-    )
-}
-
 /// Build the structured `--why` explanation and ranked pruning-blocker list
-/// for one narrowed package, applying active profile and CLI `--include` /
-/// `--exclude` filters so filtered-out declarations are not reported as
-/// selected tests or pruning blockers.
+/// for one narrowed package.
 fn build_why_package(
     package: Option<&str>,
     since: &str,
     selected: &baml_test_impact::SelectedTests,
     assumptions: &baml_test_impact::Assumptions,
-    invocation: &TestInvocation,
 ) -> WhyPackage {
     use std::collections::BTreeMap;
 
     use baml_test_impact::Reason;
 
-    let filtered_reasons: Vec<(&String, &Reason)> = selected
+    let selected_tests: Vec<WhyTest> = selected
         .reasons
         .iter()
-        .filter(|(decl, _)| {
-            why_decl_passes_filters(decl, selected.testsets.contains(decl.as_str()), invocation)
-        })
-        .collect();
-
-    let selected_tests: Vec<WhyTest> = filtered_reasons
-        .iter()
         .map(|(decl, reason)| WhyTest {
-            declaration: (*decl).clone(),
+            declaration: decl.clone(),
             reason: reason.to_string(),
         })
         .collect();
@@ -6324,7 +6168,7 @@ fn build_why_package(
     let mut globals: BTreeMap<&str, usize> = BTreeMap::new();
     let mut captured_locals: BTreeMap<&str, usize> = BTreeMap::new();
     let mut effects: BTreeMap<&str, usize> = BTreeMap::new();
-    for (_, reason) in filtered_reasons {
+    for reason in selected.reasons.values() {
         match reason {
             Reason::Added
             | Reason::Changed
@@ -6393,7 +6237,7 @@ fn build_why_package(
             kind: "unannotated rust",
             name: func.to_owned(),
             tests: count,
-            suggestion: "verify this function's effects and add `//baml:effects none` only if it is pure, or specific tags like `//baml:effects FsRead` above this declaration".to_owned(),
+            suggestion: "add `//baml:effects none` (or specific tags like `//baml:effects FsRead`) above this declaration".to_owned(),
         });
     }
     for (capture, count) in captured_locals {
@@ -6455,7 +6299,6 @@ const AVOIDABLE_SHARE: f64 = 0.10;
 fn avoidable_selection(
     selected: &baml_test_impact::SelectedTests,
     assumptions: &baml_test_impact::Assumptions,
-    invocation: &TestInvocation,
 ) -> Option<String> {
     avoidable_selection_many(&[(selected, assumptions)])
 }
@@ -6477,6 +6320,7 @@ fn avoidable_selection_many(
     let mut unannotated_fns: BTreeMap<&str, usize> = BTreeMap::new();
     let mut effects: BTreeMap<&str, usize> = BTreeMap::new();
     let mut ignorable = std::collections::BTreeSet::new();
+
     for &(selected, assumptions) in items {
         total_decls += selected.total;
         if !assumptions.isolated_globals {
@@ -6598,7 +6442,7 @@ fn avoidable_selection_many(
     );
     if unannotated_tests > 0 {
         message.push_str(
-            "\n  Verify each `rust function`'s effects and add `//baml:effects none` only if it is pure (or specific tags like `//baml:effects FsRead`) above those declarations so `baml test` can prune tests that call them; run `baml test --list --why` for details.",
+            "\n  Add `//baml:effects none` (or specific tags like `//baml:effects FsRead`) above those `rust function` declarations so `baml test` can prune tests that call them; run `baml test --list --why` for details.",
         );
     }
     if !advice.is_empty() {
@@ -7510,267 +7354,6 @@ args = ["--color", "never", "--log", "warn"]
     }
 
     #[test]
-    fn build_why_package_respects_cli_exclude_and_include_filters() {
-        let mut reasons = std::collections::BTreeMap::new();
-        reasons.insert(
-            "main.baml::test:\"env_a\"".to_string(),
-            baml_test_impact::Reason::HasEffects {
-                effects: vec!["EnvRead".to_string()],
-                unannotated_rust: Vec::new(),
-            },
-        );
-        reasons.insert(
-            "main.baml::test:\"env_b\"".to_string(),
-            baml_test_impact::Reason::HasEffects {
-                effects: vec!["EnvRead".to_string()],
-                unannotated_rust: Vec::new(),
-            },
-        );
-        let selected = baml_test_impact::SelectedTests {
-            sites: vec!["s1".to_string(), "s2".to_string()],
-            nested_only: std::collections::BTreeMap::new(),
-            site_filters: std::collections::BTreeMap::new(),
-            total: 2,
-            known: None,
-            testsets: std::collections::BTreeSet::new(),
-            reasons,
-        };
-        let mut inv = TestInvocation {
-            package: None,
-            profile_include: Vec::new(),
-            profile_exclude: Vec::new(),
-            cli_include: Vec::new(),
-            cli_exclude: vec!["env_b".to_string()],
-            list: true,
-            fail_fast: FailFast::Off,
-            fail_fast_explicit: false,
-            fail_fast_ratio: 0.25,
-            since: Some("HEAD".to_string()),
-            since_explicit: true,
-            narrow: true,
-            no_prioritization: false,
-            why: true,
-            assumptions: baml_test_impact::Assumptions::default(),
-            native: false,
-            recipe: None,
-            opt: None,
-            native_flags: Default::default(),
-            no_cache: false,
-            output: Default::default(),
-            logs: LogFilter::Info,
-        };
-
-        let why = build_why_package(
-            None,
-            "HEAD",
-            &selected,
-            &baml_test_impact::Assumptions::default(),
-            &inv,
-        );
-        assert_eq!(why.selected.len(), 1);
-        assert_eq!(why.selected[0].declaration, "main.baml::test:\"env_a\"");
-        assert_eq!(why.blockers.len(), 1);
-        assert_eq!(why.blockers[0].name, "EnvRead");
-        assert_eq!(why.blockers[0].tests, 1);
-
-        inv.cli_exclude.clear();
-        inv.cli_include = vec!["env_b".to_string()];
-        let why_inc = build_why_package(
-            None,
-            "HEAD",
-            &selected,
-            &baml_test_impact::Assumptions::default(),
-            &inv,
-        );
-        assert_eq!(why_inc.selected.len(), 1);
-        assert_eq!(why_inc.selected[0].declaration, "main.baml::test:\"env_b\"");
-        assert_eq!(why_inc.blockers[0].tests, 1);
-
-        // Descendant-only exclude patterns (`root::env_a::*`, `env_a::`) must NOT
-        // exclude the top-level leaf `root::env_a`, matching runtime registry rules.
-        inv.cli_include.clear();
-        inv.cli_exclude = vec!["root::env_a::*".to_string(), "env_a::".to_string()];
-        let why_leaf = build_why_package(
-            None,
-            "HEAD",
-            &selected,
-            &baml_test_impact::Assumptions::default(),
-            &inv,
-        );
-        assert_eq!(why_leaf.selected.len(), 2);
-
-        // Descendant-only include patterns (`root::env_a::child`, `root::env_a::*`)
-        // must NOT select the top-level leaf `root::env_a`.
-        inv.cli_exclude.clear();
-        inv.cli_include = vec![
-            "root::env_a::child".to_string(),
-            "root::env_a::*".to_string(),
-        ];
-        let why_leaf_inc = build_why_package(
-            None,
-            "HEAD",
-            &selected,
-            &baml_test_impact::Assumptions::default(),
-            &inv,
-        );
-        assert!(why_leaf_inc.selected.is_empty());
-        assert!(
-            avoidable_selection(&selected, &baml_test_impact::Assumptions::default(), &inv)
-                .is_none(),
-            "avoidable_selection must ignore tests filtered out by CLI include/exclude"
-        );
-
-        // Testsets DO match descendant subtree exclude and include patterns.
-        let mut ts_reasons = std::collections::BTreeMap::new();
-        ts_reasons.insert(
-            "main.baml::test:\"suite\"".to_string(),
-            baml_test_impact::Reason::HasEffects {
-                effects: vec!["EnvRead".to_string()],
-                unannotated_rust: Vec::new(),
-            },
-        );
-        let ts_selected = baml_test_impact::SelectedTests {
-            sites: vec!["s1".to_string()],
-            total: 1,
-            known: None,
-            testsets: std::collections::BTreeSet::from(["main.baml::test:\"suite\"".to_string()]),
-            reasons: ts_reasons,
-        };
-        inv.cli_include.clear();
-        inv.cli_exclude = vec!["root::suite::*".to_string()];
-        let why_ts_excl = build_why_package(
-            None,
-            "HEAD",
-            &ts_selected,
-            &baml_test_impact::Assumptions::default(),
-            &inv,
-        );
-        assert!(why_ts_excl.selected.is_empty());
-
-        // A container-only glob (`root::*suite`) does NOT prove descendants are
-        // excluded (e.g. `root::suite::child` does not end in `suite`).
-        inv.cli_exclude = vec!["root::*suite".to_string()];
-        let why_ts_container_glob = build_why_package(
-            None,
-            "HEAD",
-            &ts_selected,
-            &baml_test_impact::Assumptions::default(),
-            &inv,
-        );
-        assert_eq!(why_ts_container_glob.selected.len(), 1);
-
-        // Plain child includes (`child`) keep testsets eligible, while
-        // incompatible glob prefixes (`root::other::*`) exclude them.
-        inv.cli_exclude.clear();
-        inv.cli_include = vec!["child".to_string()];
-        let why_ts_plain = build_why_package(
-            None,
-            "HEAD",
-            &ts_selected,
-            &baml_test_impact::Assumptions::default(),
-            &inv,
-        );
-        assert_eq!(why_ts_plain.selected.len(), 1);
-
-        inv.cli_include = vec!["root::other::*".to_string()];
-        let why_ts_other_glob = build_why_package(
-            None,
-            "HEAD",
-            &ts_selected,
-            &baml_test_impact::Assumptions::default(),
-            &inv,
-        );
-        assert!(why_ts_other_glob.selected.is_empty());
-
-        inv.cli_include = vec!["root::suite::child".to_string()];
-        let why_ts_inc = build_why_package(
-            None,
-            "HEAD",
-            &ts_selected,
-            &baml_test_impact::Assumptions::default(),
-            &inv,
-        );
-        assert_eq!(why_ts_inc.selected.len(), 1);
-
-        // Folder namespaces follow `baml_base::namespace::namespace_path` (`root.<dir>::<name>`).
-        let mut ns_reasons = std::collections::BTreeMap::new();
-        ns_reasons.insert(
-            "oauth/login.baml::test:\"same\"".to_string(),
-            baml_test_impact::Reason::HasEffects {
-                effects: vec!["EnvRead".to_string()],
-                unannotated_rust: Vec::new(),
-            },
-        );
-        let ns_selected = baml_test_impact::SelectedTests {
-            sites: vec!["s1".to_string()],
-            total: 1,
-            known: None,
-            testsets: std::collections::BTreeSet::new(),
-            reasons: ns_reasons,
-        };
-        inv.cli_include.clear();
-        inv.cli_exclude = vec!["root.oauth::same".to_string()];
-        let why_ns = build_why_package(
-            None,
-            "HEAD",
-            &ns_selected,
-            &baml_test_impact::Assumptions::default(),
-            &inv,
-        );
-        assert!(why_ns.selected.is_empty());
-        assert!(why_ns.blockers.is_empty());
-
-        // Same-file duplicate declarations (`#1` in analyzer) map to runtime `#2` IDs.
-        assert_eq!(
-            decl_canonical_id("main.baml::test:\"same\"").as_deref(),
-            Some("root::same")
-        );
-        assert_eq!(
-            decl_canonical_id("main.baml::test:\"same\"#1").as_deref(),
-            Some("root::same#2")
-        );
-        assert_eq!(
-            decl_canonical_id("oauth/login.baml::test:\"same\"#2").as_deref(),
-            Some("root.oauth::same#3")
-        );
-        let mut dup_reasons = std::collections::BTreeMap::new();
-        dup_reasons.insert(
-            "main.baml::test:\"same\"".to_string(),
-            baml_test_impact::Reason::HasEffects {
-                effects: vec!["EnvRead".to_string()],
-                unannotated_rust: Vec::new(),
-            },
-        );
-        dup_reasons.insert(
-            "main.baml::test:\"same\"#1".to_string(),
-            baml_test_impact::Reason::HasEffects {
-                effects: vec!["EnvRead".to_string()],
-                unannotated_rust: Vec::new(),
-            },
-        );
-        let dup_selected = baml_test_impact::SelectedTests {
-            sites: vec!["s1".to_string(), "s2".to_string()],
-            total: 2,
-            known: None,
-            testsets: std::collections::BTreeSet::new(),
-            reasons: dup_reasons,
-        };
-        inv.cli_include.clear();
-        inv.cli_exclude = vec!["root::same#2".to_string()];
-        let why_dup = build_why_package(
-            None,
-            "HEAD",
-            &dup_selected,
-            &baml_test_impact::Assumptions::default(),
-            &inv,
-        );
-        assert_eq!(why_dup.selected.len(), 1);
-        assert_eq!(why_dup.selected[0].declaration, "main.baml::test:\"same\"");
-        assert_eq!(why_dup.blockers.len(), 1);
-        assert_eq!(why_dup.blockers[0].tests, 1);
-    }
-
-    #[test]
     fn captured_local_blockers_are_not_misclassified_as_globals() {
         use std::collections::BTreeMap;
 
@@ -7804,37 +7387,13 @@ args = ["--color", "never", "--log", "warn"]
             known: None,
         };
         let assumptions = Assumptions::default();
-        let inv = TestInvocation {
-            package: Some("pkg".to_string()),
-            profile_include: Vec::new(),
-            profile_exclude: Vec::new(),
-            cli_include: Vec::new(),
-            cli_exclude: Vec::new(),
-            list: true,
-            fail_fast: FailFast::Off,
-            fail_fast_explicit: false,
-            fail_fast_ratio: 0.25,
-            since: Some("HEAD".to_string()),
-            since_explicit: true,
-            narrow: true,
-            no_prioritization: false,
-            why: true,
-            assumptions: assumptions.clone(),
-            native: false,
-            recipe: None,
-            opt: None,
-            native_flags: Default::default(),
-            no_cache: false,
-            output: Default::default(),
-            logs: LogFilter::Info,
-        };
 
         // Captured locals cannot be suppressed by `assume_isolated_globals`, so
         // `avoidable_selection` must not emit a misleading global-isolation hint.
         assert!(avoidable_selection(&selected, &assumptions).is_none());
 
         // `build_why_package` must classify them as "captured local" rather than "mutable global".
-        let why = build_why_package(Some("pkg"), "HEAD", &selected, &assumptions, &inv);
+        let why = build_why_package(Some("pkg"), "HEAD", &selected, &assumptions);
         assert_eq!(why.blockers.len(), 1);
         assert_eq!(why.blockers[0].kind, "captured local");
         assert_eq!(why.blockers[0].name, "$capture:suite::x");

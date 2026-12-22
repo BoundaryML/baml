@@ -3193,7 +3193,52 @@ fn potentially_failing_init_catches_div_assign_loops_and_operator_impl() {
             g.static_facts().has_potentially_failing_init,
             "{label} must mark has_potentially_failing_init = true"
         );
+        assert!(
+            g.static_facts().has_impure_discovery,
+            "{label} must mark has_impure_discovery = true"
+        );
     }
+}
+
+#[test]
+fn impure_discovery_distinguishes_leaf_test_bodies_from_testset_collectors() {
+    let mut world = World::new();
+    world.load(&[(
+        "main.baml",
+        r#"
+testset "pure container" {
+    test "impure leaf" {
+        let _ = baml.fs.read("nonexistent.txt");
+    }
+}
+test "top impure leaf" {
+    let _ = baml.fs.read("nonexistent.txt");
+}
+"#,
+    )]);
+    assert!(world.compiles(), "{}", world.errors());
+    let g = ImpactGraph::build(&world.db, world.root);
+    assert!(
+        !g.static_facts().has_impure_discovery,
+        "impure leaf test bodies alone must NOT mark has_impure_discovery = true"
+    );
+
+    let mut impure_collector = World::new();
+    impure_collector.load(&[(
+        "main.baml",
+        r#"
+testset "impure collector" {
+    let _ = baml.fs.read("nonexistent.txt");
+    test "pure leaf" { assert.equal(1, 1); }
+}
+"#,
+    )]);
+    assert!(impure_collector.compiles(), "{}", impure_collector.errors());
+    let g2 = ImpactGraph::build(&impure_collector.db, impure_collector.root);
+    assert!(
+        g2.static_facts().has_impure_discovery,
+        "impure testset collector must mark has_impure_discovery = true"
+    );
 }
 
 #[test]

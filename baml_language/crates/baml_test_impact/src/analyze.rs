@@ -143,6 +143,16 @@ pub struct StaticTestFacts {
     /// dependencies) executes non-trivial code that could panic or throw at
     /// `$init` time (function call, throw, index, division/modulo, or effect).
     pub has_potentially_failing_init: bool,
+    /// Whether test discovery (`baml test --list`) for this package could
+    /// perform any impure side effect or invoke Rust code.
+    ///
+    /// True when `$init` or registration can fail, dynamic registration is
+    /// reachable, analysis of the package closure is incomplete, or any
+    /// `$init` (`Global`) or `TestSet` collector (or dynamically registered
+    /// `Test`) transitively reaches an effect, Rust item, custom runner, or
+    /// escaping collector. When `false`, `--list` runs only pure BAML (leaf
+    /// `test` bodies do not execute during `--list`) and cannot mutate disk.
+    pub has_impure_discovery: bool,
 }
 
 /// Coarse mutable type family tracked by typed-AST write analysis.
@@ -1073,6 +1083,56 @@ impl WorkspaceImpactGraph {
                 }
             }
         }
+        let mut has_impure_discovery = has_potentially_failing_init
+            || has_dynamic_test_registration
+            || packages
+                .iter()
+                .any(|(r, _)| self.incomplete_by_root.contains_key(r));
+        if !has_impure_discovery {
+            let mut d_seen = vec![false; self.nodes.len()];
+            let mut d_stack = Vec::new();
+            for (idx, node) in self.nodes.iter().enumerate() {
+                let in_closure = self.node_roots[idx].is_some_and(|r| allowed_roots.contains(&r));
+                let in_target = self.node_roots[idx] == Some(target);
+                let is_seed = (node.kind == NodeKind::Global && in_closure)
+                    || (node.kind == NodeKind::TestSet && in_target)
+                    || (node.kind == NodeKind::Test
+                        && in_target
+                        && (node.dynamic_registration || node.custom_runner));
+                if is_seed {
+                    d_stack.push(idx);
+                }
+            }
+            while let Some(idx) = d_stack.pop() {
+                if std::mem::replace(&mut d_seen[idx], true) {
+                    continue;
+                }
+                let node = &self.nodes[idx];
+                if !node.effects.is_empty()
+                    || node.has_rust
+                    || !node.unannotated_rust.is_empty()
+                    || node.flags.testing_registry
+                    || node.custom_runner
+                    || node.collector_escapes
+                    || node.dynamic_registration
+                {
+                    has_impure_discovery = true;
+                    break;
+                }
+                for &edge in &node.edges {
+                    let target_node = &self.nodes[edge];
+                    if target_node.kind == NodeKind::Test
+                        && !target_node.dynamic_registration
+                        && !target_node.custom_runner
+                    {
+                        continue;
+                    }
+                    if self.node_roots[edge].is_none_or(|r| allowed_roots.contains(&r)) {
+                        d_stack.push(edge);
+                    }
+                }
+            }
+        }
         StaticTestFacts {
             test_decl_count: self
                 .test_decl_count_by_root
@@ -1081,6 +1141,7 @@ impl WorkspaceImpactGraph {
                 .unwrap_or(0),
             has_dynamic_test_registration,
             has_potentially_failing_init,
+            has_impure_discovery,
         }
     }
 
@@ -1790,6 +1851,48 @@ impl<'db, 'a> Builder<'db, 'a> {
             }
             stack.extend(self.nodes[idx].edges.iter().copied());
         }
+        let mut has_impure_discovery =
+            has_potentially_failing_init || has_dynamic_test_registration || !incomplete.is_empty();
+        if !has_impure_discovery {
+            let mut d_seen = vec![false; self.nodes.len()];
+            let mut d_stack = Vec::new();
+            for (idx, node) in self.nodes.iter().enumerate() {
+                let is_seed = node.kind == NodeKind::Global
+                    || node.kind == NodeKind::TestSet
+                    || (node.kind == NodeKind::Test
+                        && (node.dynamic_registration || node.custom_runner));
+                if is_seed {
+                    d_stack.push(idx);
+                }
+            }
+            while let Some(idx) = d_stack.pop() {
+                if std::mem::replace(&mut d_seen[idx], true) {
+                    continue;
+                }
+                let node = &self.nodes[idx];
+                if !node.effects.is_empty()
+                    || node.has_rust
+                    || !node.unannotated_rust.is_empty()
+                    || node.flags.testing_registry
+                    || node.custom_runner
+                    || node.collector_escapes
+                    || node.dynamic_registration
+                {
+                    has_impure_discovery = true;
+                    break;
+                }
+                for &edge in &node.edges {
+                    let target_node = &self.nodes[edge];
+                    if target_node.kind == NodeKind::Test
+                        && !target_node.dynamic_registration
+                        && !target_node.custom_runner
+                    {
+                        continue;
+                    }
+                    d_stack.push(edge);
+                }
+            }
+        }
         let static_facts = StaticTestFacts {
             test_decl_count: self
                 .test_decl_count_by_root
@@ -1798,6 +1901,7 @@ impl<'db, 'a> Builder<'db, 'a> {
                 .unwrap_or(0),
             has_dynamic_test_registration,
             has_potentially_failing_init,
+            has_impure_discovery,
         };
         ImpactGraph {
             nodes: self.nodes,
