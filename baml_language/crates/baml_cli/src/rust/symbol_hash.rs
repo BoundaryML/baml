@@ -37,7 +37,7 @@ use super::{RUST_VERSION, RustDirs};
 
 /// Schema version for on-disk symbol-hash snapshots. Bump whenever the hashing
 /// algorithm changes so stale snapshots are ignored safely.
-const SCHEMA_VERSION: u32 = 5;
+const SCHEMA_VERSION: u32 = 6;
 
 /// On-disk snapshot persisted at
 /// `.baml/rust/target/<triple>/<profile>/symbol-hashes/<commit_sha>.json`.
@@ -59,6 +59,11 @@ pub(crate) struct SymbolHashSnapshot {
 pub(crate) struct PackageSymbolHashes {
     /// Name of the program archive (`program_<id>`) this snapshot was read from.
     pub(crate) program_name: String,
+    /// Whether the archive was built with workspace-wide Cargo feature sharing.
+    /// When `false`, two different `program_<id>` sets can resolve different
+    /// features for a shared dependency, so comparisons require identical
+    /// `program_name`s (and multi-package Tier 2 narrowing is skipped).
+    pub(crate) shared_features: bool,
     /// Whether the archive contained any non-empty global constructor sections.
     pub(crate) has_ctors: bool,
     /// SHA-256 hex digest of all global constructor closures in the archive.
@@ -66,6 +71,13 @@ pub(crate) struct PackageSymbolHashes {
     /// Per-connector hashes, keyed by canonical BAML item path within the
     /// package (e.g. `"root.parse_uuid"`, `"root.Counter.inc"`).
     pub(crate) connectors: BTreeMap<String, ConnectorHash>,
+}
+
+impl PackageSymbolHashes {
+    pub(crate) fn with_shared_features(mut self, shared_features: bool) -> Self {
+        self.shared_features = shared_features;
+        self
+    }
 }
 
 /// Deterministic closure fingerprint for one `extern "C"` BAML Rust connector.
@@ -161,6 +173,16 @@ pub(crate) fn diff_package_hashes(
     base: &PackageSymbolHashes,
     head: &PackageSymbolHashes,
 ) -> PackageRustImpact {
+    // Feature-sharing mode must match between baseline and head. When
+    // workspace-wide feature sharing is disabled, a different `program_<id>`
+    // can unify different Cargo features on a shared dependency, so require
+    // an exact program match.
+    if base.shared_features != head.shared_features
+        || (!base.shared_features && base.program_name != head.program_name)
+    {
+        return PackageRustImpact::DirtyAll;
+    }
+
     // If either side has global constructors, require exact same archive
     // program and exact same constructor closure hash.
     if (base.has_ctors || head.has_ctors)
@@ -305,6 +327,7 @@ pub(crate) fn hash_archive_bytes(
 
     Ok(PackageSymbolHashes {
         program_name: program_name.to_owned(),
+        shared_features: true,
         has_ctors,
         init_hash,
         connectors: hashed,
@@ -1450,6 +1473,7 @@ pub extern "C" fn independent(x: i64) -> i64 {
     fn ctor_mismatch_falls_back_to_dirty_all() {
         let base = PackageSymbolHashes {
             program_name: "prog".into(),
+            shared_features: true,
             has_ctors: true,
             init_hash: "aaa".into(),
             connectors: BTreeMap::from([(
@@ -2026,6 +2050,52 @@ pub extern "C" fn read_a() -> i64 {{ A.load(Ordering::SeqCst) }}
         assert!(
             err.to_string().contains("subtractor"),
             "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn diff_package_hashes_rejects_mismatched_or_unshared_feature_programs() {
+        let mut connectors = BTreeMap::new();
+        connectors.insert(
+            "root.f".to_string(),
+            ConnectorHash {
+                symbol: "f".to_string(),
+                closure_hash: "abc".to_string(),
+                writable_statics: BTreeSet::new(),
+            },
+        );
+        let shared_a = PackageSymbolHashes {
+            program_name: "program_a".to_string(),
+            shared_features: true,
+            has_ctors: false,
+            init_hash: "0".to_string(),
+            connectors: connectors.clone(),
+        };
+        let shared_b = PackageSymbolHashes {
+            program_name: "program_b".to_string(),
+            ..shared_a.clone()
+        };
+        assert_eq!(
+            diff_package_hashes(&shared_a, &shared_b),
+            PackageRustImpact::Clean
+        );
+
+        let unshared_a = shared_a.clone().with_shared_features(false);
+        let unshared_b = shared_b.clone().with_shared_features(false);
+        // Mixing shared and unshared snapshots must fall back to DirtyAll.
+        assert_eq!(
+            diff_package_hashes(&shared_a, &unshared_a),
+            PackageRustImpact::DirtyAll
+        );
+        // Unshared snapshots from different program sets must fall back to DirtyAll.
+        assert_eq!(
+            diff_package_hashes(&unshared_a, &unshared_b),
+            PackageRustImpact::DirtyAll
+        );
+        // Identical unshared program set still compares cleanly.
+        assert_eq!(
+            diff_package_hashes(&unshared_a, &unshared_a),
+            PackageRustImpact::Clean
         );
     }
 }

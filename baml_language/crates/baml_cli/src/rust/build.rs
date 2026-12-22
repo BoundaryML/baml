@@ -37,6 +37,10 @@ use crate::{
 pub(crate) struct BuiltRust {
     pub(crate) link: ExtraLinkInputs,
     pub(crate) program_name: String,
+    /// Whether Cargo built this archive with workspace-wide feature sharing
+    /// (`resolver.feature-unification="workspace"`), so every program in the
+    /// workspace compiles each crate with identical resolved features.
+    pub(crate) shared_features: bool,
 }
 
 /// Compiles `packages` for a program whose root package has its home at `home`.
@@ -95,8 +99,8 @@ pub(crate) fn build_program(
     if is_cross {
         cargo.add_target(triple)?;
     }
-    let profile = super::resolve_profile(project, config.rust.rust_profile)?;
-    let profile = profile.as_str();
+    let profile_enum = super::resolve_profile(project, config.rust.rust_profile)?;
+    let profile = profile_enum.as_str();
     // A package that is not for wasm can ask for features that do not compile
     // there, such as the network of `tokio`. Those must not get into a program
     // without that package.
@@ -127,10 +131,12 @@ pub(crate) fn build_program(
             |command| output::run_with_progress(command, config.reporter),
         )
     };
-    let mut output = run(can_share)?;
+    let mut shared_features = can_share;
+    let mut output = run(shared_features)?;
     // Some `build.rs` scripts run a nightly Cargo, which then also believes that
     // it is another one.
-    if can_share && !output.status.success() && output::build_script_failed(&output.stderr) {
+    if shared_features && !output.status.success() && output::build_script_failed(&output.stderr) {
+        shared_features = false;
         output = run(false)?;
     }
     if !output.status.success() {
@@ -147,6 +153,13 @@ pub(crate) fn build_program(
         );
     }
     let compiled = Compiled::read(&output, &program.name)?;
+    super::impact::record_active_build_inputs(
+        home,
+        triple,
+        profile_enum,
+        &compiled.dep_info_files,
+        &compiled.build_script_outputs,
+    );
     if compiled.new_crates > 0 {
         config.reporter.spin(
             "Compiled",
@@ -161,6 +174,7 @@ pub(crate) fn build_program(
     Ok(BuiltRust {
         link: compiled.link,
         program_name: program.name,
+        shared_features,
     })
 }
 

@@ -482,8 +482,20 @@ fn analyze(
         }
         if has_rust {
             let home = crate::rust::home_of(&db, sr);
-            let pkg_impact =
-                tier1_package_impact(&db, sr, &pkg_root, &home.dir, top, commit, rust_opts);
+            let target_triple = rust_ctx
+                .map_or_else(crate::native_link::host_target_triple, |ctx| {
+                    ctx.target_triple.clone()
+                });
+            let pkg_impact = tier1_package_impact(
+                &db,
+                sr,
+                &pkg_root,
+                &home.dir,
+                top,
+                commit,
+                &target_triple,
+                rust_opts,
+            );
             if pkg_impact != PackageRustImpact::Clean {
                 rust_impact.packages.insert(sr, pkg_impact);
             }

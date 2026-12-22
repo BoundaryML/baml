@@ -154,6 +154,7 @@ pub(crate) fn build_native_artifact(
                 &packages,
                 archive,
                 &built.program_name,
+                built.shared_features,
                 config.target_triple,
                 config.rust,
             );

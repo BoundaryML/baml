@@ -1,7 +1,7 @@
 //! What Cargo prints while it compiles, and what that means for the linker.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, BTreeSet, HashSet},
     io::{BufRead, BufReader, Read},
     path::PathBuf,
     process::{Command, Output, Stdio},
@@ -195,6 +195,12 @@ pub(super) struct Compiled {
     pub(super) link: ExtraLinkInputs,
     /// How many crates were compiled now and not before.
     pub(super) new_crates: usize,
+    /// Active `.d` dep-info files emitted for each compiled crate name
+    /// (underscored) during this Cargo invocation.
+    pub(super) dep_info_files: BTreeMap<String, BTreeSet<PathBuf>>,
+    /// Active `build.rs` stdout files (`output` or `run/stdout`) for each
+    /// package name whose build script ran or was fresh in this Cargo invocation.
+    pub(super) build_script_outputs: BTreeMap<String, BTreeSet<PathBuf>>,
 }
 
 impl Compiled {
@@ -204,20 +210,65 @@ impl Compiled {
         let mut link = ExtraLinkInputs::default();
         let mut new_crates = 0;
         let mut seen = HashSet::new();
+        let mut dep_info_files: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+        let mut build_script_outputs: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
         let stdout = String::from_utf8_lossy(&output.stdout);
         for message in stdout.lines().filter_map(Message::parse) {
             match message {
                 Message::Artifact {
-                    target, filenames, ..
-                } if target.name == program => {
-                    let is_library = |file: &PathBuf| {
-                        file.extension()
-                            .is_some_and(|kind| kind == "a" || kind == "lib")
-                    };
-                    link.archives.extend(filenames.into_iter().find(is_library));
+                    package_id,
+                    target,
+                    filenames,
+                    fresh,
+                } => {
+                    for file in &filenames {
+                        let dep_info = file.with_extension("d");
+                        if dep_info.is_file() {
+                            dep_info_files
+                                .entry(target.name.replace('-', "_"))
+                                .or_default()
+                                .insert(dep_info.clone());
+                            if let Some(pkg) =
+                                package_id.as_deref().and_then(package_name_from_cargo_id)
+                            {
+                                dep_info_files
+                                    .entry(pkg.replace('-', "_"))
+                                    .or_default()
+                                    .insert(dep_info);
+                            }
+                        }
+                    }
+                    if target.name == program {
+                        let is_library = |file: &PathBuf| {
+                            file.extension()
+                                .is_some_and(|kind| kind == "a" || kind == "lib")
+                        };
+                        link.archives.extend(filenames.into_iter().find(is_library));
+                    } else {
+                        new_crates += usize::from(!fresh);
+                    }
                 }
-                Message::Artifact { fresh, .. } => new_crates += usize::from(!fresh),
-                Message::BuildScript { linked_paths } => {
+                Message::BuildScript {
+                    package_id,
+                    linked_paths,
+                    out_dir,
+                } => {
+                    if let Some(out_dir) = out_dir
+                        && let Some(parent) = out_dir.parent()
+                    {
+                        let output_file = [parent.join("output"), parent.join("run/stdout")]
+                            .into_iter()
+                            .find(|p| p.is_file());
+                        if let Some(output_file) = output_file
+                            && let Some(pkg) =
+                                package_id.as_deref().and_then(package_name_from_cargo_id)
+                        {
+                            build_script_outputs
+                                .entry(pkg.replace('-', "_"))
+                                .or_default()
+                                .insert(output_file);
+                        }
+                    }
                     for path in linked_paths {
                         let (kind, folder) = path.split_once('=').unwrap_or(("all", &path));
                         if !seen.insert(path.clone()) {
@@ -245,8 +296,28 @@ impl Compiled {
         if link.archives.is_empty() {
             bail!("Cargo finished, but did not say where the compiled library is");
         }
-        Ok(Self { link, new_crates })
+        Ok(Self {
+            link,
+            new_crates,
+            dep_info_files,
+            build_script_outputs,
+        })
     }
+}
+
+/// Extract the Cargo package name from either a Cargo 1.77+ PackageIdSpec
+/// (`"path+file:///path/to/pkg#my-pkg@0.1.0"`, `"path+file:///path/to/my-pkg#0.1.0"`)
+/// or legacy format (`"my-pkg 0.1.0 (path+file:///...)"`).
+fn package_name_from_cargo_id(id: &str) -> Option<&str> {
+    if let Some((prefix, fragment)) = id.split_once('#') {
+        if let Some((name, _version)) = fragment.split_once('@')
+            && !name.is_empty()
+        {
+            return Some(name);
+        }
+        return prefix.rsplit('/').find(|seg| !seg.is_empty());
+    }
+    id.split_whitespace().next().filter(|s| !s.is_empty())
 }
 
 /// A line that Cargo prints with `--message-format=json-render-diagnostics`.
@@ -255,12 +326,20 @@ impl Compiled {
 enum Message {
     #[serde(rename = "compiler-artifact")]
     Artifact {
+        #[serde(default)]
+        package_id: Option<String>,
         fresh: bool,
         target: Target,
         filenames: Vec<PathBuf>,
     },
     #[serde(rename = "build-script-executed")]
-    BuildScript { linked_paths: Vec<String> },
+    BuildScript {
+        #[serde(default)]
+        package_id: Option<String>,
+        linked_paths: Vec<String>,
+        #[serde(default)]
+        out_dir: Option<PathBuf>,
+    },
     #[serde(other)]
     Other,
 }
