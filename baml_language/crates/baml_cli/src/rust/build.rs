@@ -155,6 +155,21 @@ pub(crate) fn build_program(
         );
     }
     let compiled = Compiled::read(&output, &program.name)?;
+    // Best-effort recording of content-addressed Tier 1 provenance for
+    // workspace-unified executable builds (never blocks or fails builds and
+    // never modifies mutable shared state).
+    if shared_features && output_kind == NativeOutputKind::Executable {
+        super::impact::record_verified_tier1_inputs(
+            home,
+            all,
+            triple,
+            profile_enum,
+            config.rust,
+            &compiled.dep_info_files,
+            &compiled.build_script_dep_info_files,
+            &compiled.build_script_outputs,
+        );
+    }
     if compiled.new_crates > 0 {
         config.reporter.spin(
             "Compiled",

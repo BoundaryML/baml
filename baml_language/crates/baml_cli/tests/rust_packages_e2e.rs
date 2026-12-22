@@ -1649,7 +1649,22 @@ impl impls::root::Namespace for Package {
     common::git(&dir, &["add", "."]);
     common::git(&dir, &["commit", "--quiet", "-m", "base"]);
 
-    // 1. Clean HEAD: `--list --why` selects ONLY "calls mystery" (unannotated),
+    // 1. Warm the native build & Tier 1/Tier 2 baseline on clean HEAD via `--all`.
+    let warm = run_cli(&["test", "--native", "--all"]);
+    assert!(warm.status.success(), "{}", text(&warm));
+    let snap_files: Vec<_> = glob::glob(&format!(
+        "{}/.baml/rust/target/*/*/symbol-hashes/*.json",
+        dir.display()
+    ))
+    .unwrap()
+    .flatten()
+    .collect();
+    assert!(
+        !snap_files.is_empty(),
+        "expected Tier 2 symbol-hashes snapshot to be persisted after clean native build"
+    );
+
+    // 2. Clean HEAD: `--list --why` selects ONLY "calls mystery" (unannotated),
     //    pruning "calls alpha", "calls beta", and "pure baml", and prints
     //    actionable `//baml:effects none` advice instead of `ignore_effects`.
     let why_out = run_cli(&["test", "--native", "--list", "--why", "--since", "HEAD"]);
@@ -1670,21 +1685,6 @@ impl impls::root::Namespace for Package {
     );
     assert!(why_stderr.contains("//baml:effects none"), "{why_stderr}");
     assert!(!why_stderr.contains("ignore_effects"), "{why_stderr}");
-
-    // 2. Warm the Tier 2 baseline symbol-hash snapshot on clean HEAD via `--all`.
-    let warm = run_cli(&["test", "--native", "--all"]);
-    assert!(warm.status.success(), "{}", text(&warm));
-    let snap_files: Vec<_> = glob::glob(&format!(
-        "{}/.baml/rust/target/*/*/symbol-hashes/*.json",
-        dir.display()
-    ))
-    .unwrap()
-    .flatten()
-    .collect();
-    assert!(
-        !snap_files.is_empty(),
-        "expected Tier 2 symbol-hashes snapshot to be persisted after clean native build"
-    );
 
     // 3. Edit ONLY `alpha` in `baml_src/lib.rs` (leaving `beta` untouched).
     //    Tier 2 compiled symbol-closure diff narrows selection to ONLY
@@ -2369,6 +2369,13 @@ impl impls::root::Namespace for Package {
     common::git(&dir, &["init", "--quiet", "--initial-branch=main"]);
     common::git(&dir, &["add", "."]);
     common::git(&dir, &["commit", "--quiet", "-m", "base"]);
+
+    // Warm the native build on clean HEAD so content-addressed Tier 1
+    // provenance is recorded for `lock_scope`, then clear Tier 2 symbol-hashes
+    // so step 2 specifically tests Tier 1 scoped Cargo.lock detection.
+    let warm = run_ci_cli(&lock_scope_dir, &["test", "--native", "--offline", "--all"]);
+    assert!(warm.status.success(), "{}", text(&warm));
+    clear_symbol_hashes(&dir);
 
     // 1. Bump ONLY unrelated workspace member `other_crate` in `Cargo.lock`
     //    (keeping `Cargo.lock` valid under `cargo metadata --locked --offline`)

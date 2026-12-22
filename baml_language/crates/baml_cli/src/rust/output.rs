@@ -1,7 +1,7 @@
 //! What Cargo prints while it compiles, and what that means for the linker.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, BTreeSet, HashSet},
     io::{BufRead, BufReader, Read},
     path::PathBuf,
     process::{Command, Output, Stdio},
@@ -198,6 +198,17 @@ pub(super) struct Compiled {
     pub(super) linked_libs: Vec<String>,
     /// How many crates were compiled now and not before.
     pub(super) new_crates: usize,
+    /// Active `.d` dep-info files emitted for each compiled non-build-script
+    /// target crate name (underscored) during this Cargo invocation.
+    pub(super) dep_info_files: BTreeMap<String, BTreeSet<PathBuf>>,
+    /// Active `.d` dep-info files emitted for `custom-build` (`build.rs`)
+    /// compilations, keyed by underscored package name so `build.rs`'s own
+    /// compile-time `# env-dep:` inputs never inherit the `rustc-env` /
+    /// `OUT_DIR` exemptions granted to the library it builds.
+    pub(super) build_script_dep_info_files: BTreeMap<String, BTreeSet<PathBuf>>,
+    /// Active `build.rs` stdout files (`output` or `run/stdout`) for each
+    /// package name whose build script ran or was fresh in this Cargo invocation.
+    pub(super) build_script_outputs: BTreeMap<String, BTreeSet<PathBuf>>,
 }
 
 impl Compiled {
@@ -208,14 +219,51 @@ impl Compiled {
         let mut linked_libs = Vec::new();
         let mut new_crates = 0;
         let mut seen = HashSet::new();
+        let mut dep_info_files: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+        let mut build_script_dep_info_files: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+        let mut build_script_outputs: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
         let stdout = String::from_utf8_lossy(&output.stdout);
         for message in stdout.lines().filter_map(Message::parse) {
             match message {
                 Message::Artifact {
+                    package_id,
                     target,
                     filenames,
                     fresh,
                 } => {
+                    for file in &filenames {
+                        // Cargo emits `<stem>.d` for top-level archives (`libprog.a` -> `libprog.d`)
+                        // and strips the leading `lib` prefix for dependency rlibs/dylibs
+                        // (`libhelper-<hash>.rlib` -> `helper-<hash>.d`).
+                        let mut dep_candidates = vec![file.with_extension("d")];
+                        if let Some(stem) = file.file_stem().and_then(|s| s.to_str())
+                            && let Some(stripped) = stem.strip_prefix("lib")
+                        {
+                            dep_candidates.push(file.with_file_name(format!("{stripped}.d")));
+                        }
+                        let is_custom_build = target.kind.iter().any(|k| k == "custom-build");
+                        let dest = if is_custom_build {
+                            &mut build_script_dep_info_files
+                        } else {
+                            &mut dep_info_files
+                        };
+                        for dep_info in dep_candidates {
+                            if dep_info.is_file() {
+                                if !is_custom_build {
+                                    dest.entry(target.name.replace('-', "_"))
+                                        .or_default()
+                                        .insert(dep_info.clone());
+                                }
+                                if let Some(pkg) =
+                                    package_id.as_deref().and_then(package_name_from_cargo_id)
+                                {
+                                    dest.entry(pkg.replace('-', "_"))
+                                        .or_default()
+                                        .insert(dep_info);
+                                }
+                            }
+                        }
+                    }
                     if target.name == program {
                         let is_library = |file: &PathBuf| {
                             file.extension()
@@ -227,10 +275,28 @@ impl Compiled {
                     }
                 }
                 Message::BuildScript {
+                    package_id,
                     linked_libs: bs_libs,
                     linked_paths,
+                    out_dir,
                 } => {
                     linked_libs.extend(bs_libs);
+                    if let Some(out_dir) = out_dir
+                        && let Some(parent) = out_dir.parent()
+                    {
+                        let output_file = [parent.join("output"), parent.join("run/stdout")]
+                            .into_iter()
+                            .find(|p| p.is_file());
+                        if let Some(output_file) = output_file
+                            && let Some(pkg) =
+                                package_id.as_deref().and_then(package_name_from_cargo_id)
+                        {
+                            build_script_outputs
+                                .entry(pkg.replace('-', "_"))
+                                .or_default()
+                                .insert(output_file);
+                        }
+                    }
                     for path in linked_paths {
                         let (kind, folder) = path.split_once('=').unwrap_or(("all", &path));
                         if !seen.insert(path.clone()) {
@@ -262,8 +328,26 @@ impl Compiled {
             link,
             linked_libs,
             new_crates,
+            dep_info_files,
+            build_script_dep_info_files,
+            build_script_outputs,
         })
     }
+}
+
+/// Extract the Cargo package name from either a Cargo 1.77+ PackageIdSpec
+/// (`"path+file:///path/to/pkg#my-pkg@0.1.0"`, `"path+file:///path/to/my-pkg#0.1.0"`)
+/// or legacy format (`"my-pkg 0.1.0 (path+file:///...)"`).
+fn package_name_from_cargo_id(id: &str) -> Option<&str> {
+    if let Some((prefix, fragment)) = id.split_once('#') {
+        if let Some((name, _version)) = fragment.split_once('@')
+            && !name.is_empty()
+        {
+            return Some(name);
+        }
+        return prefix.rsplit('/').find(|seg| !seg.is_empty());
+    }
+    id.split_whitespace().next().filter(|s| !s.is_empty())
 }
 
 /// A line that Cargo prints with `--message-format=json-render-diagnostics`.
@@ -272,6 +356,8 @@ impl Compiled {
 enum Message {
     #[serde(rename = "compiler-artifact")]
     Artifact {
+        #[serde(default)]
+        package_id: Option<String>,
         fresh: bool,
         target: Target,
         filenames: Vec<PathBuf>,
@@ -279,8 +365,12 @@ enum Message {
     #[serde(rename = "build-script-executed")]
     BuildScript {
         #[serde(default)]
+        package_id: Option<String>,
+        #[serde(default)]
         linked_libs: Vec<String>,
         linked_paths: Vec<String>,
+        #[serde(default)]
+        out_dir: Option<PathBuf>,
     },
     #[serde(other)]
     Other,
@@ -289,6 +379,8 @@ enum Message {
 #[derive(serde::Deserialize)]
 struct Target {
     name: String,
+    #[serde(default)]
+    kind: Vec<String>,
 }
 
 impl Message {
