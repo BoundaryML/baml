@@ -418,10 +418,10 @@ async fn call_cost_does_not_grow_with_types_only_skipped_fields_name() {
         unrelated_classes(400),
         PICK_TOOL.replace(
             "class Choice {\n    tool string\n}",
-            "class Choice {\n    tool string\n    extra Unrelated399 @skip\n}",
+            "class Choice {\n    tool string\n    extra Unrelated399 @sap.Skip\n}",
         )
     );
-    assert!(skipping_program.contains("extra Unrelated399 @skip"));
+    assert!(skipping_program.contains("extra Unrelated399 @sap.Skip"));
     let (_skipping_server, skipping) = engine_for(&skipping_program, r#"{"tool": "search"}"#).await;
     let small_bytes = bytes_per_call(&small, "main").await;
     let skipping_bytes = bytes_per_call(&skipping, "main").await;

@@ -135,9 +135,6 @@ class Class {
     /// the type, so `Field.value` on them returns `null`.
     //rust:allow_object_writes
     rust function fields(self) -> root.class.Field[] throws never
-    /// The class declaration's own schema metadata.
-    //rust:allow_object_writes
-    rust function metadata(self) -> root.Meta throws never
     /// This class's `///` documentation comment, or `null` if none was written.
     //rust:allow_object_writes
     rust function docstring(self) -> string? throws never
@@ -198,7 +195,7 @@ class Enum {
     /// classifies as this view's kind.
     _ty: root.Type,
 
-    /// Construct one enum row with optional schema metadata.
+    /// Construct one enum row for `reflect.Enum.new`.
     function value(
         name: string,
         alias: string? = null,
@@ -208,15 +205,12 @@ class Enum {
     ) -> root.enum.Value throws never {
         root.enum.Value {
             name: name,
-            meta: root.Meta {
-                alias: alias,
-                description: description,
-                docstring: docstring,
-                other: root._copy_string_map(other),
-                skip: false,
-            },
             _owner_ty: null,
             _index: -1,
+            _alias: alias,
+            _description: description,
+            _docstring: docstring,
+            _other: root._copy_string_map(other),
         }
     }
 
@@ -273,9 +267,6 @@ class Enum {
     /// The enum's variants, in declaration order.
     //rust:allow_object_writes
     rust function values(self) -> root.enum.Value[] throws never
-    /// The enum declaration's own schema metadata.
-    //rust:allow_object_writes
-    rust function metadata(self) -> root.Meta throws never
     /// This enum's `///` documentation comment, or `null` if none was written.
     //rust:allow_object_writes
     rust function docstring(self) -> string? throws never

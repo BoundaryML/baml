@@ -298,6 +298,37 @@ class User {
 }
 
 #[test]
+fn pure_computed_build_tag_with_loops_and_map_keys_accepted() {
+    let errs = error_diagnostics_for(
+        r#"
+class ComputedTag {
+    summary: string,
+
+    implements reflect.Tag {}
+    implements reflect.FieldTag {
+        function build_tag(buckets: map<string, int[]> = {}) -> Self throws never {
+            let total = 0;
+            for (let k in buckets.keys()) {
+                for (let n in buckets[k]) {
+                    total += n;
+                }
+            }
+            ComputedTag { summary: `sum=${total}` }
+        }
+    }
+}
+class User {
+    id: int @ComputedTag(buckets = { "a": [1, 2], "b": [3] }),
+}
+"#,
+    );
+    assert!(
+        errs.is_empty(),
+        "pure computed build_tag with loops/map.keys()/interpolation should compile cleanly, got: {errs:#?}"
+    );
+}
+
+#[test]
 fn impossible_tag_query_rejected_at_compile_time() {
     // `MyClassTag` implements `ClassTag`, NOT `FieldTag`, so `field.tag<MyClassTag>()`
     // must fail type checking because `T extends reflect.FieldTag`.
@@ -483,6 +514,7 @@ const SHARED_TAG = CachedTag { label: "orig" };
 
 class User {
     id: int @ColTag("user_id"),
+    secret: string @baml.json.Rename("secret_key") @trace.Redact,
     @@TableTag("users")
     @@CachedTag
 }
@@ -574,6 +606,55 @@ class DynRow {
     if (dtbl == null || dtbl.name != "dyn_tbl") { return "bad-dtbl"; }
     let dcol = dcls.fields()[0].tag<ColTag>();
     if (dcol == null || dcol.alias != "dyn_k") { return "bad-dcol"; }
+
+    // Also verify runtime-constructed Class.new / Enum.new metadata bridges into sap.* tags.
+    let dyn_enum = reflect.Enum.new(
+        "DynColor",
+        [reflect.Enum.value("RED", alias = "k7", description = "warm")],
+    );
+    let dv = dyn_enum.values()[0];
+    let dv_alias = dv.tag<sap.Alias>();
+    if (dv_alias == null || dv_alias.name != "k7") { return "bad-dyn-enum-alias"; }
+    let dv_desc = dv.tag<sap.Description>();
+    if (dv_desc == null || dv_desc.text != "warm") { return "bad-dyn-enum-desc"; }
+
+    let dyn_cls = reflect.Class.new(
+        "DynCheck",
+        {
+            "ok": reflect.Type.of<bool>().meta(alias = "is_ok", description = "Passes?"),
+        },
+    );
+    let df = dyn_cls.fields()[0];
+    let df_alias = df.tag<sap.Alias>();
+    if (df_alias == null || df_alias.name != "is_ok") { return "bad-dyn-cls-alias"; }
+    let df_desc = df.tag<sap.Description>();
+    if (df_desc == null || df_desc.text != "Passes?") { return "bad-dyn-cls-desc"; }
+
+    // Also verify reflect.Class.builder (both direct Type.meta and fields_from copies).
+    let b = reflect.Class.builder("DynBuilt")
+        .fields_from(dyn_cls)
+        .field("note", reflect.Type.of<string>().meta(alias = "memo", description = "Extra note"));
+    let built_cls = b.build();
+    let bf0 = built_cls.fields()[0];
+    let bf0_alias = bf0.tag<sap.Alias>();
+    if (bf0_alias == null || bf0_alias.name != "is_ok") { return "bad-built-copied-alias"; }
+    let bf0_desc = bf0.tag<sap.Description>();
+    if (bf0_desc == null || bf0_desc.text != "Passes?") { return "bad-built-copied-desc"; }
+    let bf1 = built_cls.fields()[1];
+    let bf1_alias = bf1.tag<sap.Alias>();
+    if (bf1_alias == null || bf1_alias.name != "memo") { return "bad-built-field-alias"; }
+    let bf1_desc = bf1.tag<sap.Description>();
+    if (bf1_desc == null || bf1_desc.text != "Extra note") { return "bad-built-field-desc"; }
+
+    // Copying fields from a source class preserves non-SAP tags too (json.Rename, trace.Redact, custom).
+    let copied_src = reflect.Class.builder("DynCopiedSrc").fields_from(cls).build();
+    let cf0 = copied_src.fields()[0];
+    let cf0_col = cf0.tag<ColTag>();
+    if (cf0_col == null || cf0_col.alias != "user_id") { return "bad-copied-src-col"; }
+    let cf1 = copied_src.fields()[1];
+    let cf1_ren = cf1.tag<baml.json.Rename>();
+    if (cf1_ren == null || cf1_ren.key != "secret_key") { return "bad-copied-src-rename"; }
+    if (!cf1.has_tag<trace.Redact>()) { return "bad-copied-src-redact"; }
 
     "ok"
 }

@@ -43,7 +43,6 @@ pub struct ClassObject {
     pub methods: ArenaMap<SharedStr, ThinPtr<RawFunctionObject>>,
     /// Which method is its cleanup
     pub cleanup: ArenaOption<u32>,
-    pub attrs: ClassAttributes,
     /// Baked typed `@@` tags attached to this class, in declaration order.
     pub tags: ArenaList<TagEntry>,
     pub rust_payload: RustPayloadKind,
@@ -63,51 +62,26 @@ pub struct ClassField {
     pub tags: ArenaList<TagEntry>,
 }
 
+/// Derived hot-path JSON/SAP attribute hints on a [`ClassField`], computed at
+/// compile time from the field's resolved `@baml.json.*` and `@sap.*` tags.
 #[derive(crate::Bake)]
 #[repr(C)]
 pub struct ClassFieldAttributes {
-    pub description: Option<SharedStr>,
+    /// `@sap.Alias`: the field's aliased wire key.
     pub alias: Option<SharedStr>,
+    /// `@sap.Skip`: excluded from aliased JSON / LLM schemas.
     pub skip: bool,
-    /// `@stream.done`: while streaming, the field holds its default until its
-    /// value is complete — an incomplete value is never surfaced.
-    pub stream_done: bool,
-    /// `@stream.must_exist`: the field has no default, so its class has no
-    /// partial parse until the field is present.
-    pub must_exist: bool,
-    /// `@json.rename`: the field's JSON key, under every naming.
+    /// `@baml.json.Rename`: the field's JSON key, under every naming.
     pub json_rename: Option<SharedStr>,
-    /// `@json.flatten`: the field holds every key no other field took, and
+    /// `@baml.json.Flatten`: the field holds every key no other field took, and
     /// writes them next to the other fields.
     pub json_flatten: bool,
-    /// `@json.fallback`: the field holds the whole object, and is all its
+    /// `@baml.json.Fallback`: the field holds the whole object, and is all its
     /// class writes.
     pub json_fallback: bool,
-    /// `@@json.omit_nulls` on the class, and the field is optional: it is not
-    /// written while it holds `null`.
+    /// `@@baml.json.OmitNulls` on the class, and the field is optional: it is
+    /// not written while it holds `null`.
     pub json_omit_null: bool,
-    /// `@trace.redact`: telemetry records a redaction in place of the field's
-    /// value.
-    pub redact: bool,
-
-    /// TODO
-    pub other: (),
-}
-
-#[derive(crate::Bake)]
-#[repr(C)]
-pub struct ClassAttributes {
-    pub description: Option<SharedStr>,
-    pub alias: Option<SharedStr>,
-    /// `@@stream.done`: while streaming, an instance is never surfaced until
-    /// the whole object is complete.
-    pub stream_done: bool,
-
-    /// `@@trace.redact`: telemetry records a redaction in place of every
-    /// instance of the class.
-    pub redact: bool,
-    /// TODO
-    pub other: (),
 }
 
 // SAFETY: the tail is the fields.

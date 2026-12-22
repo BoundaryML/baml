@@ -2,10 +2,7 @@ use baml_base::Name;
 use baml_compiler2_ast::ast;
 use text_size::TextRange;
 
-use crate::{
-    item_tree::{EnumAttrs, EnumVariantAttrs},
-    loc::EnumLoc,
-};
+use crate::loc::EnumLoc;
 
 /// Raw `@` / `@@` tags written on an enum and its variants, plus their lowered
 /// argument expressions.
@@ -37,16 +34,12 @@ pub fn enum_tags<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> EnumTags {
 pub struct EnumData {
     pub name: Name,
     pub variants: Vec<EnumVariantData>,
-    /// The enum's lowered `@@` attributes.
-    pub attrs: EnumAttrs,
     pub docstring: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumVariantData {
     pub name: Name,
-    /// The variant's lowered `@` attributes.
-    pub attrs: EnumVariantAttrs,
     pub docstring: Option<String>,
 }
 
@@ -77,11 +70,9 @@ fn lower<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> (EnumData, EnumSour
                 .iter()
                 .map(|variant| EnumVariantData {
                     name: variant.name.clone(),
-                    attrs: variant.attrs.clone(),
                     docstring: variant.docstring.clone(),
                 })
                 .collect(),
-            attrs: data.attrs.clone(),
             docstring: data.docstring.clone(),
         },
         EnumSourceMap {

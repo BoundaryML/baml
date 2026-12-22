@@ -14,7 +14,6 @@ enum Kind {
 class Field {
     name: string,
     type: root.Type,
-    meta: root.Meta,
     /// Present only for handles returned from `reflect.AnyClass.list_fields`,
     /// `get_field` or `find_field`. Type-side descriptors returned by
     /// `reflect.Class.fields()` are intentionally ownerless.
@@ -23,11 +22,6 @@ class Field {
     _owner_ty: root.Type?,
     /// (internal) Field index in `_owner_ty`'s class declaration.
     _index: int,
-
-    /// This field's schema metadata. Same value as the `meta` field.
-    function metadata(self) -> root.Meta throws never {
-        self.meta
-    }
 
     /// This field's `///` documentation comment, or `null` if none was written.
     //rust:allow_object_writes

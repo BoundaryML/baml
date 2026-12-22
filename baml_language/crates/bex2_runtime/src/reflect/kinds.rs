@@ -21,7 +21,7 @@ use bex2_heap_types::{
 use crate::{
     ops::{alloc_num_bigint, array_push, bigint_to_num, read_str},
     reflect::{
-        alloc_instance_with_fields, alloc_kind_view, alloc_meta, alloc_type_val,
+        alloc_instance_with_fields, alloc_kind_view, alloc_type_val,
         callable::alloc_realized_fn_val,
         kind_class_name, program_of, read_array_elements, read_string_map_entries, read_type_ty,
         throw_compilation_error, throw_invalid_argument,
@@ -238,19 +238,6 @@ export_dynamic_panic_stub!(
 struct FieldSpec {
     name: String,
     ty: RealizedTy<TypeHead>,
-    alias: Option<String>,
-    desc: Option<String>,
-    doc: Option<String>,
-    skip: bool,
-}
-
-#[derive(Debug)]
-struct VariantSpec {
-    name: String,
-    alias: Option<String>,
-    desc: Option<String>,
-    doc: Option<String>,
-    skip: bool,
 }
 
 /// `reflect.Class.fields(self) -> reflect.class.Field[] throws never`
@@ -288,10 +275,6 @@ pub unsafe extern "C" fn reflect_class_fields(
             FieldSpec {
                 name: (*f.name).to_owned(),
                 ty: fty,
-                alias: f.attrs.alias.as_deref().map(str::to_owned),
-                desc: f.attrs.description.as_deref().map(str::to_owned),
-                doc: f.docstring.as_deref().map(str::to_owned),
-                skip: f.attrs.skip,
             }
         })
         .collect();
@@ -312,18 +295,9 @@ pub unsafe extern "C" fn reflect_class_fields(
         let r_name = w.push_root(name_v);
         let ty_v = alloc_type_val(w, spec.ty);
         let r_ty = w.push_root(ty_v);
-        let meta_v = alloc_meta(
-            w,
-            spec.alias.as_deref(),
-            spec.desc.as_deref(),
-            spec.doc.as_deref(),
-            spec.skip,
-        );
-        let r_meta = w.push_root(meta_v);
         let fields = [
             w.get_root(r_name),
             w.get_root(r_ty),
-            w.get_root(r_meta),
             Value::NULL, // `_owner`: ownerless type-side descriptor
             w.get_root(r_owner_ty),
             Value::int(i64::try_from(idx).unwrap_or(i64::MAX)),
@@ -341,38 +315,6 @@ pub unsafe extern "C" fn reflect_class_fields(
     }
 }
 
-/// `reflect.Class.metadata(self) -> reflect.Meta throws never`
-#[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_8_metadata")]
-pub unsafe extern "C" fn reflect_class_metadata(
-    worker: *mut OSWorker,
-    argv: *const Value,
-    out: *mut Value,
-) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
-    let w = unsafe { &mut *worker };
-    let self_val = unsafe { arg_at(argv, 0) };
-    let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Class) else {
-        return;
-    };
-    let RealizedTy::Class(head, _) = ty else {
-        unreachable!("Class-kind type must be RealizedTy::Class");
-    };
-    let cls_ptr = as_class_ptr(head).expect("Class head must point to ClassObject");
-    let (alias, desc, doc) = {
-        let cls = unsafe { cls_ptr.as_ref() };
-        (
-            cls.attrs().alias.as_deref().map(str::to_owned),
-            cls.attrs().description.as_deref().map(str::to_owned),
-            cls.docstring().as_deref().map(str::to_owned),
-        )
-    };
-    let meta = alloc_meta(w, alias.as_deref(), desc.as_deref(), doc.as_deref(), false);
-    if !out.is_null() {
-        unsafe { *out = meta };
-    }
-}
 /// `reflect.Class.class_kind(self) -> reflect.class.Kind throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_11_class_ukind")]
 pub unsafe extern "C" fn reflect_class_class_kind(
@@ -861,18 +803,12 @@ pub unsafe extern "C" fn reflect_enum_values(
         .expect("reflect.enum.Value missing from static metadata");
 
     let en_ref = unsafe { en_ptr.as_ref() };
-    let specs: Vec<VariantSpec> = en_ref
+    let variant_names: Vec<String> = en_ref
         .variants()
         .iter()
         .map(|&vptr| {
             let vr = unsafe { vptr.as_ref() };
-            VariantSpec {
-                name: (*vr.name).to_owned(),
-                alias: vr.attrs.alias.as_deref().map(str::to_owned),
-                desc: vr.attrs.description.as_deref().map(str::to_owned),
-                doc: vr.docstring.as_deref().map(str::to_owned),
-                skip: vr.attrs.skip,
-            }
+            (*vr.name).to_owned()
         })
         .collect();
 
@@ -883,30 +819,25 @@ pub unsafe extern "C" fn reflect_enum_values(
         let vhead = unsafe { TypeHead::new(*vcls_ref.type_tag(), val_cls.cast::<Object>()) };
         w.alloc_type(None, RealizedTy::Class(vhead, Box::new([])))
     };
-    let arr = w.alloc_array_val(specs.len(), elem_ty);
+    let arr = w.alloc_array_val(variant_names.len(), elem_ty);
     let r_arr = w.push_root(arr);
 
-    for (idx, spec) in specs.into_iter().enumerate() {
+    for (idx, vname) in variant_names.into_iter().enumerate() {
         let iter_mark = w.root_mark();
-        let name_v = w.alloc_string_val(&spec.name);
+        let name_v = w.alloc_string_val(&vname);
         let r_name = w.push_root(name_v);
-        let meta_v = alloc_meta(
-            w,
-            spec.alias.as_deref(),
-            spec.desc.as_deref(),
-            spec.doc.as_deref(),
-            spec.skip,
-        );
-        let r_meta = w.push_root(meta_v);
         let row = alloc_instance_with_fields(
             w,
             val_cls,
             &[],
             &[
                 w.get_root(r_name),
-                w.get_root(r_meta),
                 w.get_root(r_owner_ty),
                 Value::int(i64::try_from(idx).unwrap_or(i64::MAX)),
+                Value::NULL,
+                Value::NULL,
+                Value::NULL,
+                Value::NULL,
             ],
         );
         let r_row = w.push_root(row);
@@ -921,47 +852,14 @@ pub unsafe extern "C" fn reflect_enum_values(
     }
 }
 
-/// `reflect.Enum.metadata(self) -> reflect.Meta throws never`
-#[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_8_metadata")]
-pub unsafe extern "C" fn reflect_enum_metadata(
-    worker: *mut OSWorker,
-    argv: *const Value,
-    out: *mut Value,
-) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
-    let w = unsafe { &mut *worker };
-    let self_val = unsafe { arg_at(argv, 0) };
-    let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Enum) else {
-        return;
-    };
-    let RealizedTy::Enum(head) = ty else {
-        unreachable!("Enum-kind type must be RealizedTy::Enum");
-    };
-    let en_ptr = as_enum_ptr(head).expect("Enum head must point to EnumObject");
-    let (alias, desc, doc) = {
-        let en = unsafe { en_ptr.as_ref() };
-        (
-            en.attrs().alias.as_deref().map(str::to_owned),
-            en.attrs().description.as_deref().map(str::to_owned),
-            en.docstring().as_deref().map(str::to_owned),
-        )
-    };
-    let meta = alloc_meta(w, alias.as_deref(), desc.as_deref(), doc.as_deref(), false);
-    if !out.is_null() {
-        unsafe { *out = meta };
-    }
-}
-
 // ============================================================================
 // Typed Tags & Docstrings (`Class`, `class.Field`, `Enum`, `enum.Value`)
 // ============================================================================
 
-const FIELD_SLOT_OWNER_TY: usize = 4;
-const FIELD_SLOT_INDEX: usize = 5;
-const VALUE_SLOT_OWNER_TY: usize = 2;
-const VALUE_SLOT_INDEX: usize = 3;
+const FIELD_SLOT_OWNER_TY: usize = 3;
+const FIELD_SLOT_INDEX: usize = 4;
+const VALUE_SLOT_OWNER_TY: usize = 1;
+const VALUE_SLOT_INDEX: usize = 2;
 
 fn alloc_opt_docstring(w: &mut OSWorker, doc: Option<&str>) -> Value {
     match doc {

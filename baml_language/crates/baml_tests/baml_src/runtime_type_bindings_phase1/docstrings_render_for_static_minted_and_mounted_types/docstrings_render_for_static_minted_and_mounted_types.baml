@@ -1,7 +1,7 @@
 /// Static class docs
 class StaticDoc {
     /// Static field docs
-    value: string @description("Static field description"),
+    value: string @sap.Description("Static field description"),
 }
 
 enum StaticState {

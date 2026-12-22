@@ -182,6 +182,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "media/media.baml"),
     builtin!("baml", "regex/regex.baml"),
     builtin!("baml", "json/json.baml"),
+    builtin!("baml", "json/tags.baml"),
     builtin!("baml", "yaml/yaml.baml"),
     builtin!("baml", "toml/toml.baml"),
     builtin!("baml", "csv/csv.baml"),
@@ -223,8 +224,11 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("reflect", "errors/errors.baml"),
     // --- trace package ---
     builtin!("trace", "trace.baml"),
+    builtin!("trace", "tags.baml"),
     // --- sap package ---
     builtin!("sap", "sap.baml"),
+    builtin!("sap", "tags.baml"),
+    builtin!("sap", "stream/tags.baml"),
     builtin!("sap", "from_llm_output.baml"),
     // --- testing package ---
     builtin!("testing", "types.baml"),

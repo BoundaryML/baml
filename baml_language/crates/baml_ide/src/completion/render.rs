@@ -76,7 +76,7 @@ pub(super) fn member(
             let data = baml_compiler2_hir::item_data::class_data(db, *class);
             let ty = baml_compiler2_hir_ty::lower::resolve_class_fields(db, *class)
                 .get(*index)
-                .map(|(_, ty, _)| crate::render::display_ty_canonical_for_file(db, file, ty));
+                .map(|(_, ty)| crate::render::display_ty_canonical_for_file(db, file, ty));
             (
                 ty,
                 data.fields

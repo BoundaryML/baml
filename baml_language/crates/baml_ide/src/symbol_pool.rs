@@ -198,10 +198,14 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
             let cg_name = cg::Name::qualified(pkg.clone(), ns_path.clone(), class.name.clone());
             let class_generic_params =
                 baml_compiler2_hir_ty::lower::class_generic_frame(db, class_loc);
+            let checked_tags = baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
+            let class_st =
+                baml_compiler2_hir_ty::tags::stdlib_class_tags(db, &checked_tags.class_tags);
             let properties = class
                 .fields
                 .iter()
-                .filter_map(|field| {
+                .enumerate()
+                .filter_map(|(idx, field)| {
                     let ty = resolve_type_ref(
                         db,
                         viewer,
@@ -211,13 +215,18 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                         &class_generic_params,
                         alias_map,
                     )?;
+                    let field_st = checked_tags
+                        .field_tags
+                        .get(idx)
+                        .map(|tags| baml_compiler2_hir_ty::tags::stdlib_field_tags(db, tags))
+                        .unwrap_or_default();
                     Some(cg::ClassProperty {
                         name: field.name.clone(),
                         docstring: field.docstring.clone(),
                         ty,
-                        json_rename: field.attrs.json_rename.clone(),
-                        json_flatten: field.attrs.json_flatten,
-                        json_fallback: field.attrs.json_fallback,
+                        json_rename: field_st.json_rename,
+                        json_flatten: field_st.json_flatten,
+                        json_fallback: field_st.json_fallback,
                     })
                 })
                 .collect();
@@ -368,7 +377,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                         .collect(),
                     docstring: class.docstring.clone(),
                     properties,
-                    json_omit_nulls: class.attrs.json_omit_nulls,
+                    json_omit_nulls: class_st.json_omit_nulls,
                     crossing: baml_compiler2_hir_ty::layout::class_crossing(
                         db,
                         baml_compiler2_hir::loc::DeclRef::Source(class_loc),
@@ -390,15 +399,24 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
         // Enums
         for &enum_loc in baml_compiler2_hir::item_data::file_enums(db, source_file) {
             let enum_def = baml_compiler2_hir::item_data::enum_data(db, enum_loc);
+            let checked_enum = baml_compiler2_hir_ty::tags::checked_enum_tags(db, enum_loc);
             let cg_name = cg::Name::qualified(pkg.clone(), ns_path.clone(), enum_def.name.clone());
             let variants = enum_def
                 .variants
                 .iter()
-                .map(|v| cg::EnumVariant {
-                    name: v.name.clone(),
-                    docstring: v.docstring.clone(),
-                    value: v.name.to_string(),
-                    json_rename: v.attrs.json_rename.clone(),
+                .enumerate()
+                .map(|(idx, v)| {
+                    let var_st = checked_enum
+                        .variant_tags
+                        .get(idx)
+                        .map(|tags| baml_compiler2_hir_ty::tags::stdlib_variant_tags(db, tags))
+                        .unwrap_or_default();
+                    cg::EnumVariant {
+                        name: v.name.clone(),
+                        docstring: v.docstring.clone(),
+                        value: v.name.to_string(),
+                        json_rename: var_st.json_rename,
+                    }
                 })
                 .collect();
             pool.insert(

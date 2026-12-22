@@ -12,14 +12,14 @@
 
 enum ToolArgGymType {
     COMMERCIAL
-    GARAGE @alias("garage-gym")
+    GARAGE @sap.Alias("garage-gym")
 }
 
 class ToolArgGym {
-    name: string @alias("label"),
+    name: string @sap.Alias("label"),
     gym_type: ToolArgGymType,
     tags: string[],
-    notes: string @skip,
+    notes: string @sap.Skip,
 }
 
 class ToolArgPlan {
@@ -336,7 +336,7 @@ type ToolArgHandler = (string) -> string throws never;
 
 class ToolArgSkipsImage {
     label: string,
-    picture: image @skip,
+    picture: image @sap.Skip,
 }
 
 function tool_arg_coerce_unmodelled() -> string {
@@ -354,7 +354,7 @@ test "coerce throws for a type the parser cannot model" {
 }
 
 // A tool with such a parameter is rejected when it is built, before a model
-// is offered it: its schema has no JSON form, because the `@skip` field has no
+// is offered it: its schema has no JSON form, because the `@sap.Skip` field has no
 // empty value to hold.
 
 function tool_arg_skips_image(item: ToolArgSkipsImage) -> string {
@@ -372,7 +372,7 @@ function tool_arg_build_skips_image() -> string {
 }
 
 test "a tool whose argument has no JSON form is rejected when it is built" {
-    assert.contains(tool_arg_build_skips_image(), "ToolArgSkipsImage.picture` is `@skip`")
+    assert.contains(tool_arg_build_skips_image(), "ToolArgSkipsImage.picture` is `@sap.Skip`")
 }
 
 // The parser's integer is wider than an `int`: a number that fits the one and

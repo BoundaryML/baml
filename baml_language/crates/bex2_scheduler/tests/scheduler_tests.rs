@@ -30,9 +30,9 @@ use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
 use bex2_abi::{FUTURE_PENDING, OSWorker, Runtime, value_as_raw_ptr, value_to_parts};
 use bex2_heap::{StackMaps, class_alloc_size, instance_alloc_size};
 use bex2_heap_types::{
-    ArenaMap, ClassAttributes, ClassKind, ClassObject, FUTURE_CANCELLED, FUTURE_READY,
-    FutureObject, InstanceObject, ObjectLayout, RustPayloadKind, SharedStr, ThinPtr,
-    TombstoneObject, TypeTag, Value, write_header,
+    ArenaMap, ClassKind, ClassObject, FUTURE_CANCELLED, FUTURE_READY, FutureObject, InstanceObject,
+    ObjectLayout, RustPayloadKind, SharedStr, ThinPtr, TombstoneObject, TypeTag, Value,
+    write_header,
 };
 use bex2_scheduler::{
     AwaitAnyGroup, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner, ChaseLevDeque,
@@ -77,13 +77,6 @@ impl TestClassBox {
             (&raw mut (*prefix).namespace_path).write(None);
             (&raw mut (*prefix).methods).write(ArenaMap::empty());
             (&raw mut (*prefix).cleanup).write(bex2_heap_types::ArenaOption::None);
-            (&raw mut (*prefix).attrs).write(ClassAttributes {
-                description: None,
-                alias: None,
-                stream_done: false,
-                redact: false,
-                other: (),
-            });
             (&raw mut (*prefix).tags).write(bex2_heap_types::ArenaList::empty());
             (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
         }

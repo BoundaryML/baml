@@ -823,98 +823,101 @@ mod tests {
         assert!(sites.iter().all(|s| s.kind == DefinitionKind::Field));
     }
 
-    /// Two fields sharing the same `@alias` value serialize to the same JSON
-    /// key — an unsatisfiable schema (B-615). Fires `DuplicateFieldAlias`.
+    /// Two fields sharing the same `@sap.Alias` value serialize to the same JSON
+    /// key — an unsatisfiable schema (B-615). Fires `DuplicateSerializedKey`.
     #[test]
     fn duplicate_alias_value_produces_field_alias_diagnostic() {
-        use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
+        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_class_tags};
 
         let mut db = make_db();
         let file = db.file(
             "dup_alias.baml",
-            "class Foo {\n  a string @alias(\"x\")\n  b string @alias(\"x\")\n}",
+            "class Foo {\n  a string @sap.Alias(\"x\")\n  b string @sap.Alias(\"x\")\n}",
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let class_loc = baml_compiler2_hir::item_data::file_classes(&db, file)[0];
+        let checked = checked_class_tags(&db, class_loc);
 
-        let dups: Vec<_> = diags
+        let dups: Vec<_> = checked
+            .diagnostics
             .iter()
-            .filter(|d| matches!(d, Hir2Diagnostic::DuplicateFieldAlias { key, .. } if key == "x"))
+            .filter(|(_, d)| {
+                matches!(d, TirTypeError::DuplicateSerializedKey { key, is_enum: false } if key == "x")
+            })
             .collect();
         assert_eq!(dups.len(), 1);
-
-        let Hir2Diagnostic::DuplicateFieldAlias { sites, .. } = dups[0] else {
-            panic!("expected DuplicateFieldAlias diagnostic");
-        };
-        assert_eq!(sites.len(), 2);
     }
 
-    /// A plain field name colliding with another field's `@alias` also fires
-    /// `DuplicateFieldAlias`.
+    /// A plain field name colliding with another field's `@sap.Alias` also fires
+    /// `DuplicateSerializedKey`.
     #[test]
     fn field_name_vs_alias_produces_field_alias_diagnostic() {
-        use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
+        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_class_tags};
 
         let mut db = make_db();
         let file = db.file(
             "name_vs_alias.baml",
-            "class Foo {\n  x string\n  b string @alias(\"x\")\n}",
+            "class Foo {\n  x string\n  b string @sap.Alias(\"x\")\n}",
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let class_loc = baml_compiler2_hir::item_data::file_classes(&db, file)[0];
+        let checked = checked_class_tags(&db, class_loc);
 
-        let dups: Vec<_> = diags
+        let dups: Vec<_> = checked
+            .diagnostics
             .iter()
-            .filter(|d| matches!(d, Hir2Diagnostic::DuplicateFieldAlias { key, .. } if key == "x"))
+            .filter(|(_, d)| {
+                matches!(d, TirTypeError::DuplicateSerializedKey { key, is_enum: false } if key == "x")
+            })
             .collect();
         assert_eq!(dups.len(), 1);
     }
 
-    /// A field whose `@alias` equals its OWN name is the sole occupant of that
+    /// A field whose `@sap.Alias` equals its OWN name is the sole occupant of that
     /// key — no collision.
     #[test]
     fn alias_equals_own_name_has_no_field_alias_diagnostic() {
-        use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
+        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_class_tags};
 
         let mut db = make_db();
         let file = db.file(
             "alias_own_name.baml",
-            "class Foo {\n  a string @alias(\"a\")\n  b string\n}",
+            "class Foo {\n  a string @sap.Alias(\"a\")\n  b string\n}",
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let class_loc = baml_compiler2_hir::item_data::file_classes(&db, file)[0];
+        let checked = checked_class_tags(&db, class_loc);
 
         assert!(
-            !diags
+            !checked
+                .diagnostics
                 .iter()
-                .any(|d| matches!(d, Hir2Diagnostic::DuplicateFieldAlias { .. })),
+                .any(|(_, d)| matches!(d, TirTypeError::DuplicateSerializedKey { .. })),
             "a field aliased to its own name must not be flagged"
         );
     }
 
-    /// A `@skip`'d field is excluded from the serialized schema, so it cannot
+    /// A `@sap.Skip`'d field is excluded from the serialized schema, so it cannot
     /// collide with another field's key.
     #[test]
     fn skipped_field_has_no_field_alias_diagnostic() {
-        use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
+        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_class_tags};
 
         let mut db = make_db();
         let file = db.file(
             "skip_no_collide.baml",
-            "class Foo {\n  a string @alias(\"x\")\n  b string @alias(\"x\") @skip\n}",
+            "class Foo {\n  a string @sap.Alias(\"x\")\n  b string @sap.Alias(\"x\") @sap.Skip\n}",
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let class_loc = baml_compiler2_hir::item_data::file_classes(&db, file)[0];
+        let checked = checked_class_tags(&db, class_loc);
 
         assert!(
-            !diags
+            !checked
+                .diagnostics
                 .iter()
-                .any(|d| matches!(d, Hir2Diagnostic::DuplicateFieldAlias { .. })),
-            "a @skip'd field must not participate in serialized-key collisions"
+                .any(|(_, d)| matches!(d, TirTypeError::DuplicateSerializedKey { .. })),
+            "a @sap.Skip'd field must not participate in serialized-key collisions"
         );
     }
 
@@ -922,7 +925,7 @@ mod tests {
     /// (E0012); the new rule must not double-report it.
     #[test]
     fn duplicate_field_name_does_not_also_emit_field_alias_diagnostic() {
-        use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
+        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_class_tags};
 
         let mut db = make_db();
         let file = db.file(
@@ -930,119 +933,114 @@ mod tests {
             "class Foo {\n  name string\n  name int\n}",
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let class_loc = baml_compiler2_hir::item_data::file_classes(&db, file)[0];
+        let checked = checked_class_tags(&db, class_loc);
 
         assert!(
-            !diags
+            !checked
+                .diagnostics
                 .iter()
-                .any(|d| matches!(d, Hir2Diagnostic::DuplicateFieldAlias { .. })),
-            "pure duplicate field names are covered by DuplicateField, not DuplicateFieldAlias"
+                .any(|(_, d)| matches!(d, TirTypeError::DuplicateSerializedKey { .. })),
+            "pure duplicate field names are covered by DuplicateField, not DuplicateSerializedKey"
         );
     }
 
-    /// Two enum variants sharing the same `@alias` value serialize to the same
-    /// label — an unsatisfiable schema (B-649). Fires `DuplicateFieldAlias` with
-    /// an enum container.
+    /// Two enum variants sharing the same `@sap.Alias` value serialize to the same
+    /// label — an unsatisfiable schema (B-649). Fires `DuplicateSerializedKey` with
+    /// `is_enum: true`.
     #[test]
     fn duplicate_variant_alias_value_produces_field_alias_diagnostic() {
-        use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
+        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_enum_tags};
 
         let mut db = make_db();
         let file = db.file(
             "dup_variant_alias.baml",
-            "enum E {\n  A @alias(\"x\")\n  B @alias(\"x\")\n}",
+            "enum E {\n  A @sap.Alias(\"x\")\n  B @sap.Alias(\"x\")\n}",
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let enum_loc = baml_compiler2_hir::item_data::file_enums(&db, file)[0];
+        let checked = checked_enum_tags(&db, enum_loc);
 
-        let dups: Vec<_> = diags
+        let dups: Vec<_> = checked
+            .diagnostics
             .iter()
-            .filter(|d| matches!(d, Hir2Diagnostic::DuplicateFieldAlias { key, .. } if key == "x"))
+            .filter(|(_, d)| {
+                matches!(d, TirTypeError::DuplicateSerializedKey { key, is_enum: true } if key == "x")
+            })
             .collect();
         assert_eq!(dups.len(), 1);
-
-        let Hir2Diagnostic::DuplicateFieldAlias {
-            sites, container, ..
-        } = dups[0]
-        else {
-            panic!("expected DuplicateFieldAlias diagnostic");
-        };
-        assert_eq!(sites.len(), 2);
-        assert_eq!(
-            *container,
-            baml_compiler_diagnostics::runtime_type::SerializedKeyContainer::Enum
-        );
     }
 
-    /// A plain variant name colliding with another variant's `@alias` also fires
-    /// `DuplicateFieldAlias`.
+    /// A plain variant name colliding with another variant's `@sap.Alias` also fires
+    /// `DuplicateSerializedKey`.
     #[test]
     fn variant_name_vs_alias_produces_field_alias_diagnostic() {
-        use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
+        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_enum_tags};
 
         let mut db = make_db();
         let file = db.file(
             "variant_name_vs_alias.baml",
-            "enum E {\n  Shared\n  B @alias(\"Shared\")\n}",
+            "enum E {\n  Shared\n  B @sap.Alias(\"Shared\")\n}",
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let enum_loc = baml_compiler2_hir::item_data::file_enums(&db, file)[0];
+        let checked = checked_enum_tags(&db, enum_loc);
 
-        let dups: Vec<_> = diags
+        let dups: Vec<_> = checked
+            .diagnostics
             .iter()
-            .filter(
-                |d| matches!(d, Hir2Diagnostic::DuplicateFieldAlias { key, .. } if key == "Shared"),
-            )
+            .filter(|(_, d)| {
+                matches!(d, TirTypeError::DuplicateSerializedKey { key, is_enum: true } if key == "Shared")
+            })
             .collect();
         assert_eq!(dups.len(), 1);
     }
 
-    /// A variant whose `@alias` equals its OWN name is the sole occupant of that
+    /// A variant whose `@sap.Alias` equals its OWN name is the sole occupant of that
     /// key — no collision.
     #[test]
     fn variant_alias_equals_own_name_has_no_field_alias_diagnostic() {
-        use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
+        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_enum_tags};
 
         let mut db = make_db();
         let file = db.file(
             "variant_alias_own_name.baml",
-            "enum E {\n  A @alias(\"A\")\n  B\n}",
+            "enum E {\n  A @sap.Alias(\"A\")\n  B\n}",
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let enum_loc = baml_compiler2_hir::item_data::file_enums(&db, file)[0];
+        let checked = checked_enum_tags(&db, enum_loc);
 
         assert!(
-            !diags
+            !checked
+                .diagnostics
                 .iter()
-                .any(|d| matches!(d, Hir2Diagnostic::DuplicateFieldAlias { .. })),
+                .any(|(_, d)| matches!(d, TirTypeError::DuplicateSerializedKey { .. })),
             "a variant aliased to its own name must not be flagged"
         );
     }
 
-    /// A `@skip`'d variant is excluded from the serialized schema, so it cannot
+    /// A `@sap.Skip`'d variant is excluded from the serialized schema, so it cannot
     /// collide with another variant's key.
     #[test]
     fn skipped_variant_has_no_field_alias_diagnostic() {
-        use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
+        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_enum_tags};
 
         let mut db = make_db();
         let file = db.file(
             "skip_variant_no_collide.baml",
-            "enum E {\n  A @alias(\"x\")\n  B @alias(\"x\") @skip\n}",
+            "enum E {\n  A @sap.Alias(\"x\")\n  B @sap.Alias(\"x\") @sap.Skip\n}",
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let enum_loc = baml_compiler2_hir::item_data::file_enums(&db, file)[0];
+        let checked = checked_enum_tags(&db, enum_loc);
 
         assert!(
-            !diags
+            !checked
+                .diagnostics
                 .iter()
-                .any(|d| matches!(d, Hir2Diagnostic::DuplicateFieldAlias { .. })),
-            "a @skip'd variant must not participate in serialized-key collisions"
+                .any(|(_, d)| matches!(d, TirTypeError::DuplicateSerializedKey { .. })),
+            "a @sap.Skip'd variant must not participate in serialized-key collisions"
         );
     }
 
@@ -1050,20 +1048,21 @@ mod tests {
     /// variant check; the new rule must not double-report it.
     #[test]
     fn duplicate_variant_name_does_not_also_emit_field_alias_diagnostic() {
-        use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
+        use baml_compiler2_hir_ty::{diagnostics::TirTypeError, tags::checked_enum_tags};
 
         let mut db = make_db();
         let file = db.file("dup_variant_name_only.baml", "enum E {\n  A\n  A\n}");
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let enum_loc = baml_compiler2_hir::item_data::file_enums(&db, file)[0];
+        let checked = checked_enum_tags(&db, enum_loc);
 
         assert!(
-            !diags
+            !checked
+                .diagnostics
                 .iter()
-                .any(|d| matches!(d, Hir2Diagnostic::DuplicateFieldAlias { .. })),
+                .any(|(_, d)| matches!(d, TirTypeError::DuplicateSerializedKey { .. })),
             "pure duplicate variant names are covered by the duplicate-variant check, \
-             not DuplicateFieldAlias"
+             not DuplicateSerializedKey"
         );
     }
 

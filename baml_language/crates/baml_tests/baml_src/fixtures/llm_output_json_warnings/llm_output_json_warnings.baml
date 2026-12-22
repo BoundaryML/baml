@@ -12,8 +12,8 @@ class Photo {
     caption: string,
     // E0185: the model can only leave it null.
     raw: uint8array?,
-    // `@skip` says that is intended: no warning.
-    thumbnail: uint8array? @skip,
+    // `@sap.Skip` says that is intended: no warning.
+    thumbnail: uint8array? @sap.Skip,
     details: PhotoDetails,
 }
 

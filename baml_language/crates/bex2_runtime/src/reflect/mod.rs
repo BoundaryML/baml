@@ -503,40 +503,6 @@ pub(crate) fn view_type_val(
     Some((ty_val, ty))
 }
 
-/// Allocates a `reflect.Meta { alias, description, docstring, other, skip }` instance.
-pub(crate) fn alloc_meta(
-    w: &mut OSWorker,
-    alias: Option<&str>,
-    description: Option<&str>,
-    docstring: Option<&str>,
-    skip: bool,
-) -> Value {
-    let cls = program_of(w)
-        .and_then(|p| p.find_reflect_class("", "Meta"))
-        .expect("reflect.Meta class missing from static metadata");
-    let mark = w.root_mark();
-    let alias_v = alias.map_or(Value::NULL, |s| w.alloc_string_val(s));
-    let r_alias = w.push_root(alias_v);
-    let desc_v = description.map_or(Value::NULL, |s| w.alloc_string_val(s));
-    let r_desc = w.push_root(desc_v);
-    let doc_v = docstring.map_or(Value::NULL, |s| w.alloc_string_val(s));
-    let r_doc = w.push_root(doc_v);
-    let str_ty = w.sentinels().string_type;
-    let other_v = w.alloc_map_val(0, str_ty, str_ty);
-    let r_other = w.push_root(other_v);
-
-    let fields = [
-        w.get_root(r_alias),
-        w.get_root(r_desc),
-        w.get_root(r_doc),
-        w.get_root(r_other),
-        Value::boolean(skip),
-    ];
-    let inst = alloc_instance_with_fields(w, cls, &[], &fields);
-    w.pop_roots_to(mark);
-    inst
-}
-
 /// Reconstructs the concrete BAML [`RealizedTy<TypeHead>`] of a callable object
 /// (`RawFunction`, `RealizedFunction`, `Closure`, `BoundMethod`, `HostClosure`).
 pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<TypeHead>> {

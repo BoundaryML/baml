@@ -44,9 +44,9 @@ interface HiddenOpen {}
 
 class SkipControl {
     visible: string,
-    raw_blob: uint8array? @skip,
-    dynamic: unknown @skip,
-    open: HiddenOpen? @skip,
+    raw_blob: uint8array? @sap.Skip,
+    dynamic: unknown @sap.Skip,
+    open: HiddenOpen? @sap.Skip,
 }
 
 class Wrapper<T> {
@@ -196,7 +196,7 @@ class Loop {
 
 class HoldsSkippedType {
     name: string,
-    kind: reflect.Type @skip,
+    kind: reflect.Type @sap.Skip,
 }
 
 interface OpenOutput {
@@ -248,7 +248,7 @@ test "an output with no JSON form at all is still rejected" {
     );
     assert.equal(
         render_error<HoldsSkippedType>(),
-        "E0164|the `@skip` field `output_format_non_data.HoldsSkippedType.kind` has type `reflect.Type`, which has no empty value for it to hold, so its class cannot be rendered as an LLM output schema",
+        "E0164|the `@sap.Skip` field `output_format_non_data.HoldsSkippedType.kind` has type `reflect.Type`, which has no empty value for it to hold, so its class cannot be rendered as an LLM output schema",
     )
 }
 

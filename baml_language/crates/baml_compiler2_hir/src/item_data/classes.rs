@@ -4,7 +4,6 @@ use text_size::TextRange;
 
 use crate::{
     item_data::common::{FieldData, GenericParamData, lower_generic_params},
-    item_tree::ClassAttrs,
     loc::{ClassLoc, FunctionLoc},
     type_ref::{TypeRefBuilder, TypeRefSourceMap, TypeRefStore},
 };
@@ -55,8 +54,6 @@ pub struct ClassData<'db> {
     pub type_refs: TypeRefStore,
     pub fields: Vec<FieldData>,
     pub methods: Vec<FunctionLoc<'db>>,
-    /// The class's lowered `@@` attributes.
-    pub attrs: ClassAttrs,
     pub docstring: Option<String>,
 }
 
@@ -93,7 +90,6 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
         .map(|field| FieldData {
             name: field.name.clone(),
             type_ref: type_refs.lower(&field.type_expr),
-            attrs: field.attrs.clone(),
             docstring: field.docstring.clone(),
         })
         .collect();
@@ -115,7 +111,6 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
                 .iter()
                 .map(|method| FunctionLoc::new(db, file, *method))
                 .collect(),
-            attrs: data.attrs.clone(),
             docstring: data.docstring.clone(),
         },
         ClassSourceMap {

@@ -1620,7 +1620,7 @@ fn skipped_field_default(
     let no_default = |ty: &str| -> VmRustFnError {
         VmPanic::UserPanic {
             message: format!(
-                "the `@skip` field `{class}.{field}` has type {ty}, which has no default value \
+                "the `@sap.Skip` field `{class}.{field}` has type {ty}, which has no default value \
                  for schema-aligned parsing to fill in"
             ),
         }

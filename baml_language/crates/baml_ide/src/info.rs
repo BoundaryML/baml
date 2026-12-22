@@ -43,9 +43,8 @@ use baml_compiler2_hir::{
 use baml_compiler2_hir_ty::package_interface::ExportedFunction;
 use baml_syntax::{
     index::TreeIndex,
-    nodes::{Attribute, BlockAttr, DottedName, Name as NameNode, TemplateInterp},
+    nodes::{Name as NameNode, TemplateInterp},
     token::{TokenKind, TokenSet as _, sets::StringToken},
-    tree::AnyNodeIdOf,
 };
 use baml_type::BuiltinTypeName;
 use serde::Serialize;
@@ -434,10 +433,6 @@ pub fn type_at(
         return Some(info);
     }
 
-    if let Some(info) = attribute_type_info(&token, &index) {
-        return Some(info);
-    }
-
     // Literal template text first: prose that happens to spell a keyword
     // (`for`, `in`) documents the template, not the keyword — and tagged
     // templates hover their driver function.
@@ -535,8 +530,8 @@ fn target_type_info(
             // spelling as fallback.
             let ty = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class)
                 .iter()
-                .find(|(name, _, _)| *name == field.name)
-                .map(|(_, ty, _)| reader.display_addressable_ty(ty))
+                .find(|(name, _)| *name == field.name)
+                .map(|(_, ty)| reader.display_addressable_ty(ty))
                 .unwrap_or_else(|| render::display_type_ref(&class_data.type_refs, field.type_ref));
             // The owner is the class's own self type — the same subject-type
             // rule as methods, so generic owners anchor their params
@@ -765,35 +760,6 @@ fn local_target_type_info(
             })
         }
     }
-}
-
-/// Hover on the head of a `@attr`/`@@attr`: the attribute's signature and
-/// its language topic.
-fn attribute_type_info(token: &TokenRef, index: &TreeIndex) -> Option<TypeInfo> {
-    let tree = token.tree();
-    let name = token.owner(index)?.cast::<NameNode>()?;
-    let any = |id: &dyn AnyNodeIdOf| {
-        id.any_node_id()
-            .unwrap_or_else(|| unreachable!("a typed id is a node"))
-    };
-    let dotted = index.parent(any(&name))?.cast::<DottedName>()?;
-    if tree.get(dotted).head != name {
-        return None;
-    }
-    let attribute = index.parent(any(&dotted))?;
-    let prefix = if attribute.cast::<Attribute>().is_some() {
-        "@"
-    } else if attribute.cast::<BlockAttr>().is_some() {
-        "@@"
-    } else {
-        return None;
-    };
-    let spec = baml_base::schema_attribute_spec(token.text())?;
-    let detail = baml_builtins2::language_topic(spec.name)?.summary.clone();
-    Some(TypeInfo::Documentation {
-        label: format!("{prefix}{}", spec.signature()),
-        detail,
-    })
 }
 
 /// Hover on a literal: its exact literal type and base type. Code inside a
@@ -1287,7 +1253,7 @@ fn type_info_for_source_definition(
             let resolved = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
             let fields = resolved
                 .iter()
-                .map(|(field_name, ty, _attrs)| {
+                .map(|(field_name, ty)| {
                     (
                         field_name.as_str().to_string(),
                         reader.display_addressable_ty(ty),
@@ -2471,21 +2437,21 @@ mod tests {
     fn schema_attribute_hover_only_documents_the_attribute_name() {
         let name = CursorTest::new(
             r#"class Example {
-  value string @descrip<[CURSOR]tion("Displayed value")
+  value string @sap.Descrip<[CURSOR]tion("Displayed value")
 }"#,
         );
-        let TypeInfo::Documentation { label, .. } = info_at(&name) else {
-            panic!("attribute name hovers as documentation");
+        let TypeInfo::Class { name: cls_name, .. } = info_at(&name) else {
+            panic!("tag name hovers as its tag class");
         };
-        assert!(label.contains(r#"@description("text")"#));
+        assert_eq!(cls_name, "Description");
 
         let argument = CursorTest::new(
             r#"class Example {
-  value string @description("Displayed <[CURSOR]value")
+  value string @sap.Description("Displayed <[CURSOR]value")
 }"#,
         );
         let block = info_at(&argument).to_describe_block();
-        assert!(!block.contains(r#"@description("text")"#));
+        assert!(!block.contains("Description"));
     }
 
     #[test]
@@ -3506,5 +3472,20 @@ function helpful_turn(username: string) -> string {
 }"#,
         );
         assert_eq!(info_at(&en).owner_path(), Some("root"));
+    }
+
+    #[test]
+    fn qualified_tag_hover_ignores_same_named_user_class() {
+        let test = CursorTest::new(
+            r#"class Description {
+    unrelated: int,
+}
+
+class User {
+    name: string @sap.Descrip<[CURSOR]tion("display name"),
+}"#,
+        );
+        let info = info_at(&test);
+        assert_eq!(info.owner_path(), Some("sap"));
     }
 }

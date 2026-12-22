@@ -64,13 +64,12 @@ source: crates/baml_tests/src/generated_tests.rs
    ·                 ╰── attribute is missing a name
    ╰────
 
-  [hir] E0037
+  [type] E0015
 
-  × `@alias` argument must be a string literal
-   ╭─[partial_input.baml:7:3]
- 7 │   field5 string  // This should break as `field5` is treated as part of the attribute
-   ·   ───┬──
-   ·      ╰── invalid builtin declaration
+  × unknown tag `alias`
+   ╭─[partial_input.baml:6:18]
+ 6 │   field4 string @alias(  // Unclosed attribute
+   ·                  ─────
    ╰────
 
   [parse] E0010
@@ -108,6 +107,22 @@ source: crates/baml_tests/src/generated_tests.rs
     ·   ───┬──
     ·      ╰── expected `'{'`, found `identifier`
     ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+   ╭─[unclosed_string.baml:2:18]
+ 2 │   field1 string @alias("closed string")
+   ·                  ─────
+   ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+   ╭─[unclosed_string.baml:3:18]
+ 3 │   field2 string @alias("unclosed string
+   ·                  ─────
+   ╰────
 
   [parse] E0010
 

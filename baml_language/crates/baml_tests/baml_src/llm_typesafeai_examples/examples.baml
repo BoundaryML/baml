@@ -14,42 +14,42 @@
 // ─── shared fixtures ─────────────────────────────────────────────────────────
 
 enum Team {
-    Billing @description("Payments, charges, refunds, or invoices"),
-    Technical @description("Bugs, outages, or integrations"),
-    Account @description("Login, identity, or account access"),
+    Billing @sap.Description("Payments, charges, refunds, or invoices"),
+    Technical @sap.Description("Bugs, outages, or integrations"),
+    Account @sap.Description("Login, identity, or account access"),
 
-    @@description("Which team should handle this ticket?")
+    @@sap.Description("Which team should handle this ticket?")
 }
 
 enum Priority {
-    P0 @alias("critical") @description("Production is down or data is at risk"),
-    P1 @alias("high"),
-    P2 @alias("normal") @description("Everything else"),
+    P0 @sap.Alias("critical") @sap.Description("Production is down or data is at risk"),
+    P1 @sap.Alias("high"),
+    P2 @sap.Alias("normal") @sap.Description("Everything else"),
 
-    @@description("How should this ticket be prioritized?")
+    @@sap.Description("How should this ticket be prioritized?")
 }
 
 type Mood = "calm" | "concerned" | "angry";
 
 class TicketAssessment {
-    urgent: bool @description("Does this ticket require immediate attention?"),
+    urgent: bool @sap.Description("Does this ticket require immediate attention?"),
     route: Team,
-    reply_within_hour: float @description("How likely is it that the customer expects a reply within the hour?"),
-    mood: Mood @description("What is the customer's emotional state?"),
+    reply_within_hour: float @sap.Description("How likely is it that the customer expects a reply within the hour?"),
+    mood: Mood @sap.Description("What is the customer's emotional state?"),
 }
 
 class Escalation {
-    owner: Team @description("Which team should own the escalation, not the first response?"),
+    owner: Team @sap.Description("Which team should own the escalation, not the first response?"),
 }
 
 class Routed {
-    route: Team @alias("department"),
-    urgent: bool @description("Does this ticket require immediate attention?"),
+    route: Team @sap.Alias("department"),
+    urgent: bool @sap.Description("Does this ticket require immediate attention?"),
 }
 
 class Sentiment {
-    angry: bool @description("Is the customer angry?"),
-    churn_risk: float @description("How likely is the customer to cancel?"),
+    angry: bool @sap.Description("Is the customer angry?"),
+    churn_risk: float @sap.Description("How likely is the customer to cancel?"),
 }
 
 class TicketReport {
@@ -67,21 +67,21 @@ class Thread {
 }
 
 class ThreadAliased {
-    customer: Sentiment @alias("the customer"),
-    agent: Sentiment @alias("the support agent"),
+    customer: Sentiment @sap.Alias("the customer"),
+    agent: Sentiment @sap.Alias("the support agent"),
 }
 
 class Judged<T> {
     value: T,
-    confident: bool @description("Is the judgment about this ticket clear-cut?"),
+    confident: bool @sap.Description("Is the judgment about this ticket clear-cut?"),
 }
 
 class AssessmentWithConfidence {
-    urgent: bool @description("Does this ticket require immediate attention?"),
+    urgent: bool @sap.Description("Does this ticket require immediate attention?"),
     route: Team,
-    reply_within_hour: float @description("How likely is it that the customer expects a reply within the hour?"),
-    mood: Mood @description("What is the customer's emotional state?"),
-    route_confidence: float @description("How confident are you in the route?"),
+    reply_within_hour: float @sap.Description("How likely is it that the customer expects a reply within the hour?"),
+    mood: Mood @sap.Description("What is the customer's emotional state?"),
+    route_confidence: float @sap.Description("How confident are you in the route?"),
 }
 
 class WithNotes {
@@ -108,11 +108,11 @@ class Empty {
 }
 
 enum Partial {
-    Visible @description("Shown"),
+    Visible @sap.Description("Shown"),
     Also,
-    Hidden @skip,
+    Hidden @sap.Skip,
 
-    @@description("Pick one")
+    @@sap.Description("Pick one")
 }
 
 // ─── shared input ────────────────────────────────────────────────────────────

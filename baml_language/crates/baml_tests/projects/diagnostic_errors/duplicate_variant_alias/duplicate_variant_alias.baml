@@ -7,20 +7,20 @@
 
 // Case 1: two variants share the same @alias value.
 enum AliasVsAlias {
-  A @alias("x")
-  B @alias("x")
+  A @sap.Alias("x")
+  B @sap.Alias("x")
 }
 
 // Case 2: a variant's declared name equals another variant's @alias.
 enum NameVsAlias {
   Shared
-  B @alias("Shared")
+  B @sap.Alias("Shared")
 }
 
 // Case 3: three variants collapse onto one key via a mix of the above.
 enum TripleCollision {
-  First @alias("Shared")
-  Second @alias("Shared")
+  First @sap.Alias("Shared")
+  Second @sap.Alias("Shared")
   Shared
 }
 
@@ -28,20 +28,20 @@ enum TripleCollision {
 
 // A variant whose alias equals its OWN name is fine (single occupant of key `A`).
 enum AliasEqualsOwnName {
-  A @alias("A")
+  A @sap.Alias("A")
   B
 }
 
-// A @skip'd variant is excluded from the schema, so it cannot collide.
+// A @sap.Skip'd variant is excluded from the schema, so it cannot collide.
 enum SkippedDoesNotCollide {
-  A @alias("x")
-  B @alias("x") @skip
+  A @sap.Alias("x")
+  B @sap.Alias("x") @sap.Skip
 }
 
 // Distinct aliases, distinct names — no collision.
 enum AllDistinct {
-  A @alias("alpha")
-  B @alias("beta")
+  A @sap.Alias("alpha")
+  B @sap.Alias("beta")
   C
 }
 
@@ -49,5 +49,5 @@ enum AllDistinct {
 // keys), so this enum must also stay clean.
 enum CaseSensitive {
   Value
-  Other @alias("value")
+  Other @sap.Alias("value")
 }

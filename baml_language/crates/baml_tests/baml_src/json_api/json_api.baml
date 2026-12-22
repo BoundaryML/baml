@@ -2,15 +2,15 @@
 // with their `naming`, `indent`, and `omit_nulls` options.
 
 enum ApiTone {
-    Calm @alias("calm")
+    Calm @sap.Alias("calm")
     Loud
-    Hidden @skip
+    Hidden @sap.Skip
 }
 
 class ApiNamed {
-    title: string @alias("headline"),
+    title: string @sap.Alias("headline"),
     tone: ApiTone,
-    note: string @skip,
+    note: string @sap.Skip,
 }
 
 class ApiBox {
@@ -50,7 +50,7 @@ function stringify_skipped_variant() -> string {
 }
 
 test "stringify with aliased names rejects a skip enum variant" {
-    assert.contains(stringify_skipped_variant(), "is `@skip`")
+    assert.contains(stringify_skipped_variant(), "is `@sap.Skip`")
     assert.equal(baml.json.stringify(ApiTone.Hidden), `"Hidden"`)
 }
 
@@ -197,7 +197,7 @@ test "from with omit_nulls leaves out null class fields at any depth" {
 // ─── baml.ToJson overrides do not see the options ─────────────────────────────
 
 class ApiCustom {
-    inner_value: int @alias("innerValue"),
+    inner_value: int @sap.Alias("innerValue"),
 
     implements baml.ToJson {
         function to_json(self) -> json throws baml.json.SerializationError {
@@ -207,8 +207,8 @@ class ApiCustom {
 }
 
 class ApiOuter {
-    outer_name: string @alias("outerName"),
-    custom: ApiCustom @alias("customValue"),
+    outer_name: string @sap.Alias("outerName"),
+    custom: ApiCustom @sap.Alias("customValue"),
     gone: string?,
 }
 
@@ -225,7 +225,7 @@ test "an override owns its output under aliased names and omit_nulls" {
 }
 
 class ApiTwoCustom {
-    hidden: ApiCustom @skip,
+    hidden: ApiCustom @sap.Skip,
     shown: ApiCustom,
 }
 
@@ -257,7 +257,7 @@ test "stringify writes a value typed unknown" {
 
 class ApiEvent {
     at: baml.time.Instant,
-    label: string @alias("eventLabel"),
+    label: string @sap.Alias("eventLabel"),
 }
 
 function decode_event() -> string {
@@ -280,7 +280,7 @@ test "to builds a root through its FromJson override" {
 // ─── B-1822: `@alias` reaches baml.json through naming ────────────────────────
 
 class ApiOpts {
-    enable_escape: bool? @alias("enableEscape"),
+    enable_escape: bool? @sap.Alias("enableEscape"),
 }
 
 function escape_flag(text: string, naming: baml.json.Naming) -> bool? {

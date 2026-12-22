@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use baml_base::{AttributePosition, Name, SourceFile};
-use baml_compiler_diagnostics::{diagnostic::DiagnosticId, runtime_type::SerializedKeyContainer};
+use baml_compiler_diagnostics::diagnostic::DiagnosticId;
 use baml_compiler2_ast::{self as ast, LoweringDiagnostic};
 use rustc_hash::FxHashMap;
 use text_size::{TextRange, TextSize};
@@ -1299,8 +1299,6 @@ impl<'db> SemanticIndexBuilder<'db> {
     }
 
     fn lower_class(&mut self, c: &ast::ClassDef) {
-        let attrs: crate::item_tree::ClassAttrs =
-            crate::attrs::lower_attributes(&c.attributes, &c.tag_exprs, &mut self.diagnostics);
         if c.is_rust {
             if let Some(ref crate_name) = c.rust_crate {
                 self.validate_rust_crate_name(crate_name, c.rust_crate_span.unwrap_or(c.span));
@@ -1332,32 +1330,7 @@ impl<'db> SemanticIndexBuilder<'db> {
                 }
             }
         }
-        let field_attrs: Vec<crate::item_tree::ClassFieldAttrs> = c
-            .fields
-            .iter()
-            .map(|f| {
-                crate::attrs::lower_attributes(&f.attributes, &c.tag_exprs, &mut self.diagnostics)
-            })
-            .collect();
-        let members: Vec<_> = c
-            .fields
-            .iter()
-            .zip(&field_attrs)
-            .map(|(f, attrs)| crate::attrs::SerializedMember {
-                name: &f.name,
-                name_span: f.name_span,
-                alias: attrs.schema.alias.as_deref(),
-                skip: attrs.skip,
-                json_rename: attrs.json_rename.as_deref(),
-                has_json_key: !attrs.json_flatten && !attrs.json_fallback,
-            })
-            .collect();
-        crate::attrs::check_member_keys(
-            &members,
-            SerializedKeyContainer::Class,
-            &mut self.diagnostics,
-        );
-        let local_id = self.item_tree.alloc_class(c, attrs, field_attrs);
+        let local_id = self.item_tree.alloc_class(c);
         self.last_class = Some(local_id);
         let loc = ClassLoc::new(self.db, self.file, local_id);
         self.reject_root_name(&c.name, c.name_span);
@@ -1565,34 +1538,7 @@ impl<'db> SemanticIndexBuilder<'db> {
     }
 
     fn lower_enum(&mut self, e: &ast::EnumDef) {
-        let attrs =
-            crate::attrs::lower_attributes(&e.attributes, &e.tag_exprs, &mut self.diagnostics);
-        let variant_attrs: Vec<crate::item_tree::EnumVariantAttrs> = e
-            .variants
-            .iter()
-            .map(|v| {
-                crate::attrs::lower_attributes(&v.attributes, &e.tag_exprs, &mut self.diagnostics)
-            })
-            .collect();
-        let members: Vec<_> = e
-            .variants
-            .iter()
-            .zip(&variant_attrs)
-            .map(|(v, attrs)| crate::attrs::SerializedMember {
-                name: &v.name,
-                name_span: v.name_span,
-                alias: attrs.schema.alias.as_deref(),
-                skip: attrs.skip,
-                json_rename: attrs.json_rename.as_deref(),
-                has_json_key: true,
-            })
-            .collect();
-        crate::attrs::check_member_keys(
-            &members,
-            SerializedKeyContainer::Enum,
-            &mut self.diagnostics,
-        );
-        let local_id = self.item_tree.alloc_enum(e, attrs, variant_attrs);
+        let local_id = self.item_tree.alloc_enum(e);
         let loc = EnumLoc::new(self.db, self.file, local_id);
         self.reject_root_name(&e.name, e.name_span);
         self.type_contributions.push((

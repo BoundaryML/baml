@@ -18,7 +18,7 @@ use baml_compiler2_ast::ast::{
 use baml_compiler2_hir::{
     contributions::Definition,
     file_package::file_package,
-    item_data::{class_data, class_tags, enum_data, enum_tags},
+    item_data::{class_data, class_source_map, class_tags, enum_data, enum_source_map, enum_tags},
     loc::{ClassLoc, DeclRef, EnumLoc},
     package::{lang_roots, path_head},
 };
@@ -124,6 +124,221 @@ impl ResolvedTag<'_> {
     }
 }
 
+/// Compiler-recognized stdlib tags extracted from a class's `@@` tags.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StdlibClassTags {
+    pub alias: Option<String>,
+    pub description: Option<String>,
+    pub json_omit_nulls: bool,
+    pub stream_done: bool,
+    pub redact: bool,
+}
+
+/// Compiler-recognized stdlib tags extracted from a class field's `@` tags.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct StdlibFieldTags {
+    pub alias: Option<String>,
+    pub description: Option<String>,
+    pub skip: bool,
+    pub stream_done: bool,
+    pub must_exist: bool,
+    pub json_rename: Option<String>,
+    pub json_flatten: bool,
+    pub json_fallback: bool,
+    pub redact: bool,
+}
+
+/// Compiler-recognized stdlib tags extracted from an enum's `@@` tags.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StdlibEnumTags {
+    pub alias: Option<String>,
+    pub description: Option<String>,
+}
+
+/// Compiler-recognized stdlib tags extracted from an enum variant's `@` tags.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StdlibVariantTags {
+    pub alias: Option<String>,
+    pub description: Option<String>,
+    pub skip: bool,
+    pub json_rename: Option<String>,
+}
+
+fn match_stdlib_tag(
+    db: &dyn baml_compiler2_hir::Db,
+    head: &DeclName,
+    pkg: LangPackage,
+    ns: &[&str],
+    name: &str,
+) -> bool {
+    let Some(root) = lang_roots(db).get(pkg) else {
+        return false;
+    };
+    head.root() == root
+        && head.name().as_str() == name
+        && head.namespace().len() == ns.len()
+        && head
+            .namespace()
+            .iter()
+            .zip(ns)
+            .all(|(actual, expected)| actual.as_str() == *expected)
+}
+
+/// Extract the compiler-recognized stdlib tags attached to a class.
+pub fn stdlib_class_tags(
+    db: &dyn baml_compiler2_hir::Db,
+    tags: &[ResolvedTag<'_>],
+) -> StdlibClassTags {
+    let mut out = StdlibClassTags::default();
+    for tag in tags {
+        let h = &tag.tag_class;
+        if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Alias") {
+            out.alias = Some(tag.string_arg(0).unwrap_or("").to_owned());
+        } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Description") {
+            out.description = Some(tag.string_arg(0).unwrap_or("").to_owned());
+        } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "OmitNulls") {
+            out.json_omit_nulls = true;
+        } else if match_stdlib_tag(db, h, LangPackage::Sap, &["stream"], "Done") {
+            out.stream_done = true;
+        } else if match_stdlib_tag(db, h, LangPackage::Trace, &[], "Redact") {
+            out.redact = true;
+        }
+    }
+    out
+}
+
+/// Extract the compiler-recognized stdlib tags attached to a class field.
+pub fn stdlib_field_tags(
+    db: &dyn baml_compiler2_hir::Db,
+    tags: &[ResolvedTag<'_>],
+) -> StdlibFieldTags {
+    let mut out = StdlibFieldTags::default();
+    for tag in tags {
+        let h = &tag.tag_class;
+        if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Alias") {
+            out.alias = Some(tag.string_arg(0).unwrap_or("").to_owned());
+        } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Description") {
+            out.description = Some(tag.string_arg(0).unwrap_or("").to_owned());
+        } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Skip") {
+            out.skip = true;
+        } else if match_stdlib_tag(db, h, LangPackage::Sap, &["stream"], "Done") {
+            out.stream_done = true;
+        } else if match_stdlib_tag(db, h, LangPackage::Sap, &["stream"], "MustExist") {
+            out.must_exist = true;
+        } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "Rename") {
+            out.json_rename = Some(tag.string_arg(0).unwrap_or("").to_owned());
+        } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "Flatten") {
+            out.json_flatten = true;
+        } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "Fallback") {
+            out.json_fallback = true;
+        } else if match_stdlib_tag(db, h, LangPackage::Trace, &[], "Redact") {
+            out.redact = true;
+        }
+    }
+    out
+}
+
+/// Extract the compiler-recognized stdlib tags attached to an enum.
+pub fn stdlib_enum_tags(
+    db: &dyn baml_compiler2_hir::Db,
+    tags: &[ResolvedTag<'_>],
+) -> StdlibEnumTags {
+    let mut out = StdlibEnumTags::default();
+    for tag in tags {
+        let h = &tag.tag_class;
+        if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Alias") {
+            out.alias = Some(tag.string_arg(0).unwrap_or("").to_owned());
+        } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Description") {
+            out.description = Some(tag.string_arg(0).unwrap_or("").to_owned());
+        }
+    }
+    out
+}
+
+/// Extract the compiler-recognized stdlib tags attached to an enum variant.
+pub fn stdlib_variant_tags(
+    db: &dyn baml_compiler2_hir::Db,
+    tags: &[ResolvedTag<'_>],
+) -> StdlibVariantTags {
+    let mut out = StdlibVariantTags::default();
+    for tag in tags {
+        let h = &tag.tag_class;
+        if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Alias") {
+            out.alias = Some(tag.string_arg(0).unwrap_or("").to_owned());
+        } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Description") {
+            out.description = Some(tag.string_arg(0).unwrap_or("").to_owned());
+        } else if match_stdlib_tag(db, h, LangPackage::Sap, &[], "Skip") {
+            out.skip = true;
+        } else if match_stdlib_tag(db, h, LangPackage::Baml, &["json"], "Rename") {
+            out.json_rename = Some(tag.string_arg(0).unwrap_or("").to_owned());
+        }
+    }
+    out
+}
+
+struct SerializedMember<'a> {
+    name: &'a Name,
+    name_span: TextRange,
+    alias: Option<&'a str>,
+    skip: bool,
+    json_rename: Option<&'a str>,
+    has_json_key: bool,
+}
+
+fn check_member_keys(
+    members: &[SerializedMember<'_>],
+    is_enum: bool,
+    diagnostics: &mut Vec<(TextRange, TirTypeError)>,
+) {
+    let schema = members
+        .iter()
+        .map(|m| (m.name, m.name_span, m.alias, m.skip));
+    check_serialized_keys(schema, is_enum, diagnostics);
+    if members.iter().any(|m| m.json_rename.is_some()) {
+        for aliased in [false, true] {
+            let json = members.iter().filter(|m| m.has_json_key).map(|m| {
+                let key = m.json_rename.or(m.alias.filter(|_| aliased));
+                (m.name, m.name_span, key, aliased && m.skip)
+            });
+            check_serialized_keys(json, is_enum, diagnostics);
+        }
+    }
+}
+
+fn check_serialized_keys<'a>(
+    members: impl Iterator<Item = (&'a Name, TextRange, Option<&'a str>, bool)>,
+    is_enum: bool,
+    diagnostics: &mut Vec<(TextRange, TirTypeError)>,
+) {
+    let mut buckets: FxHashMap<String, Vec<(Name, TextRange)>> = FxHashMap::default();
+    for (name, name_span, alias, skip) in members {
+        if skip {
+            continue;
+        }
+        let key = alias.map_or_else(|| name.as_str().to_string(), str::to_string);
+        buckets
+            .entry(key)
+            .or_default()
+            .push((name.clone(), name_span));
+    }
+
+    for (key, entries) in buckets {
+        let distinct = entries.iter().any(|(name, _)| name != &entries[0].0);
+        if entries.len() >= 2 && distinct {
+            for &(_, span) in entries.iter().skip(1) {
+                diagnostics.push((
+                    span,
+                    TirTypeError::DuplicateSerializedKey {
+                        key: key.clone(),
+                        is_enum,
+                    },
+                ));
+            }
+        }
+    }
+}
+
 /// All validated typed tags on a class and its fields, plus any tag diagnostics.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CheckedClassTags<'db> {
@@ -190,6 +405,31 @@ pub fn checked_class_tags<'db>(
         out.field_tags.push(resolved);
     }
 
+    let source_map = class_source_map(db, class);
+    let field_stdlib: Vec<StdlibFieldTags> = out
+        .field_tags
+        .iter()
+        .map(|tags| stdlib_field_tags(db, tags))
+        .collect();
+    let members: Vec<SerializedMember<'_>> = data
+        .fields
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, field)| {
+            let span = *source_map.field_name_spans.get(idx)?;
+            let st = field_stdlib.get(idx)?;
+            Some(SerializedMember {
+                name: &field.name,
+                name_span: span,
+                alias: st.alias.as_deref(),
+                skip: st.skip,
+                json_rename: st.json_rename.as_deref(),
+                has_json_key: !st.json_flatten && !st.json_fallback,
+            })
+        })
+        .collect();
+    check_member_keys(&members, false, &mut out.diagnostics);
+
     out
 }
 
@@ -232,6 +472,31 @@ pub fn checked_enum_tags<'db>(
         );
         out.variant_tags.push(resolved);
     }
+
+    let source_map = enum_source_map(db, enm);
+    let variant_stdlib: Vec<StdlibVariantTags> = out
+        .variant_tags
+        .iter()
+        .map(|tags| stdlib_variant_tags(db, tags))
+        .collect();
+    let members: Vec<SerializedMember<'_>> = data
+        .variants
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, variant)| {
+            let span = *source_map.variant_name_spans.get(idx)?;
+            let st = variant_stdlib.get(idx)?;
+            Some(SerializedMember {
+                name: &variant.name,
+                name_span: span,
+                alias: st.alias.as_deref(),
+                skip: st.skip,
+                json_rename: st.json_rename.as_deref(),
+                has_json_key: true,
+            })
+        })
+        .collect();
+    check_member_keys(&members, true, &mut out.diagnostics);
 
     out
 }
@@ -309,13 +574,6 @@ fn check_tag_list<'db>(
     let mut seen: FxHashSet<DeclName> = FxHashSet::default();
 
     for tag in raw_tags {
-        let dotted = tag.dotted_name();
-        // Legacy hardcoded attributes are still lowered by `baml_compiler2_hir::attrs`
-        // until the stdlib migration PR removes `SCHEMA_ATTRIBUTE_SPECS`.
-        if baml_base::schema_attribute_spec(&dotted).is_some() {
-            continue;
-        }
-
         let tag_class = match resolve_tag_class(db, file, &ctx, tag) {
             Ok(cls) => cls,
             Err(err) => {

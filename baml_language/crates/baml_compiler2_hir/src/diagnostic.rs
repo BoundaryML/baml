@@ -9,7 +9,7 @@ use baml_base::{AttributePosition, FileId, Name, Span};
 use baml_compiler_diagnostics::{
     diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase},
     message::DiagnosticText,
-    runtime_type::{self, DuplicateMemberKind, SerializedKeyContainer},
+    runtime_type::{self, DuplicateMemberKind},
 };
 use text_size::TextRange;
 
@@ -56,20 +56,11 @@ pub enum Hir2Diagnostic {
         scope: Option<Name>,
         sites: Vec<MemberSite>,
     },
-    /// An attribute the language does not define. Attributes are a fixed
-    /// vocabulary (`baml_base::SCHEMA_ATTRIBUTE_SPECS`), so an unknown name is
-    /// a misspelling or a removed attribute, never a pass-through annotation.
+    /// A `@` / `@@` tag written on a declaration position that admits no tags
+    /// (interface, interface field, or function).
     UnknownAttribute {
         attr_name: Name,
         position: AttributePosition,
-        span: TextRange,
-    },
-    /// A schema attribute written at a declaration position it has no meaning
-    /// at: `@stream.done` on an enum variant, `@@skip` on a class.
-    AttributeNotAllowedHere {
-        attr_name: Name,
-        position: AttributePosition,
-        allowed: &'static [AttributePosition],
         span: TextRange,
     },
     /// Builtin-only syntax used outside builtin stdlib files.
@@ -111,35 +102,6 @@ pub enum Hir2Diagnostic {
     /// `Pair { a: null, a: 1 }`). `sites` lists every field-name span for
     /// `name` in source order; the first is the original.
     DuplicateObjectField { name: Name, sites: Vec<TextRange> },
-    /// Two or more members of a class or enum serialize to the same JSON key —
-    /// either two members share an `@alias("k")`, or one member's name equals
-    /// another member's `@alias`. Because an aliased member's real name is never
-    /// used for matching (see `bex_sap`'s `AnnotatedField::key_matches`), such
-    /// members are indistinguishable in the serialized schema: `ctx.output_format()`
-    /// renders duplicate keys and only one member can ever be populated at parse
-    /// time (for classes) or produced during parsing (for enum variants).
-    ///
-    /// `key` is the shared serialized key. `sites` lists the name span of every
-    /// contributing member in source order; the first is treated as the original
-    /// and the rest as duplicates.
-    DuplicateFieldAlias {
-        key: String,
-        sites: Vec<TextRange>,
-        container: SerializedKeyContainer,
-    },
-    /// A single declaration (class, enum, field, or variant) carries the same
-    /// single-valued schema attribute more than once — e.g. two `@alias`, two
-    /// `@description`, or two `@skip`. These attributes take effect at most once
-    /// (for valued attrs the last write silently wins, discarding the earlier
-    /// ones), so a repeat is always a mistake (Linear B-648).
-    ///
-    /// `attr_name` is the duplicated attribute name (without the leading `@`).
-    /// `sites` lists the span of every occurrence in source order; the first is
-    /// treated as the original and the rest as duplicates.
-    DuplicateAttribute {
-        attr_name: String,
-        sites: Vec<TextRange>,
-    },
     /// An `Or` pattern's alternatives don't all bind the same name set.
     /// A name introduced in some alternatives but not others would only
     /// sometimes be in scope in the arm body — semantically incoherent.
@@ -409,43 +371,14 @@ impl Hir2Diagnostic {
                 span,
             } => {
                 let sigil = position.sigil();
-                let valid = baml_base::schema_attribute_specs_at(*position)
-                    .map(|spec| format!("`{sigil}{}`", spec.name))
-                    .collect::<Vec<_>>();
-                let valid = if valid.is_empty() {
-                    format!("no attribute is valid on {}", position.describe())
-                } else {
-                    format!("valid on {}: {}", position.describe(), valid.join(", "))
-                };
-                Diagnostic::error(
-                    DiagnosticId::UnknownAttribute,
-                    format!("unknown attribute `{sigil}{attr_name}`; {valid}"),
-                )
-                .with_primary(at(*span), "unknown attribute")
-                .with_phase(DiagnosticPhase::Hir)
-            }
-            Hir2Diagnostic::AttributeNotAllowedHere {
-                attr_name,
-                position,
-                allowed,
-                span,
-            } => {
-                let allowed = allowed
-                    .iter()
-                    .map(|allowed| {
-                        format!("`{}{attr_name}` on {}", allowed.sigil(), allowed.describe())
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
                 Diagnostic::error(
                     DiagnosticId::InvalidAttributeContext,
                     format!(
-                        "attribute `{}{attr_name}` is not valid on {}; allowed: {allowed}",
-                        position.sigil(),
+                        "tags are not allowed on {}; `{sigil}{attr_name}` cannot be attached here",
                         position.describe(),
                     ),
                 )
-                .with_primary(at(*span), "not valid here")
+                .with_primary(at(*span), "tags are not allowed here")
                 .with_phase(DiagnosticPhase::Hir)
             }
             Hir2Diagnostic::RustClassHasFields { class_name, span } => Diagnostic::error(
@@ -551,31 +484,6 @@ impl Hir2Diagnostic {
                     sites,
                     format!("field `{name}` first set here"),
                     &format!("field `{name}` set again here"),
-                )
-            }
-            Hir2Diagnostic::DuplicateFieldAlias {
-                key,
-                sites,
-                container,
-            } => {
-                first_then_rest(
-                    runtime_type::duplicate_serialized_key(key, *container),
-                    at,
-                    sites,
-                    format!("key `{key}` first serialized here"),
-                    &format!("also serialized as `{key}` here"),
-                )
-            }
-            Hir2Diagnostic::DuplicateAttribute { attr_name, sites } => {
-                first_then_rest(
-                    Diagnostic::error(
-                        DiagnosticId::DuplicateAttribute,
-                        format!("duplicate attribute `@{attr_name}`"),
-                    ),
-                    at,
-                    sites,
-                    format!("`@{attr_name}` first applied here"),
-                    &format!("duplicate `@{attr_name}` — only the last takes effect"),
                 )
             }
             Hir2Diagnostic::OrPatternBindingMismatch {

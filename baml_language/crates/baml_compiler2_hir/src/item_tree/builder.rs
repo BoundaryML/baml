@@ -18,9 +18,8 @@ use crate::{
         LocalItemId, TypeAliasMarker, hash_impl_key, hash_name,
     },
     item_tree::{
-        Class, ClassAttrs, ClassField, ClassFieldAttrs, DefaultExprRef, Enum, EnumAttrs,
-        EnumVariant, EnumVariantAttrs, Function, FunctionParam, ImplBlock, Interface,
-        InterfaceField, ItemTree, ItemTreeSourceMap, Let, MethodOwner, TypeAlias,
+        Class, ClassField, DefaultExprRef, Enum, EnumVariant, Function, FunctionParam, ImplBlock,
+        Interface, InterfaceField, ItemTree, ItemTreeSourceMap, Let, MethodOwner, TypeAlias,
     },
 };
 
@@ -96,21 +95,7 @@ impl ItemTreeBuilder {
     }
 
     /// Allocate a class, recording its field name spans in the source map.
-    ///
-    /// `attrs` and `field_attrs` are the class's and each field's lowered
-    /// attributes (`field_attrs` parallel to `c.fields`), lowered by the
-    /// caller so their diagnostics land with the rest of the file's.
-    pub fn alloc_class(
-        &mut self,
-        c: &ast::ClassDef,
-        attrs: ClassAttrs,
-        field_attrs: Vec<ClassFieldAttrs>,
-    ) -> LocalItemId<ClassMarker> {
-        debug_assert_eq!(
-            field_attrs.len(),
-            c.fields.len(),
-            "one lowered attribute set per field"
-        );
+    pub fn alloc_class(&mut self, c: &ast::ClassDef) -> LocalItemId<ClassMarker> {
         let id = self.alloc_id(ItemKind::Class, &c.name);
         self.source_map.class_name_spans.insert(id, c.name_span);
         self.source_map
@@ -119,11 +104,9 @@ impl ItemTreeBuilder {
         let fields = c
             .fields
             .iter()
-            .zip(field_attrs)
-            .map(|(f, attrs)| ClassField {
+            .map(|f| ClassField {
                 name: f.name.clone(),
                 type_expr: f.type_expr.clone(),
-                attrs,
                 tags: f.attributes.clone(),
                 docstring: f.docstring.clone(),
             })
@@ -137,7 +120,6 @@ impl ItemTreeBuilder {
                 rust_crate: c.rust_crate.clone(),
                 fields,
                 methods: Vec::new(),
-                attrs,
                 tags: c.attributes.clone(),
                 tag_exprs: c.tag_exprs.clone(),
                 docstring: c.docstring.clone(),
@@ -214,20 +196,7 @@ impl ItemTreeBuilder {
     }
 
     /// Allocate an enum, recording its variant name spans in the source map.
-    ///
-    /// `attrs` and `variant_attrs` are the enum's and each variant's lowered
-    /// attributes (`variant_attrs` parallel to `e.variants`).
-    pub fn alloc_enum(
-        &mut self,
-        e: &ast::EnumDef,
-        attrs: EnumAttrs,
-        variant_attrs: Vec<EnumVariantAttrs>,
-    ) -> LocalItemId<EnumMarker> {
-        debug_assert_eq!(
-            variant_attrs.len(),
-            e.variants.len(),
-            "one lowered attribute set per variant"
-        );
+    pub fn alloc_enum(&mut self, e: &ast::EnumDef) -> LocalItemId<EnumMarker> {
         let id = self.alloc_id(ItemKind::Enum, &e.name);
         self.source_map.enum_name_spans.insert(id, e.name_span);
         self.source_map
@@ -236,10 +205,8 @@ impl ItemTreeBuilder {
         let variants = e
             .variants
             .iter()
-            .zip(variant_attrs)
-            .map(|(v, attrs)| EnumVariant {
+            .map(|v| EnumVariant {
                 name: v.name.clone(),
-                attrs,
                 tags: v.attributes.clone(),
                 docstring: v.docstring.clone(),
             })
@@ -249,7 +216,6 @@ impl ItemTreeBuilder {
             Enum {
                 name: e.name.clone(),
                 variants,
-                attrs,
                 tags: e.attributes.clone(),
                 tag_exprs: e.tag_exprs.clone(),
                 docstring: e.docstring.clone(),

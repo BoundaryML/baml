@@ -5,8 +5,8 @@
 
 enum Team {
     Billing,
-    Technical @alias("tech"),
-    Hidden @skip,
+    Technical @sap.Alias("tech"),
+    Hidden @sap.Skip,
 }
 
 class Ticket {
@@ -52,8 +52,8 @@ class Loose {
 }
 
 class Labeled {
-    name: string @alias("full_name"),
-    secret: string @skip,
+    name: string @sap.Alias("full_name"),
+    secret: string @sap.Skip,
 }
 
 interface Named {

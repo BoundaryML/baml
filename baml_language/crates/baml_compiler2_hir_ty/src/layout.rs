@@ -283,10 +283,7 @@ pub fn class_fields<'db>(
     class: ClassRef<'db>,
 ) -> Vec<(Name, Ty)> {
     match class {
-        DeclRef::Source(class) => crate::lower::resolve_class_fields(db, class)
-            .iter()
-            .map(|(name, ty, _attrs)| (name.clone(), ty.clone()))
-            .collect(),
+        DeclRef::Source(class) => crate::lower::resolve_class_fields(db, class).clone(),
         DeclRef::External(class) => extern_class_row(db, class)
             .body
             .fields()
@@ -961,7 +958,7 @@ pub fn class_field_ty<'db>(
         DeclRef::Source(class) => crate::lower::resolve_class_fields(db, class)
             .iter()
             .find(|(name, ..)| name == field)
-            .map(|(_, ty, _)| ty.clone()),
+            .map(|(_, ty)| ty.clone()),
         DeclRef::External(class) => extern_class_row(db, class)
             .body
             .fields()

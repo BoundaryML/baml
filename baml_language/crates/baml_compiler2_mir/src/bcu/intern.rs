@@ -1207,6 +1207,7 @@ impl<'db> ModuleInterner<'db> {
         let db = self.db;
         let class = class_data(db, class_loc);
         let checked_tags = baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
+        let class_st = baml_compiler2_hir_ty::tags::stdlib_class_tags(db, &checked_tags.class_tags);
         let class_generic_params = baml_compiler2_hir_ty::lower::class_generic_frame(db, class_loc);
         let fields_data = runtime_fields(class);
         let resolved_fields = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
@@ -1215,15 +1216,18 @@ impl<'db> ModuleInterner<'db> {
         let fields = fields_data
             .iter()
             .map(|&(index, field)| {
-                let (_, tir_ty, _) = &resolved_fields[index];
+                let (_, tir_ty) = &resolved_fields[index];
                 let field_ty = lowering.convert(tir_ty);
                 let field_template = tir2_to_template(tir_ty, lowering, &class_generic_params);
                 let member = Some(u32::try_from(index).expect("field index fits u32"));
-                let tags = checked_tags
+                let raw_field_tags = checked_tags
                     .field_tags
                     .get(index)
-                    .into_iter()
-                    .flatten()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let field_st = baml_compiler2_hir_ty::tags::stdlib_field_tags(db, raw_field_tags);
+                let tags = raw_field_tags
+                    .iter()
                     .enumerate()
                     .map(|(tag_idx, resolved)| LocalTagEntry {
                         tag_class: self.intern_type_def(&resolved.tag_class),
@@ -1238,18 +1242,18 @@ impl<'db> ModuleInterner<'db> {
                     name: field.name.clone(),
                     ty: self.intern_runtime_ty(&field_ty),
                     template: self.intern_template(&field_template),
-                    description: field.attrs.schema.description.clone(),
-                    alias: field.attrs.schema.alias.clone(),
+                    description: field_st.description,
+                    alias: field_st.alias,
                     docstring: field.docstring.clone(),
-                    skip: field.attrs.skip,
-                    stream_done: field.attrs.stream_done,
-                    must_exist: field.attrs.must_exist,
-                    json_rename: field.attrs.json_rename.clone(),
-                    json_flatten: field.attrs.json_flatten,
-                    json_fallback: field.attrs.json_fallback,
-                    json_omit_null: class.attrs.json_omit_nulls
+                    skip: field_st.skip,
+                    stream_done: field_st.stream_done,
+                    must_exist: field_st.must_exist,
+                    json_rename: field_st.json_rename,
+                    json_flatten: field_st.json_flatten,
+                    json_fallback: field_st.json_fallback,
+                    json_omit_null: class_st.json_omit_nulls
                         && baml_compiler2_hir_ty::json_attrs::is_optional(db, tir_ty),
-                    redact: field.attrs.redact,
+                    redact: field_st.redact,
                     tags,
                 }
             })
@@ -1283,11 +1287,11 @@ impl<'db> ModuleInterner<'db> {
 
         LocalClassDecl {
             fields,
-            description: class.attrs.schema.description.clone(),
-            alias: class.attrs.schema.alias.clone(),
+            description: class_st.description,
+            alias: class_st.alias,
             docstring: class.docstring.clone(),
-            stream_done: class.attrs.stream_done,
-            redact: class.attrs.redact,
+            stream_done: class_st.stream_done,
+            redact: class_st.redact,
             is_panic: layout::class_is_panic(db, DeclRef::Source(class_loc)),
             declared_crossing: layout::class_crossing(db, DeclRef::Source(class_loc)),
             media: layout::class_media(db, class_loc),
@@ -1310,17 +1314,23 @@ impl<'db> ModuleInterner<'db> {
     ) -> LocalEnumDecl {
         let enm = enum_data(self.db, enum_loc);
         let checked_tags = baml_compiler2_hir_ty::tags::checked_enum_tags(self.db, enum_loc);
+        let enum_st =
+            baml_compiler2_hir_ty::tags::stdlib_enum_tags(self.db, &checked_tags.enum_tags);
         let variants = enm
             .variants
             .iter()
             .enumerate()
             .map(|(index, variant)| {
                 let member = Some(u32::try_from(index).expect("variant index fits u32"));
-                let tags = checked_tags
+                let raw_var_tags = checked_tags
                     .variant_tags
                     .get(index)
-                    .into_iter()
-                    .flatten()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let var_st =
+                    baml_compiler2_hir_ty::tags::stdlib_variant_tags(self.db, raw_var_tags);
+                let tags = raw_var_tags
+                    .iter()
                     .enumerate()
                     .map(|(tag_idx, resolved)| LocalTagEntry {
                         tag_class: self.intern_type_def(&resolved.tag_class),
@@ -1333,11 +1343,11 @@ impl<'db> ModuleInterner<'db> {
                     .collect();
                 LocalEnumVariant {
                     name: variant.name.clone(),
-                    description: variant.attrs.schema.description.clone(),
-                    alias: variant.attrs.schema.alias.clone(),
+                    description: var_st.description,
+                    alias: var_st.alias,
                     docstring: variant.docstring.clone(),
-                    skip: variant.attrs.skip,
-                    json_rename: variant.attrs.json_rename.clone(),
+                    skip: var_st.skip,
+                    json_rename: var_st.json_rename,
                     tags,
                 }
             })
@@ -1357,8 +1367,8 @@ impl<'db> ModuleInterner<'db> {
             .collect();
         LocalEnumDecl {
             variants,
-            description: enm.attrs.schema.description.clone(),
-            alias: enm.attrs.schema.alias.clone(),
+            description: enum_st.description,
+            alias: enum_st.alias,
             docstring: enm.docstring.clone(),
             tags: enum_tags,
         }

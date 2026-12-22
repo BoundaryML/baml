@@ -21,14 +21,13 @@ use bex2_heap::{
 };
 use bex2_heap_types::{
     AbiPtr, ArenaList, ArenaMap, ArenaOption, AssocBinding, AssocIndex, AtomicOptionThinPtr,
-    CalleeLayout, ClassAttributes, ClassField, ClassFieldAttributes, ClassKind, ClassObject, Edge,
-    EdgeKind, EntryPoint, EnumAttributes, EnumObject, EnumVariantAttributes, EnumVariantObject,
-    FunctionIdentity, FunctionSignatureMeta, ImplRuleObject, InterfaceBound, InterfaceMethod,
-    InterfaceObject, LangPackage, LocalName, MapEntry, MethodImpl, Object, ObjectLayout,
-    PackageArena, PackageKind, PackageObject, PackageSurface, RawFunctionObject,
-    RawFunctionTypeParam, RawFunctionValueParam, RustPayloadKind, SharedStr, SlotIndex, StringHash,
-    StringObject, TagEntry, ThinPtr, TombstoneObject, TypeAliasObject, TypeHead, TypeObject,
-    TypeTag, usize_from_u64, write_header,
+    CalleeLayout, ClassField, ClassFieldAttributes, ClassKind, ClassObject, Edge, EdgeKind,
+    EntryPoint, EnumObject, EnumVariantAttributes, EnumVariantObject, FunctionIdentity,
+    FunctionSignatureMeta, ImplRuleObject, InterfaceBound, InterfaceMethod, InterfaceObject,
+    LangPackage, LocalName, MapEntry, MethodImpl, Object, ObjectLayout, PackageArena, PackageKind,
+    PackageObject, PackageSurface, RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam,
+    RustPayloadKind, SharedStr, SlotIndex, StringHash, StringObject, TagEntry, ThinPtr,
+    TombstoneObject, TypeAliasObject, TypeHead, TypeObject, TypeTag, usize_from_u64, write_header,
 };
 
 /// Parses an ASCII base-10 integer into a `num_bigint::BigInt` via a tiny
@@ -1342,13 +1341,6 @@ pub(crate) unsafe fn materialize_bound(
             (&raw mut (*prefix).docstring).write(cls.docstring.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).methods).write(methods_map);
             (&raw mut (*prefix).cleanup).write(cleanup_slot.into());
-            (&raw mut (*prefix).attrs).write(ClassAttributes {
-                description: cls.description.as_deref().map(SharedStr::from),
-                alias: cls.alias.as_deref().map(SharedStr::from),
-                stream_done: cls.stream_done,
-                redact: cls.redact,
-                other: (),
-            });
             (&raw mut (*prefix).tags).write(class_tags);
             (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
             let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
@@ -1358,17 +1350,12 @@ pub(crate) unsafe fn materialize_bound(
                     ty: ctx.build_ty_template_head(f.ty_idx),
                     docstring: f.docstring.as_deref().map(SharedStr::from),
                     attrs: ClassFieldAttributes {
-                        description: f.description.as_deref().map(SharedStr::from),
                         alias: f.alias.as_deref().map(SharedStr::from),
                         skip: f.skip,
-                        stream_done: f.stream_done,
-                        must_exist: f.must_exist,
                         json_rename: f.json_rename.as_deref().map(SharedStr::from),
                         json_flatten: f.json_flatten,
                         json_fallback: f.json_fallback,
                         json_omit_null: f.json_omit_null,
-                        redact: f.redact,
-                        other: (),
                     },
                     tags: f_tags,
                 });
@@ -1404,11 +1391,9 @@ pub(crate) unsafe fn materialize_bound(
                     SharedStr::from(v.name.as_str()),
                     v.docstring.as_deref().map(SharedStr::from),
                     EnumVariantAttributes {
-                        description: v.description.as_deref().map(SharedStr::from),
                         alias: v.alias.as_deref().map(SharedStr::from),
                         skip: v.skip,
                         json_rename: v.json_rename.as_deref().map(SharedStr::from),
-                        other: (),
                     },
                     v_tags,
                 ));
@@ -1435,11 +1420,6 @@ pub(crate) unsafe fn materialize_bound(
             (&raw mut (*prefix).namespace_path)
                 .write(en.namespace_path.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).docstring).write(en.docstring.as_deref().map(SharedStr::from));
-            (&raw mut (*prefix).attrs).write(EnumAttributes {
-                description: en.description.as_deref().map(SharedStr::from),
-                alias: en.alias.as_deref().map(SharedStr::from),
-                other: (),
-            });
             (&raw mut (*prefix).tags).write(en_tags);
             let out_variants = (&raw mut (*prefix).variants).cast::<ThinPtr<EnumVariantObject>>();
             for (local_vi, &vptr) in variant_ptrs[v_range].iter().enumerate() {

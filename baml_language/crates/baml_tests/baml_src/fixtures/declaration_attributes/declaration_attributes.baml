@@ -11,62 +11,62 @@ class UB { x int }
 class UC { x int }
 
 class AttributeOrdering {
-  stream_only Fizz @stream.done
-  alias_only Fizz @alias("alias_only_name")
-  stream_then_alias Fizz @stream.done @alias("stream_then_alias_name")
-  alias_then_stream Fizz @alias("alias_then_stream_name") @stream.done
-  interleaved Fizz @alias("interleaved_name") @stream.done @description("interleaved")
-  stream_pair Fizz @stream.done @stream.must_exist
-  split_stream_pair Fizz @stream.done @alias("split_stream_pair_name") @stream.must_exist
-  plain_pair Fizz @alias("plain_pair_name") @description("plain pair")
+  stream_only Fizz @sap.stream.Done
+  alias_only Fizz @sap.Alias("alias_only_name")
+  stream_then_alias Fizz @sap.stream.Done @sap.Alias("stream_then_alias_name")
+  alias_then_stream Fizz @sap.Alias("alias_then_stream_name") @sap.stream.Done
+  interleaved Fizz @sap.Alias("interleaved_name") @sap.stream.Done @sap.Description("interleaved")
+  stream_pair Fizz @sap.stream.Done @sap.stream.MustExist
+  split_stream_pair Fizz @sap.stream.Done @sap.Alias("split_stream_pair_name") @sap.stream.MustExist
+  plain_pair Fizz @sap.Alias("plain_pair_name") @sap.Description("plain pair")
 }
 
 class AttributesAfterTypeShapes {
-  union_stream UA | UB | UC @stream.done
-  union_alias UA | UB | UC @alias("union_alias_name")
-  union_mixed UA | UB | UC @alias("union_mixed_name") @stream.done
-  parenthesized_union (UA | UB) @stream.done
-  parenthesized_union_mixed (UA | UB) @alias("parenthesized_union_mixed_name") @stream.done
-  parenthesized_union_list (UA | UB)[] @alias("parenthesized_union_list_name")
-  optional_class Fizz? @stream.done
-  class_list Fizz[] @alias("class_list_name") @stream.done
-  optional_class_list Fizz[]? @alias("optional_class_list_name") @stream.done
-  class_map map<string, Fizz> @alias("class_map_name") @stream.done
+  union_stream UA | UB | UC @sap.stream.Done
+  union_alias UA | UB | UC @sap.Alias("union_alias_name")
+  union_mixed UA | UB | UC @sap.Alias("union_mixed_name") @sap.stream.Done
+  parenthesized_union (UA | UB) @sap.stream.Done
+  parenthesized_union_mixed (UA | UB) @sap.Alias("parenthesized_union_mixed_name") @sap.stream.Done
+  parenthesized_union_list (UA | UB)[] @sap.Alias("parenthesized_union_list_name")
+  optional_class Fizz? @sap.stream.Done
+  class_list Fizz[] @sap.Alias("class_list_name") @sap.stream.Done
+  optional_class_list Fizz[]? @sap.Alias("optional_class_list_name") @sap.stream.Done
+  class_map map<string, Fizz> @sap.Alias("class_map_name") @sap.stream.Done
 }
 
 enum Priority {
-  Critical @alias("critical") @description("drop everything")
-  High @alias("high")
-  Normal @description("the default")
-  Retired @skip
-  @@description("Incident priority levels")
+  Critical @sap.Alias("critical") @sap.Description("drop everything")
+  High @sap.Alias("high")
+  Normal @sap.Description("the default")
+  Retired @sap.Skip
+  @@sap.Description("Incident priority levels")
 }
 
 enum Size {
   Small
   Medium
   Large
-  @@description("T-shirt sizes")
-  @@alias("TShirtSize")
+  @@sap.Description("T-shirt sizes")
+  @@sap.Alias("TShirtSize")
 }
 
 class Point {
   x float
   y float
-  @@stream.done
+  @@sap.stream.Done
 }
 
 class ConfigEntry {
   key string
   value string
-  @@stream.done
-  @@description("Configuration entry")
+  @@sap.stream.Done
+  @@sap.Description("Configuration entry")
 }
 
 class References {
-  priority Priority @alias("p")
+  priority Priority @sap.Alias("p")
   size Size
-  point Point @alias("pt")
+  point Point @sap.Alias("pt")
   points Point[]
   maybe_point Point?
   entries map<string, ConfigEntry>

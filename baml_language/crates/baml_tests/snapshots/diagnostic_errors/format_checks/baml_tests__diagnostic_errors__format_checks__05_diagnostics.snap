@@ -257,9 +257,9 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0015
 
   × unknown tag `stream.not_null`
-    ╭─[class_decls.baml:33:75]
- 33 │     summary string? @description("A summary") @alias("sum") @stream.done @stream.not_null
-    ·                                                                           ───────────────
+    ╭─[class_decls.baml:33:87]
+ 33 │     summary string? @sap.Description("A summary") @sap.Alias("sum") @sap.stream.Done @stream.not_null
+    ·                                                                                       ───────────────
     ╰────
 
   [type] E0015
@@ -285,6 +285,70 @@ source: crates/baml_tests/src/generated_tests.rs
  80 │     @@streaming
     ·       ─────────
     ╰────
+
+  [type] E0015
+
+  × unknown tag `description`
+     ╭─[class_decls.baml:128:6]
+ 128 │     @description // 8 attr name trailing
+     ·      ───────────
+     ╰────
+
+  [type] E0015
+
+  × unknown tag `description`
+     ╭─[class_decls.baml:146:6]
+ 146 │     @description /* 8 attr name trailing */
+     ·      ───────────
+     ╰────
+
+  [type] E0015
+
+  × unknown tag `description`
+     ╭─[class_decls.baml:183:6]
+ 183 │     @description // 27 attr name trailing
+     ·      ───────────
+     ╰────
+
+  [type] E0015
+
+  × unknown tag `description`
+     ╭─[class_decls.baml:218:6]
+ 218 │     @description /* 27 attr name trailing */
+     ·      ───────────
+     ╰────
+
+  [type] E0015
+
+  × unknown tag `description`
+     ╭─[class_decls.baml:234:6]
+ 234 │     @description // 8 first attr name trailing
+     ·      ───────────
+     ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+     ╭─[class_decls.baml:240:6]
+ 240 │     @alias // 14 second attr name trailing
+     ·      ─────
+     ╰────
+
+  [type] E0015
+
+  × unknown tag `description`
+     ╭─[class_decls.baml:258:6]
+ 258 │     @description /* 8 first attr name trailing */
+     ·      ───────────
+     ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+     ╭─[class_decls.baml:264:6]
+ 264 │     @alias /* 14 second attr name trailing */
+     ·      ─────
+     ╰────
 
   [type] E0015
 
@@ -428,29 +492,28 @@ source: crates/baml_tests/src/generated_tests.rs
     · ╰──── retry composes at the client boundary now
     ╰────
 
-  [hir] E0016
+  [type] E0016
 
-  × attribute `@stream.done` is not valid on an enum variant; allowed: `@stream.done` on a class field, `@@stream.done` on a class
-    ╭─[enum_decls.baml:49:102]
- 49 │     ConfiguredVariant @description("A configured variant with many attributes") @alias("configured") @stream.done @stream.not_null @stream.with_state
-    ·                                                                                                      ──────┬─────
-    ·                                                                                                            ╰── not valid here
+  × `sap.stream.Done` implements `reflect.ClassTag`, `reflect.FieldTag`, not `reflect.VariantTag`
+    ╭─[enum_decls.baml:49:111]
+ 49 │     ConfiguredVariant @sap.Description("A configured variant with many attributes") @sap.Alias("configured") @sap.stream.Done @stream.not_null @stream.with_state
+    ·                                                                                                               ───────────────
     ╰────
 
   [type] E0015
 
   × unknown tag `stream.not_null`
-    ╭─[enum_decls.baml:49:116]
- 49 │     ConfiguredVariant @description("A configured variant with many attributes") @alias("configured") @stream.done @stream.not_null @stream.with_state
-    ·                                                                                                                    ───────────────
+    ╭─[enum_decls.baml:49:128]
+ 49 │     ConfiguredVariant @sap.Description("A configured variant with many attributes") @sap.Alias("configured") @sap.stream.Done @stream.not_null @stream.with_state
+    ·                                                                                                                                ───────────────
     ╰────
 
   [type] E0015
 
   × unknown tag `stream.with_state`
-    ╭─[enum_decls.baml:49:133]
- 49 │     ConfiguredVariant @description("A configured variant with many attributes") @alias("configured") @stream.done @stream.not_null @stream.with_state
-    ·                                                                                                                                     ─────────────────
+    ╭─[enum_decls.baml:49:145]
+ 49 │     ConfiguredVariant @sap.Description("A configured variant with many attributes") @sap.Alias("configured") @sap.stream.Done @stream.not_null @stream.with_state
+    ·                                                                                                                                                 ─────────────────
     ╰────
 
   [type] E0015
@@ -461,13 +524,44 @@ source: crates/baml_tests/src/generated_tests.rs
     ·       ─────────
     ╰────
 
-  [hir] E0016
+  [type] E0015
 
-  × attribute `@stream.done` is not valid on an enum variant; allowed: `@stream.done` on a class field, `@@stream.done` on a class
-     ╭─[enum_decls.baml:146:5]
- 146 │     @stream.done // 20 third attr trailing
-     ·     ──────┬─────
-     ·           ╰── not valid here
+  × unknown tag `description`
+     ╭─[enum_decls.baml:102:6]
+ 102 │     @description // 4 attr name trailing
+     ·      ───────────
+     ╰────
+
+  [type] E0015
+
+  × unknown tag `description`
+     ╭─[enum_decls.baml:116:6]
+ 116 │     @description /* 4 attr name trailing */
+     ·      ───────────
+     ╰────
+
+  [type] E0015
+
+  × unknown tag `description`
+     ╭─[enum_decls.baml:130:6]
+ 130 │     @description // 4 first attr name trailing
+     ·      ───────────
+     ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+     ╭─[enum_decls.baml:138:6]
+ 138 │     @alias // 12 second attr name trailing
+     ·      ─────
+     ╰────
+
+  [type] E0016
+
+  × `sap.stream.Done` implements `reflect.ClassTag`, `reflect.FieldTag`, not `reflect.VariantTag`
+     ╭─[enum_decls.baml:146:6]
+ 146 │     @sap.stream.Done // 20 third attr trailing
+     ·      ───────────────
      ╰────
 
   [type] E0015
@@ -478,13 +572,28 @@ source: crates/baml_tests/src/generated_tests.rs
      ·      ───────────────
      ╰────
 
-  [hir] E0016
+  [type] E0015
 
-  × attribute `@stream.done` is not valid on an enum variant; allowed: `@stream.done` on a class field, `@@stream.done` on a class
-     ╭─[enum_decls.baml:172:5]
- 172 │     @stream.done /* 20 third attr trailing */
-     ·     ──────┬─────
-     ·           ╰── not valid here
+  × unknown tag `description`
+     ╭─[enum_decls.baml:156:6]
+ 156 │     @description /* 4 first attr name trailing */
+     ·      ───────────
+     ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+     ╭─[enum_decls.baml:164:6]
+ 164 │     @alias /* 12 second attr name trailing */
+     ·      ─────
+     ╰────
+
+  [type] E0016
+
+  × `sap.stream.Done` implements `reflect.ClassTag`, `reflect.FieldTag`, not `reflect.VariantTag`
+     ╭─[enum_decls.baml:172:6]
+ 172 │     @sap.stream.Done /* 20 third attr trailing */
+     ·      ───────────────
      ╰────
 
   [type] E0015
@@ -519,13 +628,12 @@ source: crates/baml_tests/src/generated_tests.rs
            ·         ───────────────
            ╰────
 
-  [hir] E0016
+  [type] E0016
 
-  × attribute `@stream.done` is not valid on an enum variant; allowed: `@stream.done` on a class field, `@@stream.done` on a class
-     ╭─[enum_decls.baml:218:7]
- 218 │     X @stream.done
-     ·       ──────┬─────
-     ·             ╰── not valid here
+  × `sap.stream.Done` implements `reflect.ClassTag`, `reflect.FieldTag`, not `reflect.VariantTag`
+     ╭─[enum_decls.baml:218:8]
+ 218 │     X @sap.stream.Done
+     ·        ───────────────
      ╰────
 
   [type] E0015

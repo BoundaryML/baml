@@ -195,7 +195,7 @@ class LlmOutputMoney {
         }
     }
 
-    @@description("An amount and an ISO 4217 currency code, for example 12.50 USD")
+    @@sap.Description("An amount and an ISO 4217 currency code, for example 12.50 USD")
 }
 
 class LlmOutputOrder {
@@ -436,7 +436,7 @@ class LlmOutputTree {
         }
     }
 
-    @@description("A tree of labels")
+    @@sap.Description("A tree of labels")
 }
 
 function LlmOutputExtractTree(text: string) -> LlmOutputTree {
@@ -582,7 +582,7 @@ class LlmOutputPair<T> {
         }
     }
 
-    @@description("Two items, written as a list")
+    @@sap.Description("Two items, written as a list")
 }
 
 // A generic class with a shaped field.

@@ -29,6 +29,9 @@ pub struct BuilderField {
     pub json: JsonAttrs,
     /// `@trace.redact`, set the same way: a copied field stays redacted.
     pub redact: bool,
+    /// `(class_root_idx, builder_root_idx)` pairs into the builder's GC-traced
+    /// `_roots` array for tags copied from another class via `fields_from`.
+    pub tag_root_pairs: Vec<(usize, usize)>,
 }
 
 /// A field's `@json` attributes, as a class declares them.
@@ -47,7 +50,10 @@ impl RetainedFootprint for BuilderState {
             + self
                 .fields
                 .iter()
-                .map(|field| field.name.capacity())
+                .map(|field| {
+                    field.name.capacity()
+                        + field.tag_root_pairs.capacity() * size_of::<(usize, usize)>()
+                })
                 .sum::<usize>()
     }
 }

@@ -1055,29 +1055,36 @@ pub(crate) mod support {
                                 let resolved = baml_compiler2_hir_ty::lower::resolve_class_fields(
                                     db, class_loc,
                                 );
+                                let checked_tags =
+                                    baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
                                 writeln!(output, "{kind_str} {fqn} {{").ok();
-                                for (fname, fty, fattrs) in resolved {
-                                    // The lowered attributes as they would be
-                                    // written, in the table's order.
+                                for (idx, (fname, fty)) in resolved.iter().enumerate() {
+                                    let fattrs = checked_tags
+                                        .field_tags
+                                        .get(idx)
+                                        .map(|tags| {
+                                            baml_compiler2_hir_ty::tags::stdlib_field_tags(db, tags)
+                                        })
+                                        .unwrap_or_default();
                                     let mut field_attr_strs: Vec<String> = Vec::new();
-                                    if let Some(description) = &fattrs.schema.description {
+                                    if let Some(description) = &fattrs.description {
                                         field_attr_strs
-                                            .push(format!("@description({description:?})"));
+                                            .push(format!("@sap.Description({description:?})"));
                                     }
-                                    if let Some(alias) = &fattrs.schema.alias {
-                                        field_attr_strs.push(format!("@alias({alias:?})"));
+                                    if let Some(alias) = &fattrs.alias {
+                                        field_attr_strs.push(format!("@sap.Alias({alias:?})"));
                                     }
                                     if fattrs.skip {
-                                        field_attr_strs.push("@skip".to_string());
+                                        field_attr_strs.push("@sap.Skip".to_string());
                                     }
                                     if fattrs.stream_done {
-                                        field_attr_strs.push("@stream.done".to_string());
+                                        field_attr_strs.push("@sap.stream.Done".to_string());
                                     }
                                     if fattrs.must_exist {
-                                        field_attr_strs.push("@stream.must_exist".to_string());
+                                        field_attr_strs.push("@sap.stream.MustExist".to_string());
                                     }
                                     if fattrs.redact {
-                                        field_attr_strs.push("@trace.redact".to_string());
+                                        field_attr_strs.push("@trace.Redact".to_string());
                                     }
                                     // Format: field: Ty @field_attr
                                     let ty_str = fty.render_with(&vp);

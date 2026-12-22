@@ -88,12 +88,12 @@ test "interface-wrapped recursive generic fails before interface walk" {
 
 class Box<T> {
     value: T,
-    @@alias("Container")
+    @@sap.Alias("Container")
 }
 
 class Crate<T> {
     value: T,
-    @@alias("Container")
+    @@sap.Alias("Container")
 }
 
 class Both {
@@ -144,7 +144,7 @@ test "open interface in second generic specialization is rejected" {
 class BoxRec<T> {
     value: T,
     next: BoxRec<T>?,
-    @@alias("Sleeve")
+    @@sap.Alias("Sleeve")
 }
 
 function RenderPair<T, U>() -> BoxRec<T> | BoxRec<U> {

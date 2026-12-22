@@ -669,21 +669,18 @@ pub enum StdlibClass {
     WithMeta,
     /// `reflect.enum.Value`.
     EnumValue,
-    /// `reflect.Meta`.
-    Meta,
     /// `ai.CacheDelimiter`, the value `${cache(args)}` interpolates into a
     /// prompt.
     CacheDelimiter,
 }
 
 impl StdlibClass {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 6] = [
         Self::PromptRole,
         Self::Prompt,
         Self::InterfaceImplementation,
         Self::WithMeta,
         Self::EnumValue,
-        Self::Meta,
         Self::CacheDelimiter,
     ];
 
@@ -696,7 +693,6 @@ impl StdlibClass {
             Self::InterfaceImplementation => crate::lang_items::REFLECT_INTERFACE_IMPLEMENTATION,
             Self::WithMeta => crate::lang_items::REFLECT_WITH_META,
             Self::EnumValue => crate::lang_items::REFLECT_ENUM_VALUE,
-            Self::Meta => crate::lang_items::REFLECT_META,
             Self::CacheDelimiter => crate::lang_items::AI_CACHE_DELIMITER,
         }
     }

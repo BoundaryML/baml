@@ -170,11 +170,13 @@ pub fn symbol_at(
         return Some(target);
     }
 
-    // BUG: a token inside a qualified path (`Dog` in `root.Dog`,
-    // `Response` in `baml.http.Response`) is read here as the bare name
-    // first, so it lands on a same-named item of the reader's namespace
-    // when there is one; `qualified_item_at` should decide whenever the
-    // token has a path around it. `find_item_usages` shares the defect.
+    // Resolve qualified dotted paths (`sap.Description`, `baml.http.Response`)
+    // before falling back to bare-name lookup, so a same-named item in the
+    // reader's namespace never shadows a qualified reference.
+    if let Some(target) = qualified_item_at(db, file, offset, &token) {
+        return Some(target);
+    }
+
     match resolve_name_at(db, file, offset, &name) {
         ResolvedName::Item(def) | ResolvedName::Builtin(def) => {
             Some(SymbolTarget::Item(DeclRef::Source(def)))
@@ -182,8 +184,7 @@ pub fn symbol_at(
         // A local that `local_at` did not find has no recoverable binding
         // identity; member resolution cannot apply to a scope name either.
         ResolvedName::Local { .. } => None,
-        ResolvedName::Unknown => member_at(db, file, offset, name_text)
-            .or_else(|| qualified_item_at(db, file, offset, &token)),
+        ResolvedName::Unknown => member_at(db, file, offset, name_text),
     }
 }
 

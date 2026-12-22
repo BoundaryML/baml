@@ -21,9 +21,9 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0015
 
   × unknown tag `stream.not_null`
-    ╭─[classes.baml:16:97]
- 16 │     multiple string? @description("Multiple attributes") @alias("multiple_alias") @stream.done @stream.not_null
-    ·                                                                                                 ───────────────
+    ╭─[classes.baml:16:109]
+ 16 │     multiple string? @sap.Description("Multiple attributes") @sap.Alias("multiple_alias") @sap.stream.Done @stream.not_null
+    ·                                                                                                             ───────────────
     ╰────
 
   [type] E0003

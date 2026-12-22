@@ -23,9 +23,9 @@ use bex2_heap::{
 };
 use bex2_heap_types::{
     ArenaList, ArenaMap, ArenaOption, ArrayObject, BigIntObject, BoundMethodObject, BytesObject,
-    CalleeLayout, CellObject, ClassAttributes, ClassKind, ClassObject, ClosureObject, EntryPoint,
-    FunctionIdentity, FutureObject, HostClosureObject, InstanceObject, LocalName, MapEntry,
-    MapObject, Object, ObjectLayout, PackageArena, PackageKind, PackageObject, RawFunctionObject,
+    CalleeLayout, CellObject, ClassKind, ClassObject, ClosureObject, EntryPoint, FunctionIdentity,
+    FutureObject, HostClosureObject, InstanceObject, LocalName, MapEntry, MapObject, Object,
+    ObjectLayout, PackageArena, PackageKind, PackageObject, RawFunctionObject,
     RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
     RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject, StringObject,
     StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag,
@@ -73,13 +73,6 @@ fn build_test_class_in_arena(
         (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
         (&raw mut (*prefix).cleanup).write(cleanup.into());
-        (&raw mut (*prefix).attrs).write(ClassAttributes {
-            description: None,
-            alias: None,
-            stream_done: false,
-            redact: false,
-            other: (),
-        });
         (&raw mut (*prefix).tags).write(bex2_heap_types::ArenaList::empty());
         (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
         let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
@@ -89,17 +82,12 @@ fn build_test_class_in_arena(
                 ty: TyTemplate::Int,
                 docstring: None,
                 attrs: ClassFieldAttributes {
-                    description: None,
                     alias: None,
                     skip: false,
-                    stream_done: false,
-                    must_exist: false,
                     json_rename: None,
                     json_flatten: false,
                     json_fallback: false,
                     json_omit_null: false,
-                    redact: false,
-                    other: (),
                 },
                 tags: bex2_heap_types::ArenaList::empty(),
             });

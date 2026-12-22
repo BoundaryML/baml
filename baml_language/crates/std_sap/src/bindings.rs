@@ -79,7 +79,8 @@ pub mod iter {
 }
 pub mod json {
     pub use ::std_common_bindings::json::{
-        DecodeError, Naming, ParseError, PathError, SerializationError,
+        DecodeError, Fallback, Flatten, Naming, OmitNulls, ParseError, PathError, Rename,
+        SerializationError,
     };
 }
 pub mod media {
@@ -105,7 +106,7 @@ pub mod reflect {
     pub use ::std_common_bindings::reflect::{
         Arg, Array, Class, CompileArtifact, Diagnostic, DiagnosticAnnotation, DiagnosticHighlight,
         DiagnosticRelatedInfo, Enum, Function, Interface, InvalidArgumentError, Kind, Literal, Map,
-        Meta, Package, Phase, Primitive, Severity, Signature, Span, Tuple, Type, TypeAlias, Union,
+        Package, Phase, Primitive, Severity, Signature, Span, Tuple, Type, TypeAlias, Union,
         WithMeta,
     };
     pub mod class {
@@ -132,7 +133,7 @@ pub mod regex {
     pub use ::std_common_bindings::regex::{Error, ErrorKind, Group, Match, Regex};
 }
 pub mod sap {
-    pub use ::std_common_bindings::sap::{_NoYield, _Rejected};
+    pub use ::std_common_bindings::sap::{_NoYield, _Rejected, Alias, Description, Skip};
     pub trait Rust {
         fn _new_parse_cache<'s>(
             gc: &mut crate::bindings::__rt::Gc<'s>,
@@ -205,6 +206,9 @@ pub mod sap {
                 >,
             > + ::core::marker::Send;
         }
+    }
+    pub mod stream {
+        pub use ::std_common_bindings::sap::stream::{Done, MustExist};
     }
 }
 pub mod spawn {

@@ -39,10 +39,13 @@ pub struct StdCrateSources {
 
 /// Generates the code for packages `baml` and `sap` (with `reflect` types).
 pub fn generate(baml: &BcuModule, sap: &BcuModule, reflect: &BcuMeta) -> StdCrates {
-    assert_eq!(
-        baml.dependencies.entries,
-        [Locator::Prelude(LangPackage::Reflect)],
-        "the dependencies of package `baml` changed"
+    assert!(
+        baml.dependencies.entries.iter().all(|entry| matches!(
+            entry,
+            Locator::Prelude(LangPackage::Reflect | LangPackage::Sap)
+        )),
+        "the dependencies of package `baml` changed: {:?}",
+        baml.dependencies.entries
     );
     assert!(
         sap.dependencies.entries.iter().all(|entry| matches!(
