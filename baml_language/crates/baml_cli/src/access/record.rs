@@ -219,7 +219,7 @@ impl SkillRecord {
                     .paths
                     .iter()
                     .all(|path| match fs::symlink_metadata(path) {
-                        Ok(_) => open_record(path).is_ok(),
+                        Ok(_) => open_record(path, RecordOpen::Check).is_ok(),
                         Err(error) => error.kind() == io::ErrorKind::NotFound,
                     })
         })
@@ -233,17 +233,29 @@ impl SkillRecord {
         create_private(folder)?;
         let now = SystemTime::now();
         for path in &self.paths {
-            open_record(path)?.set_modified(now)?;
+            open_record(path, RecordOpen::Save)?.set_modified(now)?;
         }
         delete_old_records(folder, now);
         Ok(())
     }
 }
 
+/// Why a record is opened.
+#[derive(Clone, Copy)]
+enum RecordOpen {
+    /// Only to see that it can be written. Changes nothing, not even the
+    /// time it was last written, which is when the guide was shown.
+    Check,
+    Save,
+}
+
 /// Opens a record for writing, never through a link.
-fn open_record(path: &Path) -> io::Result<fs::File> {
+fn open_record(path: &Path, purpose: RecordOpen) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true);
+    if let RecordOpen::Save = purpose {
+        options.create(true).truncate(true);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -589,6 +601,22 @@ mod tests {
             assert_eq!(
                 record(&locked.join("user/skill")).status(),
                 SkillStatus::CannotSave
+            );
+
+            // Checking a record doesn't renew it.
+            let expired = record(&temp.path().join("expired/skill"));
+            expired.save().unwrap();
+            let long_ago = SystemTime::now() - Duration::from_secs(5 * 60 * 60);
+            fs::File::options()
+                .write(true)
+                .open(expired.path())
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+            assert!(expired.can_save());
+            assert_eq!(
+                fs::metadata(expired.path()).unwrap().modified().unwrap(),
+                long_ago
             );
 
             // A record that is there but can't be written.

@@ -492,12 +492,20 @@ fn retire_old_skill(root: &Path, skills_dir: &Path) -> Result<Option<MovedSkill>
     if !root.join(&from).is_dir() {
         return Ok(None);
     }
-    let to = skills_dir.join(OLD_SKILLS_DIR).join(RETIRED_SKILL_NAME);
+    // An earlier move is someone's too, so it is kept, and this one gets a
+    // name of its own.
+    let to = (1..)
+        .map(|attempt| {
+            let name = match attempt {
+                1 => RETIRED_SKILL_NAME.to_owned(),
+                _ => format!("{RETIRED_SKILL_NAME}-{attempt}"),
+            };
+            skills_dir.join(OLD_SKILLS_DIR).join(name)
+        })
+        .find(|to| fs::symlink_metadata(root.join(to)).is_err())
+        .expect("a name that isn't taken");
     let target = root.join(&to);
     let context = || format!("failed to move the old skill to {}", target.display());
-    if target.exists() {
-        fs::remove_dir_all(&target).with_context(context)?;
-    }
     fs::create_dir_all(root.join(skills_dir).join(OLD_SKILLS_DIR)).with_context(context)?;
     fs::rename(root.join(&from), &target).with_context(context)?;
     Ok(Some(MovedSkill { from, to }))
@@ -508,11 +516,7 @@ fn retire_old_skill(root: &Path, skills_dir: &Path) -> Result<Option<MovedSkill>
 /// permissions.
 fn write_atomic(path: &Path, content: &str) -> Result<()> {
     let context = || format!("failed to write {}", path.display());
-    let target = match fs::canonicalize(path) {
-        Ok(target) => target,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
-        Err(error) => return Err(error).with_context(context),
-    };
+    let target = write_target(path).with_context(context)?;
     let parent = target.parent().with_context(context)?;
     fs::create_dir_all(parent).with_context(context)?;
     let mut file = tempfile::NamedTempFile::new_in(parent).with_context(context)?;
@@ -528,6 +532,26 @@ fn write_atomic(path: &Path, content: &str) -> Result<()> {
     }
     file.persist(&target).with_context(context)?;
     Ok(())
+}
+
+/// The file a write to `path` should replace: the file a link points to, even
+/// one that doesn't exist yet, so the link stays.
+fn write_target(path: &Path) -> io::Result<PathBuf> {
+    let mut target = path.to_path_buf();
+    // Links to links, but not forever.
+    for _ in 0..40 {
+        match fs::symlink_metadata(&target) {
+            Ok(metadata) if metadata.is_symlink() => {
+                let points_to = fs::read_link(&target)?;
+                let folder = target.parent().unwrap_or(Path::new(""));
+                target = folder.join(points_to);
+            }
+            Ok(_) => return Ok(target),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(target),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other("too many links"))
 }
 
 /// What a new file gets. A temporary file starts readable only by its owner.
@@ -785,6 +809,22 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_missing_file_stays_a_link() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::os::unix::fs::symlink("docs/agents.md", root.join(AGENTS_FILE)).unwrap();
+        install(root.to_path_buf()).unwrap();
+        assert!(
+            fs::symlink_metadata(root.join(AGENTS_FILE))
+                .unwrap()
+                .is_symlink()
+        );
+        let text = fs::read_to_string(root.join("docs/agents.md")).unwrap();
+        assert_eq!(text.matches(BLOCK_BEGIN).count(), 1);
+    }
+
     #[test]
     fn only_the_agents_file_tells_every_agent() {
         let project = tempfile::tempdir().unwrap();
@@ -814,8 +854,13 @@ mod tests {
         assert!(!file(".claude/skills/baml").exists());
         let read = |path: &str| fs::read_to_string(file(path)).unwrap();
         assert_eq!(read(".agents/skills/other/SKILL.md"), "other");
+        // An earlier move is kept.
         assert_eq!(
             read(".claude/skills/baml-old_skills/baml-core/SKILL.md"),
+            "older"
+        );
+        assert_eq!(
+            read(".claude/skills/baml-old_skills/baml-core-2/SKILL.md"),
             "edited"
         );
         assert!(!file(".claude/skills/baml-core").exists());
