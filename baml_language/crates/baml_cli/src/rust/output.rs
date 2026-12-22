@@ -198,9 +198,14 @@ pub(super) struct Compiled {
     pub(super) linked_libs: Vec<String>,
     /// How many crates were compiled now and not before.
     pub(super) new_crates: usize,
-    /// Active `.d` dep-info files emitted for each compiled crate name
-    /// (underscored) during this Cargo invocation.
+    /// Active `.d` dep-info files emitted for each compiled non-build-script
+    /// target crate name (underscored) during this Cargo invocation.
     pub(super) dep_info_files: BTreeMap<String, BTreeSet<PathBuf>>,
+    /// Active `.d` dep-info files emitted for `custom-build` (`build.rs`)
+    /// compilations, keyed by underscored package name so `build.rs`'s own
+    /// compile-time `# env-dep:` inputs never inherit the `rustc-env` /
+    /// `OUT_DIR` exemptions granted to the library it builds.
+    pub(super) build_script_dep_info_files: BTreeMap<String, BTreeSet<PathBuf>>,
     /// Active `build.rs` stdout files (`output` or `run/stdout`) for each
     /// package name whose build script ran or was fresh in this Cargo invocation.
     pub(super) build_script_outputs: BTreeMap<String, BTreeSet<PathBuf>>,
@@ -215,6 +220,7 @@ impl Compiled {
         let mut new_crates = 0;
         let mut seen = HashSet::new();
         let mut dep_info_files: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+        let mut build_script_dep_info_files: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
         let mut build_script_outputs: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
         let stdout = String::from_utf8_lossy(&output.stdout);
         for message in stdout.lines().filter_map(Message::parse) {
@@ -235,17 +241,23 @@ impl Compiled {
                         {
                             dep_candidates.push(file.with_file_name(format!("{stripped}.d")));
                         }
+                        let is_custom_build = target.kind.iter().any(|k| k == "custom-build");
+                        let dest = if is_custom_build {
+                            &mut build_script_dep_info_files
+                        } else {
+                            &mut dep_info_files
+                        };
                         for dep_info in dep_candidates {
                             if dep_info.is_file() {
-                                dep_info_files
-                                    .entry(target.name.replace('-', "_"))
-                                    .or_default()
-                                    .insert(dep_info.clone());
+                                if !is_custom_build {
+                                    dest.entry(target.name.replace('-', "_"))
+                                        .or_default()
+                                        .insert(dep_info.clone());
+                                }
                                 if let Some(pkg) =
                                     package_id.as_deref().and_then(package_name_from_cargo_id)
                                 {
-                                    dep_info_files
-                                        .entry(pkg.replace('-', "_"))
+                                    dest.entry(pkg.replace('-', "_"))
                                         .or_default()
                                         .insert(dep_info);
                                 }
@@ -317,6 +329,7 @@ impl Compiled {
             linked_libs,
             new_crates,
             dep_info_files,
+            build_script_dep_info_files,
             build_script_outputs,
         })
     }
@@ -366,6 +379,8 @@ enum Message {
 #[derive(serde::Deserialize)]
 struct Target {
     name: String,
+    #[serde(default)]
+    kind: Vec<String>,
 }
 
 impl Message {

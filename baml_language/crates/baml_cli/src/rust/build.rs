@@ -167,6 +167,7 @@ pub(crate) fn build_program(
             profile_enum,
             &config_key,
             &compiled.dep_info_files,
+            &compiled.build_script_dep_info_files,
             &compiled.build_script_outputs,
         );
     }

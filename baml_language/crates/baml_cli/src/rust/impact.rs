@@ -811,6 +811,8 @@ struct ProgramBuildInputs {
     #[serde(default)]
     dep_info: BTreeMap<String, Vec<PathBuf>>,
     #[serde(default)]
+    build_script_dep_info: BTreeMap<String, Vec<PathBuf>>,
+    #[serde(default)]
     build_outputs: BTreeMap<String, Vec<PathBuf>>,
 }
 
@@ -838,9 +840,10 @@ pub(super) fn record_active_build_inputs(
     profile: baml_db::manifest::RustProfile,
     config_key: &str,
     dep_info: &BTreeMap<String, BTreeSet<PathBuf>>,
+    build_script_dep_info: &BTreeMap<String, BTreeSet<PathBuf>>,
     build_outputs: &BTreeMap<String, BTreeSet<PathBuf>>,
 ) {
-    if dep_info.is_empty() && build_outputs.is_empty() {
+    if dep_info.is_empty() && build_script_dep_info.is_empty() && build_outputs.is_empty() {
         return;
     }
     let profile_dir = RustDirs::of(home_dir)
@@ -854,6 +857,11 @@ pub(super) fn record_active_build_inputs(
         entry
             .dep_info
             .insert(krate.clone(), paths.iter().cloned().collect());
+    }
+    for (pkg, paths) in build_script_dep_info {
+        entry
+            .build_script_dep_info
+            .insert(pkg.clone(), paths.iter().cloned().collect());
     }
     for (pkg, paths) in build_outputs {
         entry
@@ -869,6 +877,18 @@ pub(super) fn record_active_build_inputs(
 fn load_active_build_inputs(profile_dir: &Path) -> Option<ActiveBuildInputs> {
     let text = std::fs::read_to_string(profile_dir.join(ACTIVE_INPUTS_FILE)).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// Whether `path` has Cargo's custom-build dep-info filename prefix
+/// (`build_script_*.d` or `build-script-*.d`). Note that under Cargo's
+/// `build-dir` layout, regular library `.d` files also live under
+/// `<profile>/build/<pkg>/<hash>/out/<crate>-<hash>.d`, so we must check the
+/// filename stem (in addition to Cargo's authoritative `target.kind` recorded
+/// in `active-inputs.json`) rather than the `build/` directory component.
+fn is_build_script_dep_filename(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| stem.starts_with("build_script_") || stem.starts_with("build-script-"))
 }
 
 fn is_in_active_profiles(
@@ -943,6 +963,10 @@ fn dep_info_external_inputs_changed(
     )
 }
 
+/// Per-crate build-script metadata for verified-clean `build.rs` targets:
+/// maps `crate_name` -> `(underscored_pkg_name, emitted_rustc_env_keys)`.
+type BuildScriptEnvs = BTreeMap<String, (String, BTreeSet<String>)>;
+
 fn dep_info_external_inputs_changed_with_envs(
     home_dir: &Path,
     profile_dir: &Path,
@@ -950,7 +974,7 @@ fn dep_info_external_inputs_changed_with_envs(
     top: &Path,
     base_commit: &str,
     local_crate_names: &BTreeSet<String>,
-    build_script_envs: &BTreeMap<String, BTreeSet<String>>,
+    build_script_envs: &BuildScriptEnvs,
 ) -> Result<bool> {
     if local_crate_names.is_empty() {
         return Ok(false);
@@ -964,7 +988,8 @@ fn dep_info_external_inputs_changed_with_envs(
         dunce::canonicalize(host_profile_dir).unwrap_or_else(|_| host_profile_dir.to_path_buf())
     });
     let active = load_active_build_inputs(profile_dir);
-    let mut active_files: BTreeSet<(String, PathBuf)> = BTreeSet::new();
+    // `(crate_name, dep_info_path, is_custom_build_script)`
+    let mut active_files: BTreeSet<(String, PathBuf, bool)> = BTreeSet::new();
     let mut fallback_crates: BTreeSet<&str> = BTreeSet::new();
 
     for krate in local_crate_names {
@@ -972,8 +997,11 @@ fn dep_info_external_inputs_changed_with_envs(
         // that include `krate` (so distinct programs with different features
         // never drop each other's inputs, while superseded hashes within each
         // configuration remain excluded).
-        let mut matched_paths: Vec<PathBuf> = Vec::new();
+        let mut matched_paths: Vec<(PathBuf, bool)> = Vec::new();
+        let mut has_target_dep = false;
+        let mut has_build_dep = false;
         let mut all_valid = true;
+        let build_pkg_key = build_script_envs.get(krate).map(|(pkg, _)| pkg.as_str());
         if let Some(active) = active.as_ref() {
             for cfg in active.configs.values() {
                 if let Some(paths) = cfg.dep_info.get(krate) {
@@ -985,13 +1013,37 @@ fn dep_info_external_inputs_changed_with_envs(
                         all_valid = false;
                         break;
                     }
-                    matched_paths.extend(paths.iter().cloned());
+                    has_target_dep = true;
+                    matched_paths.extend(paths.iter().cloned().map(|p| (p, false)));
+                }
+                let bs_keys = [Some(krate.as_str()), build_pkg_key];
+                for key in bs_keys.into_iter().flatten() {
+                    if let Some(paths) = cfg.build_script_dep_info.get(key) {
+                        if paths.is_empty()
+                            || !paths.iter().all(|p| {
+                                is_in_active_profiles(
+                                    p,
+                                    &canonical_profile,
+                                    canonical_host.as_deref(),
+                                )
+                            })
+                        {
+                            all_valid = false;
+                            break;
+                        }
+                        has_build_dep = true;
+                        matched_paths.extend(paths.iter().cloned().map(|p| (p, true)));
+                    }
+                }
+                if !all_valid {
+                    break;
                 }
             }
         }
-        if all_valid && !matched_paths.is_empty() {
-            for path in matched_paths {
-                active_files.insert((krate.clone(), path));
+        let needs_build_dep = build_pkg_key.is_some() && !has_build_dep;
+        if all_valid && has_target_dep && !needs_build_dep {
+            for (path, is_build_script) in matched_paths {
+                active_files.insert((krate.clone(), path, is_build_script));
             }
         } else {
             fallback_crates.insert(krate.as_str());
@@ -1028,18 +1080,52 @@ fn dep_info_external_inputs_changed_with_envs(
                         continue;
                     }
                     stack.push(path);
-                } else if ft.is_file()
-                    && path.extension().is_some_and(|e| e == "d")
-                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                    && let Some(&matched_crate) = fallback_crates.iter().find(|&&krate| {
-                        stem == krate
-                            || stem == format!("lib{krate}")
-                            || stem.starts_with(&format!("{krate}-"))
-                            || stem.starts_with(&format!("lib{krate}-"))
-                    })
-                {
-                    seen_fallback.insert(matched_crate);
-                    active_files.insert((matched_crate.to_owned(), path));
+                } else if ft.is_file() && path.extension().is_some_and(|e| e == "d") {
+                    if is_build_script_dep_filename(&path) {
+                        // Match `build/<pkg>-<hash>/build_script_*.d` or
+                        // `build/<pkg>/<hash>/out/build_script_*.d` to its crate
+                        // name and mark `is_build_script = true`.
+                        let canon = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                        let pkg_dir_name = std::iter::once(canonical_profile.as_path())
+                            .chain(canonical_host.as_deref())
+                            .find_map(|root| {
+                                let rel = canon.strip_prefix(root).ok()?;
+                                let mut comps = rel.components();
+                                if comps.next()?.as_os_str() != "build" {
+                                    return None;
+                                }
+                                comps.next()?.as_os_str().to_str().map(str::to_owned)
+                            });
+                        if let Some(dir_name) = pkg_dir_name {
+                            let matches_build_dir = |name: &str| {
+                                dir_name == name
+                                    || dir_name.replace('-', "_") == name
+                                    || dir_name.rsplit_once('-').is_some_and(|(prefix, hash)| {
+                                        !hash.is_empty()
+                                            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                                            && (prefix == name || prefix.replace('-', "_") == name)
+                                    })
+                            };
+                            for &krate in &fallback_crates {
+                                let pkg_key = build_script_envs
+                                    .get(krate)
+                                    .map_or(krate, |(pkg, _)| pkg.as_str());
+                                if matches_build_dir(krate) || matches_build_dir(pkg_key) {
+                                    active_files.insert((krate.to_owned(), path.clone(), true));
+                                }
+                            }
+                        }
+                    } else if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                        && let Some(&matched_crate) = fallback_crates.iter().find(|&&krate| {
+                            stem == krate
+                                || stem == format!("lib{krate}")
+                                || stem.starts_with(&format!("{krate}-"))
+                                || stem.starts_with(&format!("lib{krate}-"))
+                        })
+                    {
+                        seen_fallback.insert(matched_crate);
+                        active_files.insert((matched_crate.to_owned(), path, false));
+                    }
                 }
             }
         }
@@ -1050,21 +1136,24 @@ fn dep_info_external_inputs_changed_with_envs(
 
     let baml_dir = home_dir.join(".baml");
     let mut extra_paths: BTreeSet<PathBuf> = BTreeSet::new();
-    for (krate, path) in active_files {
+    for (krate, path, is_build_script) in active_files {
         let Ok(text) = std::fs::read_to_string(&path) else {
             return Ok(true);
         };
+        let is_custom_build = is_build_script || is_build_script_dep_filename(&path);
         // rustc records `env!`/`option_env!` inputs as `# env-dep:NAME=VALUE`
         // (or `# env-dep:NAME` when unset). Unless the variable is synthesized
-        // by Cargo from tracked manifest metadata or unconditionally overridden
-        // by this crate's own verified-clean `build.rs` (`cargo:rustc-env=` or
-        // `OUT_DIR`), treat it as dirty so Tier 2 can verify compiled symbols.
+        // by Cargo from tracked manifest metadata or (for non-build-script
+        // targets only) unconditionally overridden by this crate's own
+        // verified-clean `build.rs` (`cargo:rustc-env=` or `OUT_DIR`), treat it
+        // as dirty so Tier 2 can verify compiled symbols.
         for line in text.lines() {
             if let Some(rest) = line.trim_start().strip_prefix("# env-dep:") {
                 let key = rest.split_once('=').map_or(rest, |(k, _)| k);
-                let allowed_by_build_script = build_script_envs
-                    .get(&krate)
-                    .is_some_and(|vars| vars.contains(key));
+                let allowed_by_build_script = !is_custom_build
+                    && build_script_envs
+                        .get(&krate)
+                        .is_some_and(|(_, vars)| vars.contains(key));
                 if !is_cargo_synthesized_env_dep(key) && !allowed_by_build_script {
                     return Ok(true);
                 }
@@ -1142,7 +1231,7 @@ fn inspect_build_script_external_inputs(
     top: &Path,
     base_commit: &str,
     local_build_scripts: &[(String, Vec<String>, PathBuf)],
-) -> Result<Option<BTreeMap<String, BTreeSet<String>>>> {
+) -> Result<Option<BuildScriptEnvs>> {
     if local_build_scripts.is_empty() {
         return Ok(Some(BTreeMap::new()));
     }
@@ -1161,7 +1250,7 @@ fn inspect_build_script_external_inputs(
     let mut scanned_outputs: Option<Vec<(String, PathBuf, bool)>> = None;
     let baml_dir = home_dir.join(".baml");
     let mut extra_paths: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut crate_rustc_envs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut crate_rustc_envs: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
 
     for (pkg_name, crate_names, manifest_dir) in local_build_scripts {
         let underscored = pkg_name.replace('-', "_");
@@ -1316,10 +1405,10 @@ fn inspect_build_script_external_inputs(
             for crate_name in crate_names {
                 crate_rustc_envs
                     .entry(crate_name.clone())
-                    .and_modify(|existing| {
+                    .and_modify(|(_, existing)| {
                         *existing = existing.intersection(&envs).cloned().collect();
                     })
-                    .or_insert_with(|| envs.clone());
+                    .or_insert_with(|| (underscored.clone(), envs.clone()));
             }
         }
     }
@@ -1794,6 +1883,7 @@ checksum = "bbb"
                 ),
             ]),
             &BTreeMap::new(),
+            &BTreeMap::new(),
         );
         assert!(
             !dep_info_external_inputs_changed(
@@ -2090,6 +2180,7 @@ checksum = "bbb"
             baml_db::manifest::RustProfile::Dev,
             "program_a:shared=false:strict=false",
             &BTreeMap::new(),
+            &BTreeMap::new(),
             &BTreeMap::from([("my_app".to_string(), BTreeSet::from([output_file.clone()]))]),
         );
         record_active_build_inputs(
@@ -2097,6 +2188,7 @@ checksum = "bbb"
             "x86_64-unknown-linux-gnu",
             baml_db::manifest::RustProfile::Dev,
             "program_b:shared=false:strict=false",
+            &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::from([(
                 "my_app".to_string(),
@@ -2444,11 +2536,14 @@ checksum = "bbbb"
             ),
         )
         .unwrap();
-        let build_script_envs: BTreeMap<String, BTreeSet<String>> = [(
+        let build_script_envs: BTreeMap<String, (String, BTreeSet<String>)> = [(
             "my_pkg".to_string(),
-            ["MY_VAR".to_string(), "OUT_DIR".to_string()]
-                .into_iter()
-                .collect(),
+            (
+                "my_pkg".to_string(),
+                ["MY_VAR".to_string(), "OUT_DIR".to_string()]
+                    .into_iter()
+                    .collect(),
+            ),
         )]
         .into_iter()
         .collect();
@@ -2464,6 +2559,59 @@ checksum = "bbbb"
             )
             .unwrap(),
             "Cargo manifest metadata and verified build.rs rustc-env vars should stay clean"
+        );
+
+        // However, if `build.rs` itself has `# env-dep:MY_VAR=...` (e.g.
+        // `build.rs` reads ambient `env!("MY_VAR")` to emit `cargo:rustc-env=MY_VAR`),
+        // `build.rs` must NOT inherit the library's `rustc-env` exemption.
+        let build_script_dir = host_profile_dir.join("build/my-pkg-1234567890abcdef");
+        std::fs::create_dir_all(&build_script_dir).unwrap();
+        let build_script_d = build_script_dir.join("build-script-build.d");
+        std::fs::write(
+            &build_script_d,
+            format!(
+                "build-script-build: {}\n# env-dep:MY_VAR=hello\n",
+                src_dir.join("lib.rs").display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            dep_info_external_inputs_changed_with_envs(
+                &dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &crates,
+                &build_script_envs,
+            )
+            .unwrap(),
+            "build.rs's own `# env-dep:` must NOT inherit the library's rustc-env exemption (fallback scan)"
+        );
+        record_active_build_inputs(
+            &dir,
+            "x86_64-unknown-linux-gnu",
+            baml_db::manifest::RustProfile::Release,
+            "prog:shared=true:strict=false",
+            &BTreeMap::from([("my_pkg".to_string(), BTreeSet::from([dep_file.clone()]))]),
+            &BTreeMap::from([(
+                "my_pkg".to_string(),
+                BTreeSet::from([build_script_d.clone()]),
+            )]),
+            &BTreeMap::new(),
+        );
+        assert!(
+            dep_info_external_inputs_changed_with_envs(
+                &dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &crates,
+                &build_script_envs,
+            )
+            .unwrap(),
+            "build.rs's own `# env-dep:` must NOT inherit the library's rustc-env exemption (active-inputs.json)"
         );
     }
 }
