@@ -919,6 +919,28 @@ impl TestArgs {
         report: &mut TestReport,
         errors: &mut Option<String>,
     ) -> Result<ExitCode> {
+        let db = &session.db;
+        let package = session.package;
+        // ── 2. Diagnostics ─────────────────────────────────────────────
+        // Check diagnostics BEFORE spawning background impact/ranking workers
+        // so a refused package never leaves a native discovery worker running
+        // while the CLI advances to another package in the workspace.
+        // Keep `baml test` quiet during the compile phase. `baml check`
+        // and `baml generate` own the compile/count progress lines.
+        let diagnostics = baml_db::ProjectDiagnostics::collect(db);
+        // A refused world renders its errors as run/pack do; `test`
+        // reports the failure through its exit code.
+        let world = match baml_db::CheckedWorld::check(&diagnostics, package) {
+            Ok(world) => world,
+            Err(refused) => {
+                *errors = Some(crate::check_command::render_project_diagnostics(
+                    db,
+                    refused.errors(),
+                ));
+                return Ok(crate::ExitCode::Failure);
+            }
+        };
+
         // Narrowing analyzes the change on its own thread while the
         // priorities are ranked and the engine compiles and starts.
         let impact = match &invocation.since {
@@ -935,25 +957,6 @@ impl TestArgs {
                 Some(spawn_change_priorities(&session, rev))
             }
             _ => None,
-        };
-
-        let db = &session.db;
-        let package = session.package;
-        // ── 2. Diagnostics ─────────────────────────────────────────────
-        // Keep `baml test` quiet during the compile phase. `baml check`
-        // and `baml generate` own the compile/count progress lines.
-        let diagnostics = baml_db::ProjectDiagnostics::collect(db);
-        // A refused world renders its errors as run/pack do; `test`
-        // reports the failure through its exit code.
-        let world = match baml_db::CheckedWorld::check(&diagnostics, package) {
-            Ok(world) => world,
-            Err(refused) => {
-                *errors = Some(crate::check_command::render_project_diagnostics(
-                    db,
-                    refused.errors(),
-                ));
-                return Ok(crate::ExitCode::Failure);
-            }
         };
 
         if invocation.native || invocation.recipe.is_some() {

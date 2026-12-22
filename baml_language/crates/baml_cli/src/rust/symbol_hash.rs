@@ -38,7 +38,7 @@ use crate::native_link::ExtraLinkInputs;
 
 /// Schema version for on-disk symbol-hash snapshots. Bump whenever the hashing
 /// algorithm changes so stale snapshots are ignored safely.
-const SCHEMA_VERSION: u32 = 8;
+const SCHEMA_VERSION: u32 = 9;
 
 /// On-disk snapshot persisted at
 /// `.baml/rust/target/<triple>/<profile>/symbol-hashes/<commit_sha>.json`.
@@ -56,8 +56,61 @@ pub(crate) struct SymbolHashSnapshot {
     /// never compares baselines built under incompatible Cargo settings.
     pub(crate) cargo_config_fingerprint: String,
     /// Per-package connector hashes, keyed by the package's repo-relative path
-    /// (with `/` separators; `""` when the package root is the repository root).
-    pub(crate) packages: BTreeMap<String, PackageSymbolHashes>,
+    /// (with `/` separators; `""` when the package root is the repository root)
+    /// and then by the logical `program_<id>` archive name that built it.
+    /// Keeping entries per `program_name` prevents a multi-package unified build
+    /// from clobbering a single-package baseline (and vice versa).
+    pub(crate) packages: BTreeMap<String, BTreeMap<String, PackageSymbolHashes>>,
+}
+
+impl SymbolHashSnapshot {
+    /// Whether this snapshot contains at least one baseline entry for `pkg_key`.
+    pub(crate) fn has_package(&self, pkg_key: &str) -> bool {
+        self.packages.get(pkg_key).is_some_and(|m| !m.is_empty())
+    }
+
+    /// Look up the best baseline hashes for `pkg_key`, preferring an exact
+    /// `program_name` match (identical `link_fingerprint` and Linux ELF
+    /// `.init_array` set) before falling back to another stored program.
+    pub(crate) fn package_hashes_for(
+        &self,
+        pkg_key: &str,
+        program_name: &str,
+    ) -> Option<&PackageSymbolHashes> {
+        let by_prog = self.packages.get(pkg_key)?;
+        by_prog
+            .get(program_name)
+            .or_else(|| by_prog.values().next())
+    }
+
+    /// Find the smallest baseline `program_name` covering all `candidate_keys`
+    /// and return every `pkg_key` in this snapshot that was built in that
+    /// `program_name`, so Tier 2 discovery can reproduce the exact same logical
+    /// `program_name` (and `link_fingerprint` / constructor set) as the baseline.
+    pub(crate) fn matching_program_siblings(&self, candidate_keys: &[&str]) -> Option<Vec<String>> {
+        let first = *candidate_keys.first()?;
+        let first_progs = self.packages.get(first)?;
+        let mut best: Option<Vec<String>> = None;
+        for prog_name in first_progs.keys() {
+            if !candidate_keys.iter().all(|k| {
+                self.packages
+                    .get(*k)
+                    .is_some_and(|m| m.contains_key(prog_name))
+            }) {
+                continue;
+            }
+            let siblings: Vec<String> = self
+                .packages
+                .iter()
+                .filter(|(_, by_prog)| by_prog.contains_key(prog_name))
+                .map(|(pkg_key, _)| pkg_key.clone())
+                .collect();
+            if best.as_ref().is_none_or(|b| siblings.len() < b.len()) {
+                best = Some(siblings);
+            }
+        }
+        best
+    }
 }
 
 /// Compiled symbol-closure hashes for one BAML package inside an archive.
@@ -385,7 +438,11 @@ pub(crate) fn save_snapshot(
         packages: BTreeMap::new(),
     });
     for (pkg_key, hashes) in packages {
-        snap.packages.insert(pkg_key, hashes);
+        let prog_name = hashes.program_name.clone();
+        snap.packages
+            .entry(pkg_key)
+            .or_default()
+            .insert(prog_name, hashes);
     }
     let json = serde_json::to_string_pretty(&snap)?;
     if let Some(parent) = path.parent() {

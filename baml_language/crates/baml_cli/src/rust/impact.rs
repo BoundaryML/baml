@@ -278,7 +278,7 @@ pub(crate) fn narrow_with_tier2(
         let Some(pkg_key) = repo_rel_key(top, &pkg_dir) else {
             continue;
         };
-        if !base_snap.packages.contains_key(&pkg_key) {
+        if !base_snap.has_package(&pkg_key) {
             continue;
         }
         let connectors = package_connectors(db, sr, &home.dir);
@@ -295,16 +295,37 @@ pub(crate) fn narrow_with_tier2(
         return;
     }
 
-    // Sync & compile ONLY the dirty candidate packages (which already appear in
-    // `base_snap.packages`, meaning the baseline native test runner linked them)
-    // and their Rust dependency closure, never unrelated workspace packages or
-    // build scripts outside the candidate closure.
-    let candidate_roots: Vec<SourceRoot> = candidates.iter().map(|c| c.root).collect();
-    let candidate_dirs: HashSet<PathBuf> = candidates
+    // Prefer compiling the smallest baseline `program_name` package set that
+    // covers all candidates (when every sibling in that baseline set is loaded
+    // in `db`) so Tier 2 discovery reproduces the exact same logical
+    // `program_name`, `link_fingerprint`, and Linux ELF constructor set as the
+    // baseline without touching any crate outside the baseline.
+    let mut visible_by_key: HashMap<String, SourceRoot> = HashMap::new();
+    for &sr in visible_packages(db, root) {
+        if sr.kind(db) == SourceRootKind::Stdlib {
+            continue;
+        }
+        if let Ok(dir) = dunce::canonicalize(db.root_directory(sr))
+            && let Some(key) = repo_rel_key(top, &dir)
+        {
+            visible_by_key.insert(key, sr);
+        }
+    }
+    let candidate_keys: Vec<&str> = candidates.iter().map(|c| c.pkg_key.as_str()).collect();
+    let build_roots: Vec<SourceRoot> = base_snap
+        .matching_program_siblings(&candidate_keys)
+        .and_then(|siblings| {
+            siblings
+                .iter()
+                .map(|k| visible_by_key.get(k).copied())
+                .collect::<Option<Vec<_>>>()
+        })
+        .unwrap_or_else(|| candidates.iter().map(|c| c.root).collect());
+    let build_dirs: HashSet<PathBuf> = build_roots
         .iter()
-        .filter_map(|c| dunce::canonicalize(db.root_directory(c.root)).ok())
+        .filter_map(|&sr| dunce::canonicalize(db.root_directory(sr)).ok())
         .collect();
-    let Ok(all_packages) = sync_all(db, &candidate_roots, &home) else {
+    let Ok(all_packages) = sync_all(db, &build_roots, &home) else {
         return;
     };
     let direct_packages: Vec<RustPackage> = all_packages
@@ -312,7 +333,7 @@ pub(crate) fn narrow_with_tier2(
         .filter(|pkg| {
             dunce::canonicalize(&pkg.dir)
                 .ok()
-                .is_some_and(|d| candidate_dirs.contains(&d))
+                .is_some_and(|d| build_dirs.contains(&d))
         })
         .cloned()
         .collect();
@@ -363,7 +384,7 @@ pub(crate) fn narrow_with_tier2(
         connectors,
     } in candidates
     {
-        let Some(base_pkg) = base_snap.packages.get(&pkg_key) else {
+        let Some(base_pkg) = base_snap.package_hashes_for(&pkg_key, &built.program_name) else {
             continue;
         };
         let Ok(head_pkg) =
@@ -544,10 +565,50 @@ fn read_cargo_closure(
     target_triple: &str,
     rust_options: RustOptions,
 ) -> Option<CargoClosure> {
+    let mut closure =
+        read_cargo_closure_for_platform(manifest_path, home_dir, target_triple, rust_options)?;
+    // When cross-compiling (`target_triple != host`), proc-macro crates and
+    // build scripts execute on the host and can depend on host-only
+    // `[target.'cfg(...)'.dependencies]` that `--filter-platform <target>`
+    // omits. Union the host platform's closure so cross-target provenance
+    // certification never misses edits to host-compiled proc-macro helpers.
+    let host_triple = crate::native_link::host_target_triple();
+    if target_triple != host_triple {
+        let host_closure =
+            read_cargo_closure_for_platform(manifest_path, home_dir, &host_triple, rust_options)?;
+        closure.local_dirs.extend(host_closure.local_dirs);
+        closure
+            .local_crate_names
+            .extend(host_closure.local_crate_names);
+        for bs in host_closure.local_build_scripts {
+            if !closure.local_build_scripts.contains(&bs) {
+                closure.local_build_scripts.push(bs);
+            }
+        }
+        closure
+            .lockfile_packages
+            .extend(host_closure.lockfile_packages);
+        for (id, feats) in host_closure.resolved_features {
+            closure
+                .resolved_features
+                .entry(id)
+                .or_default()
+                .extend(feats);
+        }
+    }
+    Some(closure)
+}
+
+fn read_cargo_closure_for_platform(
+    manifest_path: &Path,
+    home_dir: &Path,
+    platform_triple: &str,
+    rust_options: RustOptions,
+) -> Option<CargoClosure> {
     // Always keep Cargo discovery strictly read-only (`offline: true`,
     // `locked: true`, `--locked --offline`): never install toolchains via
     // rustup, never mutate `Cargo.lock`, and never hit the network during
-    // incremental discovery. Filter to `target_triple` so cross-platform
+    // incremental discovery. Filter to `platform_triple` so cross-platform
     // workspaces (e.g. `winit`/`wgpu` with Linux/Windows/Android deps in
     // `Cargo.lock`) do not fail offline trying to fetch crates for other OSes
     // that `cargo rustc --target <triple>` never downloaded. If metadata cannot
@@ -564,7 +625,7 @@ fn read_cargo_closure(
         "--format-version",
         "1",
         "--filter-platform",
-        target_triple,
+        platform_triple,
         "--manifest-path",
     ])
     .arg(manifest_path)
