@@ -101,7 +101,15 @@ mod demo {
                         }
                         Reason::HasEffects { .. } => json!({"kind": "files"}),
                         Reason::SharedState { via, .. } => json!({"kind": "shared", "via": via}),
-                        Reason::Changed => json!({"kind": "changed"}),
+                        Reason::RequiredWriter { for_test, .. } => {
+                            json!({"kind": "shared", "via": for_test})
+                        }
+                        Reason::ContainerRunner { via, .. } => {
+                            json!({"kind": "shared", "via": via})
+                        }
+                        Reason::CollectorChanged { .. } | Reason::Changed => {
+                            json!({"kind": "changed"})
+                        }
                     });
                     Some(json!({
                         "key": root.key,

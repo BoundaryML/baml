@@ -42,7 +42,7 @@ use crate::{
 
 /// Context passed into `since` analysis when a native run can perform Tier 2
 /// compiled symbol-closure diffing.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RustSinceContext {
     pub(crate) rust: RustOptions,
     pub(crate) target_triple: String,

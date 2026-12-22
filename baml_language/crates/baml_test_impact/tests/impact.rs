@@ -3175,3 +3175,53 @@ fn potentially_failing_init_catches_div_assign_loops_and_operator_impl() {
         );
     }
 }
+
+#[test]
+fn captured_alias_of_mutable_global_couples_with_top_level_readers_and_writers() {
+    let base = r#"
+const G: int[] = [0];
+
+testset "setup" {
+    let a = G;
+    test "writer" { a[0] = 1; }
+    test "aliased_reader" { assert.equal(a[0], 1) }
+}
+
+test "top_reader" { assert.equal(G[0], 1) }
+test "top_writer" { G[0] = 10; }
+test "pure" { assert.equal(1, 1) }
+"#;
+    // Editing the nested writer through alias `a` must select `top_reader`,
+    // `aliased_reader`, and `top_writer` (required writer), leaving `pure` clean.
+    let edit_nested = edit(base, "a[0] = 1;", "a[0] = 2;");
+    assert_eq!(
+        selected(base, &edit_nested),
+        ["aliased_reader", "top_reader", "top_writer", "writer"]
+    );
+
+    // Editing `top_writer` must select `aliased_reader` (and `top_reader`, `writer`),
+    // leaving `pure` clean.
+    let edit_top = edit(base, "G[0] = 10;", "G[0] = 20;");
+    assert_eq!(
+        selected(base, &edit_top),
+        ["aliased_reader", "top_reader", "top_writer", "writer"]
+    );
+}
+
+#[test]
+fn nested_callable_alias_inherits_outer_collector_lambda_writes() {
+    let base = r#"
+testset "outer" {
+    let count = 0;
+    let bump = () -> { count += 1; };
+    testset "inner" {
+        let f = bump;
+        test "caller" { f(); }
+    }
+    test "reader" { assert.equal(count, 1) }
+    test "pure" { assert.equal(1, 1) }
+}
+"#;
+    let edited = edit(base, "f();", "f(); f();");
+    assert_eq!(selected(base, &edited), ["caller", "reader"]);
+}

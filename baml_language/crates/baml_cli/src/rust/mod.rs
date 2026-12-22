@@ -126,7 +126,7 @@ const LIB_RS: &str = "lib.rs";
 const DO_NOT_EDIT: &str = "Written by baml. Your changes would be lost.";
 
 /// Cargo profile for compiling a project's Rust code.
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RustProfileArg {
     Release,
     Dev,
@@ -142,7 +142,7 @@ impl From<RustProfileArg> for RustProfile {
 }
 
 /// How to treat the Rust code of a project.
-#[derive(clap::Args, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(clap::Args, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct RustOptions {
     /// Fail if a Rust function is still a `baml_todo!`.
     #[arg(long, help_heading = "Rust options")]

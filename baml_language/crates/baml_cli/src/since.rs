@@ -375,12 +375,17 @@ pub(crate) fn analyze_workspace(
         }
     }
 
-    // 1. Resolve `(top, commit)` for each request and group by `(top, commit)`.
+    // 1. Resolve `(top, commit)` for each request and group by
+    //    `(top, commit, rust_ctx)`. Including `rust_ctx` (whether one was
+    //    supplied, its Rust profile, strictness, and target triple) keeps
+    //    mixed-profile workspaces isolated so one package's Tier 2 snapshot
+    //    never narrows a package whose effective Rust context differs.
+    type BaselineGroupKey = (PathBuf, String, Option<RustSinceContext>);
     let mut per_package: HashMap<SourceRoot, Impact> = HashMap::new();
     let mut per_package_errors: HashMap<SourceRoot, anyhow::Error> = HashMap::new();
     let mut resolve_cache: HashMap<(PathBuf, String), (PathBuf, String)> = HashMap::new();
-    let mut group_order: Vec<(PathBuf, String)> = Vec::new();
-    let mut groups: HashMap<(PathBuf, String), Vec<usize>> = HashMap::new();
+    let mut group_order: Vec<BaselineGroupKey> = Vec::new();
+    let mut groups: HashMap<BaselineGroupKey, Vec<usize>> = HashMap::new();
 
     for (idx, req) in requests.iter().enumerate() {
         let pkg_root = match dunce_canonical(&req.resolved.package.root)
@@ -409,7 +414,7 @@ pub(crate) fn analyze_workspace(
                 }
             }
         };
-        let group_key = (top, commit);
+        let group_key = (top, commit, req.rust_ctx.clone());
         if !groups.contains_key(&group_key) {
             group_order.push(group_key.clone());
         }
@@ -430,8 +435,9 @@ pub(crate) fn analyze_workspace(
         commit: String,
         changed_base_files: HashMap<SourceRoot, BTreeMap<PathBuf, String>>,
         /// Per-baseline-group Rust impact (kept strictly isolated across
-        /// distinct `(top, commit)` groups so different `--since` revisions
-        /// sharing a Rust dependency never overwrite each other's dirty items).
+        /// distinct `(top, commit, rust_ctx)` groups so different `--since`
+        /// baselines or Rust profiles/strictness/VM modes sharing a Rust
+        /// dependency never leak Tier 2 narrowing across packages).
         rust_impact: RustImpact,
         target_roots: Vec<SourceRoot>,
     }
@@ -439,8 +445,8 @@ pub(crate) fn analyze_workspace(
     let mut pending_targets: Vec<PendingTarget> = Vec::new();
     let mut group_states: Vec<GroupBaseState> = Vec::new();
 
-    for (group_idx, (top, commit)) in group_order.into_iter().enumerate() {
-        let req_indices = &groups[&(top.clone(), commit.clone())];
+    for (group_idx, (top, commit, group_rust_ctx)) in group_order.into_iter().enumerate() {
+        let req_indices = &groups[&(top.clone(), commit.clone(), group_rust_ctx.clone())];
         let failed =
             |rev: &str, err: anyhow::Error| format!("could not compare with `{rev}`: {err:#}");
 
@@ -611,11 +617,14 @@ pub(crate) fn analyze_workspace(
             pkg_diffs.insert(pkg_root.clone(), diff);
         }
 
-        // Run Tier 1 Rust impact ONCE per unique Rust package (in parallel via rayon).
-        let rust_opts = active_req_indices
-            .iter()
-            .find_map(|&idx| requests[idx].rust_ctx.as_ref().map(|c| c.rust))
-            .unwrap_or_default();
+        // Run Tier 1 Rust impact ONCE per unique Rust package in this
+        // `(top, commit, group_rust_ctx)` group (in parallel via rayon).
+        let rust_opts = group_rust_ctx.as_ref().map(|c| c.rust).unwrap_or_default();
+        let target_triple = group_rust_ctx
+            .as_ref()
+            .map_or_else(crate::native_link::host_target_triple, |c| {
+                c.target_triple.clone()
+            });
         let rust_candidates: Vec<(ProjectDatabase, SourceRoot, PathBuf, PathBuf)> = unique_pkgs
             .iter()
             .filter_map(|(pkg_root, &(_, sr_opt))| {
@@ -632,7 +641,14 @@ pub(crate) fn analyze_workspace(
             .into_par_iter()
             .map(|(db_snap, sr, pkg_root, home_dir)| {
                 let pkg_impact = tier1_package_impact(
-                    &db_snap, sr, &pkg_root, &home_dir, &top, &commit, rust_opts,
+                    &db_snap,
+                    sr,
+                    &pkg_root,
+                    &home_dir,
+                    &top,
+                    &commit,
+                    &target_triple,
+                    rust_opts,
                 );
                 (sr, pkg_impact)
             })
@@ -649,14 +665,13 @@ pub(crate) fn analyze_workspace(
             }
         }
 
-        // Tier 2 narrowing ONCE for all active targets in this group.
+        // Tier 2 narrowing ONCE for all active targets in this group, strictly
+        // using this group's own `RustSinceContext`.
         let group_target_roots: Vec<SourceRoot> = active_req_indices
             .iter()
             .map(|&i| requests[i].root)
             .collect();
-        if let Some(ctx) = active_req_indices
-            .iter()
-            .find_map(|&idx| requests[idx].rust_ctx.as_ref())
+        if let Some(ctx) = group_rust_ctx.as_ref()
             && !group_rust_impact.is_empty()
         {
             let guards = narrow_with_tier2_roots(

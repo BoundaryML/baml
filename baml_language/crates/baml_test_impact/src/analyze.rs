@@ -619,6 +619,7 @@ fn compute_reach_facts(
     own: &NodeEffects,
     reach: &[usize],
     position: &[u128],
+    collector_globals: &FxHashMap<usize, Vec<usize>>,
 ) -> ReachFacts {
     let position_sensitive = reach.iter().any(|&n| nodes[n].flags.position_sensitive);
     let positions = position_sensitive.then(|| {
@@ -669,17 +670,47 @@ fn compute_reach_facts(
     // Captured locals (`$capture:...`) owned by enclosing `testset` collectors.
     // Check transitive `reach_mutated` against each captured local's mutable
     // type families so helper calls (e.g. `push_one(shared)`) mark writes too.
+    // Also link captured mutable aliases to any mutable globals reachable from
+    // enclosing `testset` collectors (e.g. `const G: int[] = [0]; testset {
+    // let a = G; test { a[0] = 1; } }`) so writers/readers through an alias
+    // couple with top-level readers/writers of `G`.
     if let Some(r_idx) = root_idx {
         let root_node = &nodes[r_idx];
         reads_mutable.extend(root_node.captured_reads.iter().cloned());
         writes_mutable.extend(root_node.captured_writes.iter().cloned());
+        let mut all_cap_kinds: BTreeSet<MutatedKind> = BTreeSet::new();
+        let mut written_cap_kinds: BTreeSet<MutatedKind> = BTreeSet::new();
         for (cap_key, cap_kinds) in &root_node.captured_read_kinds {
-            if mut_kinds_intersect(&reach_mutated, cap_kinds) {
+            all_cap_kinds.extend(cap_kinds.iter().cloned());
+            let mutates_cap = root_node.captured_writes.contains(cap_key)
+                || mut_kinds_intersect(&reach_mutated, cap_kinds);
+            if mutates_cap {
                 writes_mutable.insert(cap_key.clone());
+                written_cap_kinds.extend(cap_kinds.iter().cloned());
             }
         }
         if reach_mutated.contains(&MutatedKind::Any) {
             writes_mutable.extend(root_node.captured_reads.iter().cloned());
+            written_cap_kinds.insert(MutatedKind::Any);
+        }
+        if !all_cap_kinds.is_empty() {
+            let mut anc = root_node.parent;
+            while let Some(a) = anc {
+                if let Some(globals) = collector_globals.get(&a) {
+                    for &g_idx in globals {
+                        let g = &nodes[g_idx];
+                        if mut_kinds_intersect(&all_cap_kinds, &g.global_mut_kinds) {
+                            reads_mutable.insert(g.key.clone());
+                            if mut_kinds_intersect(&written_cap_kinds, &g.global_mut_kinds)
+                                || mut_kinds_intersect(&reach_mutated, &g.global_mut_kinds)
+                            {
+                                writes_mutable.insert(g.key.clone());
+                            }
+                        }
+                    }
+                }
+                anc = nodes[a].parent;
+            }
         }
     }
 
@@ -784,7 +815,28 @@ fn snapshot_from_graph(
         }
         effects
     };
-    let whole = compute_reach_facts(nodes, None, &everything, &all, &position);
+    let empty_collector_globals: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+    let mut collector_globals: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+    for (index, node) in nodes.iter().enumerate() {
+        if node.kind != NodeKind::TestSet {
+            continue;
+        }
+        let globals: Vec<usize> = closure_of_nodes(nodes, ambient, index)
+            .into_iter()
+            .filter(|&n| nodes[n].kind == NodeKind::Global && nodes[n].mutable_global)
+            .collect();
+        if !globals.is_empty() {
+            collector_globals.insert(index, globals);
+        }
+    }
+    let whole = compute_reach_facts(
+        nodes,
+        None,
+        &everything,
+        &all,
+        &position,
+        &empty_collector_globals,
+    );
 
     let mut roots = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
@@ -808,7 +860,14 @@ fn snapshot_from_graph(
         let facts = if current_package {
             &whole
         } else {
-            local = compute_reach_facts(nodes, Some(index), &node.effects, &closure, &position);
+            local = compute_reach_facts(
+                nodes,
+                Some(index),
+                &node.effects,
+                &closure,
+                &position,
+                &collector_globals,
+            );
             &local
         };
         let mut reads_mutable = facts.reads_mutable.clone();
@@ -2484,10 +2543,7 @@ impl<'db, 'a> Builder<'db, 'a> {
                 // `testset` tree so an alias declared in a nested `testset`
                 // (`let b = a`) shares its family key with the outer binding `a`
                 // while keeping independent top-level `testset`s decoupled.
-                let mut root_owner = node;
-                while let Some(p) = self.nodes[root_owner].parent {
-                    root_owner = p;
-                }
+                let root_owner = outermost_testset(&self.nodes, node);
                 let mut mut_kinds = BTreeSet::new();
                 let mut keys = vec![per_binding_key];
                 let may_hold_callable = match &ty {
@@ -2669,9 +2725,21 @@ impl<'db, 'a> Builder<'db, 'a> {
         }
         // Any descendant reading a captured callable (or struct/container that
         // may hold a collector lambda) inherits collector lambda writes and
-        // mutable capture kinds from that collector.
+        // mutable capture kinds from every collector in the same outermost
+        // `testset` tree (so a nested alias `let f = bump` carries `bump`'s
+        // writes from the outer collector).
         for (node, owners) in node_callable_owners {
-            for owner_set in owners {
+            let trees: BTreeSet<usize> = owners
+                .iter()
+                .map(|&o| outermost_testset(&self.nodes, o))
+                .collect();
+            let linked: BTreeSet<usize> = collector_lambda_writes
+                .keys()
+                .chain(collector_lambda_mutable_caps.keys())
+                .copied()
+                .filter(|&o| trees.contains(&outermost_testset(&self.nodes, o)))
+                .collect();
+            for owner_set in owners.into_iter().chain(linked) {
                 if let Some(lwrites) = collector_lambda_writes.get(&owner_set) {
                     for lw in lwrites {
                         self.nodes[node].captured_reads.insert(lw.clone());
@@ -3861,6 +3929,13 @@ fn is_descendant(nodes: &[Node], mut node: usize, ancestor: usize) -> bool {
         node = p;
     }
     false
+}
+
+fn outermost_testset(nodes: &[Node], mut node: usize) -> usize {
+    while let Some(p) = nodes[node].parent {
+        node = p;
+    }
+    node
 }
 
 /// Hash of any enclosing control-flow brace headers (`if`/`for`/`while`/`match`)
