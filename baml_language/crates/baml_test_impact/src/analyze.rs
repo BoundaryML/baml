@@ -1892,10 +1892,11 @@ impl<'db, 'a> Builder<'db, 'a> {
             if is_target {
                 *self.test_decl_count_by_root.entry(root).or_insert(0) += 1;
                 let raw_name = text[decl.name_range].trim();
+                let decoded_name_has_sep = baml_compiler2_ast::parse_string_attr_value(raw_name)
+                    .map_or_else(|| raw_name.contains("::"), |s| s.contains("::"));
                 if decl.runner_range.is_some()
                     || !is_single_string_literal(&tokens, decl.name_range)
-                    || raw_name.contains("::")
-                    || raw_name.contains("\\u")
+                    || decoded_name_has_sep
                 {
                     self.failing_registration_by_root.insert(root);
                 }
@@ -2205,7 +2206,12 @@ impl<'db, 'a> Builder<'db, 'a> {
         key_counts: &mut FxHashMap<String, usize>,
         tests: &mut Vec<(TextRange, usize)>,
     ) {
-        for child in children {
+        // Precompute the enclosing control-flow header hash for every child in a
+        // single O(tokens) scan of `parent_body_range` instead of rescanning from
+        // `parent_body_range.start()` per child.
+        let child_starts: Vec<TextSize> = children.iter().map(|c| c.range.start()).collect();
+        let cf_salts = enclosing_cf_header_hashes(tokens, text, parent_body_range, &child_starts);
+        for (child, cf_salt) in children.iter().zip(cf_salts) {
             let name = text[child.name_range].trim().to_string();
             let kind = if child.is_set {
                 NodeKind::TestSet
@@ -2238,8 +2244,6 @@ impl<'db, 'a> Builder<'db, 'a> {
             // headers (`if`/`for`/`while`/`match`) inside its parent collector,
             // so moving a test into/out of a conditional marks it changed while
             // inserting sibling tests before it does not.
-            let cf_salt =
-                enclosing_cf_header_hash(tokens, text, parent_body_range, child.range.start());
             if cf_salt != 0 {
                 let mut h = Xxh3::new();
                 h.update(&self.nodes[node].text.0.to_le_bytes());
@@ -3954,25 +3958,54 @@ fn outermost_testset(nodes: &[Node], mut node: usize) -> usize {
 }
 
 /// Hash of any enclosing control-flow brace headers (`if`/`for`/`while`/`match`)
-/// open inside `parent_body` at `child_start`. Returns `0` when `child_start`
-/// sits directly at the top level of `parent_body`.
-fn enclosing_cf_header_hash(
+/// open inside `parent_body` at each offset in `child_starts`. Returns `0` for
+/// any child sitting directly at the top level of `parent_body`.
+///
+/// Scans `parent_body` tokens once in O(tokens) instead of rescanning from
+/// `parent_body.start()` for every child.
+fn enclosing_cf_header_hashes(
     tokens: &baml_syntax::token::Tokens,
     text: &str,
     parent_body: TextRange,
-    child_start: TextSize,
-) -> u128 {
+    child_starts: &[TextSize],
+) -> Vec<u128> {
+    let mut out = vec![0u128; child_starts.len()];
+    if child_starts.is_empty() {
+        return out;
+    }
     let first = match tokens.token_at_offset(parent_body.start()) {
         baml_syntax::token::TokenAtOffset::Single(idx)
         | baml_syntax::token::TokenAtOffset::Between { left: idx, .. } => idx.index(),
-        baml_syntax::token::TokenAtOffset::None => return 0,
+        baml_syntax::token::TokenAtOffset::None => return out,
     };
+    let mut order: Vec<usize> = (0..child_starts.len()).collect();
+    order.sort_by_key(|&i| child_starts[i]);
+
+    let hash_stack = |stack: &[u128]| -> u128 {
+        if stack.is_empty() {
+            return 0;
+        }
+        let mut h = Xxh3::new();
+        for frame in stack {
+            h.update(&frame.to_le_bytes());
+        }
+        h.digest128()
+    };
+
     let mut stack: Vec<u128> = Vec::new();
     let mut header = Xxh3::new();
     let mut seen_outer_brace = false;
+    let mut cursor = 0usize;
     for idx in tokens.iter().skip(first) {
         let r = tokens.range(idx);
-        if r.start() >= child_start || r.start() >= parent_body.end() {
+        if r.start() >= parent_body.end() {
+            break;
+        }
+        while cursor < order.len() && r.start() >= child_starts[order[cursor]] {
+            out[order[cursor]] = hash_stack(&stack);
+            cursor += 1;
+        }
+        if cursor >= order.len() {
             break;
         }
         if r.start() < parent_body.start() || r.is_empty() {
@@ -4008,14 +4041,13 @@ fn enclosing_cf_header_hash(
             }
         }
     }
-    if stack.is_empty() {
-        return 0;
+    if cursor < order.len() {
+        let final_hash = hash_stack(&stack);
+        for &i in &order[cursor..] {
+            out[i] = final_hash;
+        }
     }
-    let mut h = Xxh3::new();
-    for frame in stack {
-        h.update(&frame.to_le_bytes());
-    }
-    h.digest128()
+    out
 }
 
 fn target_file(db: &dyn baml_compiler2_hir::Db, target: Target<'_>) -> SourceFile {

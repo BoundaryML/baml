@@ -2694,7 +2694,8 @@ impl TestArgs {
                                 } else {
                                     let flat =
                                         parse_native_flat_report_payload(&payload, &item.framing)?;
-                                    let cache_copy = (item.cache_slot.is_some()
+                                    let cache_copy = (pkg_max_concurrency == max_concurrency
+                                        && item.cache_slot.is_some()
                                         && flat.failed == 0)
                                         .then(|| flat.clone());
                                     let mut summary = TestSummary::default();
@@ -6229,11 +6230,24 @@ fn build_why_package(
                     }
                 }
             }
-            Reason::RequiredWriter { state, .. } => {
+            Reason::RequiredWriter {
+                state,
+                effects: named,
+                unannotated_rust,
+                ..
+            } => {
                 if state.starts_with(baml_test_impact::CAPTURED_LOCAL_PREFIX) {
                     *captured_locals.entry(state.as_str()).or_default() += 1;
                 } else if !baml_test_impact::is_external_state(state) {
                     *globals.entry(state.as_str()).or_default() += 1;
+                } else if !unannotated_rust.is_empty() {
+                    for func in unannotated_rust {
+                        *unannotated_fns.entry(func.as_str()).or_default() += 1;
+                    }
+                } else {
+                    for effect in named {
+                        *effects.entry(effect.as_str()).or_default() += 1;
+                    }
                 }
             }
         }
@@ -6359,7 +6373,12 @@ fn avoidable_selection_many(
                     }
                     (effects.as_slice(), unannotated_rust.as_slice(), global)
                 }
-                Reason::RequiredWriter { state, .. } => {
+                Reason::RequiredWriter {
+                    state,
+                    effects,
+                    unannotated_rust,
+                    ..
+                } => {
                     if state.starts_with(baml_test_impact::CAPTURED_LOCAL_PREFIX) {
                         continue;
                     }
@@ -6367,7 +6386,7 @@ fn avoidable_selection_many(
                     if global {
                         globals += 1;
                     }
-                    (&[][..], &[][..], global)
+                    (effects.as_slice(), unannotated_rust.as_slice(), global)
                 }
             };
             avoidable += 1;
@@ -6419,6 +6438,9 @@ fn avoidable_selection_many(
             "have effects whose results can differ between runs or that share outside state ({})",
             counts.join(", ")
         ));
+    }
+    if causes.is_empty() {
+        return None;
     }
     let ignorable: Vec<&str> = ignorable.into_iter().collect();
     let mut advice = Vec::new();
@@ -7688,5 +7710,64 @@ args = ["--color", "never", "--log", "warn"]
                 .suggestion
                 .contains("not affected by `assume_isolated_globals`")
         );
+    }
+
+    #[test]
+    fn external_required_writer_populates_why_and_avoidable_causes() {
+        use std::collections::BTreeMap;
+
+        use baml_test_impact::{Assumptions, Reason, SelectedTests};
+
+        let mut reasons = BTreeMap::new();
+        reasons.insert(
+            "writer".to_string(),
+            Reason::RequiredWriter {
+                state: "$external-fs".to_string(),
+                for_test: "reader".to_string(),
+                effects: vec!["FsWrite".to_string()],
+                unannotated_rust: vec![],
+            },
+        );
+        let selected = SelectedTests {
+            sites: vec!["writer".to_string()],
+            nested_only: BTreeMap::new(),
+            site_filters: BTreeMap::new(),
+            reasons,
+            total: 1,
+            known: None,
+        };
+        let assumptions = Assumptions::default();
+
+        let why = build_why_package(Some("pkg"), "HEAD", &selected, &assumptions);
+        assert_eq!(why.blockers.len(), 1);
+        assert_eq!(why.blockers[0].kind, "effect");
+        assert_eq!(why.blockers[0].name, "FsWrite");
+
+        let msg = avoidable_selection(&selected, &assumptions)
+            .expect("external RequiredWriter with FsWrite should produce a warning");
+        assert!(msg.contains("FsWrite: 1"), "unexpected msg: {msg}");
+        assert!(
+            !msg.contains("because they ."),
+            "warning must not have empty cause: {msg}"
+        );
+
+        // Even if an external RequiredWriter has no effects or unannotated_rust
+        // recorded, `avoidable_selection` must return `None` instead of emitting
+        // a malformed `"because they ."` sentence.
+        let mut empty_reasons = BTreeMap::new();
+        empty_reasons.insert(
+            "writer".to_string(),
+            Reason::RequiredWriter {
+                state: "$external-fs".to_string(),
+                for_test: "reader".to_string(),
+                effects: vec![],
+                unannotated_rust: vec![],
+            },
+        );
+        let empty_selected = SelectedTests {
+            reasons: empty_reasons,
+            ..selected
+        };
+        assert!(avoidable_selection(&empty_selected, &assumptions).is_none());
     }
 }

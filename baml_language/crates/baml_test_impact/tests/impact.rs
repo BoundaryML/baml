@@ -3240,6 +3240,21 @@ fn potentially_failing_registration_blocks_discovery_short_circuit() {
             true,
         ),
         (
+            "hex-escaped reserved double-colon in test name",
+            "test \"bad\\x3a\\x3aname\" { assert.equal(1, 1) }\n",
+            true,
+        ),
+        (
+            "unicode-escaped reserved double-colon in test name",
+            "test \"bad\\u003a\\u{3a}name\" { assert.equal(1, 1) }\n",
+            true,
+        ),
+        (
+            "non-separator unicode escape in test name",
+            "test \"caf\\u00e9\" { assert.equal(1, 1) }\n",
+            false,
+        ),
+        (
             "reserved double-colon in testset name",
             "testset \"bad::suite\" { test \"ok\" { assert.equal(1, 1) } }\n",
             true,

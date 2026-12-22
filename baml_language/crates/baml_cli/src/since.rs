@@ -619,18 +619,24 @@ pub(crate) fn analyze_workspace(
 
         // Run Tier 1 Rust impact ONCE per unique Rust package in this
         // `(top, commit, group_rust_ctx)` group (in parallel via rayon).
-        // When `group_rust_ctx` is `None` (VM mode, e.g. default `baml test --list`),
-        // enforce strictly read-only (`--locked --offline`) Cargo discovery so VM
-        // callers never trigger rustup installs, `Cargo.lock` writes, or network
-        // fetches.
-        let rust_opts = group_rust_ctx.as_ref().map_or(
-            crate::rust::RustOptions {
+        // When `group_rust_ctx` is `None` (VM mode, e.g. default `baml test --list`)
+        // or when `allow_tier2_build` is `false` (packages gated behind an earlier
+        // `--fail-fast=immediate` runner), enforce strictly read-only
+        // (`--locked --offline`) Cargo discovery so we never trigger rustup
+        // installs, `Cargo.lock` writes, or network fetches before/without running.
+        let rust_opts = match group_rust_ctx.as_ref() {
+            Some(c) if c.allow_tier2_build => c.rust,
+            Some(c) => crate::rust::RustOptions {
+                locked: true,
+                offline: true,
+                ..c.rust
+            },
+            None => crate::rust::RustOptions {
                 locked: true,
                 offline: true,
                 ..Default::default()
             },
-            |c| c.rust,
-        );
+        };
         let target_triple = group_rust_ctx
             .as_ref()
             .map_or_else(crate::native_link::host_target_triple, |c| {
