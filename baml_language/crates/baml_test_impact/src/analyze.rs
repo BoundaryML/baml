@@ -197,6 +197,10 @@ pub struct WorkspaceImpactGraph {
     /// Base display suffix (`"{rel}: {kind} {name}"`) for remapping dep vs
     /// target displays in `snapshot_for`.
     node_local_displays: Vec<String>,
+    /// Label-independent positional digest (`rel`, span start, line, owned text)
+    /// so `snapshot_for` recomputes `Node::positional` with the projected
+    /// dependency label consistently across baseline and head graphs.
+    node_local_positionals: Vec<u128>,
     /// Pre-computed `implements` headers tagged with their owning `SourceRoot`.
     impl_headers: Vec<(SourceRoot, ImplHeader)>,
     /// Per-`SourceRoot` incompleteness reasons.
@@ -1072,9 +1076,10 @@ impl WorkspaceImpactGraph {
                     Some(label) => format!("{label}/{local_display}"),
                     None => local_display.clone(),
                 };
-                // Re-hash positional with target-relative dep_label only when needed
-                // (already deterministic per root & rel, which is invariant across
-                // base vs head for the same target).
+                cloned.positional = positional_with_dep_label(
+                    dep_label.as_deref(),
+                    self.node_local_positionals[old_idx],
+                );
                 cloned.edges.clear();
                 cloned.kinds.clear();
                 cloned.direct_global_writes.clear();
@@ -1293,6 +1298,8 @@ struct Builder<'db, 'a> {
     node_local_keys: Vec<String>,
     /// Root-local display suffix (`"{rel}: {kind} {name}"`) parallel to `nodes`.
     node_local_displays: Vec<String>,
+    /// Label-independent positional digest parallel to `nodes`.
+    node_local_positionals: Vec<u128>,
     /// Every source location of every analyzed package, to its node.
     loc_node: FxHashMap<Target<'db>, usize>,
     /// A declaration's simple name within a root, to every node declaring it.
@@ -1352,6 +1359,7 @@ impl<'db, 'a> Builder<'db, 'a> {
             node_roots: Vec::new(),
             node_local_keys: Vec::new(),
             node_local_displays: Vec::new(),
+            node_local_positionals: Vec::new(),
             loc_node: FxHashMap::default(),
             by_name: FxHashMap::default(),
             by_name_all: FxHashMap::default(),
@@ -1604,6 +1612,7 @@ impl<'db, 'a> Builder<'db, 'a> {
             node_roots: self.node_roots,
             node_local_keys: self.node_local_keys,
             node_local_displays: self.node_local_displays,
+            node_local_positionals: self.node_local_positionals,
             impl_headers: self.impl_headers,
             incomplete_by_root: self.incomplete_by_root,
             sources_by_root: self.sources_by_root,
@@ -2311,18 +2320,15 @@ impl<'db, 'a> Builder<'db, 'a> {
         let node = self.nodes.len();
         let (fingerprint, paths) =
             token_fingerprint_excluding(tokens, text, owned, seg.span.start(), &seg.excluded_spans);
-        let positional = {
+        let local_positional = {
             let mut h = Xxh3::new();
-            if let Some(label) = dep_label {
-                h.update(label.as_bytes());
-                h.update(&[0]);
-            }
             h.update(rel.as_bytes());
             h.update(&u32::from(seg.span.start()).to_le_bytes());
             h.update(&line.to_le_bytes());
             h.update(text[owned].as_bytes());
-            Fingerprint(h.digest128())
+            h.digest128()
         };
+        let positional = positional_with_dep_label(dep_label, local_positional);
         let local_display = match seg.kind {
             NodeKind::Test => format!("{rel}: test {}", seg.name),
             NodeKind::TestSet => format!("{rel}: testset {}", seg.name),
@@ -2366,6 +2372,7 @@ impl<'db, 'a> Builder<'db, 'a> {
         self.node_roots.push(Some(root));
         self.node_local_keys.push(local_key);
         self.node_local_displays.push(local_display);
+        self.node_local_positionals.push(local_positional);
         self.bodies.push(Vec::new());
         self.paths.push(paths);
         self.namespaces.push(namespace.to_vec());
@@ -2427,50 +2434,56 @@ impl<'db, 'a> Builder<'db, 'a> {
 
     fn collect_mutable_kinds(
         &self,
-        ty: &Ty<DeclName>,
+        root_ty: &Ty<DeclName>,
         out: &mut BTreeSet<MutatedKind>,
         visited: &mut FxHashSet<DeclName>,
     ) {
-        walk_ty(ty, &mut |sub| match sub {
-            Ty::Int
-            | Ty::Bigint
-            | Ty::Float
-            | Ty::String
-            | Ty::Bool
-            | Ty::Null
-            | Ty::Literal(..)
-            | Ty::Enum(_)
-            | Ty::EnumVariant(..)
-            | Ty::Never
-            | Ty::Union(_)
-            | Ty::Tuple(_) => {}
-            Ty::List(_) => {
-                out.insert(MutatedKind::Array);
-            }
-            Ty::Map { .. } => {
-                out.insert(MutatedKind::Map);
-            }
-            Ty::Class(name, _) => {
-                out.insert(MutatedKind::Class(name.clone()));
-                if visited.insert(name.clone()) {
-                    if let Some(&class_loc) = self.class_locs.get(name) {
-                        let fields =
-                            baml_compiler2_hir_ty::lower::resolve_class_fields(self.db, class_loc);
-                        for (_fname, field_ty, _attrs) in fields {
-                            self.collect_mutable_kinds(field_ty, out, visited);
+        // Explicit worklist instead of recursion so arbitrarily long class-field
+        // chains cannot exhaust the caller stack.
+        let mut pending: Vec<Ty<DeclName>> = vec![root_ty.clone()];
+        while let Some(ty) = pending.pop() {
+            walk_ty(&ty, &mut |sub| match sub {
+                Ty::Int
+                | Ty::Bigint
+                | Ty::Float
+                | Ty::String
+                | Ty::Bool
+                | Ty::Null
+                | Ty::Literal(..)
+                | Ty::Enum(_)
+                | Ty::EnumVariant(..)
+                | Ty::Never
+                | Ty::Union(_)
+                | Ty::Tuple(_) => {}
+                Ty::List(_) => {
+                    out.insert(MutatedKind::Array);
+                }
+                Ty::Map { .. } => {
+                    out.insert(MutatedKind::Map);
+                }
+                Ty::Class(name, _) => {
+                    out.insert(MutatedKind::Class(name.clone()));
+                    if visited.insert(name.clone()) {
+                        if let Some(&class_loc) = self.class_locs.get(name) {
+                            let fields = baml_compiler2_hir_ty::lower::resolve_class_fields(
+                                self.db, class_loc,
+                            );
+                            for (_fname, field_ty, _attrs) in fields {
+                                pending.push(field_ty.clone());
+                            }
+                        } else {
+                            // Stdlib or external class whose fields are not indexed in
+                            // `class_locs`: conservatively allow nested mutations of any kind.
+                            out.insert(MutatedKind::Any);
                         }
-                    } else {
-                        // Stdlib or external class whose fields are not indexed in
-                        // `class_locs`: conservatively allow nested mutations of any kind.
-                        out.insert(MutatedKind::Any);
                     }
                 }
-            }
-            // Function values, interfaces, type vars, unknown, media, etc.
-            _ => {
-                out.insert(MutatedKind::Any);
-            }
-        });
+                // Function values, interfaces, type vars, unknown, media, etc.
+                _ => {
+                    out.insert(MutatedKind::Any);
+                }
+            });
+        }
     }
 
     /// Analyze `$init_test` registrar captures:
@@ -3465,6 +3478,7 @@ impl<'db, 'a> Builder<'db, 'a> {
         self.node_roots.push(None);
         self.node_local_keys.push(key);
         self.node_local_displays.push(String::new());
+        self.node_local_positionals.push(0);
         self.bodies.push(Vec::new());
         self.paths.push(Vec::new());
         self.namespaces.push(Vec::new());
@@ -4048,6 +4062,16 @@ fn enclosing_cf_header_hashes(
         }
     }
     out
+}
+
+fn positional_with_dep_label(dep_label: Option<&str>, local_positional: u128) -> Fingerprint {
+    let mut h = Xxh3::new();
+    if let Some(label) = dep_label {
+        h.update(label.as_bytes());
+        h.update(&[0]);
+    }
+    h.update(&local_positional.to_le_bytes());
+    Fingerprint(h.digest128())
 }
 
 fn target_file(db: &dyn baml_compiler2_hir::Db, target: Target<'_>) -> SourceFile {

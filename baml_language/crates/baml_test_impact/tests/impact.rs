@@ -3276,3 +3276,73 @@ fn potentially_failing_registration_blocks_discovery_short_circuit() {
         );
     }
 }
+
+#[test]
+fn workspace_projection_recomputes_positional_fingerprint_for_projected_dep_label() {
+    use baml_test_impact::{Assumptions, WorkspaceImpactGraph, select};
+
+    let mut db = baml_db::ProjectDatabase::new();
+    let lib_dir = PathBuf::from("/ws/lib");
+    let app_dir = PathBuf::from("/ws/app");
+    let lib_root = db
+        .add_source_root(baml_db::SourceRootSpec::new(
+            &lib_dir,
+            baml_db::SourceRootKind::Workspace,
+        ))
+        .unwrap();
+    let app_root = db
+        .add_source_root(baml_db::SourceRootSpec::new(
+            &app_dir,
+            baml_db::SourceRootKind::Workspace,
+        ))
+        .unwrap();
+    db.add_dependency(
+        app_root,
+        baml_db::Dependency {
+            name: baml_db::Name::new("lib"),
+            root: lib_root,
+        },
+    )
+    .unwrap();
+    db.add_or_update_file_in(
+        lib_root,
+        &lib_dir.join("baml_src/lib.baml"),
+        "function boom() -> int {\n    [][0]\n}\n",
+    )
+    .unwrap();
+    db.add_or_update_file_in(
+        app_root,
+        &app_dir.join("baml_src/main.baml"),
+        r#"
+test "settled" {
+    let rs = await baml.future.all_settled([spawn { lib.boom() }]);
+    assert.is_true(`${rs}`.includes("line 2"))
+}
+
+test "unrelated" {
+    assert.equal(1, 1)
+}
+"#,
+    )
+    .unwrap();
+
+    // Baseline built with only `[app_root]` (so `lib_root` is analyzed only as a
+    // dependency with `dep_label = Some("lib")`), while head is built with both
+    // `[app_root, lib_root]` (so `lib_root` starts as a target with
+    // `dep_label = None` and is later projected as `Some("lib")` for `app_root`).
+    let no_rust = baml_test_impact::RustImpact::default();
+    let base_snap = WorkspaceImpactGraph::build(&db, &[app_root], &no_rust).snapshot_for(app_root);
+    let head_snap =
+        WorkspaceImpactGraph::build(&db, &[app_root, lib_root], &no_rust).snapshot_for(app_root);
+
+    let sel = select(&base_snap, &head_snap, &Assumptions::default());
+    match sel {
+        baml_test_impact::Selection::Some(s) => assert!(
+            s.sites.is_empty(),
+            "unchanged position-sensitive app test must not be selected due to dep-label mismatch: {s:?}"
+        ),
+        baml_test_impact::Selection::All { reasons } => {
+            panic!("unexpected Selection::All: {reasons:?}")
+        }
+    }
+}

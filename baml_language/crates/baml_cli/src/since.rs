@@ -116,6 +116,10 @@ struct RepoDiff {
     tree: BTreeMap<String, TreeEntry>,
     /// Cached `git check-attr` results across tracked files in this repo pass.
     checked_attrs: HashMap<String, CheckedAttr>,
+    /// Raw byte paths that could not be decoded as UTF-8 from `git diff`,
+    /// `git ls-files`, or `git ls-tree`. Kept package-scoped so a non-UTF-8
+    /// filename inside one package only forces fallback for that package.
+    non_utf8_paths: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, Debug)]
@@ -144,12 +148,16 @@ impl RepoDiff {
         let diff = git(top, &diff_args)?;
         let mut changes = BTreeMap::new();
         let mut bad_statuses = BTreeMap::new();
+        let mut non_utf8_paths = Vec::new();
         let mut fields = diff.split(|&b| b == 0).filter(|f| !f.is_empty());
         while let Some(status) = fields.next() {
             let path = fields
                 .next()
                 .ok_or_else(|| anyhow!("git diff printed a status without a path"))?;
-            let path = String::from_utf8(path.to_vec()).context("git printed a non-UTF-8 path")?;
+            let Ok(path) = String::from_utf8(path.to_vec()) else {
+                non_utf8_paths.push(path.to_vec());
+                continue;
+            };
             match status.first() {
                 Some(b'A') => {
                     changes.insert(path, Change::Added);
@@ -179,11 +187,13 @@ impl RepoDiff {
             untracked_args.extend(pkg_rel_paths.iter().map(String::as_str));
         }
         let untracked_bytes = git(top, &untracked_args)?;
-        let untracked: Vec<String> = untracked_bytes
-            .split(|&b| b == 0)
-            .filter(|p| !p.is_empty())
-            .map(|p| String::from_utf8(p.to_vec()).context("git printed a non-UTF-8 path"))
-            .collect::<Result<_>>()?;
+        let mut untracked = Vec::new();
+        for raw in untracked_bytes.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+            match String::from_utf8(raw.to_vec()) {
+                Ok(path) => untracked.push(path),
+                Err(_) => non_utf8_paths.push(raw.to_vec()),
+            }
+        }
 
         // 3. `git ls-files -v -z [-- <pkgs...>]`
         let mut index_args: Vec<&str> = vec!["--literal-pathspecs", "ls-files", "-v", "-z"];
@@ -197,8 +207,11 @@ impl RepoDiff {
             let Some((&tag, rest)) = entry.split_first() else {
                 continue;
             };
-            let path =
-                String::from_utf8_lossy(rest.strip_prefix(b" ").unwrap_or(rest)).into_owned();
+            let raw_path = rest.strip_prefix(b" ").unwrap_or(rest);
+            let Ok(path) = String::from_utf8(raw_path.to_vec()) else {
+                non_utf8_paths.push(raw_path.to_vec());
+                continue;
+            };
             index_flags.insert(path, tag);
         }
 
@@ -227,17 +240,28 @@ impl RepoDiff {
         let tree_listing = git(top, &tree_args)?;
         let mut tree = BTreeMap::new();
         for entry in tree_listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
-            let entry =
-                String::from_utf8(entry.to_vec()).context("git printed a non-UTF-8 path")?;
-            let (meta, path) = entry
-                .split_once('\t')
-                .ok_or_else(|| anyhow!("unexpected `git ls-tree` output: {entry}"))?;
+            let Some(tab_pos) = entry.iter().position(|&b| b == b'\t') else {
+                bail!(
+                    "unexpected `git ls-tree` output: {}",
+                    String::from_utf8_lossy(entry)
+                );
+            };
+            let meta = std::str::from_utf8(&entry[..tab_pos])
+                .context("unexpected non-UTF-8 `git ls-tree` metadata")?;
+            let raw_path = &entry[tab_pos + 1..];
+            let Ok(path) = String::from_utf8(raw_path.to_vec()) else {
+                non_utf8_paths.push(raw_path.to_vec());
+                continue;
+            };
             let mut parts = meta.split(' ');
             let (Some(mode), Some(kind)) = (parts.next(), parts.next()) else {
-                bail!("unexpected `git ls-tree` output: {entry}");
+                bail!(
+                    "unexpected `git ls-tree` output: {}",
+                    String::from_utf8_lossy(entry)
+                );
             };
             tree.insert(
-                path.to_string(),
+                path,
                 TreeEntry {
                     mode: mode.to_string(),
                     kind: kind.to_string(),
@@ -269,7 +293,18 @@ impl RepoDiff {
             normalizes_text,
             tree,
             checked_attrs,
+            non_utf8_paths,
         })
+    }
+
+    fn has_non_utf8_under(&self, prefix: &str) -> bool {
+        if prefix.is_empty() {
+            return !self.non_utf8_paths.is_empty();
+        }
+        let prefix_bytes = prefix.as_bytes();
+        self.non_utf8_paths
+            .iter()
+            .any(|raw| raw.starts_with(prefix_bytes))
     }
 }
 
@@ -1042,6 +1077,17 @@ fn diff_package_with_repo_diff(
     } else {
         format!("{project}/")
     };
+
+    if repo_diff.has_non_utf8_under(&prefix) {
+        return Ok(PackageDiff::Fallback(format!(
+            "git printed a non-UTF-8 path under `{}`",
+            if prefix.is_empty() {
+                "."
+            } else {
+                prefix.trim_end_matches('/')
+            }
+        )));
+    }
 
     if let Some((path, status)) = repo_diff
         .bad_statuses

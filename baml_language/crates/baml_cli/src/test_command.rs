@@ -1888,7 +1888,7 @@ impl TestArgs {
             Isolated {
                 selected: Selected,
                 invocation: Box<TestInvocation>,
-                precomputed: Box<PrecomputedImpact>,
+                precomputed: Option<Box<PrecomputedImpact>>,
             },
             SkippedByImmediate,
         }
@@ -2033,7 +2033,7 @@ impl TestArgs {
                                 invocation,
                                 allow_tier2_build: !seen_immediate_runner,
                             });
-                            if invocation.fail_fast == FailFast::Immediate && !invocation.list {
+                            if invocation.fail_fast == FailFast::Immediate {
                                 seen_immediate_runner = true;
                             }
                         }
@@ -2057,6 +2057,7 @@ impl TestArgs {
         let mut pkg_results: Vec<PkgResult> = Vec::with_capacity(slots.len());
         let mut batched: Vec<BatchedPkg> = Vec::new();
         let mut stopped_early = false;
+        let mut seen_impure_executor = false;
 
         for slot in slots {
             if stopped_early {
@@ -2145,6 +2146,21 @@ impl TestArgs {
                     }
                     let facts = static_facts_map.get(&resolved_idx).copied();
 
+                    let is_pure = crate::test_cache::is_package_pure(db, root);
+                    // Once an earlier impure executing package may write files on
+                    // disk, do not pre-short-circuit, serve a pre-run disk cache
+                    // hit, or reuse a precomputed selection for later packages;
+                    // let them reopen and recompute impact after the earlier
+                    // package finishes.
+                    if seen_impure_executor {
+                        pkg_results.push(PkgResult::Isolated {
+                            selected,
+                            invocation,
+                            precomputed: None,
+                        });
+                        continue;
+                    }
+
                     // Safe short-circuit before cache/priorities/compile/link!
                     if let Some(facts) = facts
                         && lib_overrides_valid
@@ -2170,7 +2186,6 @@ impl TestArgs {
                         continue;
                     }
 
-                    let is_pure = crate::test_cache::is_package_pure(db, root);
                     let can_use_cache = !list
                         && !invocation.no_cache
                         && !env_no_cache
@@ -2179,10 +2194,13 @@ impl TestArgs {
                     let needs_isolated = has_throwing_init[resolved_idx]
                         || package_needs_isolated_native_runner(resolved);
                     if needs_isolated && !can_use_cache {
+                        if !list && !is_pure {
+                            seen_impure_executor = true;
+                        }
                         pkg_results.push(PkgResult::Isolated {
                             selected,
                             invocation,
-                            precomputed: Box::new(precomputed),
+                            precomputed: Some(Box::new(precomputed)),
                         });
                         continue;
                     }
@@ -2275,17 +2293,23 @@ impl TestArgs {
                     };
 
                     if needs_isolated {
+                        if !list && !is_pure {
+                            seen_impure_executor = true;
+                        }
                         pkg_results.push(PkgResult::Isolated {
                             selected,
                             invocation,
-                            precomputed: Box::new(PrecomputedImpact {
+                            precomputed: Some(Box::new(PrecomputedImpact {
                                 selected: selected_impact,
                                 fail_fast,
                                 why: pkg_why,
                                 tier2_guards,
-                            }),
+                            })),
                         });
                     } else {
+                        if !list && !is_pure {
+                            seen_impure_executor = true;
+                        }
                         let batch_idx = batched.len();
                         let driver_fn_name = synthetic_test_driver_fn_name(&resolved.package.files);
                         batched.push(BatchedPkg {
@@ -2694,7 +2718,15 @@ impl TestArgs {
                                 } else {
                                     let flat =
                                         parse_native_flat_report_payload(&payload, &item.framing)?;
-                                    let cache_copy = (pkg_max_concurrency == max_concurrency
+                                    // Passing pure-package runs are compiler-proven
+                                    // deterministic and independent of
+                                    // `pkg_max_concurrency` vs `max_concurrency`,
+                                    // so caching their passing report under
+                                    // `item.cache_slot` is sound even when the
+                                    // concurrency budget is split across parallel
+                                    // pure packages.
+                                    let cache_copy = ((batch_all_pure
+                                        || pkg_max_concurrency == max_concurrency)
                                         && item.cache_slot.is_some()
                                         && flat.failed == 0)
                                         .then(|| flat.clone());
@@ -3042,7 +3074,7 @@ impl TestArgs {
                         let ran = self.execute_package(
                             session,
                             *invocation,
-                            Some(*precomputed),
+                            precomputed.map(|p| *p),
                             reporter,
                             &mut part,
                             &mut errors,
@@ -3193,7 +3225,7 @@ impl TestArgs {
             RunOther {
                 selected: Selected,
                 invocation: Box<TestInvocation>,
-                precomputed: Box<PrecomputedImpact>,
+                precomputed: Option<Box<PrecomputedImpact>>,
             },
             SkippedByImmediate,
         }
@@ -3291,7 +3323,7 @@ impl TestArgs {
                                 invocation,
                                 allow_tier2_build: !seen_immediate_runner,
                             });
-                            if invocation.fail_fast == FailFast::Immediate && !invocation.list {
+                            if invocation.fail_fast == FailFast::Immediate {
                                 seen_immediate_runner = true;
                             }
                         }
@@ -3315,6 +3347,7 @@ impl TestArgs {
         // 4. Plan actions + safe short-circuiting.
         let mut actions: Vec<VmAction> = Vec::with_capacity(slots.len());
         let mut stopped_early = false;
+        let mut seen_impure_executor = false;
         let mut active_vm_indices: Vec<(usize, String)> = Vec::new();
         let mut active_vm_count = 0usize;
         let mut active_vm_all_list = true;
@@ -3409,6 +3442,18 @@ impl TestArgs {
                     } else {
                         invocation.recipe.is_none()
                     };
+                    let (db, roots) = shared_db
+                        .as_ref()
+                        .expect("shared_db exists when resolved_projects is non-empty");
+                    let is_pure = crate::test_cache::is_package_pure(db, roots[resolved_idx]);
+                    if seen_impure_executor {
+                        actions.push(VmAction::RunOther {
+                            selected,
+                            invocation,
+                            precomputed: None,
+                        });
+                        continue;
+                    }
                     if let Some(facts) = facts
                         && lib_overrides_ok
                         && can_short_circuit_package(
@@ -3433,17 +3478,16 @@ impl TestArgs {
                         continue;
                     }
 
+                    if !list && !is_pure {
+                        seen_impure_executor = true;
+                    }
                     if invocation.native || invocation.recipe.is_some() {
                         actions.push(VmAction::RunOther {
                             selected,
                             invocation,
-                            precomputed: Box::new(precomputed),
+                            precomputed: Some(Box::new(precomputed)),
                         });
                     } else {
-                        let (db, roots) = shared_db
-                            .as_ref()
-                            .expect("shared_db exists when resolved_projects is non-empty");
-                        let is_pure = crate::test_cache::is_package_pure(db, roots[resolved_idx]);
                         if let Some(rev) = &invocation.since
                             && !invocation.no_prioritization
                         {
@@ -3758,7 +3802,7 @@ impl TestArgs {
                         let ran = self.execute_package(
                             session,
                             *invocation,
-                            Some(*precomputed),
+                            precomputed.map(|p| *p),
                             reporter,
                             &mut part,
                             &mut errors,
