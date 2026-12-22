@@ -134,6 +134,14 @@ pub(crate) fn build_program(
         )
     };
     let mut shared_features = can_share;
+    // Snapshot content-addressed Tier 1 fingerprints BEFORE Cargo runs so
+    // post-build provenance recording can reject concurrent source edits made
+    // while Cargo was compiling.
+    let pre_fingerprints = if shared_features && output_kind == NativeOutputKind::Executable {
+        super::impact::snapshot_tier1_fingerprints(home, all, triple, profile_enum, config.rust)
+    } else {
+        std::collections::BTreeMap::new()
+    };
     let mut output = run(shared_features)?;
     // Some `build.rs` scripts run a nightly Cargo, which then also believes that
     // it is another one.
@@ -165,6 +173,7 @@ pub(crate) fn build_program(
             triple,
             profile_enum,
             config.rust,
+            &pre_fingerprints,
             &compiled.dep_info_files,
             &compiled.build_script_dep_info_files,
             &compiled.build_script_outputs,

@@ -599,7 +599,7 @@ fn read_cargo_closure(
                     lockfile_packages.insert(pkg.name.clone());
                     if let Some(feats) = features_by_id.get(id) {
                         resolved_features
-                            .entry(pkg.name.clone())
+                            .entry(id.to_owned())
                             .or_default()
                             .extend(feats.iter().cloned());
                     }
@@ -634,7 +634,7 @@ fn read_cargo_closure(
                 lockfile_packages.insert(pkg.name.clone());
                 if let Some(feats) = features_by_id.get(id) {
                     resolved_features
-                        .entry(pkg.name.clone())
+                        .entry(id.to_owned())
                         .or_default()
                         .extend(feats.iter().cloned());
                 }
@@ -1267,24 +1267,22 @@ fn build_tier1_input_record(
     })
 }
 
-/// Best-effort persistence of content-addressed Tier 1 provenance records
-/// immediately after a workspace-unified native executable build succeeds.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn record_verified_tier1_inputs(
+/// Snapshot pre-build content-addressed Tier 1 fingerprints for every package
+/// in `packages` BEFORE Cargo runs, so post-build provenance recording can
+/// refuse to bind Cargo's dep-info output to a source tree that changed while
+/// Cargo was running.
+pub(super) fn snapshot_tier1_fingerprints(
     home_dir: &Path,
     packages: &[RustPackage],
     triple: &str,
     profile: baml_db::manifest::RustProfile,
     rust_options: RustOptions,
-    dep_info_files: &BTreeMap<String, BTreeSet<PathBuf>>,
-    build_script_dep_info_files: &BTreeMap<String, BTreeSet<PathBuf>>,
-    build_script_outputs: &BTreeMap<String, BTreeSet<PathBuf>>,
-) {
+) -> BTreeMap<PathBuf, String> {
+    let mut out = BTreeMap::new();
     let home_dir = real_path(home_dir);
     let Some((top, _)) = resolve_git_head(&home_dir) else {
-        return;
+        return out;
     };
-    let dir = RustDirs::of(&home_dir).target().join(TIER1_INPUTS_DIR);
     for pkg in packages {
         let pkg_root = real_path(&pkg.dir);
         let manifest_path = pkg_root.join(CARGO_TOML);
@@ -1294,7 +1292,7 @@ pub(super) fn record_verified_tier1_inputs(
         let Some(closure) = read_cargo_closure(&manifest_path, &home_dir, rust_options) else {
             continue;
         };
-        let Some(fingerprint) = compute_tier1_fingerprint(
+        if let Some(fp) = compute_tier1_fingerprint(
             &pkg_root,
             &home_dir,
             &top,
@@ -1302,7 +1300,50 @@ pub(super) fn record_verified_tier1_inputs(
             profile,
             rust_options.strict,
             &closure,
-        ) else {
+        ) {
+            out.insert(pkg_root, fp);
+        }
+    }
+    out
+}
+
+/// Best-effort persistence of content-addressed Tier 1 provenance records
+/// immediately after a workspace-unified native executable build succeeds.
+///
+/// Only persists a record when the post-build fingerprint matches the
+/// pre-build fingerprint captured in `pre_fingerprints`, preventing a
+/// concurrent edit during Cargo from binding an older dep-info inventory to a
+/// newer source tree's fingerprint.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_verified_tier1_inputs(
+    home_dir: &Path,
+    packages: &[RustPackage],
+    triple: &str,
+    profile: baml_db::manifest::RustProfile,
+    rust_options: RustOptions,
+    pre_fingerprints: &BTreeMap<PathBuf, String>,
+    dep_info_files: &BTreeMap<String, BTreeSet<PathBuf>>,
+    build_script_dep_info_files: &BTreeMap<String, BTreeSet<PathBuf>>,
+    build_script_outputs: &BTreeMap<String, BTreeSet<PathBuf>>,
+) {
+    if pre_fingerprints.is_empty() {
+        return;
+    }
+    let home_dir = real_path(home_dir);
+    let Some((top, _)) = resolve_git_head(&home_dir) else {
+        return;
+    };
+    let dir = RustDirs::of(&home_dir).target().join(TIER1_INPUTS_DIR);
+    for pkg in packages {
+        let pkg_root = real_path(&pkg.dir);
+        let Some(pre_fp) = pre_fingerprints.get(&pkg_root) else {
+            continue;
+        };
+        let manifest_path = pkg_root.join(CARGO_TOML);
+        if !manifest_path.is_file() {
+            continue;
+        }
+        let Some(closure) = read_cargo_closure(&manifest_path, &home_dir, rust_options) else {
             continue;
         };
         let Some(record) = build_tier1_input_record(
@@ -1315,10 +1356,24 @@ pub(super) fn record_verified_tier1_inputs(
         ) else {
             continue;
         };
+        let Some(post_fp) = compute_tier1_fingerprint(
+            &pkg_root,
+            &home_dir,
+            &top,
+            triple,
+            profile,
+            rust_options.strict,
+            &closure,
+        ) else {
+            continue;
+        };
+        if post_fp != *pre_fp {
+            continue;
+        }
         if let Ok(json) = serde_json::to_string_pretty(&record) {
             let _ = std::fs::create_dir_all(&dir);
             let _ = baml_rust_workspace::write_file_if_changed_atomic(
-                &tier1_record_path(&home_dir, &fingerprint),
+                &tier1_record_path(&home_dir, &post_fp),
                 &json,
             );
         }
