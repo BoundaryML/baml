@@ -59,6 +59,12 @@ pub(crate) struct BuiltRust {
     /// `.rlib`s for this build (`None` when toolchain provenance could not be
     /// verified or collided with a non-SDK crate stem).
     pub(crate) runtime_member_prefixes: Option<BTreeSet<String>>,
+    /// Per-package Rust input guards verified before AND after a Tier 2
+    /// discovery Cargo build (so discovery refuses to narrow packages edited
+    /// during Cargo and the runner can re-check freshness before baking the
+    /// narrowed selection into the test driver).
+    pub(crate) discovery_guards:
+        std::collections::BTreeMap<PathBuf, super::impact::DiscoveryInputGuard>,
 }
 
 /// Compiles `packages` for a program whose root package has its home at `home`.
@@ -188,19 +194,17 @@ fn build_program_inner(
     // drive), proceed with the build normally but skip archive certification
     // and Tier 2 narrowing.
     let program_lock = lock_program_build(&program.dir);
-    // Snapshot pre-build content-addressed Tier 1 fingerprints and git dirty
-    // state BEFORE Cargo runs so post-build provenance and HEAD symbol-hash
-    // recording can reject any concurrent source or watched-file edit made
-    // while Cargo was compiling.
-    let pre_snapshot = if program_lock.is_some()
-        && !is_discovery
-        && shared_features
-        && output_kind == NativeOutputKind::Executable
-    {
-        super::impact::snapshot_pre_build_state(home, all, triple, profile_enum, config.rust)
-    } else {
-        None
-    };
+    // Snapshot pre-build content-addressed Tier 1 fingerprints and write stamps
+    // BEFORE Cargo runs so post-build verification (both ordinary HEAD
+    // recording and Tier 2 discovery) can reject any concurrent source or
+    // watched-file edit made while Cargo was compiling.
+    let pre_snapshot =
+        if program_lock.is_some() && shared_features && output_kind == NativeOutputKind::Executable
+        {
+            super::impact::snapshot_pre_build_state(home, all, triple, profile_enum, config.rust)
+        } else {
+            None
+        };
     let mut output = run(shared_features)?;
     // Some `build.rs` scripts run a nightly Cargo, which then also believes that
     // it is another one.
@@ -255,29 +259,46 @@ fn build_program_inner(
             (None, None, None)
         };
     // Best-effort recording of content-addressed Tier 1 provenance for
-    // workspace-unified executable builds (never blocks or fails builds and
-    // never modifies mutable shared state).
-    let verified_head = if let Some(pre) = pre_snapshot.as_ref()
+    // workspace-unified executable builds (or read-only pre/post build
+    // verification for Tier 2 discovery builds so discovery never promotes an
+    // archive captured across a concurrent Rust edit).
+    let (verified_head, discovery_guards) = if let Some(pre) = pre_snapshot.as_ref()
         && shared_features
         && output_kind == NativeOutputKind::Executable
     {
-        super::impact::record_verified_tier1_inputs(
-            home,
-            all,
-            triple,
-            profile_enum,
-            config.rust,
-            pre,
-            &compiled.dep_info_files,
-            &compiled.build_script_dep_info_files,
-            &compiled.build_script_outputs,
-        )
+        if is_discovery {
+            let guards = super::impact::verify_discovery_build_inputs(
+                home,
+                packages,
+                triple,
+                profile_enum,
+                config.rust,
+                pre,
+                &compiled.dep_info_files,
+                &compiled.build_script_dep_info_files,
+                &compiled.build_script_outputs,
+            );
+            (None, guards)
+        } else {
+            let head = super::impact::record_verified_tier1_inputs(
+                home,
+                all,
+                triple,
+                profile_enum,
+                config.rust,
+                pre,
+                &compiled.dep_info_files,
+                &compiled.build_script_dep_info_files,
+                &compiled.build_script_outputs,
+            );
+            (head, std::collections::BTreeMap::new())
+        }
     } else {
-        None
+        (None, std::collections::BTreeMap::new())
     };
     drop(program_lock);
     let (archive_bytes, link_fingerprint, runtime_member_prefixes) =
-        if is_discovery || verified_head.is_some() {
+        if (!discovery_guards.is_empty()) || verified_head.is_some() {
             (
                 candidate_archive_bytes,
                 candidate_link_fingerprint,
@@ -305,6 +326,7 @@ fn build_program_inner(
         verified_head,
         archive_bytes,
         runtime_member_prefixes,
+        discovery_guards,
     })
 }
 

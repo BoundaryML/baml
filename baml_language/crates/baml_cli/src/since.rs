@@ -32,7 +32,8 @@ use baml_test_impact::{
 use crate::{
     project_load::{ResolvedPackage, ResolvedProject, build_db_from_sources},
     rust::impact::{
-        RustSinceContext, is_rust_managed_file, narrow_with_tier2, tier1_package_impact,
+        DiscoveryInputGuard, RustSinceContext, is_rust_managed_file, narrow_with_tier2,
+        tier1_package_impact,
     },
 };
 
@@ -45,6 +46,29 @@ pub(crate) struct Impact {
     pub(crate) uses_others: bool,
     /// What the project vouched for, which the selection relied on.
     pub(crate) assumptions: Assumptions,
+    /// Verified Rust input guards for any packages narrowed via Tier 2
+    /// symbol-closure hashing, re-checked when the selection reaches the runner.
+    pub(crate) tier2_guards: Vec<DiscoveryInputGuard>,
+}
+
+impl Impact {
+    /// Re-verify every Tier 2 discovery input guard right before the runner
+    /// consumes `self.selection`. If any Rust source, Cargo config, lockfile
+    /// entry, or watched file changed after discovery captured its archive,
+    /// fall back to running every test so no newly dirty test is pruned.
+    pub(crate) fn verify_tier2_freshness(&mut self) {
+        if self.tier2_guards.is_empty() || matches!(self.selection, Selection::All { .. }) {
+            return;
+        }
+        if !self
+            .tier2_guards
+            .iter()
+            .all(DiscoveryInputGuard::still_matches)
+        {
+            self.selection = all("Rust inputs changed after discovery".to_owned());
+            self.uses_others = false;
+        }
+    }
 }
 
 /// Start the analysis of the change from `rev` to the working tree.
@@ -70,10 +94,10 @@ pub(crate) fn spawn(
             let (root, top, commit) = baseline;
             let failed = |err: anyhow::Error| format!("could not compare with `{rev}`: {err:#}");
             let changed = changed_dependency_meta(&resolved, &top, &commit);
-            let (uses_others, selection) = match changed.map_err(&failed) {
-                Ok(Some((uses_others, reason))) => (uses_others, all(reason)),
+            let (uses_others, selection, tier2_guards) = match changed.map_err(&failed) {
+                Ok(Some((uses_others, reason))) => (uses_others, all(reason), Vec::new()),
                 Ok(None) => {
-                    let selection = analyze(
+                    let (selection, tier2_guards) = analyze(
                         &resolved,
                         &rev,
                         &assumptions,
@@ -82,18 +106,19 @@ pub(crate) fn spawn(
                         &top,
                         &commit,
                     )
-                    .unwrap_or_else(|err| all(failed(err)));
+                    .unwrap_or_else(|err| (all(failed(err)), Vec::new()));
                     let uses_others = matches!(&selection, Selection::All { reasons }
                         if reasons.iter().all(|reason| reason == USES_OTHER_PACKAGES));
-                    (uses_others, selection)
+                    (uses_others, selection, tier2_guards)
                 }
-                Err(reason) => (false, all(reason)),
+                Err(reason) => (false, all(reason), Vec::new()),
             };
             Ok(Impact {
                 rev,
                 selection,
                 uses_others,
                 assumptions,
+                tier2_guards,
             })
         })
         .expect("spawning a thread")
@@ -437,7 +462,7 @@ fn analyze(
     _root: &Path,
     top: &Path,
     commit: &str,
-) -> Result<Selection> {
+) -> Result<(Selection, Vec<DiscoveryInputGuard>)> {
     let (mut db, package) = build_db_from_sources(resolved)?;
 
     // Map each package's canonical root directory to its SourceRoot in `db`.
@@ -471,14 +496,17 @@ fn analyze(
     for pkg in std::iter::once(&resolved.package).chain(resolved.dependencies.iter()) {
         let pkg_root = dunce_canonical(&pkg.root)?;
         let Some(&sr) = root_by_dir.get(&pkg_root) else {
-            return Ok(all(format!(
-                "the package `{}` could not be matched to a loaded source root",
-                pkg.name
-            )));
+            return Ok((
+                all(format!(
+                    "the package `{}` could not be matched to a loaded source root",
+                    pkg.name
+                )),
+                Vec::new(),
+            ));
         };
         let has_rust = crate::rust::has_rust(&db, sr).unwrap_or(false);
         match diff_package_baml(pkg, has_rust, top, commit, rev)? {
-            PackageDiff::Fallback(reason) => return Ok(all(reason)),
+            PackageDiff::Fallback(reason) => return Ok((all(reason), Vec::new())),
             PackageDiff::Analyzed {
                 base_files,
                 baml_changed,
@@ -521,11 +549,13 @@ fn analyze(
     // Tier 2: if a native test run has a cached baseline symbol-hash snapshot
     // for `commit`, narrow any Tier-1 `DirtyAll` packages to the exact BAML
     // items whose compiled machine-code / shared-static closure changed.
-    if let Some(ctx) = rust_ctx
+    let tier2_guards = if let Some(ctx) = rust_ctx
         && tier1_rust_dirty
     {
-        narrow_with_tier2(&db, package, top, commit, ctx, &mut rust_impact);
-    }
+        narrow_with_tier2(&db, package, top, commit, ctx, &mut rust_impact)
+    } else {
+        Vec::new()
+    };
 
     // Any raw edit to a Rust-managed file (even a comment-only edit where
     // Tier 2 returns `Clean`) or any dirty Tier-1 Rust input can be observed by
@@ -540,10 +570,9 @@ fn analyze(
         if !rust_sources_changed {
             // Nothing changed in BAML or Rust, but tests that read environment
             // variables still run: the head compared with itself selects them.
-            return Ok(baml_test_impact::select(
-                &head_snapshot,
-                &head_snapshot,
-                assumptions,
+            return Ok((
+                baml_test_impact::select(&head_snapshot, &head_snapshot, assumptions),
+                tier2_guards,
             ));
         }
         let base_snapshot = ImpactGraph::build(&db, package).snapshot();
@@ -551,10 +580,9 @@ fn analyze(
             head_snapshot.sources =
                 baml_test_impact::Fingerprint(head_snapshot.sources.0.wrapping_add(1));
         }
-        return Ok(baml_test_impact::select(
-            &base_snapshot,
-            &head_snapshot,
-            assumptions,
+        return Ok((
+            baml_test_impact::select(&base_snapshot, &head_snapshot, assumptions),
+            tier2_guards,
         ));
     }
     for (sr, base_files) in &base_updates {
@@ -564,21 +592,23 @@ fn analyze(
                 .iter()
                 .map(|(path, text)| (path.as_path(), text.as_str())),
         ) {
-            return Ok(all(format!("{invalid} at `{rev}`")));
+            return Ok((all(format!("{invalid} at `{rev}`")), Vec::new()));
         }
     }
     if baml_db::CheckedWorld::collect(&db, package).is_err() {
-        return Ok(all(format!("the project does not compile at `{rev}`")));
+        return Ok((
+            all(format!("the project does not compile at `{rev}`")),
+            Vec::new(),
+        ));
     }
     let base_snapshot = ImpactGraph::build(&db, package).snapshot();
     if rust_sources_changed && head_snapshot.sources == base_snapshot.sources {
         head_snapshot.sources =
             baml_test_impact::Fingerprint(head_snapshot.sources.0.wrapping_add(1));
     }
-    Ok(baml_test_impact::select(
-        &base_snapshot,
-        &head_snapshot,
-        assumptions,
+    Ok((
+        baml_test_impact::select(&base_snapshot, &head_snapshot, assumptions),
+        tier2_guards,
     ))
 }
 

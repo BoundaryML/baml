@@ -3620,7 +3620,7 @@ fn resolve_impact_selection(
     let Some(thread) = impact else {
         return Ok(None);
     };
-    let impact = match thread.join() {
+    let mut impact = match thread.join() {
         Ok(Ok(impact)) => impact,
         Ok(Err(e)) => {
             crate::reporter::print_anyhow_error(&e);
@@ -3636,6 +3636,7 @@ fn resolve_impact_selection(
             return Ok(None);
         }
     };
+    impact.verify_tier2_freshness();
     if !emit_selection {
         return Ok(None);
     }

@@ -222,8 +222,10 @@ pub(crate) fn tier1_package_impact(
 /// using Tier 2 compiled symbol-closure hashing against the cached snapshot for
 /// `base_commit`.
 ///
-/// Silently preserves Tier 1 [`PackageRustImpact::DirtyAll`] if no baseline
-/// snapshot exists or compilation fails.
+/// Only narrows packages whose Rust inputs and watched files were verified
+/// unchanged across the discovery Cargo build, and returns the corresponding
+/// [`DiscoveryInputGuard`]s so the runner can re-check freshness right before
+/// applying the narrowed selection.
 pub(crate) fn narrow_with_tier2(
     db: &ProjectDatabase,
     root: SourceRoot,
@@ -231,7 +233,8 @@ pub(crate) fn narrow_with_tier2(
     base_commit: &str,
     ctx: &RustSinceContext,
     impact: &mut RustImpact,
-) {
+) -> Vec<DiscoveryInputGuard> {
+    let mut guards = Vec::new();
     let dirty_roots: Vec<SourceRoot> = impact
         .packages
         .iter()
@@ -240,15 +243,15 @@ pub(crate) fn narrow_with_tier2(
         })
         .collect();
     if dirty_roots.is_empty() {
-        return;
+        return guards;
     }
 
     let home = home_of(db, root);
     let Ok(profile) = resolve_profile(&home, ctx.rust.rust_profile) else {
-        return;
+        return guards;
     };
     let Some(cargo_config_fingerprint) = compute_cargo_config_fingerprint(&home.dir, top) else {
-        return;
+        return guards;
     };
     let Some(base_snap) = symbol_hash::load_snapshot(
         &home.dir,
@@ -258,11 +261,12 @@ pub(crate) fn narrow_with_tier2(
         &cargo_config_fingerprint,
         base_commit,
     ) else {
-        return;
+        return guards;
     };
 
     struct Tier2Candidate {
         root: SourceRoot,
+        pkg_dir: PathBuf,
         pkg_key: String,
         connectors: Vec<(String, String)>,
     }
@@ -286,12 +290,13 @@ pub(crate) fn narrow_with_tier2(
         }
         candidates.push(Tier2Candidate {
             root: sr,
+            pkg_dir,
             pkg_key,
             connectors,
         });
     }
     if candidates.is_empty() {
-        return;
+        return guards;
     }
 
     // Prefer compiling the smallest baseline `program_name` package set that
@@ -325,7 +330,7 @@ pub(crate) fn narrow_with_tier2(
         .filter_map(|&sr| dunce::canonicalize(db.root_directory(sr)).ok())
         .collect();
     let Ok(all_packages) = sync_all(db, &build_roots, &home) else {
-        return;
+        return guards;
     };
     let direct_packages: Vec<RustPackage> = all_packages
         .iter()
@@ -337,7 +342,7 @@ pub(crate) fn narrow_with_tier2(
         .cloned()
         .collect();
     if direct_packages.is_empty() {
-        return;
+        return guards;
     }
     let quiet_reporter = Reporter::new();
     // Keep Tier 2 discovery builds strictly locked and offline so test
@@ -356,9 +361,10 @@ pub(crate) fn narrow_with_tier2(
         },
         reporter: &quiet_reporter,
     };
-    let Ok(built) = build_program_for_discovery(&direct_packages, &all_packages, &home, &build_cfg)
+    let Ok(mut built) =
+        build_program_for_discovery(&direct_packages, &all_packages, &home, &build_cfg)
     else {
-        return;
+        return guards;
     };
     // When workspace-wide Cargo feature sharing is disabled and multiple Rust
     // packages exist, compiling only `&direct_packages` here can unify a
@@ -366,24 +372,28 @@ pub(crate) fn narrow_with_tier2(
     // Tier 1 `DirtyAll` intact rather than narrowing against a potentially
     // different feature configuration.
     if !built.shared_features && (base_snap.packages.len() > 1 || all_packages.len() > 1) {
-        return;
+        return guards;
     }
     let Some(archive_bytes) = built.archive_bytes.as_deref() else {
-        return;
+        return guards;
     };
     let Some(link_fingerprint) = built.link_fingerprint.as_deref() else {
-        return;
+        return guards;
     };
     let Some(runtime_member_prefixes) = built.runtime_member_prefixes.as_ref() else {
-        return;
+        return guards;
     };
 
     for Tier2Candidate {
         root: sr,
+        pkg_dir,
         pkg_key,
         connectors,
     } in candidates
     {
+        let Some(guard) = built.discovery_guards.remove(&pkg_dir) else {
+            continue;
+        };
         let Some(base_pkg) = base_snap.package_hashes_for(&pkg_key, &built.program_name) else {
             continue;
         };
@@ -398,8 +408,12 @@ pub(crate) fn narrow_with_tier2(
         let head_pkg =
             head_pkg.with_build_context(built.shared_features, link_fingerprint.to_owned());
         let narrowed = symbol_hash::diff_package_hashes(base_pkg, &head_pkg);
+        if narrowed != PackageRustImpact::DirtyAll {
+            guards.push(guard);
+        }
         impact.packages.insert(sr, narrowed);
     }
+    guards
 }
 
 /// Best-effort persistence of Tier 2 symbol-closure hashes after a native Rust
@@ -1028,12 +1042,17 @@ fn hash_optional_file(hasher: &mut Sha256, label: &str, path: &Path) -> Option<(
 /// Hash every file inside `root_dir` in deterministic sorted order.
 /// Rejects symlinks (when `only_rust_managed` is `true`, rejects symlinked
 /// directories and Rust-managed files; otherwise rejects all symlinks).
+///
+/// `skip_target` is `true` for ordinary local-crate scans (to skip Cargo's
+/// `target/` build output directory) and `false` for explicit `rerun-if-changed`
+/// directory watches (where a subdirectory named `target` may hold real inputs).
 fn hash_dir_tree(
     hasher: &mut Sha256,
     root_dir: &Path,
     home_dir: &Path,
     only_rust_managed: bool,
     skip_home_lock: bool,
+    skip_target: bool,
 ) -> Option<()> {
     let baml_dir = home_dir.join(".baml");
     let home_lock = home_dir.join(CARGO_LOCK);
@@ -1047,7 +1066,10 @@ fn hash_dir_tree(
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
             let path = entry.path();
-            if path == baml_dir || path == target_dir || (skip_home_lock && path == home_lock) {
+            if path == baml_dir
+                || (skip_target && path == target_dir)
+                || (skip_home_lock && path == home_lock)
+            {
                 continue;
             }
             let ft = entry.file_type().ok()?;
@@ -1077,7 +1099,7 @@ fn hash_dir_tree(
     Some(())
 }
 
-fn hash_watched_path(path: &Path, home_dir: &Path) -> Option<String> {
+fn hash_watched_path(path: &Path, home_dir: &Path, skip_target: bool) -> Option<String> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => None,
         Ok(meta) if meta.is_file() => {
@@ -1090,7 +1112,7 @@ fn hash_watched_path(path: &Path, home_dir: &Path) -> Option<String> {
         Ok(meta) if meta.is_dir() => {
             let mut hasher = Sha256::new();
             hasher.update(b"dir\0");
-            hash_dir_tree(&mut hasher, path, home_dir, false, false)?;
+            hash_dir_tree(&mut hasher, path, home_dir, false, false, skip_target)?;
             Some(format!("dir:{}", sha256_hex(hasher)))
         }
         Ok(_) => None,
@@ -1245,7 +1267,7 @@ fn compute_tier1_fingerprint(
     let pkg_rel = repo_rel_key(top, pkg_root)?;
     let cargo_config_fp = compute_cargo_config_fingerprint(home_dir, top)?;
     let mut hasher = Sha256::new();
-    hasher.update(b"baml-tier1-provenance-v1\0");
+    hasher.update(b"baml-tier1-provenance-v2\0");
     hasher.update(target_triple.as_bytes());
     hasher.update([0]);
     hasher.update(profile.as_str().as_bytes());
@@ -1300,7 +1322,7 @@ fn compute_tier1_fingerprint(
         hasher.update(rel.as_bytes());
         hasher.update([0]);
         let is_pkg = canon == pkg_root;
-        hash_dir_tree(&mut hasher, &canon, home_dir, is_pkg, true)?;
+        hash_dir_tree(&mut hasher, &canon, home_dir, is_pkg, true, true)?;
     }
 
     Some(sha256_hex(hasher))
@@ -1479,12 +1501,12 @@ fn build_tier1_input_record(
     //    rebuild are detected even if the watched file changed before `HEAD`.
     let mut watched_paths = BTreeMap::new();
     for path in watched_set {
-        let digest = hash_watched_path(&path, home_dir)?;
+        let digest = hash_watched_path(&path, home_dir, false)?;
         watched_paths.insert(path, digest);
     }
     let mut default_tracked_dirs = BTreeMap::new();
     for dir in default_tracked_set {
-        let digest = hash_watched_path(&dir, home_dir)?;
+        let digest = hash_watched_path(&dir, home_dir, true)?;
         default_tracked_dirs.insert(dir, digest);
     }
 
@@ -1664,8 +1686,14 @@ fn meta_unmodified_since(meta: &std::fs::Metadata, cutoff: SystemTime) -> bool {
 /// Verify that `path` (file or directory) exists and has no directory or file
 /// modified strictly after `cutoff`, rejecting missing/transient watched paths
 /// and inputs edited, created, or reverted during Cargo.
-fn watched_path_unmodified_since(path: &Path, home_dir: &Path, cutoff: SystemTime) -> bool {
+fn watched_path_unmodified_since(
+    path: &Path,
+    home_dir: &Path,
+    cutoff: SystemTime,
+    skip_target: bool,
+) -> bool {
     let baml_dir = home_dir.join(".baml");
+    let root_target = path.join("target");
     let mut stack = vec![path.to_path_buf()];
     while let Some(cur) = stack.pop() {
         let Ok(meta) = std::fs::symlink_metadata(&cur) else {
@@ -1678,7 +1706,6 @@ fn watched_path_unmodified_since(path: &Path, home_dir: &Path, cutoff: SystemTim
             if !meta_unmodified_since(&meta, cutoff) {
                 return false;
             }
-            let target_dir = cur.join("target");
             let Ok(entries) = std::fs::read_dir(&cur) else {
                 return false;
             };
@@ -1687,7 +1714,7 @@ fn watched_path_unmodified_since(path: &Path, home_dir: &Path, cutoff: SystemTim
                     return false;
                 };
                 let p = entry.path();
-                if p == baml_dir || p == target_dir {
+                if p == baml_dir || (skip_target && p == root_target) {
                     continue;
                 }
                 stack.push(p);
@@ -1701,6 +1728,84 @@ fn watched_path_unmodified_since(path: &Path, home_dir: &Path, cutoff: SystemTim
         }
     }
     true
+}
+
+/// Verified snapshot of a package's Rust inputs at the moment Tier 2 discovery
+/// captured its staticlib archive. Re-checking [`Self::still_matches`] before
+/// handing a narrowed selection to the native runner ensures concurrent edits
+/// made after discovery cannot leave a pruned test unrun.
+pub(crate) struct DiscoveryInputGuard {
+    pkg_root: PathBuf,
+    home_dir: PathBuf,
+    top: PathBuf,
+    triple: String,
+    profile: baml_db::manifest::RustProfile,
+    rust_options: RustOptions,
+    fingerprint: String,
+    input_stamps: BTreeMap<PathBuf, Option<FileWriteStamp>>,
+    record: Tier1InputRecord,
+}
+
+impl DiscoveryInputGuard {
+    /// Returns `true` iff every Rust source, lockfile entry, Cargo config,
+    /// watched `.d`/`build.rs` path, and default-tracked manifest directory
+    /// still matches the state verified during Tier 2 discovery.
+    pub(crate) fn still_matches(&self) -> bool {
+        let manifest_path = self.pkg_root.join(CARGO_TOML);
+        let Some(closure) = read_cargo_closure(
+            &manifest_path,
+            &self.home_dir,
+            &self.triple,
+            self.rust_options,
+        ) else {
+            return false;
+        };
+        let Some(post_fp) = compute_tier1_fingerprint(
+            &self.pkg_root,
+            &self.home_dir,
+            &self.top,
+            &self.triple,
+            self.profile,
+            self.rust_options.strict,
+            &closure,
+        ) else {
+            return false;
+        };
+        if post_fp != self.fingerprint {
+            return false;
+        }
+        let Some(post_stamps) =
+            collect_input_stamps(&self.pkg_root, &self.home_dir, &self.top, &closure)
+        else {
+            return false;
+        };
+        if post_stamps != self.input_stamps {
+            return false;
+        }
+        for (watched, build_digest) in &self.record.watched_paths {
+            let Some(resolved) = canonicalize_or_resolve_missing(watched, &self.top) else {
+                return false;
+            };
+            if !resolved.starts_with(&self.top)
+                || hash_watched_path(&resolved, &self.home_dir, false).as_deref()
+                    != Some(build_digest.as_str())
+            {
+                return false;
+            }
+        }
+        for (manifest_dir, build_digest) in &self.record.default_tracked_dirs {
+            let Some(resolved) = canonicalize_or_resolve_missing(manifest_dir, &self.top) else {
+                return false;
+            };
+            if !resolved.starts_with(&self.top)
+                || hash_watched_path(&resolved, &self.home_dir, true).as_deref()
+                    != Some(build_digest.as_str())
+            {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// Pre-build snapshot captured BEFORE Cargo runs so post-build provenance and
@@ -1737,7 +1842,6 @@ fn collect_git_dirty_files(
     .ok()?;
     let untracked = git_output(top, &["--literal-pathspecs", "ls-files", "--others", "-z"]).ok()?;
     let baml_dir = home_dir.join(".baml");
-    let home_target = home_dir.join("target");
     let mut out = BTreeSet::new();
     for raw in diff
         .split(|&b| b == 0)
@@ -1746,7 +1850,7 @@ fn collect_git_dirty_files(
     {
         let rel = std::str::from_utf8(raw).ok()?;
         let abs = top.join(rel);
-        if abs.starts_with(&baml_dir) || abs.starts_with(&home_target) {
+        if abs.starts_with(&baml_dir) {
             continue;
         }
         out.insert(abs);
@@ -1811,6 +1915,111 @@ pub(super) fn snapshot_pre_build_state(
         fingerprints,
         input_stamps,
     })
+}
+
+/// Read-only pre/post build verification for Tier 2 discovery Cargo builds.
+///
+/// Unlike [`record_verified_tier1_inputs`], discovery operates on a working tree
+/// that may have uncommitted Rust edits relative to `HEAD`, so it does not
+/// require git cleanliness — instead it proves that no Rust input, Cargo config,
+/// lockfile entry, or watched `.d`/`build.rs` file changed during the discovery
+/// Cargo invocation and returns a [`DiscoveryInputGuard`] per verified package.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn verify_discovery_build_inputs(
+    home_dir: &Path,
+    packages: &[RustPackage],
+    triple: &str,
+    profile: baml_db::manifest::RustProfile,
+    rust_options: RustOptions,
+    pre: &PreBuildTier1Snapshot,
+    dep_info_files: &BTreeMap<String, BTreeSet<PathBuf>>,
+    build_script_dep_info_files: &BTreeMap<String, BTreeSet<PathBuf>>,
+    build_script_outputs: &BTreeMap<String, BTreeSet<PathBuf>>,
+) -> BTreeMap<PathBuf, DiscoveryInputGuard> {
+    let mut verified = BTreeMap::new();
+    if pre.fingerprints.is_empty() {
+        return verified;
+    }
+    let home_dir = real_path(home_dir);
+    let Some((top, _)) = resolve_git_head(&home_dir) else {
+        return verified;
+    };
+    if top != pre.top {
+        return verified;
+    }
+    for pkg in packages {
+        let pkg_root = real_path(&pkg.dir);
+        let Some(pre_fp) = pre.fingerprints.get(&pkg_root) else {
+            continue;
+        };
+        let Some(pre_stamps) = pre.input_stamps.get(&pkg_root) else {
+            continue;
+        };
+        let manifest_path = pkg_root.join(CARGO_TOML);
+        if !manifest_path.is_file() {
+            continue;
+        }
+        let Some(closure) = read_cargo_closure(&manifest_path, &home_dir, triple, rust_options)
+        else {
+            continue;
+        };
+        let Some(record) = build_tier1_input_record(
+            &home_dir,
+            &top,
+            &closure,
+            dep_info_files,
+            build_script_dep_info_files,
+            build_script_outputs,
+        ) else {
+            continue;
+        };
+        let Some(post_fp) = compute_tier1_fingerprint(
+            &pkg_root,
+            &home_dir,
+            &top,
+            triple,
+            profile,
+            rust_options.strict,
+            &closure,
+        ) else {
+            continue;
+        };
+        if post_fp != *pre_fp {
+            continue;
+        }
+        let Some(post_stamps) = collect_input_stamps(&pkg_root, &home_dir, &top, &closure) else {
+            continue;
+        };
+        if post_stamps != *pre_stamps {
+            continue;
+        }
+        let watched_stable = record
+            .watched_paths
+            .keys()
+            .all(|p| watched_path_unmodified_since(p, &home_dir, pre.started_at, false))
+            && record
+                .default_tracked_dirs
+                .keys()
+                .all(|p| watched_path_unmodified_since(p, &home_dir, pre.started_at, true));
+        if !watched_stable {
+            continue;
+        }
+        verified.insert(
+            pkg_root.clone(),
+            DiscoveryInputGuard {
+                pkg_root,
+                home_dir: home_dir.clone(),
+                top: top.clone(),
+                triple: triple.to_owned(),
+                profile,
+                rust_options,
+                fingerprint: post_fp,
+                input_stamps: post_stamps,
+                record,
+            },
+        );
+    }
+    verified
 }
 
 /// Best-effort persistence of content-addressed Tier 1 provenance records
@@ -1912,15 +2121,15 @@ pub(super) fn record_verified_tier1_inputs(
         // Every watched path and default-tracked directory must have matched
         // `HEAD` both before Cargo started and after recording finished, and
         // must not have been written during the Cargo invocation.
-        let watched_clean = record
-            .watched_paths
-            .keys()
-            .chain(record.default_tracked_dirs.keys())
-            .all(|p| {
-                !path_overlaps_dirty(p, &pre.dirty_files)
-                    && !path_overlaps_dirty(p, &post_dirty)
-                    && watched_path_unmodified_since(p, &home_dir, pre.started_at)
-            });
+        let watched_clean = record.watched_paths.keys().all(|p| {
+            !path_overlaps_dirty(p, &pre.dirty_files)
+                && !path_overlaps_dirty(p, &post_dirty)
+                && watched_path_unmodified_since(p, &home_dir, pre.started_at, false)
+        }) && record.default_tracked_dirs.keys().all(|p| {
+            !path_overlaps_dirty(p, &pre.dirty_files)
+                && !path_overlaps_dirty(p, &post_dirty)
+                && watched_path_unmodified_since(p, &home_dir, pre.started_at, true)
+        });
         if !watched_clean {
             continue;
         }
@@ -1985,7 +2194,7 @@ fn verify_tier1_provenance(
         if !resolved.starts_with(top) {
             return Ok(false);
         }
-        if hash_watched_path(&resolved, home_dir).as_deref() != Some(build_digest.as_str()) {
+        if hash_watched_path(&resolved, home_dir, false).as_deref() != Some(build_digest.as_str()) {
             return Ok(false);
         }
         if path_changed_vs_commit(&resolved, top, base_commit)? {
@@ -1999,7 +2208,7 @@ fn verify_tier1_provenance(
         if !resolved.starts_with(top) {
             return Ok(false);
         }
-        if hash_watched_path(&resolved, home_dir).as_deref() != Some(build_digest.as_str()) {
+        if hash_watched_path(&resolved, home_dir, true).as_deref() != Some(build_digest.as_str()) {
             return Ok(false);
         }
         if local_crate_dir_changed(&resolved, home_dir, top, base_commit, false, true)? {
@@ -3073,6 +3282,134 @@ checksum = "bbbb"
         assert!(
             build_tier1_input_record(&dir, &dir, &closure, &dep_map, &empty, &empty).is_some(),
             "Cargo-synthesized manifest metadata should allow provenance"
+        );
+    }
+
+    #[test]
+    fn explicit_directory_watch_includes_target_subtree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let assets = dir.join("assets");
+        let target_sub = assets.join("target");
+        std::fs::create_dir_all(&target_sub).unwrap();
+        let mode_file = target_sub.join("mode.txt");
+        std::fs::write(&mode_file, "old").unwrap();
+
+        let before_watch = hash_watched_path(&assets, &dir, false).unwrap();
+        let before_default = hash_watched_path(&assets, &dir, true).unwrap();
+        let cutoff = SystemTime::now();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        std::fs::write(&mode_file, "new").unwrap();
+        let after_watch = hash_watched_path(&assets, &dir, false).unwrap();
+        let after_default = hash_watched_path(&assets, &dir, true).unwrap();
+
+        assert_ne!(
+            before_watch, after_watch,
+            "explicit directory watch digest must include `target/` subtrees"
+        );
+        assert_eq!(
+            before_default, after_default,
+            "default crate-directory tracking should continue skipping `target/`"
+        );
+        assert!(
+            !watched_path_unmodified_since(&assets, &dir, cutoff, false),
+            "explicit directory watch write check must detect writes under `target/`"
+        );
+        assert!(
+            watched_path_unmodified_since(&assets, &dir, cutoff, true),
+            "default crate-directory write check should continue skipping `target/`"
+        );
+    }
+
+    #[test]
+    fn discovery_input_guard_detects_post_discovery_rust_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let pkg_dir = dir.join("app");
+        let src_dir = pkg_dir.join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(
+            pkg_dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        let lib_rs = src_dir.join("lib.rs");
+        std::fs::write(&lib_rs, "pub fn x() -> i64 { 11 }\n").unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\"app\"]\n",
+        )
+        .unwrap();
+
+        let cargo = Cargo::find(RustOptions::default()).unwrap();
+        let status = cargo
+            .command(&dir)
+            .args(["generate-lockfile", "--offline"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let run_git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.email", "t@example.com"]);
+        run_git(&["config", "user.name", "t"]);
+        run_git(&["add", "."]);
+        run_git(&["commit", "-q", "-m", "init"]);
+
+        let triple = crate::native_link::host_target_triple();
+        let profile = baml_db::manifest::RustProfile::Release;
+        let opts = RustOptions {
+            locked: true,
+            offline: true,
+            ..RustOptions::default()
+        };
+        let dep_file = dir.join("libapp.d");
+        std::fs::write(&dep_file, format!("libapp.rlib: {}\n", lib_rs.display())).unwrap();
+        let dep_map = BTreeMap::from([("app".to_string(), BTreeSet::from([dep_file]))]);
+        let empty = BTreeMap::new();
+        let pkg = RustPackage {
+            name: "app".to_string(),
+            dir: pkg_dir.clone(),
+            home: dir.clone(),
+            crate_name: "app".to_string(),
+            suffix: None,
+            written: Vec::new(),
+        };
+        // Ensure `pre.started_at` is strictly after `lib.rs` was created.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let pre =
+            snapshot_pre_build_state(&dir, std::slice::from_ref(&pkg), &triple, profile, opts)
+                .expect("pre-build snapshot should succeed");
+        let guards = verify_discovery_build_inputs(
+            &dir,
+            std::slice::from_ref(&pkg),
+            &triple,
+            profile,
+            opts,
+            &pre,
+            &dep_map,
+            &empty,
+            &empty,
+        );
+        let guard = guards
+            .get(&pkg_dir)
+            .expect("unchanged discovery inputs should produce a guard");
+        assert!(guard.still_matches(), "guard must match before edit");
+
+        // Editing a Rust source after discovery must invalidate the guard so
+        // the runner falls back to running every test instead of pruning.
+        std::fs::write(&lib_rs, "pub fn x() -> i64 { 22 }\n").unwrap();
+        assert!(
+            !guard.still_matches(),
+            "guard must detect post-discovery Rust source edit"
         );
     }
 }
