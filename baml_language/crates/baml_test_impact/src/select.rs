@@ -50,7 +50,7 @@ use crate::{
 };
 
 /// Prefix for `CapturedLocal` keys in `reads_mutable` / `writes_mutable`.
-pub(crate) const CAPTURED_LOCAL_PREFIX: &str = "$capture:";
+pub const CAPTURED_LOCAL_PREFIX: &str = "$capture:";
 
 /// What to run.
 #[derive(Debug, Clone, PartialEq, Eq)]

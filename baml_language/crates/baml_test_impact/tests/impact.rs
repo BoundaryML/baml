@@ -3055,6 +3055,56 @@ testset "outer" {
         sel.iter().any(|s| s.contains("check")),
         "editing Phase-1 dynamic test name expression must taint enclosing testset and its children: {sel:?}"
     );
+
+    // Compound string expression `"a" + mk_name() + "b"` starts and ends with `"`
+    // yet executes `mk_name()` during Phase 1 registration!
+    let compound_name_base =
+        dyn_name_base.replace("test mk_name()", "test (\"a\" + mk_name() + \"b\")");
+    let edit_compound = edit(&compound_name_base, "G.push(1);", "G.push(2);");
+    let sel_compound = selected(&compound_name_base, &edit_compound);
+    assert!(
+        sel_compound.iter().any(|s| s.contains("check")),
+        "compound Phase-1 test name expression must taint enclosing testset: {sel_compound:?}"
+    );
+}
+
+#[test]
+fn nested_testset_alias_and_dotted_helper_field_assignment_couple_readers() {
+    // Nested testset aliases an outer captured array (`let b = a; b[0] = 1`).
+    let alias_base = r#"
+testset "outer" {
+    let a: int[] = [0];
+    testset "inner" {
+        let b = a;
+        test "nested_writer" { b[0] = 1; }
+    }
+    test "outer_reader" { assert.equal(a[0], 1) }
+}
+"#;
+    let edit_nested_w = edit(alias_base, "b[0] = 1;", "b[0] = 2;");
+    assert_eq!(
+        selected(alias_base, &edit_nested_w),
+        ["nested_writer", "outer_reader"]
+    );
+
+    // Helper function mutates a class field via dotted `Expr::Path` (`b.value = 1`).
+    let dotted_base = r#"
+class Box {
+    value: int,
+}
+
+const BOX: Box = Box { value: 0 };
+
+function set_box(b: Box) -> void {
+    b.value = 1;
+}
+
+test "writer" { set_box(BOX); }
+test "reader" { assert.equal(BOX.value, 1) }
+test "pure" { assert.equal(1, 1) }
+"#;
+    let edit_dotted = edit(dotted_base, "b.value = 1;", "b.value = 2;");
+    assert_eq!(selected(dotted_base, &edit_dotted), ["reader", "writer"]);
 }
 
 #[test]

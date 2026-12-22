@@ -90,6 +90,10 @@ pub(crate) struct PackageImpactRequest {
 /// Workspace-wide incremental impact result for `1..N` target packages.
 pub(crate) struct WorkspaceImpactResult {
     pub(crate) per_package: HashMap<SourceRoot, Impact>,
+    /// Per-package baseline-resolution errors (e.g. unknown `--since` rev),
+    /// kept isolated so one package's invalid baseline fails only that package
+    /// rather than aborting unrelated packages in `--fail-fast=off` workspace runs.
+    pub(crate) per_package_errors: HashMap<SourceRoot, anyhow::Error>,
     pub(crate) static_facts: HashMap<SourceRoot, StaticTestFacts>,
 }
 
@@ -353,6 +357,7 @@ pub(crate) fn analyze_workspace(
     if requests.is_empty() {
         return Ok(WorkspaceImpactResult {
             per_package: HashMap::new(),
+            per_package_errors: HashMap::new(),
             static_facts: HashMap::new(),
         });
     }
@@ -371,22 +376,38 @@ pub(crate) fn analyze_workspace(
     }
 
     // 1. Resolve `(top, commit)` for each request and group by `(top, commit)`.
+    let mut per_package: HashMap<SourceRoot, Impact> = HashMap::new();
+    let mut per_package_errors: HashMap<SourceRoot, anyhow::Error> = HashMap::new();
     let mut resolve_cache: HashMap<(PathBuf, String), (PathBuf, String)> = HashMap::new();
     let mut group_order: Vec<(PathBuf, String)> = Vec::new();
     let mut groups: HashMap<(PathBuf, String), Vec<usize>> = HashMap::new();
 
     for (idx, req) in requests.iter().enumerate() {
-        let pkg_root = dunce_canonical(&req.resolved.package.root)
-            .with_context(|| format!("could not select the tests changed since `{}`", req.rev))?;
+        let pkg_root = match dunce_canonical(&req.resolved.package.root)
+            .with_context(|| format!("could not select the tests changed since `{}`", req.rev))
+        {
+            Ok(root) => root,
+            Err(err) => {
+                per_package_errors.insert(req.root, err);
+                continue;
+            }
+        };
         let key = (pkg_root.clone(), req.rev.clone());
         let (top, commit) = if let Some(cached) = resolve_cache.get(&key) {
             cached.clone()
         } else {
-            let resolved_git = resolve(&pkg_root, &req.rev).with_context(|| {
-                format!("could not select the tests changed since `{}`", req.rev)
-            })?;
-            resolve_cache.insert(key, resolved_git.clone());
-            resolved_git
+            match resolve(&pkg_root, &req.rev)
+                .with_context(|| format!("could not select the tests changed since `{}`", req.rev))
+            {
+                Ok(resolved_git) => {
+                    resolve_cache.insert(key, resolved_git.clone());
+                    resolved_git
+                }
+                Err(err) => {
+                    per_package_errors.insert(req.root, err);
+                    continue;
+                }
+            }
         };
         let group_key = (top, commit);
         if !groups.contains_key(&group_key) {
@@ -395,9 +416,7 @@ pub(crate) fn analyze_workspace(
         groups.entry(group_key).or_default().push(idx);
     }
 
-    let mut per_package: HashMap<SourceRoot, Impact> = HashMap::new();
     let mut tier2_guards_by_root: HashMap<SourceRoot, DiscoveryInputGuard> = HashMap::new();
-
     struct PendingTarget {
         req_idx: usize,
         group_idx: usize,
@@ -957,6 +976,7 @@ pub(crate) fn analyze_workspace(
 
     Ok(WorkspaceImpactResult {
         per_package,
+        per_package_errors,
         static_facts,
     })
 }

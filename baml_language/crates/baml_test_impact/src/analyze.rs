@@ -1832,11 +1832,11 @@ impl<'db, 'a> Builder<'db, 'a> {
             } else {
                 NodeKind::Test
             };
-            let mut seg = segment(kind, name.clone(), decl.range);
+            let mut seg = segment(kind, name, decl.range);
             seg.custom_runner = decl.runner_range.is_some();
             if kind == NodeKind::Test {
-                seg.dynamic_registration =
-                    decl.runner_range.is_some() || !is_plain_string_literal(&name);
+                seg.dynamic_registration = decl.runner_range.is_some()
+                    || !is_single_string_literal(&tokens, decl.name_range);
             }
             if is_target {
                 seg.site = Some(baml_compiler2_ast::test_site_key(Some(&file_key), index));
@@ -2140,12 +2140,12 @@ impl<'db, 'a> Builder<'db, 'a> {
             };
             // Matches `lower_tree/body.rs:326` + `TestCollector._nested_site`.
             let site = format!("{parent_site}@{}", u32::from(child.range.start()));
-            let mut seg = segment(kind, name.clone(), child.range);
+            let mut seg = segment(kind, name, child.range);
             seg.site = Some(site.clone());
             seg.custom_runner = child.runner_range.is_some();
             if kind == NodeKind::Test {
-                seg.dynamic_registration =
-                    child.runner_range.is_some() || !is_plain_string_literal(&name);
+                seg.dynamic_registration = child.runner_range.is_some()
+                    || !is_single_string_literal(tokens, child.name_range);
             }
             seg.excluded_spans = child.children.iter().map(|c| c.range).collect();
             let line = lines.line(child.range.start().into()) as usize;
@@ -2480,6 +2480,14 @@ impl<'db, 'a> Builder<'db, 'a> {
                 );
                 *ord += 1;
 
+                // Scope mutable-family capture keys to the outermost enclosing
+                // `testset` tree so an alias declared in a nested `testset`
+                // (`let b = a`) shares its family key with the outer binding `a`
+                // while keeping independent top-level `testset`s decoupled.
+                let mut root_owner = node;
+                while let Some(p) = self.nodes[root_owner].parent {
+                    root_owner = p;
+                }
                 let mut mut_kinds = BTreeSet::new();
                 let mut keys = vec![per_binding_key];
                 let may_hold_callable = match &ty {
@@ -2493,7 +2501,7 @@ impl<'db, 'a> Builder<'db, 'a> {
                             keys.push(format!(
                                 "{}{}::@kind::{}",
                                 crate::select::CAPTURED_LOCAL_PREFIX,
-                                self.nodes[node].key,
+                                self.nodes[root_owner].key,
                                 mutated_kind_key(kind),
                             ));
                         }
@@ -2505,7 +2513,7 @@ impl<'db, 'a> Builder<'db, 'a> {
                         keys.push(format!(
                             "{}{}::@kind::any",
                             crate::select::CAPTURED_LOCAL_PREFIX,
-                            self.nodes[node].key,
+                            self.nodes[root_owner].key,
                         ));
                         true
                     }
@@ -2870,12 +2878,30 @@ impl<'db, 'a> Builder<'db, 'a> {
                             .map_or(MutatedKind::Any, mutated_kind_of_ty);
                         mutated.entry(node).or_default().insert(kind);
                     }
-                    Expr::Path(_) => {
+                    Expr::Path(path) => {
                         if let Some(root) = inference.global_roots.get(&target)
                             && let DeclRef::Source(binding) = root.binding
                             && let Some(&g_node) = self.loc_node.get(&Target::Let(binding))
                         {
                             direct_global_writes.entry(node).or_default().insert(g_node);
+                        }
+                        // Dotted field assignments (`b.value = 1`, `a.b.c = 2`)
+                        // lower to multi-segment `Expr::Path`, not `MemberAccess`.
+                        // Record the receiver's mutation family so helper
+                        // functions mutating a class parameter (e.g. `set_box(b)`)
+                        // couple callers that pass mutable globals or captures!
+                        if path.segments().len() >= 2
+                            && (!is_stdlib_body || path.segments()[0].as_str() == "self")
+                        {
+                            let recv_ty =
+                                inference.path_resolutions.get(&target).and_then(|pres| {
+                                    pres.segments
+                                        .len()
+                                        .checked_sub(2)
+                                        .map(|idx| &pres.segments[idx].ty)
+                                });
+                            let kind = recv_ty.map_or(MutatedKind::Any, mutated_kind_of_ty);
+                            mutated.entry(node).or_default().insert(kind);
                         }
                     }
                     _ => {
@@ -3688,9 +3714,39 @@ fn segment(kind: NodeKind, name: String, span: TextRange) -> Segment {
     }
 }
 
-fn is_plain_string_literal(trimmed_name: &str) -> bool {
-    (trimmed_name.starts_with('"') && trimmed_name.ends_with('"') && trimmed_name.len() >= 2)
-        || (trimmed_name.starts_with("#\"") && trimmed_name.ends_with("\"#"))
+/// True iff `range` consists of a single string literal token (and no
+/// operators, calls, or interpolation expressions like `"a" + mk_name() + "b"`).
+fn is_single_string_literal(tokens: &baml_syntax::token::Tokens, range: TextRange) -> bool {
+    let first = match tokens.token_at_offset(range.start()) {
+        baml_syntax::token::TokenAtOffset::Single(idx)
+        | baml_syntax::token::TokenAtOffset::Between { left: idx, .. } => idx.index(),
+        baml_syntax::token::TokenAtOffset::None => return false,
+    };
+    let mut saw_string = false;
+    for idx in tokens.iter().skip(first) {
+        let r = tokens.range(idx);
+        if r.start() >= range.end() {
+            break;
+        }
+        if r.end() <= range.start() {
+            continue;
+        }
+        let kind = tokens.kind(idx);
+        if kind.is_trivia() {
+            continue;
+        }
+        if !saw_string
+            && matches!(
+                kind,
+                TokenKind::String | TokenKind::RawString | TokenKind::LegacyHashString
+            )
+        {
+            saw_string = true;
+        } else {
+            return false;
+        }
+    }
+    saw_string
 }
 
 fn ty_may_be_mutable_receiver(ty: &Ty<DeclName>) -> bool {

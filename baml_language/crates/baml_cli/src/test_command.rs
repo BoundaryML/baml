@@ -975,6 +975,10 @@ impl TestArgs {
                             return Ok(ExitCode::Failure);
                         }
                     };
+                    if let Some(err) = ws_res.per_package_errors.remove(&package) {
+                        crate::reporter::print_anyhow_error(&err);
+                        return Ok(ExitCode::Failure);
+                    }
                     let facts = ws_res.static_facts.remove(&package);
                     let impact = ws_res.per_package.remove(&package);
                     let mut fail_fast = invocation.fail_fast;
@@ -1998,38 +2002,40 @@ impl TestArgs {
         );
         let env_no_cache = crate::test_cache::env_disables_cache();
 
-        let (mut precomputed_map, static_facts_map) = if let Some((db, roots)) = &shared_db {
-            let mut plan_items: Vec<WorkspacePlanInput<'_>> = Vec::new();
-            for slot in &slots {
-                if let Slot::Resolved {
-                    selected,
-                    invocation,
-                    resolved_idx,
-                } = slot
-                    && valid_worlds[*resolved_idx]
-                {
-                    plan_items.push(WorkspacePlanInput {
-                        resolved_idx: *resolved_idx,
-                        root: roots[*resolved_idx],
-                        name: &selected.name,
-                        resolved: &resolved_projects[*resolved_idx],
+        let (mut precomputed_map, static_facts_map, mut impact_errors) =
+            if let Some((db, roots)) = &shared_db {
+                let mut plan_items: Vec<WorkspacePlanInput<'_>> = Vec::new();
+                for slot in &slots {
+                    if let Slot::Resolved {
+                        selected,
                         invocation,
-                    });
+                        resolved_idx,
+                    } = slot
+                        && valid_worlds[*resolved_idx]
+                    {
+                        plan_items.push(WorkspacePlanInput {
+                            resolved_idx: *resolved_idx,
+                            root: roots[*resolved_idx],
+                            name: &selected.name,
+                            resolved: &resolved_projects[*resolved_idx],
+                            invocation,
+                        });
+                    }
                 }
-            }
-            match plan_workspace_impacts(db, &plan_items, reporter) {
-                Ok(planned) => planned,
-                Err(e) => {
-                    crate::reporter::print_anyhow_error(&e);
-                    return Ok(ExitCode::Failure);
+                match plan_workspace_impacts(db, &plan_items, reporter) {
+                    Ok(planned) => planned,
+                    Err(e) => {
+                        crate::reporter::print_anyhow_error(&e);
+                        return Ok(ExitCode::Failure);
+                    }
                 }
-            }
-        } else {
-            (
-                std::collections::HashMap::new(),
-                std::collections::HashMap::new(),
-            )
-        };
+            } else {
+                (
+                    std::collections::HashMap::new(),
+                    std::collections::HashMap::new(),
+                    std::collections::HashMap::new(),
+                )
+            };
 
         let mut pkg_results: Vec<PkgResult> = Vec::with_capacity(slots.len());
         let mut batched: Vec<BatchedPkg> = Vec::new();
@@ -2074,6 +2080,22 @@ impl TestArgs {
                             immediate,
                             list,
                             resolved_idx,
+                        });
+                        if immediate {
+                            stopped_early = true;
+                        }
+                        continue;
+                    }
+
+                    if let Some(err) = impact_errors.remove(&resolved_idx) {
+                        crate::reporter::print_anyhow_error(&err);
+                        pkg_results.push(PkgResult::Done {
+                            name,
+                            label: None,
+                            immediate,
+                            list,
+                            exit: ExitCode::Failure,
+                            part: TestReport::default(),
                         });
                         if immediate {
                             stopped_early = true;
@@ -3220,38 +3242,40 @@ impl TestArgs {
         }
 
         // 3. ONE workspace impact analysis + ONE deduplicated selection summary.
-        let (mut precomputed_map, static_facts_map) = if let Some((db, roots)) = &shared_db {
-            let mut plan_items: Vec<WorkspacePlanInput<'_>> = Vec::new();
-            for slot in &slots {
-                if let Slot::Resolved {
-                    selected,
-                    invocation,
-                    resolved_idx,
-                } = slot
-                    && valid_worlds[*resolved_idx]
-                {
-                    plan_items.push(WorkspacePlanInput {
-                        resolved_idx: *resolved_idx,
-                        root: roots[*resolved_idx],
-                        name: &selected.name,
-                        resolved: &resolved_projects[*resolved_idx],
+        let (mut precomputed_map, static_facts_map, mut impact_errors) =
+            if let Some((db, roots)) = &shared_db {
+                let mut plan_items: Vec<WorkspacePlanInput<'_>> = Vec::new();
+                for slot in &slots {
+                    if let Slot::Resolved {
+                        selected,
                         invocation,
-                    });
+                        resolved_idx,
+                    } = slot
+                        && valid_worlds[*resolved_idx]
+                    {
+                        plan_items.push(WorkspacePlanInput {
+                            resolved_idx: *resolved_idx,
+                            root: roots[*resolved_idx],
+                            name: &selected.name,
+                            resolved: &resolved_projects[*resolved_idx],
+                            invocation,
+                        });
+                    }
                 }
-            }
-            match plan_workspace_impacts(db, &plan_items, reporter) {
-                Ok(planned) => planned,
-                Err(e) => {
-                    crate::reporter::print_anyhow_error(&e);
-                    return Ok(ExitCode::Failure);
+                match plan_workspace_impacts(db, &plan_items, reporter) {
+                    Ok(planned) => planned,
+                    Err(e) => {
+                        crate::reporter::print_anyhow_error(&e);
+                        return Ok(ExitCode::Failure);
+                    }
                 }
-            }
-        } else {
-            (
-                std::collections::HashMap::new(),
-                std::collections::HashMap::new(),
-            )
-        };
+            } else {
+                (
+                    std::collections::HashMap::new(),
+                    std::collections::HashMap::new(),
+                    std::collections::HashMap::new(),
+                )
+            };
 
         // 4. Plan actions + safe short-circuiting.
         let mut actions: Vec<VmAction> = Vec::with_capacity(slots.len());
@@ -3299,6 +3323,22 @@ impl TestArgs {
                             immediate,
                             list,
                             resolved_idx,
+                        });
+                        if immediate {
+                            stopped_early = true;
+                        }
+                        continue;
+                    }
+
+                    if let Some(err) = impact_errors.remove(&resolved_idx) {
+                        crate::reporter::print_anyhow_error(&err);
+                        actions.push(VmAction::Done {
+                            name,
+                            label: None,
+                            immediate,
+                            list,
+                            exit: ExitCode::Failure,
+                            part: TestReport::default(),
                         });
                         if immediate {
                             stopped_early = true;
@@ -4525,6 +4565,7 @@ fn plan_workspace_impacts(
 ) -> Result<(
     std::collections::HashMap<usize, PrecomputedImpact>,
     std::collections::HashMap<usize, baml_test_impact::StaticTestFacts>,
+    std::collections::HashMap<usize, anyhow::Error>,
 )> {
     let mut requests = Vec::new();
     let mut non_since_roots = Vec::new();
@@ -4549,6 +4590,7 @@ fn plan_workspace_impacts(
     } else {
         crate::since::WorkspaceImpactResult {
             per_package: std::collections::HashMap::new(),
+            per_package_errors: std::collections::HashMap::new(),
             static_facts: std::collections::HashMap::new(),
         }
     };
@@ -4567,6 +4609,7 @@ fn plan_workspace_impacts(
 
     let mut precomputed_map = std::collections::HashMap::new();
     let mut static_facts_map = std::collections::HashMap::new();
+    let mut error_map = std::collections::HashMap::new();
 
     // Aggregated multi-package selection output accumulators.
     // Group fallback warnings by `(uses_others_implicit, rev, reason)` so
@@ -4586,6 +4629,10 @@ fn plan_workspace_impacts(
         let facts = ws_result.static_facts.get(&item.root).copied();
         if let Some(f) = facts {
             static_facts_map.insert(item.resolved_idx, f);
+        }
+        if let Some(err) = ws_result.per_package_errors.remove(&item.root) {
+            error_map.insert(item.resolved_idx, err);
+            continue;
         }
         let Some(mut impact) = ws_result.per_package.remove(&item.root) else {
             precomputed_map.insert(
@@ -4697,40 +4744,47 @@ fn plan_workspace_impacts(
         }
     }
 
-    // Emit ONE aggregated selection summary line + ONE deduplicated avoidable warning.
+    // Emit ONE aggregated selection summary line per distinct baseline revision
+    // (1 line when all packages share one `--since` revision, or 1 per baseline
+    // when profiles specify mixed revisions) + ONE deduplicated avoidable warning.
     if !narrowed_entries.is_empty() {
-        let sel_total: usize = narrowed_entries
-            .iter()
-            .map(|e| e.selected.selected_count())
-            .sum();
-        let decl_total: usize = narrowed_entries.iter().map(|e| e.selected.total).sum();
-        let rev = &narrowed_entries[0].rev;
-        let scope_label = if narrowed_entries.len() == 1 {
-            format!(" of `{}`", narrowed_entries[0].name)
-        } else {
-            format!(" across {} packages", narrowed_entries.len())
-        };
-        let breakdown = reason_breakdown_iter(
-            narrowed_entries
-                .iter()
-                .flat_map(|e| e.selected.reasons.values()),
-        );
-        let assumptions_note = {
-            let mut notes: Vec<String> = narrowed_entries
-                .iter()
-                .filter_map(|e| e.assumptions.describe())
-                .collect();
-            notes.sort();
-            notes.dedup();
-            if notes.is_empty() {
-                String::new()
-            } else {
-                format!(", {}", notes.join("; "))
+        let mut rev_order: Vec<&str> = Vec::new();
+        let mut by_rev: std::collections::HashMap<&str, Vec<&NarrowedEntry>> =
+            std::collections::HashMap::new();
+        for entry in &narrowed_entries {
+            if !by_rev.contains_key(entry.rev.as_str()) {
+                rev_order.push(entry.rev.as_str());
             }
-        };
-        crate::reporter::print_note(format_args!(
-            "Selected {sel_total} of {decl_total} test declarations{scope_label} affected by changes since `{rev}`{breakdown}{assumptions_note}; `baml test --all` runs every test"
-        ));
+            by_rev.entry(entry.rev.as_str()).or_default().push(entry);
+        }
+        for rev in rev_order {
+            let entries = &by_rev[rev];
+            let sel_total: usize = entries.iter().map(|e| e.selected.selected_count()).sum();
+            let decl_total: usize = entries.iter().map(|e| e.selected.total).sum();
+            let scope_label = if entries.len() == 1 {
+                format!(" of `{}`", entries[0].name)
+            } else {
+                format!(" across {} packages", entries.len())
+            };
+            let breakdown =
+                reason_breakdown_iter(entries.iter().flat_map(|e| e.selected.reasons.values()));
+            let assumptions_note = {
+                let mut notes: Vec<String> = entries
+                    .iter()
+                    .filter_map(|e| e.assumptions.describe())
+                    .collect();
+                notes.sort();
+                notes.dedup();
+                if notes.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {}", notes.join("; "))
+                }
+            };
+            crate::reporter::print_note(format_args!(
+                "Selected {sel_total} of {decl_total} test declarations{scope_label} affected by changes since `{rev}`{breakdown}{assumptions_note}; `baml test --all` runs every test"
+            ));
+        }
 
         let avoid_refs: Vec<(
             &baml_test_impact::SelectedTests,
@@ -4744,7 +4798,7 @@ fn plan_workspace_impacts(
         }
     }
 
-    Ok((precomputed_map, static_facts_map))
+    Ok((precomputed_map, static_facts_map, error_map))
 }
 
 const NATIVE_TEST_DRIVER_FN: &str = "__baml_native_test_driver__";
@@ -6066,6 +6120,7 @@ fn build_why_package(
 
     let mut unannotated_fns: BTreeMap<&str, usize> = BTreeMap::new();
     let mut globals: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut captured_locals: BTreeMap<&str, usize> = BTreeMap::new();
     let mut effects: BTreeMap<&str, usize> = BTreeMap::new();
     for (_, reason) in filtered_reasons {
         match reason {
@@ -6093,7 +6148,9 @@ fn build_why_package(
                 unannotated_rust,
                 ..
             } => {
-                if !baml_test_impact::is_external_state(state) {
+                if state.starts_with(baml_test_impact::CAPTURED_LOCAL_PREFIX) {
+                    *captured_locals.entry(state.as_str()).or_default() += 1;
+                } else if !baml_test_impact::is_external_state(state) {
                     *globals.entry(state.as_str()).or_default() += 1;
                 } else if !unannotated_rust.is_empty() {
                     for func in unannotated_rust {
@@ -6106,7 +6163,9 @@ fn build_why_package(
                 }
             }
             Reason::RequiredWriter { state, .. } => {
-                if !baml_test_impact::is_external_state(state) {
+                if state.starts_with(baml_test_impact::CAPTURED_LOCAL_PREFIX) {
+                    *captured_locals.entry(state.as_str()).or_default() += 1;
+                } else if !baml_test_impact::is_external_state(state) {
                     *globals.entry(state.as_str()).or_default() += 1;
                 }
             }
@@ -6120,6 +6179,14 @@ fn build_why_package(
             name: func.to_owned(),
             tests: count,
             suggestion: "verify this function's effects and add `//baml:effects none` only if it is pure, or specific tags like `//baml:effects FsRead` above this declaration".to_owned(),
+        });
+    }
+    for (capture, count) in captured_locals {
+        blockers.push(WhyBlocker {
+            kind: "captured local",
+            name: capture.to_owned(),
+            tests: count,
+            suggestion: "keep shared testset locals immutable or move mutable state inside each test (not affected by `assume_isolated_globals`)".to_owned(),
         });
     }
     for (global, count) in globals {
@@ -6216,6 +6283,9 @@ fn avoidable_selection_many(
                     unannotated_rust,
                     ..
                 } => {
+                    if state.starts_with(baml_test_impact::CAPTURED_LOCAL_PREFIX) {
+                        continue;
+                    }
                     let global = !baml_test_impact::is_external_state(state);
                     if global {
                         globals += 1;
@@ -6223,6 +6293,9 @@ fn avoidable_selection_many(
                     (effects.as_slice(), unannotated_rust.as_slice(), global)
                 }
                 Reason::RequiredWriter { state, .. } => {
+                    if state.starts_with(baml_test_impact::CAPTURED_LOCAL_PREFIX) {
+                        continue;
+                    }
                     let global = !baml_test_impact::is_external_state(state);
                     if global {
                         globals += 1;
@@ -7232,6 +7305,8 @@ args = ["--color", "never", "--log", "warn"]
         );
         let selected = baml_test_impact::SelectedTests {
             sites: vec!["s1".to_string(), "s2".to_string()],
+            nested_only: std::collections::BTreeMap::new(),
+            site_filters: std::collections::BTreeMap::new(),
             total: 2,
             known: None,
             testsets: std::collections::BTreeSet::new(),
@@ -7470,5 +7545,81 @@ args = ["--color", "never", "--log", "warn"]
         assert_eq!(why_dup.selected[0].declaration, "main.baml::test:\"same\"");
         assert_eq!(why_dup.blockers.len(), 1);
         assert_eq!(why_dup.blockers[0].tests, 1);
+    }
+
+    #[test]
+    fn captured_local_blockers_are_not_misclassified_as_globals() {
+        use std::collections::BTreeMap;
+
+        use baml_test_impact::{Assumptions, Reason, SelectedTests};
+
+        let mut reasons = BTreeMap::new();
+        reasons.insert(
+            "suite/t1".to_string(),
+            Reason::SharedState {
+                state: "$capture:suite::x".to_string(),
+                via: "suite/t2".to_string(),
+                effects: vec![],
+                unannotated_rust: vec![],
+            },
+        );
+        reasons.insert(
+            "suite/t2".to_string(),
+            Reason::RequiredWriter {
+                state: "$capture:suite::x".to_string(),
+                for_test: "suite/t1".to_string(),
+                effects: vec![],
+                unannotated_rust: vec![],
+            },
+        );
+        let selected = SelectedTests {
+            sites: vec!["suite".to_string()],
+            nested_only: BTreeMap::new(),
+            site_filters: BTreeMap::new(),
+            reasons,
+            total: 2,
+            known: None,
+        };
+        let assumptions = Assumptions::default();
+        let inv = TestInvocation {
+            package: Some("pkg".to_string()),
+            profile_include: Vec::new(),
+            profile_exclude: Vec::new(),
+            cli_include: Vec::new(),
+            cli_exclude: Vec::new(),
+            list: true,
+            fail_fast: FailFast::Off,
+            fail_fast_explicit: false,
+            fail_fast_ratio: 0.25,
+            since: Some("HEAD".to_string()),
+            since_explicit: true,
+            narrow: true,
+            no_prioritization: false,
+            why: true,
+            assumptions: assumptions.clone(),
+            native: false,
+            recipe: None,
+            opt: None,
+            native_flags: Default::default(),
+            no_cache: false,
+            output: Default::default(),
+            logs: LogFilter::Info,
+        };
+
+        // Captured locals cannot be suppressed by `assume_isolated_globals`, so
+        // `avoidable_selection` must not emit a misleading global-isolation hint.
+        assert!(avoidable_selection(&selected, &assumptions).is_none());
+
+        // `build_why_package` must classify them as "captured local" rather than "mutable global".
+        let why = build_why_package(Some("pkg"), "HEAD", &selected, &assumptions, &inv);
+        assert_eq!(why.blockers.len(), 1);
+        assert_eq!(why.blockers[0].kind, "captured local");
+        assert_eq!(why.blockers[0].name, "$capture:suite::x");
+        assert_eq!(why.blockers[0].tests, 2);
+        assert!(
+            why.blockers[0]
+                .suggestion
+                .contains("not affected by `assume_isolated_globals`")
+        );
     }
 }
