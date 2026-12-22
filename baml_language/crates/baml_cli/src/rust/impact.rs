@@ -165,7 +165,7 @@ pub(crate) fn tier1_package_impact(
     //    rather than guessing without the full sibling-path closure.
     let manifest_path = pkg_root.join(CARGO_TOML);
     let Some(closure) = (if manifest_path.is_file() {
-        read_cargo_closure(&manifest_path, &home_dir, rust_options)
+        read_cargo_closure(&manifest_path, &home_dir, target_triple, rust_options)
     } else {
         None
     }) else {
@@ -541,13 +541,17 @@ struct CargoResolveNode {
 fn read_cargo_closure(
     manifest_path: &Path,
     home_dir: &Path,
+    target_triple: &str,
     rust_options: RustOptions,
 ) -> Option<CargoClosure> {
     // Always keep Cargo discovery strictly read-only (`offline: true`,
     // `locked: true`, `--locked --offline`): never install toolchains via
     // rustup, never mutate `Cargo.lock`, and never hit the network during
-    // incremental discovery. If metadata cannot be read cleanly, return `None`
-    // so Tier 1 stays conservatively `DirtyAll`.
+    // incremental discovery. Filter to `target_triple` so cross-platform
+    // workspaces (e.g. `winit`/`wgpu` with Linux/Windows/Android deps in
+    // `Cargo.lock`) do not fail offline trying to fetch crates for other OSes
+    // that `cargo rustc --target <triple>` never downloaded. If metadata cannot
+    // be read cleanly, return `None` so Tier 1 stays conservatively `DirtyAll`.
     let find_opts = RustOptions {
         offline: true,
         locked: true,
@@ -555,9 +559,16 @@ fn read_cargo_closure(
     };
     let cargo = Cargo::find(find_opts).ok()?;
     let mut cmd = cargo.command(home_dir);
-    cmd.args(["metadata", "--format-version", "1", "--manifest-path"])
-        .arg(manifest_path)
-        .args(["--locked", "--offline"]);
+    cmd.args([
+        "metadata",
+        "--format-version",
+        "1",
+        "--filter-platform",
+        target_triple,
+        "--manifest-path",
+    ])
+    .arg(manifest_path)
+    .args(["--locked", "--offline"]);
     let output = cmd.output().ok().filter(|o| o.status.success())?;
 
     let meta: CargoMetadata = serde_json::from_slice(&output.stdout).ok()?;
@@ -1671,7 +1682,8 @@ pub(super) fn snapshot_pre_build_state(
         if !manifest_path.is_file() {
             continue;
         }
-        let Some(closure) = read_cargo_closure(&manifest_path, &home_dir, rust_options) else {
+        let Some(closure) = read_cargo_closure(&manifest_path, &home_dir, triple, rust_options)
+        else {
             continue;
         };
         let Some(stamps) = collect_input_stamps(&pkg_root, &home_dir, &top, &closure) else {
@@ -1748,7 +1760,8 @@ pub(super) fn record_verified_tier1_inputs(
         if !manifest_path.is_file() {
             continue;
         }
-        let Some(closure) = read_cargo_closure(&manifest_path, &home_dir, rust_options) else {
+        let Some(closure) = read_cargo_closure(&manifest_path, &home_dir, triple, rust_options)
+        else {
             continue;
         };
         let Some(record) = build_tier1_input_record(
@@ -2525,7 +2538,12 @@ checksum = "bbb"
         // Even with default RustOptions (neither `--locked` nor `--offline`),
         // incremental discovery must remain strictly read-only and never create
         // `Cargo.lock` or hit the network.
-        let closure = read_cargo_closure(&manifest, &dir, RustOptions::default());
+        let closure = read_cargo_closure(
+            &manifest,
+            &dir,
+            &crate::native_link::host_target_triple(),
+            RustOptions::default(),
+        );
         assert!(
             closure.is_none(),
             "read_cargo_closure must return None (DirtyAll) when Cargo.lock is missing/stale"
@@ -2533,6 +2551,67 @@ checksum = "bbb"
         assert!(
             !lockfile.exists(),
             "read_cargo_closure must NOT retry without --locked and create Cargo.lock"
+        );
+    }
+
+    #[test]
+    fn read_cargo_closure_filters_other_platform_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let other_os_dep = dir.join("other_os_dep");
+        std::fs::create_dir_all(other_os_dep.join("src")).unwrap();
+        std::fs::write(
+            other_os_dep.join("Cargo.toml"),
+            "[package]\nname = \"other_os_dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        std::fs::write(other_os_dep.join("src/lib.rs"), "pub fn y() -> i64 { 2 }\n").unwrap();
+
+        let app = dir.join("app");
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [target.'cfg(target_os = \"nonexistent_baml_os\")'.dependencies]\n\
+             other_os_dep = { path = \"../other_os_dep\" }\n",
+        )
+        .unwrap();
+        std::fs::write(app.join("src/lib.rs"), "pub fn x() -> i64 { 1 }\n").unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\"app\", \"other_os_dep\"]\n",
+        )
+        .unwrap();
+
+        let cargo = Cargo::find(RustOptions::default()).unwrap();
+        let status = cargo
+            .command(&dir)
+            .args(["generate-lockfile", "--offline"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "cargo generate-lockfile failed");
+
+        let closure = read_cargo_closure(
+            &app.join("Cargo.toml"),
+            &dir,
+            &crate::native_link::host_target_triple(),
+            RustOptions::default(),
+        )
+        .expect("read_cargo_closure should succeed offline with --filter-platform");
+        assert!(
+            closure.local_crate_names.contains("app"),
+            "host package must be in closure: {:?}",
+            closure.local_crate_names
+        );
+        assert!(
+            !closure.local_crate_names.contains("other_os_dep"),
+            "non-matching target_os dependency must be filtered out: {:?}",
+            closure.local_crate_names
+        );
+        assert!(
+            !closure.lockfile_packages.contains("other_os_dep"),
+            "non-matching target_os dependency must not appear in lockfile_packages: {:?}",
+            closure.lockfile_packages
         );
     }
 
