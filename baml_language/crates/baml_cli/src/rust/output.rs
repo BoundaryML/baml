@@ -226,19 +226,29 @@ impl Compiled {
                     fresh,
                 } => {
                     for file in &filenames {
-                        let dep_info = file.with_extension("d");
-                        if dep_info.is_file() {
-                            dep_info_files
-                                .entry(target.name.replace('-', "_"))
-                                .or_default()
-                                .insert(dep_info.clone());
-                            if let Some(pkg) =
-                                package_id.as_deref().and_then(package_name_from_cargo_id)
-                            {
+                        // Cargo emits `<stem>.d` for top-level archives (`libprog.a` -> `libprog.d`)
+                        // and strips the leading `lib` prefix for dependency rlibs/dylibs
+                        // (`libhelper-<hash>.rlib` -> `helper-<hash>.d`).
+                        let mut dep_candidates = vec![file.with_extension("d")];
+                        if let Some(stem) = file.file_stem().and_then(|s| s.to_str())
+                            && let Some(stripped) = stem.strip_prefix("lib")
+                        {
+                            dep_candidates.push(file.with_file_name(format!("{stripped}.d")));
+                        }
+                        for dep_info in dep_candidates {
+                            if dep_info.is_file() {
                                 dep_info_files
-                                    .entry(pkg.replace('-', "_"))
+                                    .entry(target.name.replace('-', "_"))
                                     .or_default()
-                                    .insert(dep_info);
+                                    .insert(dep_info.clone());
+                                if let Some(pkg) =
+                                    package_id.as_deref().and_then(package_name_from_cargo_id)
+                                {
+                                    dep_info_files
+                                        .entry(pkg.replace('-', "_"))
+                                        .or_default()
+                                        .insert(dep_info);
+                                }
                             }
                         }
                     }

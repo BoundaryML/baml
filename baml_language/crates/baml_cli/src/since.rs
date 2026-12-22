@@ -451,7 +451,18 @@ fn analyze(
         }
     }
 
-    let rust_opts = rust_ctx.map_or_default(|ctx| ctx.rust);
+    // When `rust_ctx` is `None` (VM mode, e.g. default `baml test --list`),
+    // enforce strictly read-only (`--locked --offline`) Cargo discovery so VM
+    // callers never trigger rustup installs, `Cargo.lock` writes, or network
+    // fetches.
+    let rust_opts = rust_ctx.map_or(
+        crate::rust::RustOptions {
+            locked: true,
+            offline: true,
+            ..Default::default()
+        },
+        |ctx| ctx.rust,
+    );
     let mut rust_impact = RustImpact::default();
     let mut base_updates: Vec<(baml_db::SourceRoot, BTreeMap<PathBuf, String>)> = Vec::new();
     let mut any_baml_changed = false;

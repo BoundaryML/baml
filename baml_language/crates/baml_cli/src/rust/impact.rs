@@ -504,7 +504,19 @@ fn read_cargo_closure(
     home_dir: &Path,
     rust_options: RustOptions,
 ) -> Option<CargoClosure> {
-    let cargo = Cargo::find(rust_options).ok()?;
+    // When `locked` is set (including all VM-mode discovery), keep Cargo
+    // discovery strictly read-only (`offline: true`, `--locked --offline`):
+    // never install toolchains via rustup, never mutate `Cargo.lock`, and
+    // never hit the network.
+    let find_opts = if rust_options.locked {
+        RustOptions {
+            offline: true,
+            ..rust_options
+        }
+    } else {
+        rust_options
+    };
+    let cargo = Cargo::find(find_opts).ok()?;
     let run_meta = |extra: &[&str]| {
         let mut cmd = cargo.command(home_dir);
         cmd.args(["metadata", "--format-version", "1", "--manifest-path"])
@@ -515,7 +527,7 @@ fn read_cargo_closure(
     let output = run_meta(&["--locked", "--offline"]).filter(|o| o.status.success());
     let output = match output {
         Some(o) => o,
-        // With `--locked`, do not drop `--locked` and risk rewriting `Cargo.lock`.
+        // With `--locked` (including VM mode), do not drop `--locked` or `--offline`.
         None if rust_options.locked => return None,
         // With `--offline`, retry without `--locked` while keeping `--offline`
         // so Cargo never attempts network fetches.
@@ -922,17 +934,27 @@ fn dep_info_external_inputs_changed(
         }
         while let Some(dir) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
+                return Ok(true);
             };
-            for entry in entries.flatten() {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    return Ok(true);
+                };
+                let Ok(ft) = entry.file_type() else {
+                    return Ok(true);
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
                 let path = entry.path();
-                if path.is_dir() {
+                if ft.is_dir() {
                     let name = entry.file_name();
                     if name == "incremental" || name == "symbol-hashes" || name == ".fingerprint" {
                         continue;
                     }
                     stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "d")
+                } else if ft.is_file()
+                    && path.extension().is_some_and(|e| e == "d")
                     && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
                     && let Some(&matched_crate) = fallback_crates.iter().find(|&&krate| {
                         stem == krate
@@ -1041,46 +1063,65 @@ fn build_script_external_inputs_changed(
         let output_files: Vec<PathBuf> = if all_valid && !recorded_outputs.is_empty() {
             recorded_outputs.into_iter().collect()
         } else {
-            let build_outputs = scanned_outputs.get_or_insert_with(|| {
-                let mut found = Vec::new();
-                let mut dirs = vec![profile_dir.join("build")];
-                if host_profile_dir != profile_dir {
-                    dirs.push(host_profile_dir.join("build"));
-                }
-                for build_dir in dirs {
-                    let Ok(build_entries) = std::fs::read_dir(&build_dir) else {
-                        continue;
-                    };
-                    for b_entry in build_entries.flatten() {
-                        let b_path = b_entry.path();
-                        if !b_path.is_dir() {
+            let build_outputs = match scanned_outputs.as_ref() {
+                Some(cached) => cached,
+                None => {
+                    let mut found = Vec::new();
+                    let mut dirs = vec![profile_dir.join("build")];
+                    if host_profile_dir != profile_dir {
+                        dirs.push(host_profile_dir.join("build"));
+                    }
+                    for build_dir in dirs {
+                        if !build_dir.exists() {
                             continue;
                         }
-                        let Some(dir_name) = b_entry.file_name().to_str().map(str::to_owned) else {
-                            continue;
+                        let Ok(build_entries) = std::fs::read_dir(&build_dir) else {
+                            return Ok(true);
                         };
-                        // Classic layout: `build/<pkg>-<hash>/output`
-                        let classic_output = b_path.join("output");
-                        if classic_output.is_file() {
-                            found.push((dir_name.clone(), classic_output, false));
-                        }
-                        // New layout: `build/<pkg>/<hash>/run/stdout`
-                        if let Ok(hash_entries) = std::fs::read_dir(&b_path) {
-                            for h_entry in hash_entries.flatten() {
-                                let h_path = h_entry.path();
-                                if !h_path.is_dir() {
+                        for b_entry in build_entries {
+                            let Ok(b_entry) = b_entry else {
+                                return Ok(true);
+                            };
+                            let Ok(b_ft) = b_entry.file_type() else {
+                                return Ok(true);
+                            };
+                            if b_ft.is_symlink() || !b_ft.is_dir() {
+                                continue;
+                            }
+                            let b_path = b_entry.path();
+                            let Some(dir_name) = b_entry.file_name().to_str().map(str::to_owned)
+                            else {
+                                continue;
+                            };
+                            // Classic layout: `build/<pkg>-<hash>/output`
+                            let classic_output = b_path.join("output");
+                            if classic_output.is_file() {
+                                found.push((dir_name.clone(), classic_output, false));
+                            }
+                            // New layout: `build/<pkg>/<hash>/run/stdout`
+                            let Ok(hash_entries) = std::fs::read_dir(&b_path) else {
+                                return Ok(true);
+                            };
+                            for h_entry in hash_entries {
+                                let Ok(h_entry) = h_entry else {
+                                    return Ok(true);
+                                };
+                                let Ok(h_ft) = h_entry.file_type() else {
+                                    return Ok(true);
+                                };
+                                if h_ft.is_symlink() || !h_ft.is_dir() {
                                     continue;
                                 }
-                                let new_stdout = h_path.join("run/stdout");
+                                let new_stdout = h_entry.path().join("run/stdout");
                                 if new_stdout.is_file() {
                                     found.push((dir_name.clone(), new_stdout, true));
                                 }
                             }
                         }
                     }
+                    scanned_outputs.insert(found)
                 }
-                found
-            });
+            };
             build_outputs
                 .iter()
                 .filter_map(|(dir_name, output_file, exact_name)| {

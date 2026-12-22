@@ -159,14 +159,17 @@ pub(crate) fn build_program(
         "{}:shared={}:strict={}",
         program.name, shared_features, config.rust.strict
     );
-    super::impact::record_active_build_inputs(
-        home,
-        triple,
-        profile_enum,
-        &config_key,
-        &compiled.dep_info_files,
-        &compiled.build_script_outputs,
-    );
+    {
+        let _record_lock = lock(home)?;
+        super::impact::record_active_build_inputs(
+            home,
+            triple,
+            profile_enum,
+            &config_key,
+            &compiled.dep_info_files,
+            &compiled.build_script_outputs,
+        );
+    }
     if compiled.new_crates > 0 {
         config.reporter.spin(
             "Compiled",

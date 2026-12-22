@@ -117,18 +117,37 @@ pub(crate) fn compute_link_fingerprint(
         hasher.update(b"\0");
         resolved_dirs.push(p);
     }
+    let mut resolved_framework_dirs = Vec::with_capacity(link.framework_dirs.len());
     for dir in &link.framework_dirs {
         let p = dunce::canonicalize(dir).unwrap_or_else(|_| dir.clone());
         hasher.update(b"framework-dir:");
         hasher.update(p.to_string_lossy().as_bytes());
         hasher.update(b"\0");
+        resolved_framework_dirs.push(p);
     }
     let mut lib_names: Vec<String> = Vec::new();
-    for flag in &link.native_static_libs {
+    let mut framework_names: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < link.native_static_libs.len() {
+        let flag = &link.native_static_libs[i];
         hasher.update(b"native-lib:");
         hasher.update(flag.as_bytes());
         hasher.update(b"\0");
-        if let Some(name) = extract_native_lib_name(flag) {
+        if flag == "-framework"
+            && let Some(next) = link.native_static_libs.get(i + 1)
+        {
+            hasher.update(b"native-lib:");
+            hasher.update(next.as_bytes());
+            hasher.update(b"\0");
+            if !next.is_empty() {
+                framework_names.push(next.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(fw) = extract_native_framework_name(flag) {
+            framework_names.push(fw);
+        } else if let Some(name) = extract_native_lib_name(flag) {
             lib_names.push(name);
         } else {
             let candidate = Path::new(flag);
@@ -140,18 +159,22 @@ pub(crate) fn compute_link_fingerprint(
                 hasher.update(Sha256::digest(&bytes));
             }
         }
+        i += 1;
     }
     for spec in linked_libs {
         hasher.update(b"bs-lib:");
         hasher.update(spec.as_bytes());
         hasher.update(b"\0");
-        if let Some(name) = extract_build_script_lib_name(spec) {
+        if let Some(fw) = extract_build_script_framework_name(spec) {
+            framework_names.push(fw);
+        } else if let Some(name) = extract_build_script_lib_name(spec) {
             lib_names.push(name);
         }
     }
-    // Hash the first matching library file in linker search order for each
-    // referenced native library name inside `link.lib_dirs` (catches in-place
-    // rebuilds of bundled C staticlibs/dylibs in OUT_DIR or custom search dirs).
+    // Conservatively hash EVERY matching library candidate (`.a`, `.dylib`,
+    // `.so`, `.lib`, `.dll.lib`) across all `link.lib_dirs` so rebuilding either
+    // a static archive or a coexisting dynamic library always changes the
+    // fingerprint regardless of linker static-vs-dynamic preference.
     let mut seen_names = BTreeSet::new();
     for name in lib_names {
         if !seen_names.insert(name.clone()) {
@@ -164,7 +187,7 @@ pub(crate) fn compute_link_fingerprint(
             format!("{name}.lib"),
             format!("{name}.dll.lib"),
         ];
-        'dir_loop: for dir in &resolved_dirs {
+        for dir in &resolved_dirs {
             for filename in &candidates {
                 let path = dir.join(filename);
                 if path.is_file() {
@@ -177,12 +200,69 @@ pub(crate) fn compute_link_fingerprint(
                     hasher.update(path.to_string_lossy().as_bytes());
                     hasher.update(b"\0");
                     hasher.update(Sha256::digest(&bytes));
-                    break 'dir_loop;
                 }
             }
         }
     }
+    // Resolve and hash any referenced framework binaries present in
+    // `link.framework_dirs` (e.g. `Foo.framework/Foo`). If a matching
+    // `.framework` directory exists in a search dir without a readable binary,
+    // fail conservatively so the caller retains `DirtyAll`.
+    let mut seen_frameworks = BTreeSet::new();
+    for fw in framework_names {
+        if !seen_frameworks.insert(fw.clone()) {
+            continue;
+        }
+        for dir in &resolved_framework_dirs {
+            let bundle = dir.join(format!("{fw}.framework"));
+            if !bundle.exists() {
+                continue;
+            }
+            let candidates = [bundle.join(&fw), bundle.join("Versions/Current").join(&fw)];
+            let mut hashed_any = false;
+            for bin_path in &candidates {
+                if bin_path.is_file() {
+                    let bytes = std::fs::read(bin_path).with_context(|| {
+                        format!("cannot read framework binary {}", bin_path.display())
+                    })?;
+                    hasher.update(b"resolved-framework:");
+                    hasher.update(fw.as_bytes());
+                    hasher.update(b"=");
+                    hasher.update(bin_path.to_string_lossy().as_bytes());
+                    hasher.update(b"\0");
+                    hasher.update(Sha256::digest(&bytes));
+                    hashed_any = true;
+                }
+            }
+            if !hashed_any {
+                bail!(
+                    "framework `{fw}` at {} has no readable binary",
+                    bundle.display()
+                );
+            }
+        }
+    }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn extract_native_framework_name(flag: &str) -> Option<String> {
+    if let Some(rest) = flag.strip_prefix("-framework=") {
+        return (!rest.is_empty()).then(|| rest.to_owned());
+    }
+    if let Some(rest) = flag.strip_prefix("-lframework=") {
+        let name = rest.split(':').next().unwrap_or("");
+        return (!name.is_empty()).then(|| name.to_owned());
+    }
+    None
+}
+
+fn extract_build_script_framework_name(spec: &str) -> Option<String> {
+    let (kind, rest) = spec.split_once('=')?;
+    if !kind.starts_with("framework") {
+        return None;
+    }
+    let name = rest.split(':').next().unwrap_or("");
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 fn extract_native_lib_name(flag: &str) -> Option<String> {
@@ -2250,19 +2330,38 @@ pub extern "C" fn read_a() -> i64 {{ A.load(Ordering::SeqCst) }}
         );
 
         // Changing a separately linked native library file inside `lib_dirs`
-        // must change `compute_link_fingerprint`.
+        // (including a coexisting `.so` alongside `.a`) OR a framework binary
+        // inside `framework_dirs` must change `compute_link_fingerprint`.
         let tmp = tempfile::tempdir().unwrap();
         let lib_file = tmp.path().join("libext_native.a");
+        let so_file = tmp.path().join("libext_native.so");
+        let fw_dir = tmp.path().join("MyFw.framework");
+        std::fs::create_dir_all(&fw_dir).unwrap();
+        let fw_bin = fw_dir.join("MyFw");
         std::fs::write(&lib_file, b"v1-bytes").unwrap();
+        std::fs::write(&so_file, b"so-v1").unwrap();
+        std::fs::write(&fw_bin, b"fw-v1").unwrap();
         let link = ExtraLinkInputs {
             archives: vec![tmp.path().join("libprog.a")],
             lib_dirs: vec![tmp.path().to_path_buf()],
-            framework_dirs: vec![],
-            native_static_libs: vec!["-lext_native".to_string()],
+            framework_dirs: vec![tmp.path().to_path_buf()],
+            native_static_libs: vec![
+                "-lext_native".to_string(),
+                "-framework".to_string(),
+                "MyFw".to_string(),
+            ],
         };
-        let fp1 = compute_link_fingerprint(&link, &["static=ext_native".to_string()]).unwrap();
+        let fp1 = compute_link_fingerprint(&link, &["dylib=ext_native".to_string()]).unwrap();
         std::fs::write(&lib_file, b"v2-bytes").unwrap();
-        let fp2 = compute_link_fingerprint(&link, &["static=ext_native".to_string()]).unwrap();
+        let fp2 = compute_link_fingerprint(&link, &["dylib=ext_native".to_string()]).unwrap();
         assert_ne!(fp1, fp2);
+        // Editing only the `.so` while `.a` stays unchanged must still change the fingerprint.
+        std::fs::write(&so_file, b"so-v2").unwrap();
+        let fp3 = compute_link_fingerprint(&link, &["dylib=ext_native".to_string()]).unwrap();
+        assert_ne!(fp2, fp3);
+        // Editing only the `.framework` binary must also change the fingerprint.
+        std::fs::write(&fw_bin, b"fw-v2").unwrap();
+        let fp4 = compute_link_fingerprint(&link, &["dylib=ext_native".to_string()]).unwrap();
+        assert_ne!(fp3, fp4);
     }
 }
