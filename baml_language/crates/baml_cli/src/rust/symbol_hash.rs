@@ -38,7 +38,7 @@ use crate::native_link::ExtraLinkInputs;
 
 /// Schema version for on-disk symbol-hash snapshots. Bump whenever the hashing
 /// algorithm changes so stale snapshots are ignored safely.
-const SCHEMA_VERSION: u32 = 7;
+const SCHEMA_VERSION: u32 = 8;
 
 /// On-disk snapshot persisted at
 /// `.baml/rust/target/<triple>/<profile>/symbol-hashes/<commit_sha>.json`.
@@ -50,6 +50,11 @@ pub(crate) struct SymbolHashSnapshot {
     pub(crate) target_triple: String,
     pub(crate) rust_profile: String,
     pub(crate) strict: bool,
+    /// SHA-256 fingerprint of effective Cargo/Rust build configuration
+    /// (`CARGO_*`/`RUST*` env overrides, workspace `Cargo.toml`, toolchain
+    /// files, ancestor `.cargo/config*`, and `$CARGO_HOME/config*`) so Tier 2
+    /// never compares baselines built under incompatible Cargo settings.
+    pub(crate) cargo_config_fingerprint: String,
     /// Per-package connector hashes, keyed by the package's repo-relative path
     /// (with `/` separators; `""` when the package root is the repository root).
     pub(crate) packages: BTreeMap<String, PackageSymbolHashes>,
@@ -320,12 +325,14 @@ pub(crate) fn snapshot_path(home: &Path, triple: &str, profile: &str, commit_sha
 }
 
 /// Load a cached snapshot if it exists and matches the current toolchain, target,
-/// profile, and strictness. Returns `None` on miss or any mismatch.
+/// profile, strictness, and effective Cargo configuration. Returns `None` on
+/// miss or any mismatch.
 pub(crate) fn load_snapshot(
     home: &Path,
     triple: &str,
     profile: &str,
     strict: bool,
+    cargo_config_fingerprint: &str,
     commit_sha: &str,
 ) -> Option<SymbolHashSnapshot> {
     let path = snapshot_path(home, triple, profile, commit_sha);
@@ -337,6 +344,7 @@ pub(crate) fn load_snapshot(
         || snap.target_triple != triple
         || snap.rust_profile != profile
         || snap.strict != strict
+        || snap.cargo_config_fingerprint != cargo_config_fingerprint
     {
         return None;
     }
@@ -344,11 +352,13 @@ pub(crate) fn load_snapshot(
 }
 
 /// Atomically persist or merge `packages` into the snapshot file for `commit_sha`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn save_snapshot(
     home: &Path,
     triple: &str,
     profile: &str,
     strict: bool,
+    cargo_config_fingerprint: &str,
     commit_sha: &str,
     packages: BTreeMap<String, PackageSymbolHashes>,
 ) -> Result<()> {
@@ -356,16 +366,23 @@ pub(crate) fn save_snapshot(
         return Ok(());
     }
     let path = snapshot_path(home, triple, profile, commit_sha);
-    let mut snap = load_snapshot(home, triple, profile, strict, commit_sha).unwrap_or_else(|| {
-        SymbolHashSnapshot {
-            schema_version: SCHEMA_VERSION,
-            baml_version: baml_version::CANONICAL_VERSION.to_owned(),
-            rust_version: RUST_VERSION.to_owned(),
-            target_triple: triple.to_owned(),
-            rust_profile: profile.to_owned(),
-            strict,
-            packages: BTreeMap::new(),
-        }
+    let mut snap = load_snapshot(
+        home,
+        triple,
+        profile,
+        strict,
+        cargo_config_fingerprint,
+        commit_sha,
+    )
+    .unwrap_or_else(|| SymbolHashSnapshot {
+        schema_version: SCHEMA_VERSION,
+        baml_version: baml_version::CANONICAL_VERSION.to_owned(),
+        rust_version: RUST_VERSION.to_owned(),
+        target_triple: triple.to_owned(),
+        rust_profile: profile.to_owned(),
+        strict,
+        cargo_config_fingerprint: cargo_config_fingerprint.to_owned(),
+        packages: BTreeMap::new(),
     });
     for (pkg_key, hashes) in packages {
         snap.packages.insert(pkg_key, hashes);
@@ -489,6 +506,7 @@ pub(crate) fn diff_package_hashes(
 ///
 /// Returns `Err` if the archive cannot be parsed or any requested connector
 /// symbol is missing from the archive.
+#[cfg(test)]
 pub(crate) fn hash_staticlib_connectors(
     archive_path: &Path,
     program_name: &str,

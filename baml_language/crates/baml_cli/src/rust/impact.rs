@@ -248,11 +248,15 @@ pub(crate) fn narrow_with_tier2(
     let Ok(profile) = resolve_profile(&home, ctx.rust.rust_profile) else {
         return;
     };
+    let Some(cargo_config_fingerprint) = compute_cargo_config_fingerprint(&home.dir, top) else {
+        return;
+    };
     let Some(base_snap) = symbol_hash::load_snapshot(
         &home.dir,
         &ctx.target_triple,
         profile.as_str(),
         ctx.rust.strict,
+        &cargo_config_fingerprint,
         base_commit,
     ) else {
         return;
@@ -344,7 +348,7 @@ pub(crate) fn narrow_with_tier2(
     if !built.shared_features && (base_snap.packages.len() > 1 || all_packages.len() > 1) {
         return;
     }
-    let Some(archive_path) = built.link.archives.first() else {
+    let Some(archive_bytes) = built.archive_bytes.as_deref() else {
         return;
     };
     let Ok(link_fingerprint) =
@@ -363,7 +367,7 @@ pub(crate) fn narrow_with_tier2(
             continue;
         };
         let Ok(head_pkg) =
-            symbol_hash::hash_staticlib_connectors(archive_path, &built.program_name, &connectors)
+            symbol_hash::hash_archive_bytes(archive_bytes, &built.program_name, &connectors)
         else {
             continue;
         };
@@ -409,6 +413,9 @@ pub(crate) fn record_clean_symbol_hashes(
         return;
     }
     let Ok(profile) = resolve_profile(home, rust_options.rust_profile) else {
+        return;
+    };
+    let Some(cargo_config_fingerprint) = compute_cargo_config_fingerprint(&home.dir, &top) else {
         return;
     };
     let Ok(link_fingerprint) = symbol_hash::compute_link_fingerprint(link, linked_libs) else {
@@ -473,6 +480,7 @@ pub(crate) fn record_clean_symbol_hashes(
         target_triple,
         profile.as_str(),
         rust_options.strict,
+        &cargo_config_fingerprint,
         &head_commit,
         clean_hashes,
     );
@@ -979,29 +987,36 @@ fn hash_watched_path(path: &Path, home_dir: &Path) -> Option<String> {
     }
 }
 
-fn compute_tier1_fingerprint(
-    pkg_root: &Path,
-    home_dir: &Path,
-    top: &Path,
-    target_triple: &str,
-    profile: baml_db::manifest::RustProfile,
-    strict: bool,
-    closure: &CargoClosure,
-) -> Option<String> {
-    let pkg_rel = repo_rel_key(top, pkg_root)?;
+/// Resolve `$CARGO_HOME` if set (rejecting relative paths, which Cargo resolves
+/// against `program.dir` rather than the caller's cwd), or default to
+/// `$HOME/.cargo` / `$USERPROFILE/.cargo`.
+fn resolve_cargo_home_dir() -> Option<PathBuf> {
+    if let Some(val) = baml_env::os_var("CARGO_HOME") {
+        let p = PathBuf::from(val);
+        if !p.is_absolute() {
+            return None;
+        }
+        Some(p)
+    } else {
+        baml_env::os_var("HOME")
+            .or_else(|| baml_env::os_var("USERPROFILE"))
+            .map(|h| PathBuf::from(h).join(".cargo"))
+    }
+}
+
+/// Compute a SHA-256 fingerprint of all Cargo/Rust build configuration inputs
+/// (`CARGO_*`/`RUST*` env overrides, workspace `Cargo.toml`, toolchain files,
+/// ancestor `.cargo/config*`, and `$CARGO_HOME/config*`) shared by both Tier 1
+/// provenance keys and Tier 2 symbol-hash baselines.
+fn compute_cargo_config_fingerprint(home_dir: &Path, top: &Path) -> Option<String> {
     let mut hasher = Sha256::new();
-    hasher.update(b"baml-tier1-provenance-v1\0");
-    hasher.update(target_triple.as_bytes());
-    hasher.update([0]);
-    hasher.update(profile.as_str().as_bytes());
-    hasher.update([0, u8::from(strict), 0]);
-    hasher.update(pkg_rel.as_bytes());
-    hasher.update([0]);
+    hasher.update(b"baml-cargo-config-v1\0");
 
     // Hash ALL Cargo/Rust build-controlling environment variables (`CARGO_*`,
     // `RUSTFLAGS`, `RUSTC*`, `RUSTDOC*`, `RUSTUP_TOOLCHAIN`, etc.) so any
     // out-of-repo flag override such as `CARGO_BUILD_RUSTFLAGS` or
-    // `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` invalidates Tier 1 provenance.
+    // `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` invalidates both Tier 1 provenance and
+    // Tier 2 symbol-hash baselines.
     #[expect(
         clippy::disallowed_methods,
         reason = "Cargo reads CARGO_*/RUST* build overrides directly from the process environment"
@@ -1036,8 +1051,8 @@ fn compute_tier1_fingerprint(
 
     // Home Cargo / toolchain / ancestor `.cargo/config*` files (walking ALL
     // ancestors above `top` up to the filesystem root, plus `$CARGO_HOME` /
-    // `$HOME/.cargo` configs, so out-of-repo Cargo config changes also
-    // invalidate Tier 1 provenance).
+    // `$HOME/.cargo` configs, so out-of-repo Cargo config changes invalidate
+    // both Tier 1 provenance and Tier 2 baselines).
     hash_optional_file(&mut hasher, "home:Cargo.toml", &home_dir.join(CARGO_TOML))?;
     hash_optional_file(
         &mut hasher,
@@ -1095,27 +1110,39 @@ fn compute_tier1_fingerprint(
             )?;
         }
     }
-    // Resolve `CARGO_HOME`: Cargo interprets a relative `CARGO_HOME` against
-    // its own working directory (`program.dir`), which differs from the BAML
-    // process cwd. Refuse provenance when `CARGO_HOME` is relative so changes
-    // to `<program.dir>/<rel>/config.toml` can never be missed.
-    let cargo_home = if let Some(val) = baml_env::os_var("CARGO_HOME") {
-        let p = PathBuf::from(val);
-        if !p.is_absolute() {
-            return None;
-        }
-        p
-    } else {
-        baml_env::os_var("HOME")
-            .or_else(|| baml_env::os_var("USERPROFILE"))
-            .map(|h| PathBuf::from(h).join(".cargo"))?
-    };
+    let cargo_home = resolve_cargo_home_dir()?;
     hash_optional_external_config(
         &mut hasher,
         "cargo_home:config.toml",
         &cargo_home.join("config.toml"),
     )?;
     hash_optional_external_config(&mut hasher, "cargo_home:config", &cargo_home.join("config"))?;
+
+    Some(format!("{:x}", hasher.finalize()))
+}
+
+fn compute_tier1_fingerprint(
+    pkg_root: &Path,
+    home_dir: &Path,
+    top: &Path,
+    target_triple: &str,
+    profile: baml_db::manifest::RustProfile,
+    strict: bool,
+    closure: &CargoClosure,
+) -> Option<String> {
+    let pkg_rel = repo_rel_key(top, pkg_root)?;
+    let cargo_config_fp = compute_cargo_config_fingerprint(home_dir, top)?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"baml-tier1-provenance-v1\0");
+    hasher.update(target_triple.as_bytes());
+    hasher.update([0]);
+    hasher.update(profile.as_str().as_bytes());
+    hasher.update([0, u8::from(strict), 0]);
+    hasher.update(pkg_rel.as_bytes());
+    hasher.update([0]);
+    hasher.update(b"cargo_cfg\0");
+    hasher.update(cargo_config_fp.as_bytes());
+    hasher.update([0]);
 
     // Scoped `Cargo.lock` entries for this package's Cargo dependency closure.
     let lock_path = home_dir.join(CARGO_LOCK);
@@ -1370,9 +1397,8 @@ struct FileWriteStamp {
     ctime_nsec: i64,
 }
 
-fn file_write_stamp(path: &Path) -> Option<FileWriteStamp> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+fn meta_write_stamp(meta: &std::fs::Metadata) -> Option<FileWriteStamp> {
+    if !meta.is_file() {
         return None;
     }
     let modified = meta.modified().ok()?;
@@ -1396,30 +1422,70 @@ fn file_write_stamp(path: &Path) -> Option<FileWriteStamp> {
     }
 }
 
+fn file_write_stamp(path: &Path) -> Option<FileWriteStamp> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        return None;
+    }
+    meta_write_stamp(&meta)
+}
+
 fn collect_input_stamps(
     pkg_root: &Path,
     home_dir: &Path,
+    top: &Path,
     closure: &CargoClosure,
 ) -> Option<BTreeMap<PathBuf, Option<FileWriteStamp>>> {
     let mut stamps = BTreeMap::new();
     let baml_dir = home_dir.join(".baml");
     let home_lock = home_dir.join(CARGO_LOCK);
+    let stamp_in_repo_optional =
+        |stamps: &mut BTreeMap<PathBuf, Option<FileWriteStamp>>, path: PathBuf| -> Option<()> {
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => {
+                    stamps.insert(path.clone(), Some(file_write_stamp(&path)?));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    stamps.insert(path, None);
+                }
+                Err(_) => return None,
+            }
+            Some(())
+        };
+    let stamp_external_optional =
+        |stamps: &mut BTreeMap<PathBuf, Option<FileWriteStamp>>, path: PathBuf| -> Option<()> {
+            match std::fs::metadata(&path) {
+                Ok(meta) => {
+                    stamps.insert(path, Some(meta_write_stamp(&meta)?));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    stamps.insert(path, None);
+                }
+                Err(_) => return None,
+            }
+            Some(())
+        };
     for path in [
         home_dir.join(CARGO_TOML),
         home_lock.clone(),
         home_dir.join("rust-toolchain.toml"),
         home_dir.join("rust-toolchain"),
     ] {
-        match std::fs::symlink_metadata(&path) {
-            Ok(_) => {
-                stamps.insert(path.clone(), Some(file_write_stamp(&path)?));
+        stamp_in_repo_optional(&mut stamps, path)?;
+    }
+    for dir in home_dir.ancestors() {
+        for rel in [".cargo/config.toml", ".cargo/config"] {
+            let path = dir.join(rel);
+            if dir.starts_with(top) {
+                stamp_in_repo_optional(&mut stamps, path)?;
+            } else {
+                stamp_external_optional(&mut stamps, path)?;
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                stamps.insert(path, None);
-            }
-            Err(_) => return None,
         }
     }
+    let cargo_home = resolve_cargo_home_dir()?;
+    stamp_external_optional(&mut stamps, cargo_home.join("config.toml"))?;
+    stamp_external_optional(&mut stamps, cargo_home.join("config"))?;
     for local_dir in &closure.local_dirs {
         let canon = dunce::canonicalize(local_dir).ok()?;
         let is_pkg = canon == pkg_root;
@@ -1454,21 +1520,52 @@ fn collect_input_stamps(
     Some(stamps)
 }
 
-/// Verify that `path` (file or directory) has no file modified strictly after
-/// `cutoff`, rejecting inputs edited and reverted during Cargo.
+/// Verify that a file or directory's `mtime` (and Unix `ctime`) is not strictly
+/// newer than `cutoff`.
+fn meta_unmodified_since(meta: &std::fs::Metadata, cutoff: SystemTime) -> bool {
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    if modified > cutoff {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if let Ok(cutoff_epoch) = cutoff.duration_since(std::time::UNIX_EPOCH) {
+            let c_sec = meta.ctime();
+            let c_nsec = meta.ctime_nsec();
+            if c_sec >= 0 && c_nsec >= 0 {
+                let c_dur = std::time::Duration::new(
+                    c_sec.cast_unsigned(),
+                    u32::try_from(c_nsec).unwrap_or(u32::MAX),
+                );
+                if c_dur > cutoff_epoch {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Verify that `path` (file or directory) exists and has no directory or file
+/// modified strictly after `cutoff`, rejecting missing/transient watched paths
+/// and inputs edited, created, or reverted during Cargo.
 fn watched_path_unmodified_since(path: &Path, home_dir: &Path, cutoff: SystemTime) -> bool {
     let baml_dir = home_dir.join(".baml");
     let mut stack = vec![path.to_path_buf()];
     while let Some(cur) = stack.pop() {
-        let meta = match std::fs::symlink_metadata(&cur) {
-            Ok(m) => m,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return false,
+        let Ok(meta) = std::fs::symlink_metadata(&cur) else {
+            return false;
         };
         if meta.file_type().is_symlink() {
             return false;
         }
         if meta.is_dir() {
+            if !meta_unmodified_since(&meta, cutoff) {
+                return false;
+            }
             let target_dir = cur.join("target");
             let Ok(entries) = std::fs::read_dir(&cur) else {
                 return false;
@@ -1484,28 +1581,8 @@ fn watched_path_unmodified_since(path: &Path, home_dir: &Path, cutoff: SystemTim
                 stack.push(p);
             }
         } else if meta.is_file() {
-            let Ok(modified) = meta.modified() else {
+            if !meta_unmodified_since(&meta, cutoff) {
                 return false;
-            };
-            if modified > cutoff {
-                return false;
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt as _;
-                if let Ok(cutoff_epoch) = cutoff.duration_since(std::time::UNIX_EPOCH) {
-                    let c_sec = meta.ctime();
-                    let c_nsec = meta.ctime_nsec();
-                    if c_sec >= 0 && c_nsec >= 0 {
-                        let c_dur = std::time::Duration::new(
-                            c_sec.cast_unsigned(),
-                            u32::try_from(c_nsec).unwrap_or(u32::MAX),
-                        );
-                        if c_dur > cutoff_epoch {
-                            return false;
-                        }
-                    }
-                }
             }
         } else {
             return false;
@@ -1597,7 +1674,7 @@ pub(super) fn snapshot_pre_build_state(
         let Some(closure) = read_cargo_closure(&manifest_path, &home_dir, rust_options) else {
             continue;
         };
-        let Some(stamps) = collect_input_stamps(&pkg_root, &home_dir, &closure) else {
+        let Some(stamps) = collect_input_stamps(&pkg_root, &home_dir, &top, &closure) else {
             continue;
         };
         if let Some(fp) = compute_tier1_fingerprint(
@@ -1703,7 +1780,7 @@ pub(super) fn record_verified_tier1_inputs(
         let Some(pre_stamps) = pre.input_stamps.get(&pkg_root) else {
             continue;
         };
-        let Some(post_stamps) = collect_input_stamps(&pkg_root, &home_dir, &closure) else {
+        let Some(post_stamps) = collect_input_stamps(&pkg_root, &home_dir, &top, &closure) else {
             continue;
         };
         if post_stamps != *pre_stamps {

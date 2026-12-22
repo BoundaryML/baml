@@ -47,10 +47,11 @@ pub(crate) struct BuiltRust {
     /// Rust inputs and watched files were verified identical to `HEAD` BOTH
     /// before Cargo started and after Cargo finished.
     pub(crate) verified_head: Option<(String, BTreeSet<PathBuf>)>,
-    /// Immutable snapshot of the primary staticlib archive bytes read BEFORE
-    /// post-build cleanliness verification, so `HEAD` Tier 2 symbol hashing
-    /// never re-opens a mutable archive path that another build could replace.
-    pub(crate) verified_archive_bytes: Option<Vec<u8>>,
+    /// Immutable snapshot of the primary staticlib archive bytes read while
+    /// holding the per-program build lock, so neither Tier 2 discovery nor
+    /// `HEAD` snapshot recording ever re-opens a mutable archive path that
+    /// another build could replace concurrently.
+    pub(crate) archive_bytes: Option<Vec<u8>>,
 }
 
 /// Compiles `packages` for a program whose root package has its home at `home`.
@@ -173,16 +174,26 @@ fn build_program_inner(
         )
     };
     let mut shared_features = can_share;
+    // Hold an exclusive per-program build lock across Cargo execution and
+    // archive/dep-info capture so two concurrent builds of the same
+    // `program_<id>` cannot overwrite `libprogram_<id>.a` before this process
+    // reads it into memory. If locking is unavailable (e.g. lock-less network
+    // drive), proceed with the build normally but skip archive certification
+    // and Tier 2 narrowing.
+    let program_lock = lock_program_build(&program.dir);
     // Snapshot pre-build content-addressed Tier 1 fingerprints and git dirty
     // state BEFORE Cargo runs so post-build provenance and HEAD symbol-hash
     // recording can reject any concurrent source or watched-file edit made
     // while Cargo was compiling.
-    let pre_snapshot =
-        if !is_discovery && shared_features && output_kind == NativeOutputKind::Executable {
-            super::impact::snapshot_pre_build_state(home, all, triple, profile_enum, config.rust)
-        } else {
-            None
-        };
+    let pre_snapshot = if program_lock.is_some()
+        && !is_discovery
+        && shared_features
+        && output_kind == NativeOutputKind::Executable
+    {
+        super::impact::snapshot_pre_build_state(home, all, triple, profile_enum, config.rust)
+    } else {
+        None
+    };
     let mut output = run(shared_features)?;
     // Some `build.rs` scripts run a nightly Cargo, which then also believes that
     // it is another one.
@@ -204,20 +215,24 @@ fn build_program_inner(
         );
     }
     let compiled = Compiled::read(&output, &program.name)?;
-    // Capture an immutable in-memory copy of the compiled archive BEFORE
-    // running post-build cleanliness verification so a concurrent build
-    // replacing the archive path afterwards cannot tamper with HEAD snapshots.
-    let candidate_archive_bytes =
-        if pre_snapshot.is_some() && shared_features && output_kind == NativeOutputKind::Executable
-        {
-            compiled
-                .link
-                .archives
-                .first()
-                .and_then(|p| std::fs::read(p).ok())
-        } else {
-            None
-        };
+    // Capture an immutable in-memory copy of the compiled archive while still
+    // holding `program_lock` (and BEFORE post-build cleanliness verification)
+    // so a concurrent build replacing the archive path afterwards cannot
+    // tamper with either Tier 2 discovery or HEAD snapshot recording.
+    let candidate_archive_bytes = if program_lock.is_some()
+        && (is_discovery
+            || (pre_snapshot.is_some()
+                && shared_features
+                && output_kind == NativeOutputKind::Executable))
+    {
+        compiled
+            .link
+            .archives
+            .first()
+            .and_then(|p| std::fs::read(p).ok())
+    } else {
+        None
+    };
     // Best-effort recording of content-addressed Tier 1 provenance for
     // workspace-unified executable builds (never blocks or fails builds and
     // never modifies mutable shared state).
@@ -239,7 +254,8 @@ fn build_program_inner(
     } else {
         None
     };
-    let verified_archive_bytes = if verified_head.is_some() {
+    drop(program_lock);
+    let archive_bytes = if is_discovery || verified_head.is_some() {
         candidate_archive_bytes
     } else {
         None
@@ -261,8 +277,24 @@ fn build_program_inner(
         program_name: program.logical_name,
         shared_features,
         verified_head,
-        verified_archive_bytes,
+        archive_bytes,
     })
+}
+
+/// Acquires an exclusive per-program build lock so two concurrent builds of the
+/// same `program_<id>` cannot overwrite `libprogram_<id>.a` between Cargo
+/// exiting and this process reading the archive bytes into memory. Returns
+/// `None` if locking is unavailable (e.g. on a lock-less network drive).
+fn lock_program_build(program_dir: &Path) -> Option<std::fs::File> {
+    let path = program_dir.join(".build.lock");
+    let file = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .ok()?;
+    file.lock().ok()?;
+    Some(file)
 }
 
 /// Runs `cargo check` on the Rust that the users of `packages` wrote.

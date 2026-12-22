@@ -146,7 +146,7 @@ pub(crate) fn build_native_artifact(
             (baml, rust)
         });
         let built = built?;
-        if let Some(archive_bytes) = built.verified_archive_bytes.as_deref() {
+        if let Some(archive_bytes) = built.archive_bytes.as_deref() {
             rust::impact::record_clean_symbol_hashes(
                 db,
                 root,
