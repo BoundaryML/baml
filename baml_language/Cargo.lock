@@ -3374,13 +3374,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
 
 [[package]]
-name = "forked_aws_smithy_eventstream"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
-]
-
-[[package]]
 name = "form_urlencoded"
 version = "1.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8508,7 +8501,6 @@ dependencies = [
  "bex_str",
  "bex_vm_types",
  "bytes",
- "forked_aws_smithy_eventstream",
  "indexmap",
  "num-bigint",
  "tokio",

@@ -1,7 +1,6 @@
 [workspace]
 members = [
   "crates/*",
-  "forks/*",
   "sdks/cpp/sdkgen_cpp",
   "sdks/csharp/sdkgen_csharp",
   "sdks/go/sdkgen_go",
@@ -200,12 +199,6 @@ darwin-kperf-events = "0.1.0"
 anyhow = { version = "1" }
 async-trait = "0.1"
 askama = { version = "0.14.0" }
-# Slim replacement for the AWS Smithy eventstream crate, living in `forks/`.
-# Covers only what BAML needs (Bedrock ConverseStream binary framing) without
-# the Smithy runtime. See `forks/aws-smithy-eventstream/Cargo.toml`. The
-# dependency key keeps the upstream crate name so call sites import it
-# unchanged; the `package` is the `forked_*` crate.
-aws-smithy-eventstream = { path = "forks/aws-smithy-eventstream", package = "forked_aws_smithy_eventstream" }
 axum = { version = "0.8.4", default-features = false, features = [ "http1", "matched-path", "original-uri", "query", "tokio", "ws" ] }
 bitflags = "2"
 # Native `borsh` derives on the entire Program type graph (bex_vm_types +
@@ -300,7 +293,6 @@ fancy-regex = { version = "0.19" }
 # gitignore-aware directory walking (workspace project discovery in the LSP)
 ignore = { version = "0.4" }
 base64 = "0.22"
-crc32fast = "1.5"
 # LZ4 frames compress the bytecode that generated SDKs embed.
 lz4_flex = { version = "0.13" }
 bytecount = "0.6"

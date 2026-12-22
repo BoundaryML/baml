@@ -53,7 +53,7 @@ use crate::{
     collect_response_headers, duration_to_owned,
     messages::SSE_ERROR_BODY_LIMIT,
     optional_timeout_from_le_bytes,
-    sse::{SseEvent, SseParser},
+    sse::{SseEvent, StreamDecoder},
 };
 
 /// Validates and parses an HTTP method for `baml.http.{op}`.
@@ -1574,7 +1574,7 @@ pub(crate) struct SseInner {
     deadline: Option<Instant>,
     total_timeout: Option<Duration>,
     phase: SsePhase,
-    parser: SseParser,
+    parser: StreamDecoder,
     pending: Vec<SseEvent>,
     error: Option<HttpRequestError>,
     /// Held by the `next` that reads the body. hyper's body wakes only the
@@ -1585,13 +1585,18 @@ pub(crate) struct SseInner {
 }
 
 impl SseInner {
-    fn new(body: Incoming, deadline: Option<Instant>, total_timeout: Option<Duration>) -> Self {
+    fn new(
+        body: Incoming,
+        content_type: Option<&str>,
+        deadline: Option<Instant>,
+        total_timeout: Option<Duration>,
+    ) -> Self {
         Self {
             body: Some(body),
             deadline,
             total_timeout,
             phase: SsePhase::Live { has_more: false },
-            parser: SseParser::default(),
+            parser: StreamDecoder::for_content_type(content_type),
             pending: Vec::new(),
             error: None,
             reader: Arc::default(),
@@ -1866,15 +1871,16 @@ fn alloc_sse_stream<'s>(
         ResponseBodyState::Live(incoming) => Some(incoming),
         _ => None,
     };
+    let content_type = crate::sse::content_type_header(&resp.headers);
     let inner = match incoming {
-        Some(incoming) => SseInner::new(incoming, deadline, total_timeout),
+        Some(incoming) => SseInner::new(incoming, content_type, deadline, total_timeout),
         // `open_sse` only returns live bodies; an empty stream otherwise.
         None => SseInner {
             body: None,
             deadline: None,
             total_timeout: None,
             phase: SsePhase::Done,
-            parser: SseParser::default(),
+            parser: StreamDecoder::for_content_type(None),
             pending: Vec::new(),
             error: None,
             reader: Arc::default(),
@@ -3039,7 +3045,13 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         let ResponseBodyState::Live(body) = state else {
             panic!("a live body");
         };
-        Arc::new(Mutex::new(SseInner::new(body, deadline, total_timeout)))
+        let content_type = crate::sse::content_type_header(&resp.headers);
+        Arc::new(Mutex::new(SseInner::new(
+            body,
+            content_type,
+            deadline,
+            total_timeout,
+        )))
     }
 
     /// Starts `count` concurrent `next` calls, each reporting its result.
@@ -3254,5 +3266,79 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 "expected redirect from {base} to external HTTP host to be refused"
             );
         }
+    }
+
+    #[test]
+    fn sse_native_decodes_chunked_aws_eventstream() {
+        const EVENTSTREAM_HEAD: &str = concat!(
+            "HTTP/1.1 200 OK\r\n",
+            "Content-Type: application/vnd.amazon.eventstream\r\n",
+            "Transfer-Encoding: chunked\r\n",
+            "\r\n"
+        );
+        let f1 = crate::sse::encode_test_eventstream_frame(
+            &[
+                (":event-type", "contentBlockDelta"),
+                (":content-type", "application/json"),
+                (":message-type", "event"),
+            ],
+            br#"{"delta":{"text":"hello"}}"#,
+        );
+        let f2 = crate::sse::encode_test_eventstream_frame(
+            &[(":event-type", "messageStop"), (":message-type", "event")],
+            br#"{"stopReason":"end_turn"}"#,
+        );
+        let mut combined = f1.clone();
+        combined.extend_from_slice(&f2);
+        // Split right inside the first frame's prelude and mid-payload.
+        let split1 = 7;
+        let split2 = f1.len() + 10;
+
+        let batches = run_on_bex_scheduler(2, async move {
+            let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let _server = spawn_native(async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let _ = read_headers(&mut s).await;
+                s.write_all(EVENTSTREAM_HEAD.as_bytes()).await.unwrap();
+                for part in [
+                    &combined[..split1],
+                    &combined[split1..split2],
+                    &combined[split2..],
+                ] {
+                    let mut framed = format!("{:x}\r\n", part.len()).into_bytes();
+                    framed.extend_from_slice(part);
+                    framed.extend_from_slice(b"\r\n");
+                    s.write_all(&framed).await.unwrap();
+                    bex2_async_io::sleep(Duration::from_millis(5)).await;
+                }
+                s.write_all(b"0\r\n\r\n").await.unwrap();
+            });
+
+            let inner = open_test_sse(addr, Some(Duration::from_secs(5))).await;
+            let mut out = Vec::new();
+            loop {
+                match next_sse_batch(&inner).await {
+                    Ok(Some(batch)) => out.push(batch),
+                    Ok(None) => break,
+                    Err(err) => panic!("unexpected SSE error: {}", describe_sse(&Err(err))),
+                }
+            }
+            out
+        });
+
+        let joined = batches.join("");
+        assert!(
+            joined.contains(r#""event":"contentBlockDelta""#),
+            "missing delta event: {joined}"
+        );
+        assert!(
+            joined.contains(r#"\"text\":\"hello\""#),
+            "missing delta payload: {joined}"
+        );
+        assert!(
+            joined.contains(r#""event":"messageStop""#),
+            "missing stop event: {joined}"
+        );
     }
 }
