@@ -1872,13 +1872,27 @@ impl TestArgs {
         let mut empty = Vec::new();
         let mut unfinished = Vec::new();
         let mut refused_rendered: Vec<String> = Vec::new();
-        let mut remaining_runs = runs;
+        let mut remaining_runs: Vec<(Selected, TestInvocation, bool)> = runs
+            .into_iter()
+            .map(|(selected, invocation)| (selected, invocation, false))
+            .collect();
 
         'waves: while !remaining_runs.is_empty() {
+            // Bound speculative resolution to the first package previously hinted
+            // to break the wave (impure, non-short-circuiting) so N consecutive
+            // impure packages resolve in O(N) total work instead of O(N^2).
+            // Hints are strictly non-semantic: every wave still re-resolves its
+            // slice fresh from disk and detects any newly impure package.
+            let wave_len = remaining_runs
+                .iter()
+                .position(|(_, _, hint_break)| *hint_break)
+                .map_or(remaining_runs.len(), |idx| idx + 1);
+            let tail_runs = remaining_runs.split_off(wave_len);
+
             // 1. Resolve this wave's packages once.
             let mut slots = Vec::with_capacity(remaining_runs.len());
             let mut resolved_projects: Vec<ResolvedProject> = Vec::new();
-            for (selected, invocation) in remaining_runs {
+            for (selected, invocation, _) in remaining_runs {
                 match resolve_package(&selected) {
                     Ok(resolved) => {
                         let is_empty = resolved.package.files.is_empty()
@@ -2015,7 +2029,7 @@ impl TestArgs {
             let mut stopped_early = false;
             let mut seen_impure_executor = false;
             let mut tier2_blocked_by_earlier = false;
-            let mut next_wave_runs: Vec<(Selected, TestInvocation)> = Vec::new();
+            let mut next_wave_runs: Vec<(Selected, TestInvocation, bool)> = Vec::new();
             let mut planned_in_wave: std::collections::HashSet<usize> =
                 std::collections::HashSet::new();
 
@@ -2030,7 +2044,7 @@ impl TestArgs {
                 // fresh from disk TOGETHER in ONE shared Salsa DB instead of one
                 // DB per package, and without printing duplicate summaries.
                 if seen_impure_executor {
-                    let (selected, invocation) = match slot {
+                    let (selected, invocation, hint_wave_break) = match slot {
                         Slot::Empty {
                             selected,
                             invocation,
@@ -2040,14 +2054,42 @@ impl TestArgs {
                             selected,
                             invocation,
                             ..
-                        }
-                        | Slot::Resolved {
+                        } => (selected, *invocation, false),
+                        Slot::Resolved {
                             selected,
                             invocation,
-                            ..
-                        } => (selected, *invocation),
+                            resolved_idx,
+                        } => {
+                            let hint_break = if valid_worlds[resolved_idx]
+                                && let Some((db, roots)) = &shared_db
+                            {
+                                let is_pure =
+                                    crate::test_cache::is_package_pure(db, roots[resolved_idx]);
+                                let facts = computed_plan.static_facts.get(&resolved_idx).copied();
+                                let may_mutate = if invocation.list {
+                                    !is_pure && facts.is_none_or(|f| f.has_impure_discovery)
+                                } else {
+                                    !is_pure
+                                };
+                                let short_circuits = facts.is_some_and(|f| {
+                                    lib_overrides_valid
+                                        && can_short_circuit_package(
+                                            has_throwing_init[resolved_idx],
+                                            f,
+                                            computed_plan
+                                                .precomputed
+                                                .get(&resolved_idx)
+                                                .and_then(|p| p.selected.as_ref()),
+                                        )
+                                });
+                                !short_circuits && may_mutate
+                            } else {
+                                false
+                            };
+                            (selected, *invocation, hint_break)
+                        }
                     };
-                    next_wave_runs.push((selected, invocation));
+                    next_wave_runs.push((selected, invocation, hint_wave_break));
                     continue;
                 }
                 match slot {
@@ -2402,7 +2444,9 @@ impl TestArgs {
                         report.merge(part);
                         if immediate {
                             if let Some(summary) = &mut report.summary
-                                && (iter.peek().is_some() || !next_wave_runs.is_empty())
+                                && (iter.peek().is_some()
+                                    || !next_wave_runs.is_empty()
+                                    || !tail_runs.is_empty())
                             {
                                 summary.skipped_unknown = true;
                             }
@@ -2436,7 +2480,9 @@ impl TestArgs {
                         report.merge(part);
                         if immediate && exit != ExitCode::Success {
                             if let Some(summary) = &mut report.summary
-                                && (iter.peek().is_some() || !next_wave_runs.is_empty())
+                                && (iter.peek().is_some()
+                                    || !next_wave_runs.is_empty()
+                                    || !tail_runs.is_empty())
                             {
                                 summary.skipped_unknown = true;
                             }
@@ -3031,7 +3077,8 @@ impl TestArgs {
                                 if let Some(summary) = &mut report.summary
                                     && (pos + 1 < run_len
                                         || iter.peek().is_some()
-                                        || !next_wave_runs.is_empty())
+                                        || !next_wave_runs.is_empty()
+                                        || !tail_runs.is_empty())
                                 {
                                     summary.skipped_unknown = true;
                                 }
@@ -3104,7 +3151,9 @@ impl TestArgs {
                         report.merge(part);
                         if immediate && ran != ExitCode::Success {
                             if let Some(summary) = &mut report.summary
-                                && (iter.peek().is_some() || !next_wave_runs.is_empty())
+                                && (iter.peek().is_some()
+                                    || !next_wave_runs.is_empty()
+                                    || !tail_runs.is_empty())
                             {
                                 summary.skipped_unknown = true;
                             }
@@ -3128,6 +3177,7 @@ impl TestArgs {
             if stopped_by_immediate {
                 break 'waves;
             }
+            next_wave_runs.extend(tail_runs);
             remaining_runs = next_wave_runs;
         }
 
@@ -3240,13 +3290,27 @@ impl TestArgs {
         let mut empty = Vec::new();
         let mut unfinished = Vec::new();
         let mut refused_rendered: Vec<String> = Vec::new();
-        let mut remaining_runs = runs;
+        let mut remaining_runs: Vec<(Selected, TestInvocation, bool)> = runs
+            .into_iter()
+            .map(|(selected, invocation)| (selected, invocation, false))
+            .collect();
 
         'waves: while !remaining_runs.is_empty() {
+            // Bound speculative resolution to the first package previously hinted
+            // to break the wave (impure, non-short-circuiting) so N consecutive
+            // impure packages resolve in O(N) total work instead of O(N^2).
+            // Hints are strictly non-semantic: every wave still re-resolves its
+            // slice fresh from disk and detects any newly impure package.
+            let wave_len = remaining_runs
+                .iter()
+                .position(|(_, _, hint_break)| *hint_break)
+                .map_or(remaining_runs.len(), |idx| idx + 1);
+            let tail_runs = remaining_runs.split_off(wave_len);
+
             // 1. Resolve this wave's packages once.
             let mut slots = Vec::with_capacity(remaining_runs.len());
             let mut resolved_projects: Vec<ResolvedProject> = Vec::new();
-            for (selected, invocation) in remaining_runs {
+            for (selected, invocation, _) in remaining_runs {
                 match resolve_package(&selected) {
                     Ok(resolved) => {
                         let is_empty = resolved.package.files.is_empty()
@@ -3361,7 +3425,7 @@ impl TestArgs {
             let mut actions: Vec<VmAction> = Vec::with_capacity(slots.len());
             let mut stopped_early = false;
             let mut seen_impure_executor = false;
-            let mut next_wave_runs: Vec<(Selected, TestInvocation)> = Vec::new();
+            let mut next_wave_runs: Vec<(Selected, TestInvocation, bool)> = Vec::new();
             let mut planned_in_wave: std::collections::HashSet<usize> =
                 std::collections::HashSet::new();
             let mut active_vm_indices: Vec<(usize, String)> = Vec::new();
@@ -3379,7 +3443,7 @@ impl TestArgs {
                 // disk TOGETHER in ONE shared Salsa DB instead of one DB per
                 // package.
                 if seen_impure_executor {
-                    let (selected, invocation) = match slot {
+                    let (selected, invocation, hint_wave_break) = match slot {
                         Slot::Empty {
                             selected,
                             invocation,
@@ -3389,14 +3453,44 @@ impl TestArgs {
                             selected,
                             invocation,
                             ..
-                        }
-                        | Slot::Resolved {
+                        } => (selected, *invocation, false),
+                        Slot::Resolved {
                             selected,
                             invocation,
-                            ..
-                        } => (selected, *invocation),
+                            resolved_idx,
+                        } => {
+                            let hint_break = if valid_worlds[resolved_idx]
+                                && let Some((db, roots)) = &shared_db
+                            {
+                                let is_pure =
+                                    crate::test_cache::is_package_pure(db, roots[resolved_idx]);
+                                let facts = computed_plan.static_facts.get(&resolved_idx).copied();
+                                let may_mutate = if invocation.list {
+                                    !is_pure && facts.is_none_or(|f| f.has_impure_discovery)
+                                } else {
+                                    !is_pure
+                                };
+                                let lib_overrides_ok =
+                                    !invocation.native && invocation.recipe.is_none();
+                                let short_circuits = facts.is_some_and(|f| {
+                                    lib_overrides_ok
+                                        && can_short_circuit_package(
+                                            has_throwing_init[resolved_idx],
+                                            f,
+                                            computed_plan
+                                                .precomputed
+                                                .get(&resolved_idx)
+                                                .and_then(|p| p.selected.as_ref()),
+                                        )
+                                });
+                                !short_circuits && may_mutate
+                            } else {
+                                false
+                            };
+                            (selected, *invocation, hint_break)
+                        }
                     };
-                    next_wave_runs.push((selected, invocation));
+                    next_wave_runs.push((selected, invocation, hint_wave_break));
                     continue;
                 }
                 match slot {
@@ -3647,7 +3741,9 @@ impl TestArgs {
                         report.merge(part);
                         if immediate {
                             if let Some(summary) = &mut report.summary
-                                && (iter.peek().is_some() || !next_wave_runs.is_empty())
+                                && (iter.peek().is_some()
+                                    || !next_wave_runs.is_empty()
+                                    || !tail_runs.is_empty())
                             {
                                 summary.skipped_unknown = true;
                             }
@@ -3681,7 +3777,9 @@ impl TestArgs {
                         report.merge(part);
                         if immediate && exit != ExitCode::Success {
                             if let Some(summary) = &mut report.summary
-                                && (iter.peek().is_some() || !next_wave_runs.is_empty())
+                                && (iter.peek().is_some()
+                                    || !next_wave_runs.is_empty()
+                                    || !tail_runs.is_empty())
                             {
                                 summary.skipped_unknown = true;
                             }
@@ -3825,7 +3923,9 @@ impl TestArgs {
                             report.merge(part);
                             if immediate && exit != ExitCode::Success {
                                 if let Some(summary) = &mut report.summary
-                                    && (iter.peek().is_some() || !next_wave_runs.is_empty())
+                                    && (iter.peek().is_some()
+                                        || !next_wave_runs.is_empty()
+                                        || !tail_runs.is_empty())
                                 {
                                     summary.skipped_unknown = true;
                                 }
@@ -3897,7 +3997,9 @@ impl TestArgs {
                         report.merge(part);
                         if immediate && ran != ExitCode::Success {
                             if let Some(summary) = &mut report.summary
-                                && (iter.peek().is_some() || !next_wave_runs.is_empty())
+                                && (iter.peek().is_some()
+                                    || !next_wave_runs.is_empty()
+                                    || !tail_runs.is_empty())
                             {
                                 summary.skipped_unknown = true;
                             }
@@ -3921,6 +4023,7 @@ impl TestArgs {
             if stopped_by_immediate {
                 break 'waves;
             }
+            next_wave_runs.extend(tail_runs);
             remaining_runs = next_wave_runs;
         }
 
@@ -4174,64 +4277,6 @@ impl TestArgs {
             unhandled: Arc<AtomicUsize>,
         }
 
-        let mut prepared = Vec::with_capacity(batch.len());
-        for (name, label, _immediate, list, resolved_idx, invocation, precomputed) in batch {
-            let priorities = priorities_by_idx.remove(&resolved_idx).unwrap_or_default();
-            let unhandled = Arc::new(AtomicUsize::new(0));
-            let unhandled_for_handler = Arc::clone(&unhandled);
-            let engine = (|| -> Result<Arc<BexEngine>> {
-                let root = roots[resolved_idx];
-                let resolved = &resolved_projects[resolved_idx];
-                let world = baml_db::CheckedWorld::check(diagnostics, root)
-                    .map_err(|_| anyhow!("package failed diagnostics"))?;
-                let vm_opt = invocation.opt.map_or(
-                    crate::project_session::CLI_OPT_LEVEL,
-                    TestOptLevel::to_mir_opt_level,
-                );
-                let mut program = world
-                    .compile(vm_opt)
-                    .map_err(|e| anyhow!("compilation failed: {e}"))?;
-                let build = crate::build_record::provider(
-                    db,
-                    root,
-                    &mut program,
-                    btel_types::BuildOrigin::Test,
-                );
-                let engine = Arc::new(
-                    crate::runtime_telemetry::create_engine(
-                        program,
-                        Vec::new(),
-                        &resolved.package.root,
-                        resolved_sources(resolved),
-                        build,
-                    )
-                    .context("failed to create engine")?,
-                );
-                engine.set_unhandled_spawn_error_handler(Some(Arc::new(move |report| {
-                    let cancelled = report.cancelled;
-                    let error = report.into_engine_error();
-                    if cancelled {
-                        eprintln!("WARN cancelled spawned task failed: {error}");
-                    } else {
-                        eprintln!("FAIL testing::unhandled_spawn_error");
-                        eprintln!("  => {error}");
-                        unhandled_for_handler.fetch_add(1, Ordering::SeqCst);
-                    }
-                })));
-                Ok(engine)
-            })();
-            prepared.push(PreparedVm {
-                name,
-                label,
-                list,
-                invocation: *invocation,
-                precomputed: *precomputed,
-                priorities,
-                engine,
-                unhandled,
-            });
-        }
-
         enum AsyncOutcome {
             CompileErr(anyhow::Error),
             DiscoveryErr(String),
@@ -4244,324 +4289,400 @@ impl TestArgs {
             Empty,
         }
 
-        let mut async_outcomes: Vec<Option<AsyncOutcome>> =
-            (0..prepared.len()).map(|_| None).collect();
-
-        rt.block_on(async {
-            let sem = Arc::new(tokio::sync::Semaphore::new(active_pkgs));
-            let mut join_set = tokio::task::JoinSet::new();
-            for (pos, item) in prepared.iter().enumerate() {
-                let Ok(engine) = &item.engine else {
-                    continue;
-                };
-                let engine = Arc::clone(engine);
-                let sem = Arc::clone(&sem);
-                let invocation = item.invocation.clone();
-                let selected = item.precomputed.selected.clone();
-                let fail_fast = item.precomputed.fail_fast;
-                let priorities = item.priorities.clone();
-                join_set.spawn(async move {
-                    let _permit = sem
-                        .acquire_owned()
-                        .await
-                        .expect("concurrency semaphore is never closed");
-                    let cancel = CancellationToken::new();
-                    let registry = match engine
-                        .call_function_bound_args(
-                            "testing.registry",
-                            vec![bex_engine::BexCallArg::OmittedDefault],
-                            FunctionCallContextBuilder::new(CallId::next())
-                                .with_cancel_token(cancel.clone())
-                                .build(),
-                            false,
+        // Compile, run, and shut down in bounded chunks of `active_pkgs` so at
+        // most `active_pkgs` compiled `BexEngine`s are live in memory at once
+        // while preserving exact canonical package order.
+        let mut results = Vec::with_capacity(batch.len());
+        let mut remaining = batch.into_iter();
+        loop {
+            let mut prepared = Vec::with_capacity(active_pkgs);
+            for (name, label, _immediate, list, resolved_idx, invocation, precomputed) in
+                remaining.by_ref().take(active_pkgs)
+            {
+                let priorities = priorities_by_idx.remove(&resolved_idx).unwrap_or_default();
+                let unhandled = Arc::new(AtomicUsize::new(0));
+                let unhandled_for_handler = Arc::clone(&unhandled);
+                let engine = (|| -> Result<Arc<BexEngine>> {
+                    let root = roots[resolved_idx];
+                    let resolved = &resolved_projects[resolved_idx];
+                    let world = baml_db::CheckedWorld::check(diagnostics, root)
+                        .map_err(|_| anyhow!("package failed diagnostics"))?;
+                    let vm_opt = invocation.opt.map_or(
+                        crate::project_session::CLI_OPT_LEVEL,
+                        TestOptLevel::to_mir_opt_level,
+                    );
+                    let mut program = world
+                        .compile(vm_opt)
+                        .map_err(|e| anyhow!("compilation failed: {e}"))?;
+                    let build = crate::build_record::provider(
+                        db,
+                        root,
+                        &mut program,
+                        btel_types::BuildOrigin::Test,
+                    );
+                    let engine = Arc::new(
+                        crate::runtime_telemetry::create_engine(
+                            program,
+                            Vec::new(),
+                            &resolved.package.root,
+                            resolved_sources(resolved),
+                            build,
                         )
-                        .await
-                    {
-                        Ok(handle @ BexExternalValue::Handle(_)) => Some(handle),
-                        Ok(other) => {
-                            return (
-                                pos,
-                                AsyncOutcome::UnexpectedRegistry(other.type_name().to_string()),
-                            );
+                        .context("failed to create engine")?,
+                    );
+                    engine.set_unhandled_spawn_error_handler(Some(Arc::new(move |report| {
+                        let cancelled = report.cancelled;
+                        let error = report.into_engine_error();
+                        if cancelled {
+                            eprintln!("WARN cancelled spawned task failed: {error}");
+                        } else {
+                            eprintln!("FAIL testing::unhandled_spawn_error");
+                            eprintln!("  => {error}");
+                            unhandled_for_handler.fetch_add(1, Ordering::SeqCst);
                         }
-                        Err(e) => return (pos, AsyncOutcome::DiscoveryErr(e.to_string())),
-                    };
+                    })));
+                    Ok(engine)
+                })();
+                prepared.push(PreparedVm {
+                    name,
+                    label,
+                    list,
+                    invocation: *invocation,
+                    precomputed: *precomputed,
+                    priorities,
+                    engine,
+                    unhandled,
+                });
+            }
+            if prepared.is_empty() {
+                break;
+            }
 
-                    if let (Some(reg), Some(sel)) = (&registry, &selected) {
-                        let call_ctx = FunctionCallContextBuilder::new(CallId::next())
-                            .with_cancel_token(cancel.clone())
-                            .build();
-                        if let Err(e) = engine
-                            .call_function(
-                                "testing.TestRegistry.retain_site_tree",
-                                vec![
-                                    reg.clone(),
-                                    string_array(&sel.sites),
-                                    nested_only_map(&sel.nested_only),
-                                    sel.known
-                                        .as_deref()
-                                        .map_or(BexExternalValue::Null, string_array),
-                                ],
-                                call_ctx,
-                                true,
+            let mut async_outcomes: Vec<Option<AsyncOutcome>> =
+                (0..prepared.len()).map(|_| None).collect();
+
+            rt.block_on(async {
+                let mut join_set = tokio::task::JoinSet::new();
+                for (pos, item) in prepared.iter().enumerate() {
+                    let Ok(engine) = &item.engine else {
+                        continue;
+                    };
+                    let engine = Arc::clone(engine);
+                    let invocation = item.invocation.clone();
+                    let selected = item.precomputed.selected.clone();
+                    let fail_fast = item.precomputed.fail_fast;
+                    let priorities = item.priorities.clone();
+                    join_set.spawn(async move {
+                        let cancel = CancellationToken::new();
+                        let registry = match engine
+                            .call_function_bound_args(
+                                "testing.registry",
+                                vec![bex_engine::BexCallArg::OmittedDefault],
+                                FunctionCallContextBuilder::new(CallId::next())
+                                    .with_cancel_token(cancel.clone())
+                                    .build(),
+                                false,
                             )
                             .await
                         {
-                            return (
-                                pos,
-                                AsyncOutcome::RetainErr(format!("retain_site_tree failed: {e}")),
-                            );
-                        }
-                    }
-
-                    let Some(reg) = registry else {
-                        return (pos, AsyncOutcome::Empty);
-                    };
-
-                    let [priority_names, priority_values] = priority_arguments(&priorities);
-                    let log_output = LogOutput::status(invocation.logs, "test");
-                    let (call_ctx, logger) = log_output.call_context(
-                        FunctionCallContextBuilder::new(CallId::next())
-                            .with_cancel_token(cancel.clone()),
-                    );
-                    if invocation.list {
-                        let list_fut = engine.call_function(
-                            "testing.TestRegistry.list_filtered_ranked",
-                            vec![
-                                reg,
-                                string_array(&invocation.profile_include),
-                                string_array(&invocation.profile_exclude),
-                                string_array(&invocation.cli_include),
-                                string_array(&invocation.cli_exclude),
-                                priority_names,
-                                priority_values,
-                            ],
-                            call_ctx,
-                            true,
-                        );
-                        let list_res =
-                            poll_with_periodic_logs(list_fut, log_output, logger.as_ref()).await;
-                        let value = match list_res {
-                            Ok(v) => v,
-                            Err(e) => {
+                            Ok(handle @ BexExternalValue::Handle(_)) => Some(handle),
+                            Ok(other) => {
                                 return (
                                     pos,
-                                    AsyncOutcome::ListErr(format!(
-                                        "list_filtered_ranked failed: {e}"
+                                    AsyncOutcome::UnexpectedRegistry(other.type_name().to_string()),
+                                );
+                            }
+                            Err(e) => return (pos, AsyncOutcome::DiscoveryErr(e.to_string())),
+                        };
+
+                        if let (Some(reg), Some(sel)) = (&registry, &selected) {
+                            let call_ctx = FunctionCallContextBuilder::new(CallId::next())
+                                .with_cancel_token(cancel.clone())
+                                .build();
+                            if let Err(e) = engine
+                                .call_function(
+                                    "testing.TestRegistry.retain_site_tree",
+                                    vec![
+                                        reg.clone(),
+                                        string_array(&sel.sites),
+                                        nested_only_map(&sel.nested_only),
+                                        sel.known
+                                            .as_deref()
+                                            .map_or(BexExternalValue::Null, string_array),
+                                    ],
+                                    call_ctx,
+                                    true,
+                                )
+                                .await
+                            {
+                                return (
+                                    pos,
+                                    AsyncOutcome::RetainErr(format!(
+                                        "retain_site_tree failed: {e}"
                                     )),
                                 );
                             }
+                        }
+
+                        let Some(reg) = registry else {
+                            return (pos, AsyncOutcome::Empty);
                         };
-                        let BexExternalValue::Tuple { items, .. } = value else {
-                            return (
-                                pos,
-                                AsyncOutcome::ListErr(
-                                    "expected test names and their priorities".to_string(),
-                                ),
-                            );
-                        };
-                        let [names, prios] = items.as_slice() else {
-                            return (
-                                pos,
-                                AsyncOutcome::ListErr(
-                                    "expected test names and their priorities".to_string(),
-                                ),
-                            );
-                        };
-                        let prios = float_map_values(prios);
-                        let results = string_array_values(names)
-                            .into_iter()
-                            .map(|id| TestResult {
-                                package: None,
-                                priority: prios.get(&id).copied(),
-                                id,
-                                status: None,
-                                duration_ms: None,
-                            })
-                            .collect();
-                        (pos, AsyncOutcome::Listed(results))
-                    } else {
-                        let run_fut = engine.call_function(
-                            "testing.TestRegistry.run_filtered",
-                            vec![
-                                reg,
-                                string_array(&invocation.profile_include),
-                                string_array(&invocation.profile_exclude),
-                                string_array(&invocation.cli_include),
-                                string_array(&invocation.cli_exclude),
-                                BexExternalValue::Int(per_pkg_conc),
-                                BexExternalValue::Int(test_timeout_ms),
-                                priority_names,
-                                priority_values,
-                                BexExternalValue::String(fail_fast.as_str().into()),
-                                BexExternalValue::Float(invocation.fail_fast_ratio),
-                            ],
-                            call_ctx,
-                            true,
+
+                        let [priority_names, priority_values] = priority_arguments(&priorities);
+                        let log_output = LogOutput::status(invocation.logs, "test");
+                        let (call_ctx, logger) = log_output.call_context(
+                            FunctionCallContextBuilder::new(CallId::next())
+                                .with_cancel_token(cancel.clone()),
                         );
-                        let run_res =
-                            poll_with_periodic_logs(run_fut, log_output, logger.as_ref()).await;
-                        match run_res {
-                            Ok(val) => (pos, AsyncOutcome::RunValue(Box::new(val))),
-                            Err(e) => (
-                                pos,
-                                AsyncOutcome::RunErr(format!("run_filtered failed: {e}")),
-                            ),
+                        if invocation.list {
+                            let list_fut = engine.call_function(
+                                "testing.TestRegistry.list_filtered_ranked",
+                                vec![
+                                    reg,
+                                    string_array(&invocation.profile_include),
+                                    string_array(&invocation.profile_exclude),
+                                    string_array(&invocation.cli_include),
+                                    string_array(&invocation.cli_exclude),
+                                    priority_names,
+                                    priority_values,
+                                ],
+                                call_ctx,
+                                true,
+                            );
+                            let list_res =
+                                poll_with_periodic_logs(list_fut, log_output, logger.as_ref())
+                                    .await;
+                            let value = match list_res {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    return (
+                                        pos,
+                                        AsyncOutcome::ListErr(format!(
+                                            "list_filtered_ranked failed: {e}"
+                                        )),
+                                    );
+                                }
+                            };
+                            let BexExternalValue::Tuple { items, .. } = value else {
+                                return (
+                                    pos,
+                                    AsyncOutcome::ListErr(
+                                        "expected test names and their priorities".to_string(),
+                                    ),
+                                );
+                            };
+                            let [names, prios] = items.as_slice() else {
+                                return (
+                                    pos,
+                                    AsyncOutcome::ListErr(
+                                        "expected test names and their priorities".to_string(),
+                                    ),
+                                );
+                            };
+                            let prios = float_map_values(prios);
+                            let results = string_array_values(names)
+                                .into_iter()
+                                .map(|id| TestResult {
+                                    package: None,
+                                    priority: prios.get(&id).copied(),
+                                    id,
+                                    status: None,
+                                    duration_ms: None,
+                                })
+                                .collect();
+                            (pos, AsyncOutcome::Listed(results))
+                        } else {
+                            let run_fut = engine.call_function(
+                                "testing.TestRegistry.run_filtered",
+                                vec![
+                                    reg,
+                                    string_array(&invocation.profile_include),
+                                    string_array(&invocation.profile_exclude),
+                                    string_array(&invocation.cli_include),
+                                    string_array(&invocation.cli_exclude),
+                                    BexExternalValue::Int(per_pkg_conc),
+                                    BexExternalValue::Int(test_timeout_ms),
+                                    priority_names,
+                                    priority_values,
+                                    BexExternalValue::String(fail_fast.as_str().into()),
+                                    BexExternalValue::Float(invocation.fail_fast_ratio),
+                                ],
+                                call_ctx,
+                                true,
+                            );
+                            let run_res =
+                                poll_with_periodic_logs(run_fut, log_output, logger.as_ref()).await;
+                            match run_res {
+                                Ok(val) => (pos, AsyncOutcome::RunValue(Box::new(val))),
+                                Err(e) => (
+                                    pos,
+                                    AsyncOutcome::RunErr(format!("run_filtered failed: {e}")),
+                                ),
+                            }
                         }
+                    });
+                }
+                while let Some(res) = join_set.join_next().await {
+                    if let Ok((pos, outcome)) = res {
+                        async_outcomes[pos] = Some(outcome);
                     }
-                });
-            }
-            while let Some(res) = join_set.join_next().await {
-                if let Ok((pos, outcome)) = res {
-                    async_outcomes[pos] = Some(outcome);
                 }
-            }
-        });
-
-        // Finalize and shutdown engines in canonical package order.
-        let mut results = Vec::with_capacity(prepared.len());
-        for (item, outcome_slot) in prepared.into_iter().zip(async_outcomes) {
-            let mut part = TestReport {
-                why: item.precomputed.why,
-                ..Default::default()
-            };
-            let engine = match item.engine {
-                Ok(e) => e,
-                Err(err) => {
-                    crate::reporter::print_anyhow_error(&err);
-                    results.push((item.name, item.label, item.list, ExitCode::Failure, part));
-                    continue;
-                }
-            };
-            let outcome = outcome_slot.unwrap_or_else(|| {
-                AsyncOutcome::CompileErr(anyhow!("concurrent test task panicked"))
             });
-            let shutdown = |proc_status: bex_engine::ProcessStatus| -> usize {
-                crate::shutdown::shutdown_engine(
-                    rt,
-                    &engine,
-                    reporter,
-                    proc_status,
-                    self.shutdown.shutdown_timeout,
-                );
-                if let Some(error) = engine.initial_cloud_authorization_error() {
-                    crate::reporter::print_error(format_args!("{error}"));
-                    return item.unhandled.load(Ordering::SeqCst).saturating_add(1);
-                }
-                item.unhandled.load(Ordering::SeqCst)
-            };
 
-            let exit = match outcome {
-                AsyncOutcome::CompileErr(e) => {
-                    crate::reporter::print_anyhow_error(&e);
-                    shutdown(bex_engine::ProcessStatus::Error);
-                    ExitCode::Failure
-                }
-                AsyncOutcome::DiscoveryErr(e) => {
-                    crate::reporter::print_error(format_args!("testset discovery failed: {e}"));
-                    shutdown(bex_engine::ProcessStatus::Error);
-                    ExitCode::Failure
-                }
-                AsyncOutcome::RetainErr(e) => {
-                    crate::reporter::print_error(format_args!("{e}"));
-                    shutdown(bex_engine::ProcessStatus::Error);
-                    ExitCode::Failure
-                }
-                AsyncOutcome::UnexpectedRegistry(ty) => {
-                    reporter.warning(format_args!("unexpected testing.registry result: {ty}"));
-                    let mut summary = TestSummary::default();
-                    let unhandled = shutdown(bex_engine::ProcessStatus::Success);
-                    if item.list {
-                        if unhandled != 0 {
-                            ExitCode::Failure
-                        } else {
-                            ExitCode::Success
-                        }
-                    } else {
-                        let mut command_failed = false;
-                        if unhandled != 0 {
-                            summary.failed += unhandled;
-                            summary.total += unhandled;
-                            command_failed = true;
-                            summary.outcome = "fail".to_owned();
-                        }
-                        finalize_test_report(summary, command_failed, &item.priorities, &mut part)
+            // Finalize and shutdown this chunk's engines in canonical package order.
+            for (item, outcome_slot) in prepared.into_iter().zip(async_outcomes) {
+                let mut part = TestReport {
+                    why: item.precomputed.why,
+                    ..Default::default()
+                };
+                let engine = match item.engine {
+                    Ok(e) => e,
+                    Err(err) => {
+                        crate::reporter::print_anyhow_error(&err);
+                        results.push((item.name, item.label, item.list, ExitCode::Failure, part));
+                        continue;
                     }
-                }
-                AsyncOutcome::ListErr(e) => {
-                    crate::reporter::print_error(format_args!("failed to list tests: {e}"));
-                    shutdown(bex_engine::ProcessStatus::Error);
-                    ExitCode::Failure
-                }
-                AsyncOutcome::Listed(names) => {
-                    if shutdown(bex_engine::ProcessStatus::Success) != 0 {
+                };
+                let outcome = outcome_slot.unwrap_or_else(|| {
+                    AsyncOutcome::CompileErr(anyhow!("concurrent test task panicked"))
+                });
+                let shutdown = |proc_status: bex_engine::ProcessStatus| -> usize {
+                    crate::shutdown::shutdown_engine(
+                        rt,
+                        &engine,
+                        reporter,
+                        proc_status,
+                        self.shutdown.shutdown_timeout,
+                    );
+                    if let Some(error) = engine.initial_cloud_authorization_error() {
+                        crate::reporter::print_error(format_args!("{error}"));
+                        return item.unhandled.load(Ordering::SeqCst).saturating_add(1);
+                    }
+                    item.unhandled.load(Ordering::SeqCst)
+                };
+
+                let exit = match outcome {
+                    AsyncOutcome::CompileErr(e) => {
+                        crate::reporter::print_anyhow_error(&e);
+                        shutdown(bex_engine::ProcessStatus::Error);
                         ExitCode::Failure
-                    } else {
-                        let st = list_tests(names, &mut part);
-                        attach_priorities(&mut part, &item.priorities);
-                        st
                     }
-                }
-                AsyncOutcome::Empty => {
-                    let unhandled = shutdown(bex_engine::ProcessStatus::Success);
-                    if item.list {
-                        if unhandled != 0 {
+                    AsyncOutcome::DiscoveryErr(e) => {
+                        crate::reporter::print_error(format_args!("testset discovery failed: {e}"));
+                        shutdown(bex_engine::ProcessStatus::Error);
+                        ExitCode::Failure
+                    }
+                    AsyncOutcome::RetainErr(e) => {
+                        crate::reporter::print_error(format_args!("{e}"));
+                        shutdown(bex_engine::ProcessStatus::Error);
+                        ExitCode::Failure
+                    }
+                    AsyncOutcome::UnexpectedRegistry(ty) => {
+                        reporter.warning(format_args!("unexpected testing.registry result: {ty}"));
+                        let mut summary = TestSummary::default();
+                        let unhandled = shutdown(bex_engine::ProcessStatus::Success);
+                        if item.list {
+                            if unhandled != 0 {
+                                ExitCode::Failure
+                            } else {
+                                ExitCode::Success
+                            }
+                        } else {
+                            let mut command_failed = false;
+                            if unhandled != 0 {
+                                summary.failed += unhandled;
+                                summary.total += unhandled;
+                                command_failed = true;
+                                summary.outcome = "fail".to_owned();
+                            }
+                            finalize_test_report(
+                                summary,
+                                command_failed,
+                                &item.priorities,
+                                &mut part,
+                            )
+                        }
+                    }
+                    AsyncOutcome::ListErr(e) => {
+                        crate::reporter::print_error(format_args!("failed to list tests: {e}"));
+                        shutdown(bex_engine::ProcessStatus::Error);
+                        ExitCode::Failure
+                    }
+                    AsyncOutcome::Listed(names) => {
+                        if shutdown(bex_engine::ProcessStatus::Success) != 0 {
                             ExitCode::Failure
                         } else {
-                            ExitCode::Success
+                            let st = list_tests(names, &mut part);
+                            attach_priorities(&mut part, &item.priorities);
+                            st
                         }
-                    } else {
-                        let mut summary = TestSummary::default();
-                        let mut command_failed = false;
-                        if unhandled != 0 {
-                            summary.failed += unhandled;
-                            summary.total += unhandled;
-                            command_failed = true;
-                            summary.outcome = "fail".to_owned();
-                        }
-                        finalize_test_report(summary, command_failed, &item.priorities, &mut part)
                     }
-                }
-                AsyncOutcome::RunErr(e) => {
-                    crate::reporter::print_error(format_args!("{e}"));
-                    let mut summary = TestSummary {
-                        failed: 1,
-                        total: 1,
-                        ..Default::default()
-                    };
-                    let unhandled = shutdown(bex_engine::ProcessStatus::Error);
-                    summary.failed += unhandled;
-                    summary.total += unhandled;
-                    summary.outcome = "fail".to_owned();
-                    finalize_test_report(summary, true, &item.priorities, &mut part)
-                }
-                AsyncOutcome::RunValue(value) => {
-                    let mut summary = TestSummary::default();
-                    let mut command_failed = match parse_flat_report(&value) {
-                        Some(flat) => consume_flat_report(flat, &mut part, &mut summary),
-                        None => {
-                            crate::reporter::print_error("could not read the test report");
-                            summary.failed += 1;
-                            summary.total += 1;
-                            true
+                    AsyncOutcome::Empty => {
+                        let unhandled = shutdown(bex_engine::ProcessStatus::Success);
+                        if item.list {
+                            if unhandled != 0 {
+                                ExitCode::Failure
+                            } else {
+                                ExitCode::Success
+                            }
+                        } else {
+                            let mut summary = TestSummary::default();
+                            let mut command_failed = false;
+                            if unhandled != 0 {
+                                summary.failed += unhandled;
+                                summary.total += unhandled;
+                                command_failed = true;
+                                summary.outcome = "fail".to_owned();
+                            }
+                            finalize_test_report(
+                                summary,
+                                command_failed,
+                                &item.priorities,
+                                &mut part,
+                            )
                         }
-                    };
-                    let proc_status = if summary.failed == 0 {
-                        bex_engine::ProcessStatus::Success
-                    } else {
-                        bex_engine::ProcessStatus::Error
-                    };
-                    let unhandled = shutdown(proc_status);
-                    if unhandled != 0 {
+                    }
+                    AsyncOutcome::RunErr(e) => {
+                        crate::reporter::print_error(format_args!("{e}"));
+                        let mut summary = TestSummary {
+                            failed: 1,
+                            total: 1,
+                            ..Default::default()
+                        };
+                        let unhandled = shutdown(bex_engine::ProcessStatus::Error);
                         summary.failed += unhandled;
                         summary.total += unhandled;
-                        command_failed = true;
                         summary.outcome = "fail".to_owned();
+                        finalize_test_report(summary, true, &item.priorities, &mut part)
                     }
-                    finalize_test_report(summary, command_failed, &item.priorities, &mut part)
-                }
-            };
-            results.push((item.name, item.label, item.list, exit, part));
+                    AsyncOutcome::RunValue(value) => {
+                        let mut summary = TestSummary::default();
+                        let mut command_failed = match parse_flat_report(&value) {
+                            Some(flat) => consume_flat_report(flat, &mut part, &mut summary),
+                            None => {
+                                crate::reporter::print_error("could not read the test report");
+                                summary.failed += 1;
+                                summary.total += 1;
+                                true
+                            }
+                        };
+                        let proc_status = if summary.failed == 0 {
+                            bex_engine::ProcessStatus::Success
+                        } else {
+                            bex_engine::ProcessStatus::Error
+                        };
+                        let unhandled = shutdown(proc_status);
+                        if unhandled != 0 {
+                            summary.failed += unhandled;
+                            summary.total += unhandled;
+                            command_failed = true;
+                            summary.outcome = "fail".to_owned();
+                        }
+                        finalize_test_report(summary, command_failed, &item.priorities, &mut part)
+                    }
+                };
+                results.push((item.name, item.label, item.list, exit, part));
+            }
         }
         results
     }

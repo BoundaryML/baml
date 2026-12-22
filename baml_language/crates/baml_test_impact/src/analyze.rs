@@ -3127,7 +3127,8 @@ impl<'db, 'a> Builder<'db, 'a> {
                 }) || expr_body.exprs.iter().any(|(_, e)| {
                     matches!(
                         e,
-                        Expr::Call { .. }
+                        Expr::Throw { .. }
+                            | Expr::Call { .. }
                             | Expr::OptionalCall { .. }
                             | Expr::Index { .. }
                             | Expr::OptionalIndex { .. }

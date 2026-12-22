@@ -3173,6 +3173,10 @@ fn potentially_failing_init_catches_div_assign_loops_and_operator_impl() {
             "const X: int = 1 << -1;\ntest \"t\" { assert.equal(1, 1) }\n",
         ),
         (
+            "expr-throw",
+            "const G: int = { let b: bool = false; match (b) { true => throw \"x\", false => 1 } };\ntest \"t\" { assert.equal(1, 1) }\n",
+        ),
+        (
             "while-loop",
             "const X: int = { let a = 0; while (a < 1) { a += 1; } a };\ntest \"t\" { assert.equal(1, 1) }\n",
         ),
