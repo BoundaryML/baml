@@ -116,6 +116,8 @@ pub struct DeliveryConfig {
     /// from [`BcsDelivery::start_draining`]. Then the rest is dropped and
     /// delivery fails with [`DeliveryError::ShutdownTimeout`], so an
     /// unreachable endpoint cannot hold the process for the retry windows.
+    /// A send that has not started by then does not start: with a zero
+    /// timeout, draining drops queued work without dispatching it.
     pub shutdown_timeout: Duration,
 }
 
@@ -253,6 +255,10 @@ struct State {
     cas_window: Duration,
     last_file: Option<([u8; 16], u64)>,
     finished: bool,
+    /// When the shutdown bound from `start_draining` elapses. Dispatch
+    /// gates check it, so a queued send cannot start after the bound
+    /// (zero included) even if it runs before the timeout branch.
+    drain_deadline: Option<std::time::Instant>,
     authorization: InitialAuthorization,
     /// The most held at once, under the `diagnostics` feature.
     #[cfg(feature = "diagnostics")]
@@ -489,6 +495,27 @@ impl Shared {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 (self.on_failure)(error);
             }));
+        }
+    }
+
+    /// Whether the shutdown bound counted from draining has elapsed.
+    fn shutdown_expired(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .drain_deadline
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+    }
+
+    /// Fail with the shutdown timeout if its bound has elapsed, so a
+    /// queued send that notices first reports the error the timeout
+    /// branch would. Returns whether the bound has elapsed.
+    fn fail_if_shutdown_expired(&self) -> bool {
+        if self.shutdown_expired() {
+            self.fail(self.shutdown_timed_out());
+            true
+        } else {
+            false
         }
     }
 }
@@ -1168,6 +1195,17 @@ impl BcsDelivery {
     /// processor seals its last file: that file's admission may wait on
     /// delivery, and is bounded only from here. [`Self::finish`] calls it too.
     pub fn start_draining(&self) {
+        // Record the bound before signalling, so any send that observes
+        // draining also observes the deadline it is gated on.
+        let mut state = self.handle.shared.state.lock().unwrap();
+        if state.drain_deadline.is_none() {
+            let now = std::time::Instant::now();
+            state.drain_deadline = Some(
+                now.checked_add(self.handle.shared.config.shutdown_timeout)
+                    .unwrap_or_else(|| now + Duration::from_hours(876_000)),
+            );
+        }
+        drop(state);
         self.handle.shared.draining.send_replace(true);
     }
 
@@ -1339,6 +1377,9 @@ async fn prepare(
     );
     let mut last_failure = None;
     for attempt in 0..config.max_attempts {
+        if shared.fail_if_shutdown_expired() {
+            return Err(DeliveryError::ShutdownTimeout);
+        }
         let decorated = heartbeat.decorate_prepare(request);
         let mut writer = LimitedWriter::new(config.max_request_bytes);
         serde_json::to_writer(
@@ -1438,7 +1479,7 @@ pub(crate) async fn read_response(
 async fn put(
     client: &Client,
     config: &DeliveryConfig,
-    #[cfg_attr(not(feature = "diagnostics"), expect(unused_variables))] shared: &Shared,
+    shared: &Shared,
     target: UploadTarget,
     body: Body,
     plan_expiry: u64,
@@ -1454,6 +1495,9 @@ async fn put(
         );
     }
     for attempt in 0..config.max_attempts {
+        if shared.fail_if_shutdown_expired() {
+            return Err(DeliveryError::ShutdownTimeout);
+        }
         let remaining = expiry
             .checked_sub(now_ms()?)
             .filter(|&ms| ms > 0)
@@ -1722,6 +1766,9 @@ async fn authorize_initial(
     let window = config.retry_window()?;
     let mut last_failure = None;
     for attempt in 0..config.max_attempts {
+        if shared.fail_if_shutdown_expired() {
+            return Err(DeliveryError::ShutdownTimeout);
+        }
         let remaining = window.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             break;
@@ -1855,6 +1902,9 @@ async fn run_worker(
         if shared.state.lock().unwrap().failure.is_some() {
             break;
         }
+        if shared.fail_if_shutdown_expired() {
+            break;
+        }
         if !open && !builds_open && prepares.is_empty() {
             break;
         }
@@ -1872,6 +1922,9 @@ async fn run_worker(
                 let client = client.clone();
                 let shared = shared.clone();
                 registrations.spawn(async move {
+                    if shared.fail_if_shutdown_expired() {
+                        return;
+                    }
                     if let Err(error) = build.send(&client, &shared.config).await {
                         tracing::warn!(%error, "a build was not registered with Boundary");
                     }
@@ -2364,5 +2417,133 @@ mod tests {
         assert!(!progress.reset_cas);
         assert_eq!(progress.recording_acked_through, 7);
         assert_eq!(delivery.finish(), Err(DeliveryError::Capacity));
+    }
+
+    /// Shared state whose shutdown bound has already elapsed, as a zero
+    /// timeout leaves it the moment draining starts.
+    fn expired_shared(config: DeliveryConfig) -> Arc<Shared> {
+        Arc::new(Shared {
+            state: Mutex::new(State {
+                drain_deadline: Some(
+                    std::time::Instant::now()
+                        .checked_sub(Duration::from_secs(1))
+                        .unwrap(),
+                ),
+                ..State::default()
+            }),
+            config,
+            capacity: Condvar::new(),
+            cancel: watch::channel(false).0,
+            draining: watch::channel(false).0,
+            heartbeat: Heartbeat::new(),
+            on_failure: Box::new(|_| {}),
+            #[cfg(feature = "diagnostics")]
+            prepares: RequestTiming::default(),
+            #[cfg(feature = "diagnostics")]
+            puts: RequestTiming::default(),
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn prepare_after_the_shutdown_bound_sends_nothing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
+
+        let server = MockServer::start().await;
+        let sent = Arc::new(AtomicUsize::new(0));
+        let counter = sent.clone();
+        Mock::given(method("POST"))
+            .respond_with(move |_: &Request| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                ResponseTemplate::new(200)
+            })
+            .mount(&server)
+            .await;
+        let config = DeliveryConfig::new(server.uri().parse().unwrap());
+        let shared = expired_shared(config.clone());
+        let client = Client::builder().build().unwrap();
+        let request = PrepareUploadsRequest {
+            recording: RecordingDescriptor {
+                recording_id: "0123456789abcdef0123456789abcdef".into(),
+                recording_file_sequence: 1,
+                encoded_length: 1,
+                sha256: "00".repeat(32),
+            },
+            candidates: vec![],
+            proposed_uploads: vec![],
+            producer_session_id: None,
+            liveness_sequence: None,
+            state: None,
+        };
+        assert_eq!(
+            prepare(&client, &config, &request, &shared).await,
+            Err(DeliveryError::ShutdownTimeout)
+        );
+        assert_eq!(sent.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            shared.state.lock().unwrap().failure.clone(),
+            Some(DeliveryError::ShutdownTimeout)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_after_the_shutdown_bound_sends_nothing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
+
+        let server = MockServer::start().await;
+        let sent = Arc::new(AtomicUsize::new(0));
+        let counter = sent.clone();
+        Mock::given(method("PUT"))
+            .respond_with(move |_: &Request| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                ResponseTemplate::new(200)
+            })
+            .mount(&server)
+            .await;
+        let config = DeliveryConfig::new(server.uri().parse().unwrap());
+        let shared = expired_shared(config.clone());
+        let client = Client::builder().build().unwrap();
+        let body = crate::body::build(
+            &crate::body::Head {
+                plan_id: "plan-1",
+                upload_id: "1",
+                recording_file: Some(b"x"),
+                limit: 4096,
+            },
+            vec![],
+            &[],
+            &mut BlobScratch::default(),
+        )
+        .unwrap();
+        let target = UploadTarget {
+            object_key: "key-1".into(),
+            presigned_put_url: format!("{}/put/1", server.uri()),
+            upload_id: "1".into(),
+            client_target_id: 0,
+            expires_at_unix_ms: now_ms().unwrap() + 3_600_000,
+            required_headers: std::collections::BTreeMap::default(),
+            kind: UploadKind::Recording,
+            candidate_indices: vec![],
+        };
+        assert_eq!(
+            put(
+                &client,
+                &config,
+                &shared,
+                target,
+                body,
+                now_ms().unwrap() + 3_600_000
+            )
+            .await,
+            Err(DeliveryError::ShutdownTimeout)
+        );
+        assert_eq!(sent.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            shared.state.lock().unwrap().failure.clone(),
+            Some(DeliveryError::ShutdownTimeout)
+        );
     }
 }
