@@ -2159,6 +2159,16 @@ impl<'db> Walker<'_, 'db> {
                 },
             ) => {
                 let receiver_kind = self.receiver_kind(callee);
+                if is_string_from(self.db, *func)
+                    && let [arg] = args
+                    && self
+                        .inference
+                        .type_of_expr
+                        .get(&arg.expr)
+                        .is_some_and(is_primitive_to_string_type)
+                {
+                    return;
+                }
                 let mutated: Vec<Name> = match func {
                     DeclRef::Source(func) => self
                         .table
@@ -2822,49 +2832,65 @@ impl<'db> Walker<'_, 'db> {
                     callee: MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. },
                     ..
                 },
-            ) => match func {
-                DeclRef::Source(src) => {
-                    if is_runtime_compile(self.db, *func) {
-                        out.holes.insert(Hole::Top);
+            ) => {
+                // `baml.String.from(x)` (including template string holes) on a
+                // primitive lowers directly to identity or
+                // `baml._to_string_primitive` because primitives cannot
+                // override `baml.ToString` (E0139).
+                if is_string_from(self.db, *func)
+                    && let [arg] = args.as_slice()
+                    && self
+                        .inference
+                        .type_of_expr
+                        .get(&arg.expr)
+                        .is_some_and(is_primitive_to_string_type)
+                {
+                    return;
+                }
+                match func {
+                    DeclRef::Source(src) => {
+                        if is_runtime_compile(self.db, *func) {
+                            out.holes.insert(Hole::Top);
+                        }
+                        let analysis = self.table.function(self.db, *src);
+                        if self.definite.get() {
+                            let called = Effects {
+                                tags: EffectTags::NONE,
+                                holes: analysis
+                                    .called_params
+                                    .iter()
+                                    .cloned()
+                                    .map(Hole::Param)
+                                    .collect(),
+                            };
+                            out.join(&self.instantiate_at(&called, call, *func, scope));
+                        } else {
+                            out.join(&self.instantiate_at(&analysis.effects, call, *func, scope));
+                        }
                     }
-                    let analysis = self.table.function(self.db, *src);
-                    if self.definite.get() {
-                        let called = Effects {
-                            tags: EffectTags::NONE,
-                            holes: analysis
-                                .called_params
-                                .iter()
-                                .cloned()
-                                .map(Hole::Param)
-                                .collect(),
-                        };
-                        out.join(&self.instantiate_at(&called, call, *func, scope));
-                    } else {
-                        out.join(&self.instantiate_at(&analysis.effects, call, *func, scope));
+                    DeclRef::External(ext) => {
+                        if is_runtime_compile(self.db, *func) {
+                            out.holes.insert(Hole::Top);
+                        }
+                        let exported = &extern_function_row(self.db, *ext).effects;
+                        if self.definite.get() {
+                            let called = Effects {
+                                tags: EffectTags::NONE,
+                                holes: exported
+                                    .called_params
+                                    .iter()
+                                    .cloned()
+                                    .map(Hole::Param)
+                                    .collect(),
+                            };
+                            out.join(&self.instantiate_at(&called, call, *func, scope));
+                        } else {
+                            let call_effects = effects_from_exported(&exported.call);
+                            out.join(&self.instantiate_at(&call_effects, call, *func, scope));
+                        }
                     }
                 }
-                DeclRef::External(ext) => {
-                    if is_runtime_compile(self.db, *func) {
-                        out.holes.insert(Hole::Top);
-                    }
-                    let exported = &extern_function_row(self.db, *ext).effects;
-                    if self.definite.get() {
-                        let called = Effects {
-                            tags: EffectTags::NONE,
-                            holes: exported
-                                .called_params
-                                .iter()
-                                .cloned()
-                                .map(Hole::Param)
-                                .collect(),
-                        };
-                        out.join(&self.instantiate_at(&called, call, *func, scope));
-                    } else {
-                        let call_effects = effects_from_exported(&exported.call);
-                        out.join(&self.instantiate_at(&call_effects, call, *func, scope));
-                    }
-                }
-            },
+            }
             Some(MemberResolution::Method {
                 callee:
                     MethodCallee::Virtual {
@@ -3100,6 +3126,11 @@ impl<'db> Walker<'_, 'db> {
                 out.join(&self.value(*base, scope));
                 for arm in &clause.arms {
                     out.join(&self.value(self.body.catch_arms[*arm].body, scope));
+                }
+            }
+            Expr::Block { tail_expr, .. } => {
+                if let Some(tail) = tail_expr {
+                    out.join(&self.value(*tail, scope));
                 }
             }
             Expr::Call { callee, .. } | Expr::OptionalCall { callee, .. } => {
@@ -3754,6 +3785,33 @@ pub fn is_runtime_compile(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>
         matches!(name.as_str(), "compile" | "_finish")
             && owner.is_lang_root_type(lang, baml_base::LangPackage::Reflect, "Package")
     })
+}
+
+/// `baml.String.from`: template string holes and explicit `string.from(x)` calls.
+fn is_string_from(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bool {
+    crate::callable::callable_display_name(db, func).as_str() == "from"
+        && crate::callable::callable_owner_type(db, func).is_some_and(|owner| {
+            owner.is_lang_root_type(
+                baml_compiler2_hir::package::lang_roots(db),
+                baml_base::LangPackage::Baml,
+                "String",
+            )
+        })
+}
+
+/// Types whose `baml.String.from` MIR lowers without `baml.ToString` dispatch
+/// (matching `primitive_rendering` in `baml_compiler2_mir`).
+fn is_primitive_to_string_type(ty: &baml_type::Ty) -> bool {
+    use baml_type::Ty;
+    match ty {
+        Ty::Int | Ty::Float | Ty::String | Ty::Bool | Ty::Null | Ty::Literal(..) | Ty::Never => {
+            true
+        }
+        Ty::Union(members) => {
+            !members.is_empty() && members.iter().all(is_primitive_to_string_type)
+        }
+        _ => false,
+    }
 }
 
 /// `reflect.Package.current()`: the package lexically enclosing the call.

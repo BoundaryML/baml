@@ -81,6 +81,7 @@ fn alloc_synthetic_class(
             redact: false,
             other: (),
         });
+        (&raw mut (*prefix).tags).write(bex2_heap_types::ArenaList::empty());
         (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
         let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
         for (fi, &fname) in fields.iter().enumerate() {
@@ -101,6 +102,7 @@ fn alloc_synthetic_class(
                     redact: false,
                     other: (),
                 },
+                tags: bex2_heap_types::ArenaList::empty(),
             });
         }
         let ptr = ThinPtr::<ClassObject>::from_addr(NonNull::new_unchecked(raw.cast()));

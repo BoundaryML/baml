@@ -14,7 +14,7 @@ use bex2_abi::{
     PANIC_BIT, STATIC_WELL_KNOWN_NONE, StaticClassDesc, StaticEnumDesc, StaticEnumVariantDesc,
     StaticFieldDesc, StaticFnParamTypeDesc, StaticFuncDesc, StaticGlobalDesc, StaticImplRuleDesc,
     StaticInterfaceBoundDesc, StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc,
-    StaticPackageKind, StaticParamDesc, StaticProgramMetadata, StaticRuntimeTables,
+    StaticPackageKind, StaticParamDesc, StaticProgramMetadata, StaticRuntimeTables, StaticTagDesc,
     StaticTypeAliasDesc, StaticTypeDesc, StaticWellKnown, WellKnownClass, truncate_class_tag,
 };
 use bex2_heap_types::{SmallStringObject, TypeTag};
@@ -354,6 +354,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                             json_omit_null: field.json_omit_null,
                             redact: field.redact,
                             ty_idx,
+                            tags: Vec::new(),
                         }
                     })
                     .collect();
@@ -415,6 +416,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                     fields,
                     methods,
                     cleanup,
+                    tags: Vec::new(),
                 });
             }
             LocalTypeDecl::Enum(en) => {
@@ -437,6 +439,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                         docstring: var.docstring.clone(),
                         json_rename: var.json_rename.clone(),
                         skip: var.skip,
+                        tags: Vec::new(),
                     });
                 }
 
@@ -449,6 +452,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                     docstring: en.docstring.clone(),
                     type_tag: nominal_type_tag(mapped_tid),
                     variants,
+                    tags: Vec::new(),
                 });
             }
             LocalTypeDecl::Interface(_) | LocalTypeDecl::RecursiveTypeAlias { .. } => {}
@@ -599,6 +603,43 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             if let Some(func_idx) = intern_static_func(*mfid) {
                 cls_desc.methods.push((mname.as_str().to_owned(), func_idx));
             }
+        }
+    }
+
+    // 3c. Attach baked typed tag entries (`StaticTagDesc`) onto classes, fields,
+    //     enums, and variants now that both `class_idx` and `intern_static_func`
+    //     are populated.
+    let mut resolve_tags = |entries: &[baml_bcu::LocalTagEntry]| -> Vec<StaticTagDesc> {
+        entries
+            .iter()
+            .filter_map(|entry| {
+                let &tag_class_idx = class_idx.get(&entry.tag_class)?;
+                let build_func_idx = intern_static_func(entry.thunk)?;
+                Some(StaticTagDesc {
+                    tag_class_idx,
+                    build_func_idx,
+                })
+            })
+            .collect()
+    };
+    for (&tid, &ci) in &class_idx {
+        let LocalTypeDecl::Class(cls) = &program.type_def(tid).1.decl else {
+            continue;
+        };
+        let cls_desc = &mut classes[ci as usize];
+        cls_desc.tags = resolve_tags(&cls.tags);
+        for (field_desc, field) in cls_desc.fields.iter_mut().zip(&cls.fields) {
+            field_desc.tags = resolve_tags(&field.tags);
+        }
+    }
+    for (&tid, &ei) in &enum_idx {
+        let LocalTypeDecl::Enum(en) = &program.type_def(tid).1.decl else {
+            continue;
+        };
+        let en_desc = &mut enums[ei as usize];
+        en_desc.tags = resolve_tags(&en.tags);
+        for (var_desc, var) in en_desc.variants.iter_mut().zip(&en.variants) {
+            var_desc.tags = resolve_tags(&var.tags);
         }
     }
 

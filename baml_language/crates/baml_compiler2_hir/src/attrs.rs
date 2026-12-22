@@ -90,11 +90,17 @@ fn lower_into(
     for attr in raw {
         let dotted = attr.dotted_name();
         let Some(spec) = baml_base::schema_attribute_spec(&dotted) else {
-            diagnostics.push(Hir2Diagnostic::UnknownAttribute {
-                attr_name: Name::new(&dotted),
-                position,
-                span: attr.span,
-            });
+            // For tag-bearing positions (`exprs.is_some()`), non-legacy `@Path` /
+            // `@@Path` tags are resolved and validated as typed tag classes in
+            // `baml_compiler2_hir_ty::tags`. Positions that accept no attributes
+            // (`Interface`, `InterfaceField`, `Function`) still reject them here.
+            if exprs.is_none() {
+                diagnostics.push(Hir2Diagnostic::UnknownAttribute {
+                    attr_name: Name::new(&dotted),
+                    position,
+                    span: attr.span,
+                });
+            }
             continue;
         };
         if !spec.allows(position) {

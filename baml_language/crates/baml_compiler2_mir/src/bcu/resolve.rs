@@ -237,6 +237,16 @@ pub(super) fn resolve_func_key_with<'db>(
         }
         FuncKey::PackageInit => Some(ResolvedFunc::PackageInit(lookup.root())),
         FuncKey::TestInit => Some(ResolvedFunc::TestInit(lookup.root())),
+        FuncKey::TagThunk {
+            owner,
+            member,
+            index,
+        } => Some(ResolvedFunc::TagThunk {
+            root: lookup.root(),
+            owner: *owner,
+            member: *member,
+            index: *index,
+        }),
     }
 }
 
@@ -487,6 +497,18 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                         }
                         FuncKey::TestInit => {
                             return Some(ResolvedFunc::TestInit(self.root));
+                        }
+                        FuncKey::TagThunk {
+                            owner,
+                            member,
+                            index,
+                        } => {
+                            return Some(ResolvedFunc::TagThunk {
+                                root: self.root,
+                                owner: *owner,
+                                member: *member,
+                                index: *index,
+                            });
                         }
                         FuncKey::GlobalInit(_) => {
                             let base = package_functions(self.db, self.root).len();

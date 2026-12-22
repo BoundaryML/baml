@@ -41,7 +41,7 @@ use bex2_heap_types::{
     MethodImplRecipe, OwnArena, PackageKindRecipe, PackageObject, PackageObjectRecipe, Place,
     Pointer, RawFunctionObject, RawFunctionObjectRecipe, RawFunctionTypeParamRecipe,
     RawFunctionValueParamRecipe, RustPayloadKind, SlotIndex, StringObject, StringObjectRecipe,
-    Symbol, TypeAliasObject, TypeAliasObjectRecipe, TypeDesc, TypeHead, TypeObject,
+    Symbol, TagEntryRecipe, TypeAliasObject, TypeAliasObjectRecipe, TypeDesc, TypeHead, TypeObject,
     TypeObjectRecipe, section,
 };
 use rustc_hash::FxHashMap;
@@ -809,6 +809,22 @@ pub fn bake_dynamic_package_arena<C>(
         let var = &en.variants[v_idx as usize];
         let tag_off = local_type_tags[&tid];
         let owner = local_enums[&tid];
+        let bake_tag_entries = |entries: &[baml_bcu::LocalTagEntry],
+                                arena: &mut ArenaDefinition<C, HostSymbol>|
+         -> Vec<TagEntryRecipe<HostSymbol>> {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let tag_class = local_classes.get(&entry.tag_class).copied().map_or_else(
+                        || BakedPtr::Outside(plan.foreign_type_symbol(arena, entry.tag_class)),
+                        BakedPtr::Local,
+                    );
+                    let build = BakedPtr::Local(*local_functions.get(&entry.thunk)?);
+                    Some(TagEntryRecipe { tag_class, build })
+                })
+                .collect()
+        };
+        let tags = bake_tag_entries(&var.tags, arena);
         place.fill(
             EnumVariantObjectRecipe {
                 index: v_idx,
@@ -823,6 +839,7 @@ pub fn bake_dynamic_package_arena<C>(
                     json_rename: var.json_rename.clone(),
                     other: (),
                 },
+                tags,
             },
             arena,
         );
@@ -833,6 +850,18 @@ pub fn bake_dynamic_package_arena<C>(
         let LocalTypeDecl::Enum(en) = &td.decl else {
             unreachable!();
         };
+        let enum_tags: Vec<TagEntryRecipe<HostSymbol>> = en
+            .tags
+            .iter()
+            .filter_map(|entry| {
+                let tag_class = local_classes.get(&entry.tag_class).copied().map_or_else(
+                    || BakedPtr::Outside(plan.foreign_type_symbol(arena, entry.tag_class)),
+                    BakedPtr::Local,
+                );
+                let build = BakedPtr::Local(*local_functions.get(&entry.thunk)?);
+                Some(TagEntryRecipe { tag_class, build })
+            })
+            .collect();
         bake_enum(
             tid,
             td,
@@ -840,6 +869,7 @@ pub fn bake_dynamic_package_arena<C>(
             local_type_tags[&tid],
             root_pkg_ptr,
             &local_variants,
+            enum_tags,
             place,
             arena,
         );
@@ -1063,6 +1093,27 @@ pub fn bake_dynamic_package_arena<C>(
         let LocalTypeDecl::Class(cls) = &td.decl else {
             unreachable!();
         };
+        let bake_entries = |entries: &[baml_bcu::LocalTagEntry],
+                            arena: &mut ArenaDefinition<C, HostSymbol>|
+         -> Vec<TagEntryRecipe<HostSymbol>> {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let tag_class = local_classes.get(&entry.tag_class).copied().map_or_else(
+                        || BakedPtr::Outside(plan.foreign_type_symbol(arena, entry.tag_class)),
+                        BakedPtr::Local,
+                    );
+                    let build = BakedPtr::Local(*local_functions.get(&entry.thunk)?);
+                    Some(TagEntryRecipe { tag_class, build })
+                })
+                .collect()
+        };
+        let class_tags = bake_entries(&cls.tags, arena);
+        let field_tags: Vec<Vec<TagEntryRecipe<HostSymbol>>> = cls
+            .fields
+            .iter()
+            .map(|f| bake_entries(&f.tags, arena))
+            .collect();
         bake_class(
             tid,
             td,
@@ -1071,6 +1122,8 @@ pub fn bake_dynamic_package_arena<C>(
             root_pkg_ptr,
             &local_functions,
             class_hooks.get(&tid).map(Vec::as_slice).unwrap_or(&[]),
+            class_tags,
+            field_tags,
             &intern_template,
             place,
             arena,
@@ -1505,6 +1558,7 @@ fn bake_enum<C>(
     tag_off: u32,
     root_pkg_ptr: Pointer<PackageObject>,
     local_variants: &FxHashMap<(TypeDefId, u32), Pointer<EnumVariantObject>>,
+    tags: Vec<TagEntryRecipe<HostSymbol>>,
     place: Place<EnumObject>,
     arena: &mut ArenaDefinition<C, HostSymbol>,
 ) {
@@ -1528,6 +1582,7 @@ fn bake_enum<C>(
                 alias: en.alias.clone(),
                 other: (),
             },
+            tags,
             variants,
         },
         arena,
@@ -1543,6 +1598,8 @@ fn bake_class<C>(
     root_pkg_ptr: Pointer<PackageObject>,
     local_functions: &FxHashMap<FuncId, Pointer<RawFunctionObject>>,
     hooks: &[(String, Symbol<HostSymbol>)],
+    class_tags: Vec<TagEntryRecipe<HostSymbol>>,
+    field_tags: Vec<Vec<TagEntryRecipe<HostSymbol>>>,
     intern_template: &impl Fn(&mut ArenaDefinition<C, HostSymbol>, &TyTemplate) -> ImageTypeId,
     place: Place<ClassObject>,
     arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -1601,7 +1658,8 @@ fn bake_class<C>(
     let fields: Vec<ClassFieldRecipe<HostSymbol>> = cls
         .fields
         .iter()
-        .map(|f| ClassFieldRecipe {
+        .zip(field_tags)
+        .map(|(f, f_tags)| ClassFieldRecipe {
             name: f.name.as_str().to_owned(),
             ty: intern_template(arena, &f.template),
             docstring: f.docstring.clone(),
@@ -1618,6 +1676,7 @@ fn bake_class<C>(
                 redact: f.redact,
                 other: (),
             },
+            tags: f_tags,
         })
         .collect();
 
@@ -1648,6 +1707,7 @@ fn bake_class<C>(
                 redact: cls.redact,
                 other: (),
             },
+            tags: class_tags,
             rust_payload: RustPayloadKind::None,
             fields,
         },

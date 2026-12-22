@@ -16950,6 +16950,248 @@ pub(crate) fn lower_package_init_direct<'db>(
     Ok(function)
 }
 
+/// Synthesize a 0-arg pure thunk invoking `<TagClass>.<PosTag>.build_tag(args...)`
+/// with compile-time constant arguments (and `Constant::OmittedArg` for omitted
+/// defaulted parameters).
+pub(crate) fn lower_tag_thunk_direct<'db>(
+    db: &'db dyn crate::Db,
+    interner: &mut ModuleInterner<'db>,
+    func_id: FuncId,
+    root: baml_base::SourceRoot,
+    tag: &baml_compiler2_hir_ty::tags::ResolvedTag<'db>,
+) -> MirFunction {
+    let lowering = RuntimeLowering::of(db, root);
+    let make_local = |interner: &mut ModuleInterner<'db>, ty: RuntimeTy| {
+        let checked_unknown = matches!(ty, RuntimeTy::Unknown);
+        let bcu_ty = interner.intern_runtime_ty(&ty);
+        LocalDecl {
+            name: None,
+            checked_unknown,
+            ty: bcu_ty,
+            is_captured: false,
+            span: None,
+            scope_span: None,
+            maybe_omitted: false,
+        }
+    };
+
+    let ret_ty = RuntimeTy::Class(tag.tag_class.clone(), Box::new([]));
+    let bcu_ret_template = interner.intern_template(&baml_type::TyTemplate::Class(
+        tag.tag_class.clone(),
+        Box::new([]),
+    ));
+    let mut locals = vec![
+        make_local(interner, ret_ty.clone()),
+        make_local(interner, ret_ty),
+    ];
+    let raw_local = Local(1);
+    let mut entry_block = BasicBlock::new(BlockId(0));
+
+    let mut args = Vec::with_capacity(tag.param_args.len());
+    for param_arg in &tag.param_args {
+        let operand = match param_arg {
+            None => Operand::Constant(Constant::OmittedArg),
+            Some(val) => lower_tag_const_val(
+                interner,
+                &lowering,
+                val,
+                &mut locals,
+                &mut entry_block.statements,
+            ),
+        };
+        args.push(operand);
+    }
+
+    let build_fn_id = interner.intern_func(tag.build_tag);
+    let blocks = if let Some(deep_copy_ref) = baml_compiler2_hir_ty::callable::lang_function(
+        db,
+        baml_base::LangPackage::Baml,
+        &[],
+        "deep_copy",
+    ) {
+        let deep_copy_fn_id = interner.intern_func(deep_copy_ref);
+        let ty_local = Local(locals.len());
+        locals.push(make_local(interner, RuntimeTy::Type));
+        entry_block.terminator = Some(Terminator::Call {
+            has_trace: false,
+            callee: Operand::Constant(Constant::Function(build_fn_id)),
+            args,
+            ntypeargs: 0,
+            destination: Place::Local(raw_local),
+            target: BlockId(1),
+            unwind: None,
+        });
+        // Deep-copy the returned tag graph so callers always receive a fresh,
+        // independent instance even if `build_tag` returns a cached/shared object.
+        let mut copy_block = BasicBlock::new(BlockId(1));
+        copy_block.statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(ty_local),
+                value: Rvalue::LoadType {
+                    template: bcu_ret_template,
+                    scoped_ty: None,
+                },
+            },
+            span: None,
+        });
+        copy_block.terminator = Some(Terminator::Call {
+            has_trace: false,
+            callee: Operand::Constant(Constant::Function(deep_copy_fn_id)),
+            args: vec![
+                Operand::Copy(Place::Local(ty_local)),
+                Operand::Copy(Place::Local(raw_local)),
+            ],
+            ntypeargs: 1,
+            destination: Place::Local(Local(0)),
+            target: BlockId(2),
+            unwind: None,
+        });
+        let mut ret_block = BasicBlock::new(BlockId(2));
+        ret_block.terminator = Some(Terminator::Return);
+        vec![entry_block, copy_block, ret_block]
+    } else {
+        entry_block.terminator = Some(Terminator::Call {
+            has_trace: false,
+            callee: Operand::Constant(Constant::Function(build_fn_id)),
+            args,
+            ntypeargs: 0,
+            destination: Place::Local(Local(0)),
+            target: BlockId(1),
+            unwind: None,
+        });
+        let mut ret_block = BasicBlock::new(BlockId(1));
+        ret_block.terminator = Some(Terminator::Return);
+        vec![entry_block, ret_block]
+    };
+
+    let function = MirFunction {
+        origin: baml_bcu::mir::FunctionOrigin::Internal,
+        trace_passthrough: true,
+        ..crate::builder::bare_function(
+            0,
+            None,
+            MirFunctionKind::Bytecode(MirFunctionBody {
+                blocks,
+                entry: BlockId(0),
+                captures: Vec::new(),
+                locals,
+            }),
+            baml_type::CallLayout::default(),
+        )
+    };
+    let callee = InlineCallee::Func(func_id);
+    optimize::verify_compiled(
+        interner,
+        crate::Subject::Function {
+            callee: &callee,
+            function: &function,
+        },
+    );
+    function
+}
+
+fn lower_tag_const_val(
+    interner: &mut ModuleInterner<'_>,
+    lowering: &RuntimeLowering<'_>,
+    val: &baml_compiler2_hir_ty::tags::TagConstVal,
+    locals: &mut Vec<LocalDecl>,
+    stmts: &mut Vec<Statement>,
+) -> Operand {
+    use baml_compiler2_hir_ty::tags::TagConstVal;
+    match val {
+        TagConstVal::Null => Operand::Constant(Constant::Null),
+        TagConstVal::Bool(b) => Operand::Constant(Constant::Bool(*b)),
+        TagConstVal::Int(i) => Operand::Constant(Constant::Int(*i)),
+        TagConstVal::Bigint(bi) => Operand::Constant(Constant::Bigint(bi.clone())),
+        TagConstVal::Float(f) => Operand::Constant(Constant::Float(*f)),
+        TagConstVal::String(s) => Operand::Constant(Constant::String(s.clone())),
+        TagConstVal::EnumVariant {
+            enum_name,
+            variant_idx,
+            ..
+        } => {
+            let enum_ref = interner.intern_type_def(enum_name);
+            Operand::Constant(Constant::EnumVariant {
+                enum_ref,
+                index: *variant_idx,
+            })
+        }
+        TagConstVal::Array { elem_ty, elements } => {
+            let elem_operands: Vec<Operand> = elements
+                .iter()
+                .map(|e| lower_tag_const_val(interner, lowering, e, locals, stmts))
+                .collect();
+            let elem_rt = lowering.convert(elem_ty);
+            let elem_tpl = tir2_to_template(elem_ty, lowering, &[]);
+            let bcu_elem_tpl = interner.intern_template(&elem_tpl);
+            let arr_rt = RuntimeTy::List(Box::new(elem_rt));
+            let bcu_arr_ty = interner.intern_runtime_ty(&arr_rt);
+            let dest = Local(locals.len());
+            locals.push(LocalDecl {
+                name: None,
+                checked_unknown: false,
+                ty: bcu_arr_ty,
+                is_captured: false,
+                span: None,
+                scope_span: None,
+                maybe_omitted: false,
+            });
+            stmts.push(Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(dest),
+                    value: Rvalue::Array(bcu_elem_tpl, elem_operands),
+                },
+                span: None,
+            });
+            Operand::Move(Place::Local(dest))
+        }
+        TagConstVal::Map {
+            key_ty,
+            val_ty,
+            entries,
+        } => {
+            let entry_operands: Vec<(Operand, Operand)> = entries
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        lower_tag_const_val(interner, lowering, k, locals, stmts),
+                        lower_tag_const_val(interner, lowering, v, locals, stmts),
+                    )
+                })
+                .collect();
+            let key_rt = lowering.convert(key_ty);
+            let val_rt = lowering.convert(val_ty);
+            let key_tpl = tir2_to_template(key_ty, lowering, &[]);
+            let val_tpl = tir2_to_template(val_ty, lowering, &[]);
+            let bcu_key_tpl = interner.intern_template(&key_tpl);
+            let bcu_val_tpl = interner.intern_template(&val_tpl);
+            let map_rt = RuntimeTy::Map {
+                key: Box::new(key_rt),
+                value: Box::new(val_rt),
+            };
+            let bcu_map_ty = interner.intern_runtime_ty(&map_rt);
+            let dest = Local(locals.len());
+            locals.push(LocalDecl {
+                name: None,
+                checked_unknown: false,
+                ty: bcu_map_ty,
+                is_captured: false,
+                span: None,
+                scope_span: None,
+                maybe_omitted: false,
+            });
+            stmts.push(Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(dest),
+                    value: Rvalue::Map(bcu_key_tpl, bcu_val_tpl, entry_operands),
+                },
+                span: None,
+            });
+            Operand::Move(Place::Local(dest))
+        }
+    }
+}
+
 /// `body` with every qualified global path (`root.ns.x.rest`) rewritten to
 /// the bare form `[x, rest…]`.
 ///

@@ -281,6 +281,24 @@ pub fn function_identity<'db>(
             Some(ResolvedFunc::PackageInit(_) | ResolvedFunc::TestInit(_)) => {
                 FunctionIdentity::Init
             }
+            Some(ResolvedFunc::TagThunk {
+                owner,
+                member,
+                index,
+                ..
+            }) => {
+                let owner_name = lookup.resolve_head(&owner);
+                let name = match member {
+                    Some(m) => format!("{}.$member_{m}.$tag_{index}", owner_name.name()),
+                    None => format!("{}.$tag_{index}", owner_name.name()),
+                };
+                FunctionIdentity::Declared(bex_vm_types::FnPath::Free(
+                    bex_vm_types::types::LocalName::new(
+                        owner_name.namespace().clone(),
+                        baml_base::Name::new(name),
+                    ),
+                ))
+            }
             None => unreachable!("unresolved FuncId({})", func_id.raw()),
         },
         InlineCallee::Synthetic {

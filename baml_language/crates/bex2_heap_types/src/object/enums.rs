@@ -1,6 +1,6 @@
 use crate::{
-    Bake, ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, ThinAccess, ThinPtr,
-    TypeTag,
+    Bake, ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, TagEntry, ThinAccess,
+    ThinPtr, TypeTag, arena::ArenaList,
 };
 
 #[derive(ThinAccess, Bake)]
@@ -19,6 +19,8 @@ pub struct EnumObject {
     pub namespace_path: Option<SharedStr>,
     pub docstring: Option<SharedStr>,
     pub attrs: EnumAttributes,
+    /// Baked typed `@@` tags attached to this enum, in declaration order.
+    pub tags: ArenaList<TagEntry>,
     /// Of length [`EnumObject::count`]
     pub variants: [ThinPtr<EnumVariantObject>],
 }
@@ -54,6 +56,8 @@ pub struct EnumVariantObject {
     pub name: SharedStr,
     pub docstring: Option<SharedStr>,
     pub attrs: EnumVariantAttributes,
+    /// Baked typed `@` tags attached to this variant, in declaration order.
+    pub tags: ArenaList<TagEntry>,
 }
 
 impl EnumVariantObject {
@@ -64,6 +68,7 @@ impl EnumVariantObject {
         name: SharedStr,
         docstring: Option<SharedStr>,
         attrs: EnumVariantAttributes,
+        tags: ArenaList<TagEntry>,
     ) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::EnumVariant),
@@ -73,6 +78,7 @@ impl EnumVariantObject {
             name,
             docstring,
             attrs,
+            tags,
         }
     }
 }

@@ -105,6 +105,7 @@ fn class(name: &str) -> Object {
         generic_param_count: 0,
         owner: bex_vm_types::types::Owner::anonymous(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
+        tags: Vec::new(),
         redact: false,
     }))
 }

@@ -5,7 +5,7 @@ use baml_base::{FileId, Name, SourceFile, SourceRoot, Span};
 use baml_bcu::{
     BcuFileId, BcuModule, BcuSpan, FuncId, FuncKey, GlobalId, Id, LocalClassDecl, LocalClassField,
     LocalEnumDecl, LocalEnumVariant, LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod,
-    TypeDefId, TypeDefRef, mir as bcu_mir,
+    LocalTagEntry, TypeDefId, TypeDefRef, mir as bcu_mir,
 };
 use baml_compiler2_hir::{
     contributions::Definition,
@@ -47,6 +47,12 @@ pub(super) enum LocalTypeSpec<'db> {
     RecursiveAlias(TypeAliasLoc<'db>, DeclName),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TagOwnerDecl<'db> {
+    Class(ClassLoc<'db>),
+    Enum(EnumLoc<'db>),
+}
+
 pub(super) enum LocalFuncSpec<'db> {
     Declared(FunctionLoc<'db>),
     GlobalInit {
@@ -54,6 +60,12 @@ pub(super) enum LocalFuncSpec<'db> {
         global_id: GlobalId,
     },
     PackageInit,
+    TagThunk {
+        owner: TypeDefId,
+        owner_decl: TagOwnerDecl<'db>,
+        member: Option<u32>,
+        index: u32,
+    },
 }
 
 /// Snapshot of a [`ModuleInterner`]'s table lengths before lowering or
@@ -220,6 +232,7 @@ pub struct ModuleInterner<'db> {
     local_init_by_let: FxHashMap<LetLoc<'db>, FuncId>,
     pub(super) global_init_order: Vec<(FuncId, GlobalId)>,
     pub(super) init_func: Option<FuncId>,
+    local_tag_thunk_ids: FxHashMap<(TypeDefId, Option<u32>, u32), FuncId>,
     func_import_by_ref: FxHashMap<FunctionRef<'db>, FuncId>,
     func_import_by_key: FxHashMap<FuncKey, FuncId>,
     pub(super) func_imports: Vec<FuncKey>,
@@ -381,6 +394,104 @@ impl<'db> ModuleInterner<'db> {
             None
         };
 
+        // 4b. Pre-register 0-arg pure tag builder thunks for every resolved
+        //     typed tag on local classes, fields, enums, and variants.
+        let mut local_tag_thunk_ids = FxHashMap::default();
+        for (type_idx, spec) in local_type_specs.iter().enumerate() {
+            let owner = TypeDefId::new(u32::try_from(type_idx).expect("type_defs fit u32"));
+            match *spec {
+                LocalTypeSpec::Class(class_loc, _) => {
+                    let checked = baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
+                    for (tag_idx, _) in checked.class_tags.iter().enumerate() {
+                        let index = u32::try_from(tag_idx).expect("tag index fits u32");
+                        let id = FuncId::new(
+                            u32::try_from(local_func_specs.len()).expect("funcs fit u32"),
+                        );
+                        local_tag_thunk_ids.insert((owner, None, index), id);
+                        func_targets.push(ResolvedFunc::TagThunk {
+                            root,
+                            owner,
+                            member: None,
+                            index,
+                        });
+                        local_func_specs.push(LocalFuncSpec::TagThunk {
+                            owner,
+                            owner_decl: TagOwnerDecl::Class(class_loc),
+                            member: None,
+                            index,
+                        });
+                    }
+                    for (field_idx, field_tags) in checked.field_tags.iter().enumerate() {
+                        let member = Some(u32::try_from(field_idx).expect("field index fits u32"));
+                        for (tag_idx, _) in field_tags.iter().enumerate() {
+                            let index = u32::try_from(tag_idx).expect("tag index fits u32");
+                            let id = FuncId::new(
+                                u32::try_from(local_func_specs.len()).expect("funcs fit u32"),
+                            );
+                            local_tag_thunk_ids.insert((owner, member, index), id);
+                            func_targets.push(ResolvedFunc::TagThunk {
+                                root,
+                                owner,
+                                member,
+                                index,
+                            });
+                            local_func_specs.push(LocalFuncSpec::TagThunk {
+                                owner,
+                                owner_decl: TagOwnerDecl::Class(class_loc),
+                                member,
+                                index,
+                            });
+                        }
+                    }
+                }
+                LocalTypeSpec::Enum(enum_loc, _) => {
+                    let checked = baml_compiler2_hir_ty::tags::checked_enum_tags(db, enum_loc);
+                    for (tag_idx, _) in checked.enum_tags.iter().enumerate() {
+                        let index = u32::try_from(tag_idx).expect("tag index fits u32");
+                        let id = FuncId::new(
+                            u32::try_from(local_func_specs.len()).expect("funcs fit u32"),
+                        );
+                        local_tag_thunk_ids.insert((owner, None, index), id);
+                        func_targets.push(ResolvedFunc::TagThunk {
+                            root,
+                            owner,
+                            member: None,
+                            index,
+                        });
+                        local_func_specs.push(LocalFuncSpec::TagThunk {
+                            owner,
+                            owner_decl: TagOwnerDecl::Enum(enum_loc),
+                            member: None,
+                            index,
+                        });
+                    }
+                    for (var_idx, var_tags) in checked.variant_tags.iter().enumerate() {
+                        let member = Some(u32::try_from(var_idx).expect("variant index fits u32"));
+                        for (tag_idx, _) in var_tags.iter().enumerate() {
+                            let index = u32::try_from(tag_idx).expect("tag index fits u32");
+                            let id = FuncId::new(
+                                u32::try_from(local_func_specs.len()).expect("funcs fit u32"),
+                            );
+                            local_tag_thunk_ids.insert((owner, member, index), id);
+                            func_targets.push(ResolvedFunc::TagThunk {
+                                root,
+                                owner,
+                                member,
+                                index,
+                            });
+                            local_func_specs.push(LocalFuncSpec::TagThunk {
+                                owner,
+                                owner_decl: TagOwnerDecl::Enum(enum_loc),
+                                member,
+                                index,
+                            });
+                        }
+                    }
+                }
+                LocalTypeSpec::Interface(..) | LocalTypeSpec::RecursiveAlias(..) => {}
+            }
+        }
+
         Self {
             db,
             root,
@@ -410,6 +521,7 @@ impl<'db> ModuleInterner<'db> {
             local_init_by_let,
             global_init_order,
             init_func,
+            local_tag_thunk_ids,
             func_import_by_ref: FxHashMap::default(),
             func_import_by_key: FxHashMap::default(),
             func_imports: Vec::new(),
@@ -918,6 +1030,9 @@ impl<'db> ModuleInterner<'db> {
                     baml_compiler2_hir::package::package_label(self.db, root)
                 )
             }
+            ResolvedFunc::TagThunk { .. } => {
+                unreachable!("tag thunks are referenced by FuncId directly")
+            }
         }
     }
 
@@ -1085,11 +1200,13 @@ impl<'db> ModuleInterner<'db> {
 
     pub(super) fn build_local_class_decl(
         &mut self,
+        owner: TypeDefId,
         class_loc: ClassLoc<'db>,
         lowering: &RuntimeLowering<'_>,
     ) -> LocalClassDecl {
         let db = self.db;
         let class = class_data(db, class_loc);
+        let checked_tags = baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
         let class_generic_params = baml_compiler2_hir_ty::lower::class_generic_frame(db, class_loc);
         let fields_data = runtime_fields(class);
         let resolved_fields = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
@@ -1101,6 +1218,22 @@ impl<'db> ModuleInterner<'db> {
                 let (_, tir_ty, _) = &resolved_fields[index];
                 let field_ty = lowering.convert(tir_ty);
                 let field_template = tir2_to_template(tir_ty, lowering, &class_generic_params);
+                let member = Some(u32::try_from(index).expect("field index fits u32"));
+                let tags = checked_tags
+                    .field_tags
+                    .get(index)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(tag_idx, resolved)| LocalTagEntry {
+                        tag_class: self.intern_type_def(&resolved.tag_class),
+                        thunk: self.local_tag_thunk_ids[&(
+                            owner,
+                            member,
+                            u32::try_from(tag_idx).expect("tag idx fits u32"),
+                        )],
+                    })
+                    .collect();
                 LocalClassField {
                     name: field.name.clone(),
                     ty: self.intern_runtime_ty(&field_ty),
@@ -1117,7 +1250,22 @@ impl<'db> ModuleInterner<'db> {
                     json_omit_null: class.attrs.json_omit_nulls
                         && baml_compiler2_hir_ty::json_attrs::is_optional(db, tir_ty),
                     redact: field.attrs.redact,
+                    tags,
                 }
+            })
+            .collect();
+
+        let class_tags = checked_tags
+            .class_tags
+            .iter()
+            .enumerate()
+            .map(|(tag_idx, resolved)| LocalTagEntry {
+                tag_class: self.intern_type_def(&resolved.tag_class),
+                thunk: self.local_tag_thunk_ids[&(
+                    owner,
+                    None,
+                    u32::try_from(tag_idx).expect("tag idx fits u32"),
+                )],
             })
             .collect();
 
@@ -1151,21 +1299,60 @@ impl<'db> ModuleInterner<'db> {
                 .expect("generic_param_count fits u32"),
             methods,
             cleanup,
+            tags: class_tags,
         }
     }
 
-    pub(super) fn build_local_enum_decl(&self, enum_loc: EnumLoc<'db>) -> LocalEnumDecl {
+    pub(super) fn build_local_enum_decl(
+        &mut self,
+        owner: TypeDefId,
+        enum_loc: EnumLoc<'db>,
+    ) -> LocalEnumDecl {
         let enm = enum_data(self.db, enum_loc);
+        let checked_tags = baml_compiler2_hir_ty::tags::checked_enum_tags(self.db, enum_loc);
         let variants = enm
             .variants
             .iter()
-            .map(|variant| LocalEnumVariant {
-                name: variant.name.clone(),
-                description: variant.attrs.schema.description.clone(),
-                alias: variant.attrs.schema.alias.clone(),
-                docstring: variant.docstring.clone(),
-                skip: variant.attrs.skip,
-                json_rename: variant.attrs.json_rename.clone(),
+            .enumerate()
+            .map(|(index, variant)| {
+                let member = Some(u32::try_from(index).expect("variant index fits u32"));
+                let tags = checked_tags
+                    .variant_tags
+                    .get(index)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(tag_idx, resolved)| LocalTagEntry {
+                        tag_class: self.intern_type_def(&resolved.tag_class),
+                        thunk: self.local_tag_thunk_ids[&(
+                            owner,
+                            member,
+                            u32::try_from(tag_idx).expect("tag idx fits u32"),
+                        )],
+                    })
+                    .collect();
+                LocalEnumVariant {
+                    name: variant.name.clone(),
+                    description: variant.attrs.schema.description.clone(),
+                    alias: variant.attrs.schema.alias.clone(),
+                    docstring: variant.docstring.clone(),
+                    skip: variant.attrs.skip,
+                    json_rename: variant.attrs.json_rename.clone(),
+                    tags,
+                }
+            })
+            .collect();
+        let enum_tags = checked_tags
+            .enum_tags
+            .iter()
+            .enumerate()
+            .map(|(tag_idx, resolved)| LocalTagEntry {
+                tag_class: self.intern_type_def(&resolved.tag_class),
+                thunk: self.local_tag_thunk_ids[&(
+                    owner,
+                    None,
+                    u32::try_from(tag_idx).expect("tag idx fits u32"),
+                )],
             })
             .collect();
         LocalEnumDecl {
@@ -1173,6 +1360,7 @@ impl<'db> ModuleInterner<'db> {
             description: enm.attrs.schema.description.clone(),
             alias: enm.attrs.schema.alias.clone(),
             docstring: enm.docstring.clone(),
+            tags: enum_tags,
         }
     }
 

@@ -138,6 +138,36 @@ class Class {
     /// The class declaration's own schema metadata.
     //rust:allow_object_writes
     rust function metadata(self) -> root.Meta throws never
+    /// This class's `///` documentation comment, or `null` if none was written.
+    //rust:allow_object_writes
+    rust function docstring(self) -> string? throws never
+    /// True iff this class carries a tag of class `T`. Allocates nothing.
+    //rust:allow_object_writes
+    rust function has_tag<T extends root.ClassTag>(self) -> bool throws never
+    /// (internal) Zero-arg pure builder thunk for tag `T`, or `null`.
+    //rust:allow_object_writes
+    rust function _tag_builder<T extends root.ClassTag>(self) -> (() -> T throws never)?
+        throws never
+    /// (internal) All zero-arg pure tag builder thunks, in declaration order.
+    //rust:allow_object_writes
+    rust function _tag_builders(self) -> (() -> root.ClassTag throws never)[] throws never
+    /// Returns a fresh instance of tag `T` attached to this class, or `null`.
+    function tag<T extends root.ClassTag>(self) -> T? throws never {
+        let build = self._tag_builder<T>();
+        if (build == null) {
+            return null;
+        }
+        build()
+    }
+    /// Returns fresh instances of all tags attached to this class, in declaration order.
+    function tags(self) -> root.ClassTag[] throws never {
+        let builders = self._tag_builders();
+        let out: root.ClassTag[] = [];
+        for (let i = 0; i < builders.length(); i += 1) {
+            out.push(builders[i]());
+        }
+        out
+    }
     /// The class's name, rendered like `to_string`: `Runtime`,
     /// `shape.Inner`, `Box<int>`.
     function name(self) -> string throws never {
@@ -185,6 +215,8 @@ class Enum {
                 other: root._copy_string_map(other),
                 skip: false,
             },
+            _owner_ty: null,
+            _index: -1,
         }
     }
 
@@ -244,6 +276,35 @@ class Enum {
     /// The enum declaration's own schema metadata.
     //rust:allow_object_writes
     rust function metadata(self) -> root.Meta throws never
+    /// This enum's `///` documentation comment, or `null` if none was written.
+    //rust:allow_object_writes
+    rust function docstring(self) -> string? throws never
+    /// True iff this enum carries a tag of class `T`. Allocates nothing.
+    //rust:allow_object_writes
+    rust function has_tag<T extends root.EnumTag>(self) -> bool throws never
+    /// (internal) Zero-arg pure builder thunk for tag `T`, or `null`.
+    //rust:allow_object_writes
+    rust function _tag_builder<T extends root.EnumTag>(self) -> (() -> T throws never)? throws never
+    /// (internal) All zero-arg pure tag builder thunks, in declaration order.
+    //rust:allow_object_writes
+    rust function _tag_builders(self) -> (() -> root.EnumTag throws never)[] throws never
+    /// Returns a fresh instance of tag `T` attached to this enum, or `null`.
+    function tag<T extends root.EnumTag>(self) -> T? throws never {
+        let build = self._tag_builder<T>();
+        if (build == null) {
+            return null;
+        }
+        build()
+    }
+    /// Returns fresh instances of all tags attached to this enum, in declaration order.
+    function tags(self) -> root.EnumTag[] throws never {
+        let builders = self._tag_builders();
+        let out: root.EnumTag[] = [];
+        for (let i = 0; i < builders.length(); i += 1) {
+            out.push(builders[i]());
+        }
+        out
+    }
     /// The enum's name, rendered like `to_string`: `Color`, `shape.Kind`.
     function name(self) -> string throws never {
         self.as_type()._to_string_impl()

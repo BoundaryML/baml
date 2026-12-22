@@ -534,6 +534,7 @@ fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
                 redact: false,
                 other: (),
             },
+            tags: Vec::new(),
             rust_payload: RustPayloadKind::None,
             fields: vec![],
         },

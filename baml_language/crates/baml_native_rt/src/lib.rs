@@ -5161,6 +5161,7 @@ mod tests {
                 skip: false,
                 other: (),
             },
+            bex2_heap_types::ArenaList::empty(),
         );
         let ev_val = obj_val(&raw const ev);
         assert_eq!(unsafe { __glue::enum_discriminant(ev_val) }, 2);

@@ -334,6 +334,8 @@ interface AnyClass {
                     type: field.type,
                     meta: field.meta,
                     _owner: self,
+                    _owner_ty: field._owner_ty,
+                    _index: field._index,
                 };
             }
         }
@@ -372,6 +374,8 @@ interface AnyClass {
                 type: field.type,
                 meta: field.meta,
                 _owner: self,
+                _owner_ty: field._owner_ty,
+                _index: field._index,
             })
         }
         fields

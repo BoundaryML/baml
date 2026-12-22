@@ -75,21 +75,18 @@ source: crates/baml_tests/src/generated_tests.rs
     ·                     ╰── `@stream.done` first applied here
     ╰────
 
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@stream.dne`; valid on a class field: `@description`, `@alias`, `@skip`, `@stream.done`, `@stream.must_exist`, `@json.rename`, `@json.flatten`, `@json.fallback`,
-  │ `@trace.redact`
-    ╭─[stream_attribute_positions.baml:33:15]
+  × unknown tag `stream.dne`
+    ╭─[stream_attribute_positions.baml:33:16]
  33 │   body string @stream.dne
-    ·               ─────┬─────
-    ·                    ╰── unknown attribute
+    ·                ──────────
     ╰────
 
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@@stream.finished`; valid on a class: `@@description`, `@@alias`, `@@stream.done`, `@@json.omit_nulls`, `@@trace.redact`
-    ╭─[stream_attribute_positions.baml:34:3]
+  × unknown tag `stream.finished`
+    ╭─[stream_attribute_positions.baml:34:5]
  34 │   @@stream.finished
-    ·   ────────┬────────
-    ·           ╰── unknown attribute
+    ·     ───────────────
     ╰────

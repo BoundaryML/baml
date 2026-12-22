@@ -599,11 +599,14 @@ fn classify_builtin(
         _ if is_reflect
             && matches!(&lf.key, FuncKey::Method { class, name } if {
                 let td = &program.type_def(*class).1;
-                td.namespace.is_empty()
+                (td.namespace.is_empty()
                     && (REFLECT_NATIVE_CLASSES.contains(&td.name.as_str())
                         || (td.name.as_str() == "Package"
                             && (options.runtime_compile_natives
-                                || !matches!(name.as_str(), "_compile" | "_finish"))))
+                                || !matches!(name.as_str(), "_compile" | "_finish")))))
+                    || (td.namespace.len() == 1
+                        && ((td.namespace[0].as_str() == "class" && td.name.as_str() == "Field")
+                            || (td.namespace[0].as_str() == "enum" && td.name.as_str() == "Value")))
             }) =>
         {
             Bep092Dispatch::RuntimeBuiltin
@@ -1849,11 +1852,29 @@ impl<'a> ReachState<'a> {
                 for field in &cls.fields {
                     self.register_runtime_ty(&field.ty);
                     self.register_template(&field.template);
+                    for tag in &field.tags {
+                        self.types.push(tag.tag_class);
+                        self.func_value(tag.thunk);
+                    }
+                }
+                for tag in &cls.tags {
+                    self.types.push(tag.tag_class);
+                    self.func_value(tag.thunk);
                 }
                 self.attach_hooks(tid, cls.cleanup);
             }
-            LocalTypeDecl::Enum(_) => {
+            LocalTypeDecl::Enum(en) => {
                 self.register_type_key(&TypeKey::Enum(tid));
+                for variant in &en.variants {
+                    for tag in &variant.tags {
+                        self.types.push(tag.tag_class);
+                        self.func_value(tag.thunk);
+                    }
+                }
+                for tag in &en.tags {
+                    self.types.push(tag.tag_class);
+                    self.func_value(tag.thunk);
+                }
                 self.attach_hooks(tid, None);
             }
             LocalTypeDecl::Interface(iface) => {
@@ -2766,6 +2787,17 @@ pub fn format_func_display_name(
         }
         FuncKey::PackageInit => format!("{pkg_name}.$init"),
         FuncKey::TestInit => format!("{pkg_name}.$test_init"),
+        FuncKey::TagThunk {
+            owner,
+            member,
+            index,
+        } => {
+            let owner_name = program.type_def(*owner).1.name.as_str();
+            match member {
+                Some(m) => format!("{owner_name}.$m{m}.$tag_{index}"),
+                None => format!("{owner_name}.$tag_{index}"),
+            }
+        }
     }
 }
 
@@ -3042,6 +3074,7 @@ mod tests {
                 generic_param_count: 0,
                 methods: Vec::new(),
                 cleanup: None,
+                tags: Vec::new(),
             }),
         }
     }
@@ -3250,10 +3283,12 @@ mod tests {
                     docstring: None,
                     skip: false,
                     json_rename: None,
+                    tags: Vec::new(),
                 }],
                 description: None,
                 alias: None,
                 docstring: None,
+                tags: Vec::new(),
             }),
         };
 

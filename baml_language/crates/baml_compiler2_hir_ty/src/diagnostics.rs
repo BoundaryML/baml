@@ -1551,6 +1551,67 @@ pub enum TirTypeError {
         name: Name,
         interface: String,
     },
+    /// `@Path` / `@@Path` does not resolve to any type in scope.
+    UnknownTag {
+        path: String,
+    },
+    /// `@Path` / `@@Path` resolved to a non-class declaration.
+    TagNotAClass {
+        path: String,
+    },
+    /// `@Path` / `@@Path` resolved to a generic class, which cannot be used as a tag.
+    TagGenericClassNotAllowed {
+        tag: DeclName,
+    },
+    /// Tag class does not implement the required position interface (`reflect.*Tag`).
+    TagWrongPosition {
+        tag: DeclName,
+        required: &'static str,
+        implemented: Vec<&'static str>,
+    },
+    /// Same tag class attached twice to one declaration or member.
+    DuplicateTag {
+        tag: DeclName,
+        member: Option<Name>,
+    },
+    /// Tag class's `build_tag` performs IO effects.
+    TagBuildNotPure {
+        tag: DeclName,
+    },
+    /// Tag argument expression is not a compile-time constant.
+    TagArgNotConstant,
+    /// Unknown keyword argument on `build_tag`.
+    TagUnknownKeywordArg {
+        tag: DeclName,
+        arg: Name,
+    },
+    /// Duplicate keyword argument on `build_tag`.
+    TagDuplicateKeywordArg {
+        tag: DeclName,
+        arg: Name,
+    },
+    /// Positional argument written after a keyword argument in a tag call.
+    TagPositionalAfterNamed {
+        tag: DeclName,
+    },
+    /// Too many positional arguments in a tag call.
+    TagTooManyArgs {
+        tag: DeclName,
+        expected: usize,
+        got: usize,
+    },
+    /// Missing required argument in a tag call.
+    TagMissingRequiredArg {
+        tag: DeclName,
+        param: Name,
+    },
+    /// Tag argument type does not match `build_tag`'s parameter type.
+    TagArgTypeMismatch {
+        tag: DeclName,
+        param: Name,
+        expected: Ty,
+        found: Ty,
+    },
     /// `@json.flatten` or `@json.fallback` on a field that is not
     /// `map<string, json>`.
     JsonRestFieldType {
@@ -3330,6 +3391,100 @@ impl TirTypeError {
                     "`{name}` implements `{interface}`, so its `@json` attributes would be \
                      ignored. Remove the attributes or the override"
                 ),
+                TirTypeError::UnknownTag { path } => {
+                    write!(f, "unknown tag `{path}`")
+                }
+                TirTypeError::TagNotAClass { path } => {
+                    write!(f, "`{path}` is not a class and cannot be used as a tag")
+                }
+                TirTypeError::TagGenericClassNotAllowed { tag } => {
+                    write!(
+                        f,
+                        "generic class `{}` cannot be used as a tag",
+                        tag.spell(vp)
+                    )
+                }
+                TirTypeError::TagWrongPosition {
+                    tag,
+                    required,
+                    implemented,
+                } => {
+                    if implemented.is_empty() {
+                        write!(f, "`{}` does not implement `{required}`", tag.spell(vp))
+                    } else {
+                        let list = implemented
+                            .iter()
+                            .map(|name| format!("`{name}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        write!(f, "`{}` implements {list}, not `{required}`", tag.spell(vp))
+                    }
+                }
+                TirTypeError::DuplicateTag { tag, member } => match member {
+                    Some(member) => {
+                        write!(f, "duplicate tag `{}` on `{member}`", tag.spell(vp))
+                    }
+                    None => write!(f, "duplicate tag `{}`", tag.spell(vp)),
+                },
+                TirTypeError::TagBuildNotPure { tag } => {
+                    write!(
+                        f,
+                        "`{}.build_tag` must be pure (no IO effects)",
+                        tag.spell(vp)
+                    )
+                }
+                TirTypeError::TagArgNotConstant => {
+                    write!(f, "tag arguments must be compile-time constants")
+                }
+                TirTypeError::TagUnknownKeywordArg { tag, arg } => {
+                    write!(
+                        f,
+                        "unknown keyword argument `{arg}` on `{}.build_tag`",
+                        tag.spell(vp)
+                    )
+                }
+                TirTypeError::TagDuplicateKeywordArg { tag, arg } => {
+                    write!(
+                        f,
+                        "duplicate keyword argument `{arg}` on `{}.build_tag`",
+                        tag.spell(vp)
+                    )
+                }
+                TirTypeError::TagPositionalAfterNamed { tag } => {
+                    write!(
+                        f,
+                        "positional argument cannot follow keyword argument on `{}.build_tag`",
+                        tag.spell(vp)
+                    )
+                }
+                TirTypeError::TagTooManyArgs { tag, expected, got } => {
+                    write!(
+                        f,
+                        "`{}.build_tag` expects at most {expected} arguments, got {got}",
+                        tag.spell(vp)
+                    )
+                }
+                TirTypeError::TagMissingRequiredArg { tag, param } => {
+                    write!(
+                        f,
+                        "missing required argument `{param}` on `{}.build_tag`",
+                        tag.spell(vp)
+                    )
+                }
+                TirTypeError::TagArgTypeMismatch {
+                    tag,
+                    param,
+                    expected,
+                    found,
+                } => {
+                    write!(
+                        f,
+                        "type mismatch for `{param}` on `{}.build_tag`: expected `{}`, got `{}`",
+                        tag.spell(vp),
+                        expected.spell(vp),
+                        found.spell(vp)
+                    )
+                }
                 TirTypeError::JsonAttributeSkipped { field } => write!(
                     f,
                     "`@skip` leaves `{field}` out of JSON, which its `@json` role needs"

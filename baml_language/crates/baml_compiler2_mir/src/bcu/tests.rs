@@ -447,6 +447,9 @@ fn verify_bcu_module(
             FuncKey::TestInit => {
                 assert_eq!(resolved, ResolvedFunc::TestInit(root));
             }
+            FuncKey::TagThunk { .. } => {
+                assert!(matches!(resolved, ResolvedFunc::TagThunk { .. }));
+            }
         }
     }
 

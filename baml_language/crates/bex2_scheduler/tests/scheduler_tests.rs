@@ -84,6 +84,7 @@ impl TestClassBox {
                 redact: false,
                 other: (),
             });
+            (&raw mut (*prefix).tags).write(bex2_heap_types::ArenaList::empty());
             (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
         }
         Self { ptr, layout }
