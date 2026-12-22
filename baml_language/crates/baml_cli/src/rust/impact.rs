@@ -188,37 +188,42 @@ pub(crate) fn tier1_package_impact(
         }
     }
 
-    // Check `Cargo.lock` scoped to this package's external Cargo crates.
-    if !closure.external_crates.is_empty()
-        && scoped_cargo_lock_changed(&home_dir, top, base_commit, &closure.external_crates)
+    // Check `Cargo.lock` scoped to this package's dependency closure (both
+    // local and external packages so a local package's lockfile dependency
+    // edge changing between two coexisting versions is also detected).
+    if !closure.lockfile_packages.is_empty()
+        && scoped_cargo_lock_changed(&home_dir, top, base_commit, &closure.lockfile_packages)
             .unwrap_or(true)
     {
         return PackageRustImpact::DirtyAll;
     }
 
-    // Check `.d` dep-info files in the active target/profile directory for
-    // `include_str!` / `include_bytes!` inputs, and check Cargo build-script
-    // (`build.rs`) `rerun-if-changed` / `rerun-if-env-changed` outputs. If
-    // either inventory is missing or unreadable, stay dirty.
-    if dep_info_external_inputs_changed(
-        &home_dir,
-        &profile_dir,
-        &host_profile_dir,
-        top,
-        base_commit,
-        &closure.local_crate_names,
-    )
-    .unwrap_or(true)
-    {
-        return PackageRustImpact::DirtyAll;
-    }
-    if build_script_external_inputs_changed(
+    // Check Cargo build-script (`build.rs`) `rerun-if-changed` /
+    // `rerun-if-env-changed` outputs first so we also know which `rustc-env`
+    // variables each verified-clean build script sets for its crate, then check
+    // `.d` dep-info files in the active target/profile directory for
+    // `include_str!` / `include_bytes!` and `# env-dep:` inputs. If either
+    // inventory is missing or unreadable, stay dirty.
+    let Some(build_script_envs) = inspect_build_script_external_inputs(
         &home_dir,
         &profile_dir,
         &host_profile_dir,
         top,
         base_commit,
         &closure.local_build_scripts,
+    )
+    .ok()
+    .flatten() else {
+        return PackageRustImpact::DirtyAll;
+    };
+    if dep_info_external_inputs_changed_with_envs(
+        &home_dir,
+        &profile_dir,
+        &host_profile_dir,
+        top,
+        base_commit,
+        &closure.local_crate_names,
+        &build_script_envs,
     )
     .unwrap_or(true)
     {
@@ -460,9 +465,11 @@ struct CargoClosure {
     local_dirs: BTreeSet<PathBuf>,
     local_crate_names: BTreeSet<String>,
     /// Local user crates that declare a `custom-build` (`build.rs`) target:
-    /// `(package_name, canonical_manifest_dir)`.
-    local_build_scripts: Vec<(String, PathBuf)>,
-    external_crates: BTreeSet<String>,
+    /// `(package_name, target_crate_names, canonical_manifest_dir)`.
+    local_build_scripts: Vec<(String, Vec<String>, PathBuf)>,
+    /// All Cargo package names (both local user packages and external crates)
+    /// in this package's dependency closure, used to scope `Cargo.lock` diffs.
+    lockfile_packages: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -563,7 +570,7 @@ fn read_cargo_closure(
     let mut local_dirs = BTreeSet::new();
     let mut local_crate_names = BTreeSet::new();
     let mut local_build_scripts = Vec::new();
-    let mut external_crates = BTreeSet::new();
+    let mut lockfile_packages = BTreeSet::new();
 
     while let Some(id) = stack.pop() {
         if !visited.insert(id) {
@@ -586,8 +593,9 @@ fn read_cargo_closure(
                     if is_generated || is_sdk {
                         continue;
                     }
+                    lockfile_packages.insert(pkg.name.clone());
                     local_dirs.insert(canon.clone());
-                    let mut added_target = false;
+                    let mut pkg_crate_names = Vec::new();
                     let mut has_build_script = false;
                     for target in &pkg.targets {
                         if target.kind.iter().any(|k| k == "custom-build") {
@@ -599,19 +607,22 @@ fn read_cargo_closure(
                                 "lib" | "rlib" | "cdylib" | "staticlib" | "dylib" | "proc-macro"
                             )
                         }) {
-                            local_crate_names.insert(target.name.replace('-', "_"));
-                            added_target = true;
+                            let crate_name = target.name.replace('-', "_");
+                            local_crate_names.insert(crate_name.clone());
+                            pkg_crate_names.push(crate_name);
                         }
                     }
-                    if has_build_script {
-                        local_build_scripts.push((pkg.name.clone(), canon));
+                    if pkg_crate_names.is_empty() {
+                        let crate_name = pkg.name.replace('-', "_");
+                        local_crate_names.insert(crate_name.clone());
+                        pkg_crate_names.push(crate_name);
                     }
-                    if !added_target {
-                        local_crate_names.insert(pkg.name.replace('-', "_"));
+                    if has_build_script {
+                        local_build_scripts.push((pkg.name.clone(), pkg_crate_names, canon));
                     }
                 }
             } else {
-                external_crates.insert(pkg.name.clone());
+                lockfile_packages.insert(pkg.name.clone());
             }
         }
         if let Some(deps) = deps_by_id.get(id) {
@@ -625,7 +636,7 @@ fn read_cargo_closure(
         local_dirs,
         local_crate_names,
         local_build_scripts,
-        external_crates,
+        lockfile_packages,
     })
 }
 
@@ -882,8 +893,37 @@ fn is_in_active_profiles(
 /// hashes and unrelated profiles), falling back to scanning only the active
 /// target/host profile directories for crates not yet recorded.
 ///
+/// Env vars unconditionally synthesized by Cargo for every compiled crate from
+/// `Cargo.toml` and the manifest path (which are already checked by Tier 1).
+/// Intentionally excludes user-configurable vars such as `CARGO_HOME`,
+/// `CARGO_TARGET_DIR`, or `RUSTFLAGS`, as well as `OUT_DIR` (which is only
+/// synthesized for crates with a verified-clean `build.rs`).
+fn is_cargo_synthesized_env_dep(key: &str) -> bool {
+    matches!(
+        key,
+        "CARGO_CRATE_NAME"
+            | "CARGO_MANIFEST_DIR"
+            | "CARGO_MANIFEST_PATH"
+            | "CARGO_PKG_AUTHORS"
+            | "CARGO_PKG_DESCRIPTION"
+            | "CARGO_PKG_HOMEPAGE"
+            | "CARGO_PKG_LICENSE"
+            | "CARGO_PKG_LICENSE_FILE"
+            | "CARGO_PKG_NAME"
+            | "CARGO_PKG_README"
+            | "CARGO_PKG_REPOSITORY"
+            | "CARGO_PKG_RUST_VERSION"
+            | "CARGO_PKG_VERSION"
+            | "CARGO_PKG_VERSION_MAJOR"
+            | "CARGO_PKG_VERSION_MINOR"
+            | "CARGO_PKG_VERSION_PATCH"
+            | "CARGO_PKG_VERSION_PRE"
+    )
+}
+
 /// Returns `Ok(true)` (conservatively dirty) whenever neither active profile
 /// directory exists or any local crate lacks a readable `.d` file.
+#[cfg(test)]
 fn dep_info_external_inputs_changed(
     home_dir: &Path,
     profile_dir: &Path,
@@ -891,6 +931,26 @@ fn dep_info_external_inputs_changed(
     top: &Path,
     base_commit: &str,
     local_crate_names: &BTreeSet<String>,
+) -> Result<bool> {
+    dep_info_external_inputs_changed_with_envs(
+        home_dir,
+        profile_dir,
+        host_profile_dir,
+        top,
+        base_commit,
+        local_crate_names,
+        &BTreeMap::new(),
+    )
+}
+
+fn dep_info_external_inputs_changed_with_envs(
+    home_dir: &Path,
+    profile_dir: &Path,
+    host_profile_dir: &Path,
+    top: &Path,
+    base_commit: &str,
+    local_crate_names: &BTreeSet<String>,
+    build_script_envs: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<bool> {
     if local_crate_names.is_empty() {
         return Ok(false);
@@ -904,7 +964,7 @@ fn dep_info_external_inputs_changed(
         dunce::canonicalize(host_profile_dir).unwrap_or_else(|_| host_profile_dir.to_path_buf())
     });
     let active = load_active_build_inputs(profile_dir);
-    let mut active_files: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut active_files: BTreeSet<(String, PathBuf)> = BTreeSet::new();
     let mut fallback_crates: BTreeSet<&str> = BTreeSet::new();
 
     for krate in local_crate_names {
@@ -930,7 +990,9 @@ fn dep_info_external_inputs_changed(
             }
         }
         if all_valid && !matched_paths.is_empty() {
-            active_files.extend(matched_paths);
+            for path in matched_paths {
+                active_files.insert((krate.clone(), path));
+            }
         } else {
             fallback_crates.insert(krate.as_str());
         }
@@ -977,7 +1039,7 @@ fn dep_info_external_inputs_changed(
                     })
                 {
                     seen_fallback.insert(matched_crate);
-                    active_files.insert(path);
+                    active_files.insert((matched_crate.to_owned(), path));
                 }
             }
         }
@@ -988,10 +1050,26 @@ fn dep_info_external_inputs_changed(
 
     let baml_dir = home_dir.join(".baml");
     let mut extra_paths: BTreeSet<PathBuf> = BTreeSet::new();
-    for path in active_files {
+    for (krate, path) in active_files {
         let Ok(text) = std::fs::read_to_string(&path) else {
             return Ok(true);
         };
+        // rustc records `env!`/`option_env!` inputs as `# env-dep:NAME=VALUE`
+        // (or `# env-dep:NAME` when unset). Unless the variable is synthesized
+        // by Cargo from tracked manifest metadata or unconditionally overridden
+        // by this crate's own verified-clean `build.rs` (`cargo:rustc-env=` or
+        // `OUT_DIR`), treat it as dirty so Tier 2 can verify compiled symbols.
+        for line in text.lines() {
+            if let Some(rest) = line.trim_start().strip_prefix("# env-dep:") {
+                let key = rest.split_once('=').map_or(rest, |(k, _)| k);
+                let allowed_by_build_script = build_script_envs
+                    .get(&krate)
+                    .is_some_and(|vars| vars.contains(key));
+                if !is_cargo_synthesized_env_dep(key) && !allowed_by_build_script {
+                    return Ok(true);
+                }
+            }
+        }
         for dep in parse_dep_info_paths(&text) {
             let abs = if dep.is_absolute() {
                 dep
@@ -1018,6 +1096,30 @@ fn dep_info_external_inputs_changed(
     Ok(false)
 }
 
+#[cfg(test)]
+fn build_script_external_inputs_changed(
+    home_dir: &Path,
+    profile_dir: &Path,
+    host_profile_dir: &Path,
+    top: &Path,
+    base_commit: &str,
+    local_build_scripts: &[(String, PathBuf)],
+) -> Result<bool> {
+    let expanded: Vec<(String, Vec<String>, PathBuf)> = local_build_scripts
+        .iter()
+        .map(|(pkg, dir)| (pkg.clone(), vec![pkg.replace('-', "_")], dir.clone()))
+        .collect();
+    Ok(inspect_build_script_external_inputs(
+        home_dir,
+        profile_dir,
+        host_profile_dir,
+        top,
+        base_commit,
+        &expanded,
+    )?
+    .is_none())
+}
+
 /// Inspect Cargo build-script output files in the active target and host
 /// profile `build/` directories for local crates with a `custom-build`
 /// (`build.rs`) target to catch `cargo:rerun-if-changed` /
@@ -1027,19 +1129,25 @@ fn dep_info_external_inputs_changed(
 /// configuration from Cargo's `build-script-executed` JSON output when
 /// available (excluding superseded hashes and unrelated profiles), falling back
 /// to scanning only `profile_dir/build/` and `host_profile_dir/build/`.
-fn build_script_external_inputs_changed(
+///
+/// Returns `Ok(None)` when any build-script input changed or could not be
+/// verified; returns `Ok(Some(map))` when all build scripts are clean, where
+/// `map` records per crate the env-var keys unconditionally set by Cargo or its
+/// verified-clean `build.rs` (`OUT_DIR` plus any `cargo:rustc-env=KEY=...`
+/// present in every active output for that package).
+fn inspect_build_script_external_inputs(
     home_dir: &Path,
     profile_dir: &Path,
     host_profile_dir: &Path,
     top: &Path,
     base_commit: &str,
-    local_build_scripts: &[(String, PathBuf)],
-) -> Result<bool> {
+    local_build_scripts: &[(String, Vec<String>, PathBuf)],
+) -> Result<Option<BTreeMap<String, BTreeSet<String>>>> {
     if local_build_scripts.is_empty() {
-        return Ok(false);
+        return Ok(Some(BTreeMap::new()));
     }
     if !profile_dir.is_dir() && !host_profile_dir.is_dir() {
-        return Ok(true);
+        return Ok(None);
     }
     let canonical_profile =
         dunce::canonicalize(profile_dir).unwrap_or_else(|_| profile_dir.to_path_buf());
@@ -1053,8 +1161,9 @@ fn build_script_external_inputs_changed(
     let mut scanned_outputs: Option<Vec<(String, PathBuf, bool)>> = None;
     let baml_dir = home_dir.join(".baml");
     let mut extra_paths: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut crate_rustc_envs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
-    for (pkg_name, manifest_dir) in local_build_scripts {
+    for (pkg_name, crate_names, manifest_dir) in local_build_scripts {
         let underscored = pkg_name.replace('-', "_");
         let mut recorded_outputs: BTreeSet<PathBuf> = BTreeSet::new();
         let mut all_valid = true;
@@ -1089,14 +1198,14 @@ fn build_script_external_inputs_changed(
                             continue;
                         }
                         let Ok(build_entries) = std::fs::read_dir(&build_dir) else {
-                            return Ok(true);
+                            return Ok(None);
                         };
                         for b_entry in build_entries {
                             let Ok(b_entry) = b_entry else {
-                                return Ok(true);
+                                return Ok(None);
                             };
                             let Ok(b_ft) = b_entry.file_type() else {
-                                return Ok(true);
+                                return Ok(None);
                             };
                             if b_ft.is_symlink() || !b_ft.is_dir() {
                                 continue;
@@ -1113,14 +1222,14 @@ fn build_script_external_inputs_changed(
                             }
                             // New layout: `build/<pkg>/<hash>/run/stdout`
                             let Ok(hash_entries) = std::fs::read_dir(&b_path) else {
-                                return Ok(true);
+                                return Ok(None);
                             };
                             for h_entry in hash_entries {
                                 let Ok(h_entry) = h_entry else {
-                                    return Ok(true);
+                                    return Ok(None);
                                 };
                                 let Ok(h_ft) = h_entry.file_type() else {
-                                    return Ok(true);
+                                    return Ok(None);
                                 };
                                 if h_ft.is_symlink() || !h_ft.is_dir() {
                                     continue;
@@ -1150,12 +1259,14 @@ fn build_script_external_inputs_changed(
         };
 
         if output_files.is_empty() {
-            return Ok(true);
+            return Ok(None);
         }
+        let mut common_envs: Option<BTreeSet<String>> = None;
         for output_file in output_files {
             let Ok(text) = std::fs::read_to_string(&output_file) else {
-                return Ok(true);
+                return Ok(None);
             };
+            let mut file_envs: BTreeSet<String> = ["OUT_DIR".to_string()].into_iter().collect();
             for line in text.lines() {
                 let Some(directive) = line
                     .strip_prefix("cargo::")
@@ -1166,7 +1277,13 @@ fn build_script_external_inputs_changed(
                 if directive.starts_with("rerun-if-env-changed=") {
                     // Environment variables are outside git history; stay dirty
                     // (Tier 2 can still narrow if compiled objects match).
-                    return Ok(true);
+                    return Ok(None);
+                }
+                if let Some(rest) = directive.strip_prefix("rustc-env=")
+                    && let Some((k, _)) = rest.split_once('=')
+                    && !k.is_empty()
+                {
+                    file_envs.insert(k.to_owned());
                 }
                 if let Some(raw_path) = directive.strip_prefix("rerun-if-changed=") {
                     let raw_path = raw_path.trim();
@@ -1180,7 +1297,7 @@ fn build_script_external_inputs_changed(
                         manifest_dir.join(p)
                     };
                     let Some(resolved) = canonicalize_or_resolve_missing(&abs, top) else {
-                        return Ok(true);
+                        return Ok(None);
                     };
                     // Verify EVERY watched path outside `.baml/` directly against
                     // `base_commit`, including deleted paths, in-crate non-Rust
@@ -1190,15 +1307,29 @@ fn build_script_external_inputs_changed(
                     }
                 }
             }
+            common_envs = Some(match common_envs {
+                None => file_envs,
+                Some(prev) => prev.intersection(&file_envs).cloned().collect(),
+            });
+        }
+        if let Some(envs) = common_envs {
+            for crate_name in crate_names {
+                crate_rustc_envs
+                    .entry(crate_name.clone())
+                    .and_modify(|existing| {
+                        *existing = existing.intersection(&envs).cloned().collect();
+                    })
+                    .or_insert_with(|| envs.clone());
+            }
         }
     }
 
     for path in extra_paths {
         if !path.starts_with(top) || path_changed_vs_commit(&path, top, base_commit)? {
-            return Ok(true);
+            return Ok(None);
         }
     }
-    Ok(false)
+    Ok(Some(crate_rustc_envs))
 }
 
 fn matches_cargo_hash_dir(dir_name: &str, pkg_name: &str) -> bool {
@@ -1353,6 +1484,9 @@ fn path_changed_vs_commit(abs_path: &Path, top: &Path, base_commit: &str) -> Res
 fn parse_dep_info_paths(text: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for line in text.lines() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
         let Some((_, rhs)) = line.split_once(": ") else {
             continue;
         };
@@ -2140,6 +2274,196 @@ checksum = "bbb"
                 &scripts
             )
             .unwrap()
+        );
+    }
+
+    #[test]
+    fn scoped_cargo_lock_detects_local_package_dependency_edge_swap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let run_git = |args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+
+        let base_lock = r#"version = 4
+
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = [
+ "reviewfoo 2.0.0",
+]
+
+[[package]]
+name = "other"
+version = "0.1.0"
+dependencies = [
+ "reviewfoo 1.0.0",
+]
+
+[[package]]
+name = "reviewfoo"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaaa"
+
+[[package]]
+name = "reviewfoo"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb"
+"#;
+        std::fs::write(dir.join(CARGO_LOCK), base_lock).unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-q", "-m", "init"]);
+
+        // Closure for `app` includes both local `app` and external `reviewfoo`.
+        let closure: BTreeSet<String> = ["app".to_string(), "reviewfoo".to_string()]
+            .into_iter()
+            .collect();
+
+        // Swapping only `app`'s dependency edge from `reviewfoo 2.0.0` to
+        // `reviewfoo 1.0.0` while both external `reviewfoo` entries remain
+        // untouched in `Cargo.lock` must still report changed.
+        let swapped = base_lock.replacen("\"reviewfoo 2.0.0\"", "\"reviewfoo 1.0.0\"", 1);
+        std::fs::write(dir.join(CARGO_LOCK), swapped).unwrap();
+        assert!(scoped_cargo_lock_changed(&dir, &dir, "HEAD", &closure).unwrap());
+
+        // Restoring `app` and changing only `other`'s entry must stay clean.
+        let unrelated = base_lock.replacen(
+            "name = \"other\"\nversion = \"0.1.0\"",
+            "name = \"other\"\nversion = \"0.2.0\"",
+            1,
+        );
+        std::fs::write(dir.join(CARGO_LOCK), unrelated).unwrap();
+        assert!(!scoped_cargo_lock_changed(&dir, &dir, "HEAD", &closure).unwrap());
+    }
+
+    #[test]
+    fn dep_info_env_dep_lines_mark_dirty_and_are_not_parsed_as_paths() {
+        let with_colon_env =
+            "target/app.rlib: src/lib.rs\n# env-dep:MY_URL=http://a: b\n# env-dep:UNSET_VAR\n";
+        assert_eq!(
+            parse_dep_info_paths(with_colon_env),
+            vec![PathBuf::from("src/lib.rs")]
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let run_git = |args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+
+        let src_dir = dir.join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(
+            src_dir.join("lib.rs"),
+            "pub fn f() -> &'static str { env!(\"MY_VAR\") }\n",
+        )
+        .unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-q", "-m", "init"]);
+
+        let profile_dir = dir.join(".baml/rust/target/x86_64-unknown-linux-gnu/release");
+        let host_profile_dir = dir.join(".baml/rust/target/release");
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        let dep_file = profile_dir.join("libmy_pkg-abc.d");
+        std::fs::write(
+            &dep_file,
+            format!(
+                "libmy_pkg.rlib: {}\n# env-dep:MY_VAR=hello\n",
+                src_dir.join("lib.rs").display()
+            ),
+        )
+        .unwrap();
+
+        let crates: BTreeSet<String> = ["my_pkg".to_string()].into_iter().collect();
+        assert!(
+            dep_info_external_inputs_changed(
+                &dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &crates,
+            )
+            .unwrap(),
+            "`# env-dep:` in a crate dep-info file must conservatively mark Tier 1 dirty"
+        );
+
+        // User-configurable `CARGO_HOME` and ambient `OUT_DIR` (without a
+        // build script) must also remain dirty.
+        for var in ["CARGO_HOME=/tmp/h", "OUT_DIR=/tmp/o"] {
+            std::fs::write(
+                &dep_file,
+                format!(
+                    "libmy_pkg.rlib: {}\n# env-dep:{var}\n",
+                    src_dir.join("lib.rs").display()
+                ),
+            )
+            .unwrap();
+            assert!(
+                dep_info_external_inputs_changed(
+                    &dir,
+                    &profile_dir,
+                    &host_profile_dir,
+                    &dir,
+                    "HEAD",
+                    &crates,
+                )
+                .unwrap(),
+                "`# env-dep:{var}` must conservatively mark Tier 1 dirty"
+            );
+        }
+
+        // Cargo-synthesized manifest metadata (`CARGO_PKG_VERSION`,
+        // `CARGO_MANIFEST_DIR`) and env vars emitted by this crate's own
+        // verified-clean `build.rs` (`cargo:rustc-env=MY_VAR=...` + `OUT_DIR`)
+        // stay clean.
+        std::fs::write(
+            &dep_file,
+            format!(
+                "libmy_pkg.rlib: {}\n# env-dep:CARGO_PKG_VERSION=0.1.0\n# env-dep:MY_VAR=hello\n# env-dep:OUT_DIR=/tmp/out\n",
+                src_dir.join("lib.rs").display()
+            ),
+        )
+        .unwrap();
+        let build_script_envs: BTreeMap<String, BTreeSet<String>> = [(
+            "my_pkg".to_string(),
+            ["MY_VAR".to_string(), "OUT_DIR".to_string()]
+                .into_iter()
+                .collect(),
+        )]
+        .into_iter()
+        .collect();
+        assert!(
+            !dep_info_external_inputs_changed_with_envs(
+                &dir,
+                &profile_dir,
+                &host_profile_dir,
+                &dir,
+                "HEAD",
+                &crates,
+                &build_script_envs,
+            )
+            .unwrap(),
+            "Cargo manifest metadata and verified build.rs rustc-env vars should stay clean"
         );
     }
 }
