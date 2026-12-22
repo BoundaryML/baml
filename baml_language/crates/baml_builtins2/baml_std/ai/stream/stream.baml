@@ -733,7 +733,7 @@ class Stream<T> {
     _next_text: () -> string? throws root.errors.InvokeError,
     _release: () -> void throws never,
     _span: trace.Span,
-    _cache: baml.sap._ParseCache<T>,
+    _cache: sap._ParseCache<T>,
     _text: string,
     _finished: bool,
     _result: _StreamValue<T> | _StreamError | null,
@@ -767,7 +767,7 @@ class Stream<T> {
                 },
                 let s: string => {
                     self._text = self._text + s;
-                    let parsed: T | baml.sap._NoYield = self._cache
+                    let parsed: T | sap._NoYield = self._cache
                         ._parse_partial(self._text) catch (e) {
                             let parse: baml.errors.LlmClient => {
                                 throw root.errors.ParseFailed {
@@ -778,7 +778,7 @@ class Stream<T> {
                             },
                         };
                     match (parsed) {
-                        baml.sap._NoYield => {},
+                        sap._NoYield => {},
                         let p: T => {
                             return p;
                         },
@@ -998,7 +998,7 @@ function from_spec<T>(
             },
             _span: span,
             _result: null,
-            _cache: baml.sap._new_parse_cache<T>() catch (e) {
+            _cache: sap._new_parse_cache<T>() catch (e) {
                 let err: baml.errors.ParseError => {
                     throw baml.errors.InvalidArgument {
                         message: err.message,

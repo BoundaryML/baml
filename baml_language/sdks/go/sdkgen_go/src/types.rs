@@ -1461,7 +1461,7 @@ mod tests {
         };
         let pool = SymbolPool::from([
             declared("reflect.Package", ClassCrossing::Opaque),
-            declared("baml.sap._ParseCache", ClassCrossing::Opaque),
+            declared("sap._ParseCache", ClassCrossing::Opaque),
             declared("ai.Prompt", ClassCrossing::Prompt),
             declared("ai.FunctionSpec", ClassCrossing::FunctionSpec),
             declared("user.Plain", ClassCrossing::Fields),
@@ -1478,9 +1478,9 @@ mod tests {
             GoTy::Opaque(Name::from_dotted_path("reflect.Package"), Box::new([]))
         );
         assert_eq!(
-            class("baml.sap._ParseCache", vec![Ty::Int]),
+            class("sap._ParseCache", vec![Ty::Int]),
             GoTy::Opaque(
-                Name::from_dotted_path("baml.sap._ParseCache"),
+                Name::from_dotted_path("sap._ParseCache"),
                 Box::new([GoTy::Int])
             )
         );

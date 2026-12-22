@@ -471,7 +471,7 @@ mod tests {
             }
         }
         assert_eq!(
-            RustPayloadKind::of_class("baml.sap._ParseCache"),
+            RustPayloadKind::of_class("sap._ParseCache"),
             RustPayloadKind::Foreign
         );
     }

@@ -788,7 +788,7 @@ pub(crate) fn synthesize_spec_build_request_body(
 
 /// Synthesize the `@parse` companion body: a network-free parse of an
 /// existing JSON/SAP string into the function's return type,
-/// `baml.sap.parse<Out>(json)`.
+/// `sap.parse<Out>(json)`.
 pub(crate) fn synthesize_spec_parse_body(
     out_type: Option<crate::ast::TypeExpr>,
     span: TextRange,
@@ -797,7 +797,7 @@ pub(crate) fn synthesize_spec_parse_body(
 
     let mut ctx = LoweringContext::new();
     let json_ref = ctx.alloc_expr(Expr::Path(baml_base::Path::bare(Name::new("json"))), span);
-    let callee = ctx.alloc_expr(Expr::Path(baml_base::compiler_path!(baml.sap.parse)), span);
+    let callee = ctx.alloc_expr(Expr::Path(baml_base::compiler_path!(sap.parse)), span);
     let call = ctx.alloc_expr(
         Expr::Call {
             callee,

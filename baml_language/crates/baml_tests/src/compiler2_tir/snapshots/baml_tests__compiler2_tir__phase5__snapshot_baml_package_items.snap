@@ -11,7 +11,6 @@ namespace baml:
   class Float { methods: [is_nan, is_infinite, is_finite, abs, signum, floor, ceil, round, trunc, fract, ifloor, iceil, iround, itrunc, sqrt, pow, log, exp, ln, log2, log10, cbrt, hypot, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, asinh, acosh, atanh, to_radians, to_degrees, parse, random, pi, e, golden_ratio, nan, inf, max_finite, min_finite, epsilon] }
   type FloatStats
   type FromJson
-  type FromLlmOutput
   class Int { methods: [abs, isqrt, pow, ilog, leading_zeros, leading_ones, trailing_zeros, trailing_ones, count_zeros, count_ones, parse, random, max_value, min_value] }
   class Map<K, V> { methods: [length, has, keys, values, _entries, entries, _entry_at, from_entries, set, get, index, delete, get_or_insert, clear] }
   class Null { methods: [] }
@@ -331,15 +330,6 @@ namespace baml.regex:
   function _replace_pattern_with<E>
   function escape
   function new
-namespace baml.sap:
-  class _NoYield { methods: [] }
-  class _ParseCache<T> { methods: [_parse_final, _parse_partial] }
-  class _Rejected { methods: [_build] }
-  function _new_parse_cache<T>
-  function _reads_shapes<T>
-  function coerce<T>
-  function parse<T>
-  function parse_type
 namespace baml.spawn:
   class CancelToken { methods: [new, any, cancel, is_cancelled] }
   type Modifier

@@ -3,7 +3,7 @@
 // A provider hands the arguments over as parsed JSON: a class is a map, an
 // enum a string, a list a list of json. `reflect.call_any` takes values of the
 // parameter types, so `Tool.call` first reads the JSON as one class whose
-// fields are the parameters (`baml.sap.coerce`), under the names the tool
+// fields are the parameters (`sap.coerce`), under the names the tool
 // schema shows. Before this, only a tool whose parameters were all scalars
 // could be called from a model's output.
 //
@@ -284,12 +284,12 @@ test "the agent runs a tool whose parameter is a class" {
     assert.equal(tool_arg_agent_run(), "saved|Home:GARAGE")
 }
 
-// `baml.sap.coerce` is schema-aligned parsing for a value that is already
+// `sap.coerce` is schema-aligned parsing for a value that is already
 // parsed: it aligns, and has no text to find or repair.
 
 function tool_arg_coerce_gym() -> string {
     let sent: baml.json.json = { "label": "Home", "gym_type": "garage-gym", "tags": ["barbell"] };
-    let gym = baml.sap.coerce<ToolArgGym>(sent) catch (e) {
+    let gym = sap.coerce<ToolArgGym>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -299,7 +299,7 @@ function tool_arg_coerce_gym() -> string {
 
 function tool_arg_coerce_mismatch() -> string {
     let sent: baml.json.json = { "label": "Home", "gym_type": "nowhere", "tags": [] };
-    let gym = baml.sap.coerce<ToolArgGym>(sent) catch (e) {
+    let gym = sap.coerce<ToolArgGym>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -311,7 +311,7 @@ function tool_arg_coerce_mismatch() -> string {
 function tool_arg_coerce_runtime_type(t: reflect.Type) -> string {
     let type T = t;
     let sent: baml.json.json = ["a", "b"];
-    let aligned = baml.sap.coerce<T>(sent) catch (e) {
+    let aligned = sap.coerce<T>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -382,7 +382,7 @@ function tool_arg_coerce_wide_int() -> string {
     let sent = baml.json.parse("9223372036854775808") catch (e) {
         _ => baml.sys.panic("the test value is JSON"),
     };
-    let n = baml.sap.coerce<int>(sent) catch (e) {
+    let n = sap.coerce<int>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -413,7 +413,7 @@ class ToolArgBytes {
 
 function tool_arg_coerce_bytes_or_text() -> string {
     let sent: baml.json.json = "hello";
-    let aligned = baml.sap.coerce<uint8array | string>(sent) catch (e) {
+    let aligned = sap.coerce<uint8array | string>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -426,7 +426,7 @@ function tool_arg_coerce_bytes_or_text() -> string {
 
 function tool_arg_coerce_maybe_bytes() -> string {
     let sent: baml.json.json = { "label": "photo", "raw": "AAEC" };
-    let aligned = baml.sap.coerce<ToolArgMaybeBytes>(sent) catch (e) {
+    let aligned = sap.coerce<ToolArgMaybeBytes>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -436,7 +436,7 @@ function tool_arg_coerce_maybe_bytes() -> string {
 
 function tool_arg_coerce_bytes_or_text_list() -> string {
     let sent: baml.json.json = ["a", "b"];
-    let aligned = baml.sap.coerce<(uint8array | string)[]>(sent) catch (e) {
+    let aligned = sap.coerce<(uint8array | string)[]>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -489,7 +489,7 @@ test "a tool whose parameter has a member with no JSON form reads the rest" {
     )
 }
 
-// `baml.time.Instant` implements `baml.FromLlmOutput` with a string shape: the
+// `baml.time.Instant` implements `sap.FromLlmOutput` with a string shape: the
 // tool schema asks for a string, and the model's string becomes an `Instant`.
 function tool_arg_when_schema() -> string {
     let schema = baml.json.from(ai.tools.tool(tool_arg_when).input_schema);
@@ -509,7 +509,7 @@ test "an Instant argument is asked for as a string and read from the string" {
 }
 
 // A model's JSON for a parameter whose type holds a shaped type is read as
-// `baml.sap.parse` reads it, even when the JSON is already a value of the type:
+// `sap.parse` reads it, even when the JSON is already a value of the type:
 // the timestamp string is an `Instant`, not a `string`.
 test "a timestamp for an Instant or string parameter is an Instant, as sap reads it" {
     assert.equal(

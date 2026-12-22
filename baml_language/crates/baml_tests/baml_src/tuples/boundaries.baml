@@ -41,12 +41,12 @@ test "tuple_json_nested_from_json" {
 }
 
 function tpj_sap_tuple_first() -> bool {
-    let parsed: unknown = baml.sap.parse<(int, int) | int[]>(`[1, 1]`);
+    let parsed: unknown = sap.parse<(int, int) | int[]>(`[1, 1]`);
     parsed is (int, int)
 }
 
 function tpj_sap_list_first() -> bool {
-    let parsed: unknown = baml.sap.parse<int[] | (int, int)>(`[1, 1]`);
+    let parsed: unknown = sap.parse<int[] | (int, int)>(`[1, 1]`);
     reflect.Type.of_value(parsed) == reflect.Type.of<(int, int)>()
 }
 

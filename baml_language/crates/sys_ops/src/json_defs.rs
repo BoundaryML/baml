@@ -155,7 +155,7 @@ impl JsonDefs<DefKey> for ContextDefs<'_> {
 }
 
 /// What a model writes in place of `ty`, a class or enum type: the `Shape` of
-/// its `baml.FromLlmOutput` implementation, if it has one. Every reader of
+/// its `sap.FromLlmOutput` implementation, if it has one. Every reader of
 /// [`SysOpContext`] describes a model's answer, so each describes the shape.
 pub(crate) fn llm_shape<'a>(ctx: &'a SysOpContext, ty: &SapTy) -> Option<&'a SapTy> {
     if ctx.llm_shapes.is_empty() {

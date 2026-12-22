@@ -255,7 +255,7 @@ class Agent {
     /// (internal) The terminal text parsed into an `Out`, or `null` when it does
     /// not parse.
     function _parse_text<Out>(self, candidate: string) -> ParsedOutput? {
-        let value = baml.sap.parse<Out>(candidate) catch_all (e) {
+        let value = sap.parse<Out>(candidate) catch_all (e) {
             _ => {
                 return null;
             },

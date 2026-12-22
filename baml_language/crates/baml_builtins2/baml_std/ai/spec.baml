@@ -167,7 +167,7 @@ class FunctionSpec<Out> {
 
     /// Parses an existing model reply using this spec's realized output type.
     function parse(self, json: string) -> Out {
-        baml.sap.parse<Out>(json)
+        sap.parse<Out>(json)
     }
 
     /// Builds the provider HTTP request shape for this spec without invoking

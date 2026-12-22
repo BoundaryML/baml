@@ -546,7 +546,7 @@ fn verify_stdlib_resources_surface(fixture: &std::path::Path) {
         ),
         (
             // `baml.sync` types cross as handles only: a host gets no
-            // operations on them (`build_symbol_pool`). Like `baml.sap`'s,
+            // operations on them (`build_symbol_pool`). Like `sap`'s,
             // their namespace is their own, beside `Baml`.
             "../Sync/Semaphore.g.cs",
             vec![],

@@ -14,7 +14,7 @@ class CannedRunner {
 
         function run<Out>(self, spec: ai.FunctionSpec<Out>) -> ai.RunResult<Out> {
             ai.RunResult {
-                value: baml.sap.parse<Out>(self.payload),
+                value: sap.parse<Out>(self.payload),
                 journal: ai.Journal.new(spec),
                 usage: [],
             }

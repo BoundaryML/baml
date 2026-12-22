@@ -114,7 +114,7 @@ macro_rules! for_each_corpus_suite {
                     "tuples/recursive_aliases.baml",
                     "tuples/element_tests.baml",
                 ],
-                // `baml.sap` is not supported in native/wasm AOT builds yet.
+                // `sap` is not supported in native/wasm AOT builds yet.
                 excludes = ["*tuple_sap_parse*"],
                 cranelift_excludes = [],
                 wasm_excludes = [],

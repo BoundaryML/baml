@@ -262,7 +262,7 @@ fn member_position_at(
     let index = baml_compiler2_hir::file_semantic_index(db, file);
 
     // Desugared expressions (a template's `string.from` concat, an llm
-    // function's `baml.sap.parse` companion body) carry spans ALIASING the
+    // function's `sap.parse` companion body) carry spans ALIASING the
     // source they were synthesized from — template prose, prompt text. A
     // span may claim only when the source at that span actually spells the
     // member's name; anything else is an alias, not an access.

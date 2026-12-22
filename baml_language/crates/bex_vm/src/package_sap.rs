@@ -1,4 +1,4 @@
-//! `baml.sap`: schema-aligned parsing (SAP) of an LLM's text into a declared
+//! `sap`: schema-aligned parsing (SAP) of an LLM's text into a declared
 //! type.
 //!
 //! VM natives, not sys ops: parsing does no IO, so it runs on the calling VM
@@ -7,9 +7,9 @@
 //! allocate their result directly on the heap, so no definition table is
 //! copied and no value tree is landed by name.
 //!
-//! A type that implements `baml.FromLlmOutput` is parsed as its `Shape`. The
+//! A type that implements `sap.FromLlmOutput` is parsed as its `Shape`. The
 //! parse then builds it from the shape value read, with its `from_llm_output`,
-//! which is BAML code: the native yields to call it ([`ShapedRead`]). A value
+//! which is BAML code: the native yields to call it (`ShapedRead`). A value
 //! `from_llm_output` refuses does not fit the type, so the parse runs again
 //! without the values refused, and a union moves on to its next member.
 
@@ -36,21 +36,41 @@ use bex_sap::{
 use bex_str::BexStr;
 use bex_vm_types::{
     HeapPtr, RealizedTy, RootHaver, RootVisitor, TyTemplate, TypeHead,
-    types::{Class, Object, Value},
+    types::{Class, InstanceRef, Object, Value},
 };
 use indexmap::IndexMap;
 use sys_types::DefKey;
 
-use super::{
-    BamlNamespaceSap, BamlNamespaceSap_ParseCache, Continuation, NativeCallResult, PackageBamlImpl,
-    copy,
-};
 use crate::{
     BexVm, definitions,
     errors::{VmBamlError, VmInternalError, VmPanic, VmRustFnError},
+    package_baml::{Continuation, NativeCallResult, NativeFunction, NativeFunctionResult},
 };
 
-/// The state of a `baml.sap._ParseCache<T>`: the parse model for `T`.
+#[allow(
+    unused_imports,
+    unused_variables,
+    unsafe_code,
+    non_camel_case_types,
+    non_snake_case,
+    clippy::wildcard_imports,
+    clippy::pub_underscore_fields,
+    clippy::too_many_arguments,
+    clippy::used_underscore_binding,
+    clippy::elidable_lifetime_names,
+    clippy::get_first,
+    clippy::needless_lifetimes,
+    clippy::redundant_closure_call
+)]
+mod generated {
+    use super::*;
+    include!(concat!(env!("OUT_DIR"), "/sapfunctions_generated.rs"));
+}
+pub use generated::*;
+
+pub struct PackageSapImpl;
+
+/// The state of a `sap._ParseCache<T>`: the parse model for `T`.
 ///
 /// A foreign payload is a GC leaf, so the model holds no heap pointers: it
 /// names declarations by tagged name, and each parse maps those names back to
@@ -58,7 +78,7 @@ use crate::{
 struct ParseCache {
     model: CompiledSapModel,
     /// Whether the target reaches a type a model writes as its
-    /// `baml.FromLlmOutput` shape. A parse of one that does not never yields.
+    /// `sap.FromLlmOutput` shape. A parse of one that does not never yields.
     has_shapes: bool,
 }
 
@@ -69,7 +89,7 @@ impl bex_vm_types::BexRustData for ParseCache {
     }
 }
 
-impl BamlNamespaceSap for PackageBamlImpl {
+impl BamlPackageSap for PackageSapImpl {
     fn _new_parse_cache(vm: &mut BexVm) -> Result<Value, VmRustFnError> {
         let target = parse_target(vm)?;
         let (model, has_shapes) = build_model(vm, &target).map_err(|e| {
@@ -79,7 +99,7 @@ impl BamlNamespaceSap for PackageBamlImpl {
         })?;
         let payload: Arc<dyn bex_vm_types::BexRustData> =
             Arc::new(ParseCache { model, has_shapes });
-        Ok(copy::sap::ParseCache { payload }.to_value(vm, bex_vm_types::ThinVec::from([target])))
+        Ok(copy::ParseCache { payload }.to_value(vm, bex_vm_types::ThinVec::from([target])))
     }
 
     fn _reads_shapes(vm: &mut BexVm) -> Result<bool, VmRustFnError> {
@@ -102,7 +122,7 @@ impl BamlNamespaceSap for PackageBamlImpl {
             }
         };
         let model = Arc::new(model);
-        let json = match super::json::json_value_to_serde(vm, *value) {
+        let json = match crate::package_baml::json::json_value_to_serde(vm, *value) {
             Ok(json) => json,
             Err(unrepresentable) => {
                 return NativeCallResult::Error(parse_error(format!(
@@ -125,7 +145,7 @@ impl BamlNamespaceSap for PackageBamlImpl {
     }
 }
 
-impl BamlNamespaceSap_ParseCache for PackageBamlImpl {
+impl BamlNamespace_ParseCache for PackageSapImpl {
     fn _parse_final(vm: &mut BexVm, cache: &Value, json: &BexStr) -> NativeCallResult {
         text_read(vm, *cache, json, Mode::Final)
     }
@@ -204,7 +224,7 @@ impl Mode {
     fn no_value(self, vm: &mut BexVm) -> NativeCallResult {
         match self {
             Mode::Partial => {
-                let no_yield = vm.lang_object(crate::lang_items::BAML_SAP_NO_YIELD);
+                let no_yield = vm.lang_object(crate::lang_items::SAP_NO_YIELD);
                 NativeCallResult::Done(Value::object(vm.alloc_instance(no_yield, Vec::new())))
             }
             Mode::Final => {
@@ -374,7 +394,7 @@ impl Source {
 fn parse_target(vm: &BexVm) -> Result<RealizedTy, VmRustFnError> {
     vm.current_call_type_args().first().cloned().ok_or_else(|| {
         VmInternalError::SapValue {
-            message: "a `baml.sap` native was called without its `T`".to_string(),
+            message: "a `sap` native was called without its `T`".to_string(),
         }
         .into()
     })
@@ -394,7 +414,7 @@ fn parse_target(vm: &BexVm) -> Result<RealizedTy, VmRustFnError> {
 /// parse model keys it by. So `class Opt<T> { inner: Opt<T?>? }` at `int`
 /// reaches `Opt<int?>` and then `Opt<int?>` again, not a new `Opt<(int?)?>`.
 ///
-/// A class instantiation or enum that implements `baml.FromLlmOutput` is read
+/// A class instantiation or enum that implements `sap.FromLlmOutput` is read
 /// as its `Shape`: the walk follows the shape, not the fields or variants.
 struct ParseReach {
     /// Each class instantiation reached, in the order its walk finished.
@@ -412,7 +432,7 @@ struct ParseReach {
     /// included), and of alias bodies. A parsed value's types name no other.
     heads: Vec<TypeHead>,
     /// Each class instantiation (its arguments flat) or enum that a model
-    /// writes as its `baml.FromLlmOutput` shape, with the shape, in the order
+    /// writes as its `sap.FromLlmOutput` shape, with the shape, in the order
     /// first reached.
     shapes: Vec<(RealizedTy, RealizedTy)>,
 }
@@ -443,7 +463,7 @@ enum ReachError {
         expected: usize,
         found: usize,
     },
-    /// The `baml.FromLlmOutput` shape of a type cannot be read, or shapes
+    /// The `sap.FromLlmOutput` shape of a type cannot be read, or shapes
     /// reach ever more types.
     Shape(String),
 }
@@ -510,7 +530,7 @@ struct ReachWalk<'vm> {
     seen_classes: HashSet<(TypeHead, Box<[RealizedTy]>)>,
     seen_declarations: HashSet<TypeHead>,
     seen_heads: HashSet<TypeHead>,
-    /// Each class instantiation and enum asked for its `baml.FromLlmOutput`
+    /// Each class instantiation and enum asked for its `sap.FromLlmOutput`
     /// shape, and whether it has one.
     shape_checked: HashMap<RealizedTy, bool>,
     /// The class instantiations whose fields are being walked, outermost first.
@@ -692,7 +712,7 @@ const MAX_SHAPED_TYPES: usize = 1024;
 
 impl ReachWalk<'_> {
     /// Whether `ty`, a class instantiation (its arguments flat) or an enum, is
-    /// read as its `baml.FromLlmOutput` shape. The first time one is, the
+    /// read as its `sap.FromLlmOutput` shape. The first time one is, the
     /// walk records it and follows the shape.
     fn visit_shaped(&mut self, ty: &RealizedTy) -> Result<bool, ReachError> {
         if let Some(&shaped) = self.shape_checked.get(ty) {
@@ -706,7 +726,7 @@ impl ReachWalk<'_> {
         };
         if self.reach.shapes.len() >= MAX_SHAPED_TYPES {
             return Err(ReachError::Shape(format!(
-                "the `baml.FromLlmOutput` shapes reached from `{ty}` reach more than \
+                "the `sap.FromLlmOutput` shapes reached from `{ty}` reach more than \
                  {MAX_SHAPED_TYPES} types"
             )));
         }
@@ -1382,7 +1402,7 @@ fn heap_instance(
 }
 
 /// A read whose value has shaped parts: it calls `from_llm_output` for each,
-/// innermost first, through `baml.sap._Rejected._build`, which turns a thrown
+/// innermost first, through `sap._Rejected._build`, which turns a thrown
 /// `baml.json.DecodeError` into a `_Rejected`.
 ///
 /// A refusal means the shape value does not fit its type. The read builds
@@ -1558,12 +1578,12 @@ impl Continuation for ShapedRead {
     }
 }
 
-/// `baml.sap._Rejected._build`, the wrapper a shaped read calls
+/// `sap._Rejected._build`, the wrapper a shaped read calls
 /// `from_llm_output` through.
 fn build_function(vm: &BexVm) -> Result<HeapPtr, VmRustFnError> {
-    let rejected = vm.lang_object(crate::lang_items::BAML_SAP_REJECTED);
+    let rejected = vm.lang_object(crate::lang_items::SAP_REJECTED);
     let Object::Class(class) = vm.get_object(rejected) else {
-        return Err(invariant("`baml.sap._Rejected` is not a class".to_string()));
+        return Err(invariant("`sap._Rejected` is not a class".to_string()));
     };
     class
         .methods
@@ -1571,14 +1591,14 @@ fn build_function(vm: &BexVm) -> Result<HeapPtr, VmRustFnError> {
         .find(|(name, _)| name.as_str() == "_build")
         .map(|(_, method)| method.function_ptr)
         .filter(|ptr| !ptr.is_null())
-        .ok_or_else(|| invariant("`baml.sap._Rejected` has no `_build`".to_string()))
+        .ok_or_else(|| invariant("`sap._Rejected` has no `_build`".to_string()))
 }
 
-/// The message of `value` when it is a `baml.sap._Rejected`: what
+/// The message of `value` when it is a `sap._Rejected`: what
 /// `from_llm_output` threw.
 fn refusal(vm: &BexVm, value: Value) -> Option<String> {
     let instance = vm.get_instance(value.as_object_ptr()?)?;
-    if instance.class() != vm.lang_object(crate::lang_items::BAML_SAP_REJECTED) {
+    if instance.class() != vm.lang_object(crate::lang_items::SAP_REJECTED) {
         return None;
     }
     let message = instance.load_value(0);

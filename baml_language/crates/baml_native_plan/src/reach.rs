@@ -1657,6 +1657,13 @@ impl<'a> ReachState<'a> {
             return;
         }
 
+        if crate_name == "std_sap" {
+            for (tid, _, _) in lang_type_defs(program, LangPackage::Sap) {
+                self.types.push(tid);
+            }
+            return;
+        }
+
         // Seed additional `baml.*` types that a `std_*` crate constructs dynamically
         // inside `Any`/`unknown`/`json`/`TomlValue` values (not visible in MIR signatures).
         let pred: fn(&[&str], &str) -> bool = match crate_name {
@@ -1678,7 +1685,6 @@ impl<'a> ReachState<'a> {
             "std_net" => |ns, name| ns == ["net"] || (ns == ["time"] && name == "Duration"),
             "std_ws" => |ns, name| ns == ["ws"] || (ns == ["time"] && name == "Duration"),
             "std_fs" => |ns, _| ns == ["fs"],
-            "std_sap" => |ns, _| ns == ["sap"],
             "std_url" => |ns, _| ns == ["url"],
             "std_json" => return self.enqueue_json_errors(),
             _ => return,

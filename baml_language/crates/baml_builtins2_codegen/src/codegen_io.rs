@@ -1920,7 +1920,7 @@ fn emit_view_struct(
 /// `type` field, or has a field that transitively references a
 /// non-defaultable class.
 ///
-/// Both a fully-qualified name (for example `baml.sap._ParseCache`) and its
+/// Both a fully-qualified name (for example `sap._ParseCache`) and its
 /// short name are stored, because field type references may use
 /// either form depending on whether the path was single- or multi-segment.
 fn compute_non_defaultable_classes(
@@ -2467,7 +2467,7 @@ fn emit_class_traits(
 /// This must stay in lockstep with the compiler's
 /// `synthetic_type_arg_count_for_sys_op`, which counts a function's own
 /// `generic_params` — so a *static* method on a generic class receives no type
-/// args at all today. See `baml.sap._new_parse_cache` for why such a
+/// args at all today. See `sap._new_parse_cache` for why such a
 /// constructor has to be a free function for now.
 ///
 /// For free functions (no receiver), every generic is function-level, so this

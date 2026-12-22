@@ -33,6 +33,7 @@ mod tests {
             ("baml", vec!["baml", "nested"]),
             ("ai", vec!["ai", "nested"]),
             ("reflect", vec!["reflect", "nested"]),
+            ("sap", vec!["sap", "nested"]),
             ("trace", vec!["vendor", "trace", "nested"]),
             ("aws", vec!["vendor", "aws", "nested"]),
             ("vendor_pkg", vec!["vendor", "vendor_pkg", "nested"]),

@@ -3399,7 +3399,7 @@ function example(name: string) -> string {
     #[test]
     fn llm_prompt_text_hovers_the_prompt_driver() {
         // The screenshot case: prose inside an llm function's prompt used
-        // to hover `baml.sap.parse` (a companion whose desugared spans
+        // to hover `sap.parse` (a companion whose desugared spans
         // alias the prompt). It addresses the prompt DRIVER now.
         let test = CursorTest::new(
             r#"function chat(message: string) -> string {

@@ -1965,13 +1965,13 @@ function test_crypto_random_sap() -> string throws never {
     };
 
     let sap_parse = {
-        let _ = baml.sap.parse<int>("42");
+        let _ = sap.parse<int>("42");
         "missed"
     } catch (_) {
         baml.errors.ParseError => "sap_parse_err",
     };
     let sap_coerce = {
-        let _ = baml.sap.coerce<int>(42);
+        let _ = sap.coerce<int>(42);
         "missed"
     } catch (_) {
         baml.errors.ParseError => "sap_coerce_err",

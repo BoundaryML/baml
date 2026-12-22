@@ -159,7 +159,7 @@ test "provider stdlib JSON paths preserve brackets in quoted keys" {
 }
 
 test "provider stdlib exposes schema aligned parsing" {
-  assert.equal(baml.sap.parse<int>("42"), 42)
+  assert.equal(sap.parse<int>("42"), 42)
 }
 
 /// Takes any JSON the model sends.
