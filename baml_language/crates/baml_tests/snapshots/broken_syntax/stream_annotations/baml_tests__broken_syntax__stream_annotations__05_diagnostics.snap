@@ -28,17 +28,8 @@ source: crates/baml_tests/src/generated_tests.rs
   │ `@trace.redact`
     ╭─[main.baml:24:32]
  24 │     certifications Education[] @stream.type(Education[])
-    ·                                ───────────┬──────────
-    ·                                           ╰── unknown attribute
-    ╰────
-
-  [parse] E0010
-
-  × unexpected token
-    ╭─[main.baml:24:54]
- 24 │     certifications Education[] @stream.type(Education[])
-    ·                                                      ┬
-    ·                                                      ╰── expected `')'`, found `'['`
+    ·                                ────────────┬────────────
+    ·                                            ╰── unknown attribute
     ╰────
 
   [parse] E0010
@@ -47,16 +38,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[main.baml:24:55]
  24 │     certifications Education[] @stream.type(Education[])
     ·                                                       ┬
-    ·                                                       ╰── expected `Unexpected token in class body`, found `']'`
-    ╰────
-
-  [parse] E0010
-
-  × unexpected token
-    ╭─[main.baml:24:56]
- 24 │     certifications Education[] @stream.type(Education[])
-    ·                                                        ┬
-    ·                                                        ╰── expected `Unexpected token in class body`, found `')'`
+    ·                                                       ╰── expected `expression`, found `']'`
     ╰────
 
   [hir] E0015

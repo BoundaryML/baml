@@ -69,7 +69,7 @@ fn interface_with_signatures_and_implements_for() {
 #[test]
 fn enum_with_attributes() {
     insta::assert_snapshot!(tree(
-        "enum E {\n  @@alias(\"e\")\n  A @alias(\"a\") @description({{ this }}),\n  B;\n}"
+        "enum E {\n  @@alias(\"e\")\n  A @alias(\"a\") @proto.Field(number = 1, packed = true),\n  B @baml.json.Flatten(),\n  C @baml.json.Rename(key = \"c\");\n}"
     ));
 }
 

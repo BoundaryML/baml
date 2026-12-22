@@ -70,10 +70,11 @@ SourceFile@243..2853
           dot: Dot "." @557..558
           name: Name@558..567
             token: Word "starts_as" @558..567
-        args: AttrArgs@567..581
+        args: ArgList@567..581
           l: LParen "(" @567..568
-          args: StringLit@568..580
-            token: String "\"Loading...\"" @568..580
+          args: Arg@568..580
+            value: StringLit@568..580
+              token: String "\"Loading...\"" @568..580
           r: RParen ")" @580..581
     members: Field@586..612
       name: Name@586..589
@@ -89,7 +90,7 @@ SourceFile@243..2853
           dot: Dot "." @603..604
           name: Name@604..612
             token: Word "not_null" @604..612
-    members: Field@617..666
+    members: Field@617..669
       name: Name@617..631
         token: Word "certifications" @617..631
       ty: ArrayType@632..643
@@ -98,7 +99,7 @@ SourceFile@243..2853
             token: Word "Education" @632..641
         l: LBracket "[" @641..642
         r: RBracket "]" @642..643
-      attrs: Attribute@644..666
+      attrs: Attribute@644..669
         at: At "@" @644..645
         path: DottedName@645..656
           head: Name@645..651
@@ -106,17 +107,17 @@ SourceFile@243..2853
           dot: Dot "." @651..652
           name: Name@652..656
             token: Type "type" @652..656
-        args: AttrArgs@656..666
+        args: ArgList@656..669
           l: LParen "(" @656..657
-          args: Name@657..666
-            token: Word "Education" @657..666
-          r: <missing @666>
-    members: Bogus@666..667
-      tokens: LBracket "[" @666..667
-    members: Bogus@667..668
-      tokens: RBracket "]" @667..668
-    members: Bogus@668..669
-      tokens: RParen ")" @668..669
+          args: Arg@657..668
+            value: IndexExpr@657..668
+              base: PathExpr@657..666
+                head: Name@657..666
+                  token: Word "Education" @657..666
+              l: LBracket "[" @666..667
+              index: <missing @667>
+              r: RBracket "]" @667..668
+          r: RParen ")" @668..669
     members: Field@674..709
       name: Name@674..682
         token: Word "internal" @674..682
@@ -131,10 +132,12 @@ SourceFile@243..2853
           dot: Dot "." @697..698
           name: Name@698..702
             token: Type "type" @698..702
-        args: AttrArgs@702..709
+        args: ArgList@702..709
           l: LParen "(" @702..703
-          args: Name@703..708
-            token: Word "never" @703..708
+          args: Arg@703..708
+            value: PathExpr@703..708
+              head: Name@703..708
+                token: Word "never" @703..708
           r: RParen ")" @708..709
     r: RBrace "}" @710..711
   items: ClassDef@812..934
@@ -251,10 +254,11 @@ SourceFile@243..2853
           dot: Dot "." @1077..1078
           name: Name@1078..1087
             token: Word "starts_as" @1078..1087
-        args: AttrArgs@1087..1093
+        args: ArgList@1087..1093
           l: LParen "(" @1087..1088
-          args: Name@1088..1092
-            token: Null "null" @1088..1092
+          args: Arg@1088..1092
+            value: LiteralExpr@1088..1092
+              token: Null "null" @1088..1092
           r: RParen ")" @1092..1093
     r: RBrace "}" @1094..1095
   items: ClassDef@1226..1305
@@ -391,10 +395,11 @@ SourceFile@243..2853
           dot: Dot "." @1760..1761
           name: Name@1761..1770
             token: Word "starts_as" @1761..1770
-        args: AttrArgs@1770..1784
+        args: ArgList@1770..1784
           l: LParen "(" @1770..1771
-          args: StringLit@1771..1783
-            token: String "\"Loading...\"" @1771..1783
+          args: Arg@1771..1783
+            value: StringLit@1771..1783
+              token: String "\"Loading...\"" @1771..1783
           r: RParen ")" @1783..1784
     members: Field@1789..1827
       name: Name@1789..1800
@@ -410,10 +415,12 @@ SourceFile@243..2853
           dot: Dot "." @1815..1816
           name: Name@1816..1820
             token: Type "type" @1816..1820
-        args: AttrArgs@1820..1827
+        args: ArgList@1820..1827
           l: LParen "(" @1820..1821
-          args: Name@1821..1826
-            token: Word "never" @1821..1826
+          args: Arg@1821..1826
+            value: PathExpr@1821..1826
+              head: Name@1821..1826
+                token: Word "never" @1821..1826
           r: RParen ")" @1826..1827
     members: Field@1832..1874
       name: Name@1832..1837
@@ -472,10 +479,11 @@ SourceFile@243..2853
           dot: Dot "." @2066..2067
           name: Name@2067..2076
             token: Word "starts_as" @2067..2076
-        args: AttrArgs@2076..2094
+        args: ArgList@2076..2094
           l: LParen "(" @2076..2077
-          args: StringLit@2077..2093
-            token: String "\"Status.Loading\"" @2077..2093
+          args: Arg@2077..2093
+            value: StringLit@2077..2093
+              token: String "\"Status.Loading\"" @2077..2093
           r: RParen ")" @2093..2094
     members: Field@2099..2113
       name: Name@2099..2106
@@ -506,10 +514,12 @@ SourceFile@243..2853
           dot: Dot "." @2312..2313
           name: Name@2313..2317
             token: Type "type" @2313..2317
-        args: AttrArgs@2317..2325
+        args: ArgList@2317..2325
           l: LParen "(" @2317..2318
-          args: Name@2318..2324
-            token: Word "string" @2318..2324
+          args: Arg@2318..2324
+            value: PathExpr@2318..2324
+              head: Name@2318..2324
+                token: Word "string" @2318..2324
           r: RParen ")" @2324..2325
     members: Field@2330..2361
       name: Name@2330..2335
@@ -527,10 +537,12 @@ SourceFile@243..2853
           dot: Dot "." @2351..2352
           name: Name@2352..2356
             token: Type "type" @2352..2356
-        args: AttrArgs@2356..2361
+        args: ArgList@2356..2361
           l: LParen "(" @2356..2357
-          args: Name@2357..2360
-            token: Word "int" @2357..2360
+          args: Arg@2357..2360
+            value: PathExpr@2357..2360
+              head: Name@2357..2360
+                token: Word "int" @2357..2360
           r: RParen ")" @2360..2361
     members: Field@2366..2401
       name: Name@2366..2374
@@ -546,10 +558,12 @@ SourceFile@243..2853
           dot: Dot "." @2389..2390
           name: Name@2390..2394
             token: Type "type" @2390..2394
-        args: AttrArgs@2394..2401
+        args: ArgList@2394..2401
           l: LParen "(" @2394..2395
-          args: Name@2395..2400
-            token: Word "never" @2395..2400
+          args: Arg@2395..2400
+            value: PathExpr@2395..2400
+              head: Name@2395..2400
+                token: Word "never" @2395..2400
           r: RParen ")" @2400..2401
     members: Field@2406..2447
       name: Name@2406..2410
@@ -575,10 +589,12 @@ SourceFile@243..2853
           dot: Dot "." @2435..2436
           name: Name@2436..2440
             token: Type "type" @2436..2440
-        args: AttrArgs@2440..2447
+        args: ArgList@2440..2447
           l: LParen "(" @2440..2441
-          args: Name@2441..2446
-            token: Word "never" @2441..2446
+          args: Arg@2441..2446
+            value: PathExpr@2441..2446
+              head: Name@2441..2446
+                token: Word "never" @2441..2446
           r: RParen ")" @2446..2447
     r: RBrace "}" @2448..2449
   items: ClassDef@2554..2853
@@ -664,10 +680,12 @@ SourceFile@243..2853
           dot: Dot "." @2787..2788
           name: Name@2788..2792
             token: Type "type" @2788..2792
-        args: AttrArgs@2792..2799
+        args: ArgList@2792..2799
           l: LParen "(" @2792..2793
-          args: Name@2793..2798
-            token: Word "never" @2793..2798
+          args: Arg@2793..2798
+            value: PathExpr@2793..2798
+              head: Name@2793..2798
+                token: Word "never" @2793..2798
           r: RParen ")" @2798..2799
     members: Field@2804..2851
       name: Name@2804..2822
@@ -682,13 +700,12 @@ SourceFile@243..2853
           dot: Dot "." @2839..2840
           name: Name@2840..2844
             token: Type "type" @2840..2844
-        args: AttrArgs@2844..2851
+        args: ArgList@2844..2851
           l: LParen "(" @2844..2845
-          args: Name@2845..2850
-            token: Word "never" @2845..2850
+          args: Arg@2845..2850
+            value: PathExpr@2845..2850
+              head: Name@2845..2850
+                token: Word "never" @2845..2850
           r: RParen ")" @2850..2851
     r: RBrace "}" @2852..2853
-error @666..667: expected ')', found '['
-error @666..667: expected Unexpected token in class body, found '['
-error @667..668: expected Unexpected token in class body, found ']'
-error @668..669: expected Unexpected token in class body, found ')'
+error @667..668: expected expression, found ']'

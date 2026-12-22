@@ -17,7 +17,7 @@ source: crates/baml_tests/src/generated_tests.rs
    ╭─[nested_quotes.baml:4:34]
  4 │   double_in_single string @alias('She said "hello"')
    ·                                  ┬
-   ·                                  ╰── expected `attribute argument`, found `error`
+   ·                                  ╰── expected `expression`, found `error`
    ╰────
 
   [type] E0003
@@ -30,7 +30,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [hir] E0037
 
-  × `@description` argument must be a string literal, got `#"raw string"#`
+  × `@description` argument must be a string literal
    ╭─[raw_strings.baml:3:30]
  3 │   simple string @description(#"raw string"#)
    ·                              ───────┬──────
@@ -48,7 +48,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [hir] E0037
 
-  × `@description` argument must be a string literal, got `#"contains "quotes" easily"#`
+  × `@description` argument must be a string literal
    ╭─[raw_strings.baml:4:35]
  4 │   with_quotes string @description(#"contains "quotes" easily"#)
    ·                                   ──────────────┬─────────────
@@ -66,7 +66,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [hir] E0037
 
-  × `@description` argument must be a string literal, got `##"contains #"hash"# inside"##`
+  × `@description` argument must be a string literal
    ╭─[raw_strings.baml:5:34]
  5 │   multi_hash string @description(##"contains #"hash"# inside"##)
    ·                                  ───────────────┬──────────────
@@ -84,11 +84,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [hir] E0037
 
-  × `@description` argument must be a string literal, got `###"
-  │     This is a multiline
-  │     raw string with "quotes"
-  │     and #hashes#
-  │   "###`
+  × `@description` argument must be a string literal
     ╭─[raw_strings.baml:6:33]
   6 │ ╭─▶   multiline string @description(###"
   7 │ │       This is a multiline

@@ -76,7 +76,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [hir] E0037
 
-  × `@description` argument must be a string literal, got `unquoted`
+  × `@description` argument must be a string literal
     ╭─[unknown_attributes.baml:28:25]
  28 │   b string @description(unquoted)
     ·                         ────┬───

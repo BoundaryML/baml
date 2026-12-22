@@ -13,7 +13,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [parse] E0109
 
-  × unknown escape sequence "\d" - did you mean "\\d" (escaped backslash)?
+  × unknown escape sequence "\d" - did you mean "\\d" (escaped backslash) or r"\d" (raw string)?
    ╭─[main.baml:8:35]
  8 │   mode "fa\st" | "slow" @alias("mo\de")
    ·                                   ─┬
@@ -22,7 +22,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [parse] E0109
 
-  × unknown escape sequence "\g" - did you mean "\\g" (escaped backslash)?
+  × unknown escape sequence "\g" - did you mean "\\g" (escaped backslash) or r"\g" (raw string)?
    ╭─[main.baml:9:15]
  9 │   @@alias("con\gig")
    ·               ─┬
@@ -31,7 +31,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [parse] E0109
 
-  × unknown escape sequence "\w" - did you mean "\\w" (escaped backslash)?
+  × unknown escape sequence "\w" - did you mean "\\w" (escaped backslash) or r"\w" (raw string)?
     ╭─[main.baml:13:17]
  13 │   Low @alias("lo\w")
     ·                 ─┬

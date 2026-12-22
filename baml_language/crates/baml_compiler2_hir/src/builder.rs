@@ -1300,7 +1300,7 @@ impl<'db> SemanticIndexBuilder<'db> {
 
     fn lower_class(&mut self, c: &ast::ClassDef) {
         let attrs: crate::item_tree::ClassAttrs =
-            crate::attrs::lower_attributes(&c.attributes, &mut self.diagnostics);
+            crate::attrs::lower_attributes(&c.attributes, &c.tag_exprs, &mut self.diagnostics);
         if c.is_rust {
             if let Some(ref crate_name) = c.rust_crate {
                 self.validate_rust_crate_name(crate_name, c.rust_crate_span.unwrap_or(c.span));
@@ -1335,7 +1335,9 @@ impl<'db> SemanticIndexBuilder<'db> {
         let field_attrs: Vec<crate::item_tree::ClassFieldAttrs> = c
             .fields
             .iter()
-            .map(|f| crate::attrs::lower_attributes(&f.attributes, &mut self.diagnostics))
+            .map(|f| {
+                crate::attrs::lower_attributes(&f.attributes, &c.tag_exprs, &mut self.diagnostics)
+            })
             .collect();
         let members: Vec<_> = c
             .fields
@@ -1563,11 +1565,14 @@ impl<'db> SemanticIndexBuilder<'db> {
     }
 
     fn lower_enum(&mut self, e: &ast::EnumDef) {
-        let attrs = crate::attrs::lower_attributes(&e.attributes, &mut self.diagnostics);
+        let attrs =
+            crate::attrs::lower_attributes(&e.attributes, &e.tag_exprs, &mut self.diagnostics);
         let variant_attrs: Vec<crate::item_tree::EnumVariantAttrs> = e
             .variants
             .iter()
-            .map(|v| crate::attrs::lower_attributes(&v.attributes, &mut self.diagnostics))
+            .map(|v| {
+                crate::attrs::lower_attributes(&v.attributes, &e.tag_exprs, &mut self.diagnostics)
+            })
             .collect();
         let members: Vec<_> = e
             .variants

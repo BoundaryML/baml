@@ -84,7 +84,7 @@ macro_rules! verbatim {
 
 verbatim! {
     // items
-    RemovedItem, JinjaArg,
+    RemovedItem,
     // the parts of a template, printed by the template as a whole
     TemplateInterp, TemplateFor, TemplateForOpen, TemplateIf, TemplateIfOpen, TemplateElif,
     TemplateElse, TemplateEndTag,

@@ -128,10 +128,12 @@ SourceFile@54..585
         path: DottedName@203..208
           head: Name@203..208
             token: Word "alias" @203..208
-        args: AttrArgs@208..241
+        args: ArgList@208..241
           l: LParen "(" @208..209
-          args: Name@235..241
-            token: Word "field5" @235..241
+          args: Arg@235..241
+            value: PathExpr@235..241
+              head: Name@235..241
+                token: Word "field5" @235..241
           r: <missing @242>
     members: Field@242..248
       name: Name@242..248
@@ -223,10 +225,11 @@ SourceFile@0..170
         path: DottedName@30..35
           head: Name@30..35
             token: Word "alias" @30..35
-        args: AttrArgs@35..52
+        args: ArgList@35..52
           l: LParen "(" @35..36
-          args: StringLit@36..51
-            token: String "\"closed string\"" @36..51
+          args: Arg@36..51
+            value: StringLit@36..51
+              token: String "\"closed string\"" @36..51
           r: RParen ")" @51..52
     members: Field@55..117
       name: Name@55..61
@@ -239,10 +242,11 @@ SourceFile@0..170
         path: DottedName@70..75
           head: Name@70..75
             token: Word "alias" @70..75
-        args: AttrArgs@75..117
+        args: ArgList@75..117
           l: LParen "(" @75..76
-          args: StringLit@76..117
-            token: String "\"unclosed string\n  field3 string @alias(\"" @76..117
+          args: Arg@76..117
+            value: StringLit@76..117
+              token: String "\"unclosed string\n  field3 string @alias(\"" @76..117
           r: <missing @117>
     members: Field@117..131
       name: Name@117..124
