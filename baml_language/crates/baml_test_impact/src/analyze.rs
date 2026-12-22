@@ -658,10 +658,13 @@ fn compute_reach_facts(
 
     let mut reads_mutable: BTreeSet<String> = BTreeSet::new();
     let mut writes_mutable: BTreeSet<String> = BTreeSet::new();
+    let mut reached_mut_globals: Vec<usize> = Vec::new();
+    let mut written_container_kinds: BTreeSet<MutatedKind> = BTreeSet::new();
     for &n in reach {
         let node = &nodes[n];
         if node.kind == NodeKind::Global && node.mutable_global {
             reads_mutable.insert(node.key.clone());
+            reached_mut_globals.push(n);
             // A global's own initializer always creates/populates it; any other
             // root only writes `node` if it reassigns `node` or mutates a type
             // family reachable from `node`'s type!
@@ -671,6 +674,7 @@ fn compute_reach_facts(
                 || mut_kinds_intersect(&reach_mutated, &node.global_mut_kinds)
             {
                 writes_mutable.insert(node.key.clone());
+                written_container_kinds.extend(node.global_mut_kinds.iter().cloned());
             }
         }
     }
@@ -701,6 +705,7 @@ fn compute_reach_facts(
             writes_mutable.extend(root_node.captured_reads.iter().cloned());
             written_cap_kinds.insert(MutatedKind::Any);
         }
+        written_container_kinds.extend(written_cap_kinds.iter().cloned());
         if !all_cap_kinds.is_empty() {
             let mut anc = root_node.parent;
             while let Some(a) = anc {
@@ -713,11 +718,50 @@ fn compute_reach_facts(
                                 || mut_kinds_intersect(&reach_mutated, &g.global_mut_kinds)
                             {
                                 writes_mutable.insert(g.key.clone());
+                                written_container_kinds.extend(g.global_mut_kinds.iter().cloned());
                             }
                         }
                     }
                 }
                 anc = nodes[a].parent;
+            }
+        }
+    }
+
+    // Alias-publication bridge: if this reach mutates a mutable container
+    // (global or captured local) whose reachable mutable type families overlap
+    // another reached mutable global or captured local (e.g. `BOXES["k"] = ITEMS`,
+    // where `BOXES` has `{Map, Array}` and `ITEMS` has `{Array}`), this reach can
+    // publish an alias into that container so a later writer mutates the aliased
+    // value. Propagate write marks to fixed point while keeping ordinary
+    // non-escaping readers read-only.
+    if !written_container_kinds.is_empty() {
+        loop {
+            let mut grew = false;
+            for &n in &reached_mut_globals {
+                let node = &nodes[n];
+                if !writes_mutable.contains(&node.key)
+                    && mut_kinds_intersect(&written_container_kinds, &node.global_mut_kinds)
+                {
+                    writes_mutable.insert(node.key.clone());
+                    written_container_kinds.extend(node.global_mut_kinds.iter().cloned());
+                    grew = true;
+                }
+            }
+            if let Some(r_idx) = root_idx {
+                let root_node = &nodes[r_idx];
+                for (cap_key, cap_kinds) in &root_node.captured_read_kinds {
+                    if !writes_mutable.contains(cap_key)
+                        && mut_kinds_intersect(&written_container_kinds, cap_kinds)
+                    {
+                        writes_mutable.insert(cap_key.clone());
+                        written_container_kinds.extend(cap_kinds.iter().cloned());
+                        grew = true;
+                    }
+                }
+            }
+            if !grew {
+                break;
             }
         }
     }

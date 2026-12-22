@@ -1966,7 +1966,7 @@ impl TestArgs {
             Some(build_db_from_packages(&resolved_projects)?)
         };
 
-        let mut refused_rendered: Option<String> = None;
+        let mut refused_rendered: Vec<String> = Vec::new();
         let mut refused_errors: Vec<Vec<baml_db::baml_compiler_diagnostics::Diagnostic>> =
             vec![Vec::new(); resolved_projects.len()];
         let mut valid_worlds: Vec<bool> = vec![false; resolved_projects.len()];
@@ -2010,6 +2010,7 @@ impl TestArgs {
             if let Some((db, roots)) = &shared_db {
                 let mut plan_items: Vec<WorkspacePlanInput<'_>> = Vec::new();
                 let mut seen_immediate_runner = false;
+                let mut seen_impure_pkg = false;
                 for slot in &slots {
                     match slot {
                         Slot::Empty { .. } => {}
@@ -2035,10 +2036,13 @@ impl TestArgs {
                                 name: &selected.name,
                                 resolved: &resolved_projects[*resolved_idx],
                                 invocation,
-                                allow_tier2_build: !seen_immediate_runner,
+                                allow_tier2_build: !seen_immediate_runner && !seen_impure_pkg,
                             });
                             if invocation.fail_fast == FailFast::Immediate {
                                 seen_immediate_runner = true;
+                            }
+                            if !crate::test_cache::is_package_pure(db, roots[*resolved_idx]) {
+                                seen_impure_pkg = true;
                             }
                         }
                     }
@@ -3045,9 +3049,9 @@ impl TestArgs {
                                         &mut errors,
                                     );
                                     if let Some(errs) = errors
-                                        && refused_rendered.is_none()
+                                        && !refused_rendered.contains(&errs)
                                     {
-                                        refused_rendered = Some(errs);
+                                        refused_rendered.push(errs);
                                     }
                                     ran
                                 });
@@ -3119,9 +3123,9 @@ impl TestArgs {
                                 &mut errors,
                             );
                             if let Some(errs) = errors
-                                && refused_rendered.is_none()
+                                && !refused_rendered.contains(&errs)
                             {
-                                refused_rendered = Some(errs);
+                                refused_rendered.push(errs);
                             }
                             ran
                         });
@@ -3174,13 +3178,14 @@ impl TestArgs {
         if !reached_refused_errors.is_empty()
             && let Some((db, _)) = &shared_db
         {
-            refused_rendered = Some(crate::check_command::render_project_diagnostics(
-                db,
-                &reached_refused_errors,
-            ));
+            let shared_rendered =
+                crate::check_command::render_project_diagnostics(db, &reached_refused_errors);
+            if !refused_rendered.contains(&shared_rendered) {
+                refused_rendered.insert(0, shared_rendered);
+            }
         }
 
-        if let Some(rendered) = refused_rendered {
+        for rendered in &refused_rendered {
             eprintln!("{rendered}");
         }
         if let Some(summary) = &report.summary {
@@ -3339,6 +3344,7 @@ impl TestArgs {
             if let Some((db, roots)) = &shared_db {
                 let mut plan_items: Vec<WorkspacePlanInput<'_>> = Vec::new();
                 let mut seen_immediate_runner = false;
+                let mut seen_impure_pkg = false;
                 for slot in &slots {
                     match slot {
                         Slot::Empty { .. } => {}
@@ -3364,10 +3370,13 @@ impl TestArgs {
                                 name: &selected.name,
                                 resolved: &resolved_projects[*resolved_idx],
                                 invocation,
-                                allow_tier2_build: !seen_immediate_runner,
+                                allow_tier2_build: !seen_immediate_runner && !seen_impure_pkg,
                             });
                             if invocation.fail_fast == FailFast::Immediate {
                                 seen_immediate_runner = true;
+                            }
+                            if !crate::test_cache::is_package_pure(db, roots[*resolved_idx]) {
+                                seen_impure_pkg = true;
                             }
                         }
                     }
@@ -3649,7 +3658,7 @@ impl TestArgs {
         let mut unfinished = Vec::new();
         let mut reached_refused_errors: Vec<baml_db::baml_compiler_diagnostics::Diagnostic> =
             Vec::new();
-        let mut refused_rendered: Option<String> = None;
+        let mut refused_rendered: Vec<String> = Vec::new();
 
         let mut iter = actions.into_iter().peekable();
         'merge: while let Some(action) = iter.next() {
@@ -3890,9 +3899,9 @@ impl TestArgs {
                                 &mut errors,
                             );
                             if let Some(errs) = errors
-                                && refused_rendered.is_none()
+                                && !refused_rendered.contains(&errs)
                             {
-                                refused_rendered = Some(errs);
+                                refused_rendered.push(errs);
                             }
                             ran
                         });
@@ -3945,12 +3954,13 @@ impl TestArgs {
         if !reached_refused_errors.is_empty()
             && let Some((db, _)) = &shared_db
         {
-            refused_rendered = Some(crate::check_command::render_project_diagnostics(
-                db,
-                &reached_refused_errors,
-            ));
+            let shared_rendered =
+                crate::check_command::render_project_diagnostics(db, &reached_refused_errors);
+            if !refused_rendered.contains(&shared_rendered) {
+                refused_rendered.insert(0, shared_rendered);
+            }
         }
-        if let Some(rendered) = refused_rendered {
+        for rendered in &refused_rendered {
             eprintln!("{rendered}");
         }
         if let Some(summary) = &report.summary {

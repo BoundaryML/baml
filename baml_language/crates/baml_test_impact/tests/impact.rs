@@ -3346,3 +3346,35 @@ test "unrelated" {
         }
     }
 }
+
+#[test]
+fn publishing_mutable_global_alias_into_another_container_preserves_reader_dependency() {
+    let base = r#"
+const ITEMS: int[] = [];
+const BOXES: map<string, int[]> = {};
+const OTHER: int[] = [42];
+
+test "publish" { BOXES["shared"] = ITEMS; }
+test "writer" { BOXES["shared"].push(1); }
+test "reader" { assert.equal(ITEMS.length(), 1) }
+test "unrelated_reader" { assert.equal(OTHER.length(), 1) }
+test "pure" { assert.equal(1, 1) }
+"#;
+    // Changing `writer` mutates `ITEMS` through the alias published into `BOXES`,
+    // so `publish` and `reader` must both run while `unrelated_reader` and `pure`
+    // stay pruned.
+    let edited = edit(
+        base,
+        "BOXES[\"shared\"].push(1);",
+        "BOXES[\"shared\"].push(1); BOXES[\"shared\"].push(2);",
+    );
+    assert_eq!(selected(base, &edited), ["publish", "reader", "writer"]);
+
+    // Non-escaping read-only tests of `OTHER` stay read-only even when edited.
+    let edit_other = edit(
+        base,
+        "assert.equal(OTHER.length(), 1)",
+        "assert.equal(OTHER.length(), 2)",
+    );
+    assert_eq!(selected(base, &edit_other), ["unrelated_reader"]);
+}
