@@ -455,7 +455,8 @@ fn agent_files(root: &Path) -> Vec<&'static str> {
 fn imports_agents_file(text: &str) -> bool {
     let mut in_code_block = false;
     text.lines().any(|line| {
-        if line.trim_start().starts_with("```") {
+        let line_start = line.trim_start();
+        if line_start.starts_with("```") || line_start.starts_with("~~~") {
             in_code_block = !in_code_block;
             return false;
         }
@@ -560,6 +561,10 @@ fn retire_old_skill(root: &Path, skills_dir: &Path) -> Result<Option<MovedSkill>
         .find(|to| fs::symlink_metadata(root.join(to)).is_err())
         .expect("a name that isn't taken");
     let target = root.join(&to);
+    // Kept in the project, like the skill it was.
+    if !is_inside(root, &target) {
+        return Ok(None);
+    }
     let context = || format!("failed to move the old skill to {}", target.display());
     fs::create_dir_all(root.join(skills_dir).join(OLD_SKILLS_DIR)).with_context(context)?;
     fs::rename(root.join(&from), &target).with_context(context)?;
@@ -886,6 +891,7 @@ mod tests {
         assert!(imports_agents_file("Read @AGENTS.md first.\n"));
         assert!(!imports_agents_file("We used to have `@AGENTS.md` here.\n"));
         assert!(!imports_agents_file("```\n@AGENTS.md\n```\n"));
+        assert!(!imports_agents_file("~~~\n@AGENTS.md\n~~~\n"));
         assert!(!imports_agents_file("email@AGENTS.md\n"));
     }
 
