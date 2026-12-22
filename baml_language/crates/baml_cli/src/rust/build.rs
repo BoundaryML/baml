@@ -43,6 +43,10 @@ pub(crate) struct BuiltRust {
     /// (`resolver.feature-unification="workspace"`), so every program in the
     /// workspace compiles each crate with identical resolved features.
     pub(crate) shared_features: bool,
+    /// `(git_head_commit, verified_canonical_pkg_dirs)` for packages whose
+    /// Rust inputs and watched files were verified identical to `HEAD` BOTH
+    /// before Cargo started and after Cargo finished.
+    pub(crate) verified_head: Option<(String, BTreeSet<PathBuf>)>,
 }
 
 /// Compiles `packages` for a program whose root package has its home at `home`.
@@ -64,6 +68,35 @@ pub(crate) fn build_program(
     project: &Home,
     output_kind: NativeOutputKind,
     config: &NativeBuildConfig<'_>,
+) -> Result<BuiltRust> {
+    build_program_inner(packages, all, project, output_kind, config, false)
+}
+
+/// Like [`build_program`], using a distinct discovery program identity so Tier 2
+/// incremental discovery never overwrites an ordinary build's archive path.
+pub(super) fn build_program_for_discovery(
+    packages: &[RustPackage],
+    all: &[RustPackage],
+    project: &Home,
+    config: &NativeBuildConfig<'_>,
+) -> Result<BuiltRust> {
+    build_program_inner(
+        packages,
+        all,
+        project,
+        NativeOutputKind::Executable,
+        config,
+        true,
+    )
+}
+
+fn build_program_inner(
+    packages: &[RustPackage],
+    all: &[RustPackage],
+    project: &Home,
+    output_kind: NativeOutputKind,
+    config: &NativeBuildConfig<'_>,
+    is_discovery: bool,
 ) -> Result<BuiltRust> {
     let started = Instant::now();
     let cargo = Cargo::find(config.rust)?;
@@ -93,6 +126,8 @@ pub(crate) fn build_program(
         &members,
         triple,
         config.rust.strict,
+        output_kind,
+        is_discovery,
     )?;
     lock_program(&cargo, home, &versions, &program.dir, config.rust.locked)?;
     drop(files);
@@ -134,14 +169,16 @@ pub(crate) fn build_program(
         )
     };
     let mut shared_features = can_share;
-    // Snapshot content-addressed Tier 1 fingerprints BEFORE Cargo runs so
-    // post-build provenance recording can reject concurrent source edits made
+    // Snapshot pre-build content-addressed Tier 1 fingerprints and git dirty
+    // state BEFORE Cargo runs so post-build provenance and HEAD symbol-hash
+    // recording can reject any concurrent source or watched-file edit made
     // while Cargo was compiling.
-    let pre_fingerprints = if shared_features && output_kind == NativeOutputKind::Executable {
-        super::impact::snapshot_tier1_fingerprints(home, all, triple, profile_enum, config.rust)
-    } else {
-        std::collections::BTreeMap::new()
-    };
+    let pre_snapshot =
+        if !is_discovery && shared_features && output_kind == NativeOutputKind::Executable {
+            super::impact::snapshot_pre_build_state(home, all, triple, profile_enum, config.rust)
+        } else {
+            None
+        };
     let mut output = run(shared_features)?;
     // Some `build.rs` scripts run a nightly Cargo, which then also believes that
     // it is another one.
@@ -166,19 +203,24 @@ pub(crate) fn build_program(
     // Best-effort recording of content-addressed Tier 1 provenance for
     // workspace-unified executable builds (never blocks or fails builds and
     // never modifies mutable shared state).
-    if shared_features && output_kind == NativeOutputKind::Executable {
+    let verified_head = if let Some(pre) = pre_snapshot.as_ref()
+        && shared_features
+        && output_kind == NativeOutputKind::Executable
+    {
         super::impact::record_verified_tier1_inputs(
             home,
             all,
             triple,
             profile_enum,
             config.rust,
-            &pre_fingerprints,
+            pre,
             &compiled.dep_info_files,
             &compiled.build_script_dep_info_files,
             &compiled.build_script_outputs,
-        );
-    }
+        )
+    } else {
+        None
+    };
     if compiled.new_crates > 0 {
         config.reporter.spin(
             "Compiled",
@@ -195,6 +237,7 @@ pub(crate) fn build_program(
         linked_libs: compiled.linked_libs,
         program_name: program.name,
         shared_features,
+        verified_head,
     })
 }
 
@@ -274,6 +317,7 @@ struct Program {
 
 impl Program {
     /// Writes the crate for this combination of packages.
+    #[allow(clippy::too_many_arguments)]
     fn write(
         packages: &[RustPackage],
         home: &Path,
@@ -282,6 +326,8 @@ impl Program {
         members: &Members,
         triple: &str,
         strict: bool,
+        output_kind: NativeOutputKind,
+        is_discovery: bool,
     ) -> Result<Self> {
         check_names(packages)?;
         // The same packages in another order are the same program.
@@ -293,8 +339,18 @@ impl Program {
             id.update([0]);
         }
         id.update([u8::from(strict)]);
-        // Two platforms can be built at the same time, each with its own lockfile.
+        // Two platforms, output kinds (e.g. Linux PIC shared libraries vs
+        // executables), or Tier 2 discovery builds can run concurrently in the
+        // same target directory; keep their staticlib archive identities distinct.
         id.update(triple);
+        id.update([0]);
+        id.update(match output_kind {
+            NativeOutputKind::Executable => "exe",
+            NativeOutputKind::SharedLibrary => "cdylib",
+        });
+        if is_discovery {
+            id.update(b"\0discovery");
+        }
         let id = hex::encode(&id.finalize()[..8]);
         let program = Self {
             profiles,

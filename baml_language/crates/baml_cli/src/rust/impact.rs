@@ -27,7 +27,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::{
     CARGO_LOCK, CARGO_TOML, RustDirs, RustOptions,
-    build::build_program,
+    build::build_program_for_discovery,
     cargo::Cargo,
     outside::Home,
     project::{self, RustPackage, home_of, sync_all},
@@ -36,7 +36,7 @@ use super::{
 };
 use crate::{
     native_build::{NativeBuildConfig, NativeBuildProfile},
-    native_link::{ExtraLinkInputs, NativeOutputKind},
+    native_link::ExtraLinkInputs,
     reporter::Reporter,
 };
 
@@ -331,13 +331,8 @@ pub(crate) fn narrow_with_tier2(
         },
         reporter: &quiet_reporter,
     };
-    let Ok(built) = build_program(
-        &direct_packages,
-        &all_packages,
-        &home,
-        NativeOutputKind::Executable,
-        &build_cfg,
-    ) else {
+    let Ok(built) = build_program_for_discovery(&direct_packages, &all_packages, &home, &build_cfg)
+    else {
         return;
     };
     // When workspace-wide Cargo feature sharing is disabled and multiple Rust
@@ -378,8 +373,10 @@ pub(crate) fn narrow_with_tier2(
 }
 
 /// Best-effort persistence of Tier 2 symbol-closure hashes after a native Rust
-/// staticlib build completes. Only records packages whose Rust inputs are clean
-/// relative to git `HEAD`, so uncommitted edits never pollute `HEAD`'s cache.
+/// staticlib build completes. Only records packages whose Rust inputs and
+/// watched files were verified identical to git `HEAD` BOTH before Cargo
+/// started and after Cargo finished, so uncommitted or concurrent edits never
+/// pollute `HEAD`'s cache.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_clean_symbol_hashes(
     db: &ProjectDatabase,
@@ -391,15 +388,25 @@ pub(crate) fn record_clean_symbol_hashes(
     linked_libs: &[String],
     program_name: &str,
     shared_features: bool,
+    verified_head: Option<&(String, BTreeSet<PathBuf>)>,
     target_triple: &str,
     rust_options: RustOptions,
 ) {
     if packages.is_empty() || !archive_path.is_file() {
         return;
     }
+    let Some((verified_commit, verified_packages)) = verified_head else {
+        return;
+    };
+    if verified_packages.is_empty() {
+        return;
+    }
     let Some((top, head_commit)) = resolve_git_head(&home.dir) else {
         return;
     };
+    if head_commit != *verified_commit {
+        return;
+    }
     let Ok(profile) = resolve_profile(home, rust_options.rust_profile) else {
         return;
     };
@@ -423,6 +430,9 @@ pub(crate) fn record_clean_symbol_hashes(
         let Ok(pkg_dir) = dunce::canonicalize(&pkg.dir) else {
             continue;
         };
+        if !verified_packages.contains(&pkg_dir) {
+            continue;
+        }
         let Some(&sr) = root_by_dir.get(&pkg_dir) else {
             continue;
         };
@@ -987,20 +997,46 @@ fn compute_tier1_fingerprint(
     hasher.update(pkg_rel.as_bytes());
     hasher.update([0]);
 
-    for var in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"] {
-        hasher.update(var.as_bytes());
+    // Hash ALL Cargo/Rust build-controlling environment variables (`CARGO_*`,
+    // `RUSTFLAGS`, `RUSTC*`, `RUSTDOC*`, `RUSTUP_TOOLCHAIN`, etc.) so any
+    // out-of-repo flag override such as `CARGO_BUILD_RUSTFLAGS` or
+    // `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` invalidates Tier 1 provenance.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Cargo reads CARGO_*/RUST* build overrides directly from the process environment"
+    )]
+    let mut env_overrides: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+        .filter(|(k, _)| {
+            let s = k.to_string_lossy();
+            s != "CARGO_PID"
+                && (s == "CARGO"
+                    || s.starts_with("CARGO_")
+                    || s == "RUSTFLAGS"
+                    || s == "RUSTC"
+                    || s.starts_with("RUSTC_")
+                    || s == "RUSTDOC"
+                    || s.starts_with("RUSTDOC_")
+                    || s == "RUSTUP_TOOLCHAIN")
+        })
+        .collect();
+    env_overrides.sort_by(|(a, _), (b, _)| a.cmp(b));
+    hasher.update(b"env\0");
+    hasher.update((env_overrides.len() as u64).to_le_bytes());
+    for (k, v) in env_overrides {
+        let kb = k.as_encoded_bytes();
+        let vb = v.as_encoded_bytes();
+        hasher.update((kb.len() as u64).to_le_bytes());
+        hasher.update(kb);
         hasher.update([0]);
-        if let Some(val) = baml_env::os_var(var) {
-            let bytes = val.as_encoded_bytes();
-            hasher.update(b"set\0");
-            hasher.update((bytes.len() as u64).to_le_bytes());
-            hasher.update(bytes);
-        } else {
-            hasher.update(b"unset\0");
-        }
+        hasher.update((vb.len() as u64).to_le_bytes());
+        hasher.update(vb);
+        hasher.update([0]);
     }
 
-    // Home Cargo / toolchain / ancestor `.cargo/config*` files.
+    // Home Cargo / toolchain / ancestor `.cargo/config*` files (walking ALL
+    // ancestors above `top` up to the filesystem root, plus `$CARGO_HOME` /
+    // `$HOME/.cargo` configs, so out-of-repo Cargo config changes also
+    // invalidate Tier 1 provenance).
     hash_optional_file(&mut hasher, "home:Cargo.toml", &home_dir.join(CARGO_TOML))?;
     hash_optional_file(
         &mut hasher,
@@ -1012,22 +1048,65 @@ fn compute_tier1_fingerprint(
         "home:rust-toolchain",
         &home_dir.join("rust-toolchain"),
     )?;
+    let hash_optional_external_config =
+        |hasher: &mut Sha256, label: &str, path: &Path| -> Option<()> {
+            hasher.update(label.as_bytes());
+            hasher.update([0]);
+            match std::fs::metadata(path) {
+                Ok(meta) if meta.is_file() => {
+                    let bytes = std::fs::read(path).ok()?;
+                    hasher.update(b"file\0");
+                    hasher.update((bytes.len() as u64).to_le_bytes());
+                    hasher.update(&bytes);
+                }
+                Ok(_) => return None,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    hasher.update(b"missing\0");
+                }
+                Err(_) => return None,
+            }
+            Some(())
+        };
     for dir in home_dir.ancestors() {
-        if !dir.starts_with(top) {
-            break;
+        if dir.starts_with(top) {
+            let rel = repo_rel_key(top, dir)?;
+            hash_optional_file(
+                &mut hasher,
+                &format!("cfg:{rel}/.cargo/config.toml"),
+                &dir.join(".cargo/config.toml"),
+            )?;
+            hash_optional_file(
+                &mut hasher,
+                &format!("cfg:{rel}/.cargo/config"),
+                &dir.join(".cargo/config"),
+            )?;
+        } else {
+            let label = dir.to_string_lossy();
+            hash_optional_external_config(
+                &mut hasher,
+                &format!("extcfg:{label}/.cargo/config.toml"),
+                &dir.join(".cargo/config.toml"),
+            )?;
+            hash_optional_external_config(
+                &mut hasher,
+                &format!("extcfg:{label}/.cargo/config"),
+                &dir.join(".cargo/config"),
+            )?;
         }
-        let rel = repo_rel_key(top, dir)?;
-        hash_optional_file(
-            &mut hasher,
-            &format!("cfg:{rel}/.cargo/config.toml"),
-            &dir.join(".cargo/config.toml"),
-        )?;
-        hash_optional_file(
-            &mut hasher,
-            &format!("cfg:{rel}/.cargo/config"),
-            &dir.join(".cargo/config"),
-        )?;
     }
+    let cargo_home = baml_env::os_var("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            baml_env::os_var("HOME")
+                .or_else(|| baml_env::os_var("USERPROFILE"))
+                .map(|h| PathBuf::from(h).join(".cargo"))
+        })?;
+    hash_optional_external_config(
+        &mut hasher,
+        "cargo_home:config.toml",
+        &cargo_home.join("config.toml"),
+    )?;
+    hash_optional_external_config(&mut hasher, "cargo_home:config", &cargo_home.join("config"))?;
 
     // Scoped `Cargo.lock` entries for this package's Cargo dependency closure.
     let lock_path = home_dir.join(CARGO_LOCK);
@@ -1267,22 +1346,76 @@ fn build_tier1_input_record(
     })
 }
 
-/// Snapshot pre-build content-addressed Tier 1 fingerprints for every package
-/// in `packages` BEFORE Cargo runs, so post-build provenance recording can
-/// refuse to bind Cargo's dep-info output to a source tree that changed while
-/// Cargo was running.
-pub(super) fn snapshot_tier1_fingerprints(
+/// Pre-build snapshot captured BEFORE Cargo runs so post-build provenance and
+/// `HEAD` symbol-hash recording can reject any source or watched-file edit
+/// made before or during the Cargo invocation.
+pub(super) struct PreBuildTier1Snapshot {
+    top: PathBuf,
+    head_commit: String,
+    dirty_files: BTreeSet<PathBuf>,
+    fingerprints: BTreeMap<PathBuf, String>,
+}
+
+fn collect_git_dirty_files(
+    top: &Path,
+    home_dir: &Path,
+    head_commit: &str,
+) -> Option<BTreeSet<PathBuf>> {
+    if has_hidden_index_flags(top, ".").unwrap_or(true) {
+        return None;
+    }
+    let diff = git_output(
+        top,
+        &[
+            "--literal-pathspecs",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            head_commit,
+        ],
+    )
+    .ok()?;
+    let untracked = git_output(top, &["--literal-pathspecs", "ls-files", "--others", "-z"]).ok()?;
+    let baml_dir = home_dir.join(".baml");
+    let home_target = home_dir.join("target");
+    let mut out = BTreeSet::new();
+    for raw in diff
+        .split(|&b| b == 0)
+        .chain(untracked.split(|&b| b == 0))
+        .filter(|p| !p.is_empty())
+    {
+        let rel = std::str::from_utf8(raw).ok()?;
+        let abs = top.join(rel);
+        if abs.starts_with(&baml_dir) || abs.starts_with(&home_target) {
+            continue;
+        }
+        out.insert(abs);
+    }
+    Some(out)
+}
+
+fn path_overlaps_dirty(path: &Path, dirty_files: &BTreeSet<PathBuf>) -> bool {
+    dirty_files
+        .iter()
+        .any(|d| d == path || d.starts_with(path) || path.starts_with(d))
+}
+
+/// Snapshot pre-build content-addressed Tier 1 fingerprints and git working-tree
+/// cleanliness BEFORE Cargo runs, so post-build provenance and `HEAD`
+/// symbol-hash recording can refuse to bind Cargo outputs to a source or
+/// watched-file state that changed before or during compilation.
+pub(super) fn snapshot_pre_build_state(
     home_dir: &Path,
     packages: &[RustPackage],
     triple: &str,
     profile: baml_db::manifest::RustProfile,
     rust_options: RustOptions,
-) -> BTreeMap<PathBuf, String> {
-    let mut out = BTreeMap::new();
+) -> Option<PreBuildTier1Snapshot> {
     let home_dir = real_path(home_dir);
-    let Some((top, _)) = resolve_git_head(&home_dir) else {
-        return out;
-    };
+    let (top, head_commit) = resolve_git_head(&home_dir)?;
+    let dirty_files = collect_git_dirty_files(&top, &home_dir, &head_commit)?;
+    let mut fingerprints = BTreeMap::new();
     for pkg in packages {
         let pkg_root = real_path(&pkg.dir);
         let manifest_path = pkg_root.join(CARGO_TOML);
@@ -1301,19 +1434,29 @@ pub(super) fn snapshot_tier1_fingerprints(
             rust_options.strict,
             &closure,
         ) {
-            out.insert(pkg_root, fp);
+            fingerprints.insert(pkg_root, fp);
         }
     }
-    out
+    Some(PreBuildTier1Snapshot {
+        top,
+        head_commit,
+        dirty_files,
+        fingerprints,
+    })
 }
 
 /// Best-effort persistence of content-addressed Tier 1 provenance records
 /// immediately after a workspace-unified native executable build succeeds.
 ///
-/// Only persists a record when the post-build fingerprint matches the
-/// pre-build fingerprint captured in `pre_fingerprints`, preventing a
-/// concurrent edit during Cargo from binding an older dep-info inventory to a
-/// newer source tree's fingerprint.
+/// Only certifies a package when:
+/// 1. `HEAD` did not move during Cargo (`pre.head_commit == post_head`),
+/// 2. the package's content-addressed fingerprint matches pre-build, and
+/// 3. every Rust input, watched `.d` / `build.rs` path, and default-tracked
+///    manifest directory matched `HEAD` BOTH before Cargo started and after
+///    Cargo finished (rejecting both mid-build edits and edit-then-revert races).
+///
+/// Returns `(head_commit, verified_pkg_roots)` for gating `HEAD` Tier 2
+/// symbol-hash snapshot writes.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_verified_tier1_inputs(
     home_dir: &Path,
@@ -1321,22 +1464,29 @@ pub(super) fn record_verified_tier1_inputs(
     triple: &str,
     profile: baml_db::manifest::RustProfile,
     rust_options: RustOptions,
-    pre_fingerprints: &BTreeMap<PathBuf, String>,
+    pre: &PreBuildTier1Snapshot,
     dep_info_files: &BTreeMap<String, BTreeSet<PathBuf>>,
     build_script_dep_info_files: &BTreeMap<String, BTreeSet<PathBuf>>,
     build_script_outputs: &BTreeMap<String, BTreeSet<PathBuf>>,
-) {
-    if pre_fingerprints.is_empty() {
-        return;
+) -> Option<(String, BTreeSet<PathBuf>)> {
+    if pre.fingerprints.is_empty() {
+        return None;
     }
     let home_dir = real_path(home_dir);
-    let Some((top, _)) = resolve_git_head(&home_dir) else {
-        return;
-    };
+    let (top, post_head) = resolve_git_head(&home_dir)?;
+    if top != pre.top || post_head != pre.head_commit {
+        return None;
+    }
+    if home_cargo_config_changed(&home_dir, &top, &post_head).unwrap_or(true) {
+        return None;
+    }
     let dir = RustDirs::of(&home_dir).target().join(TIER1_INPUTS_DIR);
+    let home_lock = home_dir.join(CARGO_LOCK);
+    let mut verified_packages = BTreeSet::new();
+
     for pkg in packages {
         let pkg_root = real_path(&pkg.dir);
-        let Some(pre_fp) = pre_fingerprints.get(&pkg_root) else {
+        let Some(pre_fp) = pre.fingerprints.get(&pkg_root) else {
             continue;
         };
         let manifest_path = pkg_root.join(CARGO_TOML);
@@ -1370,14 +1520,62 @@ pub(super) fn record_verified_tier1_inputs(
         if post_fp != *pre_fp {
             continue;
         }
+        let Some(post_dirty) = collect_git_dirty_files(&top, &home_dir, &post_head) else {
+            continue;
+        };
+        if !closure.lockfile_packages.is_empty()
+            && scoped_cargo_lock_changed(&home_dir, &top, &post_head, &closure.lockfile_packages)
+                .unwrap_or(true)
+        {
+            continue;
+        }
+        // Every watched path and default-tracked directory must have matched
+        // `HEAD` both before Cargo started and after recording finished.
+        let watched_clean = record
+            .watched_paths
+            .keys()
+            .chain(record.default_tracked_dirs.keys())
+            .all(|p| {
+                !path_overlaps_dirty(p, &pre.dirty_files) && !path_overlaps_dirty(p, &post_dirty)
+            });
+        if !watched_clean {
+            continue;
+        }
+        // Every local crate dir must also have been clean relative to `HEAD`
+        // both before and after Cargo (excluding non-Rust files in `pkg_root`
+        // unless watched above, and excluding `home/Cargo.lock` which was
+        // checked scoped above).
+        let local_clean = closure.local_dirs.iter().all(|local_dir| {
+            let Ok(canon) = dunce::canonicalize(local_dir) else {
+                return false;
+            };
+            let is_pkg = canon == pkg_root;
+            let check_set = |set: &BTreeSet<PathBuf>| {
+                !set.iter().any(|d| {
+                    if !d.starts_with(&canon) || *d == home_lock {
+                        return false;
+                    }
+                    !is_pkg || is_rust_managed_file(&pkg_root, d)
+                })
+            };
+            check_set(&pre.dirty_files) && check_set(&post_dirty)
+        });
+        if !local_clean {
+            continue;
+        }
         if let Ok(json) = serde_json::to_string_pretty(&record) {
             let _ = std::fs::create_dir_all(&dir);
-            let _ = baml_rust_workspace::write_file_if_changed_atomic(
+            if baml_rust_workspace::write_file_if_changed_atomic(
                 &tier1_record_path(&home_dir, &post_fp),
                 &json,
-            );
+            )
+            .is_ok()
+            {
+                verified_packages.insert(pkg_root);
+            }
         }
     }
+    Some((post_head, verified_packages))
 }
 
 /// Verify that a content-addressed [`Tier1InputRecord`] exists for

@@ -157,6 +157,7 @@ pub(crate) fn build_native_artifact(
                 &built.linked_libs,
                 &built.program_name,
                 built.shared_features,
+                built.verified_head.as_ref(),
                 config.target_triple,
                 config.rust,
             );
