@@ -619,7 +619,18 @@ pub(crate) fn analyze_workspace(
 
         // Run Tier 1 Rust impact ONCE per unique Rust package in this
         // `(top, commit, group_rust_ctx)` group (in parallel via rayon).
-        let rust_opts = group_rust_ctx.as_ref().map(|c| c.rust).unwrap_or_default();
+        // When `group_rust_ctx` is `None` (VM mode, e.g. default `baml test --list`),
+        // enforce strictly read-only (`--locked --offline`) Cargo discovery so VM
+        // callers never trigger rustup installs, `Cargo.lock` writes, or network
+        // fetches.
+        let rust_opts = group_rust_ctx.as_ref().map_or(
+            crate::rust::RustOptions {
+                locked: true,
+                offline: true,
+                ..Default::default()
+            },
+            |c| c.rust,
+        );
         let target_triple = group_rust_ctx
             .as_ref()
             .map_or_else(crate::native_link::host_target_triple, |c| {
@@ -666,12 +677,14 @@ pub(crate) fn analyze_workspace(
         }
 
         // Tier 2 narrowing ONCE for all active targets in this group, strictly
-        // using this group's own `RustSinceContext`.
+        // using this group's own `RustSinceContext` (and only when write-capable
+        // preparation is permitted — never ahead of an earlier immediate runner).
         let group_target_roots: Vec<SourceRoot> = active_req_indices
             .iter()
             .map(|&i| requests[i].root)
             .collect();
         if let Some(ctx) = group_rust_ctx.as_ref()
+            && ctx.allow_tier2_build
             && !group_rust_impact.is_empty()
         {
             let guards = narrow_with_tier2_roots(

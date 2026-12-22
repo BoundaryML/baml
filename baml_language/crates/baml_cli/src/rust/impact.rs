@@ -46,6 +46,11 @@ use crate::{
 pub(crate) struct RustSinceContext {
     pub(crate) rust: RustOptions,
     pub(crate) target_triple: String,
+    /// Whether write-capable Tier 2 preparation (`sync_all` + `build_program`)
+    /// is permitted during upfront workspace planning. Disabled for packages
+    /// ordered after an earlier `--fail-fast=immediate` runner so a later
+    /// package is never synchronized/built before the earlier package runs.
+    pub(crate) allow_tier2_build: bool,
 }
 
 /// Whether `abs_path` inside `pkg_root` is a Rust-owned input file (handled by

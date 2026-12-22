@@ -207,6 +207,10 @@ pub struct WorkspaceImpactGraph {
     init_order_by_root: FxHashMap<SourceRoot, Vec<usize>>,
     /// Per-target-root top-level test declaration count.
     test_decl_count_by_root: FxHashMap<SourceRoot, usize>,
+    /// Target roots whose top-level `test`/`testset` registration (`$init_test`)
+    /// could fail at discovery time (reserved `::` in literal name, non-literal
+    /// name expression, or `with <runner>` expression).
+    failing_registration_by_root: FxHashSet<SourceRoot>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -982,7 +986,7 @@ impl WorkspaceImpactGraph {
         let packages = self.closure_packages(target);
         let allowed_roots: FxHashSet<SourceRoot> = packages.iter().map(|(r, _)| *r).collect();
         let mut has_dynamic_test_registration = false;
-        let mut has_potentially_failing_init = false;
+        let mut has_potentially_failing_init = self.failing_registration_by_root.contains(&target);
         // Walk from every Global in `target`'s closure to see if any reaches
         // `testing.registry` / `testing.TestRegistry` or can fail during `$init`.
         let mut seen = vec![false; self.nodes.len()];
@@ -1317,6 +1321,7 @@ struct Builder<'db, 'a> {
     incomplete_by_root: FxHashMap<SourceRoot, BTreeSet<String>>,
     sources_by_root: FxHashMap<SourceRoot, Vec<(String, Fingerprint)>>,
     test_decl_count_by_root: FxHashMap<SourceRoot, usize>,
+    failing_registration_by_root: FxHashSet<SourceRoot>,
     /// Every standard-library impl method, by the type it is for.
     /// Built on first use.
     stdlib_impls: Option<FxHashMap<DeclName, Vec<FunctionLoc<'db>>>>,
@@ -1362,6 +1367,7 @@ impl<'db, 'a> Builder<'db, 'a> {
             incomplete_by_root: FxHashMap::default(),
             sources_by_root: FxHashMap::default(),
             test_decl_count_by_root: FxHashMap::default(),
+            failing_registration_by_root: FxHashSet::default(),
             stdlib_impls: None,
             stdlib_types: FxHashMap::default(),
             pending: Vec::new(),
@@ -1603,6 +1609,7 @@ impl<'db, 'a> Builder<'db, 'a> {
             sources_by_root: self.sources_by_root,
             init_order_by_root,
             test_decl_count_by_root: self.test_decl_count_by_root,
+            failing_registration_by_root: self.failing_registration_by_root,
         }
     }
 
@@ -1697,7 +1704,7 @@ impl<'db, 'a> Builder<'db, 'a> {
             }
         }
         let mut has_dynamic_test_registration = false;
-        let mut has_potentially_failing_init = false;
+        let mut has_potentially_failing_init = self.failing_registration_by_root.contains(&package);
         let mut seen = vec![false; self.nodes.len()];
         let mut stack: Vec<usize> = Vec::new();
         for (idx, node) in self.nodes.iter().enumerate() {
@@ -1884,6 +1891,14 @@ impl<'db, 'a> Builder<'db, 'a> {
         {
             if is_target {
                 *self.test_decl_count_by_root.entry(root).or_insert(0) += 1;
+                let raw_name = text[decl.name_range].trim();
+                if decl.runner_range.is_some()
+                    || !is_single_string_literal(&tokens, decl.name_range)
+                    || raw_name.contains("::")
+                    || raw_name.contains("\\u")
+                {
+                    self.failing_registration_by_root.insert(root);
+                }
             }
             let name = text[decl.name_range].trim().to_string();
             let kind = if decl.is_set {

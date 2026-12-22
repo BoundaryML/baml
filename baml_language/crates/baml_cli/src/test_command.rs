@@ -2005,21 +2005,38 @@ impl TestArgs {
         let (mut precomputed_map, static_facts_map, mut impact_errors) =
             if let Some((db, roots)) = &shared_db {
                 let mut plan_items: Vec<WorkspacePlanInput<'_>> = Vec::new();
+                let mut seen_immediate_runner = false;
                 for slot in &slots {
-                    if let Slot::Resolved {
-                        selected,
-                        invocation,
-                        resolved_idx,
-                    } = slot
-                        && valid_worlds[*resolved_idx]
-                    {
-                        plan_items.push(WorkspacePlanInput {
-                            resolved_idx: *resolved_idx,
-                            root: roots[*resolved_idx],
-                            name: &selected.name,
-                            resolved: &resolved_projects[*resolved_idx],
+                    match slot {
+                        Slot::Empty(_) => {}
+                        Slot::LoadError { immediate, .. } => {
+                            if *immediate {
+                                break;
+                            }
+                        }
+                        Slot::Resolved {
+                            selected,
                             invocation,
-                        });
+                            resolved_idx,
+                        } => {
+                            if !valid_worlds[*resolved_idx] {
+                                if invocation.fail_fast == FailFast::Immediate {
+                                    break;
+                                }
+                                continue;
+                            }
+                            plan_items.push(WorkspacePlanInput {
+                                resolved_idx: *resolved_idx,
+                                root: roots[*resolved_idx],
+                                name: &selected.name,
+                                resolved: &resolved_projects[*resolved_idx],
+                                invocation,
+                                allow_tier2_build: !seen_immediate_runner,
+                            });
+                            if invocation.fail_fast == FailFast::Immediate && !invocation.list {
+                                seen_immediate_runner = true;
+                            }
+                        }
                     }
                 }
                 match plan_workspace_impacts(db, &plan_items, reporter) {
@@ -3245,21 +3262,38 @@ impl TestArgs {
         let (mut precomputed_map, static_facts_map, mut impact_errors) =
             if let Some((db, roots)) = &shared_db {
                 let mut plan_items: Vec<WorkspacePlanInput<'_>> = Vec::new();
+                let mut seen_immediate_runner = false;
                 for slot in &slots {
-                    if let Slot::Resolved {
-                        selected,
-                        invocation,
-                        resolved_idx,
-                    } = slot
-                        && valid_worlds[*resolved_idx]
-                    {
-                        plan_items.push(WorkspacePlanInput {
-                            resolved_idx: *resolved_idx,
-                            root: roots[*resolved_idx],
-                            name: &selected.name,
-                            resolved: &resolved_projects[*resolved_idx],
+                    match slot {
+                        Slot::Empty(_) => {}
+                        Slot::LoadError { immediate, .. } => {
+                            if *immediate {
+                                break;
+                            }
+                        }
+                        Slot::Resolved {
+                            selected,
                             invocation,
-                        });
+                            resolved_idx,
+                        } => {
+                            if !valid_worlds[*resolved_idx] {
+                                if invocation.fail_fast == FailFast::Immediate {
+                                    break;
+                                }
+                                continue;
+                            }
+                            plan_items.push(WorkspacePlanInput {
+                                resolved_idx: *resolved_idx,
+                                root: roots[*resolved_idx],
+                                name: &selected.name,
+                                resolved: &resolved_projects[*resolved_idx],
+                                invocation,
+                                allow_tier2_build: !seen_immediate_runner,
+                            });
+                            if invocation.fail_fast == FailFast::Immediate && !invocation.list {
+                                seen_immediate_runner = true;
+                            }
+                        }
                     }
                 }
                 match plan_workspace_impacts(db, &plan_items, reporter) {
@@ -4178,23 +4212,22 @@ impl TestArgs {
                             .with_cancel_token(cancel.clone()),
                     );
                     if invocation.list {
-                        let list_res = engine
-                            .call_function(
-                                "testing.TestRegistry.list_filtered_ranked",
-                                vec![
-                                    reg,
-                                    string_array(&invocation.profile_include),
-                                    string_array(&invocation.profile_exclude),
-                                    string_array(&invocation.cli_include),
-                                    string_array(&invocation.cli_exclude),
-                                    priority_names,
-                                    priority_values,
-                                ],
-                                call_ctx,
-                                true,
-                            )
-                            .await;
-                        log_output.print(logger.as_ref());
+                        let list_fut = engine.call_function(
+                            "testing.TestRegistry.list_filtered_ranked",
+                            vec![
+                                reg,
+                                string_array(&invocation.profile_include),
+                                string_array(&invocation.profile_exclude),
+                                string_array(&invocation.cli_include),
+                                string_array(&invocation.cli_exclude),
+                                priority_names,
+                                priority_values,
+                            ],
+                            call_ctx,
+                            true,
+                        );
+                        let list_res =
+                            poll_with_periodic_logs(list_fut, log_output, logger.as_ref()).await;
                         let value = match list_res {
                             Ok(v) => v,
                             Err(e) => {
@@ -4235,27 +4268,26 @@ impl TestArgs {
                             .collect();
                         (pos, AsyncOutcome::Listed(results))
                     } else {
-                        let run_res = engine
-                            .call_function(
-                                "testing.TestRegistry.run_filtered",
-                                vec![
-                                    reg,
-                                    string_array(&invocation.profile_include),
-                                    string_array(&invocation.profile_exclude),
-                                    string_array(&invocation.cli_include),
-                                    string_array(&invocation.cli_exclude),
-                                    BexExternalValue::Int(per_pkg_conc),
-                                    BexExternalValue::Int(test_timeout_ms),
-                                    priority_names,
-                                    priority_values,
-                                    BexExternalValue::String(fail_fast.as_str().into()),
-                                    BexExternalValue::Float(invocation.fail_fast_ratio),
-                                ],
-                                call_ctx,
-                                true,
-                            )
-                            .await;
-                        log_output.print(logger.as_ref());
+                        let run_fut = engine.call_function(
+                            "testing.TestRegistry.run_filtered",
+                            vec![
+                                reg,
+                                string_array(&invocation.profile_include),
+                                string_array(&invocation.profile_exclude),
+                                string_array(&invocation.cli_include),
+                                string_array(&invocation.cli_exclude),
+                                BexExternalValue::Int(per_pkg_conc),
+                                BexExternalValue::Int(test_timeout_ms),
+                                priority_names,
+                                priority_values,
+                                BexExternalValue::String(fail_fast.as_str().into()),
+                                BexExternalValue::Float(invocation.fail_fast_ratio),
+                            ],
+                            call_ctx,
+                            true,
+                        );
+                        let run_res =
+                            poll_with_periodic_logs(run_fut, log_output, logger.as_ref()).await;
                         match run_res {
                             Ok(val) => (pos, AsyncOutcome::RunValue(Box::new(val))),
                             Err(e) => (
@@ -4436,6 +4468,32 @@ struct WorkspacePlanInput<'a> {
     name: &'a str,
     resolved: &'a ResolvedProject,
     invocation: &'a TestInvocation,
+    allow_tier2_build: bool,
+}
+
+/// Poll `future` to completion while draining `logger` every 50ms (matching
+/// `LogOutput::block_on`) so long-running batched VM packages emit logs live
+/// and never overflow the bounded trace-logger buffer.
+async fn poll_with_periodic_logs<T>(
+    future: impl std::future::Future<Output = T>,
+    log_output: LogOutput,
+    logger: Option<&TraceLogger>,
+) -> T {
+    let Some(logger) = logger else {
+        return future.await;
+    };
+    tokio::pin!(future);
+    let mut interval = tokio::time::interval(std::time::Duration::from_millis(50));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            result = &mut future => {
+                log_output.print(Some(logger));
+                return result;
+            }
+            _ = interval.tick() => log_output.print(Some(logger)),
+        }
+    }
 }
 
 fn world_has_throwing_init(
@@ -4577,12 +4635,16 @@ fn plan_workspace_impacts(
         if let Some(rev) = item.invocation.since.as_deref()
             && item.invocation.narrow
         {
+            let mut rust_ctx = rust_since_context(item.invocation);
+            if let Some(ctx) = rust_ctx.as_mut() {
+                ctx.allow_tier2_build = item.allow_tier2_build;
+            }
             requests.push(crate::since::PackageImpactRequest {
                 root: item.root,
                 resolved: item.resolved.clone(),
                 rev: rev.to_string(),
                 assumptions: item.invocation.assumptions.clone(),
-                rust_ctx: rust_since_context(item.invocation),
+                rust_ctx,
             });
         } else {
             non_since_roots.push(item.root);
@@ -5633,6 +5695,7 @@ fn rust_since_context(
         crate::rust::impact::RustSinceContext {
             rust: invocation.native_flags.rust,
             target_triple: crate::native_link::host_target_triple(),
+            allow_tier2_build: true,
         }
     })
 }

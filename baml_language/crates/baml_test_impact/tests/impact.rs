@@ -3225,3 +3225,39 @@ testset "outer" {
     let edited = edit(base, "f();", "f(); f();");
     assert_eq!(selected(base, &edited), ["caller", "reader"]);
 }
+
+#[test]
+fn potentially_failing_registration_blocks_discovery_short_circuit() {
+    for (label, code, expected) in [
+        (
+            "plain literal test",
+            "test \"ok\" { assert.equal(1, 1) }\n",
+            false,
+        ),
+        (
+            "reserved double-colon in test name",
+            "test \"bad::name\" { assert.equal(1, 1) }\n",
+            true,
+        ),
+        (
+            "reserved double-colon in testset name",
+            "testset \"bad::suite\" { test \"ok\" { assert.equal(1, 1) } }\n",
+            true,
+        ),
+        (
+            "dynamic test name expression",
+            "function mk() -> string { \"a::b\" }\ntest mk() { assert.equal(1, 1) }\n",
+            true,
+        ),
+    ] {
+        let mut world = World::new();
+        world.load(&[("main.baml", code)]);
+        assert!(world.compiles(), "{label}: {}", world.errors());
+        let g = ImpactGraph::build(&world.db, world.root);
+        assert_eq!(
+            g.static_facts().has_potentially_failing_init,
+            expected,
+            "{label}"
+        );
+    }
+}
