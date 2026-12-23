@@ -45,7 +45,10 @@ use bex2_scheduler::{
 
 pub use crate::embed_json::{JsonVal, parse_json, parse_json_bytes, write_escaped_str};
 use crate::{
-    embed_json::{decode_value_lean, encode_value_json_lean, format_value_display_lean},
+    embed_json::{
+        JSON_LIMIT_MESSAGE, decode_value_lean, encode_value_json_lean, exceeds_json_limits,
+        format_value_display_lean,
+    },
     native_abi::baml_rt_init_static_metadata,
     ops::{HookKind, instance_class_ref, lookup_class_hook, raw_str, read_str},
     output::{OutputWriterFn, set_output_writer},
@@ -1073,6 +1076,13 @@ impl Embedding {
             None
         };
         if let Some(codec) = full_codec() {
+            // SAFETY: `value` is a live value.
+            if unsafe { exceeds_json_limits(self.worker(), value) } {
+                return Phase::Finished(CallOutcome::Failed(Failure::new(
+                    FailureKind::Render,
+                    format!("failed to format return value: {JSON_LIMIT_MESSAGE}"),
+                )));
+            }
             let job = self.start_job(|w, step| unsafe { (codec.start_stringify)(w, value, step) });
             return Phase::RenderingResult { job, display };
         }
