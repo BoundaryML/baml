@@ -4,17 +4,19 @@
 //! `ParseResult<HiArgs>` as a `rust class`, while other uses of the same
 //! declarations still port to BAML.
 
-use crate::cx::Cx;
-use crate::iter::var;
-use crate::visit::VisitOnce;
+use std::{
+    cmp::Ordering,
+    hash::{Hash, Hasher},
+};
+
 use charon_lib::ast::{
     AstVisitable, ClauseDbVar, ClauseReplacement, ConstGenericDbVar, ConstantExprKind, DeBruijnId,
     DeBruijnVar, FnPtr, FnPtrKind, FunDeclId, FunSig, GenericArgs, GenericParams, IndexVec,
     OutlivesPred, PolyTraitRef, Region, RegionDbVar, TraitImpl, TraitRef, TraitRefKind,
     TranslatedCrate, Ty, TyKind, TyVisitable, TypeDbVar, TypeDeclId, TypeDeclRef, VarsVisitor,
 };
-use std::cmp::Ordering;
-use std::hash::{Hash, Hasher};
+
+use crate::{cx::Cx, iter::var, visit::VisitOnce};
 
 /// An item and the type arguments of one use of it, lifetimes erased. A
 /// non-generic item has empty `args`; so does a type bound as a whole,

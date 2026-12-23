@@ -1,7 +1,9 @@
 //! Work that reads the crate and writes nothing, done on many threads.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 /// Fewer items than this are not worth a context for each thread.
 const WORTH_THREADS: usize = 256;

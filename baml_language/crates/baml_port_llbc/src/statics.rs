@@ -3,16 +3,22 @@
 //! and when code kept in Rust reaches the static too, everything that reads or
 //! writes it stays in Rust (see `Blocker::Static`).
 
-use crate::boundary::{field_types, frozen_through};
-use crate::cx::{Adt, Cx};
-use crate::outline::Outline;
-use crate::visit::VisitOnce;
-use charon_lib::ast::{
-    Body, ConstantExprKind, FnOperand, FnPtr, FnPtrKind, FunDecl, FunDeclId, GlobalDecl,
-    GlobalDeclId, GlobalKind, Ty, TyKind, TypeDeclRef,
-};
-use charon_lib::llbc_ast::StatementKind;
 use std::collections::{BTreeMap, BTreeSet};
+
+use charon_lib::{
+    ast::{
+        Body, ConstantExprKind, FnOperand, FnPtr, FnPtrKind, FunDecl, FunDeclId, GlobalDecl,
+        GlobalDeclId, GlobalKind, Ty, TyKind, TypeDeclRef,
+    },
+    llbc_ast::StatementKind,
+};
+
+use crate::{
+    boundary::{field_types, frozen_through},
+    cx::{Adt, Cx},
+    outline::Outline,
+    visit::VisitOnce,
+};
 
 /// The statics whose value, or a value the initializer stores behind a
 /// reference or a trait object, can change.

@@ -5,29 +5,32 @@
 //! point to, storage and unwind statements disappear, and std calls go
 //! through `std_table`.
 
-use crate::boundary::{self, Access};
-use crate::copies;
-use crate::cx::{Adt, Apart, Cx, Support};
-use crate::ir::{self, Arm, Block, Expr, Lit, Local, LocalId, Op, Origin, Pattern, Stmt};
-use crate::iter::Source;
-use crate::outline::{Exit, Outline};
-use crate::std_table::{self, Mapped};
-use crate::visit::VisitOnce;
-use baml_codegen::Ty as B;
-use charon_lib::ast::llbc_ast as llbc;
-use charon_lib::ast::{
-    AggregateKind, BinOp, Body, BodyVisitable, BranchId, Call, CastKind, ConstantExpr,
-    ConstantExprKind, FieldId, FnOperand, GenericParams, GlobalDeclId, GlobalPlace,
-    GlobalPlaceKind, GlobalProvenance, IndexVec, IntegerTy, IntegerValue, Operand, Place,
-    PlaceKind, ProjectionElem, Rvalue, ScalarTy, SwitchData, SwitchScrutinee, Ty, TyKind,
-    TypeDeclRef, TypeSource, TypeVarId, UnOp, VariantId,
-};
-use charon_lib::ast::{
-    DeBruijnVar, FnPtr, FnPtrKind, FunDeclId, FunSig, FunSource, GenericArgs, GlobalKind, RefKind,
-    TraitImplId, TypeDbVar, TypeDeclId, TypeDeclKind, UnsizingMetadata,
-};
-use charon_lib::pretty::print::Pretty;
 use std::collections::{BTreeMap, BTreeSet};
+
+use baml_codegen::Ty as B;
+use charon_lib::{
+    ast::{
+        AggregateKind, BinOp, Body, BodyVisitable, BranchId, Call, CastKind, ConstantExpr,
+        ConstantExprKind, DeBruijnVar, FieldId, FnOperand, FnPtr, FnPtrKind, FunDeclId, FunSig,
+        FunSource, GenericArgs, GenericParams, GlobalDeclId, GlobalKind, GlobalPlace,
+        GlobalPlaceKind, GlobalProvenance, IndexVec, IntegerTy, IntegerValue, Operand, Place,
+        PlaceKind, ProjectionElem, RefKind, Rvalue, ScalarTy, SwitchData, SwitchScrutinee,
+        TraitImplId, Ty, TyKind, TypeDbVar, TypeDeclId, TypeDeclKind, TypeDeclRef, TypeSource,
+        TypeVarId, UnOp, UnsizingMetadata, VariantId, llbc_ast as llbc,
+    },
+    pretty::print::Pretty,
+};
+
+use crate::{
+    boundary::{self, Access},
+    copies,
+    cx::{Adt, Apart, Cx, Support},
+    ir::{self, Arm, Block, Expr, Lit, Local, LocalId, Op, Origin, Pattern, Stmt},
+    iter::Source,
+    outline::{Exit, Outline},
+    std_table::{self, Mapped},
+    visit::VisitOnce,
+};
 
 /// The longest table written out where it is read.
 const INLINED_ITEMS: usize = 16;

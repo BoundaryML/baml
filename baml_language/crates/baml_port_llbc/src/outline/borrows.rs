@@ -7,14 +7,15 @@
 //! value from what it is made of, and a call's result from the arguments
 //! whose lifetimes the callee's signature has in its result.
 
-use super::each_stmt;
-use crate::cx::Cx;
-use charon_lib::ast::llbc_ast as llbc;
+use std::collections::{BTreeMap, BTreeSet};
+
 use charon_lib::ast::{
     AstVisitable, FnOperand, FnPtr, FnPtrKind, FunDecl, Operand, OutlivesPred, Place, PlaceKind,
-    ProjectionElem, RefKind, Region, Rvalue, TraitRefKind, Ty, TyKind, TypeDbVar,
+    ProjectionElem, RefKind, Region, Rvalue, TraitRefKind, Ty, TyKind, TypeDbVar, llbc_ast as llbc,
 };
-use std::collections::{BTreeMap, BTreeSet};
+
+use super::each_stmt;
+use crate::cx::Cx;
 
 /// The first of `kept`, locals that outlive the statements `of`, that may
 /// borrow from one of `ending`, with that one.

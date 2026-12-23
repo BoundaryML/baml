@@ -2,13 +2,16 @@
 //! and its pipes are handles; what can wait for them is `async`, so that no
 //! thread that runs BAML does.
 
-use crate::cx::Support;
-use crate::ir::Expr;
-use crate::lower::Lower;
-use crate::os::THROWN;
-use crate::shim::Spec;
-use crate::std_table::{is_support, peeled, result_tys, rstd, take};
 use charon_lib::ast::Ty;
+
+use crate::{
+    cx::Support,
+    ir::Expr,
+    lower::Lower,
+    os::THROWN,
+    shim::Spec,
+    std_table::{is_support, peeled, result_tys, rstd, take},
+};
 
 /// The class for a type of `std::process`.
 pub(crate) fn class(key: &str) -> Option<&'static str> {

@@ -2,10 +2,13 @@
 //! next: a function is read again only after it changes, and a name is made
 //! again only for an item that is new.
 
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+};
+
 use charon_lib::ast::{FunDecl, FunDeclId, ItemId, TranslatedCrate, Ty, TypeDeclId, TypeVarId};
 use rustc_hash::FxHashMap;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// What every function gives for one question, and what they make together.
 pub(crate) struct Fact<P, T> {

@@ -4,19 +4,23 @@
 //! parameter returns the new value after its result, and its callers store
 //! it; any other write through such a reference is a hole.
 
-use crate::cx::{Adt, Cx, Foreign, foreign_ty};
-use crate::ir::{self, Block, Expr, Origin, Stmt};
-use crate::lower::Lower;
-use crate::std_table::found_at;
-use crate::visit::VisitOnce;
+use std::collections::BTreeSet;
+
 use baml_codegen::Ty as B;
-use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
 use charon_lib::ast::{
     Body, BodyVisitable, BorrowKind, FieldId, FnOperand, FunDeclId, FunSig, FunSource, LocalId,
     Operand, Place, PlaceKind, ProjectionElem, RefKind, Rvalue, Ty, TyKind, TypeDeclKind,
     TypeDeclRef, TypeVarId,
+    llbc_ast::{ExprBody, Statement, StatementKind},
 };
-use std::collections::BTreeSet;
+
+use crate::{
+    cx::{Adt, Cx, Foreign, foreign_ty},
+    ir::{self, Block, Expr, Origin, Stmt},
+    lower::Lower,
+    std_table::found_at,
+    visit::VisitOnce,
+};
 
 /// What BAML holds for the target of a `&mut`.
 pub(crate) enum Pointee {

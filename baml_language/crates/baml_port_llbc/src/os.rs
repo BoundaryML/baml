@@ -2,9 +2,9 @@
 //! standard input. Each is a `rust function` of `support/os.baml`, with its
 //! body here, so an error has the kind and the message std gives it.
 
-use crate::cx::Cx;
-use crate::shim::Spec;
 use charon_lib::ast::ItemId;
+
+use crate::{cx::Cx, shim::Spec};
 
 /// The types BAML holds as handles of `rstd`, with their Rust paths.
 const HANDLES: [(&str, &str, &str); 2] = [

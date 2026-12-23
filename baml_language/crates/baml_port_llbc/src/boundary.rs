@@ -7,28 +7,33 @@
 //! its callers become unportable in turn, until the boundary reaches
 //! signatures that cross.
 
-use crate::conventions::Convention;
-use crate::cx::{Adt, Cx, Holes};
-use crate::inst::{self, FnInst, Inst, TypeInst};
-use crate::mentions::{Copied, Dropped, Mentioned, Use};
-use crate::noted::Noted;
-use crate::outline::{Exit, Outline, Pass};
-use crate::scans::{Key, Scans, Types};
-use crate::visit::VisitOnce;
-use charon_lib::ast::llbc_ast::{Statement, StatementKind};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    fmt,
+    rc::Rc,
+};
+
 use charon_lib::ast::{
     AggregateKind, AstVisitable, Body, BodyVisitable, BorrowKind, CastKind, FieldId, FunDecl,
     FunDeclId, FunSig, FunSource, GlobalDeclId, ItemId, Operand, Place, PlaceKind, ProjectionElem,
     RefKind, Region, Rvalue, ScalarTy, SpanData, SwitchScrutinee, Ty, TyKind, TypeDeclId,
     TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId, UnOp, VariantId,
+    llbc_ast::{Statement, StatementKind},
 };
 use fixedbitset::FixedBitSet;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::rc::Rc;
+
+use crate::{
+    conventions::Convention,
+    cx::{Adt, Cx, Holes},
+    inst::{self, FnInst, Inst, TypeInst},
+    mentions::{Copied, Dropped, Mentioned, Use},
+    noted::Noted,
+    outline::{Exit, Outline, Pass},
+    scans::{Key, Scans, Types},
+    visit::VisitOnce,
+};
 
 /// Paths of platform-specific SIMD types and intrinsics.
 const ARCH_PREFIXES: &[&str] = &["core::core_arch::", "core::arch::", "std::arch::"];

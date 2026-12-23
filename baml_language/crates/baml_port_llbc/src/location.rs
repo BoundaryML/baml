@@ -1,11 +1,14 @@
 //! `core::panic::Location`, which only the compiler can make: BAML holds one
 //! as its file, line and column.
 
-use charon_lib::ast::from_rustc::AttributeKind;
-use charon_lib::ast::{Attribute, FileName, FunDecl, FunDeclId, SpanData, TyKind};
+use charon_lib::ast::{
+    Attribute, FileName, FunDecl, FunDeclId, SpanData, TyKind, from_rustc::AttributeKind,
+};
 
-use crate::cx::{Adt, Cx};
-use crate::ir::Expr;
+use crate::{
+    cx::{Adt, Cx},
+    ir::Expr,
+};
 
 pub(crate) const KEY: &str = "core::panic::location::Location";
 

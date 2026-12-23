@@ -1,27 +1,37 @@
 //! Crate-wide context: item names, ADT classification and type mapping.
 
-use crate::conventions::Conventions;
-use crate::facts::{Facts, GroupKey, Scope};
-use crate::futures::Held;
-use crate::inst::{self, FnInst, Inst, TypeInst};
-use crate::iter::{Source, iterator_ty};
-use crate::std_enums::StdEnum;
-use crate::visit::VisitOnce;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+};
+
 use baml_codegen::Ty as B;
 use baml_parser::names;
-use charon_lib::ast::{
-    AssocConstId, AssocTypeId, BuiltinAdt, BuiltinPathElem, DeBruijnVar, DynPredicate, Field,
-    FieldId, FileId, FnPtr, FnPtrKind, FunDecl, FunDeclId, FunSig, FunSource, GenericArgs,
-    GenericParams, GlobalDeclId, IntTy, IntegerTy, ItemId, Name, PathElem, RefKind, ScalarTy,
-    SpanData, TraitDeclId, TraitDeclRef, TraitImpl, TraitImplId, TraitMethodId, TraitParam,
-    TraitRef, TraitRefKind, TranslatedCrate, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
-    TypeSource, TypeVarId, UIntTy, VariantId,
+use charon_lib::{
+    ast::{
+        AssocConstId, AssocTypeId, BuiltinAdt, BuiltinPathElem, DeBruijnVar, DynPredicate, Field,
+        FieldId, FileId, FnPtr, FnPtrKind, FunDecl, FunDeclId, FunSig, FunSource, GenericArgs,
+        GenericParams, GlobalDeclId, IntTy, IntegerTy, ItemId, Name, PathElem, RefKind, ScalarTy,
+        SpanData, TraitDeclId, TraitDeclRef, TraitImpl, TraitImplId, TraitMethodId, TraitParam,
+        TraitRef, TraitRefKind, TranslatedCrate, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
+        TypeSource, TypeVarId, UIntTy, VariantId,
+    },
+    pretty::{
+        formatter::{FmtCtx, IntoFormatter},
+        print::Pretty,
+    },
 };
-use charon_lib::pretty::formatter::{FmtCtx, IntoFormatter};
-use charon_lib::pretty::print::Pretty;
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+
+use crate::{
+    conventions::Conventions,
+    facts::{Facts, GroupKey, Scope},
+    futures::Held,
+    inst::{self, FnInst, Inst, TypeInst},
+    iter::{Source, iterator_ty},
+    std_enums::StdEnum,
+    visit::VisitOnce,
+};
 
 /// A std error that crosses the boundary as a class of `rstd`.
 #[derive(Clone, Copy)]

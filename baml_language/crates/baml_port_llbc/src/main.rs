@@ -90,15 +90,17 @@ mod views;
 mod visit;
 mod writes;
 
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
 use anyhow::{Context, Result, bail};
-use charon_lib::export::CrateData;
-use charon_lib::options::SerializationFormat;
+use charon_lib::{export::CrateData, options::SerializationFormat};
 use clap::{Parser, Subcommand};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// A port is millions of small allocations, which the system allocator is
 /// slow at, and slower still from many threads.

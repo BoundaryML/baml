@@ -3,12 +3,16 @@
 //! Order matters; `simplify` runs them in sequence. Each pass keeps the
 //! body's meaning and only changes how it reads.
 
-use crate::format::{bare_arg, decode_format};
-use crate::fresh::drop_fresh_copies;
-use crate::ir::{self, Arm, Block, Expr, Lit, Local, LocalId, Op, Origin, Pattern, Stmt};
-use crate::lower::{big, small};
-use baml_codegen::Ty as B;
 use std::collections::{BTreeMap, BTreeSet};
+
+use baml_codegen::Ty as B;
+
+use crate::{
+    format::{bare_arg, decode_format},
+    fresh::drop_fresh_copies,
+    ir::{self, Arm, Block, Expr, Lit, Local, LocalId, Op, Origin, Pattern, Stmt},
+    lower::{big, small},
+};
 
 pub(crate) fn simplify(locals: &mut Vec<Local>, b: &mut Block) {
     restructure(locals, b);

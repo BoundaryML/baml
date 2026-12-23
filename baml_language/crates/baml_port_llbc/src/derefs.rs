@@ -11,8 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use charon_lib::ast::{BuiltinAdt, Field, Ty, TyKind, TypeDeclId, TypeDeclKind};
 
-use crate::cx::Cx;
-use crate::patch::Sources;
+use crate::{cx::Cx, patch::Sources};
 
 /// The paths, among [`Sources::closed`], of the structs whose fields can be
 /// made public without changing what any `x.f` reads.

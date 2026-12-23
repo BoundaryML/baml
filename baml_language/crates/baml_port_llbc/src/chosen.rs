@@ -3,15 +3,19 @@
 //! next to it tells which local it refers to, and a write through it goes
 //! there as well.
 
-use crate::cx::Cx;
-use crate::ir::{Block, Expr, LocalId, Origin, Stmt};
-use crate::lower::Lower;
-use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
+use std::collections::{BTreeMap, BTreeSet};
+
 use charon_lib::ast::{
     AggregateKind, BodyVisitable, BorrowKind, IntTy, IntegerTy, Operand, Place, PlaceKind,
     ProjectionElem, Rvalue, ScalarTy, Ty, TyKind,
+    llbc_ast::{ExprBody, Statement, StatementKind},
 };
-use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    cx::Cx,
+    ir::{Block, Expr, LocalId, Origin, Stmt},
+    lower::Lower,
+};
 
 /// A local that is such a reference, or a tuple with one at an index.
 type Slot = (LocalId, Option<usize>);

@@ -4,8 +4,9 @@
 //! the body is emitted. Everything else is a tree that mirrors BAML closely
 //! enough that emission is a direct mapping.
 
-use baml_codegen::Ty;
 use std::collections::BTreeMap;
+
+use baml_codegen::Ty;
 
 pub(crate) type LocalId = usize;
 pub(crate) type Block = Vec<Stmt>;

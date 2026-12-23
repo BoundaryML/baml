@@ -7,16 +7,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use charon_lib::ast::llbc_ast::{ExprBody, StatementKind};
 use charon_lib::ast::{
     BinOp, Body, BodyVisitable, Call, CastKind, FnOperand, LocalId, Operand, Place, PlaceKind,
     ProjectionElem, Rvalue, TranslatedCrate, Ty, TypeDeclId, UnOp,
+    llbc_ast::{ExprBody, StatementKind},
 };
 
-use crate::cx::Cx;
-use crate::names::std_key;
-use crate::newtypes::{Recast, recast};
-use crate::sizes::number;
+use crate::{
+    cx::Cx,
+    names::std_key,
+    newtypes::{Recast, recast},
+    sizes::number,
+};
 
 /// Each local of a body that has one definition, with it.
 type Defs = BTreeMap<LocalId, Def>;

@@ -2,9 +2,11 @@
 //! members, and of the crates they depend on, and of the copies of generic
 //! functions made for calls, only what the members reach.
 
-use crate::cx::Cx;
-use baml_codegen::{Item, Ty};
 use std::collections::{BTreeMap, BTreeSet};
+
+use baml_codegen::{Item, Ty};
+
+use crate::cx::Cx;
 
 /// The items of `items` to write, each with its namespace. `is_dependency`
 /// says whether the crate with that top-level namespace is only depended on,
@@ -111,8 +113,9 @@ fn heads(item: &Item) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use baml_codegen::{Body, Function};
+
+    use super::*;
 
     fn class(name: &str, field: Ty) -> Item {
         Item::Class(name.into(), vec![("f".into(), field)])

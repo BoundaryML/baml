@@ -2,16 +2,21 @@
 //! its type parameters. A caller that hands it an impl depends on those
 //! methods of the impl, not on the rest.
 
-use crate::cx::Cx;
-use crate::visit::VisitOnce;
+use std::{
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+};
+
 use charon_lib::ast::{
     FnPtr, FnPtrKind, FunDecl, FunDeclId, GenericArgs, TraitDeclId, TraitMethodId, TraitRef,
     TraitRefKind,
 };
-use petgraph::algo::tarjan_scc;
-use petgraph::graph::{DiGraph, NodeIndex};
-use std::collections::{BTreeSet, HashMap};
-use std::rc::Rc;
+use petgraph::{
+    algo::tarjan_scc,
+    graph::{DiGraph, NodeIndex},
+};
+
+use crate::{cx::Cx, visit::VisitOnce};
 
 /// A method of a trait, or any of them.
 type Method = (TraitDeclId, Option<TraitMethodId>);

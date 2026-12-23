@@ -4,20 +4,24 @@
 //! bounded by `Future`, an `async` block. A type with an impl of `Future` of
 //! its own stays what it is, and gives one where any future goes.
 
-use crate::cx::{Cx, Support, is_of};
-use crate::ir::{Expr, Origin, Stmt};
-use crate::iter::var;
-use crate::lower::Lower;
-use crate::std_enums::StdEnum;
-use crate::std_table::{Mapped, rstd, take};
-use crate::visit::VisitOnce;
+use std::collections::BTreeSet;
+
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
     AssocTypeId, FnOperand, FnPtr, FnPtrKind, FunDecl, FunDeclId, FunSig, FunSource, GenericArgs,
     GenericParams, Region, TraitDeclRef, TraitRef, TraitRefKind, Ty, TyKind, TypeDeclId,
     TypeDeclRef, TypeSource, TypeVarId,
 };
-use std::collections::BTreeSet;
+
+use crate::{
+    cx::{Cx, Support, is_of},
+    ir::{Expr, Origin, Stmt},
+    iter::var,
+    lower::Lower,
+    std_enums::StdEnum,
+    std_table::{Mapped, rstd, take},
+    visit::VisitOnce,
+};
 
 pub(crate) const FUTURE: &str = "core::future::future::Future";
 

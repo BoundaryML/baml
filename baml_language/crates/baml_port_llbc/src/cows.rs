@@ -4,15 +4,19 @@
 //! is a `Cow` made there or the result of a function of the crate's own,
 //! and such a function returns the flag after its result.
 
-use crate::cx::{Adt, Cx};
-use crate::ir::{Expr, Lit, Stmt};
-use crate::lower::Lower;
-use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
+use std::collections::{BTreeMap, BTreeSet};
+
 use charon_lib::ast::{
     AggregateKind, Body, BodyVisitable, Call, FnOperand, FunDecl, FunDeclId, FunSource, Operand,
     Place, Rvalue, SwitchScrutinee, Ty,
+    llbc_ast::{ExprBody, Statement, StatementKind},
 };
-use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    cx::{Adt, Cx},
+    ir::{Expr, Lit, Stmt},
+    lower::Lower,
+};
 
 pub(crate) fn is_cow(cx: &Cx, t: &Ty) -> bool {
     matches!(cx.adt_of(t), Some((Adt::Foreign(key), _)) if key == "alloc::borrow::Cow")

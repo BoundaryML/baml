@@ -2,12 +2,15 @@
 //! closure or a `fn(char) -> bool`), or a list of characters. Also the methods
 //! that trim by a pattern, and those that ignore the case of ASCII letters.
 
-use crate::cx::Support;
-use crate::ir::{Expr, Lit, Origin, Stmt};
-use crate::lower::{Lower, big};
-use crate::std_table::{Mapped, rstd, take};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{ScalarTy, Ty, TyKind};
+
+use crate::{
+    cx::Support,
+    ir::{Expr, Lit, Origin, Stmt},
+    lower::{Lower, big},
+    std_table::{Mapped, rstd, take},
+};
 
 /// The test of a character that the pattern `p`, of type `t`, stands for;
 /// `None` when it is text.

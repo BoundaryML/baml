@@ -3,13 +3,14 @@
 //! interface value dispatches itself, so this makes them trait method calls
 //! again.
 
-use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
+use std::collections::BTreeMap;
+
 use charon_lib::ast::{
     BodyVisitable, FnOperand, FnPtr, FnPtrKind, GenericArgs, IndexVec, LocalId, Operand, Rvalue,
     TraitDeclId, TraitDeclRef, TraitMethodId, TraitRef, TraitRefKind, TranslatedCrate, Ty, TyKind,
     TypeDeclId, TypeDeclRef, TypeSource, UnOp, VTableField,
+    llbc_ast::{ExprBody, Statement, StatementKind},
 };
-use std::collections::BTreeMap;
 
 /// The trait each vtable type is of, and how many type arguments it takes
 /// besides `Self`.

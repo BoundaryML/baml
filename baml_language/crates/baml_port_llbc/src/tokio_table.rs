@@ -36,12 +36,15 @@
 //! `tokio::macros::support` calls, and lowered to `baml.future.race` over one
 //! task per branch, each giving the index of its branch with its output.
 
-use crate::cx::{Cx, Foreign, Support};
-use crate::ir::Expr;
-use crate::lower::Lower;
-use crate::std_table::{Mapped, rstd, take};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{FnPtr, ItemId, Name, PathElem, Ty, TyKind};
+
+use crate::{
+    cx::{Cx, Foreign, Support},
+    ir::Expr,
+    lower::Lower,
+    std_table::{Mapped, rstd, take},
+};
 
 /// The one crate besides std whose API the port has a table for.
 pub(crate) const CRATE: &str = "tokio";

@@ -19,15 +19,17 @@
 //! a body can name the task context, the coroutine is then the closure
 //! `() -> Output`.
 
-use crate::cx::Cx;
-use charon_lib::ast::llbc_ast::{Block, Statement, StatementKind as K};
+use std::collections::{BTreeMap, BTreeSet};
+
 use charon_lib::ast::{
     Body, BodyVisitable, ClosureInfo, ClosureKind, ConstantExprKind, CoroutineInfo, CoroutineKind,
     FieldId, FnOperand, FnPtrKind, FunDeclId, FunSig, LocalId, Operand, Place, PlaceKind,
     ProjectionElem, RegionBinder, Rvalue, SwitchScrutinee, TranslatedCrate, Ty, TypeDeclId,
     TypeSource, VariantId, WithRetag,
+    llbc_ast::{Block, Statement, StatementKind as K},
 };
-use std::collections::{BTreeMap, BTreeSet};
+
+use crate::cx::Cx;
 
 /// The functions of `core` that an `.await` calls besides `poll`.
 struct Glue {

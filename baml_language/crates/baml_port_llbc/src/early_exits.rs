@@ -10,11 +10,17 @@
 //! the arm that ends it, and the `return` after the loop. Those trade places
 //! too.
 
-use crate::lower::llbc_diverges;
-use charon_lib::ast::llbc_ast::{Block, Statement, StatementKind as K};
-use charon_lib::ast::{BranchId, FileId, SpanData, TranslatedCrate};
-use charon_lib::ids::IndexVec;
 use std::cmp::Ordering;
+
+use charon_lib::{
+    ast::{
+        BranchId, FileId, SpanData, TranslatedCrate,
+        llbc_ast::{Block, Statement, StatementKind as K},
+    },
+    ids::IndexVec,
+};
+
+use crate::lower::llbc_diverges;
 
 pub(crate) fn restore(k: &mut TranslatedCrate) {
     crate::visit::each_body_mut(k, |_| true, |body| block(&mut body.body, None));

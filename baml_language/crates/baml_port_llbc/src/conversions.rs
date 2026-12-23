@@ -3,13 +3,14 @@
 //! `str::parse`, which calls `FromStr::from_str`. This makes each such call
 //! the one it makes, so everything after sees which function converts.
 
-use crate::cx::Cx;
-use crate::names::name_key;
+use std::collections::{BTreeMap, BTreeSet};
+
 use charon_lib::ast::{
     AstVisitable, FnPtr, FnPtrKind, FunDecl, FunDeclId, GenericArgs, Region, TraitDeclId,
     TraitImplId, TraitMethodId, TraitRefKind, TranslatedCrate,
 };
-use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{cx::Cx, names::name_key};
 
 /// A trait, and the lifetime parameters of its one method.
 #[derive(Clone, Copy)]

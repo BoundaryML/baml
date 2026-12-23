@@ -2,13 +2,17 @@
 //! Rust defines by a path's components, the `rstd` helpers do too: `a//b/`
 //! and `a/b` are one path.
 
-use crate::cx::{Adt, Cx, Support};
-use crate::ir::{Expr, Origin, Stmt};
-use crate::lower::{Lower, big};
-use crate::std_table::{Mapped, rstd, take};
+use std::collections::BTreeSet;
+
 use baml_codegen::Ty as B;
 use charon_lib::ast::{Ty, TyKind, VariantId};
-use std::collections::BTreeSet;
+
+use crate::{
+    cx::{Adt, Cx, Support},
+    ir::{Expr, Origin, Stmt},
+    lower::{Lower, big},
+    std_table::{Mapped, rstd, take},
+};
 
 /// Held as its text, which tells the variants apart: a `Normal` one is never
 /// one of the others'.

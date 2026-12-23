@@ -1,8 +1,9 @@
+use std::{env, fs, path::PathBuf};
+
 use baml_syntax::{
     ops::{AssignOp, BinaryOp},
     token::TokenKind,
 };
-use std::{env, fs, path::PathBuf};
 
 fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");

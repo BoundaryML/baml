@@ -8,19 +8,25 @@
 //! A copy keeps its original's name and source, so a call of it from the
 //! generated shim is a call of the original at the copy's types.
 
-use crate::boundary::{self, Blocker, Boundary};
-use crate::cx::{Adt, Cx};
-use crate::inst::{self, TypeInst};
-use crate::visit::VisitOnce;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
+
 use charon_lib::ast::{
     AstVisitable, Body, BoxedArgs, Disambiguator, FnPtr, FnPtrKind, FunDecl, FunDeclId, FunSource,
     GenericArgs, GenericParams, ItemId, Name, PathElem, Region, TraitRef, TraitRefKind,
     TranslatedCrate, Ty, TyKind, TypeDeclId, TypeDeclRef, TypeSource,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
+
+use crate::{
+    boundary::{self, Blocker, Boundary},
+    cx::{Adt, Cx},
+    inst::{self, TypeInst},
+    visit::VisitOnce,
+};
 
 /// A function with more uses than this keeps its generic form.
 const MAX_COPIES: usize = 24;

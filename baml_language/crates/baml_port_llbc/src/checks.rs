@@ -3,13 +3,17 @@
 //! Every emitted file has a unique name, so a diagnostic's file and line
 //! identify the item it is in.
 
-use crate::fill::RustLayout;
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    path::Path,
+    process::{Command, Output},
+};
+
 use anyhow::{Context, Result};
 use baml_codegen::Item;
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
-use std::path::Path;
-use std::process::{Command, Output};
+
+use crate::fill::RustLayout;
 
 struct Placed {
     /// First and last line, from 1.

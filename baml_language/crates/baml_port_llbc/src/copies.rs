@@ -2,19 +2,23 @@
 //! them. Sharing is as good as a copy when nothing ever changes the value,
 //! so only a type the crate can change gets a real one.
 
-use crate::cx::{Adt, Cx, Foreign, Time, foreign_ty};
-use crate::ir::{Expr, Origin, Stmt};
-use crate::lower::Lower;
-use crate::std_table::rstd;
-use crate::visit::VisitOnce;
-use charon_lib::ast::from_rustc::AttributeKind;
-use charon_lib::ast::llbc_ast::{Statement, StatementKind};
+use std::collections::BTreeSet;
+
 use charon_lib::ast::{
     Attribute, Body, BodyVisitable, BorrowKind, FnPtr, FnPtrKind, FunDecl, FunDeclId, FunSource,
     GenericArgs, Place, ProjectionElem, RefKind, Rvalue, ScalarTy, TraitImpl, TraitImplId,
     TraitRefKind, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
+    from_rustc::AttributeKind,
+    llbc_ast::{Statement, StatementKind},
 };
-use std::collections::BTreeSet;
+
+use crate::{
+    cx::{Adt, Cx, Foreign, Time, foreign_ty},
+    ir::{Expr, Origin, Stmt},
+    lower::Lower,
+    std_table::rstd,
+    visit::VisitOnce,
+};
 
 impl Cx<'_> {
     /// Whether a change to a value of type `t` would show through another

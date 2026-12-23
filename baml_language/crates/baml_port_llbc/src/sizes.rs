@@ -1,8 +1,8 @@
 //! The sizes of types, as rustc laid them out for the port's own target.
 
-use charon_lib::ast::layout_guarantees::SizeExprKind;
 use charon_lib::ast::{
     ConstantExpr, ConstantExprKind, IntTy, IntegerTy, ScalarTy, Ty, TyKind, UIntTy,
+    layout_guarantees::SizeExprKind,
 };
 
 use crate::cx::{Adt, Cx};

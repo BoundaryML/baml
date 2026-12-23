@@ -2,8 +2,7 @@
 //! earlier one is still of the same inputs. Times do not: Charon's driver
 //! and Cargo's registry write files whose times say nothing.
 
-use std::path::Path;
-use std::sync::OnceLock;
+use std::{path::Path, sync::OnceLock};
 
 use anyhow::{Context as _, Result};
 use xxhash_rust::xxh3::{Xxh3, xxh3_128};

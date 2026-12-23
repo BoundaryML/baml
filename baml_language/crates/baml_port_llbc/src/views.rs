@@ -2,10 +2,13 @@
 //! and copies its items in BAML, so what needs only the length of a part gets
 //! the list and the bounds of the part instead.
 
-use crate::ir::{self, Block, Expr, LocalId, Stmt};
-use crate::passes::is_pure;
-use crate::results::FnIr;
 use std::collections::BTreeMap;
+
+use crate::{
+    ir::{self, Block, Expr, LocalId, Stmt},
+    passes::is_pure,
+    results::FnIr,
+};
 
 const SLICE: &str = "root.rstd.list_slice";
 const SLICE_FROM: &str = "root.rstd.list_slice_from";

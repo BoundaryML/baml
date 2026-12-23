@@ -14,20 +14,20 @@
 //! `cfg(test)` guards is there, a `#[test]` function is one like any other,
 //! and its dev-dependencies are dependencies.
 
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, Package, PackageId};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use syn::ext::IdentExt;
 
-use crate::cargo::Workspace;
-use crate::content;
-use crate::patched::Kept;
-use crate::units::Unit;
+use crate::{cargo::Workspace, content, patched::Kept, units::Unit};
 
 /// A crate the bindings depend on.
 #[derive(Serialize, Deserialize, Clone, Debug)]

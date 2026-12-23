@@ -1,23 +1,28 @@
 //! The functions each function mentions, remembered from one boundary to the
 //! next: a body is read again only after it changes.
 
-use crate::boundary::{Overrides, foreign_initializer, in_leaf, is_drop, is_generic};
-use crate::cx::Cx;
-use crate::dispatch::{Calls, Dispatch};
-use crate::inst::{self, FnInst, Inst};
-use crate::noted::Noted;
-use crate::par;
-use crate::specialize::Key;
-use crate::visit::VisitOnce;
-use charon_lib::ast::llbc_ast::StatementKind;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    rc::Rc,
+};
+
 use charon_lib::ast::{
     Body, BodyVisitable, FnPtr, FnPtrKind, FunDecl, FunDeclId, GenericArgs, GlobalDeclId, Operand,
     TraitDeclId, TraitImpl, TraitImplId, TraitMethodId, TraitRef, TraitRefKind, TranslatedCrate,
-    Ty, TyKind, TypeDeclId, TypeDeclRef, TypeSource, UnsizingMetadata,
+    Ty, TyKind, TypeDeclId, TypeDeclRef, TypeSource, UnsizingMetadata, llbc_ast::StatementKind,
 };
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::rc::Rc;
+
+use crate::{
+    boundary::{Overrides, foreign_initializer, in_leaf, is_drop, is_generic},
+    cx::Cx,
+    dispatch::{Calls, Dispatch},
+    inst::{self, FnInst, Inst},
+    noted::Noted,
+    par,
+    specialize::Key,
+    visit::VisitOnce,
+};
 
 /// A local function's mention of another: the use it makes, when it names
 /// one with concrete type arguments.

@@ -1,15 +1,21 @@
 //! Settles what stays in Rust and how the rest is held, before anything is
 //! written.
 
-use crate::boundary::{self, Boundary, Overrides};
-use crate::facts::Facts;
-use crate::scans::Scans;
-use crate::{conventions, conversions, cx, outline, patch, shim, specialize};
-use charon_lib::ast::{FunDeclId, PathElem, TranslatedCrate};
-use charon_lib::export::CrateData;
-use std::cell::RefCell;
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
+
+use charon_lib::{
+    ast::{FunDeclId, PathElem, TranslatedCrate},
+    export::CrateData,
+};
+
+use crate::{
+    boundary::{self, Boundary, Overrides},
+    conventions, conversions, cx,
+    facts::Facts,
+    outline, patch,
+    scans::Scans,
+    shim, specialize,
+};
 
 /// What a port decides about the crates.
 pub(crate) struct Choices {

@@ -3,10 +3,12 @@
 use baml_codegen::Ty as B;
 use charon_lib::ast::{FnPtr, FnPtrKind, Ty, TyKind, TypeVarId};
 
-use crate::cx::{Adt, Support};
-use crate::ir::Expr;
-use crate::lower::Lower;
-use crate::std_table::rstd;
+use crate::{
+    cx::{Adt, Support},
+    ir::Expr,
+    lower::Lower,
+    std_table::rstd,
+};
 
 const DEFAULT: &str = "core::default::Default";
 

@@ -2,14 +2,17 @@
 //! `rstd.AnyError`, the list of what went wrong from the outside in, which is
 //! all that `Display` and `source` show of one.
 
-use crate::cx::{Adt, Cx};
-use crate::debug::named;
-use crate::inst;
-use crate::ir::{Expr, Stmt};
-use crate::lower::Lower;
-use crate::std_table::{fmt_accessor, is_support, peeled, result_tys, rstd, take};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{DynPredicate, FnPtr, FnPtrKind, Ty, TyKind, TypeDeclRef, TypeVarId};
+
+use crate::{
+    cx::{Adt, Cx},
+    debug::named,
+    inst,
+    ir::{Expr, Stmt},
+    lower::Lower,
+    std_table::{fmt_accessor, is_support, peeled, result_tys, rstd, take},
+};
 
 /// The name of the class in `rstd`.
 pub(crate) const CLASS: &str = "AnyError";

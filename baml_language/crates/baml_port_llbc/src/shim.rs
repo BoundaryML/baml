@@ -10,13 +10,13 @@
 //! `RustObject` inside anything else. A `string` parameter is a `&str`, and
 //! every other value is owned (see `owned.rs`).
 
-use crate::boundary::{self, Access, Boundary};
-use crate::cx::{Adt, Apart, Cx, StdError, StdNumber, Time};
-use crate::inst::{FnInst, TypeInst};
-use crate::outline::{self, Exit, Outline, Pass};
-use crate::owned::TYPES;
-use crate::patch::{Krate, Sources};
-use crate::visit::VisitOnce;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    path::PathBuf,
+};
+
 use anyhow::Result;
 use charon_lib::ast::{
     Field, FieldId, FunDecl, FunDeclId, FunSource, GlobalDeclId, GlobalSource, ImplElem, IntegerTy,
@@ -25,10 +25,16 @@ use charon_lib::ast::{
 };
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
-use std::path::PathBuf;
+
+use crate::{
+    boundary::{self, Access, Boundary},
+    cx::{Adt, Apart, Cx, StdError, StdNumber, Time},
+    inst::{FnInst, TypeInst},
+    outline::{self, Exit, Outline, Pass},
+    owned::TYPES,
+    patch::{Krate, Sources},
+    visit::VisitOnce,
+};
 
 /// A generated function that holds the statements of an outline.
 #[derive(Serialize, Deserialize, Clone)]

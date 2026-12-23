@@ -10,13 +10,11 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use charon_lib::export::CrateData;
-use charon_lib::options::SerializationFormat;
+use charon_lib::{export::CrateData, options::SerializationFormat};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::content;
-use crate::units::Unit;
+use crate::{content, units::Unit};
 
 const RECORD_EXTENSION: &str = ".merged.json";
 const CRATE_EXTENSION: &str = ".merged.postcard";

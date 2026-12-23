@@ -2,12 +2,15 @@
 //! ones written by hand, and ones that stay in Rust. Also the order of
 //! tuples through such `Ord` impls.
 
-use crate::cx::Adt;
-use crate::ir::{Expr, Origin, Stmt};
-use crate::lower::Lower;
-use crate::std_table::{peeled, rstd};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{FnPtr, FnPtrKind, FunDeclId, GenericArgs, Ty, TyKind, TypeVarId};
+
+use crate::{
+    cx::Adt,
+    ir::{Expr, Origin, Stmt},
+    lower::Lower,
+    std_table::{peeled, rstd},
+};
 
 /// The method that compares an `a` with a `b`: the one of the impl for the
 /// type `b` is, as Rust chooses it, where a reference on both sides

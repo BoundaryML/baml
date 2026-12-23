@@ -12,14 +12,17 @@
 //! one compiled, and compiles again only those whose sources the port wrote
 //! since.
 
-use std::path::Path;
-use std::process::{Child, Stdio};
+use std::{
+    path::Path,
+    process::{Child, Stdio},
+};
 
 use anyhow::{Context as _, Result, ensure};
 
-use crate::checks;
-use crate::fill;
-use crate::patch::{self, Sources};
+use crate::{
+    checks, fill,
+    patch::{self, Sources},
+};
 
 /// A BAML project that has Rust: its manifest, and its source.
 const MANIFEST: &str = "[package]\nname = \"port_ahead\"\n";

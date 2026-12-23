@@ -8,19 +8,20 @@
 //! [`Types::state`], so what was found is looked up by the numbers of the
 //! types named and never by the sets themselves.
 
-use crate::cx::Cx;
-use crate::inst::TypeInst;
-use crate::visit::VisitOnce;
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+};
+
 use charon_lib::ast::{
     AstVisitable, FunDecl, FunDeclId, TraitImplId, TranslatedCrate, Ty, TyKind, TypeDeclId,
 };
-use petgraph::algo::tarjan_scc;
-use petgraph::graphmap::DiGraphMap;
+use petgraph::{algo::tarjan_scc, graphmap::DiGraphMap};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::rc::Rc;
+
+use crate::{cx::Cx, inst::TypeInst, visit::VisitOnce};
 
 /// What tells one state of the types something can see from another.
 pub(crate) type Key = u128;

@@ -5,12 +5,15 @@
 //! package. Charon's output and the merge go by names alone, so a crate that
 //! shares its name is renamed before the merge.
 
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{DependencyKind, Metadata, Package, PackageId, Target};
 use charon_lib::ast::{Disambiguator, File, FileName, ItemId, Name, PathElem, TranslatedCrate};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 
 use crate::cargo::Workspace;
 

@@ -5,8 +5,10 @@
 //! of the bindings would then compile every crate again. A file written with
 //! the content it had before the port keeps the time it had.
 
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use anyhow::{Context as _, Result};
 use rayon::prelude::*;

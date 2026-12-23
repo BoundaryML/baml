@@ -1,12 +1,15 @@
 //! Threads, locks, channels and work-stealing deques, as the classes of
 //! `support/threads.baml`. A thread is a task.
 
-use crate::cx::{Cx, Support};
-use crate::ir::{Expr, Stmt};
-use crate::lower::Lower;
-use crate::std_table::{Mapped, result_tys, rstd, take};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{DynPredicate, Ty, TyKind, TypeVarId};
+
+use crate::{
+    cx::{Cx, Support},
+    ir::{Expr, Stmt},
+    lower::Lower,
+    std_table::{Mapped, result_tys, rstd, take},
+};
 
 /// The class for a std type or one of `crossbeam_deque`.
 pub(crate) fn class(key: &str) -> Option<&'static str> {

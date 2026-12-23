@@ -20,40 +20,48 @@
 //! The crate the translations merge into is kept too (see [`Kept`]): a port
 //! whose build leaves every translation as it was reads that one.
 
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
+    hash::{Hash, Hasher},
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc::Sender,
+};
+
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{
     Artifact, DependencyKind, Message, Metadata, MetadataCommand, Package, PackageId, Target,
 };
-use charon_lib::ast::{
-    AstVisitable, File, FileId, FileName, FunSource, GenericArgs, IndexVec, ItemId, Name, PathElem,
-    TraitDeclId, TranslatedCrate,
+use charon_lib::{
+    ast::{
+        AstVisitable, File, FileId, FileName, FunSource, GenericArgs, IndexVec, ItemId, Name,
+        PathElem, TraitDeclId, TranslatedCrate,
+    },
+    errors::ErrorCtx,
+    export::CrateData,
+    formatter::IntoFormatter,
+    options::{CliOpts, SerializationFormat, TranslateOptions},
+    pretty::Pretty,
+    transform::{
+        add_missing_info::compute_short_names,
+        ctx::{TransformCtx, TransformPass},
+        simplify_output::{remove_unused_clauses, unbind_item_vars},
+    },
 };
-use charon_lib::errors::ErrorCtx;
-use charon_lib::export::CrateData;
-use charon_lib::formatter::IntoFormatter;
-use charon_lib::options::{CliOpts, SerializationFormat, TranslateOptions};
-use charon_lib::pretty::Pretty;
-use charon_lib::transform::add_missing_info::compute_short_names;
-use charon_lib::transform::ctx::{TransformCtx, TransformPass};
-use charon_lib::transform::simplify_output::{remove_unused_clauses, unbind_item_vars};
 use clap::Parser;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::hash::{Hash, Hasher};
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::Sender;
 
-use crate::Stages;
-use crate::kept::{self, Kept, Part};
-use crate::merge::{self, Counts, LeftOut};
-use crate::patch::ScriptCfgs;
-use crate::prune::{self, Outline};
-use crate::units::{self, Unit, units};
+use crate::{
+    Stages,
+    kept::{self, Kept, Part},
+    merge::{self, Counts, LeftOut},
+    patch::ScriptCfgs,
+    prune::{self, Outline},
+    units::{self, Unit, units},
+};
 
 /// Options for every translation.
 const CHARON_FLAGS: &[&str] = &[

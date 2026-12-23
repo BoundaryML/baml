@@ -8,29 +8,32 @@
 //! a `Result` the generated one does too, so a `?` stays as it is, and an
 //! error it returns is one the function returns.
 
-use self::flat::Flat;
-use crate::cx::{Adt, Cx};
-use crate::early_exits::goes_on;
-use crate::lower::llbc_diverges;
-use crate::patch::Sources;
-use crate::visit::VisitOnce;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::PathBuf,
+    rc::Rc,
+};
+
 use baml_codegen::Ty as B;
-use charon_lib::ast::llbc_ast as llbc;
 use charon_lib::ast::{
     BodyVisitable, BorrowKind, FieldId, FileId, FileName, FnPtr, FunDecl, FunDeclId, FunSource,
     GenericArgs, GenericParams, GlobalDeclId, ImplElem, LocalId, Operand, PathElem, Place,
     PlaceKind, ProjectionElem, RefKind, Region, Rvalue, ScalarTy, SpanData, Ty, TyKind, TypeDeclId,
-    TypeDeclRef, TypeSource, TypeVarId,
+    TypeDeclRef, TypeSource, TypeVarId, llbc_ast as llbc,
 };
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
-use std::rc::Rc;
-use syn::spanned::Spanned;
-use syn::visit::Visit;
-use syn::visit_mut::VisitMut;
+use syn::{spanned::Spanned, visit::Visit, visit_mut::VisitMut};
+
+use self::flat::Flat;
+use crate::{
+    cx::{Adt, Cx},
+    early_exits::goes_on,
+    lower::llbc_diverges,
+    patch::Sources,
+    visit::VisitOnce,
+};
 
 mod borrows;
 mod fields;

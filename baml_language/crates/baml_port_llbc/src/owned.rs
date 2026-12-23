@@ -6,8 +6,7 @@
 //! generates has a struct or an enum for. What reads one is written here, from
 //! that crate, so it goes by the names baml chose.
 
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 use quote::ToTokens as _;
 use syn::ext::IdentExt as _;

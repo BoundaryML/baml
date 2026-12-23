@@ -12,12 +12,13 @@
 //! The pointers serve only that call, so here it takes the slices themselves,
 //! which is what `rstd.compare_bytes` takes.
 
-use charon_lib::ast::llbc_ast::{Block, ExprBody, Statement, StatementKind as K};
+use std::collections::{BTreeMap, BTreeSet};
+
 use charon_lib::ast::{
     Body, BodyVisitable, CastKind, FnOperand, FnPtrKind, FunDeclId, IntegerTy, LocalId, Operand,
     Place, PlaceKind, ProjectionElem, Rvalue, ScalarTy, TranslatedCrate, Ty, TyKind, UIntTy, UnOp,
+    llbc_ast::{Block, ExprBody, Statement, StatementKind as K},
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The name rustc gives the intrinsic.
 pub(crate) const COMPARE_BYTES: &str = "compare_bytes";

@@ -2,11 +2,14 @@
 //! combinators call `rstd` helpers with explicit type arguments, since BAML
 //! does not infer a type parameter through `Ok<T> | Err<E>`.
 
-use crate::ir::{Expr, Lit, Origin, Stmt};
-use crate::lower::Lower;
-use crate::std_table::{Mapped, in_some, result_tys, rstd, take};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{Ty, TyKind};
+
+use crate::{
+    ir::{Expr, Lit, Origin, Stmt},
+    lower::Lower,
+    std_table::{Mapped, in_some, result_tys, rstd, take},
+};
 
 /// `T` of an `Option<T>` that is `T?` in BAML; `None` when it is `Some<T>?`.
 fn payload(t: B) -> Option<B> {

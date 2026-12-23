@@ -6,24 +6,29 @@
 //! in the merged crate ([`Renumber`]) is done by the process that reads that
 //! crate alone, so it is done to many crates at a time.
 
-use charon_lib::ast::{
-    AstVisitable, Binder, BinderKind, Body, FileId, FnPtr, FnPtrKind, FunDeclId, FunDeclRef,
-    FunSource, GlobalDeclId, GlobalDeclRef, HashConsed, ImplElem, ItemId, Name, PathElem,
-    SeqHashMap, TraitDeclId, TraitDeclRef, TraitImplHeader, TraitImplId, TraitImplRef,
-    TraitMethodId, TranslatedCrate, TypeDeclId, TypeDeclRef, VisitAst, VisitAstMut,
-    WithCachedTypeInfo,
+use std::{convert::Infallible, fmt::Debug, ops::ControlFlow};
+
+use charon_lib::{
+    ast::{
+        AstVisitable, Binder, BinderKind, Body, FileId, FnPtr, FnPtrKind, FunDeclId, FunDeclRef,
+        FunSource, GlobalDeclId, GlobalDeclRef, HashConsed, ImplElem, ItemId, Name, PathElem,
+        SeqHashMap, TraitDeclId, TraitDeclRef, TraitImplHeader, TraitImplId, TraitImplRef,
+        TraitMethodId, TranslatedCrate, TypeDeclId, TypeDeclRef, VisitAst, VisitAstMut,
+        WithCachedTypeInfo,
+    },
+    export::{CharonVersion, CrateData},
+    utils::{
+        hash_cons::HashConsable,
+        type_map::{Mappable, Mapper, TypeMap},
+    },
 };
-use charon_lib::export::{CharonVersion, CrateData};
-use charon_lib::utils::hash_cons::HashConsable;
-use charon_lib::utils::type_map::{Mappable, Mapper, TypeMap};
 use derive_generic_visitor::Visitor;
-use petgraph::prelude::DiGraphMap;
-use petgraph::visit::{Dfs, Walker};
+use petgraph::{
+    prelude::DiGraphMap,
+    visit::{Dfs, Walker},
+};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::convert::Infallible;
-use std::fmt::Debug;
-use std::ops::ControlFlow;
 
 /// What a rewrite made of each shared value it has met. A rewrite that turns
 /// equal values into equal values, wherever they are, need not do one twice.

@@ -9,17 +9,21 @@
 //! the crate's own that gives one, and where each use of it reads, writes, or lends it to a call that
 //! keeps nothing of it.
 
-use crate::cx::{Adt, Cx};
-use crate::ir::{Block, Expr, Op, Origin, Stmt};
-use crate::lower::{Lower, range_start, small};
-use crate::std_table::Mapped;
-use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
+use std::collections::{BTreeMap, BTreeSet};
+
 use charon_lib::ast::{
     Body, BodyVisitable, BorrowKind, Call, FnOperand, FunDeclId, FunSource, IntTy, IntegerTy,
     LocalId, Operand, Place, PlaceKind, ProjectionElem, RefKind, Rvalue, ScalarTy, Ty, TyKind,
     TypeDeclRef,
+    llbc_ast::{ExprBody, Statement, StatementKind},
 };
-use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    cx::{Adt, Cx},
+    ir::{Block, Expr, Op, Origin, Stmt},
+    lower::{Lower, range_start, small},
+    std_table::Mapped,
+};
 
 /// Whether `t` is a `&mut [T]`.
 pub(crate) fn is_slice_mut(t: &Ty) -> bool {

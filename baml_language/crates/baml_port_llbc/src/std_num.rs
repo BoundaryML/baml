@@ -2,12 +2,15 @@
 //! saturating arithmetic. Each Rust integer type is `int` or `bigint` in BAML
 //! (see `cx::is_big`), so a width is enforced by a range check in `rstd`.
 
-use crate::cx::Support;
-use crate::ir::{BigLit, Expr, Lit};
-use crate::lower::{Lower, big, small};
-use crate::std_table::{Mapped, rstd, take};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{BinOp, IntTy, IntegerTy, OverflowMode, ScalarTy, Ty, TyKind, UIntTy};
+
+use crate::{
+    cx::Support,
+    ir::{BigLit, Expr, Lit},
+    lower::{Lower, big, small},
+    std_table::{Mapped, rstd, take},
+};
 
 /// Width and signedness of a Rust integer type named as in a std key.
 fn named(name: &str) -> Option<(i128, bool)> {

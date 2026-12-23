@@ -2,16 +2,19 @@
 //! struct: BAML keeps a struct of its own that way, where passing one that
 //! can't cross by value would make it a handle.
 
-use super::{Param, Pass, mentions_word};
-use crate::boundary::{decl_field, field_of};
-use crate::cx::{Adt, Cx};
-use charon_lib::ast::llbc_ast as llbc;
+use std::collections::BTreeMap;
+
 use charon_lib::ast::{
     BodyVisitable, BorrowKind, FieldId, Operand, Place, PlaceKind, ProjectionElem, RefKind, Rvalue,
-    Ty, TyKind, TypeDeclId,
+    Ty, TyKind, TypeDeclId, llbc_ast as llbc,
 };
 use proc_macro2::{Group, Ident, Spacing, TokenStream, TokenTree};
-use std::collections::BTreeMap;
+
+use super::{Param, Pass, mentions_word};
+use crate::{
+    boundary::{decl_field, field_of},
+    cx::{Adt, Cx},
+};
 
 /// The fields that lead from a parameter to a part of it.
 pub(super) type Path = Vec<(TypeDeclId, FieldId)>;

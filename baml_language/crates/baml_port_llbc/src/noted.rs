@@ -3,8 +3,9 @@
 //! given again with what was noted for it, so the `Cx` of each boundary has
 //! what it would have had the result been found in it.
 
-use crate::cx::{Cx, Support};
 use std::collections::BTreeSet;
+
+use crate::cx::{Cx, Support};
 
 #[derive(Default)]
 pub(crate) struct Noted {

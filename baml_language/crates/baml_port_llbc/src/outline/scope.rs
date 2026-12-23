@@ -4,14 +4,15 @@
 //! trait in scope, and one of the type's own with that name comes first. Nor
 //! does a concrete type tell which `AsRef<T>` is meant, as a bound does.
 
-use crate::cx::Cx;
-use crate::visit::VisitOnce;
-use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementId};
+use std::collections::BTreeSet;
+
 use charon_lib::ast::{
     AggregateKind, AstVisitable, Body, BodyVisitable, FnPtr, FnPtrKind, Rvalue, TraitDeclId,
     TraitMethodId, TraitRef, TraitRefKind, TyKind, TypeSource,
+    llbc_ast::{ExprBody, Statement, StatementId},
 };
-use std::collections::BTreeSet;
+
+use crate::{cx::Cx, visit::VisitOnce};
 
 /// The traits of std's prelude that have methods.
 const PRELUDE: &[&str] = &[

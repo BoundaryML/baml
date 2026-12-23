@@ -6,15 +6,16 @@
 //! that finds the hash to be what it would be now leaves the copy as it is:
 //! its files and directories keep their times, which Cargo goes by.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::content;
-use crate::patch::Walked;
+use crate::{content, patch::Walked};
 
 /// The directory, among the copies, of what is kept of each.
 const DIR: &str = ".kept";

@@ -8,10 +8,12 @@
 //! A `rust function` whose Rust result is a `Result` always throws; a call
 //! that needs its `Result` as a value catches the error into `Err`.
 
-use crate::ir::{self, Arm, Block, Expr, Local, LocalId, Op, Origin, Pattern, Stmt};
+use std::collections::{BTreeMap, BTreeSet};
+
 use baml_codegen::Ty as B;
 use charon_lib::ast::FunDeclId;
-use std::collections::{BTreeMap, BTreeSet};
+
+use crate::ir::{self, Arm, Block, Expr, Local, LocalId, Op, Origin, Pattern, Stmt};
 
 pub(crate) struct FnIr {
     /// The function it is the body of; none for drop glue.

@@ -5,16 +5,20 @@
 //! them anew, so the signatures always match the BAML side, and then replaces
 //! every `baml_todo!` and every struct without fields with the shim's.
 
-use crate::patch::Krate;
-use crate::shim::{HANDLES, Outlined, PRELUDE, Spec};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    path::{Path, PathBuf},
+};
+
 use anyhow::{Context, Result, bail};
 use quote::ToTokens;
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
-use syn::ext::IdentExt;
-use syn::spanned::Spanned;
-use syn::visit::Visit;
+use syn::{ext::IdentExt, spanned::Spanned, visit::Visit};
+
+use crate::{
+    patch::Krate,
+    shim::{HANDLES, Outlined, PRELUDE, Spec},
+};
 
 /// The package's crate root and its manifest, in the port's output.
 pub(crate) const LIB: &str = "baml_src/lib.rs";

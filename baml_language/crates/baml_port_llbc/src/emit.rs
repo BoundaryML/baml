@@ -1,23 +1,26 @@
 //! IR to BAML syntax, and the crate's items to a BAML file.
 
-use crate::boundary::{Access, Boundary};
-use crate::cx::{Apart, Cx, Holes, Support};
-use crate::inst::{FnInst, Inst, TypeInst};
-use crate::ir::{self, Arm, Block, Expr, Lit, Local, Origin, Pattern, Stmt};
-use crate::lower::Lower;
-use crate::outline::Outline;
-use crate::results::FnIr;
-use crate::visit::VisitOnce;
+use std::collections::{BTreeMap, BTreeSet};
+
 use baml_codegen as b;
 use baml_codegen::Ty as B;
-use charon_lib::ast::from_rustc::AttributeKind;
 use charon_lib::ast::{
     Attribute, Body, ConstantExprKind, Field, FieldId, FunDecl, FunDeclId, FunSource,
     GenericParams, IndexVec, LocalId, PathElem, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
-    TypeSource,
+    TypeSource, from_rustc::AttributeKind,
 };
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    boundary::{Access, Boundary},
+    cx::{Apart, Cx, Holes, Support},
+    inst::{FnInst, Inst, TypeInst},
+    ir::{self, Arm, Block, Expr, Lit, Local, Origin, Pattern, Stmt},
+    lower::Lower,
+    outline::Outline,
+    results::FnIr,
+    visit::VisitOnce,
+};
 
 /// BAML names for a body's locals: the Rust name where there is one, made
 /// unique, and none of `taken`.

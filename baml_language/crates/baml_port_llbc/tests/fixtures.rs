@@ -3,8 +3,10 @@
 //! in Cargo.toml with the patches in `charon/` applied) and `BAML_CLI` (a
 //! `baml-cli` binary).
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn tool(var: &str) -> PathBuf {
     PathBuf::from(

@@ -5,14 +5,13 @@
 
 use std::collections::BTreeMap;
 
-use charon_lib::ast::llbc_ast::{Block, ExprBody, Statement, StatementKind};
 use charon_lib::ast::{
     Body, BodyVisitable, FnOperand, FunDeclId, FunSource, LocalId, Operand, Place, Rvalue,
     TranslatedCrate, WithRetag,
+    llbc_ast::{Block, ExprBody, Statement, StatementKind},
 };
 
-use crate::cx::Cx;
-use crate::inst;
+use crate::{cx::Cx, inst};
 
 /// The most calls that go one into another.
 const DEPTH: usize = 4;

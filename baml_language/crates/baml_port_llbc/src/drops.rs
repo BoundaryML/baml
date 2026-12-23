@@ -3,21 +3,25 @@
 //! has a `Drop` of the crate's, or that holds a lock or the end of a
 //! channel, gets what Rust's drop glue does written out.
 
-use crate::boundary::Access;
-use crate::cx::{Adt, Cx, Foreign, foreign_ty};
-use crate::inst;
-use crate::ir::{self, Arm, Block, Expr, Lit, Local, LocalId, Origin, Pattern, Stmt};
-use crate::lower::Lower;
-use crate::results::FnIr;
-use crate::std_table::rstd;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
 use baml_codegen::Ty as B;
-use charon_lib::ast::llbc_ast::{self as llbc, StatementKind};
 use charon_lib::ast::{
     BodyVisitable, CastKind, ClosureKind, DropKind, DynPredicate, FieldId, FunDecl, FunDeclId,
     GenericParams, Operand, Place, Rvalue, ScalarTy, TraitImplId, Ty, TyKind, TypeDeclId,
     TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId, UnOp, VariantId,
+    llbc_ast::{self as llbc, StatementKind},
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use crate::{
+    boundary::Access,
+    cx::{Adt, Cx, Foreign, foreign_ty},
+    inst,
+    ir::{self, Arm, Block, Expr, Lit, Local, LocalId, Origin, Pattern, Stmt},
+    lower::Lower,
+    results::FnIr,
+    std_table::rstd,
+};
 
 /// The drop function of each struct and enum of no type parameter, as rustc
 /// has `drop_in_place::<T>`: written once rather than at each drop, so that

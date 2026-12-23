@@ -2,12 +2,13 @@
 //! the statement that uses it. Charon gives them at the start of the block,
 //! before what the source has first, such as the bindings of an arm.
 
-use charon_lib::ast::llbc_ast::{Block, Statement, StatementKind as K};
+use std::collections::{BTreeMap, BTreeSet};
+
 use charon_lib::ast::{
     BodyVisitable, GlobalDeclId, GlobalKind, Local, LocalId, Operand, Place, PlaceKind, Rvalue,
     TranslatedCrate,
+    llbc_ast::{Block, Statement, StatementKind as K},
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn sink(k: &mut TranslatedCrate) {
     let constants: BTreeSet<GlobalDeclId> = k

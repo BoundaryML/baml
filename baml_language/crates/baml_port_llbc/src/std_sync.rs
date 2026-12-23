@@ -3,12 +3,15 @@
 //! Whatever writes does so inside `baml.sync.atomic`, so that no write falls
 //! between the read and the write of another task's `fetch_add`.
 
-use crate::ir::{Expr, Stmt};
-use crate::lower::Lower;
-use crate::std_num;
-use crate::std_table::{Mapped, result_tys, rstd, take};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{Ty, TyKind};
+
+use crate::{
+    ir::{Expr, Stmt},
+    lower::Lower,
+    std_num,
+    std_table::{Mapped, result_tys, rstd, take},
+};
 
 /// `T` of an `Atomic<T>`, or of a reference to one.
 fn held(t: &Ty) -> Option<&Ty> {

@@ -4,9 +4,6 @@
 //! which calls resolved at compile time use; the `implements` block delegates
 //! to it, so only calls through a generic bound dispatch on the interface.
 
-use crate::boundary::{Access, Boundary};
-use crate::cx::{Adt, Cx, takes_self};
-use crate::visit::VisitOnce;
 use baml_codegen as b;
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
@@ -14,6 +11,12 @@ use charon_lib::ast::{
     FunSource, GenericParams, LocalId, TraitAssocTy, TraitClauseId, TraitDecl, TraitDeclId,
     TraitImpl, TraitImplId, TraitMethod, TraitRef, TraitRefKind, Ty, TyKind, TyVisitable,
     TypeDbVar, TypeDeclId, TypeDeclRef, TypeVarId, VarsVisitor,
+};
+
+use crate::{
+    boundary::{Access, Boundary},
+    cx::{Adt, Cx, takes_self},
+    visit::VisitOnce,
 };
 
 pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::Item)> {

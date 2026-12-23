@@ -3,17 +3,20 @@
 //! A key with no entry becomes a hole naming the key, so gaps are visible in
 //! the output and in the hole report.
 
-use crate::boundary::Access;
-use crate::copies::copied;
-use crate::cx::{Adt, Cx, Support};
-use crate::ir::{Arm, Expr, Lit, Op, Origin, Pattern, Shown, Stmt};
-use crate::lower::{Lower, big, small};
-use crate::std_enums::StdEnum;
-use crate::std_path::{holds_path, is_path};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
     BinOp, FloatTy, FnPtr, FnPtrKind, GenericArgs, IntTy, IntegerTy, OverflowMode, RefKind,
     ScalarTy, Ty, TyKind, VariantId,
+};
+
+use crate::{
+    boundary::Access,
+    copies::copied,
+    cx::{Adt, Cx, Support},
+    ir::{Arm, Expr, Lit, Op, Origin, Pattern, Shown, Stmt},
+    lower::{Lower, big, small},
+    std_enums::StdEnum,
+    std_path::{holds_path, is_path},
 };
 
 pub(crate) enum Mapped {

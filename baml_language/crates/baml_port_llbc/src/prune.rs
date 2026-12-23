@@ -11,22 +11,28 @@
 //! merge decides which items of two crates are the same: [`to_roots`] is
 //! what decides, on the merged crate.
 
-use crate::visit::VisitOnce;
-use charon_lib::ast::{
-    AstVisitable, FunDeclId, GlobalDeclId, HashConsed, ItemId, PathElem, TraitDeclId, TraitImplId,
-    TranslatedCrate, TypeDeclId, VisitAst, WithCachedTypeInfo,
+use std::{
+    collections::{BTreeSet, HashSet},
+    convert::Infallible,
+    hash::{Hash, Hasher},
+    ops::ControlFlow,
 };
-use charon_lib::ast::{TraitImpl, TraitRef};
-use charon_lib::formatter::IntoFormatter;
-use charon_lib::pretty::Pretty;
-use charon_lib::utils::hash_cons::HashConsable;
+
+use charon_lib::{
+    ast::{
+        AstVisitable, FunDeclId, GlobalDeclId, HashConsed, ItemId, PathElem, TraitDeclId,
+        TraitImpl, TraitImplId, TraitRef, TranslatedCrate, TypeDeclId, VisitAst,
+        WithCachedTypeInfo,
+    },
+    formatter::IntoFormatter,
+    pretty::Pretty,
+    utils::hash_cons::HashConsable,
+};
 use derive_generic_visitor::Visitor;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
-use std::convert::Infallible;
-use std::hash::{Hash, Hasher};
-use std::ops::ControlFlow;
+
+use crate::visit::VisitOnce;
 
 /// The traits whose impls the language uses without naming them: drop glue,
 /// copies, and what may cross threads.

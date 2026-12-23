@@ -1,14 +1,15 @@
 //! The statements of a body in one list, with what an attempt at an outline
 //! asks of each, so that an attempt reads the list and not the body.
 
-use std::any::Any;
-use std::collections::{BTreeSet, HashMap};
-use std::convert::Infallible;
-use std::ops::ControlFlow;
-use std::rc::Rc;
+use std::{
+    any::Any,
+    collections::{BTreeSet, HashMap},
+    convert::Infallible,
+    ops::ControlFlow,
+    rc::Rc,
+};
 
-use charon_lib::ast::llbc_ast as llbc;
-use charon_lib::ast::{BodyVisitable, LocalId, Ty, VisitBody};
+use charon_lib::ast::{BodyVisitable, LocalId, Ty, VisitBody, llbc_ast as llbc};
 use derive_generic_visitor::Visitor;
 
 enum Kind {

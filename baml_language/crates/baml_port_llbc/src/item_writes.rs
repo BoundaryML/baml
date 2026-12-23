@@ -1,9 +1,12 @@
 //! `for x in xs.iter_mut()` over items BAML copies, such as numbers: what the
 //! loop writes to `x` is stored in the list by its index.
 
-use crate::ir::{self, Block, Expr, Lit, Local, LocalId, Op, Origin, Stmt};
-use crate::lower::{range_start, small};
 use baml_codegen::Ty as B;
+
+use crate::{
+    ir::{self, Block, Expr, Lit, Local, LocalId, Op, Origin, Stmt},
+    lower::{range_start, small},
+};
 
 /// Where a loop's items are kept: the list, and the index of the first.
 struct Items {

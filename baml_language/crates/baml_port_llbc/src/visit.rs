@@ -1,14 +1,18 @@
 //! Visits the parts of an AST node.
 
-use std::any::{Any, TypeId};
-use std::convert::Infallible;
-use std::ops::ControlFlow;
-
-use charon_lib::ast::llbc_ast::ExprBody;
-use charon_lib::ast::{
-    AstVisitable, Body, FunDecl, HashConsed, Span, TranslatedCrate, VisitAst, WithCachedTypeInfo,
+use std::{
+    any::{Any, TypeId},
+    convert::Infallible,
+    ops::ControlFlow,
 };
-use charon_lib::utils::hash_cons::HashConsable;
+
+use charon_lib::{
+    ast::{
+        AstVisitable, Body, FunDecl, HashConsed, Span, TranslatedCrate, VisitAst,
+        WithCachedTypeInfo, llbc_ast::ExprBody,
+    },
+    utils::hash_cons::HashConsable,
+};
 use derive_generic_visitor::Visitor;
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;

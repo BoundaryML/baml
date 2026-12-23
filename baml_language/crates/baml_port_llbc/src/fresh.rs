@@ -2,8 +2,9 @@
 //! each time it is moved, and BAML needs only the copy that parts it from
 //! the object it came from.
 
-use crate::ir::{self, Block, Expr, LocalId, Stmt};
 use std::collections::BTreeMap;
+
+use crate::ir::{self, Block, Expr, LocalId, Stmt};
 
 /// How much of a value nothing else holds.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

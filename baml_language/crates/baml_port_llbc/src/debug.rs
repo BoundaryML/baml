@@ -1,21 +1,25 @@
 //! `Debug`. What formats a value is known where the value's type is, so a
 //! `&dyn Debug` is the text itself, made when the trait object is.
 
-use crate::cx::{Adt, Cx};
-use crate::ir::{self, Arm, Expr, Lit, Origin, Pattern, Stmt};
-use crate::lower::Lower;
-use crate::results::FnIr;
-use crate::std_path::is_os_text;
-use crate::std_table::{fmt_accessor, is_support, peeled, result_tys, rstd, take};
-use crate::visit::VisitOnce;
+use std::collections::BTreeSet;
+
 use baml_codegen::Ty as B;
-use charon_lib::ast::llbc_ast::{ExprBody, StatementKind};
 use charon_lib::ast::{
     BodyVisitable, DynPredicate, Field, FnOperand, FnPtr, FnPtrKind, FunDeclId, FunSource,
     PathElem, Rvalue, ScalarTy, TraitImpl, Ty, TyKind, TypeDeclKind, TypeDeclRef, TypeVarId, UnOp,
     VariantId,
+    llbc_ast::{ExprBody, StatementKind},
 };
-use std::collections::BTreeSet;
+
+use crate::{
+    cx::{Adt, Cx},
+    ir::{self, Arm, Expr, Lit, Origin, Pattern, Stmt},
+    lower::Lower,
+    results::FnIr,
+    std_path::is_os_text,
+    std_table::{fmt_accessor, is_support, peeled, result_tys, rstd, take},
+    visit::VisitOnce,
+};
 
 const DEBUG: &str = "core::fmt::Debug";
 

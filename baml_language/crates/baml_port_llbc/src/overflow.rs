@@ -3,12 +3,13 @@
 //! assert comes right after the call; rustc puts a reborrow between them for
 //! `captured += x` in a closure.
 
-use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
+use std::collections::BTreeMap;
+
 use charon_lib::ast::{
     Assert, BinOp, Body, BodyVisitable, BuiltinAssertKind, FnOperand, FnPtrKind, FunDeclId,
     LocalId, Operand, OverflowMode, Place, ProjectionElem, Rvalue, TranslatedCrate,
+    llbc_ast::{ExprBody, Statement, StatementKind},
 };
-use std::collections::BTreeMap;
 
 /// Makes each such call whose result nothing else uses a plain operation.
 pub(crate) fn fold(k: &mut TranslatedCrate) {

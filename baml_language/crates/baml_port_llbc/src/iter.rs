@@ -6,22 +6,25 @@
 //! are a trait object, a type parameter bounded by `Iterator`, and the std
 //! adapters over either or over a local type that implements `Iterator`.
 
-use crate::cx::{Adt, Cx, Support, is_of};
-use crate::futures::{FUTURE, Held};
-use crate::ir::{Expr, Op, Origin, Stmt};
-use crate::lower::{Lower, big};
-use crate::std_num;
-use crate::std_table::{Mapped, clamped, is_range, range_items, rstd, take};
-use crate::visit::VisitOnce;
+use std::collections::{BTreeMap, BTreeSet};
+
 use baml_codegen::Ty as B;
-use charon_lib::ast::llbc_ast::StatementKind;
 use charon_lib::ast::{
     AssocTypeId, AstVisitable, Body, BodyVisitable, DeBruijnVar, DynPredicate, FieldId, FloatTy,
     FnOperand, FnPtr, FnPtrKind, FunDecl, FunDeclId, FunSig, GenericArgs, GenericParams, RefKind,
     Region, ScalarTy, TraitImpl, TraitImplId, TraitMethodId, TraitRef, TraitRefKind, Ty, TyKind,
-    TypeDeclId, TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId,
+    TypeDeclId, TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId, llbc_ast::StatementKind,
 };
-use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    cx::{Adt, Cx, Support, is_of},
+    futures::{FUTURE, Held},
+    ir::{Expr, Op, Origin, Stmt},
+    lower::{Lower, big},
+    std_num,
+    std_table::{Mapped, clamped, is_range, range_items, rstd, take},
+    visit::VisitOnce,
+};
 
 const ITERATOR: &str = "core::iter::traits::iterator::Iterator";
 const EXACT_SIZE: &str = "core::iter::traits::exact_size::ExactSizeIterator";

@@ -1,17 +1,20 @@
 //! `as_ref` of a type parameter, which BAML has no trait of std's to call
 //! through: it is told by the value which type's `as_ref` that is.
 
-use crate::visit::VisitOnce;
+use std::collections::BTreeSet;
+
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
     FnPtr, FnPtrKind, FunDeclId, GenericArgs, RefKind, Ty, TyKind, TypeDeclId, TypeVarId,
 };
 
-use crate::cx::{Adt, Cx};
-use crate::ir::{Arm, Expr, Origin, Pattern, Stmt};
-use crate::lower::Lower;
-use crate::std_table::{peeled, utf8_bytes};
-use std::collections::BTreeSet;
+use crate::{
+    cx::{Adt, Cx},
+    ir::{Arm, Expr, Origin, Pattern, Stmt},
+    lower::Lower,
+    std_table::{peeled, utf8_bytes},
+    visit::VisitOnce,
+};
 
 fn holds_pointer(cx: &Cx, t: &Ty, seen: &mut BTreeSet<TypeDeclId>) -> bool {
     let mut found = vec![];

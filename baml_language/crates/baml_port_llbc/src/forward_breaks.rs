@@ -16,11 +16,17 @@
 //!
 //! A loop for code with branches that more than one way reaches stays a loop.
 
-use crate::early_exits::{breaks, goes_on, map_jumps, only_leaves};
-use crate::lower::llbc_diverges;
-use charon_lib::ast::llbc_ast::{Block, Statement, StatementKind as K};
-use charon_lib::ast::{BodyVisitable, LocalId, Operand, Rvalue, TranslatedCrate};
 use std::collections::{HashMap, HashSet};
+
+use charon_lib::ast::{
+    BodyVisitable, LocalId, Operand, Rvalue, TranslatedCrate,
+    llbc_ast::{Block, Statement, StatementKind as K},
+};
+
+use crate::{
+    early_exits::{breaks, goes_on, map_jumps, only_leaves},
+    lower::llbc_diverges,
+};
 
 pub(crate) fn unwrap(k: &mut TranslatedCrate) {
     crate::visit::each_body_mut(k, |_| true, |body| unwrap_in(&mut body.body));

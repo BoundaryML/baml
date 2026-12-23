@@ -4,11 +4,14 @@
 //! knows the type goes by that, so what such a call gives is made what the
 //! caller holds.
 
-use crate::cx::Adt;
-use crate::ir::Expr;
-use crate::lower::Lower;
-use crate::std_table::{peeled, rstd};
 use charon_lib::ast::{Ty, TyKind};
+
+use crate::{
+    cx::Adt,
+    ir::Expr,
+    lower::Lower,
+    std_table::{peeled, rstd},
+};
 
 /// How what a function declares differs from what its caller holds.
 #[derive(PartialEq)]

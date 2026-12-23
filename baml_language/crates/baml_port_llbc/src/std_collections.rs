@@ -2,13 +2,16 @@
 //! each member to `true`. A BAML map keeps insertion order, so iterating a
 //! `BTree` collection sorts its keys first.
 
-use crate::cx::Adt;
-use crate::ir::{Expr, Lit, Op, Origin, Stmt};
-use crate::lower::{Lower, big};
-use crate::std_path::holds_path;
-use crate::std_table::{Mapped, gives_copy, rstd, take};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{FieldId, FnPtr, FnPtrKind, GenericArgs, Ty, TyKind};
+
+use crate::{
+    cx::Adt,
+    ir::{Expr, Lit, Op, Origin, Stmt},
+    lower::{Lower, big},
+    std_path::holds_path,
+    std_table::{Mapped, gives_copy, rstd, take},
+};
 
 fn kv(t: B) -> Option<(B, B)> {
     match t {

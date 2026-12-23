@@ -7,14 +7,18 @@
 //! has shared or foreign parts, and it runs only functions of which the same
 //! holds, and those of `core` and `alloc`, which touch nothing else.
 
-use crate::cx::{Adt, Cx};
-use crate::visit::VisitOnce;
-use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
+use std::collections::BTreeSet;
+
 use charon_lib::ast::{
     Body, BodyVisitable, FnOperand, FnPtr, FunDeclId, GlobalDeclId, GlobalKind, Place, PlaceKind,
     TraitImplId, TraitRefKind, Ty, TyKind, TypeDeclId, TypeDeclKind,
+    llbc_ast::{ExprBody, Statement, StatementKind},
 };
-use std::collections::BTreeSet;
+
+use crate::{
+    cx::{Adt, Cx},
+    visit::VisitOnce,
+};
 
 /// The modules of `core` and `alloc` whose types own what they hold and
 /// share none of it.

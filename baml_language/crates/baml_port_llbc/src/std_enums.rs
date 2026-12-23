@@ -1,8 +1,9 @@
 //! The std enums whose variants are classes of `rstd`.
 
-use crate::cx::{Cx, Support};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{GenericParams, TypeDeclRef, TypeVarId};
+
+use crate::cx::{Cx, Support};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StdEnum {

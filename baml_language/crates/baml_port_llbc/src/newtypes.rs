@@ -5,18 +5,20 @@
 //! such a cast wraps or unwraps the value the pointer is to. That needs no
 //! pointer, so long as nothing else is done with it.
 
-use crate::visit::VisitOnce;
-use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
+use std::collections::BTreeSet;
+
 use charon_lib::ast::{
     BodyVisitable, CastKind, FieldId, FunDecl, GenericArgs, IntegerTy, LocalId, Operand, Place,
     ProjectionElem, Rvalue, ScalarTy, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
     TypeSource, UIntTy, UnOp,
+    llbc_ast::{ExprBody, Statement, StatementKind},
 };
 
-use std::collections::BTreeSet;
-
-use crate::boundary::{Overrides, in_leaf};
-use crate::cx::{Adt, Cx};
+use crate::{
+    boundary::{Overrides, in_leaf},
+    cx::{Adt, Cx},
+    visit::VisitOnce,
+};
 
 /// The structs that are their one field in BAML: `Copy` ones around a number,
 /// a `bool`, a `char` or another such struct, as `struct StateID(u32)` is.

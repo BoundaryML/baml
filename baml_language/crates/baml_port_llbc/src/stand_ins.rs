@@ -9,17 +9,21 @@
 //! own, which holds a value and whose methods are those of the impl, and a
 //! call that gives such a value to a bounded parameter wraps it.
 
-use crate::cx::{Adt, Cx};
-use crate::ir::{Expr, Origin, Stmt};
-use crate::iter::var;
-use crate::lower::Lower;
-use crate::visit::VisitOnce;
+use std::collections::BTreeMap;
+
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
     DeBruijnVar, GenericArgs, GenericParams, RefKind, TraitImplId, TraitParam, TraitRef,
     TraitRefKind, Ty, TyKind, TypeVarId,
 };
-use std::collections::BTreeMap;
+
+use crate::{
+    cx::{Adt, Cx},
+    ir::{Expr, Origin, Stmt},
+    iter::var,
+    lower::Lower,
+    visit::VisitOnce,
+};
 
 /// What makes the value of a type parameter one with its interface.
 #[derive(Clone)]

@@ -7,11 +7,12 @@
 //! function is its full path (`core::mem::drop`). Generic arguments are left
 //! out: the table maps by shape, and types reach it separately.
 
-use crate::cx::Cx;
 use charon_lib::ast::{
     BuiltinAdt, FnPtr, FnPtrKind, FunDeclId, FunSource, ImplElem, IntegerTy, Name, PathElem,
     RefKind, ScalarTy, TraitRefKind, Ty, TyKind,
 };
+
+use crate::cx::Cx;
 
 /// The function `f` names, when it is one function: a method of a trait
 /// that no impl is known for is none.

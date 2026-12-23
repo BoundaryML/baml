@@ -2,8 +2,10 @@
 //! checks that it prints what the Rust original does. Needs `CHARON` and
 //! `BAML_CLI`, as `fixtures.rs` does.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::{
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
 
 fn tool(var: &str) -> PathBuf {
     PathBuf::from(
