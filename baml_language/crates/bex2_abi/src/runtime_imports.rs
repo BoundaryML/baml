@@ -364,7 +364,7 @@ macro_rules! with_runtime_imports {
             TraceSelect / trace_select : Anchored "baml_rt_trace_select" (Ptr, Value) -> () [Void], GC_THROW, Always;
             TraceClear / trace_clear : Leaf "baml_rt_trace_clear" (Ptr) -> () [Void], NONE, Always;
             TelemetryWantsInputs / telemetry_wants_inputs : Leaf "baml_rt_telemetry_wants_inputs" (Ptr, I64) -> (I8) [Bool], NONE, Always;
-            TelemetryInputs / telemetry_inputs : Leaf "baml_rt_telemetry_inputs" (Ptr, I64, Ptr, Usize) -> () [Void], NONE, Always;
+            TelemetryInputs / telemetry_inputs : Leaf "baml_rt_telemetry_inputs" (Ptr, I64, Ptr, Usize, Usize) -> () [Void], NONE, Always;
             TelemetryLog / telemetry_log : Leaf "baml_rt_telemetry_log" (Ptr, Ptr, I8, Value) -> () [Void], NONE, Always;
         }
     };

@@ -2493,8 +2493,9 @@ function count(n: int) -> int {
 function tail(n: int) -> int {
     if (n == 0) { 3 } else { tail(n - 1) }
 }
-function observed(value: int) -> int {
+function observed<T>(value: T) -> T {
     log.info("native recording fixture");
+    assert.equal(reflect.Type.of<T>().to_string(), "int");
     value
 }
 function main() -> int {
@@ -2503,7 +2504,7 @@ function main() -> int {
     let span = trace.start_span("native-owned", metadata = { "fixture": "native" });
     let result = span.run(() -> {
         assert.equal(trace.current_context().metadata["fixture"], "native");
-        observed(count_result + tail_result, $trace = trace.span(inputs = true, output = true))
+        observed<int>(count_result + tail_result, $trace = trace.span(inputs = true, output = true))
     });
     span.finish(result);
     assert.equal(trace.current_context().metadata.get("fixture"), null);
@@ -2600,6 +2601,10 @@ function main() -> int {
             "SELECT context_metadata['fixture'], CASE WHEN baml_value_state(input_args) != 'no_value' THEN 1 ELSE 0 END, output_value FROM spans WHERE span_name LIKE '%.observed'"
         ),
         serde_json::json!([["native", 1, 6]])
+    );
+    assert_eq!(
+        query("SELECT baml_code(type_args['T']) FROM spans WHERE span_name LIKE '%.observed'"),
+        serde_json::json!([["{\n    reflect.Type.of<int>()\n}"]])
     );
 }
 

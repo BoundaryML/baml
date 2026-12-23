@@ -6,14 +6,15 @@ use std::{
     sync::atomic::{Ordering, fence},
 };
 
-use baml_type::{DeclarationName, Name, TypeName};
+use baml_type::{DeclarationName, Name, TaggedTypeName, TypeName};
 use bex2_heap_types::{
-    ArrayObject, BytesObject, EnumVariantObject, InstanceObject, MapObject, ObjectLayout,
-    PackageObject, ThinPtr, TupleObject, Value, atomic_load_u128_relaxed,
+    ArrayObject, BigIntObject, BytesObject, ClassObject, EnumObject, EnumVariantObject,
+    InstanceObject, InterfaceObject, MapObject, ObjectLayout, PackageObject, ThinPtr, TupleObject,
+    TypeAliasObject, TypeObject, Value, atomic_load_u128_relaxed,
 };
 use btel_snapshot::{
     Builder, Limit, ObjectId, OwnedType, RedactionReason, Shaper, Snapshot, SnapshotObject,
-    SnapshotValue,
+    SnapshotValue, TypeIdentity,
 };
 
 pub(super) unsafe fn capture(builder: Builder, value: Value) -> Snapshot {
@@ -31,6 +32,33 @@ pub(super) unsafe fn capture_arguments(builder: Builder, args: &[Value]) -> Snap
     let root = capture
         .builder
         .arguments(slots.into_iter(), |_, value| value);
+    capture.builder.finish(root, &mut Shaper::default())
+}
+
+pub(super) unsafe fn capture_type_arguments(
+    builder: Builder,
+    names: &[String],
+    args: &[Value],
+) -> Snapshot {
+    let mut capture = Capture::new(builder);
+    let entries: Vec<_> = names
+        .iter()
+        .zip(args)
+        .map(|(name, &value)| {
+            let name = capture.builder.leaves().string_value(&name.as_str().into());
+            let value = unsafe { capture.copy(value, 0) };
+            (name, value)
+        })
+        .collect();
+    let key = capture.builder.leaves().ty(OwnedType::String);
+    let value = capture.builder.leaves().ty(OwnedType::Type);
+    let map = capture
+        .builder
+        .map(key, value, entries.into_iter(), |_, entry| entry);
+    let root = capture.builder.leaves().object(map).map_or(
+        SnapshotValue::Truncated(Limit::Objects),
+        SnapshotValue::Object,
+    );
     capture.builder.finish(root, &mut Shaper::default())
 }
 
@@ -92,6 +120,24 @@ impl Capture {
         };
         let address = object.addr().as_ptr().addr();
         let layout = unsafe { object.as_ref().layout() };
+        if layout == ObjectLayout::Type {
+            let ty = owned_type(unsafe { object.cast::<TypeObject>() });
+            return SnapshotValue::Type(self.builder.leaves().ty(ty));
+        }
+        if layout == ObjectLayout::BigInt {
+            let int = unsafe { object.cast::<BigIntObject>().as_ref() };
+            let Some(size) = int.limbs().len().checked_mul(8) else {
+                return SnapshotValue::Truncated(Limit::Bytes);
+            };
+            let Some(bytes) = self.bytes.checked_sub(size) else {
+                return SnapshotValue::Truncated(Limit::Bytes);
+            };
+            self.bytes = bytes;
+            // The native ABI stores signed limbs least-significant first.
+            let bytes =
+                unsafe { std::slice::from_raw_parts(int.limbs().as_ptr().cast::<u8>(), size) };
+            return self.builder.leaves().bigint_from_signed_le(bytes);
+        }
         if layout == ObjectLayout::Instance {
             let instance = unsafe { object.cast::<InstanceObject>().as_ref() };
             if unsafe { instance.class().as_ref() }.attrs().redact {
@@ -142,7 +188,9 @@ impl Capture {
                     let items: Vec<_> = (0..len)
                         .map(|i| unsafe { self.copy((*ptr.add(i)).get(), depth) })
                         .collect();
-                    let ty = self.builder.leaves().ty(OwnedType::Unknown);
+                    let element_type =
+                        unsafe { (*object.addr().as_ptr().cast::<ArrayObject>()).ty };
+                    let ty = self.builder.leaves().ty(owned_type(element_type));
                     self.builder.list(ty, items.into_iter(), |_, value| value)
                 }
             }
@@ -157,7 +205,7 @@ impl Capture {
                         .map(|slot| unsafe { self.copy(slot.value, depth) })
                         .collect();
                     self.builder.tuple(
-                        std::iter::repeat_n(OwnedType::Unknown, items.len()),
+                        data.iter().map(|slot| owned_type(slot.ty)),
                         items.into_iter(),
                         |_, value| value,
                     )
@@ -192,9 +240,12 @@ impl Capture {
                             (self.copy(key, depth), self.copy(value, depth))
                         })
                         .collect();
-                    let ty = self.builder.leaves().ty(OwnedType::Unknown);
+                    let map = object.addr().as_ptr().cast::<MapObject>();
+                    let (key, value) = unsafe { ((*map).key_ty, (*map).value_ty) };
+                    let key = self.builder.leaves().ty(owned_type(key));
+                    let value = self.builder.leaves().ty(owned_type(value));
                     self.builder
-                        .map(ty, ty, entries.into_iter(), |_, entry| entry)
+                        .map(key, value, entries.into_iter(), |_, entry| entry)
                 }
             }
             ObjectLayout::Instance => {
@@ -232,7 +283,12 @@ impl Capture {
                         .collect();
                     self.builder.instance(
                         declaration,
-                        std::iter::repeat_n(OwnedType::Unknown, type_args),
+                        (0..type_args).map(|index| {
+                            let value = unsafe { instance.get_slot_unchecked(index).get() };
+                            value.as_ptr().map_or(OwnedType::Unknown, |ty| {
+                                owned_type(unsafe { ty.cast::<TypeObject>() })
+                            })
+                        }),
                         fields.into_iter(),
                         |_, field| field,
                     )
@@ -258,19 +314,7 @@ impl Capture {
         if let Some(&id) = self.declarations.get(&address) {
             return Some(id);
         }
-        let name = Name::new(name);
-        let name = match package {
-            Some(package) => DeclarationName::Declared(TypeName::new(
-                Name::new(&*unsafe { package.as_ref() }.claimed_name),
-                namespace
-                    .into_iter()
-                    .flat_map(|path| path.split('.'))
-                    .map(Name::new)
-                    .collect(),
-                name,
-            )),
-            None => DeclarationName::Anonymous(name),
-        };
+        let name = declaration_name(package, namespace, name);
         let declaration = self.builder.declaration(
             &name,
             baml_type::typetag::TypeTag::from_i64(tag.raw().cast_signed()),
@@ -281,6 +325,62 @@ impl Capture {
         self.declarations.insert(address, id);
         Some(id)
     }
+}
+
+fn declaration_name(
+    package: Option<ThinPtr<PackageObject>>,
+    namespace: Option<&str>,
+    name: &str,
+) -> DeclarationName {
+    let name = Name::new(name);
+    match package {
+        Some(package) => DeclarationName::Declared(TypeName::new(
+            Name::new(&*unsafe { package.as_ref() }.claimed_name),
+            namespace
+                .into_iter()
+                .flat_map(|path| path.split('.'))
+                .map(Name::new)
+                .collect(),
+            name,
+        )),
+        None => DeclarationName::Anonymous(name),
+    }
+}
+
+fn owned_type(ty: ThinPtr<TypeObject>) -> OwnedType {
+    let ty = unsafe { &ty.as_ref().ty };
+    baml_type::RecordedTy::from(ty.clone()).map_heads(&mut |head| {
+        let tag = baml_type::typetag::TypeTag::from_i64(head.type_tag().raw().cast_signed());
+        let declaration = head.declaration();
+        let name = match unsafe { declaration.as_ref().layout() } {
+            ObjectLayout::Class => {
+                let class = unsafe { declaration.cast::<ClassObject>().as_ref() };
+                declaration_name(
+                    *class.package(),
+                    class.namespace_path().as_deref(),
+                    class.name(),
+                )
+            }
+            ObjectLayout::Enum => {
+                let enm = unsafe { declaration.cast::<EnumObject>().as_ref() };
+                declaration_name(*enm.package(), enm.namespace_path().as_deref(), enm.name())
+            }
+            ObjectLayout::Interface => {
+                let interface = unsafe { declaration.cast::<InterfaceObject>().as_ref() };
+                declaration_name(
+                    Some(*interface.package()),
+                    interface.namespace_path().as_deref(),
+                    interface.name(),
+                )
+            }
+            ObjectLayout::TypeAlias => {
+                let alias = unsafe { declaration.cast::<TypeAliasObject>().as_ref() };
+                declaration_name(alias.package, alias.namespace_path.as_deref(), &alias.name)
+            }
+            _ => return TypeIdentity::Unresolved(tag),
+        };
+        TypeIdentity::Resolved(TaggedTypeName::new(tag, name))
+    })
 }
 
 pub(super) unsafe fn array(value: Value) -> Option<(usize, *const bex2_heap_types::SharedValue)> {

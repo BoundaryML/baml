@@ -215,10 +215,12 @@ pub(crate) unsafe extern "C" fn baml_rt_telemetry_inputs(
     frame: u64,
     args: *const Value,
     argc: usize,
+    type_argc: usize,
 ) {
     let worker = unsafe { &*worker };
-    let args = unsafe { std::slice::from_raw_parts(args, argc) };
+    let (args, type_args) =
+        unsafe { std::slice::from_raw_parts(args, argc + type_argc) }.split_at(argc);
     worker
         .runtime()
-        .observe_telemetry(|sink| unsafe { sink.inputs(task(worker), frame, args) });
+        .observe_telemetry(|sink| unsafe { sink.inputs(task(worker), frame, args, type_args) });
 }

@@ -80,6 +80,7 @@ pub struct NativeFnDebug {
     /// Sorted, non-overlapping `[start_off, end_off)` ranges relative to function `start_pc`.
     pub ranges: Vec<PcRangeDebug>,
     pub parameters: Option<Vec<String>>,
+    pub type_parameters: Vec<String>,
     pub trace_source: Option<NativeTraceSource>,
     pub trace_sites: Vec<(u32, NativeTraceSource)>,
 }

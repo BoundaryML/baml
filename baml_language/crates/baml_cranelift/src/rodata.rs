@@ -520,6 +520,13 @@ fn emit_fn_debug_info<M: Module>(
                 .as_ref()
                 .filter(|signature| signature.param_names.len() == spec.arity())
                 .map(|signature| signature.param_names.clone()),
+            type_parameters: mir_fn.signature.as_ref().map_or_else(Vec::new, |sig| {
+                sig.type_param_names
+                    .iter()
+                    .take(spec.required_incoming_type_args)
+                    .cloned()
+                    .collect()
+            }),
             trace_source: mir_fn.span.map(trace_source),
             trace_sites,
         });

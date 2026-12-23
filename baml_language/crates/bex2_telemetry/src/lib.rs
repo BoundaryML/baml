@@ -128,6 +128,7 @@ struct ObservedFunction {
 struct State {
     tasks: HashMap<usize, Task>,
     functions: HashMap<usize, ObservedFunction>,
+    type_parameters: HashMap<usize, Vec<String>>,
     gc_function: Option<FunctionId>,
     paths: HashMap<PathKey, CallPathId>,
     ids: FunctionIdAllocator,
@@ -382,6 +383,13 @@ impl Recording {
         let id = state.ids.allocate().ok()?;
         let debug = bex2_abi::native_trace_info(address);
         let code_size = debug.as_ref().map_or(0, |(size, _)| *size);
+        if let Some((_, info)) = &debug
+            && !info.type_parameters.is_empty()
+        {
+            state
+                .type_parameters
+                .insert(address, info.type_parameters.clone());
+        }
         let source_span = debug
             .as_ref()
             .and_then(|(_, info)| info.trace_source)
@@ -841,7 +849,7 @@ impl RuntimeTelemetry for Recording {
             .is_some_and(|frame| frame.token.get() == token && frame.span && frame.capture_inputs)
     }
 
-    unsafe fn inputs(&self, task: usize, token: u64, args: &[Value]) {
+    unsafe fn inputs(&self, task: usize, token: u64, args: &[Value], type_args: &[Value]) {
         self.observe(|state| {
             let Some(task) = state.tasks.get(&task) else {
                 return;
@@ -857,7 +865,16 @@ impl RuntimeTelemetry for Recording {
                 .shared
                 .acquire_snapshot()
                 .map(|builder| unsafe { value::capture_arguments(builder, args) });
-            if captured_inputs.is_some() {
+            let captured_type_args = state
+                .type_parameters
+                .get(&frame.machine_entry)
+                .filter(|names| !names.is_empty() && !type_args.is_empty())
+                .and_then(|names| {
+                    self.shared.acquire_snapshot().map(|builder| unsafe {
+                        value::capture_type_arguments(builder, names, type_args)
+                    })
+                });
+            if captured_inputs.is_some() || captured_type_args.is_some() {
                 self.span_in_context(
                     task.id,
                     &frame.context,
@@ -867,7 +884,7 @@ impl RuntimeTelemetry for Recording {
                         call_path: frame.path,
                         entered_at: frame.started,
                         captured_inputs,
-                        captured_type_args: None,
+                        captured_type_args,
                     },
                 );
             }

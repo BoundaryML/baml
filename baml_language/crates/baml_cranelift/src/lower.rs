@@ -2160,7 +2160,11 @@ impl<'a> FuncLowerer<'a, '_> {
             ],
         );
         self.telemetry_frame = Some(token);
-        if self.spec.arity() != 0 {
+        let type_count = self
+            .spec
+            .required_incoming_type_args
+            .min(self.type_arg_vars.len());
+        if self.spec.arity() != 0 || type_count != 0 {
             let wants_inputs = self.call_rt(
                 |r| &r.telemetry_wants_inputs,
                 &[RtArg::Mutator, RtArg::Raw(token)],
@@ -2172,10 +2176,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .brif(wants_inputs, capture, &[], next, &[]);
             self.builder.switch_to_block(capture);
-            let args: Vec<_> = (1..=self.spec.arity())
+            let mut args: Vec<_> = (1..=self.spec.arity())
                 .map(|index| self.read_local_boxed(Local(index)))
                 .collect();
             let arity = self.builder.ins().iconst(types::I64, imm(args.len()));
+            for index in 0..type_count {
+                args.push(self.use_gc_var(self.type_arg_vars[index]));
+            }
+            let type_arity = self.builder.ins().iconst(types::I64, imm(type_count));
             self.call_rt(
                 |r| &r.telemetry_inputs,
                 &[
@@ -2183,6 +2191,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     RtArg::Raw(token),
                     RtArg::ValSlice(&args),
                     RtArg::Raw(arity),
+                    RtArg::Raw(type_arity),
                 ],
             );
             self.builder.ins().jump(next, &[]);

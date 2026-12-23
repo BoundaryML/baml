@@ -42,7 +42,7 @@ pub trait RuntimeTelemetry: Send + Sync {
         false
     }
     /// Argument slots belong to the invoking mutator.
-    unsafe fn inputs(&self, _task: usize, _frame: u64, _args: &[Value]) {}
+    unsafe fn inputs(&self, _task: usize, _frame: u64, _args: &[Value], _type_args: &[Value]) {}
     fn unwind(&self, task: usize, caught: bool, raise: TraceRaise);
     fn select(&self, task: usize, selection: Option<TraceSelection>);
     fn take_selection(&self, task: usize) -> bool;
