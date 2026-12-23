@@ -135,8 +135,9 @@ class Subprocess {
     }
 
     /// Request termination. Safe to call repeatedly or after the child exits.
-    /// With `group = true`, kills every process in the child's process group if `detached = true` on Unix,
-    /// throws Io if either is false, and does nothing if the child has already exited.
+    /// With `group = true`, requests termination of the child's whole process group. Throws Io
+    /// on Windows or if the child was not started with `detached = true`, and does nothing if the
+    /// child has already exited. Success does not guarantee that every group member was stopped.
     function kill(self, group: bool = false) -> void throws root.errors.Io {
         self._state.kill(group)
     }

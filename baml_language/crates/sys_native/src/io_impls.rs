@@ -1167,7 +1167,7 @@ struct ProcessKillRequest {
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
-fn kill_process_group(child: &tokio::process::Child) -> Result<(), VmBamlError> {
+fn kill_process_group(child: &tokio::process::Child, detached: bool) -> Result<(), VmBamlError> {
     let Some(id) = child.id() else {
         return Ok(());
     };
@@ -1176,7 +1176,9 @@ fn kill_process_group(child: &tokio::process::Child) -> Result<(), VmBamlError> 
             message: format!("Invalid process ID: {e}"),
         })?;
     let pgid = unsafe { libc::getpgid(pid) };
-    if pgid != -1 && pgid != pid {
+    // The child can change its own group, so check both how it was launched and
+    // that it still leads its group. A pgid of -1 means it has already exited.
+    if pgid != -1 && (!detached || pgid != pid) {
         return Err(VmBamlError::Io {
             message: "Cannot kill process group when subprocess isn't detached".to_string(),
         });
@@ -1194,15 +1196,19 @@ fn kill_process_group(child: &tokio::process::Child) -> Result<(), VmBamlError> 
 }
 
 #[cfg(not(unix))]
-fn kill_process_group(_child: &tokio::process::Child) -> Result<(), VmBamlError> {
+fn kill_process_group(_child: &tokio::process::Child, _detached: bool) -> Result<(), VmBamlError> {
     Err(VmBamlError::Io {
         message: ("Group kill not yet supported on this OS").to_string(),
     })
 }
 
-fn kill_child(child: &mut tokio::process::Child, group: bool) -> Result<(), VmBamlError> {
+fn kill_child(
+    child: &mut tokio::process::Child,
+    group: bool,
+    detached: bool,
+) -> Result<(), VmBamlError> {
     if group {
-        return kill_process_group(child);
+        return kill_process_group(child, detached);
     }
     child.start_kill().map_err(|error| VmBamlError::Io {
         message: format!("Failed to terminate process: {error}"),
@@ -1662,7 +1668,7 @@ async fn run_process(
                 // Closing the control channel disables this branch; keep
                 // waiting for the child and forwarding host signals.
                 Some(request) = kill_rx.recv() => {
-                    let result = kill_child(&mut child, request.group);
+                    let result = kill_child(&mut child, request.group, options.detached);
                     let _ = request.ack.send(result);
                 }
             }
@@ -1926,7 +1932,7 @@ impl io::IoNamespaceSys for NativeSysOps {
                             },
                             // Handle release doesn't stop signal forwarding.
                             Some(request) = kill_rx.recv() => {
-                                let result = kill_child(&mut child, request.group);
+                                let result = kill_child(&mut child, request.group, options.detached);
                                 let _ = request.ack.send(result);
                             },
                         }
@@ -3274,6 +3280,24 @@ impl io::IoNamespaceAiInternal for NativeSysOps {
 // state + SetOnce + cancel token) and are dispatched via the native-call
 // path (`rust function` in `future/future.baml`), not through sys-ops.
 // See `bex_vm::package_baml` for the trait impl.
+
+#[cfg(all(test, unix))]
+mod process_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn kill_group_rejects_non_detached_group_leader() {
+        // Stands in for a non-detached child that later made itself a group leader.
+        let mut child = tokio::process::Command::new("sleep")
+            .arg("10")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let result = kill_child(&mut child, true, false);
+        child.kill().await.unwrap();
+        assert!(result.is_err());
+    }
+}
 
 #[cfg(all(test, feature = "bundle-http"))]
 mod tests {

@@ -571,6 +571,7 @@ pub(crate) struct LiveProcessState {
     child: Mutex<Option<Child>>,
     exit: Mutex<ExitSlot>,
     closed: AtomicBool,
+    detached: bool,
     label: String,
 }
 
@@ -1083,6 +1084,7 @@ async fn run_command_async(
         child: Mutex::new(Some(child)),
         exit: Mutex::new(ExitSlot::new()),
         closed: AtomicBool::new(false),
+        detached: opts.detached,
         label: program.clone(),
     });
 
@@ -1308,6 +1310,7 @@ fn spawn_subprocess_native(
         child: Mutex::new(Some(child)),
         exit: Mutex::new(ExitSlot::new()),
         closed: AtomicBool::new(false),
+        detached: opts.detached,
         label: program,
     });
 
@@ -1572,11 +1575,13 @@ impl crate::bindings::sys::WritePipe::Rust for crate::sys::WritePipe {
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
-fn kill_process_group(child: &Child) -> Result<(), OwnedThrow<Io::Owned>> {
+fn kill_process_group(child: &Child, detached: bool) -> Result<(), OwnedThrow<Io::Owned>> {
     let pid = libc::pid_t::try_from(child.id())
         .map_err(|e| io_owned(format!("Invalid process ID: {e}")))?;
     let pgid = unsafe { libc::getpgid(pid) };
-    if pgid != -1 && pgid != pid {
+    // The child can change its own group, so check both how it was launched and
+    // that it still leads its group. A pgid of -1 means it has already exited.
+    if pgid != -1 && (!detached || pgid != pid) {
         return Err(io_owned(
             "Cannot kill process group when subprocess isn't detached".to_string(),
         ));
@@ -1592,7 +1597,7 @@ fn kill_process_group(child: &Child) -> Result<(), OwnedThrow<Io::Owned>> {
 }
 
 #[cfg(not(unix))]
-fn kill_process_group(_child: &Child) -> Result<(), OwnedThrow<Io::Owned>> {
+fn kill_process_group(_child: &Child, _detached: bool) -> Result<(), OwnedThrow<Io::Owned>> {
     Err(io_owned(
         "Group kill not yet supported on this OS".to_string(),
     ))
@@ -1648,7 +1653,7 @@ impl crate::bindings::sys::_SubprocessState::Rust for crate::sys::_SubprocessSta
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(child) = guard.as_mut() {
             if group {
-                kill_process_group(child)?;
+                kill_process_group(child, self.inner.detached)?;
             } else if let Err(e) = child.kill()
                 && e.kind() != io::ErrorKind::InvalidInput
             {
@@ -1875,6 +1880,22 @@ mod tests {
             assert!(child.state.kill(true).await.is_err());
             child.state.kill(false).await.unwrap();
         });
+    }
+
+    #[test]
+    fn kill_group_rejects_non_detached_group_leader() {
+        use std::os::unix::process::CommandExt as _;
+
+        // Stands in for a non-detached child that later made itself a group leader.
+        let mut child = Command::new("sleep")
+            .arg("10")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let result = kill_process_group(&child, false);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(result.is_err());
     }
 
     #[test]
