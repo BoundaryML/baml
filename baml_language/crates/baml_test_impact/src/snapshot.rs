@@ -83,9 +83,6 @@ pub struct RootSnapshot {
     /// Rust functions default to all IO effects (`Clock`, `Env`, `FsRead`, ...).
     #[serde(default)]
     pub unannotated_rust: Vec<String>,
-    /// Whether this test root is a `testset` container rather than a leaf `test`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_testset: bool,
 }
 
 /// What [`RootSnapshot::effects`] holds for code whose effects are unknown.

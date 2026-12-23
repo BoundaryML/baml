@@ -955,7 +955,7 @@ impl TestArgs {
         let has_throwing_init = world_has_throwing_init(&diagnostics, db, package);
 
         // ── 2. Impact analysis (reusing shared `db`, or precomputed from workspace) ──
-        let (precomputed, static_facts) = match precomputed {
+        let (mut precomputed, static_facts) = match precomputed {
             Some(pre) => (pre, None),
             None => {
                 if let Some(rev) = invocation.since.as_deref()
@@ -983,9 +983,10 @@ impl TestArgs {
                     let impact = ws_res.per_package.remove(&package);
                     let mut fail_fast = invocation.fail_fast;
                     let mut why = Vec::new();
-                    let selected = match impact {
+                    let (selected, tier2_guards) = match impact {
                         Some(imp) => apply_single_impact_selection(
                             imp,
+                            &invocation,
                             &mut fail_fast,
                             invocation.fail_fast_explicit,
                             reporter,
@@ -993,13 +994,14 @@ impl TestArgs {
                             invocation.since_explicit,
                             invocation.why.then_some(&mut why),
                         ),
-                        None => None,
+                        None => (None, Vec::new()),
                     };
                     (
                         PrecomputedImpact {
                             selected,
                             fail_fast,
                             why,
+                            tier2_guards,
                         },
                         facts,
                     )
@@ -1009,12 +1011,14 @@ impl TestArgs {
                             selected: None,
                             fail_fast: invocation.fail_fast,
                             why: Vec::new(),
+                            tier2_guards: Vec::new(),
                         },
                         None,
                     )
                 }
             }
         };
+        precomputed.invalidate_if_stale(invocation.fail_fast_explicit, reporter);
         report.why.extend(precomputed.why);
 
         // Safe short-circuit for single-package runs when 0 test sites are
@@ -1053,6 +1057,7 @@ impl TestArgs {
                 invocation,
                 precomputed.selected,
                 precomputed.fail_fast,
+                precomputed.tier2_guards,
                 ranking,
                 reporter,
                 report,
@@ -1462,8 +1467,9 @@ impl TestArgs {
         &self,
         mut session: ProjectSession,
         invocation: TestInvocation,
-        selected_impact: Option<baml_test_impact::SelectedTests>,
-        fail_fast: FailFast,
+        mut selected_impact: Option<baml_test_impact::SelectedTests>,
+        mut fail_fast: FailFast,
+        tier2_guards: Vec<crate::rust::impact::DiscoveryInputGuard>,
         ranking: Option<std::thread::JoinHandle<Result<Vec<(String, f64)>>>>,
         reporter: &Reporter,
         report: &mut TestReport,
@@ -1484,7 +1490,15 @@ impl TestArgs {
 
         // 1b. Check compiler-stamped BEP-91 pure-test cache BEFORE synthesizing
         //     the driver or lowering MIR / running Cranelift.
-        let cache_slot = if !invocation.list
+        if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
+            selected_impact = None;
+            replace_why_with_stale_fallback(&mut report.why);
+            if !invocation.fail_fast_explicit {
+                fail_fast = FailFast::Off;
+            }
+            reporter.warning(STALE_TIER2_FALLBACK_WARNING);
+        }
+        let mut cache_slot = if !invocation.list
             && invocation.recipe.is_none()
             && !invocation.no_cache
             && !crate::test_cache::env_disables_cache()
@@ -1545,22 +1559,13 @@ impl TestArgs {
             None
         };
 
-        // 2. Synthesize pure-delimiter-framed native test driver (never uses
-        //    `baml.string.replace`, so pure-BAML tests never pull in `std_regex`).
+        // 2-4. Synthesize, compile, and build the test runner, re-verifying
+        //      Tier 2 discovery input guards BOTH before driver synthesis and
+        //      immediately after compilation finishes so any Rust source or
+        //      manifest edit made before or during the build falls back to
+        //      running every test rather than executing a stale pruned driver.
         let framing = NativeTestFraming::fresh();
         let driver_fn_name = synthetic_test_driver_fn_name(&session.resolved.package.files);
-        let driver_source = render_native_test_driver(
-            &driver_fn_name,
-            &framing,
-            &invocation,
-            selected_impact
-                .as_ref()
-                .map(|s| (s.sites.as_slice(), &s.nested_only, s.known.as_deref())),
-            &priorities,
-            max_concurrency,
-            test_timeout_ms,
-            fail_fast,
-        );
         let occupied: Vec<PathBuf> = session
             .resolved
             .package
@@ -1569,121 +1574,111 @@ impl TestArgs {
             .map(|(p, _)| p.clone())
             .collect();
         let driver_path = synthetic_test_driver_path(session.root(), &occupied);
-        session
-            .db
-            .add_test_driver(session.package, &driver_path, &driver_source)?;
-
-        // 3. Re-check with synthetic driver and lower to linked MIR.
-        reporter.spin("Checking", "BAML sources");
-        let mut linked = {
-            let diagnostics = baml_db::ProjectDiagnostics::collect(&session.db);
-            let world = match baml_db::CheckedWorld::check(&diagnostics, session.package) {
-                Ok(world) => world,
-                Err(refused) => {
-                    let rendered = crate::check_command::render_project_diagnostics(
-                        &session.db,
-                        refused.errors(),
-                    );
-                    eprintln!("{rendered}");
-                    return Ok(ExitCode::Failure);
+        let (mut child, _temp_guard, exe_display) = loop {
+            if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
+                selected_impact = None;
+                cache_slot = None;
+                replace_why_with_stale_fallback(&mut report.why);
+                if !invocation.fail_fast_explicit {
+                    fail_fast = FailFast::Off;
                 }
+                reporter.warning(STALE_TIER2_FALLBACK_WARNING);
+            }
+            let driver_source = render_native_test_driver(
+                &driver_fn_name,
+                &framing,
+                &invocation,
+                selected_impact
+                    .as_ref()
+                    .map(|s| (s.sites.as_slice(), &s.nested_only, s.known.as_deref())),
+                &priorities,
+                max_concurrency,
+                test_timeout_ms,
+                fail_fast,
+            );
+            session
+                .db
+                .add_test_driver(session.package, &driver_path, &driver_source)?;
+
+            // 3. Re-check with synthetic driver and lower to linked MIR.
+            reporter.spin("Checking", "BAML sources");
+            let mut linked = {
+                let diagnostics = baml_db::ProjectDiagnostics::collect(&session.db);
+                let world = match baml_db::CheckedWorld::check(&diagnostics, session.package) {
+                    Ok(world) => world,
+                    Err(refused) => {
+                        let rendered = crate::check_command::render_project_diagnostics(
+                            &session.db,
+                            refused.errors(),
+                        );
+                        eprintln!("{rendered}");
+                        return Ok(ExitCode::Failure);
+                    }
+                };
+                world
+                    .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+                    .map_err(|e| anyhow!("compilation failed: {e}"))?
             };
-            world
-                .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
-                .map_err(|e| anyhow!("compilation failed: {e}"))?
-        };
 
-        let callables = crate::pack_command::collect_native_callables(&linked);
-        let driver_target = crate::pack_command::find_native_callable(&callables, &driver_fn_name)?
-            .ok_or_else(|| anyhow!("synthetic native test driver `{driver_fn_name}` not found"))?;
+            let callables = crate::pack_command::collect_native_callables(&linked);
+            let driver_target =
+                crate::pack_command::find_native_callable(&callables, &driver_fn_name)?
+                    .ok_or_else(|| {
+                        anyhow!("synthetic native test driver `{driver_fn_name}` not found")
+                    })?;
 
-        // 4. Build native test runner executable into a tempdir (Dev profile).
-        let roots = baml_cranelift::CompileRoots {
-            funcs: vec![driver_target.func_id],
-            types: Vec::new(),
-            globals: Vec::new(),
-        };
-        crate::native_build::optimize_for_roots(&mut linked, &roots, opt_level);
-        let pack_mode = baml_cranelift::PackMode::Single {
-            func: driver_target.func_id,
-            display_name: driver_target.display_name.clone(),
-        };
-        // 4-5. Build and run child test runner (native binary or recipe runtime).
-        let (mut child, _temp_guard, exe_display) = match invocation.recipe {
-            Some(crate::recipe::Recipe::NodeWasm) => {
-                let runner = crate::wasm_build::compile_temp_wasm_runner(
-                    "baml-test-node-wasm-",
-                    "baml_test_node_wasm",
-                    &session.db,
-                    session.package,
-                    &linked,
-                    &roots,
-                    &pack_mode,
-                    &invocation.native_flags,
-                    &crate::wasm_build::TempWasmRunOptions {
-                        opt_level: Some(opt_level),
-                        ..Default::default()
-                    },
-                    reporter,
-                )?;
-                reporter.spin(
-                    if invocation.list {
-                        "Discovering"
-                    } else {
-                        "Running"
-                    },
-                    "tests (node-wasm)",
-                );
-                let display = runner.entry_mjs.display().to_string();
-                let child = std::process::Command::new("node")
-                    .arg(&runner.entry_mjs)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::inherit())
-                    .spawn()
-                    .with_context(|| {
-                        format!("failed to execute node-wasm test runner {display}")
-                    })?;
-                (child, Box::new(runner) as Box<dyn std::any::Any>, display)
+            // 4. Build native test runner executable into a tempdir (Dev profile).
+            let roots = baml_cranelift::CompileRoots {
+                funcs: vec![driver_target.func_id],
+                types: Vec::new(),
+                globals: Vec::new(),
+            };
+            crate::native_build::optimize_for_roots(&mut linked, &roots, opt_level);
+            let pack_mode = baml_cranelift::PackMode::Single {
+                func: driver_target.func_id,
+                display_name: driver_target.display_name.clone(),
+            };
+            // 4-5. Build and run child test runner (native binary or recipe runtime).
+            enum BuiltRunner {
+                NodeWasm(crate::wasm_build::TempWasmRun),
+                CloudflareWorkers(crate::recipe::TempWorkersRun),
+                Native(crate::pack_command::TempNativeExe),
             }
-            Some(crate::recipe::Recipe::CloudflareWorkers) => {
-                let runner = crate::recipe::compile_temp_cloudflare_workers_runner(
-                    "baml-test-cf-worker-",
-                    &session.db,
-                    session.package,
-                    &linked,
-                    &roots,
-                    &driver_target.display_name,
-                    &serde_json::json!({}),
-                    None,
-                    false,
-                    Some(opt_level),
-                    &invocation.native_flags,
-                    reporter,
-                )?;
-                reporter.spin(
-                    if invocation.list {
-                        "Discovering"
-                    } else {
-                        "Running"
-                    },
-                    "tests (cloudflare-workers)",
-                );
-                let display = runner.runner_mjs.display().to_string();
-                let child = std::process::Command::new("node")
-                    .args(["--experimental-vm-modules", "--no-warnings"])
-                    .arg(&runner.runner_mjs)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::inherit())
-                    .spawn()
-                    .with_context(|| {
-                        format!("failed to execute cloudflare-workers test runner {display}")
-                    })?;
-                (child, Box::new(runner) as Box<dyn std::any::Any>, display)
-            }
-            None => {
-                let exe = crate::pack_command::compile_temp_native_exe(
+            let built_runner = match invocation.recipe {
+                Some(crate::recipe::Recipe::NodeWasm) => {
+                    BuiltRunner::NodeWasm(crate::wasm_build::compile_temp_wasm_runner(
+                        "baml-test-node-wasm-",
+                        "baml_test_node_wasm",
+                        &session.db,
+                        session.package,
+                        &linked,
+                        &roots,
+                        &pack_mode,
+                        &invocation.native_flags,
+                        &crate::wasm_build::TempWasmRunOptions {
+                            opt_level: Some(opt_level),
+                            ..Default::default()
+                        },
+                        reporter,
+                    )?)
+                }
+                Some(crate::recipe::Recipe::CloudflareWorkers) => BuiltRunner::CloudflareWorkers(
+                    crate::recipe::compile_temp_cloudflare_workers_runner(
+                        "baml-test-cf-worker-",
+                        &session.db,
+                        session.package,
+                        &linked,
+                        &roots,
+                        &driver_target.display_name,
+                        &serde_json::json!({}),
+                        None,
+                        false,
+                        Some(opt_level),
+                        &invocation.native_flags,
+                        reporter,
+                    )?,
+                ),
+                None => BuiltRunner::Native(crate::pack_command::compile_temp_native_exe(
                     "baml-test-native-",
                     "baml_test_native",
                     &session.db,
@@ -1694,24 +1689,88 @@ impl TestArgs {
                     &invocation.native_flags,
                     opt_level,
                     reporter,
-                )?;
-                reporter.spin(
-                    if invocation.list {
-                        "Discovering"
-                    } else {
-                        "Running"
-                    },
-                    "tests",
-                );
-                let display = exe.path.display().to_string();
-                let child = std::process::Command::new(&exe.path)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::inherit())
-                    .spawn()
-                    .with_context(|| format!("failed to execute native test binary {display}"))?;
-                (child, Box::new(exe) as Box<dyn std::any::Any>, display)
+                )?),
+            };
+            // Re-verify Tier 2 discovery guards AFTER compiling the test binary:
+            // if any Rust source, manifest profile, or watched file changed while
+            // rendering or compiling the pruned driver, discard it and rebuild
+            // once with every test selected.
+            if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
+                selected_impact = None;
+                cache_slot = None;
+                replace_why_with_stale_fallback(&mut report.why);
+                if !invocation.fail_fast_explicit {
+                    fail_fast = FailFast::Off;
+                }
+                reporter
+                    .warning("Rust inputs changed after discovery; rebuilding to run every test");
+                continue;
             }
+            break match built_runner {
+                BuiltRunner::NodeWasm(runner) => {
+                    reporter.spin(
+                        if invocation.list {
+                            "Discovering"
+                        } else {
+                            "Running"
+                        },
+                        "tests (node-wasm)",
+                    );
+                    let display = runner.entry_mjs.display().to_string();
+                    let child = std::process::Command::new("node")
+                        .arg(&runner.entry_mjs)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::inherit())
+                        .spawn()
+                        .with_context(|| {
+                            format!("failed to execute node-wasm test runner {display}")
+                        })?;
+                    (child, Box::new(runner) as Box<dyn std::any::Any>, display)
+                }
+                BuiltRunner::CloudflareWorkers(runner) => {
+                    reporter.spin(
+                        if invocation.list {
+                            "Discovering"
+                        } else {
+                            "Running"
+                        },
+                        "tests (cloudflare-workers)",
+                    );
+                    let display = runner.runner_mjs.display().to_string();
+                    let child = std::process::Command::new("node")
+                        .args(["--experimental-vm-modules", "--no-warnings"])
+                        .arg(&runner.runner_mjs)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::inherit())
+                        .spawn()
+                        .with_context(|| {
+                            format!("failed to execute cloudflare-workers test runner {display}")
+                        })?;
+                    (child, Box::new(runner) as Box<dyn std::any::Any>, display)
+                }
+                BuiltRunner::Native(exe) => {
+                    reporter.spin(
+                        if invocation.list {
+                            "Discovering"
+                        } else {
+                            "Running"
+                        },
+                        "tests",
+                    );
+                    let display = exe.path.display().to_string();
+                    let child = std::process::Command::new(&exe.path)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::inherit())
+                        .spawn()
+                        .with_context(|| {
+                            format!("failed to execute native test binary {display}")
+                        })?;
+                    (child, Box::new(exe) as Box<dyn std::any::Any>, display)
+                }
+            };
         };
         let stdout = child.stdout.take().expect("piped test stdout");
         let mut reader = std::io::BufReader::new(stdout);
@@ -1839,6 +1898,7 @@ impl TestArgs {
             invocation: TestInvocation,
             fail_fast: FailFast,
             selected_impact: Option<baml_test_impact::SelectedTests>,
+            tier2_guards: Vec<crate::rust::impact::DiscoveryInputGuard>,
             priorities: Vec<(String, f64)>,
             why: Vec<WhyPackage>,
             is_pure: bool,
@@ -2170,6 +2230,7 @@ impl TestArgs {
                                 selected: None,
                                 fail_fast: invocation.fail_fast,
                                 why: Vec::new(),
+                                tier2_guards: Vec::new(),
                             });
                         let mut facts = computed_plan.static_facts.get(&resolved_idx).copied();
 
@@ -2220,6 +2281,9 @@ impl TestArgs {
                         } else {
                             !is_pure
                         };
+
+                        // Re-verify Tier 2 discovery guards before short-circuiting.
+                        precomputed.invalidate_if_stale(invocation.fail_fast_explicit, reporter);
 
                         // Safe short-circuit before cache/priorities/compile/link!
                         if let Some(facts) = facts
@@ -2281,9 +2345,11 @@ impl TestArgs {
                             _ => None,
                         };
                         let priorities = join_priorities(ranking, reporter);
+                        precomputed.invalidate_if_stale(invocation.fail_fast_explicit, reporter);
                         let fail_fast = precomputed.fail_fast;
                         let pkg_why = precomputed.why;
                         let selected_impact = precomputed.selected;
+                        let tier2_guards = precomputed.tier2_guards;
 
                         let cache_slot = if can_use_cache {
                             let retain_ref = selected_impact
@@ -2362,6 +2428,7 @@ impl TestArgs {
                                     selected: selected_impact,
                                     fail_fast,
                                     why: pkg_why,
+                                    tier2_guards,
                                 })),
                             });
                         } else {
@@ -2378,6 +2445,7 @@ impl TestArgs {
                                 invocation: *invocation,
                                 fail_fast,
                                 selected_impact,
+                                tier2_guards,
                                 priorities,
                                 why: pkg_why,
                                 is_pure,
@@ -2506,6 +2574,25 @@ impl TestArgs {
                             }) = iter.next()
                             {
                                 run.push((name, label, immediate, batch_idx));
+                            }
+                        }
+
+                        // Re-verify Tier 2 discovery input guards for this batch right
+                        // before driver rendering (after any earlier isolated packages
+                        // have finished executing) so an earlier package mutating a
+                        // later package's Rust source falls back to running every test.
+                        for (_, _, _, bi) in &run {
+                            let item = &mut batched[*bi];
+                            if item.selected_impact.is_some()
+                                && !tier2_guards_fresh(&item.tier2_guards)
+                            {
+                                item.selected_impact = None;
+                                item.cache_slot = None;
+                                replace_why_with_stale_fallback(&mut item.why);
+                                if !item.invocation.fail_fast_explicit {
+                                    item.fail_fast = FailFast::Off;
+                                }
+                                reporter.warning(STALE_TIER2_FALLBACK_WARNING);
                             }
                         }
 
@@ -2668,6 +2755,20 @@ impl TestArgs {
                                     opt_level,
                                     reporter,
                                 )?;
+                                // Re-verify Tier 2 discovery guards AFTER compiling
+                                // the unified binary: if any guarded Rust input
+                                // changed during driver synthesis or Cargo build,
+                                // fall back to fresh per-package execution so every
+                                // test runs.
+                                let all_guards_fresh = run.iter().all(|(_, _, _, bi)| {
+                                    let item = &batched[*bi];
+                                    item.selected_impact.is_none()
+                                        || tier2_guards_fresh(&item.tier2_guards)
+                                });
+                                if !all_guards_fresh {
+                                    reporter.warning(STALE_TIER2_RECOMPUTE_WARNING);
+                                    return Ok(None);
+                                }
                                 let any_list =
                                     run.iter().all(|(_, _, _, bi)| batched[*bi].invocation.list);
                                 reporter.spin(
@@ -2829,21 +2930,9 @@ impl TestArgs {
                                 (exit, part)
                             } else if !shared_db_poisoned && let Some((db, _)) = shared_db.as_mut()
                             {
-                                let item = &batched[batch_idx];
+                                let item = &mut batched[batch_idx];
                                 let resolved = &resolved_projects[item.resolved_idx];
                                 let run_single = (|| -> Result<(ExitCode, TestReport)> {
-                                    let driver_source = render_native_test_driver(
-                                        &item.driver_fn_name,
-                                        &item.framing,
-                                        &item.invocation,
-                                        item.selected_impact.as_ref().map(|s| {
-                                            (s.sites.as_slice(), &s.nested_only, s.known.as_deref())
-                                        }),
-                                        &item.priorities,
-                                        max_concurrency,
-                                        test_timeout_ms,
-                                        item.fail_fast,
-                                    );
                                     let occupied: Vec<PathBuf> = resolved
                                         .package
                                         .files
@@ -2854,70 +2943,121 @@ impl TestArgs {
                                         &resolved.package.root,
                                         &occupied,
                                     );
-                                    db.add_test_driver(item.root, &driver_path, &driver_source)?;
-
-                                    reporter.spin("Checking", "BAML sources");
-                                    let mut linked = {
-                                        let diagnostics = baml_db::ProjectDiagnostics::collect(db);
-                                        let world = match baml_db::CheckedWorld::check(
-                                            &diagnostics,
-                                            item.root,
-                                        ) {
-                                            Ok(world) => world,
-                                            Err(refused) => {
-                                                for diag in refused.errors() {
-                                                    if !reached_refused_errors.contains(diag) {
-                                                        reached_refused_errors.push(diag.clone());
-                                                    }
-                                                }
-                                                return Ok((
-                                                    ExitCode::Failure,
-                                                    TestReport::default(),
-                                                ));
+                                    let exe = loop {
+                                        if item.selected_impact.is_some()
+                                            && !tier2_guards_fresh(&item.tier2_guards)
+                                        {
+                                            item.selected_impact = None;
+                                            item.cache_slot = None;
+                                            replace_why_with_stale_fallback(&mut item.why);
+                                            if !item.invocation.fail_fast_explicit {
+                                                item.fail_fast = FailFast::Off;
                                             }
+                                            reporter.warning(STALE_TIER2_FALLBACK_WARNING);
+                                        }
+                                        let driver_source = render_native_test_driver(
+                                            &item.driver_fn_name,
+                                            &item.framing,
+                                            &item.invocation,
+                                            item.selected_impact.as_ref().map(|s| {
+                                                (
+                                                    s.sites.as_slice(),
+                                                    &s.nested_only,
+                                                    s.known.as_deref(),
+                                                )
+                                            }),
+                                            &item.priorities,
+                                            max_concurrency,
+                                            test_timeout_ms,
+                                            item.fail_fast,
+                                        );
+                                        db.add_test_driver(
+                                            item.root,
+                                            &driver_path,
+                                            &driver_source,
+                                        )?;
+
+                                        reporter.spin("Checking", "BAML sources");
+                                        let mut linked = {
+                                            let diagnostics =
+                                                baml_db::ProjectDiagnostics::collect(db);
+                                            let world = match baml_db::CheckedWorld::check(
+                                                &diagnostics,
+                                                item.root,
+                                            ) {
+                                                Ok(world) => world,
+                                                Err(refused) => {
+                                                    for diag in refused.errors() {
+                                                        if !reached_refused_errors.contains(diag) {
+                                                            reached_refused_errors
+                                                                .push(diag.clone());
+                                                        }
+                                                    }
+                                                    return Ok((
+                                                        ExitCode::Failure,
+                                                        TestReport::default(),
+                                                    ));
+                                                }
+                                            };
+                                            world
+                                                .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
+                                                .map_err(|e| anyhow!("compilation failed: {e}"))?
                                         };
-                                        world
-                                            .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
-                                            .map_err(|e| anyhow!("compilation failed: {e}"))?
+                                        let callables =
+                                            crate::pack_command::collect_native_callables(&linked);
+                                        let driver_target =
+                                            crate::pack_command::find_native_callable(
+                                                &callables,
+                                                &item.driver_fn_name,
+                                            )?
+                                            .ok_or_else(|| {
+                                                anyhow!(
+                                                    "synthetic native test driver `{}` not found",
+                                                    item.driver_fn_name
+                                                )
+                                            })?;
+                                        let roots = baml_cranelift::CompileRoots {
+                                            funcs: vec![driver_target.func_id],
+                                            types: Vec::new(),
+                                            globals: Vec::new(),
+                                        };
+                                        crate::native_build::optimize_for_roots(
+                                            &mut linked,
+                                            &roots,
+                                            opt_level,
+                                        );
+                                        let pack_mode = baml_cranelift::PackMode::Single {
+                                            func: driver_target.func_id,
+                                            display_name: driver_target.display_name.clone(),
+                                        };
+                                        let exe = crate::pack_command::compile_temp_native_exe(
+                                            "baml-test-native-",
+                                            "baml_test_native",
+                                            db,
+                                            item.root,
+                                            &linked,
+                                            &roots,
+                                            &pack_mode,
+                                            &native_flags,
+                                            opt_level,
+                                            reporter,
+                                        )?;
+                                        if item.selected_impact.is_some()
+                                            && !tier2_guards_fresh(&item.tier2_guards)
+                                        {
+                                            item.selected_impact = None;
+                                            item.cache_slot = None;
+                                            replace_why_with_stale_fallback(&mut item.why);
+                                            if !item.invocation.fail_fast_explicit {
+                                                item.fail_fast = FailFast::Off;
+                                            }
+                                            reporter.warning(
+                                                "Rust inputs changed after discovery; rebuilding to run every test",
+                                            );
+                                            continue;
+                                        }
+                                        break exe;
                                     };
-                                    let callables =
-                                        crate::pack_command::collect_native_callables(&linked);
-                                    let driver_target = crate::pack_command::find_native_callable(
-                                        &callables,
-                                        &item.driver_fn_name,
-                                    )?
-                                    .ok_or_else(|| {
-                                        anyhow!(
-                                            "synthetic native test driver `{}` not found",
-                                            item.driver_fn_name
-                                        )
-                                    })?;
-                                    let roots = baml_cranelift::CompileRoots {
-                                        funcs: vec![driver_target.func_id],
-                                        types: Vec::new(),
-                                        globals: Vec::new(),
-                                    };
-                                    crate::native_build::optimize_for_roots(
-                                        &mut linked,
-                                        &roots,
-                                        opt_level,
-                                    );
-                                    let pack_mode = baml_cranelift::PackMode::Single {
-                                        func: driver_target.func_id,
-                                        display_name: driver_target.display_name.clone(),
-                                    };
-                                    let exe = crate::pack_command::compile_temp_native_exe(
-                                        "baml-test-native-",
-                                        "baml_test_native",
-                                        db,
-                                        item.root,
-                                        &linked,
-                                        &roots,
-                                        &pack_mode,
-                                        &native_flags,
-                                        opt_level,
-                                        reporter,
-                                    )?;
                                     reporter.spin(
                                         if item.invocation.list {
                                             "Discovering"
@@ -3029,6 +3169,7 @@ impl TestArgs {
                                     selected: item.selected_impact.clone(),
                                     fail_fast: item.fail_fast,
                                     why: item.why.clone(),
+                                    tier2_guards: item.tier2_guards.clone(),
                                 };
                                 let ran = ProjectSession::open_package(&item.selected).and_then(
                                     |session| {
@@ -3555,14 +3696,16 @@ impl TestArgs {
                             continue;
                         }
 
-                        let precomputed = computed_plan
+                        let mut precomputed = computed_plan
                             .precomputed
                             .remove(&resolved_idx)
                             .unwrap_or(PrecomputedImpact {
                                 selected: None,
                                 fail_fast: invocation.fail_fast,
                                 why: Vec::new(),
+                                tier2_guards: Vec::new(),
                             });
+                        precomputed.invalidate_if_stale(invocation.fail_fast_explicit, reporter);
                         let facts = computed_plan.static_facts.get(&resolved_idx).copied();
                         let lib_overrides_ok = if invocation.native && invocation.recipe.is_none() {
                             let target_triple = crate::native_link::host_target_triple();
@@ -4693,6 +4836,20 @@ struct PrecomputedImpact {
     selected: Option<baml_test_impact::SelectedTests>,
     fail_fast: FailFast,
     why: Vec<WhyPackage>,
+    tier2_guards: Vec<crate::rust::impact::DiscoveryInputGuard>,
+}
+
+impl PrecomputedImpact {
+    fn invalidate_if_stale(&mut self, fail_fast_explicit: bool, reporter: &Reporter) {
+        if self.selected.is_some() && !tier2_guards_fresh(&self.tier2_guards) {
+            self.selected = None;
+            replace_why_with_stale_fallback(&mut self.why);
+            if !fail_fast_explicit {
+                self.fail_fast = FailFast::Off;
+            }
+            reporter.warning(STALE_TIER2_FALLBACK_WARNING);
+        }
+    }
 }
 
 struct WorkspacePlanInput<'a> {
@@ -4776,16 +4933,22 @@ fn resolved_sources(resolved: &ResolvedProject) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Emit single-package selection output and return the narrowed `SelectedTests`.
+/// Emit single-package selection output and return the narrowed `SelectedTests`
+/// together with any Tier 2 discovery input guards.
+#[allow(clippy::too_many_arguments)]
 fn apply_single_impact_selection(
     mut impact: crate::since::Impact,
+    invocation: &TestInvocation,
     fail_fast: &mut FailFast,
     fail_fast_explicit: bool,
     reporter: &Reporter,
     package: Option<&str>,
     since_explicit: bool,
     why_out: Option<&mut Vec<WhyPackage>>,
-) -> Option<baml_test_impact::SelectedTests> {
+) -> (
+    Option<baml_test_impact::SelectedTests>,
+    Vec<crate::rust::impact::DiscoveryInputGuard>,
+) {
     impact.verify_tier2_freshness();
     let in_package = package.map_or_else(String::new, |name| format!(" of `{name}`"));
     match impact.selection {
@@ -4814,7 +4977,7 @@ fn apply_single_impact_selection(
             if !fail_fast_explicit {
                 *fail_fast = FailFast::Off;
             }
-            None
+            (None, Vec::new())
         }
         baml_test_impact::Selection::Some(selected) => {
             if let Some(why) = why_out {
@@ -4823,6 +4986,7 @@ fn apply_single_impact_selection(
                     &impact.rev,
                     &selected,
                     &impact.assumptions,
+                    invocation,
                 ));
             }
             if package.is_none() || selected.total > 0 || !selected.sites.is_empty() {
@@ -4838,10 +5002,10 @@ fn apply_single_impact_selection(
                         .map_or_else(String::new, |note| format!(", {note}")),
                 ));
             }
-            if let Some(warning) = avoidable_selection(&selected, &impact.assumptions) {
+            if let Some(warning) = avoidable_selection(&selected, &impact.assumptions, invocation) {
                 reporter.warning(warning);
             }
-            Some(selected)
+            (Some(selected), impact.tier2_guards)
         }
     }
 }
@@ -4860,6 +5024,7 @@ struct WorkspaceNarrowedEntry {
     rev: String,
     selected: baml_test_impact::SelectedTests,
     assumptions: baml_test_impact::Assumptions,
+    invocation: TestInvocation,
 }
 
 #[derive(Default)]
@@ -4963,9 +5128,10 @@ impl ComputedWorkspacePlan {
             let avoid_refs: Vec<(
                 &baml_test_impact::SelectedTests,
                 &baml_test_impact::Assumptions,
+                &TestInvocation,
             )> = narrowed_entries
                 .iter()
-                .map(|e| (&e.selected, &e.assumptions))
+                .map(|e| (&e.selected, &e.assumptions, &e.invocation))
                 .collect();
             if let Some(warning) = avoidable_selection_many(&avoid_refs) {
                 reporter.warning(warning);
@@ -5044,6 +5210,7 @@ fn compute_workspace_impacts(
                     selected: None,
                     fail_fast: item.invocation.fail_fast,
                     why: Vec::new(),
+                    tier2_guards: Vec::new(),
                 },
             );
             continue;
@@ -5099,6 +5266,7 @@ fn compute_workspace_impacts(
                         selected: None,
                         fail_fast,
                         why,
+                        tier2_guards: Vec::new(),
                     },
                 );
             }
@@ -5109,6 +5277,7 @@ fn compute_workspace_impacts(
                         &impact.rev,
                         &selected,
                         &impact.assumptions,
+                        item.invocation,
                     ));
                 }
                 if selected.total > 0 || !selected.sites.is_empty() {
@@ -5118,6 +5287,7 @@ fn compute_workspace_impacts(
                         rev: impact.rev,
                         selected: selected.clone(),
                         assumptions: impact.assumptions,
+                        invocation: item.invocation.clone(),
                     });
                 }
                 plan.precomputed.insert(
@@ -5126,6 +5296,7 @@ fn compute_workspace_impacts(
                         selected: Some(selected),
                         fail_fast,
                         why,
+                        tier2_guards: impact.tier2_guards,
                     },
                 );
             }
@@ -5968,100 +6139,24 @@ fn rust_since_context(
     })
 }
 
-/// Join the background impact-analysis thread, render its selection note or
-/// fallback warnings, adjust `fail_fast` on fallback, and return the narrowed
-/// selection (or `Err(())` when impact analysis itself failed).
-#[allow(clippy::too_many_arguments)]
-fn resolve_impact_selection(
-    impact: Option<std::thread::JoinHandle<Result<crate::since::Impact>>>,
-    fail_fast: &mut FailFast,
-    fail_fast_explicit: bool,
-    reporter: &Reporter,
-    emit_selection: bool,
-    package: Option<&str>,
-    since_explicit: bool,
-    why_out: Option<&mut Vec<WhyPackage>>,
-) -> std::result::Result<Option<baml_test_impact::SelectedTests>, ()> {
-    let Some(thread) = impact else {
-        return Ok(None);
-    };
-    let mut impact = match thread.join() {
-        Ok(Ok(impact)) => impact,
-        Ok(Err(e)) => {
-            crate::reporter::print_anyhow_error(&e);
-            return Err(());
-        }
-        Err(_) => {
-            warn_analysis_panicked(reporter, "test impact analysis", "running every test");
-            // The fallback promises every test, so the default cutoff
-            // must not skip any.
-            if !fail_fast_explicit {
-                *fail_fast = FailFast::Off;
-            }
-            return Ok(None);
-        }
-    };
-    impact.verify_tier2_freshness();
-    if !emit_selection {
-        return Ok(None);
-    }
-    let in_package = package.map_or_else(String::new, |name| format!(" of `{name}`"));
-    match impact.selection {
-        baml_test_impact::Selection::All { reasons } => {
-            if let Some(why) = why_out {
-                why.push(WhyPackage {
-                    package: package.map(str::to_owned),
-                    since: impact.rev.clone(),
-                    fallback_reasons: reasons.clone(),
-                    selected: Vec::new(),
-                    blockers: Vec::new(),
-                });
-            }
-            // Nothing to act on, unless the change to select by was chosen.
-            if impact.uses_others && !since_explicit {
-                crate::reporter::print_note(format_args!(
-                    "Selected every test{in_package}, because it uses code of other packages"
-                ));
-            } else {
-                for reason in reasons {
-                    reporter.warning(format_args!(
-                        "running every test{in_package}, since changes since `{}` cannot be narrowed: {reason}",
-                        impact.rev
-                    ));
-                }
-            }
-            if !fail_fast_explicit {
-                *fail_fast = FailFast::Off;
-            }
-            Ok(None)
-        }
-        baml_test_impact::Selection::Some(selected) => {
-            if let Some(why) = why_out {
-                why.push(build_why_package(
-                    package,
-                    &impact.rev,
-                    &selected,
-                    &impact.assumptions,
-                ));
-            }
-            if package.is_none() || selected.total > 0 || !selected.sites.is_empty() {
-                crate::reporter::print_note(format_args!(
-                    "Selected {} of {} test declarations{in_package} affected by changes since `{}`{}{}; `baml test --all` runs every test",
-                    selected.selected_count(),
-                    selected.total,
-                    impact.rev,
-                    reason_breakdown(&selected.reasons),
-                    impact
-                        .assumptions
-                        .describe()
-                        .map_or_else(String::new, |note| format!(", {note}")),
-                ));
-            }
-            if let Some(warning) = avoidable_selection(&selected, &impact.assumptions) {
-                reporter.warning(warning);
-            }
-            Ok(Some(selected))
-        }
+fn tier2_guards_fresh(guards: &[crate::rust::impact::DiscoveryInputGuard]) -> bool {
+    guards
+        .iter()
+        .all(crate::rust::impact::DiscoveryInputGuard::still_matches)
+}
+
+const STALE_TIER2_FALLBACK_REASON: &str =
+    "Rust sources or build configuration changed after discovery";
+const STALE_TIER2_FALLBACK_WARNING: &str =
+    "Rust inputs changed after discovery; running every test";
+const STALE_TIER2_RECOMPUTE_WARNING: &str =
+    "Rust inputs changed after discovery; recomputing test selection in fresh package sessions";
+
+fn replace_why_with_stale_fallback(why: &mut [WhyPackage]) {
+    for entry in why {
+        entry.selected.clear();
+        entry.blockers.clear();
+        entry.fallback_reasons = vec![STALE_TIER2_FALLBACK_REASON.to_owned()];
     }
 }
 
@@ -6266,23 +6361,217 @@ fn reason_breakdown_iter<'a>(
     }
 }
 
+/// Glob matcher mirroring `testing/registry.baml`'s `_glob_match`.
+fn test_selector_matches(subject: &str, pattern: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return subject.contains(pattern);
+    }
+    let first = parts[0];
+    let last = parts[parts.len() - 1];
+    if !subject.starts_with(first) || !subject.ends_with(last) {
+        return false;
+    }
+    let start = first.len();
+    let Some(end_limit) = subject.len().checked_sub(last.len()) else {
+        return false;
+    };
+    if start > end_limit {
+        return false;
+    }
+    let mut pos = start;
+    for part in &parts[1..parts.len() - 1] {
+        if !part.is_empty() {
+            let Some(idx) = subject[pos..end_limit].find(part) else {
+                return false;
+            };
+            pos += idx + part.len();
+        }
+    }
+    true
+}
+
+/// Extract the unnumbered canonical runtime ID (`<owner>::<name>`) for a
+/// statically named test/testset declaration key, ignoring any analyzer `#N`
+/// suffix so numbering can be computed with the runtime's separate leaf and
+/// testset registration counters.
+fn decl_base_canonical_id(decl: &str) -> Option<String> {
+    let (rel, rest) = decl.split_once("::test:")?;
+    let raw = rest
+        .rsplit_once('#')
+        .filter(|(_, suffix)| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(rest, |(head, _)| head)
+        .trim();
+    let name: String = serde_json::from_str(raw).ok()?;
+    let owner = baml_db::namespace::namespace_path(std::path::Path::new(rel))
+        .iter()
+        .fold("root".to_string(), |owner, seg| format!("{owner}.{seg}"));
+    Some(format!("{owner}::{name}"))
+}
+
+/// Mirrors `_claim_test_name` in `testing/registry.baml`: numbers duplicates as
+/// `name`, `name#2`, `name#3`, ... and counts every `#`-delimited prefix.
+fn claim_runtime_test_name(
+    counts: &mut std::collections::HashMap<String, usize>,
+    full_name: &str,
+) -> String {
+    let count = counts.get(full_name).copied().unwrap_or(0);
+    let final_name = if count > 0 {
+        format!("{full_name}#{}", count + 1)
+    } else {
+        full_name.to_owned()
+    };
+    let mut parts = final_name.split('#');
+    if let Some(first) = parts.next() {
+        let mut counted = first.to_owned();
+        for part in parts {
+            *counts.entry(counted.clone()).or_default() += 1;
+            counted.push('#');
+            counted.push_str(part);
+        }
+        *counts.entry(counted).or_default() += 1;
+    }
+    final_name
+}
+
+/// Compute exact runtime canonical IDs for every statically named test/testset
+/// root using separate leaf and testset counters in package registration order,
+/// matching `TestRegistry::register_test_at` and `register_test_set_at`.
+fn canonical_ids_for_selection(
+    selected: &baml_test_impact::SelectedTests,
+) -> std::collections::HashMap<String, String> {
+    let mut test_counts = std::collections::HashMap::new();
+    let mut testset_counts = std::collections::HashMap::new();
+    let mut out = std::collections::HashMap::new();
+    if selected.ordered_roots.is_empty() {
+        for decl in selected.reasons.keys() {
+            let is_testset = selected.testsets.contains(decl.as_str());
+            if let Some(base) = decl_base_canonical_id(decl) {
+                let counts = if is_testset {
+                    &mut testset_counts
+                } else {
+                    &mut test_counts
+                };
+                out.insert(decl.clone(), claim_runtime_test_name(counts, &base));
+            }
+        }
+        return out;
+    }
+    for (decl, is_testset) in &selected.ordered_roots {
+        if let Some(base) = decl_base_canonical_id(decl) {
+            let counts = if *is_testset {
+                &mut testset_counts
+            } else {
+                &mut test_counts
+            };
+            out.insert(decl.clone(), claim_runtime_test_name(counts, &base));
+        }
+    }
+    out
+}
+
+fn decl_layer_matches(id: &str, is_testset: bool, include: &[String], exclude: &[String]) -> bool {
+    if is_testset {
+        let descendant_prefix = format!("{id}::");
+        // Mirrors `_subtree_excluded` in `testing/registry.baml`:
+        // only exclude a testset when the pattern provably excludes every
+        // descendant below `id::` (never from a container-only glob like `*suite`).
+        for pat in exclude {
+            if (!pat.contains('*') && descendant_prefix.contains(pat.as_str()))
+                || (pat.ends_with('*') && test_selector_matches(&descendant_prefix, pat))
+            {
+                return false;
+            }
+        }
+        if include.is_empty() {
+            return true;
+        }
+        // Mirrors `_pattern_may_match_descendant` in `testing/registry.baml`:
+        // plain substring selectors can match any future child name, and globs
+        // must have a literal prefix compatible with `id::`.
+        return include.iter().any(|pat| match pat.find('*') {
+            None => true,
+            Some(star) => {
+                let literal = &pat[..star];
+                descendant_prefix.starts_with(literal) || literal.starts_with(&descendant_prefix)
+            }
+        });
+    }
+    // Mirrors `_leaf_selected` in `testing/registry.baml`.
+    for pat in exclude {
+        if test_selector_matches(id, pat) {
+            return false;
+        }
+    }
+    if include.is_empty() {
+        return true;
+    }
+    include.iter().any(|pat| test_selector_matches(id, pat))
+}
+
+fn why_decl_passes_filters(
+    decl: &str,
+    is_testset: bool,
+    canonical_ids: &std::collections::HashMap<String, String>,
+    invocation: &TestInvocation,
+) -> bool {
+    if invocation.profile_include.is_empty()
+        && invocation.profile_exclude.is_empty()
+        && invocation.cli_include.is_empty()
+        && invocation.cli_exclude.is_empty()
+    {
+        return true;
+    }
+    let Some(id) = canonical_ids.get(decl) else {
+        // Dynamic test names cannot be resolved statically; keep conservatively.
+        return true;
+    };
+    decl_layer_matches(
+        id,
+        is_testset,
+        &invocation.profile_include,
+        &invocation.profile_exclude,
+    ) && decl_layer_matches(
+        id,
+        is_testset,
+        &invocation.cli_include,
+        &invocation.cli_exclude,
+    )
+}
+
 /// Build the structured `--why` explanation and ranked pruning-blocker list
-/// for one narrowed package.
+/// for one narrowed package, applying active profile and CLI `--include` /
+/// `--exclude` filters so filtered-out declarations are not reported as
+/// selected tests or pruning blockers.
 fn build_why_package(
     package: Option<&str>,
     since: &str,
     selected: &baml_test_impact::SelectedTests,
     assumptions: &baml_test_impact::Assumptions,
+    invocation: &TestInvocation,
 ) -> WhyPackage {
     use std::collections::BTreeMap;
 
     use baml_test_impact::Reason;
 
-    let selected_tests: Vec<WhyTest> = selected
+    let canonical_ids = canonical_ids_for_selection(selected);
+    let filtered_reasons: Vec<(&String, &Reason)> = selected
         .reasons
         .iter()
+        .filter(|(decl, _)| {
+            why_decl_passes_filters(
+                decl,
+                selected.testsets.contains(decl.as_str()),
+                &canonical_ids,
+                invocation,
+            )
+        })
+        .collect();
+
+    let selected_tests: Vec<WhyTest> = filtered_reasons
+        .iter()
         .map(|(decl, reason)| WhyTest {
-            declaration: decl.clone(),
+            declaration: (*decl).clone(),
             reason: reason.to_string(),
         })
         .collect();
@@ -6291,7 +6580,7 @@ fn build_why_package(
     let mut globals: BTreeMap<&str, usize> = BTreeMap::new();
     let mut captured_locals: BTreeMap<&str, usize> = BTreeMap::new();
     let mut effects: BTreeMap<&str, usize> = BTreeMap::new();
-    for reason in selected.reasons.values() {
+    for (_, reason) in filtered_reasons {
         match reason {
             Reason::Added
             | Reason::Changed
@@ -6360,7 +6649,7 @@ fn build_why_package(
             kind: "unannotated rust",
             name: func.to_owned(),
             tests: count,
-            suggestion: "add `//baml:effects none` (or specific tags like `//baml:effects FsRead`) above this declaration".to_owned(),
+            suggestion: "verify this function's effects and add `//baml:effects none` only if it is pure, or specific tags like `//baml:effects FsRead` above this declaration".to_owned(),
         });
     }
     for (capture, count) in captured_locals {
@@ -6422,14 +6711,16 @@ const AVOIDABLE_SHARE: f64 = 0.10;
 fn avoidable_selection(
     selected: &baml_test_impact::SelectedTests,
     assumptions: &baml_test_impact::Assumptions,
+    invocation: &TestInvocation,
 ) -> Option<String> {
-    avoidable_selection_many(&[(selected, assumptions)])
+    avoidable_selection_many(&[(selected, assumptions, invocation)])
 }
 
 fn avoidable_selection_many(
     items: &[(
         &baml_test_impact::SelectedTests,
         &baml_test_impact::Assumptions,
+        &TestInvocation,
     )],
 ) -> Option<String> {
     use std::collections::BTreeMap;
@@ -6444,12 +6735,21 @@ fn avoidable_selection_many(
     let mut effects: BTreeMap<&str, usize> = BTreeMap::new();
     let mut ignorable = std::collections::BTreeSet::new();
 
-    for &(selected, assumptions) in items {
+    for &(selected, assumptions, invocation) in items {
         total_decls += selected.total;
         if !assumptions.isolated_globals {
             any_not_isolated_globals = true;
         }
-        for reason in selected.reasons.values() {
+        let canonical_ids = canonical_ids_for_selection(selected);
+        for (decl, reason) in &selected.reasons {
+            if !why_decl_passes_filters(
+                decl,
+                selected.testsets.contains(decl.as_str()),
+                &canonical_ids,
+                invocation,
+            ) {
+                continue;
+            }
             let (named, unannotated, through_global) = match reason {
                 Reason::Added
                 | Reason::Changed
@@ -6565,7 +6865,7 @@ fn avoidable_selection_many(
     );
     if unannotated_tests > 0 {
         message.push_str(
-            "\n  Add `//baml:effects none` (or specific tags like `//baml:effects FsRead`) above those `rust function` declarations so `baml test` can prune tests that call them; run `baml test --list --why` for details.",
+            "\n  Verify each `rust function`'s effects and add `//baml:effects none` only if it is pure (or specific tags like `//baml:effects FsRead`) above those declarations so `baml test` can prune tests that call them; run `baml test --list --why` for details.",
         );
     }
     if !advice.is_empty() {
@@ -7508,15 +7808,41 @@ args = ["--color", "never", "--log", "warn"]
             reasons,
             total: 2,
             known: None,
+            testsets: std::collections::BTreeSet::new(),
+            ordered_roots: Vec::new(),
         };
         let assumptions = Assumptions::default();
 
+        // `build_why_package` must classify them as "captured local" rather than "mutable global".
+        let inv = TestInvocation {
+            package: None,
+            profile_include: Vec::new(),
+            profile_exclude: Vec::new(),
+            cli_include: Vec::new(),
+            cli_exclude: Vec::new(),
+            list: true,
+            fail_fast: FailFast::Off,
+            fail_fast_explicit: false,
+            fail_fast_ratio: 0.25,
+            since: Some("HEAD".to_string()),
+            since_explicit: true,
+            narrow: true,
+            no_prioritization: false,
+            why: true,
+            assumptions: Assumptions::default(),
+            native: false,
+            recipe: None,
+            opt: None,
+            native_flags: Default::default(),
+            no_cache: false,
+            output: Default::default(),
+            logs: LogFilter::Info,
+        };
         // Captured locals cannot be suppressed by `assume_isolated_globals`, so
         // `avoidable_selection` must not emit a misleading global-isolation hint.
-        assert!(avoidable_selection(&selected, &assumptions).is_none());
+        assert!(avoidable_selection(&selected, &assumptions, &inv).is_none());
 
-        // `build_why_package` must classify them as "captured local" rather than "mutable global".
-        let why = build_why_package(Some("pkg"), "HEAD", &selected, &assumptions);
+        let why = build_why_package(Some("pkg"), "HEAD", &selected, &assumptions, &inv);
         assert_eq!(why.blockers.len(), 1);
         assert_eq!(why.blockers[0].kind, "captured local");
         assert_eq!(why.blockers[0].name, "$capture:suite::x");
@@ -7551,15 +7877,41 @@ args = ["--color", "never", "--log", "warn"]
             reasons,
             total: 1,
             known: None,
+            testsets: std::collections::BTreeSet::new(),
+            ordered_roots: Vec::new(),
         };
         let assumptions = Assumptions::default();
 
-        let why = build_why_package(Some("pkg"), "HEAD", &selected, &assumptions);
+        let inv = TestInvocation {
+            package: None,
+            profile_include: Vec::new(),
+            profile_exclude: Vec::new(),
+            cli_include: Vec::new(),
+            cli_exclude: Vec::new(),
+            list: true,
+            fail_fast: FailFast::Off,
+            fail_fast_explicit: false,
+            fail_fast_ratio: 0.25,
+            since: Some("HEAD".to_string()),
+            since_explicit: true,
+            narrow: true,
+            no_prioritization: false,
+            why: true,
+            assumptions: Assumptions::default(),
+            native: false,
+            recipe: None,
+            opt: None,
+            native_flags: Default::default(),
+            no_cache: false,
+            output: Default::default(),
+            logs: LogFilter::Info,
+        };
+        let why = build_why_package(Some("pkg"), "HEAD", &selected, &assumptions, &inv);
         assert_eq!(why.blockers.len(), 1);
         assert_eq!(why.blockers[0].kind, "effect");
         assert_eq!(why.blockers[0].name, "FsWrite");
 
-        let msg = avoidable_selection(&selected, &assumptions)
+        let msg = avoidable_selection(&selected, &assumptions, &inv)
             .expect("external RequiredWriter with FsWrite should produce a warning");
         assert!(msg.contains("FsWrite: 1"), "unexpected msg: {msg}");
         assert!(
@@ -7584,6 +7936,307 @@ args = ["--color", "never", "--log", "warn"]
             reasons: empty_reasons,
             ..selected
         };
-        assert!(avoidable_selection(&empty_selected, &assumptions).is_none());
+        assert!(avoidable_selection(&empty_selected, &assumptions, &inv).is_none());
+    }
+
+    #[test]
+    fn build_why_package_respects_cli_exclude_and_include_filters() {
+        let mut reasons = std::collections::BTreeMap::new();
+        reasons.insert(
+            "main.baml::test:\"env_a\"".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        reasons.insert(
+            "main.baml::test:\"env_b\"".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        let selected = baml_test_impact::SelectedTests {
+            sites: vec!["s1".to_string(), "s2".to_string()],
+            nested_only: std::collections::BTreeMap::new(),
+            site_filters: std::collections::BTreeMap::new(),
+            total: 2,
+            known: None,
+            testsets: std::collections::BTreeSet::new(),
+            ordered_roots: Vec::new(),
+            reasons,
+        };
+        let mut inv = TestInvocation {
+            package: None,
+            profile_include: Vec::new(),
+            profile_exclude: Vec::new(),
+            cli_include: Vec::new(),
+            cli_exclude: vec!["env_b".to_string()],
+            list: true,
+            fail_fast: FailFast::Off,
+            fail_fast_explicit: false,
+            fail_fast_ratio: 0.25,
+            since: Some("HEAD".to_string()),
+            since_explicit: true,
+            narrow: true,
+            no_prioritization: false,
+            why: true,
+            assumptions: baml_test_impact::Assumptions::default(),
+            native: false,
+            recipe: None,
+            opt: None,
+            native_flags: Default::default(),
+            no_cache: false,
+            output: Default::default(),
+            logs: LogFilter::Info,
+        };
+
+        let why = build_why_package(
+            None,
+            "HEAD",
+            &selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why.selected.len(), 1);
+        assert_eq!(why.selected[0].declaration, "main.baml::test:\"env_a\"");
+        assert_eq!(why.blockers.len(), 1);
+        assert_eq!(why.blockers[0].name, "EnvRead");
+        assert_eq!(why.blockers[0].tests, 1);
+
+        inv.cli_exclude.clear();
+        inv.cli_include = vec!["env_b".to_string()];
+        let why_inc = build_why_package(
+            None,
+            "HEAD",
+            &selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why_inc.selected.len(), 1);
+        assert_eq!(why_inc.selected[0].declaration, "main.baml::test:\"env_b\"");
+        assert_eq!(why_inc.blockers[0].tests, 1);
+
+        // Descendant-only exclude patterns (`root::env_a::*`, `env_a::`) must NOT
+        // exclude the top-level leaf `root::env_a`, matching runtime registry rules.
+        inv.cli_include.clear();
+        inv.cli_exclude = vec!["root::env_a::*".to_string(), "env_a::".to_string()];
+        let why_leaf = build_why_package(
+            None,
+            "HEAD",
+            &selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why_leaf.selected.len(), 2);
+
+        // Descendant-only include patterns (`root::env_a::child`, `root::env_a::*`)
+        // must NOT select the top-level leaf `root::env_a`.
+        inv.cli_exclude.clear();
+        inv.cli_include = vec![
+            "root::env_a::child".to_string(),
+            "root::env_a::*".to_string(),
+        ];
+        let why_leaf_inc = build_why_package(
+            None,
+            "HEAD",
+            &selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert!(why_leaf_inc.selected.is_empty());
+        assert!(
+            avoidable_selection(&selected, &baml_test_impact::Assumptions::default(), &inv)
+                .is_none(),
+            "avoidable_selection must ignore tests filtered out by CLI include/exclude"
+        );
+
+        // Testsets DO match descendant subtree exclude and include patterns.
+        let mut ts_reasons = std::collections::BTreeMap::new();
+        ts_reasons.insert(
+            "main.baml::test:\"suite\"".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        let ts_selected = baml_test_impact::SelectedTests {
+            sites: vec!["s1".to_string()],
+            nested_only: std::collections::BTreeMap::new(),
+            site_filters: std::collections::BTreeMap::new(),
+            total: 1,
+            known: None,
+            testsets: std::collections::BTreeSet::from(["main.baml::test:\"suite\"".to_string()]),
+            ordered_roots: Vec::new(),
+            reasons: ts_reasons,
+        };
+        inv.cli_include.clear();
+        inv.cli_exclude = vec!["root::suite::*".to_string()];
+        let why_ts_excl = build_why_package(
+            None,
+            "HEAD",
+            &ts_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert!(why_ts_excl.selected.is_empty());
+
+        // A container-only glob (`root::*suite`) does NOT prove descendants are
+        // excluded (e.g. `root::suite::child` does not end in `suite`).
+        inv.cli_exclude = vec!["root::*suite".to_string()];
+        let why_ts_container_glob = build_why_package(
+            None,
+            "HEAD",
+            &ts_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why_ts_container_glob.selected.len(), 1);
+
+        // Plain child includes (`child`) keep testsets eligible, while
+        // incompatible glob prefixes (`root::other::*`) exclude them.
+        inv.cli_exclude.clear();
+        inv.cli_include = vec!["child".to_string()];
+        let why_ts_plain = build_why_package(
+            None,
+            "HEAD",
+            &ts_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why_ts_plain.selected.len(), 1);
+
+        inv.cli_include = vec!["root::other::*".to_string()];
+        let why_ts_other_glob = build_why_package(
+            None,
+            "HEAD",
+            &ts_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert!(why_ts_other_glob.selected.is_empty());
+
+        inv.cli_include = vec!["root::suite::child".to_string()];
+        let why_ts_inc = build_why_package(
+            None,
+            "HEAD",
+            &ts_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why_ts_inc.selected.len(), 1);
+
+        // Folder namespaces follow `baml_base::namespace::namespace_path` (`root.<dir>::<name>`).
+        let mut ns_reasons = std::collections::BTreeMap::new();
+        ns_reasons.insert(
+            "oauth/login.baml::test:\"same\"".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        let ns_selected = baml_test_impact::SelectedTests {
+            sites: vec!["s1".to_string()],
+            nested_only: std::collections::BTreeMap::new(),
+            site_filters: std::collections::BTreeMap::new(),
+            total: 1,
+            known: None,
+            testsets: std::collections::BTreeSet::new(),
+            ordered_roots: Vec::new(),
+            reasons: ns_reasons,
+        };
+        inv.cli_include.clear();
+        inv.cli_exclude = vec!["root.oauth::same".to_string()];
+        let why_ns = build_why_package(
+            None,
+            "HEAD",
+            &ns_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert!(why_ns.selected.is_empty());
+        assert!(why_ns.blockers.is_empty());
+
+        // Same-kind duplicate declarations (`#1` in analyzer) map to runtime `#2` IDs,
+        // while a leaf `test "same"` followed by `testset "same"` keep separate counters
+        // so the testset stays `root::same` (matching `testing/registry.baml`).
+        let mut dup_reasons = std::collections::BTreeMap::new();
+        dup_reasons.insert(
+            "main.baml::test:\"same\"".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        dup_reasons.insert(
+            "main.baml::test:\"same\"#1".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        let dup_selected = baml_test_impact::SelectedTests {
+            sites: vec!["s1".to_string(), "s2".to_string()],
+            nested_only: std::collections::BTreeMap::new(),
+            site_filters: std::collections::BTreeMap::new(),
+            total: 2,
+            known: None,
+            testsets: std::collections::BTreeSet::new(),
+            ordered_roots: vec![
+                ("main.baml::test:\"same\"".to_string(), false),
+                ("main.baml::test:\"same\"#1".to_string(), false),
+            ],
+            reasons: dup_reasons,
+        };
+        inv.cli_include.clear();
+        inv.cli_exclude = vec!["root::same#2".to_string()];
+        let why_dup = build_why_package(
+            None,
+            "HEAD",
+            &dup_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why_dup.selected.len(), 1);
+        assert_eq!(why_dup.selected[0].declaration, "main.baml::test:\"same\"");
+        assert_eq!(why_dup.blockers.len(), 1);
+        assert_eq!(why_dup.blockers[0].tests, 1);
+
+        // Mixed leaf `test "same"` + `testset "same"` (#1 in analyzer): testset stays `root::same`.
+        let mut mixed_reasons = std::collections::BTreeMap::new();
+        mixed_reasons.insert(
+            "main.baml::test:\"same\"#1".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        let mixed_selected = baml_test_impact::SelectedTests {
+            sites: vec!["s2".to_string()],
+            nested_only: std::collections::BTreeMap::new(),
+            site_filters: std::collections::BTreeMap::new(),
+            total: 2,
+            known: None,
+            testsets: std::collections::BTreeSet::from(["main.baml::test:\"same\"#1".to_string()]),
+            ordered_roots: vec![
+                ("main.baml::test:\"same\"".to_string(), false),
+                ("main.baml::test:\"same\"#1".to_string(), true),
+            ],
+            reasons: mixed_reasons,
+        };
+        inv.cli_include.clear();
+        inv.cli_exclude = vec!["root::same::*".to_string()];
+        let why_mixed = build_why_package(
+            None,
+            "HEAD",
+            &mixed_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert!(
+            why_mixed.selected.is_empty(),
+            "testset following same-named leaf must remain root::same and match root::same::*"
+        );
+        assert!(why_mixed.blockers.is_empty());
     }
 }

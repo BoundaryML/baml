@@ -305,6 +305,7 @@ pub(crate) fn narrow_with_tier2(
 ) -> Vec<DiscoveryInputGuard> {
     narrow_with_tier2_roots(db, &[root], top, base_commit, ctx, impact)
         .into_values()
+        .flatten()
         .collect()
 }
 
@@ -312,9 +313,10 @@ pub(crate) fn narrow_with_tier2(
 /// `Home` so `sync_all` + `build_program` runs at most once per consumer home
 /// and outside path dependencies always remain read-only.
 ///
-/// Only narrows packages whose Rust inputs and watched files were verified
-/// unchanged across the discovery Cargo build, returning a [`DiscoveryInputGuard`]
-/// per narrowed [`SourceRoot`].
+/// Only narrows packages whose discovery program's Rust inputs and watched
+/// files (including baseline siblings) were verified unchanged across the
+/// discovery Cargo build, returning all [`DiscoveryInputGuard`]s for each
+/// narrowed [`SourceRoot`]'s discovery program.
 pub(crate) fn narrow_with_tier2_roots(
     db: &ProjectDatabase,
     roots: &[SourceRoot],
@@ -322,7 +324,7 @@ pub(crate) fn narrow_with_tier2_roots(
     base_commit: &str,
     ctx: &RustSinceContext,
     impact: &mut RustImpact,
-) -> HashMap<SourceRoot, DiscoveryInputGuard> {
+) -> HashMap<SourceRoot, Vec<DiscoveryInputGuard>> {
     let mut guards = HashMap::new();
     let dirty_roots: HashSet<SourceRoot> = impact
         .packages
@@ -451,6 +453,12 @@ pub(crate) fn narrow_with_tier2_roots(
             .iter()
             .filter_map(|&sr| dunce::canonicalize(db.root_directory(sr)).ok())
             .collect();
+        // Acquire the workspace build lock BEFORE `sync_all` so Tier 2 discovery
+        // never rewrites `.baml/rust/generated/` while a concurrent ordinary
+        // native build is running Cargo. Strict lock order: `build_lock` -> `.baml/rust/lock`.
+        let Ok((build_lock, build_locked)) = super::build::lock_workspace_build(&home.dir) else {
+            continue;
+        };
         let Ok(all_packages) = sync_all(db, &build_roots, &home) else {
             continue;
         };
@@ -483,9 +491,14 @@ pub(crate) fn narrow_with_tier2_roots(
             },
             reporter: &quiet_reporter,
         };
-        let Ok(mut built) =
-            build_program_for_discovery(&direct_packages, &all_packages, &home, &build_cfg)
-        else {
+        let Ok(built) = build_program_for_discovery(
+            &direct_packages,
+            &all_packages,
+            &home,
+            &build_cfg,
+            build_lock,
+            build_locked,
+        ) else {
             continue;
         };
         // When workspace-wide Cargo feature sharing is disabled and multiple Rust
@@ -506,6 +519,26 @@ pub(crate) fn narrow_with_tier2_roots(
             continue;
         };
 
+        // Require EVERY package compiled into the discovery program (both
+        // candidates and any baseline siblings included to reproduce
+        // program-wide link inputs / Linux constructors) to have a verified
+        // discovery guard matching the exact configuration identity that
+        // selected `base_snap`.
+        let all_direct_verified = direct_packages.iter().all(|pkg| {
+            let pkg_dir = real_path(&pkg.dir);
+            built.discovery_guards.get(&pkg_dir).is_some_and(|guard| {
+                guard.cargo_config_fingerprint == cargo_config_fingerprint
+                    && guard.profile == profile
+                    && guard.triple == ctx.target_triple
+                    && guard.rust_options.strict == ctx.rust.strict
+            })
+        });
+        if !all_direct_verified {
+            continue;
+        }
+        let program_guards: Vec<DiscoveryInputGuard> =
+            built.discovery_guards.values().cloned().collect();
+
         for Tier2Candidate {
             root: sr,
             pkg_dir,
@@ -513,19 +546,7 @@ pub(crate) fn narrow_with_tier2_roots(
             connectors,
         } in candidates
         {
-            let Some(guard) = built.discovery_guards.remove(&pkg_dir) else {
-                continue;
-            };
-            // Require the discovery build to have been verified under the exact
-            // same configuration identity (`cargo_config_fingerprint`, `profile`,
-            // `target_triple`, `strict`) that selected `base_snap` so a Cargo
-            // config edit between baseline lookup and the locked build cannot
-            // compare mismatched configurations.
-            if guard.cargo_config_fingerprint != cargo_config_fingerprint
-                || guard.profile != profile
-                || guard.triple != ctx.target_triple
-                || guard.rust_options.strict != ctx.rust.strict
-            {
+            if !built.discovery_guards.contains_key(&pkg_dir) {
                 continue;
             }
             let Some(base_pkg) = base_snap.package_hashes_for(&pkg_key, &built.program_name) else {
@@ -543,7 +564,7 @@ pub(crate) fn narrow_with_tier2_roots(
                 head_pkg.with_build_context(built.shared_features, link_fingerprint.to_owned());
             let narrowed = symbol_hash::diff_package_hashes(base_pkg, &head_pkg);
             if narrowed != PackageRustImpact::DirtyAll {
-                guards.insert(sr, guard);
+                guards.insert(sr, program_guards.clone());
             }
             impact.packages.insert(sr, narrowed);
         }

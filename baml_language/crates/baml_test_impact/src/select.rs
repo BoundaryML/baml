@@ -99,6 +99,12 @@ pub struct SelectedTests {
     /// change is empty and no analysis ran. A registration whose site is not
     /// here is one the analysis did not see, and the registry keeps it.
     pub known: Option<Vec<String>>,
+    /// Selected root keys that are `testset` containers (rather than leaf `test`s).
+    pub testsets: BTreeSet<String>,
+    /// Every top-level head test/testset root in `(file, index)` registration
+    /// order: `(root_key, is_testset)`. Used by CLI `--why` filtering to assign
+    /// exact runtime canonical IDs with separate leaf and testset counters.
+    pub ordered_roots: Vec<(String, bool)>,
 }
 
 impl SelectedTests {
@@ -802,6 +808,7 @@ pub fn select(
                             &required_writer,
                             assumptions,
                         );
+                        selected.testsets.insert(root.key.clone());
                         selected.reasons.insert(root.key.clone(), reason);
                     }
                 }
@@ -811,6 +818,31 @@ pub fn select(
     }
     selected.sites.sort();
     selected.sites.dedup();
+    let mut ordered: Vec<(&str, usize, &str, bool)> = head
+        .roots
+        .iter()
+        .filter(|root| root.parent.is_none())
+        .filter_map(|root| {
+            let (site, is_testset) = match &root.kind {
+                RootKind::Test { site, .. } => (site.as_str(), false),
+                RootKind::TestSet { site, .. } => (site.as_str(), true),
+                RootKind::Initializer => return None,
+            };
+            let (_, idx) = site.rsplit_once('#')?;
+            let idx = idx.parse::<usize>().ok()?;
+            // Order by original root-relative source path (matching
+            // `baml_compiler2_hir::package_test_files`), NOT by the encoded
+            // site key where punctuation escaping can reorder files like
+            // `a-b.baml` vs `a0.baml`.
+            let (rel_path, _) = root.key.split_once("::test:")?;
+            Some((rel_path, idx, root.key.as_str(), is_testset))
+        })
+        .collect();
+    ordered.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+    selected.ordered_roots = ordered
+        .into_iter()
+        .map(|(_, _, key, is_testset)| (key.to_owned(), is_testset))
+        .collect();
     known.sort();
     known.dedup();
     selected.known = Some(known);

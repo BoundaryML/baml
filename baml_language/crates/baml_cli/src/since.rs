@@ -39,7 +39,7 @@ use crate::{
     },
     rust::impact::{
         DiscoveryInputGuard, RustSinceContext, is_rust_managed_file, narrow_with_tier2,
-        narrow_with_tier2_roots, tier1_package_impact,
+        narrow_with_tier2_roots, tier1_package_impact_with_guard,
     },
 };
 
@@ -456,7 +456,7 @@ pub(crate) fn analyze_workspace(
         groups.entry(group_key).or_default().push(idx);
     }
 
-    let mut tier2_guards_by_root: HashMap<SourceRoot, DiscoveryInputGuard> = HashMap::new();
+    let mut tier2_guards_by_root: HashMap<SourceRoot, Vec<DiscoveryInputGuard>> = HashMap::new();
     struct PendingTarget {
         req_idx: usize,
         group_idx: usize,
@@ -686,31 +686,34 @@ pub(crate) fn analyze_workspace(
                 }
             })
             .collect();
-        let tier1_results: Vec<(SourceRoot, PackageRustImpact)> = rust_candidates
-            .into_par_iter()
-            .map(|(db_snap, sr, pkg_root, home_dir)| {
-                let pkg_impact = tier1_package_impact(
-                    &db_snap,
-                    sr,
-                    &pkg_root,
-                    &home_dir,
-                    &top,
-                    &commit,
-                    &target_triple,
-                    rust_opts,
-                );
-                (sr, pkg_impact)
-            })
-            .collect();
+        let tier1_results: Vec<(SourceRoot, PackageRustImpact, Option<DiscoveryInputGuard>)> =
+            rust_candidates
+                .into_par_iter()
+                .map(|(db_snap, sr, pkg_root, home_dir)| {
+                    let (pkg_impact, guard) = tier1_package_impact_with_guard(
+                        &db_snap,
+                        sr,
+                        &pkg_root,
+                        &home_dir,
+                        &top,
+                        &commit,
+                        &target_triple,
+                        rust_opts,
+                    );
+                    (sr, pkg_impact, guard)
+                })
+                .collect();
         let mut group_rust_impact = RustImpact::default();
         // Capture Tier 1 dirtiness BEFORE Tier 2 narrowing so comment-only edits
         // in sibling path crates still invalidate tests with `FsRead`.
         let mut group_tier1_dirty: std::collections::HashSet<SourceRoot> =
             std::collections::HashSet::new();
-        for (sr, pkg_impact) in tier1_results {
+        for (sr, pkg_impact, guard) in tier1_results {
             if pkg_impact != PackageRustImpact::Clean {
                 group_tier1_dirty.insert(sr);
                 group_rust_impact.packages.insert(sr, pkg_impact);
+            } else if let Some(guard) = guard {
+                tier2_guards_by_root.entry(sr).or_default().push(guard);
             }
         }
 
@@ -733,7 +736,12 @@ pub(crate) fn analyze_workspace(
                 ctx,
                 &mut group_rust_impact,
             );
-            tier2_guards_by_root.extend(guards);
+            for (sr, root_guards) in guards {
+                tier2_guards_by_root
+                    .entry(sr)
+                    .or_default()
+                    .extend(root_guards);
+            }
         }
 
         let mut changed_base_files: HashMap<SourceRoot, BTreeMap<PathBuf, String>> = HashMap::new();
@@ -880,7 +888,9 @@ pub(crate) fn analyze_workspace(
             let tier2_guards = target
                 .closure_roots
                 .iter()
-                .filter_map(|sr| tier2_guards_by_root.get(sr).cloned())
+                .filter_map(|sr| tier2_guards_by_root.get(sr))
+                .flatten()
+                .cloned()
                 .collect();
             per_package.insert(
                 req.root,
@@ -1025,7 +1035,9 @@ pub(crate) fn analyze_workspace(
             let tier2_guards = target
                 .closure_roots
                 .iter()
-                .filter_map(|sr| tier2_guards_by_root.get(sr).cloned())
+                .filter_map(|sr| tier2_guards_by_root.get(sr))
+                .flatten()
+                .cloned()
                 .collect();
             per_package.insert(
                 req.root,
@@ -1864,6 +1876,7 @@ fn analyze(
     let mut base_updates: Vec<(baml_db::SourceRoot, BTreeMap<PathBuf, String>)> = Vec::new();
     let mut any_baml_changed = false;
     let mut any_rust_files_changed = false;
+    let mut tier2_guards = Vec::new();
 
     for pkg in std::iter::once(&resolved.package).chain(resolved.dependencies.iter()) {
         let pkg_root = dunce_canonical(&pkg.root)?;
@@ -1897,7 +1910,7 @@ fn analyze(
                 .map_or_else(crate::native_link::host_target_triple, |ctx| {
                     ctx.target_triple.clone()
                 });
-            let pkg_impact = tier1_package_impact(
+            let (pkg_impact, tier1_guard) = tier1_package_impact_with_guard(
                 &db,
                 sr,
                 &pkg_root,
@@ -1909,6 +1922,8 @@ fn analyze(
             );
             if pkg_impact != PackageRustImpact::Clean {
                 rust_impact.packages.insert(sr, pkg_impact);
+            } else if let Some(guard) = tier1_guard {
+                tier2_guards.push(guard);
             }
         }
     }
@@ -1921,13 +1936,18 @@ fn analyze(
     // Tier 2: if a native test run has a cached baseline symbol-hash snapshot
     // for `commit`, narrow any Tier-1 `DirtyAll` packages to the exact BAML
     // items whose compiled machine-code / shared-static closure changed.
-    let tier2_guards = if let Some(ctx) = rust_ctx
+    if let Some(ctx) = rust_ctx
         && tier1_rust_dirty
     {
-        narrow_with_tier2(&db, package, top, commit, ctx, &mut rust_impact)
-    } else {
-        Vec::new()
-    };
+        tier2_guards.extend(narrow_with_tier2(
+            &db,
+            package,
+            top,
+            commit,
+            ctx,
+            &mut rust_impact,
+        ));
+    }
 
     // Any raw edit to a Rust-managed file (even a comment-only edit where
     // Tier 2 returns `Clean`) or any dirty Tier-1 Rust input can be observed by
