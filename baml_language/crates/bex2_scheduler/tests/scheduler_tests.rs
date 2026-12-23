@@ -2761,3 +2761,58 @@ fn huge_finite_channel_timeout_does_not_collide_with_infinite_sentinel() {
         );
     }
 }
+
+/// Four tasks that each stay on their worker for a while: on a
+/// [`Scheduler::one_task_at_a_time`], no two are ever running together, though
+/// every worker may run them.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn one_task_at_a_time_never_overlaps_tasks() {
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    static OVERLAPS: AtomicUsize = AtomicUsize::new(0);
+    static TURNS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn child(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        for _ in 0..20 {
+            if RUNNING.fetch_add(1, Ordering::SeqCst) != 0 {
+                OVERLAPS.fetch_add(1, Ordering::SeqCst);
+            }
+            thread::sleep(Duration::from_micros(200));
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+            TURNS.fetch_add(1, Ordering::SeqCst);
+            worker = unsafe { task_yield(worker) };
+        }
+        worker
+    }
+    unsafe extern "C" fn root(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        for slot in 0..4 {
+            worker = unsafe { helper_spawn_global(worker, child, slot) };
+        }
+        // A collection while the others wait for their turn must not deadlock.
+        unsafe { (&mut *worker).collect(0) };
+        for slot in 0..4 {
+            (worker, _) = unsafe { helper_await_global(worker, slot) };
+        }
+        unsafe { *out = Value::int(1) };
+        worker
+    }
+
+    let rt = Runtime::new(4, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::one_task_at_a_time(Arc::clone(&rt));
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+    sched.detach();
+    assert_eq!(res.as_int(), Some(1));
+    assert_eq!(TURNS.load(Ordering::SeqCst), 80);
+    assert_eq!(OVERLAPS.load(Ordering::SeqCst), 0);
+}

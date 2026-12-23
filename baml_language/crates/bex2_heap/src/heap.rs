@@ -575,6 +575,22 @@ impl Heap {
         self.va.in_large_object_space(addr)
     }
 
+    /// Releases the large object starting at `addr` now instead of at the next
+    /// major collection. Does nothing when no large object starts there.
+    ///
+    /// # Safety
+    /// Nothing may refer to the object at `addr` again: no slot, root or
+    /// register of any thread.
+    pub unsafe fn free_large_object(&self, addr: usize) {
+        if !self.in_large_object_space(addr) {
+            return;
+        }
+        self.large_object_space
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .free_object(addr, &self.va);
+    }
+
     /// Returns total committed Old-Gen Immix bytes (for telemetry/tests).
     ///
     /// # Safety

@@ -804,6 +804,9 @@ pub struct BexScheduler {
     max_workers: usize,
     migrate_stress: bool,
     workers: Vec<WorkerSlot>,
+    /// Held while a worker runs a [`BexTask`], when at most one may run at a
+    /// time ([`Self::one_task_at_a_time`]).
+    task_permit: Option<Mutex<()>>,
 
     /// Fallback indexed 4-ary timer heap for native timers armed from external threads.
     external_timers: Mutex<TimerHeap>,
@@ -939,6 +942,25 @@ impl BexScheduler {
 
     /// Creates a [`BexScheduler`] with an explicit maximum `OSWorker` count (`1..=64`).
     pub fn with_worker_count(runtime: Arc<Runtime>, max_workers: usize) -> Arc<Self> {
+        Self::build(runtime, max_workers, None)
+    }
+
+    /// Like [`Self::new`], but never runs two [`BexTask`]s at once, for code
+    /// compiled without heap synchronization. Native futures, which cannot
+    /// touch the heap, still run on every worker.
+    pub fn one_task_at_a_time(runtime: Arc<Runtime>) -> Arc<Self> {
+        Self::build(
+            runtime,
+            backend::default_worker_count(),
+            Some(Mutex::new(())),
+        )
+    }
+
+    fn build(
+        runtime: Arc<Runtime>,
+        max_workers: usize,
+        task_permit: Option<Mutex<()>>,
+    ) -> Arc<Self> {
         let max_workers = backend::normalize_worker_count(max_workers);
         let migrate_stress = backend::detect_migrate_stress();
         let workers = (0..max_workers).map(WorkerSlot::new).collect();
@@ -956,6 +978,7 @@ impl BexScheduler {
             max_workers,
             migrate_stress,
             workers,
+            task_permit,
             external_timers: Mutex::new(TimerHeap::new()),
             external_next_deadline_ns: AtomicU64::new(u64::MAX),
             next_timer_seq: AtomicU64::new(1),
@@ -2349,6 +2372,16 @@ impl BexScheduler {
         worker: &mut OSWorker,
         task: *mut BexTask,
     ) {
+        // Waits as native code, so a collection need not wait for it.
+        let _permit = self.task_permit.as_ref().map(|permit| {
+            permit.try_lock().unwrap_or_else(|_| {
+                worker.in_native(|| {
+                    permit
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                })
+            })
+        });
         let ws = slot.map(|s| &self.workers[s]);
         let turn = backend::TaskTurn::begin(worker, ws);
         loop {

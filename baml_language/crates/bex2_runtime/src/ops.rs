@@ -16,10 +16,10 @@ use std::{
 
 use baml_type::{RealizedTy, TyTemplate};
 use bex2_abi::{
-    BigintOp, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON,
-    CLASS_HOOK_TO_STRING, OSWorker, RtError, RtPanic, RtTrap, TAG_OBJ_GENERIC, TAG_OBJ_TYPE,
-    VirtualCacheEntry, WellKnownClass, array_storage_data_ptr, bigint_limbs_ptr,
-    enum_variant_to_value, fnv1a_32, instance_slots_ptr, lookup_class_hook_ptr,
+    ARRAY_STORAGE_LARGE_MIN_CAPACITY, BigintOp, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON,
+    CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING, OSWorker, RtError, RtPanic, RtTrap,
+    TAG_OBJ_GENERIC, TAG_OBJ_TYPE, VirtualCacheEntry, WellKnownClass, array_storage_data_ptr,
+    bigint_limbs_ptr, enum_variant_to_value, fnv1a_32, instance_slots_ptr, lookup_class_hook_ptr,
     map_entries_hashes_ptr_raw, map_entries_records_ptr, map_index_slots_ptr, small_string_as_str,
     string_object_as_str, string_slice_as_str, tuple_data_ptr, value_as_raw_ptr, value_from_parts,
     value_layout, value_raw_payload,
@@ -2157,28 +2157,122 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
                 ))
             };
             let v = w.get_root(r_val);
-            let new_len = cur_len + 1;
-            let no_gc = w.no_gc();
             unsafe {
-                let dst = array_storage_data_ptr(prealloc_raw);
-                if cur_len > 0 {
-                    let src = array_storage_data_ptr(cur_st.addr().as_ptr().cast::<u8>());
-                    for i in 0..cur_len {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
-                    }
-                }
-                w.heap().store_slot(no_gc, &*dst.add(cur_len), v);
-                publish_array_len_and_storage(w, obj, new_len, prealloc);
+                append_into_new_storage(w, obj, cur_st, cur_len, prealloc, v);
                 unlock_container(obj);
             }
             w.pop_roots_to(mark);
-            return i64::try_from(new_len).unwrap_or(i64::MAX);
+            return i64::try_from(cur_len + 1).unwrap_or(i64::MAX);
         }
 
         // Another writer grew and filled beyond `desired_cap` while we allocated; retry.
         unsafe { unlock_container(obj) };
         w.pop_roots_to(r_new_storage);
+    }
+}
+
+/// Copies the `len` elements of `old` into the larger `new`, appends `val`,
+/// and publishes `new` as the storage of `arr`.
+///
+/// # Safety
+/// `arr` must be locked or unreachable from other threads, and hold `len`
+/// elements in `old`; `new` must have room for `len + 1`.
+unsafe fn append_into_new_storage(
+    w: &OSWorker,
+    arr: *mut ArrayObject,
+    old: ThinPtr<ArrayStorageObject>,
+    len: usize,
+    new: ThinPtr<ArrayStorageObject>,
+    val: Value,
+) {
+    let no_gc = w.no_gc();
+    unsafe {
+        let src = array_storage_data_ptr(old.addr().as_ptr().cast::<u8>());
+        let dst = array_storage_data_ptr(new.addr().as_ptr().cast::<u8>());
+        for i in 0..len {
+            w.heap()
+                .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
+        }
+        w.heap().store_slot(no_gc, &*dst.add(len), val);
+        publish_array_len_and_storage(w, arr, len + 1, new);
+    }
+}
+
+/// [`array_push`] on an array no other thread can reach: takes no lock, and
+/// releases a large storage it outgrows at once instead of at the next major
+/// collection.
+///
+/// # Safety
+/// No other thread may reach `arr`, and nothing but `arr` may refer to its
+/// storage: no runtime frame may hold the storage across this call.
+pub unsafe fn array_push_local(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
+    if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+        w.throw_panic(RtPanic::UserPanic("TypeError: expected array for push"));
+        return 0;
+    }
+    let obj = value_as_raw_ptr(arr).cast::<ArrayObject>();
+    #[allow(clippy::cast_possible_truncation)]
+    let cap = unsafe { *(*obj).ptr.as_ref().capacity() } as usize;
+    #[allow(clippy::cast_possible_truncation)]
+    if unsafe { (*obj).len as usize } < cap {
+        // Compiled code stores in place while there is room.
+        return unsafe { array_push(w, arr, val) };
+    }
+
+    let mark = w.root_mark();
+    let r_arr = w.push_root(arr);
+    let r_val = w.push_root(val);
+    let new = w.alloc_array_storage(if cap == 0 { 4 } else { cap.saturating_mul(2) });
+    // The allocation may collect, which moves the array and a nursery storage:
+    // read both again.
+    let obj = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
+    let old = unsafe { (*obj).ptr };
+    unsafe {
+        append_into_new_storage(w, obj, old, cap, new, w.get_root(r_val));
+        w.heap().free_large_object(old.addr().as_ptr() as usize);
+    }
+    w.pop_roots_to(mark);
+    i64::try_from(cap + 1).unwrap_or(i64::MAX)
+}
+
+/// Empties `arr` and releases its large storage now instead of at the next
+/// major collection. Releasing an array twice does nothing the second time.
+///
+/// # Safety
+/// No thread may reach `arr` after this call.
+pub unsafe fn array_release_local(w: &mut OSWorker, arr: Value) {
+    if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
+        return;
+    }
+    let obj = value_as_raw_ptr(arr).cast::<ArrayObject>();
+    let st = unsafe { (*obj).ptr };
+    if unsafe { *st.as_ref().capacity() } < ARRAY_STORAGE_LARGE_MIN_CAPACITY as u64 {
+        return;
+    }
+    let empty = w.sentinels().empty_array_storage;
+    unsafe {
+        publish_array_len_and_storage(w, obj, 0, empty);
+        w.heap().free_large_object(st.addr().as_ptr() as usize);
+    }
+}
+
+/// [`array_release_local`] on every array a field of the instance `holder`
+/// holds.
+///
+/// # Safety
+/// No thread may reach `holder` or anything in its fields after this call.
+pub unsafe fn array_release_fields(w: &mut OSWorker, holder: Value) {
+    if unsafe { value_layout(holder) } != Some(ObjectLayout::Instance) {
+        return;
+    }
+    let raw = value_as_raw_ptr(holder);
+    let Some(class) = (unsafe { instance_class_ref(holder) }) else {
+        return;
+    };
+    let first = usize::from(*class.type_args());
+    for field in first..first + usize::from(*class.field_count()) {
+        let value = unsafe { (*instance_slots_ptr(raw).add(field)).get_relaxed() };
+        unsafe { array_release_local(w, value) };
     }
 }
 
@@ -5920,6 +6014,53 @@ pub unsafe extern "C" fn baml_rt_array_push(
             value_from_parts(val_hdr, val_pay),
         )
     }
+}
+
+/// [`array_push_local`]: appends to an array no other thread can reach.
+///
+/// # Safety
+/// As for [`array_push_local`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_array_push_local(
+    worker: *mut OSWorker,
+    arr_hdr: u64,
+    arr_pay: u64,
+    val_hdr: u64,
+    val_pay: u64,
+) -> i64 {
+    unsafe {
+        array_push_local(
+            &mut *worker,
+            value_from_parts(arr_hdr, arr_pay),
+            value_from_parts(val_hdr, val_pay),
+        )
+    }
+}
+
+/// [`array_release_fields`]: frees the large array storages of a dead object.
+///
+/// # Safety
+/// As for [`array_release_fields`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_array_release_fields(
+    worker: *mut OSWorker,
+    holder_hdr: u64,
+    holder_pay: u64,
+) {
+    unsafe { array_release_fields(&mut *worker, value_from_parts(holder_hdr, holder_pay)) }
+}
+
+/// [`array_release_local`]: frees the large storage of a dead array.
+///
+/// # Safety
+/// As for [`array_release_local`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_array_release_local(
+    worker: *mut OSWorker,
+    arr_hdr: u64,
+    arr_pay: u64,
+) {
+    unsafe { array_release_local(&mut *worker, value_from_parts(arr_hdr, arr_pay)) }
 }
 
 /// Answers `baml.future._task_report(future_id) -> string`: snapshots live tasks
