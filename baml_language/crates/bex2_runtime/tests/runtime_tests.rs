@@ -5232,8 +5232,9 @@ fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
 #[test]
 fn local_arrays_release_the_storage_they_outgrow() {
     const LEN: i64 = 20_000;
-    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
-    // No collection can free anything, so only the early releases do.
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 << 20);
+    // The heap is large enough that no collection runs, so only the early
+    // releases free anything.
     w.runtime().heap.set_stress_gc(false);
     let unk_ty = w.sentinels().unknown_type;
     let collections = w.runtime().heap.collections();
@@ -5252,12 +5253,10 @@ fn local_arrays_release_the_storage_they_outgrow() {
     }
     let capacity = 32_768;
     let live = w.runtime().heap.large_object_live_bytes();
-    if w.runtime().heap.collections() == collections {
-        assert!(
-            (capacity * 16..capacity * 16 + 4096).contains(&live),
-            "only the storage in use is live, got {live} bytes"
-        );
-    }
+    assert!(
+        (capacity * 16..capacity * 16 + 4096).contains(&live),
+        "only the storage in use is live, got {live} bytes"
+    );
 
     // Through an object holding it, as an iterator does. A string field and a
     // small array are left alone.
@@ -5275,6 +5274,11 @@ fn local_arrays_release_the_storage_they_outgrow() {
     let cur = w.get_root(r_arr);
     unsafe { array_release_fields(&mut w, holder) };
     assert_eq!(w.runtime().heap.large_object_live_bytes(), 0);
+    assert_eq!(
+        w.runtime().heap.collections(),
+        collections,
+        "a collection ran, so the early releases were not what freed the storage"
+    );
     assert_eq!(unsafe { array_len(cur) }, 0);
     unsafe { array_release_fields(&mut w, Value::int(3)) };
     unsafe { array_release_local(&mut w, cur) };
