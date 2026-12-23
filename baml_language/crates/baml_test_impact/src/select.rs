@@ -65,6 +65,8 @@ pub struct SelectedTests {
     /// empty and no analysis ran. A registration whose site is not here is one
     /// the analysis did not see, and the registry keeps it.
     pub known: Option<Vec<String>>,
+    /// Selected root keys that are `testset` containers (rather than leaf `test`s).
+    pub testsets: BTreeSet<String>,
 }
 
 /// Why a test was selected.
@@ -458,6 +460,9 @@ pub fn select(
         };
         if let Some(reason) = reason {
             selected.sites.push(site.clone());
+            if root.is_testset {
+                selected.testsets.insert(root.key.clone());
+            }
             selected.reasons.insert(root.key.clone(), reason);
         }
     }
@@ -542,6 +547,7 @@ mod tests {
             writes_mutable: reads.iter().map(|s| (*s).to_string()).collect(),
             effects: Vec::new(),
             unannotated_rust: Vec::new(),
+            is_testset: false,
         }
     }
 

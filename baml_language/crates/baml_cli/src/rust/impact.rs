@@ -394,6 +394,18 @@ pub(crate) fn narrow_with_tier2(
         let Some(guard) = built.discovery_guards.remove(&pkg_dir) else {
             continue;
         };
+        // Require the discovery build to have been verified under the exact
+        // same configuration identity (`cargo_config_fingerprint`, `profile`,
+        // `target_triple`, `strict`) that selected `base_snap` so a Cargo
+        // config edit between baseline lookup and the locked build cannot
+        // compare mismatched configurations.
+        if guard.cargo_config_fingerprint != cargo_config_fingerprint
+            || guard.profile != profile
+            || guard.triple != ctx.target_triple
+            || guard.rust_options.strict != ctx.rust.strict
+        {
+            continue;
+        }
         let Some(base_pkg) = base_snap.package_hashes_for(&pkg_key, &built.program_name) else {
             continue;
         };
@@ -735,6 +747,7 @@ fn read_cargo_closure_for_platform(
     let sdk_dir = super::sdk::resolve_rust_sdk()
         .ok()
         .and_then(|p| dunce::canonicalize(p).ok());
+    let sdk_pkg_ids = collect_sdk_package_ids(&pkg_by_id, &deps_by_id, sdk_dir.as_deref());
     let mut visited: HashSet<&str> = HashSet::new();
     let mut stack: Vec<&str> = vec![root_pkg.id.as_str()];
     let mut local_dirs = BTreeSet::new();
@@ -753,8 +766,10 @@ fn read_cargo_closure_for_platform(
                     let canon =
                         dunce::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
                     // Generated crates (`baml_<pkg>`, `connectors_<pkg>`) are
-                    // pure functions of `.baml` files, and the BAML Rust SDK is
-                    // pinned by `baml_version::CANONICAL_VERSION` (already in
+                    // pure functions of `.baml` files, and the BAML Rust SDK
+                    // (`baml_native_rt` plus its sibling path crates inside the
+                    // SDK installation boundary) is pinned by
+                    // `baml_version::CANONICAL_VERSION` (already in
                     // `ImpactSnapshot.toolchain`). Exclude their directories
                     // from user-source checks, while still traversing their
                     // dependency edges and tracking resolved features/lockfile
@@ -762,7 +777,7 @@ fn read_cargo_closure_for_platform(
                     let is_generated = generated_dir
                         .as_ref()
                         .is_some_and(|gen_dir| canon.starts_with(gen_dir));
-                    let is_sdk = sdk_dir.as_ref().is_some_and(|sdk| canon.starts_with(sdk));
+                    let is_sdk = sdk_pkg_ids.contains(id);
                     if let Some(feats) = features_by_id.get(id) {
                         resolved_features
                             .entry(id.to_owned())
@@ -831,6 +846,54 @@ fn read_cargo_closure_for_platform(
         lockfile_packages,
         resolved_features,
     })
+}
+
+/// Identifies `baml_native_rt` and its pinned sibling path crates inside the
+/// resolved SDK boundary (`sdk_dir.parent()`), reachable from `baml_native_rt`
+/// along path-dependency edges. Unrelated user path dependencies outside the
+/// project repository are never reached from `baml_native_rt` and therefore
+/// remain in `local_dirs` to trigger conservative fallback.
+fn collect_sdk_package_ids<'a>(
+    pkg_by_id: &HashMap<&'a str, &'a CargoPackage>,
+    deps_by_id: &HashMap<&'a str, Vec<&'a str>>,
+    sdk_dir: Option<&Path>,
+) -> HashSet<&'a str> {
+    let mut sdk_ids = HashSet::new();
+    let Some(sdk_dir) = sdk_dir else {
+        return sdk_ids;
+    };
+    let sdk_root = sdk_dir.parent().unwrap_or(sdk_dir);
+    let mut queue: Vec<&'a str> = Vec::new();
+    for (&id, pkg) in pkg_by_id {
+        if pkg.source.is_none()
+            && let Some(parent) = pkg.manifest_path.parent()
+        {
+            let canon = dunce::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+            if canon.starts_with(sdk_dir) && sdk_ids.insert(id) {
+                queue.push(id);
+            }
+        }
+    }
+    while let Some(id) = queue.pop() {
+        let Some(deps) = deps_by_id.get(id) else {
+            continue;
+        };
+        for &dep in deps {
+            if sdk_ids.contains(dep) {
+                continue;
+            }
+            if let Some(pkg) = pkg_by_id.get(dep)
+                && pkg.source.is_none()
+                && let Some(parent) = pkg.manifest_path.parent()
+            {
+                let canon = dunce::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+                if canon.starts_with(sdk_root) && sdk_ids.insert(dep) {
+                    queue.push(dep);
+                }
+            }
+        }
+    }
+    sdk_ids
 }
 
 fn home_cargo_config_changed(home_dir: &Path, top: &Path, base_commit: &str) -> Result<bool> {
@@ -1781,6 +1844,7 @@ pub(crate) struct DiscoveryInputGuard {
     triple: String,
     profile: baml_db::manifest::RustProfile,
     rust_options: RustOptions,
+    cargo_config_fingerprint: String,
     fingerprint: String,
     input_stamps: BTreeMap<PathBuf, Option<FileWriteStamp>>,
     record: Tier1InputRecord,
@@ -1801,6 +1865,11 @@ impl DiscoveryInputGuard {
             return false;
         };
         if current_profile != self.profile {
+            return false;
+        }
+        if compute_cargo_config_fingerprint(&self.home_dir, &self.top).as_deref()
+            != Some(self.cargo_config_fingerprint.as_str())
+        {
             return false;
         }
         let manifest_path = self.pkg_root.join(CARGO_TOML);
@@ -2004,7 +2073,11 @@ pub(super) fn verify_discovery_build_inputs(
     build_script_outputs: &BTreeMap<String, BTreeSet<PathBuf>>,
 ) -> BTreeMap<PathBuf, DiscoveryInputGuard> {
     let mut verified = BTreeMap::new();
-    if pre.fingerprints.is_empty() {
+    if pre.fingerprints.is_empty()
+        || triple != pre.target_triple
+        || profile != pre.profile
+        || rust_options.strict != pre.strict
+    {
         return verified;
     }
     let home_dir = real_path(home_dir);
@@ -2012,6 +2085,12 @@ pub(super) fn verify_discovery_build_inputs(
         return verified;
     };
     if top != pre.top {
+        return verified;
+    }
+    let Some(post_cargo_config_fp) = compute_cargo_config_fingerprint(&home_dir, &top) else {
+        return verified;
+    };
+    if post_cargo_config_fp != pre.cargo_config_fingerprint {
         return verified;
     }
     for pkg in packages {
@@ -2080,6 +2159,7 @@ pub(super) fn verify_discovery_build_inputs(
                 triple: triple.to_owned(),
                 profile,
                 rust_options,
+                cargo_config_fingerprint: post_cargo_config_fp.clone(),
                 fingerprint: post_fp,
                 input_stamps: post_stamps,
                 record,
@@ -3566,6 +3646,54 @@ checksum = "bbbb"
             closure.lockfile_packages.contains("transitive_dep"),
             "transitive dependencies of generated/SDK crates must remain in lockfile_packages: {:?}",
             closure.lockfile_packages
+        );
+    }
+
+    #[test]
+    fn collect_sdk_package_ids_includes_sdk_siblings_but_excludes_external_user_crates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let sdk_parent = root.join("sdk_install");
+        let sdk_rt = sdk_parent.join("baml_native_rt");
+        let sdk_sibling = sdk_parent.join("baml_type");
+        let external_user = sdk_parent.join("unrelated_user_crate");
+        std::fs::create_dir_all(&sdk_rt).unwrap();
+        std::fs::create_dir_all(&sdk_sibling).unwrap();
+        std::fs::create_dir_all(&external_user).unwrap();
+
+        let rt_pkg = CargoPackage {
+            id: "rt".to_string(),
+            name: "baml_native_rt".to_string(),
+            manifest_path: sdk_rt.join("Cargo.toml"),
+            source: None,
+            targets: Vec::new(),
+        };
+        let sibling_pkg = CargoPackage {
+            id: "sib".to_string(),
+            name: "baml_type".to_string(),
+            manifest_path: sdk_sibling.join("Cargo.toml"),
+            source: None,
+            targets: Vec::new(),
+        };
+        let user_pkg = CargoPackage {
+            id: "usr".to_string(),
+            name: "unrelated_user_crate".to_string(),
+            manifest_path: external_user.join("Cargo.toml"),
+            source: None,
+            targets: Vec::new(),
+        };
+        let pkg_by_id = HashMap::from([("rt", &rt_pkg), ("sib", &sibling_pkg), ("usr", &user_pkg)]);
+        let deps_by_id = HashMap::from([("rt", vec!["sib"]), ("sib", vec![]), ("usr", vec![])]);
+
+        let sdk_ids = collect_sdk_package_ids(&pkg_by_id, &deps_by_id, Some(&sdk_rt));
+        assert!(sdk_ids.contains("rt"), "baml_native_rt must be SDK");
+        assert!(
+            sdk_ids.contains("sib"),
+            "sibling crate reached from baml_native_rt must be SDK"
+        );
+        assert!(
+            !sdk_ids.contains("usr"),
+            "unrelated external crate not reached from baml_native_rt must stay user-owned"
         );
     }
 }

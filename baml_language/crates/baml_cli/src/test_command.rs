@@ -3835,7 +3835,7 @@ fn resolve_impact_selection(
                     .describe()
                     .map_or_else(String::new, |note| format!(", {note}")),
             ));
-            if let Some(warning) = avoidable_selection(&selected, &impact.assumptions) {
+            if let Some(warning) = avoidable_selection(&selected, &impact.assumptions, invocation) {
                 reporter.warning(warning);
             }
             Ok((Some(selected), impact.tier2_guards))
@@ -4078,8 +4078,37 @@ fn decl_canonical_id(decl: &str) -> Option<String> {
     Some(format!("{owner}::{name}"))
 }
 
-fn decl_layer_matches(id: &str, include: &[String], exclude: &[String]) -> bool {
-    let descendant_prefix = format!("{id}::");
+fn decl_layer_matches(id: &str, is_testset: bool, include: &[String], exclude: &[String]) -> bool {
+    if is_testset {
+        let descendant_prefix = format!("{id}::");
+        for pat in exclude {
+            if test_selector_matches(id, pat)
+                || (!pat.contains('*') && descendant_prefix.contains(pat.as_str()))
+                || (pat.ends_with('*') && test_selector_matches(&descendant_prefix, pat))
+            {
+                return false;
+            }
+        }
+        if include.is_empty() {
+            return true;
+        }
+        return include.iter().any(|pat| {
+            if test_selector_matches(id, pat) {
+                return true;
+            }
+            if pat.contains("::") {
+                return match pat.find('*') {
+                    None => pat.starts_with(&descendant_prefix),
+                    Some(star) => {
+                        let literal = &pat[..star];
+                        descendant_prefix.starts_with(literal)
+                            || literal.starts_with(&descendant_prefix)
+                    }
+                };
+            }
+            false
+        });
+    }
     for pat in exclude {
         if test_selector_matches(id, pat) {
             return false;
@@ -4088,25 +4117,10 @@ fn decl_layer_matches(id: &str, include: &[String], exclude: &[String]) -> bool 
     if include.is_empty() {
         return true;
     }
-    include.iter().any(|pat| {
-        if test_selector_matches(id, pat) {
-            return true;
-        }
-        if pat.contains("::") {
-            return match pat.find('*') {
-                None => pat.starts_with(&descendant_prefix),
-                Some(star) => {
-                    let literal = &pat[..star];
-                    descendant_prefix.starts_with(literal)
-                        || literal.starts_with(&descendant_prefix)
-                }
-            };
-        }
-        false
-    })
+    include.iter().any(|pat| test_selector_matches(id, pat))
 }
 
-fn why_decl_passes_filters(decl: &str, invocation: &TestInvocation) -> bool {
+fn why_decl_passes_filters(decl: &str, is_testset: bool, invocation: &TestInvocation) -> bool {
     if invocation.profile_include.is_empty()
         && invocation.profile_exclude.is_empty()
         && invocation.cli_include.is_empty()
@@ -4120,9 +4134,15 @@ fn why_decl_passes_filters(decl: &str, invocation: &TestInvocation) -> bool {
     };
     decl_layer_matches(
         &id,
+        is_testset,
         &invocation.profile_include,
         &invocation.profile_exclude,
-    ) && decl_layer_matches(&id, &invocation.cli_include, &invocation.cli_exclude)
+    ) && decl_layer_matches(
+        &id,
+        is_testset,
+        &invocation.cli_include,
+        &invocation.cli_exclude,
+    )
 }
 
 /// Build the structured `--why` explanation and ranked pruning-blocker list
@@ -4143,7 +4163,9 @@ fn build_why_package(
     let filtered_reasons: Vec<(&String, &Reason)> = selected
         .reasons
         .iter()
-        .filter(|(decl, _)| why_decl_passes_filters(decl, invocation))
+        .filter(|(decl, _)| {
+            why_decl_passes_filters(decl, selected.testsets.contains(decl.as_str()), invocation)
+        })
         .collect();
 
     let selected_tests: Vec<WhyTest> = filtered_reasons
@@ -4255,6 +4277,7 @@ const AVOIDABLE_SHARE: f64 = 0.10;
 fn avoidable_selection(
     selected: &baml_test_impact::SelectedTests,
     assumptions: &baml_test_impact::Assumptions,
+    invocation: &TestInvocation,
 ) -> Option<String> {
     use std::collections::BTreeMap;
 
@@ -4267,7 +4290,10 @@ fn avoidable_selection(
     // Effects whose ignoring would deselect a test: not those of a test that
     // a shared global or an unannotated Rust function keeps selected anyway.
     let mut ignorable = std::collections::BTreeSet::new();
-    for reason in selected.reasons.values() {
+    for (decl, reason) in &selected.reasons {
+        if !why_decl_passes_filters(decl, selected.testsets.contains(decl.as_str()), invocation) {
+            continue;
+        }
         let (named, unannotated, through_global) = match reason {
             Reason::Added | Reason::Changed => continue,
             Reason::HasEffects {
@@ -5233,6 +5259,7 @@ args = ["--color", "never", "--log", "warn"]
             sites: vec!["s1".to_string(), "s2".to_string()],
             total: 2,
             known: None,
+            testsets: std::collections::BTreeSet::new(),
             reasons,
         };
         let mut inv = TestInvocation {
@@ -5299,6 +5326,65 @@ args = ["--color", "never", "--log", "warn"]
         );
         assert_eq!(why_leaf.selected.len(), 2);
 
+        // Descendant-only include patterns (`root::env_a::child`, `root::env_a::*`)
+        // must NOT select the top-level leaf `root::env_a`.
+        inv.cli_exclude.clear();
+        inv.cli_include = vec![
+            "root::env_a::child".to_string(),
+            "root::env_a::*".to_string(),
+        ];
+        let why_leaf_inc = build_why_package(
+            None,
+            "HEAD",
+            &selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert!(why_leaf_inc.selected.is_empty());
+        assert!(
+            avoidable_selection(&selected, &baml_test_impact::Assumptions::default(), &inv)
+                .is_none(),
+            "avoidable_selection must ignore tests filtered out by CLI include/exclude"
+        );
+
+        // Testsets DO match descendant subtree exclude and include patterns.
+        let mut ts_reasons = std::collections::BTreeMap::new();
+        ts_reasons.insert(
+            "main.baml::test:\"suite\"".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        let ts_selected = baml_test_impact::SelectedTests {
+            sites: vec!["s1".to_string()],
+            total: 1,
+            known: None,
+            testsets: std::collections::BTreeSet::from(["main.baml::test:\"suite\"".to_string()]),
+            reasons: ts_reasons,
+        };
+        inv.cli_include.clear();
+        inv.cli_exclude = vec!["root::suite::*".to_string()];
+        let why_ts_excl = build_why_package(
+            None,
+            "HEAD",
+            &ts_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert!(why_ts_excl.selected.is_empty());
+
+        inv.cli_exclude.clear();
+        inv.cli_include = vec!["root::suite::child".to_string()];
+        let why_ts_inc = build_why_package(
+            None,
+            "HEAD",
+            &ts_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why_ts_inc.selected.len(), 1);
+
         // Folder namespaces follow `baml_base::namespace::namespace_path` (`root.<dir>::<name>`).
         let mut ns_reasons = std::collections::BTreeMap::new();
         ns_reasons.insert(
@@ -5312,8 +5398,10 @@ args = ["--color", "never", "--log", "warn"]
             sites: vec!["s1".to_string()],
             total: 1,
             known: None,
+            testsets: std::collections::BTreeSet::new(),
             reasons: ns_reasons,
         };
+        inv.cli_include.clear();
         inv.cli_exclude = vec!["root.oauth::same".to_string()];
         let why_ns = build_why_package(
             None,

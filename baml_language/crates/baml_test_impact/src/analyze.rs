@@ -168,6 +168,7 @@ impl NodeKind {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct Node {
     key: String,
     kind: NodeKind,
@@ -192,6 +193,8 @@ struct Node {
     ordinal: u32,
     /// For a test: its runtime site key.
     site: Option<String>,
+    /// For a test: whether this declaration is a `testset` rather than a leaf `test`.
+    is_testset: bool,
     /// The declaration's span in its file; empty for the unowned node.
     span: TextRange,
     /// Its file, for a package node.
@@ -265,6 +268,7 @@ struct Segment {
     /// For an `implements` block: the end of its header (the first `{`).
     header_end: Option<TextSize>,
     site: Option<String>,
+    is_testset: bool,
 }
 
 /// A file's test registrar (`$init_test`).
@@ -394,6 +398,7 @@ impl ImpactGraph {
                 writes_mutable: facts.writes_mutable.clone(),
                 effects: facts.effects.clone(),
                 unannotated_rust: facts.unannotated_rust.clone(),
+                is_testset: node.is_testset,
             });
         }
         roots.sort_by(|a, b| a.key.cmp(&b.key));
@@ -1112,6 +1117,7 @@ impl<'db, 'a> Builder<'db, 'a> {
         {
             let name = text[decl.name_range].trim().to_string();
             let mut seg = segment(NodeKind::Test, name, decl.range);
+            seg.is_testset = decl.is_set;
             if is_main {
                 seg.site = Some(baml_compiler2_ast::test_site_key(Some(&file_key), index));
             }
@@ -1216,6 +1222,7 @@ impl<'db, 'a> Builder<'db, 'a> {
                 owned_start: TextSize::from(0),
                 header_end: None,
                 site: None,
+                is_testset: false,
             };
             let node = self.push_node(
                 root,
@@ -1405,6 +1412,7 @@ impl<'db, 'a> Builder<'db, 'a> {
             mutable_global: false,
             ordinal: 0,
             site: seg.site.clone(),
+            is_testset: seg.is_testset,
             span: seg.span,
             stdlib: false,
             file: None,
@@ -1801,6 +1809,7 @@ impl<'db, 'a> Builder<'db, 'a> {
             mutable_global: false,
             ordinal: 0,
             site: None,
+            is_testset: false,
             span: TextRange::default(),
             stdlib: true,
             file: None,
@@ -2102,6 +2111,7 @@ fn segment(kind: NodeKind, name: String, span: TextRange) -> Segment {
         owned_start: span.start(),
         header_end: None,
         site: None,
+        is_testset: false,
     }
 }
 
