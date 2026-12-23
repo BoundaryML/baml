@@ -564,6 +564,13 @@ pub(crate) fn record_clean_symbol_hashes(
 
 struct CargoClosure {
     local_dirs: BTreeSet<PathBuf>,
+    /// Canonical directories of resolved SDK crates (`baml_native_rt` and its
+    /// reachable sibling path crates inside the SDK boundary). Excluded from
+    /// git-repo containment checks so external SDK installs work, while still
+    /// content-hashed and write-stamped in Tier 1 provenance and discovery
+    /// guards so in-place edits to mutable SDK checkouts (`BAML_RUST_SDK_DIR`
+    /// or repo checkouts) always invalidate pruning.
+    sdk_dirs: BTreeSet<PathBuf>,
     local_crate_names: BTreeSet<String>,
     /// Local user crates that declare a `custom-build` (`build.rs`) target:
     /// `(package_name, target_crate_names, canonical_manifest_dir)`.
@@ -666,6 +673,7 @@ fn read_cargo_closure(
         let host_closure =
             read_cargo_closure_for_platform(manifest_path, home_dir, &host_triple, rust_options)?;
         closure.local_dirs.extend(host_closure.local_dirs);
+        closure.sdk_dirs.extend(host_closure.sdk_dirs);
         closure
             .local_crate_names
             .extend(host_closure.local_crate_names);
@@ -751,6 +759,7 @@ fn read_cargo_closure_for_platform(
     let mut visited: HashSet<&str> = HashSet::new();
     let mut stack: Vec<&str> = vec![root_pkg.id.as_str()];
     let mut local_dirs = BTreeSet::new();
+    let mut sdk_dirs = BTreeSet::new();
     let mut local_crate_names = BTreeSet::new();
     let mut local_build_scripts = Vec::new();
     let mut lockfile_packages = BTreeSet::new();
@@ -786,6 +795,7 @@ fn read_cargo_closure_for_platform(
                     }
                     if is_sdk {
                         lockfile_packages.insert(pkg.name.clone());
+                        sdk_dirs.insert(canon.clone());
                     }
                     if !is_generated && !is_sdk {
                         lockfile_packages.insert(pkg.name.clone());
@@ -841,6 +851,7 @@ fn read_cargo_closure_for_platform(
 
     Some(CargoClosure {
         local_dirs,
+        sdk_dirs,
         local_crate_names,
         local_build_scripts,
         lockfile_packages,
@@ -1241,19 +1252,121 @@ fn resolve_cargo_home_dir() -> Option<PathBuf> {
     }
 }
 
+/// Content digest of a package's generated `baml_<pkg>` and `connectors_<pkg>`
+/// crates under `.baml/rust/generated/`. Captured under `.baml/rust/lock` in
+/// `sync`/`sync_outside` and re-verified under the same lock in
+/// `build_program_inner` before and after Cargo runs so concurrent BAML
+/// invocations cannot swap generated sources beneath a certified build.
+pub(super) fn hash_package_generated_crates(pkg: &RustPackage) -> Option<String> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"baml-generated-crates-v1\0");
+    for (label, dir) in [("types", pkg.types()), ("connectors", pkg.connectors())] {
+        let canon = dunce::canonicalize(&dir).ok()?;
+        hasher.update(label.as_bytes());
+        hasher.update([0]);
+        hash_dir_tree(&mut hasher, &canon, &pkg.home, false, false, true)?;
+    }
+    Some(sha256_hex(hasher))
+}
+
+/// Collect `baml_native_rt` and its reachable sibling path crates inside the
+/// resolved SDK boundary (`sdk_dir.parent()`) by inspecting `Cargo.toml`
+/// `[dependencies]` / `[build-dependencies]` (including `[workspace.dependencies]`
+/// when resolved from a repo checkout). Used by `compute_cargo_config_fingerprint`
+/// so in-place edits to a mutable SDK checkout (`BAML_RUST_SDK_DIR` or repo
+/// checkout) invalidate BOTH Tier 1 provenance and Tier 2 snapshot baselines.
+fn resolve_sdk_crate_dirs(sdk_dir: &Path) -> Option<BTreeSet<PathBuf>> {
+    let sdk_dir = dunce::canonicalize(sdk_dir).ok()?;
+    let sdk_root = sdk_dir.parent().unwrap_or(&sdk_dir);
+
+    let mut ws_dep_paths: HashMap<String, PathBuf> = HashMap::new();
+    for ws_dir in [Some(sdk_root), sdk_root.parent()].into_iter().flatten() {
+        let ws_toml = ws_dir.join(CARGO_TOML);
+        let Ok(text) = std::fs::read_to_string(&ws_toml) else {
+            continue;
+        };
+        let Ok(table): Result<toml::Table, _> = text.parse() else {
+            continue;
+        };
+        let Some(deps) = table
+            .get("workspace")
+            .and_then(toml::Value::as_table)
+            .and_then(|w| w.get("dependencies"))
+            .and_then(toml::Value::as_table)
+        else {
+            continue;
+        };
+        for (name, spec) in deps {
+            if let Some(rel) = spec
+                .as_table()
+                .and_then(|t| t.get("path"))
+                .and_then(toml::Value::as_str)
+                && let Ok(canon) = dunce::canonicalize(ws_dir.join(rel))
+                && canon.starts_with(sdk_root)
+            {
+                ws_dep_paths.entry(name.clone()).or_insert(canon);
+            }
+        }
+    }
+
+    let mut visited = BTreeSet::new();
+    let mut queue = vec![sdk_dir.clone()];
+    while let Some(dir) = queue.pop() {
+        if !visited.insert(dir.clone()) {
+            continue;
+        }
+        let manifest_path = dir.join(CARGO_TOML);
+        let text = std::fs::read_to_string(&manifest_path).ok()?;
+        let table: toml::Table = text.parse().ok()?;
+        for section in ["dependencies", "build-dependencies"] {
+            let Some(deps) = table.get(section).and_then(toml::Value::as_table) else {
+                continue;
+            };
+            for (dep_name, spec) in deps {
+                let Some(dep_table) = spec.as_table() else {
+                    continue;
+                };
+                if let Some(rel) = dep_table.get("path").and_then(toml::Value::as_str) {
+                    if let Ok(canon) = dunce::canonicalize(dir.join(rel))
+                        && canon.starts_with(sdk_root)
+                        && !visited.contains(&canon)
+                    {
+                        queue.push(canon);
+                    }
+                } else if dep_table
+                    .get("workspace")
+                    .and_then(toml::Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    let key = dep_table
+                        .get("package")
+                        .and_then(toml::Value::as_str)
+                        .unwrap_or(dep_name.as_str());
+                    if let Some(canon) = ws_dep_paths.get(key)
+                        && !visited.contains(canon)
+                    {
+                        queue.push(canon.clone());
+                    }
+                }
+            }
+        }
+    }
+    Some(visited)
+}
+
 /// Compute a SHA-256 fingerprint of all Cargo/Rust build configuration inputs
-/// (`CARGO_*`/`RUST*` env overrides, workspace `Cargo.toml`, toolchain files,
-/// ancestor `.cargo/config*`, and `$CARGO_HOME/config*`) shared by both Tier 1
-/// provenance keys and Tier 2 symbol-hash baselines.
+/// (`CARGO_*`/`RUST*`/`BAML_RUST_SDK_DIR` env overrides, resolved SDK crate
+/// sources, workspace `Cargo.toml`, toolchain files, ancestor `.cargo/config*`,
+/// and `$CARGO_HOME/config*`) shared by both Tier 1 provenance keys and Tier 2
+/// symbol-hash baselines.
 fn compute_cargo_config_fingerprint(home_dir: &Path, top: &Path) -> Option<String> {
     let mut hasher = Sha256::new();
-    hasher.update(b"baml-cargo-config-v1\0");
+    hasher.update(b"baml-cargo-config-v2\0");
 
     // Hash ALL Cargo/Rust build-controlling environment variables (`CARGO_*`,
-    // `RUSTFLAGS`, `RUSTC*`, `RUSTDOC*`, `RUSTUP_TOOLCHAIN`, etc.) so any
-    // out-of-repo flag override such as `CARGO_BUILD_RUSTFLAGS` or
-    // `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` invalidates both Tier 1 provenance and
-    // Tier 2 symbol-hash baselines.
+    // `RUSTFLAGS`, `RUSTC*`, `RUSTDOC*`, `RUSTUP_TOOLCHAIN`, `BAML_RUST_SDK_DIR`)
+    // so any out-of-repo override invalidates both Tier 1 provenance and Tier 2
+    // symbol-hash baselines.
     #[expect(
         clippy::disallowed_methods,
         reason = "Cargo reads CARGO_*/RUST* build overrides directly from the process environment"
@@ -1269,7 +1382,8 @@ fn compute_cargo_config_fingerprint(home_dir: &Path, top: &Path) -> Option<Strin
                     || s.starts_with("RUSTC_")
                     || s == "RUSTDOC"
                     || s.starts_with("RUSTDOC_")
-                    || s == "RUSTUP_TOOLCHAIN")
+                    || s == "RUSTUP_TOOLCHAIN"
+                    || s == "BAML_RUST_SDK_DIR")
         })
         .collect();
     env_overrides.sort_by(|(a, _), (b, _)| a.cmp(b));
@@ -1355,6 +1469,21 @@ fn compute_cargo_config_fingerprint(home_dir: &Path, top: &Path) -> Option<Strin
     )?;
     hash_optional_external_config(&mut hasher, "cargo_home:config", &cargo_home.join("config"))?;
 
+    // Hash the resolved BAML Rust SDK (`baml_native_rt` and its reachable
+    // sibling crates) so in-place edits to a mutable SDK checkout
+    // (`BAML_RUST_SDK_DIR` or repo checkout) invalidate both Tier 1 provenance
+    // and Tier 2 symbol-hash baselines without requiring SDK crates to reside
+    // inside the project's git repository.
+    if let Ok(sdk_dir) = super::sdk::resolve_rust_sdk() {
+        let sdk_dirs = resolve_sdk_crate_dirs(&sdk_dir)?;
+        hasher.update(b"resolved_sdk\0");
+        for dir in &sdk_dirs {
+            hasher.update(dir.to_string_lossy().as_bytes());
+            hasher.update([0]);
+            hash_dir_tree(&mut hasher, dir, home_dir, false, false, true)?;
+        }
+    }
+
     Some(format!("{:x}", hasher.finalize()))
 }
 
@@ -1370,7 +1499,7 @@ fn compute_tier1_fingerprint(
     let pkg_rel = repo_rel_key(top, pkg_root)?;
     let cargo_config_fp = compute_cargo_config_fingerprint(home_dir, top)?;
     let mut hasher = Sha256::new();
-    hasher.update(b"baml-tier1-provenance-v3\0");
+    hasher.update(b"baml-tier1-provenance-v4\0");
     hasher.update(target_triple.as_bytes());
     hasher.update([0]);
     hasher.update(profile.as_str().as_bytes());
@@ -1426,6 +1555,18 @@ fn compute_tier1_fingerprint(
         hasher.update([0]);
         let is_pkg = canon == pkg_root;
         hash_dir_tree(&mut hasher, &canon, home_dir, is_pkg, true, true)?;
+    }
+
+    // All resolved SDK crate directories in this package's Cargo closure
+    // (`baml_native_rt` and its reachable siblings), hashed unconditionally so
+    // mutable checkouts (`BAML_RUST_SDK_DIR` or repo checkouts) are always
+    // content-verified.
+    hasher.update(b"sdk_dirs\0");
+    for sdk_dir in &closure.sdk_dirs {
+        let canon = dunce::canonicalize(sdk_dir).ok()?;
+        hasher.update(canon.to_string_lossy().as_bytes());
+        hasher.update([0]);
+        hash_dir_tree(&mut hasher, &canon, home_dir, false, false, true)?;
     }
 
     Some(sha256_hex(hasher))
@@ -1749,6 +1890,30 @@ fn collect_input_stamps(
                     if is_pkg && !is_rust_managed_file(pkg_root, &path) {
                         continue;
                     }
+                    stamps.insert(path.clone(), Some(file_write_stamp(&path)?));
+                }
+            }
+        }
+    }
+    for sdk_dir in &closure.sdk_dirs {
+        let canon = dunce::canonicalize(sdk_dir).ok()?;
+        let target_dir = canon.join("target");
+        let mut stack = vec![canon];
+        while let Some(dir) = stack.pop() {
+            let entries = std::fs::read_dir(&dir).ok()?;
+            for entry in entries {
+                let entry = entry.ok()?;
+                let path = entry.path();
+                if path == baml_dir || path == target_dir {
+                    continue;
+                }
+                let ft = entry.file_type().ok()?;
+                if ft.is_symlink() {
+                    return None;
+                }
+                if ft.is_dir() {
+                    stack.push(path);
+                } else if ft.is_file() {
                     stamps.insert(path.clone(), Some(file_write_stamp(&path)?));
                 }
             }
@@ -2742,6 +2907,7 @@ checksum = "bbb"
 
         let mut closure = CargoClosure {
             local_dirs: BTreeSet::from([pkg_dir.clone()]),
+            sdk_dirs: BTreeSet::new(),
             local_crate_names: BTreeSet::from(["my_pkg".to_string()]),
             local_build_scripts: Vec::new(),
             lockfile_packages: BTreeSet::from(["my_pkg".to_string()]),
@@ -3189,6 +3355,7 @@ checksum = "bbb"
 
         let closure = CargoClosure {
             local_dirs: BTreeSet::from([pkg_dir.clone()]),
+            sdk_dirs: BTreeSet::new(),
             local_crate_names: BTreeSet::from(["my_app".to_string()]),
             local_build_scripts: vec![(
                 "my-app".to_string(),
@@ -3411,6 +3578,7 @@ checksum = "bbbb"
         let dep_file = dir.join("libmy_pkg-abc.d");
         let closure = CargoClosure {
             local_dirs: BTreeSet::from([dir.clone()]),
+            sdk_dirs: BTreeSet::new(),
             local_crate_names: BTreeSet::from(["my_pkg".to_string()]),
             local_build_scripts: Vec::new(),
             lockfile_packages: BTreeSet::from(["my_pkg".to_string()]),
@@ -3555,6 +3723,7 @@ checksum = "bbbb"
             crate_name: "app".to_string(),
             suffix: None,
             written: Vec::new(),
+            generated_digest: None,
         };
         // Ensure `pre.started_at` is strictly after `lib.rs` was created.
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -3695,5 +3864,21 @@ checksum = "bbbb"
             !sdk_ids.contains("usr"),
             "unrelated external crate not reached from baml_native_rt must stay user-owned"
         );
+
+        // Verify `resolve_sdk_crate_dirs` finds `baml_native_rt` and its path sibling.
+        std::fs::write(
+            sdk_rt.join("Cargo.toml"),
+            "[package]\nname = \"baml_native_rt\"\nversion = \"0.1.0\"\n\n[dependencies]\nbaml_type = { path = \"../baml_type\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            sdk_sibling.join("Cargo.toml"),
+            "[package]\nname = \"baml_type\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let resolved = resolve_sdk_crate_dirs(&sdk_rt).expect("should resolve SDK crate dirs");
+        assert!(resolved.contains(&sdk_rt));
+        assert!(resolved.contains(&sdk_sibling));
+        assert!(!resolved.contains(&external_user));
     }
 }

@@ -53,9 +53,23 @@ pub(crate) struct RustPackage {
     pub(super) suffix: Option<String>,
     /// The files of the user that baml created or updated just now.
     pub(crate) written: Vec<(Written, PathBuf)>,
+    /// Content digest of this package's generated `baml_<pkg>` and
+    /// `connectors_<pkg>` crates captured while holding `.baml/rust/lock`
+    /// inside `sync`/`sync_outside`. Re-verified under `.baml/rust/lock`
+    /// before and after Cargo runs so concurrent BAML invocations cannot swap
+    /// generated inputs underneath a certified archive.
+    pub(super) generated_digest: Option<String>,
 }
 
 impl RustPackage {
+    /// The folder of the crate that holds the BAML types for this package.
+    pub(super) fn types(&self) -> PathBuf {
+        RustDirs::of(&self.home).generated().join(suffixed(
+            &types_crate_name(&self.name),
+            self.suffix.as_deref(),
+        ))
+    }
+
     /// The folder of the crate that connects it to compiled BAML.
     pub(super) fn connectors(&self) -> PathBuf {
         RustDirs::of(&self.home).generated().join(suffixed(
@@ -203,6 +217,7 @@ pub(crate) fn sync(
         name,
         suffix: None,
         written: Vec::new(),
+        generated_digest: None,
     };
     files::check_toolchain(&package.home)?;
     if let Some(manifest) = &manifest {
@@ -234,6 +249,7 @@ pub(crate) fn sync(
     files::list_modules(&mut package, &rust_files(&source_dir))?;
     write_crate(&package.home, &generated.types)?;
     write_crate(&package.home, &generated.connectors)?;
+    package.generated_digest = super::impact::hash_package_generated_crates(&package);
     Ok(Some(package))
 }
 
@@ -262,12 +278,13 @@ fn sync_outside(
         return Err(missing(&relative(&dir, &lib_rs)));
     }
     let suffix = outside_suffix(db, &home.dir, root);
-    let package = RustPackage {
+    let mut package = RustPackage {
         name: name.to_owned(),
         home: home.dir.clone(),
         crate_name: outside.crate_name(),
         suffix: suffix.clone(),
         written: Vec::new(),
+        generated_digest: None,
         dir,
     };
     let types = suffixed(&types_crate_name(name), suffix.as_deref());
@@ -284,6 +301,7 @@ fn sync_outside(
     outside.write(&home.dir)?;
     write_crate(&home.dir, &generated.types)?;
     write_crate(&home.dir, &generated.connectors)?;
+    package.generated_digest = super::impact::hash_package_generated_crates(&package);
     Ok(package)
 }
 
@@ -291,6 +309,13 @@ fn sync_outside(
 /// result is dropped. They would undo each other's changes to the root
 /// `Cargo.toml`.
 pub(super) fn lock(home: &Path) -> Result<fs::File> {
+    Ok(lock_with_status(home)?.0)
+}
+
+/// Like [`lock`], also returning `true` iff the OS exclusive lock was actually
+/// acquired (as opposed to `ErrorKind::Unsupported` on a lock-less network
+/// drive).
+pub(super) fn lock_with_status(home: &Path) -> Result<(fs::File, bool)> {
     // Covers every folder that baml writes to or deletes from.
     let dirs = RustDirs::of(home);
     resolve_inside(home, &dirs.generated())?;
@@ -305,11 +330,10 @@ pub(super) fn lock(home: &Path) -> Result<fs::File> {
         .open(&path)
         .with_context(|| format!("cannot open {}", path.display()))?;
     match file.lock() {
+        Ok(()) => Ok((file, true)),
         // Some network drives have no locks.
-        Err(error) if error.kind() != std::io::ErrorKind::Unsupported => {
-            Err(error).with_context(|| format!("cannot lock {}", path.display()))
-        }
-        _ => Ok(file),
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok((file, false)),
+        Err(error) => Err(error).with_context(|| format!("cannot lock {}", path.display())),
     }
 }
 

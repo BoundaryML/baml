@@ -4081,9 +4081,11 @@ fn decl_canonical_id(decl: &str) -> Option<String> {
 fn decl_layer_matches(id: &str, is_testset: bool, include: &[String], exclude: &[String]) -> bool {
     if is_testset {
         let descendant_prefix = format!("{id}::");
+        // Mirrors `_subtree_excluded` in `testing/registry.baml`:
+        // only exclude a testset when the pattern provably excludes every
+        // descendant below `id::` (never from a container-only glob like `*suite`).
         for pat in exclude {
-            if test_selector_matches(id, pat)
-                || (!pat.contains('*') && descendant_prefix.contains(pat.as_str()))
+            if (!pat.contains('*') && descendant_prefix.contains(pat.as_str()))
                 || (pat.ends_with('*') && test_selector_matches(&descendant_prefix, pat))
             {
                 return false;
@@ -4092,23 +4094,18 @@ fn decl_layer_matches(id: &str, is_testset: bool, include: &[String], exclude: &
         if include.is_empty() {
             return true;
         }
-        return include.iter().any(|pat| {
-            if test_selector_matches(id, pat) {
-                return true;
+        // Mirrors `_pattern_may_match_descendant` in `testing/registry.baml`:
+        // plain substring selectors can match any future child name, and globs
+        // must have a literal prefix compatible with `id::`.
+        return include.iter().any(|pat| match pat.find('*') {
+            None => true,
+            Some(star) => {
+                let literal = &pat[..star];
+                descendant_prefix.starts_with(literal) || literal.starts_with(&descendant_prefix)
             }
-            if pat.contains("::") {
-                return match pat.find('*') {
-                    None => pat.starts_with(&descendant_prefix),
-                    Some(star) => {
-                        let literal = &pat[..star];
-                        descendant_prefix.starts_with(literal)
-                            || literal.starts_with(&descendant_prefix)
-                    }
-                };
-            }
-            false
         });
     }
+    // Mirrors `_leaf_selected` in `testing/registry.baml`.
     for pat in exclude {
         if test_selector_matches(id, pat) {
             return false;
@@ -5374,7 +5371,41 @@ args = ["--color", "never", "--log", "warn"]
         );
         assert!(why_ts_excl.selected.is_empty());
 
+        // A container-only glob (`root::*suite`) does NOT prove descendants are
+        // excluded (e.g. `root::suite::child` does not end in `suite`).
+        inv.cli_exclude = vec!["root::*suite".to_string()];
+        let why_ts_container_glob = build_why_package(
+            None,
+            "HEAD",
+            &ts_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why_ts_container_glob.selected.len(), 1);
+
+        // Plain child includes (`child`) keep testsets eligible, while
+        // incompatible glob prefixes (`root::other::*`) exclude them.
         inv.cli_exclude.clear();
+        inv.cli_include = vec!["child".to_string()];
+        let why_ts_plain = build_why_package(
+            None,
+            "HEAD",
+            &ts_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why_ts_plain.selected.len(), 1);
+
+        inv.cli_include = vec!["root::other::*".to_string()];
+        let why_ts_other_glob = build_why_package(
+            None,
+            "HEAD",
+            &ts_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert!(why_ts_other_glob.selected.is_empty());
+
         inv.cli_include = vec!["root::suite::child".to_string()];
         let why_ts_inc = build_why_package(
             None,
