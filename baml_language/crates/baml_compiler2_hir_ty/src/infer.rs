@@ -6083,13 +6083,16 @@ impl<'db> InferenceContext<'db> {
                 // ([`Self::equals_only_itself`]) is also decided when that
                 // operand's type holds nothing but the value, or lacks it.
                 // Everything else is `bool`.
-                let test = [(lhs, &lhs_ty, &rhs_ty), (rhs, &rhs_ty, &lhs_ty)]
+                // Aliases only spell a type, so all of this reads through them.
+                let lhs_shape = self.expand_alias_ty(&lhs_ty);
+                let rhs_shape = self.expand_alias_ty(&rhs_ty);
+                let test = [(lhs, &lhs_shape, &rhs_shape), (rhs, &rhs_shape, &lhs_shape)]
                     .into_iter()
                     .find(|(_, _, value)| self.equals_only_itself(value));
                 if let Some((tested, ..)) = test {
                     self.result.equality_tests.insert(expr, tested);
                 }
-                if let Some(folded) = const_fold_binary(op, &lhs_ty, &rhs_ty) {
+                if let Some(folded) = const_fold_binary(op, &lhs_shape, &rhs_shape) {
                     return folded;
                 }
                 if !lhs_ty.has_error()
@@ -12996,12 +12999,10 @@ impl<'db> InferenceContext<'db> {
             // _`) is decided from its syntax: a list pattern's claim on
             // `unknown` is `unknown` too, and takes only the lists.
             let takes_everything = pat::takes_every_value(body, arm.pattern);
-            // Fact-by-fact matching: a fact INSIDE a total claim is
-            // definitely handled (and subtracts); otherwise a claim
-            // overlapping a fact MAY receive it (narrowing view, no
-            // subtraction).
-            // A total claim inside a fact takes its values from it
-            // (`Color.Red` from `Color`).
+            // Fact-by-fact matching: a claim MAY receive every fact it
+            // shares values with, and a total claim takes those values from
+            // it: all of a fact inside the claim, else the shared ones
+            // (`Color.Red | Oops` takes `Color.Red` from `Color`).
             let mut may: Vec<Ty> = Vec::new();
             let mut left: Vec<Ty> = Vec::new();
             for fact in &facts {
@@ -13012,17 +13013,15 @@ impl<'db> InferenceContext<'db> {
                     }
                     continue;
                 }
-                if self.provable_subtype(&claim, fact) {
+                let rest = self.narrow_minus(fact, &claim);
+                if rest != *fact || self.provable_subtype(&claim, fact) {
                     may.push(fact.clone());
-                    if claim_is_total {
-                        let rest = self.narrow_minus(fact, &claim);
-                        if !matches!(rest.kind(), InferTy::Never) {
-                            left.push(rest);
-                        }
-                        continue;
-                    }
                 }
-                left.push(fact.clone());
+                if !claim_is_total {
+                    left.push(fact.clone());
+                } else if !matches!(rest.kind(), InferTy::Never) {
+                    left.push(rest);
+                }
             }
             // The panic side-rule: a claim naming panic types (classes
             // implementing `baml.panics.Panic`, `baml.panics.Panic` itself,

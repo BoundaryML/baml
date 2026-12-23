@@ -99,3 +99,19 @@ source: crates/baml_tests/src/generated_tests.rs
      ·                ┬
      ·                ╰── expected `true`, found `false`
      ╰────
+
+  [type] E0007
+
+  × type `Box | null` has no member `v`: its members implement no common interface that declares `v`
+     ╭─[narrowing_values.baml:163:14]
+ 163 │         _ => y.v,
+     ·              ───
+     ╰────
+
+  [type] E0007
+
+  × type `Box | null` has no member `v`: its members implement no common interface that declares `v`
+     ╭─[narrowing_values.baml:177:14]
+ 177 │         _ => y.v,
+     ·              ───
+     ╰────

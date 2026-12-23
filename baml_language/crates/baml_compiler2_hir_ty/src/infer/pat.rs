@@ -158,12 +158,12 @@ impl<'db> InferenceContext<'db> {
             }
             let arm_ty = self.infer_branch(body, arm.body, &branch_expectation);
             all_diverge = all_diverge.and(self.diverges());
-            arm_flows.extend(self.end_branch(entry_flow.clone()));
             arm_tys.push(arm_ty);
             // A later arm runs after this guard, whether or not it passed:
             // the facts about what it writes do not reach that arm. Where it
             // writes the scrutinee, what an arm matches is no longer what
-            // the scrutinee holds.
+            // the scrutinee holds. This comes before `end_branch`, which
+            // hands `entry_flow` to the next arm.
             if let Some(guard) = arm.guard {
                 let assigned = self.assigned_bindings(body, guard);
                 for binding in &assigned {
@@ -173,6 +173,7 @@ impl<'db> InferenceContext<'db> {
                     scrut_binding = None;
                 }
             }
+            arm_flows.extend(self.end_branch(entry_flow.clone()));
             if arm.guard.is_none() {
                 if outcome.consumes_matched {
                     residual = self.narrow_minus(&residual, &outcome.matched_ty);
@@ -183,10 +184,26 @@ impl<'db> InferenceContext<'db> {
         }
         self.set_diverges(entry_diverges.or(all_diverge));
         // Like an `if`, the code after the match has the facts every arm
-        // that completes agrees on - and, where values may be left that no
-        // arm takes by type (the match is then non-exhaustive, or its
-        // coverage rests on guards or shapes), those of the fall-through.
-        if !matches!(residual.kind(), InferTy::Never) {
+        // that completes agrees on - and, where a value may reach no arm,
+        // those of the fall-through. The matrix decides that, since arms can
+        // cover by shape what none of them takes by type; a scrutinee it
+        // cannot judge falls back to the types.
+        let usefulness = match baml_type::interned::ClosedTy::try_from(&scrut_resolved) {
+            Ok(scrut_closed) if !scrut_resolved.has_error() => {
+                let ctx = HirPatCtx { infer: self };
+                Some(compute_match_usefulness(
+                    &ctx,
+                    &matrix_arms,
+                    scrut_closed.to_plain(),
+                ))
+            }
+            _ => None,
+        };
+        let falls_through = match &usefulness {
+            Some(report) => !report.missing.is_empty(),
+            None => !matches!(residual.kind(), InferTy::Never),
+        };
+        if falls_through {
             let mut fall_through = entry_flow;
             if let Some(binding) = scrut_binding {
                 fall_through.insert(binding, residual.clone());
@@ -212,7 +229,7 @@ impl<'db> InferenceContext<'db> {
         if scrut_resolved.has_error() {
             return Ty::error();
         }
-        let Ok(scrut_closed) = baml_type::interned::ClosedTy::try_from(&scrut_resolved) else {
+        let Some(report) = usefulness else {
             if refused_open {
                 return Ty::error();
             }
@@ -245,9 +262,6 @@ impl<'db> InferenceContext<'db> {
             }
             return self.join(&arm_tys);
         };
-        let col_ty = scrut_closed.to_plain();
-        let ctx = HirPatCtx { infer: self };
-        let report = compute_match_usefulness(&ctx, &matrix_arms, col_ty);
         // An errored arm pattern makes the reachability verdicts noise
         // (TIR's pattern_had_error suppression).
         for arm in &report.unreachable_arms {

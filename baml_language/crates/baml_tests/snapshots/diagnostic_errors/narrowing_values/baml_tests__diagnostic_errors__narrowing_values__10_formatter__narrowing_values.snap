@@ -147,3 +147,36 @@ function reassigned_by_the_test(x: bool) -> true {
     }
     true
 }
+
+class Box {
+    v: int,
+}
+
+// A guard that fails has still run: the very next arm sees what it wrote.
+function guard_writes_a_local(y: Box | null, c: bool) -> int {
+    if (y == null) {
+        return 0;
+    }
+    match (c) {
+        _ if ({
+            y = null;
+            c
+        }) =>
+            0,
+        _ => y.v,
+    }
+}
+
+function guard_writes_the_scrutinee(y: Box | null, c: bool) -> int {
+    if (y == null) {
+        return 0;
+    }
+    match (y) {
+        _ if ({
+            y = null;
+            c
+        }) =>
+            0,
+        _ => y.v,
+    }
+}

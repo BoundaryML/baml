@@ -727,3 +727,101 @@ test "an_enum_of_one_variant_is_that_variant" {
     assert.equal(na_only_rest(NaOnly.Only), null);
     assert.equal(na_variant_is_interface(NaColor.Red), 5)
 }
+
+// -- coverage by shape ---------------------------------------------------------
+
+class NaSwitch {
+    on: bool,
+}
+
+// No arm takes all of `NaSwitch` by type, but together they cover it, so no
+// path skips both assignments.
+function na_after_shape_match(g: NaSwitch, x: NaBox | null) -> int {
+    match (g) {
+        NaSwitch { on: true } => {
+            x = NaBox { v: 1 };
+        },
+        NaSwitch { on: false } => {
+            x = NaBox { v: 2 };
+        },
+    }
+    x.v
+}
+
+test "a_match_that_covers_by_shape_does_not_fall_through" {
+    assert.equal(na_after_shape_match(NaSwitch { on: true }, null), 1);
+    assert.equal(na_after_shape_match(NaSwitch { on: false }, null), 2)
+}
+
+// -- equality through an alias -------------------------------------------------
+
+type NaYes = true;
+
+type NaCrimson = NaColor.Red;
+
+type NaNothing = null;
+
+function na_eq_alias_bool(b: bool, yes: NaYes) -> false {
+    if (b == yes) {
+        return false;
+    }
+    b
+}
+
+function na_eq_alias_variant(c: NaColor, red: NaCrimson) -> int {
+    if (red == c) {
+        return 0;
+    }
+    na_need_green_blue(c)
+}
+
+function na_eq_alias_null(x: NaBox | null, nothing: NaNothing) -> int {
+    if (x != nothing) {
+        return x.v;
+    }
+    0
+}
+
+test "equality_sees_through_aliases" {
+    assert.equal(na_eq_alias_bool(true, true), false);
+    assert.equal(na_eq_alias_bool(false, true), false);
+    assert.equal(na_eq_alias_variant(NaColor.Red, NaColor.Red), 0);
+    assert.equal(na_eq_alias_variant(NaColor.Blue, NaColor.Red), 2);
+    assert.equal(na_eq_alias_null(NaBox { v: 6 }, null), 6);
+    assert.equal(na_eq_alias_null(null, null), 0)
+}
+
+// -- catch arms that overlap ---------------------------------------------------
+
+function na_throw_color_or_oops(c: NaColor, oops: bool) -> int throws NaColor | NaOops {
+    if (oops) {
+        throw NaOops { m: "oops" };
+    }
+    throw c;
+}
+
+// The second arm shares only `Green` with what the first one left.
+function na_catch_overlapping(c: NaColor) -> int throws never {
+    na_throw_color(c) catch (e) {
+        NaColor.Red => 0,
+        NaColor.Red | NaColor.Green => 1,
+        NaColor.Blue => 2,
+    }
+}
+
+// The first arm is neither inside an error nor around one.
+function na_catch_across_errors(c: NaColor, oops: bool) -> int throws never {
+    na_throw_color_or_oops(c, oops) catch (e) {
+        NaColor.Red | NaOops => 0,
+        let rest => na_need_green_blue(rest),
+    }
+}
+
+test "catch_arms_take_the_values_they_share" {
+    assert.equal(na_catch_overlapping(NaColor.Red), 0);
+    assert.equal(na_catch_overlapping(NaColor.Green), 1);
+    assert.equal(na_catch_overlapping(NaColor.Blue), 2);
+    assert.equal(na_catch_across_errors(NaColor.Red, false), 0);
+    assert.equal(na_catch_across_errors(NaColor.Red, true), 0);
+    assert.equal(na_catch_across_errors(NaColor.Blue, false), 2)
+}
