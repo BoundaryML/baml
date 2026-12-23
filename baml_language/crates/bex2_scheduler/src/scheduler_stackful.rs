@@ -624,12 +624,7 @@ impl BexScheduler {
                 earliest <= now
             }
         };
-        let awaits_permit = || {
-            self.task_permit
-                .as_ref()
-                .is_some_and(super::TaskPermit::has_waiters)
-        };
-        if !has_expired_timer && !self.any_queued_work() && !awaits_permit() {
+        if !has_expired_timer && !self.any_queued_work() && !self.has_task_waiting_for_turn() {
             return;
         }
         let now = now_opt.unwrap_or_else(monotonic_now_ns);

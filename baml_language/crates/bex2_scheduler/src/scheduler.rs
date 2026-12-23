@@ -832,9 +832,7 @@ impl TaskPermit {
         TaskPermitGuard(self)
     }
 
-    /// Whether a worker waits for another to release the permit. The task it
-    /// is about to run is in no run queue.
-    #[cfg(not(stackless))]
+    /// Whether a worker waits for another to release the permit.
     fn has_waiters(&self) -> bool {
         let tickets = self.tickets();
         tickets.next - tickets.serving > 1
@@ -1010,11 +1008,25 @@ impl BexScheduler {
     /// compiled without heap synchronization. Native futures, which cannot
     /// touch the heap, still run on every worker.
     pub fn one_task_at_a_time(runtime: Arc<Runtime>) -> Arc<Self> {
-        Self::build(
-            runtime,
-            backend::default_worker_count(),
-            Some(TaskPermit::default()),
-        )
+        Self::one_task_at_a_time_with_worker_count(runtime, backend::default_worker_count())
+    }
+
+    /// [`Self::one_task_at_a_time`] with an explicit maximum `OSWorker` count
+    /// (`1..=64`).
+    pub fn one_task_at_a_time_with_worker_count(
+        runtime: Arc<Runtime>,
+        max_workers: usize,
+    ) -> Arc<Self> {
+        Self::build(runtime, max_workers, Some(TaskPermit::default()))
+    }
+
+    /// Whether a worker holds a task it may not run until another worker's task
+    /// gives up its turn ([`Self::one_task_at_a_time`]). Such a task is in no
+    /// run queue.
+    pub fn has_task_waiting_for_turn(&self) -> bool {
+        self.task_permit
+            .as_ref()
+            .is_some_and(TaskPermit::has_waiters)
     }
 
     fn build(

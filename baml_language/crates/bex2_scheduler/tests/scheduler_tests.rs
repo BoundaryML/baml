@@ -2771,6 +2771,7 @@ fn one_task_at_a_time_never_overlaps_tasks() {
     static RUNNING: AtomicUsize = AtomicUsize::new(0);
     static OVERLAPS: AtomicUsize = AtomicUsize::new(0);
     static TURNS: AtomicUsize = AtomicUsize::new(0);
+    static SCHED: std::sync::OnceLock<std::sync::Weak<Scheduler>> = std::sync::OnceLock::new();
 
     unsafe extern "C" fn child(
         mut worker: *mut OSWorker,
@@ -2799,20 +2800,32 @@ fn one_task_at_a_time_never_overlaps_tasks() {
             worker = unsafe { helper_spawn_global(worker, child, slot) };
         }
         // A collection while the others wait for their turn must not deadlock.
+        let sched = SCHED.get().and_then(std::sync::Weak::upgrade).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !sched.has_task_waiting_for_turn() && std::time::Instant::now() < deadline {
+            thread::yield_now();
+        }
+        let waiting = sched.has_task_waiting_for_turn();
+        drop(sched);
         unsafe { (&mut *worker).collect(0) };
         for slot in 0..4 {
             (worker, _) = unsafe { helper_await_global(worker, slot) };
         }
-        unsafe { *out = Value::int(1) };
+        unsafe { *out = Value::int(i64::from(waiting)) };
         worker
     }
 
     let rt = Runtime::new(4, StackMaps::empty(), ptr::null());
     let mut worker = OSWorker::new(Arc::clone(&rt));
-    let sched = Scheduler::one_task_at_a_time(Arc::clone(&rt));
+    let sched = Scheduler::one_task_at_a_time_with_worker_count(Arc::clone(&rt), 4);
+    SCHED.set(Arc::downgrade(&sched)).unwrap();
     let res = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
     sched.detach();
-    assert_eq!(res.as_int(), Some(1));
+    assert_eq!(
+        res.as_int(),
+        Some(1),
+        "no task waited during the collection"
+    );
     assert_eq!(TURNS.load(Ordering::SeqCst), 80);
     assert_eq!(OVERLAPS.load(Ordering::SeqCst), 0);
 }
@@ -2873,7 +2886,7 @@ fn one_task_at_a_time_preempts_for_a_waiting_task() {
 
     let rt = Runtime::new(4, StackMaps::empty(), ptr::null());
     let mut worker = OSWorker::new(Arc::clone(&rt));
-    let sched = Scheduler::one_task_at_a_time(Arc::clone(&rt));
+    let sched = Scheduler::one_task_at_a_time_with_worker_count(Arc::clone(&rt), 4);
     let res = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
     sched.detach();
     assert_eq!(res.as_int(), Some(1), "the other task never got a turn");
