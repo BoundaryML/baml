@@ -138,19 +138,19 @@ pub fn compile(
     target: &TargetTriple,
     options: &CompileOptions,
 ) -> Result<NativeObject, CompileError> {
-    compile_with_telemetry_policy(program, roots, pack, target, options, None)
+    compile_with_telemetry(program, roots, pack, target, options, None)
 }
 
 /// Compile and optionally embed a serialized launch policy in the native dispatch table.
-pub fn compile_with_telemetry_policy(
+pub fn compile_with_telemetry(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
     pack: Option<&PackMode>,
     target: &TargetTriple,
     options: &CompileOptions,
-    telemetry_policy: Option<&str>,
+    telemetry_payload: Option<&[u8]>,
 ) -> Result<NativeObject, CompileError> {
-    codegen::compile_program(program, roots, pack, target, *options, telemetry_policy)
+    codegen::compile_program(program, roots, pack, target, *options, telemetry_payload)
 }
 
 /// Compiles a dynamically-linked single package ([`DynamicPackagePlan`]) into a

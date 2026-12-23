@@ -1740,6 +1740,13 @@ impl<'a> FuncLowerer<'a, '_> {
         }
         debug_assert_eq!(params.len(), 0);
 
+        if matches!(self.spec.key, CompiledFuncKey::RustValue(_)) {
+            self.call_trace_builtin(
+                bex2_abi::telemetry::TraceBuiltin::RejectAttachment,
+                &[],
+                None,
+            );
+        }
         self.emit_telemetry_enter();
 
         // Wrap any captured parameter in a fresh `CellObject` (matching VM preamble semantics).
@@ -2022,6 +2029,17 @@ impl<'a> FuncLowerer<'a, '_> {
     /// routes to `unwind_block` (loading `thrown_value` & `thrown_context` into
     /// its landing locals and clearing the exception flag) or returns early.
     fn emit_exception_check(&mut self, unwind_block: Option<ValidUnwindTarget>) {
+        self.emit_exception_check_with_raise(
+            unwind_block,
+            bex2_abi::telemetry::TraceRaise::Runtime,
+        );
+    }
+
+    fn emit_exception_check_with_raise(
+        &mut self,
+        unwind_block: Option<ValidUnwindTarget>,
+        raise: bex2_abi::telemetry::TraceRaise,
+    ) {
         let mem = MemFlagsData::trusted();
         let exc_off = off(OS_WORKER_HAS_EXCEPTION_OFFSET);
         let m = self.mutator();
@@ -2034,7 +2052,7 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().brif(is_exc, exc_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(exc_bb);
-        self.emit_unwind_transfer(unwind_block);
+        self.emit_unwind_transfer_with_raise(unwind_block, raise);
 
         self.builder.switch_to_block(cont_bb);
     }
@@ -2211,13 +2229,25 @@ impl<'a> FuncLowerer<'a, '_> {
 
     /// Transfers control on a known active exception to `unwind_block` or returns.
     fn emit_unwind_transfer(&mut self, unwind_block: Option<ValidUnwindTarget>) {
+        self.emit_unwind_transfer_with_raise(
+            unwind_block,
+            bex2_abi::telemetry::TraceRaise::Runtime,
+        );
+    }
+
+    fn emit_unwind_transfer_with_raise(
+        &mut self,
+        unwind_block: Option<ValidUnwindTarget>,
+        raise: bex2_abi::telemetry::TraceRaise,
+    ) {
         let caught = self
             .builder
             .ins()
             .iconst(types::I8, i64::from(unwind_block.is_some()));
+        let raise = self.builder.ins().iconst(types::I8, i64::from(raise as u8));
         self.call_rt(
             |r| &r.telemetry_unwind,
-            &[RtArg::Mutator, RtArg::Raw(caught)],
+            &[RtArg::Mutator, RtArg::Raw(caught), RtArg::Raw(raise)],
         );
         if let Some(handler) = unwind_block {
             let (err_val, ctx_val) = self.no_safepoint(|ns| {
@@ -5168,7 +5198,10 @@ impl<'a> FuncLowerer<'a, '_> {
             Terminator::Throw { value } => {
                 let val = self.lower_operand(value, block_unwind)?;
                 self.call_rt(|r| &r.throw, &[RtArg::Mutator, RtArg::Val(val)]);
-                self.emit_unwind_transfer(block_unwind);
+                self.emit_unwind_transfer_with_raise(
+                    block_unwind,
+                    bex2_abi::telemetry::TraceRaise::Throw,
+                );
             }
             Terminator::Rethrow { value, context } => {
                 let val = self.lower_operand(value, block_unwind)?;
@@ -5177,7 +5210,10 @@ impl<'a> FuncLowerer<'a, '_> {
                     |r| &r.rethrow,
                     &[RtArg::Mutator, RtArg::Val(val), RtArg::Val(ctx)],
                 );
-                self.emit_unwind_transfer(block_unwind);
+                self.emit_unwind_transfer_with_raise(
+                    block_unwind,
+                    bex2_abi::telemetry::TraceRaise::Rethrow,
+                );
             }
             Terminator::Call {
                 has_trace,
@@ -5191,6 +5227,16 @@ impl<'a> FuncLowerer<'a, '_> {
                 let eff_unwind = self.validate_unwind(*unwind)?.or(block_unwind);
                 let (type_arg_ops, value_arg_ops) = split_call_args(args, *has_trace, *ntypeargs);
                 self.select_trace(args, *has_trace, eff_unwind)?;
+                if *has_trace
+                    && matches!(callee, Operand::Constant(Constant::Function(fid) | Constant::GenericFunction { func: fid, .. })
+                    if matches!(self.program.func(*fid).1.body.kind, MirFunctionKind::Builtin { .. }))
+                {
+                    self.call_trace_builtin(
+                        bex2_abi::telemetry::TraceBuiltin::RejectAttachment,
+                        &[],
+                        eff_unwind,
+                    );
+                }
                 let tail_ctx =
                     (!has_trace && eff_unwind.is_none()).then_some((destination, *target));
 
@@ -5461,10 +5507,13 @@ impl<'a> FuncLowerer<'a, '_> {
                 // Cold slow path: call naked `baml_rt_await_slow(fh, fp, shielded_flag)`.
                 self.builder.switch_to_block(slow_bb);
                 let shielded = self.shielded_flag();
-                let slow_val = self.call_rt_checked(
+                let slow_val = self.call_rt(
                     |r| &r.await_slow,
                     &[RtArg::Val(fut_val), RtArg::Raw(shielded)],
+                );
+                self.emit_exception_check_with_raise(
                     eff_unwind,
+                    bex2_abi::telemetry::TraceRaise::Await,
                 );
                 self.builder
                     .ins()

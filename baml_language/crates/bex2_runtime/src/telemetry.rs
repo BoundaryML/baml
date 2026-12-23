@@ -1,7 +1,10 @@
 //! The compiled-code observation ABI. Calls are leaf operations: they do not
 //! allocate on the BAML heap, suspend or call back into BAML.
 
-use bex2_abi::{OSWorker, telemetry::TraceOutcome};
+use bex2_abi::{
+    OSWorker,
+    telemetry::{TraceOutcome, TraceRaise},
+};
 use bex2_heap_types::Value;
 
 pub(crate) mod builtins;
@@ -96,11 +99,34 @@ pub(crate) unsafe extern "C" fn baml_rt_telemetry_log(
 }
 
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn baml_rt_telemetry_unwind(worker: *mut OSWorker, caught: u8) {
+pub(crate) unsafe extern "C" fn baml_rt_telemetry_unwind(
+    worker: *mut OSWorker,
+    caught: u8,
+    raise: u8,
+) {
     let worker = unsafe { &*worker };
-    worker
-        .runtime()
-        .observe_telemetry(|sink| sink.unwind(task(worker), caught != 0));
+    worker.runtime().observe_telemetry(|sink| {
+        let raise = match raise {
+            x if x == TraceRaise::Throw as u8 => TraceRaise::Throw,
+            x if x == TraceRaise::Rethrow as u8 => TraceRaise::Rethrow,
+            x if x == TraceRaise::Await as u8 => {
+                let scheduler = worker
+                    .runtime()
+                    .scheduler
+                    .load(std::sync::atomic::Ordering::Acquire);
+                if !scheduler.is_null()
+                    && unsafe { &*scheduler.cast::<bex2_scheduler::Scheduler>() }
+                        .is_cancelled_exception(worker.ext.thrown_value)
+                {
+                    TraceRaise::AwaitCancelled
+                } else {
+                    TraceRaise::Await
+                }
+            }
+            _ => TraceRaise::Runtime,
+        };
+        sink.unwind(task(worker), caught != 0, raise);
+    });
 }
 
 #[cfg(not(target_arch = "wasm32"))]

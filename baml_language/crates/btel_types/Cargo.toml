@@ -19,7 +19,7 @@ btel_settings = { workspace = true }
 borsh = { workspace = true }
 btel-core = { workspace = true }
 rustc-hash = { workspace = true }
-serde_json = { workspace = true, features = ["arbitrary_precision"] }
+serde_json = { workspace = true, features = [ "arbitrary_precision" ] }
 uuid = { workspace = true, features = [ "v4" ] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

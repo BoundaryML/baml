@@ -1782,6 +1782,10 @@ static SINGLE_DISPATCH: PackDispatch = PackDispatch {
     program_name_len: 7,
     targets_ptr: AbiPtr::new(SINGLE_TARGETS.as_ptr()),
     target_count: 1,
+    telemetry_ptr: AbiPtr::new(ptr::null()),
+    telemetry_len: 0,
+    app_version_ptr: AbiPtr::new(ptr::null()),
+    app_version_len: 0,
 };
 
 static SUBCMD_TARGETS: [PackTarget; 2] = [
@@ -1804,6 +1808,10 @@ static SUBCMD_DISPATCH: PackDispatch = PackDispatch {
     program_name_len: 5,
     targets_ptr: AbiPtr::new(SUBCMD_TARGETS.as_ptr()),
     target_count: 2,
+    telemetry_ptr: AbiPtr::new(ptr::null()),
+    telemetry_len: 0,
+    app_version_ptr: AbiPtr::new(ptr::null()),
+    app_version_len: 0,
 };
 
 fn run_cli_with_table(
@@ -4460,6 +4468,10 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
         program_name_len: prog.len() as u64,
         targets_ptr: AbiPtr::new(targets.as_ptr()),
         target_count: targets.len() as u64,
+        telemetry_ptr: AbiPtr::new(ptr::null()),
+        telemetry_len: 0,
+        app_version_ptr: AbiPtr::new(ptr::null()),
+        app_version_len: 0,
     };
     let mut out_buf = Vec::new();
     let mut err_buf = Vec::new();

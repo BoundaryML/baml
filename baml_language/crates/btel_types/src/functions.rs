@@ -107,21 +107,19 @@ pub struct FunctionMetadata {
     pub namespace: Vec<String>,
     /// Slot names for captured inputs; `None` when they cannot be determined.
     pub argument_layout: Option<ArgumentLayout>,
-    /// PC-to-source table of the code the VM executes; `None` when the
-    /// function has no compact code (native functions, unlowered bytecode).
+    /// PC-to-source table for bytecode or compiled machine instructions.
     pub source_map: Option<SourceMap>,
     /// An `ai.Client.invoke` implementation or a stream's settle step: the
     /// model calls its returned turn made are its own usage.
     pub model_invoke: bool,
 }
 
-/// Line table of one function's compact bytecode. PCs are byte offsets into
-/// that code, the same coordinate as call-path and error PCs. Entries are
-/// sorted by PC and each applies until the next one. Cold metadata: copied
-/// once per recording, never consulted by the VM.
+/// Line table of one compiled function. PCs are byte offsets into its bytecode
+/// or machine instructions, the same coordinate as call-path and error PCs.
+/// Entries are sorted by PC and each applies until the next one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourceMap {
-    /// Length of the compact code; a valid PC is below it.
+    /// Length of the compiled code; a valid PC is below it.
     pub code_bytes: u32,
     pub entries: Vec<SourceMapEntry>,
 }

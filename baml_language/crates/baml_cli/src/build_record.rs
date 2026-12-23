@@ -13,6 +13,116 @@ use bex_project::build::{BuildFacts, new_build_id, program_record, registration,
 use btel_types::{BuildOrigin, BuildRegistration, GitHash, GitInfo};
 use gix::bstr::{BString, ByteSlice};
 
+pub(crate) fn describe_native(
+    db: &ProjectDatabase,
+    root: SourceRoot,
+    linked: &baml_mir_linker::LinkedMirProgram,
+    origin: BuildOrigin,
+    target: &str,
+    opt: baml_bcu::mir::OptLevel,
+) -> Option<BuildRegistration> {
+    use std::io::Write;
+
+    use bex_vm_types::{
+        identity::{
+            CompilationUnitHasher, LinkedPackage, PackageInterfaceHash, PackageMetadata,
+            linked_program_id,
+        },
+        types::{EdgeKind, ProgramEdge},
+    };
+    let units: Vec<_> = linked
+        .packages
+        .iter()
+        .map(|package| {
+            let mut hash = CompilationUnitHasher::new(
+                PackageInterfaceHash(package.meta_digest),
+                package.claimed_version.as_deref(),
+            );
+            hash.write_all(b"native\0")
+                .expect("hash writes do not fail");
+            hash.write_all(&package.module_digest)
+                .expect("hash writes do not fail");
+            hash.write_all(&[opt.as_u8()])
+                .expect("hash writes do not fail");
+            hash.write_all(target.as_bytes())
+                .expect("hash writes do not fail");
+            hash.finish()
+        })
+        .collect();
+    let edges: Vec<Vec<_>> = linked
+        .packages
+        .iter()
+        .map(|package| {
+            package
+                .edges
+                .iter()
+                .map(|edge| ProgramEdge {
+                    name: edge.name.clone(),
+                    target: edge.target.raw(),
+                    kind: EdgeKind::Dependency,
+                })
+                .collect()
+        })
+        .collect();
+    let packages: Vec<_> = units
+        .iter()
+        .zip(&edges)
+        .map(|(&unit, edges)| LinkedPackage { unit, edges })
+        .collect();
+    let linked_root = linked.package(linked.root_package);
+    let mut dependencies = Vec::new();
+    for edge in &linked_root.edges {
+        let interface = PackageInterfaceHash(linked.package(edge.target).meta_digest);
+        if !dependencies.contains(&interface) {
+            dependencies.push(interface);
+        }
+    }
+    let metadata = PackageMetadata {
+        compilation_unit_hash: units[linked.root_package.as_usize()],
+        package_interface: PackageInterfaceHash(linked_root.meta_digest),
+        dependencies,
+        claimed: baml_db::PackageClaim {
+            identity: linked_root.meta.claimed.clone(),
+            version: linked_root.claimed_version.clone(),
+        },
+        compiler_version: linked_root.meta.compiler_version.clone(),
+    };
+    let facts = BuildFacts {
+        build_id: new_build_id(),
+        timestamp_unix_ns: unix_now_ns(),
+        origin,
+        git: git_info(db.root_directory(root)),
+        program: Some(btel_types::ProgramRecord {
+            program_id: linked_program_id(linked.root_package.raw(), &packages),
+            static_packages: units.iter().map(|unit| unit.0).collect(),
+        }),
+    };
+    match registration(db, root, &metadata, facts) {
+        Ok(registration) => Some(registration),
+        Err(error) => {
+            crate::reporter::print_warning(format_args!(
+                "this build is not recorded in telemetry: {error}"
+            ));
+            None
+        }
+    }
+}
+
+pub(crate) fn native_destination(
+    policy: &btel_settings::artifact::ArtifactTelemetry,
+) -> Option<bex_engine::TelemetryRecording> {
+    let policy = if policy.embedded.is_some() {
+        btel_settings::artifact::ArtifactTelemetry {
+            destination_overrides: btel_settings::artifact::DestinationOverrides::Default,
+            ..policy.clone()
+        }
+    } else {
+        policy.clone()
+    };
+    let destination = bex_engine::TelemetryRecording::from_artifact(&policy).ok()?;
+    destination.registers_builds().then_some(destination)
+}
+
 /// How to describe this build of `package`, whose compiled form is
 /// `program`'s root. `None` when the root records no unit hash, which leaves
 /// a build of it nothing to name.

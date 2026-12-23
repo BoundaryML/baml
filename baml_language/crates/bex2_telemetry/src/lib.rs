@@ -13,7 +13,7 @@ use std::{
 use bex2_abi::telemetry::{
     RuntimeTelemetry, TRACE_AUTO, TRACE_DECLARATION_HOOK, TRACE_EMPTY, TRACE_HIDDEN, TRACE_MODEL,
     TRACE_MODEL_INVOKE, TRACE_PASSTHROUGH, TRACE_RICH, TRACE_SCOPE, TRACE_SPAN, TraceOutcome,
-    TraceSelection,
+    TraceRaise, TraceSelection,
 };
 use bex2_heap_types::Value;
 use btel_clock::{ClockEpoch, ClockRuntime};
@@ -28,9 +28,9 @@ use btel_settings::{
 use btel_snapshot::Snapshot;
 use btel_types::{
     AwaitDuration, CallPathEdge, CallPathId, ClockInstant, DefinitionKey, FunctionId,
-    FunctionIdAllocator, FunctionMetadata, InvocationOutcome, ProcessExit, ProcessExitSlot,
-    ProcessInfo, ProcessStatus, RuntimeFunctionKind, RuntimeFunctionOrigin, TelemetryId,
-    allocate_telemetry_id,
+    FunctionIdAllocator, FunctionMetadata, InvocationOutcome, NativeLaunchTelemetry, ProcessExit,
+    ProcessExitSlot, ProcessInfo, ProcessStatus, RuntimeFunctionKind, RuntimeFunctionOrigin,
+    TelemetryId, allocate_telemetry_id,
     context::{Context, ContextPatch, ContextValue},
 };
 
@@ -38,6 +38,8 @@ mod context;
 pub use context::{export as export_context, launch_context};
 mod http;
 mod manual;
+mod silent;
+pub use silent::context_only;
 mod usage;
 mod value;
 
@@ -46,6 +48,8 @@ type Span = SpanRecord<Snapshot, Snapshot>;
 struct Frame {
     token: TelemetryId,
     function: FunctionId,
+    machine_entry: usize,
+    machine_size: u32,
     path: CallPathId,
     parent: TelemetryId,
     started: ClockInstant,
@@ -109,14 +113,22 @@ struct PathKey {
     parent: CallPathId,
     caller: Option<FunctionId>,
     site: usize,
+    caller_pc: Option<u32>,
     function: FunctionId,
     edge: CallPathEdge,
+}
+
+#[derive(Clone, Copy)]
+struct ObservedFunction {
+    id: FunctionId,
+    code_size: u32,
 }
 
 #[derive(Default)]
 struct State {
     tasks: HashMap<usize, Task>,
-    functions: HashMap<usize, FunctionId>,
+    functions: HashMap<usize, ObservedFunction>,
+    gc_function: Option<FunctionId>,
     paths: HashMap<PathKey, CallPathId>,
     ids: FunctionIdAllocator,
     network: HashMap<TelemetryId, TelemetryId>,
@@ -160,17 +172,25 @@ pub struct StartFailure {
 impl Recording {
     pub fn start(
         root: Option<&Path>,
-        policy: Option<&str>,
+        payload: Option<&[u8]>,
         context: Context,
     ) -> Result<Option<Arc<Self>>, StartFailure> {
-        let policy: Option<ArtifactTelemetry> = policy
-            .map(serde_json::from_str)
+        let payload = payload
+            .map(NativeLaunchTelemetry::decode)
             .transpose()
             .map_err(|error| StartFailure {
                 abort: true,
                 warning: Some(error.to_string()),
             })?;
-        Self::start_with_policy(root, policy.as_ref(), context).map_err(|error| {
+        let policy: Option<ArtifactTelemetry> = payload
+            .as_ref()
+            .map(|payload| serde_json::from_str(&payload.policy_json))
+            .transpose()
+            .map_err(|error| StartFailure {
+                abort: true,
+                warning: Some(error.to_string()),
+            })?;
+        Self::start_with_policy(root, policy.as_ref(), payload, context).map_err(|error| {
             let failure = policy
                 .as_ref()
                 .map(|policy| &policy.initial_failure)
@@ -187,6 +207,7 @@ impl Recording {
     fn start_with_policy(
         root: Option<&Path>,
         policy: Option<&ArtifactTelemetry>,
+        payload: Option<NativeLaunchTelemetry>,
         context: Context,
     ) -> io::Result<Option<Arc<Self>>> {
         let level = if let Some(policy) = &policy {
@@ -219,8 +240,8 @@ impl Recording {
             sources: None,
             context: btel_snapshot::context::capture(&context, &pool),
             exit: Arc::clone(&exit),
-            program_id: None,
-            build: None,
+            program_id: payload.as_ref().and_then(|payload| payload.program_id),
+            build: payload.and_then(|payload| payload.build),
         };
         let capture_http_bodies = policy
             .as_ref()
@@ -341,20 +362,51 @@ impl Recording {
         thread: TelemetryId,
         address: usize,
         model_invoke: bool,
-    ) -> Option<FunctionId> {
-        if let Some(id) = state.functions.get(&address) {
-            return Some(*id);
+    ) -> Option<ObservedFunction> {
+        if let Some(function) = state.functions.get(&address) {
+            return Some(*function);
         }
-        let (source, _, name) =
-            bex2_abi::resolve_native_return_pcs(&[address.saturating_add(1)], true)
-                .into_iter()
-                .next()?;
+        let pc = address.saturating_add(1);
+        let (source, name) = bex2_abi::resolve_native_return_pcs(&[pc], true)
+            .into_iter()
+            .next()
+            .map(|(file, _, name)| (file, name))
+            .or_else(|| {
+                bex2_abi::resolve_native_pc_function_name(pc).map(|name| (String::new(), name))
+            })?;
         // The debug table gives stable names independent of native relocation.
         // An unmapped machine address does not belong in the recording.
         if name.starts_with("0x") {
             return None;
         }
         let id = state.ids.allocate().ok()?;
+        let debug = bex2_abi::native_trace_info(address);
+        let code_size = debug.as_ref().map_or(0, |(size, _)| *size);
+        let source_span = debug
+            .as_ref()
+            .and_then(|(_, info)| info.trace_source)
+            .map(|span| btel_types::SourceSpan {
+                file_id: span.file_id,
+                start: span.start,
+                end: span.end,
+            });
+        let source_map = debug
+            .as_ref()
+            .filter(|(_, info)| !info.trace_sites.is_empty())
+            .map(|(_, info)| btel_types::SourceMap {
+                code_bytes: code_size,
+                entries: info
+                    .trace_sites
+                    .iter()
+                    .map(|&(pc, span)| btel_types::SourceMapEntry {
+                        pc,
+                        file_id: span.file_id,
+                        start: span.start,
+                        end: span.end,
+                        line: span.line,
+                    })
+                    .collect(),
+            });
         let package = name.split_once('.').map(|(pkg, _)| pkg.to_owned());
         self.span(
             thread,
@@ -363,7 +415,7 @@ impl Recording {
                 fqn: name.clone(),
                 display_name: name.clone(),
                 source_file: (!source.is_empty()).then_some(source),
-                source_span: None,
+                source_span,
                 kind: RuntimeFunctionKind::Native,
                 origin: RuntimeFunctionOrigin::UserDefined,
                 owner_type: None,
@@ -374,7 +426,7 @@ impl Recording {
                 compilation_unit_hash: None,
                 build_id: None,
                 namespace: Vec::new(),
-                argument_layout: bex2_abi::native_trace_parameters(address).map(|params| {
+                argument_layout: debug.and_then(|(_, info)| info.parameters).map(|params| {
                     btel_types::ArgumentLayout {
                         slots: params
                             .into_iter()
@@ -385,12 +437,13 @@ impl Recording {
                             .collect(),
                     }
                 }),
-                source_map: None,
+                source_map,
                 model_invoke,
             })),
         );
-        state.functions.insert(address, id);
-        Some(id)
+        let function = ObservedFunction { id, code_size };
+        state.functions.insert(address, function);
+        Some(function)
     }
 
     fn path(&self, state: &mut State, thread: TelemetryId, key: PathKey) -> Option<CallPathId> {
@@ -405,7 +458,7 @@ impl Recording {
                 call_path: path,
                 parent_call_path: key.parent,
                 visible_caller: key.caller,
-                caller_pc: btel_records::NO_PC,
+                caller_pc: key.caller_pc.unwrap_or(btel_records::NO_PC),
                 callee: key.function,
                 edge: key.edge,
             },
@@ -608,18 +661,6 @@ impl RuntimeTelemetry for Recording {
                 || (matches!(mode, TRACE_AUTO | TRACE_MODEL | TRACE_MODEL_INVOKE)
                     && self.level == AutoTelemetryLevel::Low)
             {
-                scope |= selection.as_ref().is_some_and(|selection| {
-                    !selection.context.metadata.is_empty()
-                        || selection.context.distinct_id.is_some()
-                });
-                if !scope
-                    && !state.tasks[&task]
-                        .frames
-                        .last()
-                        .is_some_and(|frame| frame.tail)
-                {
-                    return 0;
-                }
                 scope = true;
             }
             let thread = state.tasks[&task].id;
@@ -634,7 +675,7 @@ impl RuntimeTelemetry for Recording {
                 |selection| context::apply(active.context(), &selection.context),
             );
             let caller = active.frames.iter().rev().find(|frame| !frame.scope);
-            let reentry = caller.is_some_and(|frame| frame.function == function);
+            let reentry = caller.is_some_and(|frame| frame.function == function.id);
             let path = if scope || reentry {
                 active.path()
             } else {
@@ -642,7 +683,12 @@ impl RuntimeTelemetry for Recording {
                     parent: active.path(),
                     caller: caller.map(|frame| frame.function),
                     site,
-                    function,
+                    caller_pc: caller.and_then(|frame| {
+                        let pc = site.checked_sub(1)?.checked_sub(frame.machine_entry)?;
+                        let pc = u32::try_from(pc).ok()?;
+                        (pc < frame.machine_size).then_some(pc)
+                    }),
+                    function: function.id,
                     edge: if active.frames.is_empty() && active.parent.is_some() {
                         CallPathEdge::Spawn
                     } else {
@@ -661,7 +707,9 @@ impl RuntimeTelemetry for Recording {
                 .unwrap_or_else(allocate_telemetry_id);
             let frame = Frame {
                 token,
-                function,
+                function: function.id,
+                machine_entry: address,
+                machine_size: function.code_size,
                 path,
                 parent,
                 reentry,
@@ -765,7 +813,7 @@ impl RuntimeTelemetry for Recording {
                 state.tasks[&task].context(),
                 SpanRecord::Log {
                     parent_id,
-                    function,
+                    function: function.id,
                     pc: btel_records::NO_PC,
                     at: self.clock.read(),
                     level: match level {
@@ -826,7 +874,7 @@ impl RuntimeTelemetry for Recording {
         });
     }
 
-    fn unwind(&self, task: usize, caught: bool) {
+    fn unwind(&self, task: usize, caught: bool, raise: TraceRaise) {
         self.observe(|state| {
             let Some(task) = state.tasks.get_mut(&task) else {
                 return;
@@ -841,7 +889,15 @@ impl RuntimeTelemetry for Recording {
                         SpanRecord::ErrorRaised {
                             raise_id,
                             raised_at: self.clock.read(),
-                            kind: btel_records::RaiseKind::Runtime,
+                            kind: match raise {
+                                TraceRaise::Runtime => btel_records::RaiseKind::Runtime,
+                                TraceRaise::Throw => btel_records::RaiseKind::Throw,
+                                TraceRaise::Rethrow => btel_records::RaiseKind::Rethrow,
+                                TraceRaise::Await => btel_records::RaiseKind::Await,
+                                TraceRaise::AwaitCancelled => {
+                                    btel_records::RaiseKind::AwaitCancelled
+                                }
+                            },
                             function: frame.map(|frame| frame.function),
                             pc: None,
                             raise_call: frame.filter(|frame| frame.span).map(|frame| frame.token),
@@ -885,6 +941,16 @@ impl RuntimeTelemetry for Recording {
                 task.selection = selection;
             }
         });
+    }
+
+    fn take_selection(&self, key: usize) -> bool {
+        self.observe(|state| {
+            state
+                .tasks
+                .get_mut(&key)
+                .and_then(|task| task.selection.take())
+                .is_some()
+        })
     }
 
     fn reserve_id(&self) -> u64 {
@@ -1092,7 +1158,7 @@ impl RuntimeTelemetry for Recording {
             let task = &state.tasks[&GC_TASK];
             let id = task.id;
             let parent_id = task.parent_span();
-            let function = if let Some(&function) = state.functions.get(&0) {
+            let function = if let Some(function) = state.gc_function {
                 function
             } else {
                 let Ok(function_id) = state.ids.allocate() else {
@@ -1121,7 +1187,7 @@ impl RuntimeTelemetry for Recording {
                         model_invoke: false,
                     })),
                 );
-                state.functions.insert(0, function_id);
+                state.gc_function = Some(function_id);
                 function_id
             };
             let Some(call_path) = self.path(
@@ -1131,6 +1197,7 @@ impl RuntimeTelemetry for Recording {
                     parent: CallPathId::ROOT,
                     caller: None,
                     site: 0,
+                    caller_pc: None,
                     function,
                     edge: CallPathEdge::Synchronous,
                 },

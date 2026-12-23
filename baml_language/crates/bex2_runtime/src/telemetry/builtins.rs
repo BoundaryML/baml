@@ -30,9 +30,14 @@ struct Reservation {
 }
 
 // Scope identity prevents two runtime-local span numbers from comparing equal.
-struct SpanId {
-    _runtime: usize,
-    _id: u64,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SpanId {
+    pub(crate) runtime: usize,
+    pub(crate) id: u64,
+}
+
+pub(crate) unsafe fn span_id(value: Value) -> Option<SpanId> {
+    unsafe { payload::<SpanId>(value) }.copied()
 }
 
 struct Span {
@@ -174,6 +179,16 @@ pub(crate) unsafe extern "C" fn baml_rt_trace_builtin_call(
     let runtime = runtime_id(worker);
     let task = super::task(worker);
     let out = match operation {
+        x if x == TraceBuiltin::RejectAttachment as u8 => {
+            if worker
+                .runtime()
+                .observe_telemetry(|sink| sink.take_selection(task))
+                == Some(true)
+            {
+                throw_user_panic(worker, "$trace cannot be attached to a native function");
+            }
+            Value::NULL
+        }
         x if x == TraceBuiltin::ContextOptions as u8 || x == TraceBuiltin::SetContext as u8 => {
             let receiver = x == TraceBuiltin::SetContext as u8;
             let index = usize::from(receiver);
@@ -297,14 +312,7 @@ pub(crate) unsafe extern "C" fn baml_rt_trace_builtin_call(
         x if x == TraceBuiltin::ReservedId as u8 => {
             let id =
                 unsafe { payload::<Reservation>(first) }.map_or(0, |reservation| reservation.id);
-            alloc(
-                worker,
-                "SpanId",
-                SpanId {
-                    _runtime: runtime,
-                    _id: id,
-                },
-            )
+            alloc(worker, "SpanId", SpanId { runtime, id })
         }
         x if x == TraceBuiltin::CurrentId as u8 => {
             if let Some(id) = worker
@@ -312,14 +320,7 @@ pub(crate) unsafe extern "C" fn baml_rt_trace_builtin_call(
                 .observe_telemetry(|sink| sink.current_id(task))
                 .flatten()
             {
-                alloc(
-                    worker,
-                    "SpanId",
-                    SpanId {
-                        _runtime: runtime,
-                        _id: id,
-                    },
-                )
+                alloc(worker, "SpanId", SpanId { runtime, id })
             } else {
                 Value::NULL
             }
@@ -399,18 +400,17 @@ pub(crate) unsafe extern "C" fn baml_rt_trace_builtin_call(
             }
         }
         x if x == TraceBuiltin::Id as u8 => {
-            let id = unsafe { payload::<Span>(first) }.map_or(0, |span| span.id);
+            let id = unsafe { payload::<Span>(first) }
+                .filter(|span| {
+                    span.sink
+                        .as_ref()
+                        .is_some_and(|sink| sink.manual_has_recorded_id())
+                })
+                .map_or(0, |span| span.id);
             if id == 0 {
                 Value::NULL
             } else {
-                alloc(
-                    worker,
-                    "SpanId",
-                    SpanId {
-                        _runtime: runtime,
-                        _id: id,
-                    },
-                )
+                alloc(worker, "SpanId", SpanId { runtime, id })
             }
         }
         x if x == TraceBuiltin::IsClosed as u8 => {

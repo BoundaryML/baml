@@ -2489,6 +2489,7 @@ fn native_recording_projects_calls_and_can_be_disabled_at_launch() {
 function count(n: int) -> int {
     if (n == 0) { 0 } else { 1 + count(n - 1) }
 }
+
 function tail(n: int) -> int {
     if (n == 0) { 3 } else { tail(n - 1) }
 }
@@ -2501,9 +2502,11 @@ function main() -> int {
     let tail_result = tail(2048);
     let span = trace.start_span("native-owned", metadata = { "fixture": "native" });
     let result = span.run(() -> {
+        assert.equal(trace.current_context().metadata["fixture"], "native");
         observed(count_result + tail_result, $trace = trace.span(inputs = true, output = true))
     });
     span.finish(result);
+    assert.equal(trace.current_context().metadata.get("fixture"), null);
     result
 }
 "#,
@@ -2597,5 +2600,32 @@ function main() -> int {
             "SELECT context_metadata['fixture'], CASE WHEN baml_value_state(input_args) != 'no_value' THEN 1 ELSE 0 END, output_value FROM spans WHERE span_name LIKE '%.observed'"
         ),
         serde_json::json!([["native", 1, 6]])
+    );
+}
+
+#[test]
+fn native_trace_controls_match_the_baml_trace_suite() {
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        include_str!("../../baml_tests/baml_src/trace/trace.baml"),
+    );
+    fs::write(
+        project.path().join("baml_src").join("manual.baml"),
+        include_str!("../../baml_tests/baml_src/trace/manual.baml"),
+    )
+    .unwrap();
+    let result = baml_cli_cmd(&built.baml_cli, &["test", "--native", "--all"])
+        .current_dir(project.path())
+        .env("BOUNDARY_API_KEY", "local")
+        .env("BAML_TELEMETRY", "medium")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
     );
 }

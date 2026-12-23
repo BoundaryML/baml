@@ -1607,6 +1607,7 @@ impl TestArgs {
                     &pack_mode,
                     &invocation.native_flags,
                     opt_level,
+                    btel_types::BuildOrigin::Test,
                     reporter,
                 )?;
                 reporter.spin(
@@ -2342,6 +2343,7 @@ impl TestArgs {
                                 &pack_mode,
                                 &native_flags,
                                 opt_level,
+                                btel_types::BuildOrigin::Test,
                                 reporter,
                             )?;
                             let any_list =
@@ -2591,6 +2593,7 @@ impl TestArgs {
                                     &pack_mode,
                                     &native_flags,
                                     opt_level,
+                                    btel_types::BuildOrigin::Test,
                                     reporter,
                                 )?;
                                 reporter.spin(

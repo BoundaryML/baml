@@ -103,6 +103,7 @@ impl NativeBuildFlags {
             std_lib_dir: self.std_lib_dir.as_deref(),
             rust: self.rust,
             telemetry: None,
+            build_origin: btel_types::BuildOrigin::Pack,
             reporter,
         }
     }
@@ -188,6 +189,7 @@ pub(crate) fn compile_temp_native_exe(
     pack_mode: &baml_cranelift::PackMode,
     native_flags: &NativeBuildFlags,
     opt_level: baml_bcu::mir::OptLevel,
+    build_origin: btel_types::BuildOrigin,
     reporter: &Reporter,
 ) -> Result<TempNativeExe> {
     let temp_dir = tempfile::Builder::new()
@@ -203,6 +205,7 @@ pub(crate) fn compile_temp_native_exe(
     let exe_path = temp_dir.path().join(bin_name);
     let mut config = native_flags.build_config(&target_triple, NativeBuildProfile::Dev, reporter);
     config.opt_level = opt_level;
+    config.build_origin = build_origin;
     let boundary = crate::cloud_config::Boundary::read(db.root_directory(package))?;
     config.telemetry = Some(btel_settings::artifact::ArtifactTelemetry {
         project: boundary.project,

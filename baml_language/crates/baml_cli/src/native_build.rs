@@ -39,6 +39,7 @@ pub(crate) struct NativeBuildConfig<'a> {
     pub std_lib_dir: Option<&'a Path>,
     pub rust: RustOptions,
     pub telemetry: Option<btel_settings::artifact::ArtifactTelemetry>,
+    pub build_origin: btel_types::BuildOrigin,
     pub reporter: &'a Reporter,
 }
 
@@ -128,24 +129,54 @@ pub(crate) fn build_native_artifact(
         emit_disassembly: false,
     };
     let target = TargetTriple(config.target_triple.to_string());
-    let policy = config
+    let cloud_telemetry = config.telemetry.as_ref().is_some_and(wants_cloud_runtime);
+    let destination = config
         .telemetry
         .as_ref()
-        .map(serde_json::to_string)
+        .filter(|policy| {
+            cloud_telemetry
+                && output_kind == NativeOutputKind::Executable
+                && (config.build_origin == btel_types::BuildOrigin::Pack
+                    || policy.resolve_level().is_some())
+        })
+        .and_then(crate::build_record::native_destination);
+    let registration = destination.as_ref().and_then(|_| {
+        crate::build_record::describe_native(
+            db,
+            root,
+            linked,
+            config.build_origin,
+            config.target_triple,
+            config.opt_level,
+        )
+    });
+    let payload = config
+        .telemetry
+        .as_ref()
+        .map(|policy| -> Result<Vec<u8>> {
+            Ok(btel_types::NativeLaunchTelemetry {
+                policy_json: serde_json::to_string(policy)?,
+                program_id: registration
+                    .as_ref()
+                    .and_then(|reg| reg.program.as_ref())
+                    .map(|program| program.program_id),
+                build: registration.as_ref().map(|reg| reg.build.clone()),
+            }
+            .encode()?)
+        })
         .transpose()?;
     let compile = || {
-        baml_cranelift::compile_with_telemetry_policy(
+        baml_cranelift::compile_with_telemetry(
             linked,
             roots,
             pack_mode,
             &target,
             &options,
-            policy.as_deref(),
+            payload.as_deref(),
         )
         .map_err(|error| anyhow!("compilation failed: {error}"))
     };
 
-    let cloud_telemetry = config.telemetry.as_ref().is_some_and(wants_cloud_runtime);
     let runtime_lib = native_link::resolve_runtime_lib(config.runtime_lib, config.target_triple)?;
     let runtime_lib = if config.runtime_lib.is_none()
         && std::env::var_os("BAML_RUNTIME_LIB")
@@ -218,6 +249,13 @@ pub(crate) fn build_native_artifact(
         config.profile == NativeBuildProfile::Release,
         native_link::LinkSymbols::Strip,
     )?;
+    if let Some((destination, registration)) = destination.zip(registration)
+        && let Err(error) = destination.register_build(registration)
+    {
+        crate::reporter::print_warning(format_args!(
+            "this build was not registered with Boundary: {error}"
+        ));
+    }
     Ok(std::fs::metadata(output_path).map_or(0, |metadata| metadata.len()))
 }
 

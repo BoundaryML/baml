@@ -285,10 +285,10 @@ pub unsafe fn run_packed_cli(
     {
         let root = std::env::var_os("BAML_NATIVE_TELEMETRY_ROOT").map(std::path::PathBuf::from);
         let dispatch = unsafe { &*pack_dispatch };
-        let policy = (dispatch.telemetry_policy_len != 0).then(|| unsafe {
-            raw_str(
-                dispatch.telemetry_policy_ptr.get(),
-                usize_from_u64(dispatch.telemetry_policy_len),
+        let policy = (dispatch.telemetry_len != 0).then(|| unsafe {
+            std::slice::from_raw_parts(
+                dispatch.telemetry_ptr.get(),
+                usize_from_u64(dispatch.telemetry_len),
             )
         });
         let app_version = (dispatch.app_version_len != 0).then(|| unsafe {
@@ -308,7 +308,8 @@ pub unsafe fn run_packed_cli(
         let _ = runtime
             .launch_trace_context
             .set(bex2_telemetry::export_context(&launch_context));
-        let recording = bex2_telemetry::Recording::start(root.as_deref(), policy, launch_context);
+        let recording =
+            bex2_telemetry::Recording::start(root.as_deref(), policy, launch_context.clone());
         match recording {
             Ok(Some(recording)) => {
                 let runtime = worker.runtime();
@@ -331,6 +332,11 @@ pub unsafe fn run_packed_cli(
                     return 1;
                 }
             }
+        }
+        if runtime.telemetry.get().is_none() {
+            let _ = runtime
+                .telemetry
+                .set(bex2_telemetry::context_only(launch_context));
         }
     }
     let scheduler = Scheduler::new(Arc::clone(worker.runtime()));

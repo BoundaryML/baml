@@ -986,6 +986,7 @@ impl RunArgs {
                 pack_mode,
                 &self.native_flags,
                 crate::project_session::CLI_OPT_LEVEL,
+                btel_types::BuildOrigin::Run,
                 reporter,
             )?;
             let recording_root = if self.file.is_some() {

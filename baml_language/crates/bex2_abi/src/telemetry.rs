@@ -11,6 +11,16 @@ pub enum TraceOutcome {
     Cancelled,
 }
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum TraceRaise {
+    Runtime,
+    Throw,
+    Rethrow,
+    Await,
+    AwaitCancelled,
+}
+
 /// Wire values passed by compiled code when beginning an invocation.
 pub const TRACE_AUTO: u8 = 0;
 pub const TRACE_MODEL: u8 = 1;
@@ -27,17 +37,23 @@ pub trait RuntimeTelemetry: Send + Sync {
     /// The value is valid only during this call on its owning mutator.
     unsafe fn exit(&self, task: usize, frame: u64, outcome: TraceOutcome, value: Value);
     /// The value is valid only during this call on its owning mutator.
-    unsafe fn log(&self, task: usize, function: usize, level: u8, value: Value);
-    fn wants_inputs(&self, task: usize, frame: u64) -> bool;
+    unsafe fn log(&self, _task: usize, _function: usize, _level: u8, _value: Value) {}
+    fn wants_inputs(&self, _task: usize, _frame: u64) -> bool {
+        false
+    }
     /// Argument slots belong to the invoking mutator.
-    unsafe fn inputs(&self, task: usize, frame: u64, args: &[Value]);
-    fn unwind(&self, task: usize, caught: bool);
+    unsafe fn inputs(&self, _task: usize, _frame: u64, _args: &[Value]) {}
+    fn unwind(&self, task: usize, caught: bool, raise: TraceRaise);
     fn select(&self, task: usize, selection: Option<TraceSelection>);
+    fn take_selection(&self, task: usize) -> bool;
     fn reserve_id(&self) -> u64;
     fn current_id(&self, task: usize) -> Option<u64>;
     fn current_context(&self, task: usize) -> TraceContext;
     fn settings(&self, task: usize) -> Option<TraceSelection>;
-    fn apply_hook(&self, task: usize, selection: TraceSelection);
+    fn apply_hook(&self, _task: usize, _selection: TraceSelection) {}
+    fn manual_has_recorded_id(&self) -> bool {
+        true
+    }
     fn manual_closed(&self, span: u64) -> bool;
     fn manual_activate(&self, task: usize, span: u64) -> bool;
     /// Inputs are rooted on the caller and may only be read synchronously.
@@ -52,17 +68,19 @@ pub trait RuntimeTelemetry: Send + Sync {
     /// The captured value is readable only during the call.
     unsafe fn manual_finish(&self, span: u64, outcome: Option<TraceOutcome>, value: Value);
     fn spawn(&self, parent: usize, child: usize);
-    fn park(&self, task: usize);
-    fn resume(&self, task: usize);
+    fn park(&self, _task: usize) {}
+    fn resume(&self, _task: usize) {}
     fn complete(&self, task: usize, outcome: TraceOutcome);
     fn http_open(
         &self,
-        task: usize,
-        request: &bex2_heap_types::http_trace::HttpRequest<'_>,
-    ) -> Option<u64>;
-    fn http_event(&self, span: u64, event: &bex2_heap_types::http_trace::HttpEvent<'_>);
-    fn gc(&self, start_ns: u64, end_ns: u64, stats: bex2_heap::GcStats);
-    fn finish(&self, outcome: TraceOutcome);
+        _task: usize,
+        _request: &bex2_heap_types::http_trace::HttpRequest<'_>,
+    ) -> Option<u64> {
+        None
+    }
+    fn http_event(&self, _span: u64, _event: &bex2_heap_types::http_trace::HttpEvent<'_>) {}
+    fn gc(&self, _start_ns: u64, _end_ns: u64, _stats: bex2_heap::GcStats) {}
+    fn finish(&self, _outcome: TraceOutcome) {}
 }
 
 /// Portable subset of invocation controls. Attached options own Rust values,
@@ -113,6 +131,7 @@ pub enum TraceBuiltin {
     Create,
     InvalidPassthrough,
     InvalidCreate,
+    RejectAttachment,
 }
 
 impl TraceBuiltin {

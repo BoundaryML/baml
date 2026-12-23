@@ -80,6 +80,16 @@ pub struct NativeFnDebug {
     /// Sorted, non-overlapping `[start_off, end_off)` ranges relative to function `start_pc`.
     pub ranges: Vec<PcRangeDebug>,
     pub parameters: Option<Vec<String>>,
+    pub trace_source: Option<NativeTraceSource>,
+    pub trace_sites: Vec<(u32, NativeTraceSource)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct NativeTraceSource {
+    pub file_id: u32,
+    pub start: u32,
+    pub end: u32,
+    pub line: u32,
 }
 
 /// Borsh payload emitted in `.rodata.__baml_debug_info` by `baml_cranelift`.
@@ -302,16 +312,17 @@ pub fn resolve_native_return_pcs(
     frames
 }
 
-/// Gets the declaration's parameter slots for a compiled function entry.
+/// Gets capture slots and source sites for a compiled function entry.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn native_trace_parameters(entry: usize) -> Option<Vec<String>> {
+pub fn native_trace_info(entry: usize) -> Option<(u32, NativeFnDebug)> {
     let modules = NATIVE_DEBUG_MODULES.lock().ok()?;
     modules.iter().rev().find_map(|module| {
         let index = module
             .funcs
             .binary_search_by_key(&entry, |(pc, _, _)| *pc)
             .ok()?;
-        module.funcs[index].2.parameters.clone()
+        let (_, size, info) = &module.funcs[index];
+        Some((*size, info.clone()))
     })
 }
 

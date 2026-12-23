@@ -101,6 +101,25 @@ pub struct BuildRecord {
     pub compilation_unit_hash: [u8; 32],
 }
 
+/// Launch metadata linked into a native executable. Source content and
+/// caller credentials are handled by the build host.
+#[derive(borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct NativeLaunchTelemetry {
+    pub policy_json: String,
+    pub program_id: Option<[u8; 16]>,
+    pub build: Option<BuildRecord>,
+}
+
+impl NativeLaunchTelemetry {
+    pub fn encode(&self) -> std::io::Result<Vec<u8>> {
+        borsh::to_vec(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> std::io::Result<Self> {
+        borsh::from_slice(bytes)
+    }
+}
+
 /// The package a build produced (BEP-088's `packages` row): a function of
 /// the package's content, so equal packages are equal records.
 #[derive(Clone, Debug, Eq, PartialEq)]

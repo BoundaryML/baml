@@ -91,6 +91,7 @@ impl Recording {
                     parent: parent_path,
                     caller,
                     site: 0,
+                    caller_pc: None,
                     function,
                     edge: CallPathEdge::Synchronous,
                 },

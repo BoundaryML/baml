@@ -9,16 +9,17 @@ license.workspace = true
 workspace = true
 
 [features]
-cloud = ["dep:bcs_api", "dep:btel_bcs"]
+cloud = [ "dep:bcs_api", "dep:btel_bcs" ]
 
 [dependencies]
-baml_type = { workspace = true }
 baml_env = { workspace = true }
-serde_json = { workspace = true }
+baml_type = { workspace = true }
 baml_version = { workspace = true }
+bcs_api = { workspace = true, features = [ "auth", "aws-crypto" ], optional = true }
 bex2_abi = { workspace = true }
 bex2_heap = { workspace = true }
 bex2_heap_types = { workspace = true }
+btel_bcs = { workspace = true, features = [ "aws-crypto" ], optional = true }
 btel_clock = { workspace = true }
 btel_file = { workspace = true }
 btel_processor = { workspace = true }
@@ -27,8 +28,7 @@ btel_records = { workspace = true }
 btel_settings = { workspace = true }
 btel_snapshot = { workspace = true }
 btel_types = { workspace = true }
-bcs_api = { workspace = true, features = ["auth", "aws-crypto"], optional = true }
-btel_bcs = { workspace = true, features = ["aws-crypto"], optional = true }
+serde_json = { workspace = true }
 
 [package.metadata.ci]
 wasm_support = false

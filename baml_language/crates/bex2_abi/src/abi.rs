@@ -677,8 +677,8 @@ pub struct PackDispatch {
     pub program_name_len: u64,
     pub targets_ptr: AbiPtr<PackTarget>,
     pub target_count: u64,
-    pub telemetry_policy_ptr: AbiPtr<u8>,
-    pub telemetry_policy_len: u64,
+    pub telemetry_ptr: AbiPtr<u8>,
+    pub telemetry_len: u64,
     pub app_version_ptr: AbiPtr<u8>,
     pub app_version_len: u64,
 }
