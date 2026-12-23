@@ -416,6 +416,20 @@ pub(crate) fn narrow_with_tier2(
     guards
 }
 
+/// Verified configuration and clean-`HEAD` identity captured under the
+/// workspace build lock alongside the staticlib archive bytes. Carrying the
+/// exact commit, target triple, profile, strictness, and Cargo configuration
+/// fingerprint through baseline publication guarantees an archive can never be
+/// published under a later Cargo configuration's snapshot key.
+pub(crate) struct VerifiedHeadBuild {
+    pub(crate) commit: String,
+    pub(crate) target_triple: String,
+    pub(crate) profile: baml_db::manifest::RustProfile,
+    pub(crate) strict: bool,
+    pub(crate) cargo_config_fingerprint: String,
+    pub(crate) packages: BTreeSet<PathBuf>,
+}
+
 /// Best-effort persistence of Tier 2 symbol-closure hashes after a native Rust
 /// staticlib build completes. Only records packages whose Rust inputs and
 /// watched files were verified identical to git `HEAD` BOTH before Cargo
@@ -432,31 +446,40 @@ pub(crate) fn record_clean_symbol_hashes(
     runtime_member_prefixes: &BTreeSet<String>,
     program_name: &str,
     shared_features: bool,
-    verified_head: Option<&(String, BTreeSet<PathBuf>)>,
+    verified_head: Option<&VerifiedHeadBuild>,
     target_triple: &str,
     rust_options: RustOptions,
 ) {
     if packages.is_empty() || archive_bytes.is_empty() {
         return;
     }
-    let Some((verified_commit, verified_packages)) = verified_head else {
+    let Some(verified) = verified_head else {
         return;
     };
-    if verified_packages.is_empty() {
+    if verified.packages.is_empty()
+        || verified.target_triple != target_triple
+        || verified.strict != rust_options.strict
+    {
         return;
     }
     let Some((top, head_commit)) = resolve_git_head(&home.dir) else {
         return;
     };
-    if head_commit != *verified_commit {
+    if head_commit != verified.commit {
         return;
     }
     let Ok(profile) = resolve_profile(home, rust_options.rust_profile) else {
         return;
     };
+    if profile != verified.profile {
+        return;
+    }
     let Some(cargo_config_fingerprint) = compute_cargo_config_fingerprint(&home.dir, &top) else {
         return;
     };
+    if cargo_config_fingerprint != verified.cargo_config_fingerprint {
+        return;
+    }
 
     // Index visible SourceRoots by canonical directory.
     let mut root_by_dir: HashMap<PathBuf, SourceRoot> = HashMap::new();
@@ -474,7 +497,7 @@ pub(crate) fn record_clean_symbol_hashes(
         let Ok(pkg_dir) = dunce::canonicalize(&pkg.dir) else {
             continue;
         };
-        if !verified_packages.contains(&pkg_dir) {
+        if !verified.packages.contains(&pkg_dir) {
             continue;
         }
         let Some(&sr) = root_by_dir.get(&pkg_dir) else {
@@ -490,8 +513,8 @@ pub(crate) fn record_clean_symbol_hashes(
             &pkg_dir,
             &home.dir,
             &top,
-            &head_commit,
-            target_triple,
+            &verified.commit,
+            &verified.target_triple,
             rust_options,
         ) != PackageRustImpact::Clean
         {
@@ -516,11 +539,11 @@ pub(crate) fn record_clean_symbol_hashes(
 
     let _ = symbol_hash::save_snapshot(
         &home.dir,
-        target_triple,
-        profile.as_str(),
-        rust_options.strict,
-        &cargo_config_fingerprint,
-        &head_commit,
+        &verified.target_triple,
+        verified.profile.as_str(),
+        verified.strict,
+        &verified.cargo_config_fingerprint,
+        &verified.commit,
         clean_hashes,
     );
 }
@@ -732,47 +755,56 @@ fn read_cargo_closure_for_platform(
                     // Generated crates (`baml_<pkg>`, `connectors_<pkg>`) are
                     // pure functions of `.baml` files, and the BAML Rust SDK is
                     // pinned by `baml_version::CANONICAL_VERSION` (already in
-                    // `ImpactSnapshot.toolchain`). Stop traversal here so we
-                    // only track user-owned local crates and user dependencies.
+                    // `ImpactSnapshot.toolchain`). Exclude their directories
+                    // from user-source checks, while still traversing their
+                    // dependency edges and tracking resolved features/lockfile
+                    // dependencies (e.g. `serde` pulled in via `baml_native_rt`).
                     let is_generated = generated_dir
                         .as_ref()
                         .is_some_and(|gen_dir| canon.starts_with(gen_dir));
                     let is_sdk = sdk_dir.as_ref().is_some_and(|sdk| canon.starts_with(sdk));
-                    if is_generated || is_sdk {
-                        continue;
-                    }
-                    lockfile_packages.insert(pkg.name.clone());
                     if let Some(feats) = features_by_id.get(id) {
                         resolved_features
                             .entry(id.to_owned())
                             .or_default()
                             .extend(feats.iter().cloned());
                     }
-                    local_dirs.insert(canon.clone());
-                    let mut pkg_crate_names = Vec::new();
-                    let mut has_build_script = false;
-                    for target in &pkg.targets {
-                        if target.kind.iter().any(|k| k == "custom-build") {
-                            has_build_script = true;
+                    if is_sdk {
+                        lockfile_packages.insert(pkg.name.clone());
+                    }
+                    if !is_generated && !is_sdk {
+                        lockfile_packages.insert(pkg.name.clone());
+                        local_dirs.insert(canon.clone());
+                        let mut pkg_crate_names = Vec::new();
+                        let mut has_build_script = false;
+                        for target in &pkg.targets {
+                            if target.kind.iter().any(|k| k == "custom-build") {
+                                has_build_script = true;
+                            }
+                            if target.kind.iter().any(|k| {
+                                matches!(
+                                    k.as_str(),
+                                    "lib"
+                                        | "rlib"
+                                        | "cdylib"
+                                        | "staticlib"
+                                        | "dylib"
+                                        | "proc-macro"
+                                )
+                            }) {
+                                let crate_name = target.name.replace('-', "_");
+                                local_crate_names.insert(crate_name.clone());
+                                pkg_crate_names.push(crate_name);
+                            }
                         }
-                        if target.kind.iter().any(|k| {
-                            matches!(
-                                k.as_str(),
-                                "lib" | "rlib" | "cdylib" | "staticlib" | "dylib" | "proc-macro"
-                            )
-                        }) {
-                            let crate_name = target.name.replace('-', "_");
+                        if pkg_crate_names.is_empty() {
+                            let crate_name = pkg.name.replace('-', "_");
                             local_crate_names.insert(crate_name.clone());
                             pkg_crate_names.push(crate_name);
                         }
-                    }
-                    if pkg_crate_names.is_empty() {
-                        let crate_name = pkg.name.replace('-', "_");
-                        local_crate_names.insert(crate_name.clone());
-                        pkg_crate_names.push(crate_name);
-                    }
-                    if has_build_script {
-                        local_build_scripts.push((pkg.name.clone(), pkg_crate_names, canon));
+                        if has_build_script {
+                            local_build_scripts.push((pkg.name.clone(), pkg_crate_names, canon));
+                        }
                     }
                 }
             } else {
@@ -1834,6 +1866,10 @@ impl DiscoveryInputGuard {
 pub(super) struct PreBuildTier1Snapshot {
     top: PathBuf,
     head_commit: String,
+    target_triple: String,
+    profile: baml_db::manifest::RustProfile,
+    strict: bool,
+    cargo_config_fingerprint: String,
     started_at: SystemTime,
     dirty_files: BTreeSet<PathBuf>,
     fingerprints: BTreeMap<PathBuf, String>,
@@ -1903,6 +1939,7 @@ pub(super) fn snapshot_pre_build_state(
 ) -> Option<PreBuildTier1Snapshot> {
     let home_dir = real_path(home_dir);
     let (top, head_commit) = resolve_git_head(&home_dir)?;
+    let cargo_config_fingerprint = compute_cargo_config_fingerprint(&home_dir, &top)?;
     let dirty_files = collect_git_dirty_files(&top, &home_dir, &head_commit)?;
     let started_at = SystemTime::now();
     let mut fingerprints = BTreeMap::new();
@@ -1936,6 +1973,10 @@ pub(super) fn snapshot_pre_build_state(
     Some(PreBuildTier1Snapshot {
         top,
         head_commit,
+        target_triple: triple.to_owned(),
+        profile,
+        strict: rust_options.strict,
+        cargo_config_fingerprint,
         started_at,
         dirty_files,
         fingerprints,
@@ -2058,8 +2099,9 @@ pub(super) fn verify_discovery_build_inputs(
 ///    manifest directory matched `HEAD` BOTH before Cargo started and after
 ///    Cargo finished (rejecting both mid-build edits and edit-then-revert races).
 ///
-/// Returns `(head_commit, verified_pkg_roots)` for gating `HEAD` Tier 2
-/// symbol-hash snapshot writes.
+/// Returns [`VerifiedHeadBuild`] carrying the exact commit, target triple,
+/// profile, strictness, Cargo configuration fingerprint, and verified package
+/// roots for gating `HEAD` Tier 2 symbol-hash snapshot writes.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_verified_tier1_inputs(
     home_dir: &Path,
@@ -2071,13 +2113,21 @@ pub(super) fn record_verified_tier1_inputs(
     dep_info_files: &BTreeMap<String, BTreeSet<PathBuf>>,
     build_script_dep_info_files: &BTreeMap<String, BTreeSet<PathBuf>>,
     build_script_outputs: &BTreeMap<String, BTreeSet<PathBuf>>,
-) -> Option<(String, BTreeSet<PathBuf>)> {
-    if pre.fingerprints.is_empty() {
+) -> Option<VerifiedHeadBuild> {
+    if pre.fingerprints.is_empty()
+        || triple != pre.target_triple
+        || profile != pre.profile
+        || rust_options.strict != pre.strict
+    {
         return None;
     }
     let home_dir = real_path(home_dir);
     let (top, post_head) = resolve_git_head(&home_dir)?;
     if top != pre.top || post_head != pre.head_commit {
+        return None;
+    }
+    let post_cargo_config_fp = compute_cargo_config_fingerprint(&home_dir, &top)?;
+    if post_cargo_config_fp != pre.cargo_config_fingerprint {
         return None;
     }
     if home_cargo_config_changed(&home_dir, &top, &post_head).unwrap_or(true) {
@@ -2194,7 +2244,14 @@ pub(super) fn record_verified_tier1_inputs(
             }
         }
     }
-    Some((post_head, verified_packages))
+    Some(VerifiedHeadBuild {
+        commit: post_head,
+        target_triple: pre.target_triple.clone(),
+        profile,
+        strict: rust_options.strict,
+        cargo_config_fingerprint: post_cargo_config_fp,
+        packages: verified_packages,
+    })
 }
 
 /// Verify that a content-addressed [`Tier1InputRecord`] exists for
@@ -3446,6 +3503,69 @@ checksum = "bbbb"
         assert!(
             !guard.still_matches(),
             "guard must detect post-discovery Rust source edit"
+        );
+    }
+
+    #[test]
+    fn read_cargo_closure_keeps_transitive_deps_of_generated_crates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let pkg_dir = dir.join("app");
+        let gen_dir = RustDirs::of(&dir).generated().join("baml_app");
+        let helper_dir = dir.join("transitive_dep");
+        std::fs::create_dir_all(pkg_dir.join("src")).unwrap();
+        std::fs::create_dir_all(gen_dir.join("src")).unwrap();
+        std::fs::create_dir_all(helper_dir.join("src")).unwrap();
+
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nresolver = \"2\"\nmembers = [\"app\", \".baml/rust/generated/baml_app\", \"transitive_dep\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nbaml_app = { path = \"../.baml/rust/generated/baml_app\" }\n",
+        )
+        .unwrap();
+        std::fs::write(pkg_dir.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(
+            gen_dir.join("Cargo.toml"),
+            "[package]\nname = \"baml_app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ntransitive_dep = { path = \"../../../../transitive_dep\" }\n",
+        )
+        .unwrap();
+        std::fs::write(gen_dir.join("src/lib.rs"), "pub fn g() {}\n").unwrap();
+        std::fs::write(
+            helper_dir.join("Cargo.toml"),
+            "[package]\nname = \"transitive_dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(helper_dir.join("src/lib.rs"), "pub fn h() {}\n").unwrap();
+
+        let cargo = Cargo::find(RustOptions::default()).unwrap();
+        let status = cargo
+            .command(&dir)
+            .args(["generate-lockfile", "--offline"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let triple = crate::native_link::host_target_triple();
+        let closure = read_cargo_closure(
+            &pkg_dir.join("Cargo.toml"),
+            &dir,
+            &triple,
+            RustOptions::default(),
+        )
+        .expect("cargo metadata should succeed");
+
+        assert!(
+            !closure.local_dirs.contains(&gen_dir),
+            "generated crate dir must remain excluded from local user-source dirs"
+        );
+        assert!(
+            closure.lockfile_packages.contains("transitive_dep"),
+            "transitive dependencies of generated/SDK crates must remain in lockfile_packages: {:?}",
+            closure.lockfile_packages
         );
     }
 }

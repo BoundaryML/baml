@@ -46,10 +46,10 @@ pub(crate) struct BuiltRust {
     /// (`resolver.feature-unification="workspace"`), so every program in the
     /// workspace compiles each crate with identical resolved features.
     pub(crate) shared_features: bool,
-    /// `(git_head_commit, verified_canonical_pkg_dirs)` for packages whose
-    /// Rust inputs and watched files were verified identical to `HEAD` BOTH
-    /// before Cargo started and after Cargo finished.
-    pub(crate) verified_head: Option<(String, BTreeSet<PathBuf>)>,
+    /// Verified git `HEAD` commit, Rust profile, Cargo configuration
+    /// fingerprint, and canonical package dirs whose Rust inputs and watched
+    /// files matched `HEAD` BOTH before Cargo started and after Cargo finished.
+    pub(crate) verified_head: Option<super::impact::VerifiedHeadBuild>,
     /// Immutable snapshot of the primary staticlib archive bytes read while
     /// holding the per-program build lock, so neither Tier 2 discovery nor
     /// `HEAD` snapshot recording ever re-opens a mutable archive path that

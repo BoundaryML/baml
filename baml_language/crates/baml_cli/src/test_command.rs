@@ -1432,6 +1432,7 @@ impl TestArgs {
         //     the driver or lowering MIR / running Cranelift.
         if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
             selected_impact = None;
+            replace_why_with_stale_fallback(&mut report.why);
             if !invocation.fail_fast_explicit {
                 fail_fast = FailFast::Off;
             }
@@ -1519,6 +1520,7 @@ impl TestArgs {
             if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
                 selected_impact = None;
                 cache_slot = None;
+                replace_why_with_stale_fallback(&mut report.why);
                 if !invocation.fail_fast_explicit {
                     fail_fast = FailFast::Off;
                 }
@@ -1637,6 +1639,7 @@ impl TestArgs {
             if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
                 selected_impact = None;
                 cache_slot = None;
+                replace_why_with_stale_fallback(&mut report.why);
                 if !invocation.fail_fast_explicit {
                     fail_fast = FailFast::Off;
                 }
@@ -2050,6 +2053,7 @@ impl TestArgs {
 
                     if selected_impact.is_some() && !tier2_guards_fresh(&tier2_guards) {
                         selected_impact = None;
+                        replace_why_with_stale_fallback(&mut pkg_why);
                         if !invocation.fail_fast_explicit {
                             fail_fast = FailFast::Off;
                         }
@@ -2277,6 +2281,7 @@ impl TestArgs {
                         {
                             item.selected_impact = None;
                             item.cache_slot = None;
+                            replace_why_with_stale_fallback(&mut item.why);
                             if !item.invocation.fail_fast_explicit {
                                 item.fail_fast = FailFast::Off;
                             }
@@ -2588,6 +2593,7 @@ impl TestArgs {
                                     {
                                         item.selected_impact = None;
                                         item.cache_slot = None;
+                                        replace_why_with_stale_fallback(&mut item.why);
                                         if !item.invocation.fail_fast_explicit {
                                             item.fail_fast = FailFast::Off;
                                         }
@@ -2673,6 +2679,7 @@ impl TestArgs {
                                     {
                                         item.selected_impact = None;
                                         item.cache_slot = None;
+                                        replace_why_with_stale_fallback(&mut item.why);
                                         if !item.invocation.fail_fast_explicit {
                                             item.fail_fast = FailFast::Off;
                                         }
@@ -3721,6 +3728,17 @@ fn tier2_guards_fresh(guards: &[crate::rust::impact::DiscoveryInputGuard]) -> bo
         .all(crate::rust::impact::DiscoveryInputGuard::still_matches)
 }
 
+const STALE_TIER2_FALLBACK_REASON: &str =
+    "Rust sources or build configuration changed after discovery";
+
+fn replace_why_with_stale_fallback(why: &mut [WhyPackage]) {
+    for entry in why {
+        entry.selected.clear();
+        entry.blockers.clear();
+        entry.fallback_reasons = vec![STALE_TIER2_FALLBACK_REASON.to_owned()];
+    }
+}
+
 /// Join the background impact-analysis thread, render its selection note or
 /// fallback warnings, adjust `fail_fast` on fallback, and return the narrowed
 /// selection together with any Tier 2 discovery input guards (or `Err(())` when
@@ -4054,25 +4072,16 @@ fn decl_canonical_id(decl: &str) -> Option<String> {
         .map_or(rest, |(head, _)| head)
         .trim();
     let name: String = serde_json::from_str(raw).ok()?;
-    let mut prefix = String::from("root");
-    for seg in rel.split('/') {
-        if let Some(ns) = seg.strip_prefix("ns_")
-            && !ns.is_empty()
-        {
-            prefix.push_str("::");
-            prefix.push_str(ns);
-        }
-    }
-    Some(format!("{prefix}::{name}"))
+    let owner = baml_db::namespace::namespace_path(std::path::Path::new(rel))
+        .iter()
+        .fold("root".to_string(), |owner, seg| format!("{owner}.{seg}"));
+    Some(format!("{owner}::{name}"))
 }
 
 fn decl_layer_matches(id: &str, include: &[String], exclude: &[String]) -> bool {
     let descendant_prefix = format!("{id}::");
     for pat in exclude {
-        if test_selector_matches(id, pat)
-            || (!pat.contains('*') && descendant_prefix.contains(pat.as_str()))
-            || (pat.ends_with('*') && test_selector_matches(&descendant_prefix, pat))
-        {
+        if test_selector_matches(id, pat) {
             return false;
         }
     }
@@ -5276,5 +5285,44 @@ args = ["--color", "never", "--log", "warn"]
         assert_eq!(why_inc.selected.len(), 1);
         assert_eq!(why_inc.selected[0].declaration, "main.baml::test:\"env_b\"");
         assert_eq!(why_inc.blockers[0].tests, 1);
+
+        // Descendant-only exclude patterns (`root::env_a::*`, `env_a::`) must NOT
+        // exclude the top-level leaf `root::env_a`, matching runtime registry rules.
+        inv.cli_include.clear();
+        inv.cli_exclude = vec!["root::env_a::*".to_string(), "env_a::".to_string()];
+        let why_leaf = build_why_package(
+            None,
+            "HEAD",
+            &selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert_eq!(why_leaf.selected.len(), 2);
+
+        // Folder namespaces follow `baml_base::namespace::namespace_path` (`root.<dir>::<name>`).
+        let mut ns_reasons = std::collections::BTreeMap::new();
+        ns_reasons.insert(
+            "oauth/login.baml::test:\"same\"".to_string(),
+            baml_test_impact::Reason::HasEffects {
+                effects: vec!["EnvRead".to_string()],
+                unannotated_rust: Vec::new(),
+            },
+        );
+        let ns_selected = baml_test_impact::SelectedTests {
+            sites: vec!["s1".to_string()],
+            total: 1,
+            known: None,
+            reasons: ns_reasons,
+        };
+        inv.cli_exclude = vec!["root.oauth::same".to_string()];
+        let why_ns = build_why_package(
+            None,
+            "HEAD",
+            &ns_selected,
+            &baml_test_impact::Assumptions::default(),
+            &inv,
+        );
+        assert!(why_ns.selected.is_empty());
+        assert!(why_ns.blockers.is_empty());
     }
 }
